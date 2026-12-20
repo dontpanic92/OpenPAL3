@@ -7,15 +7,10 @@ use radiance::comdef::ISceneManager;
 pub struct SceCommandIdle {
     idle_sec: f32,
     cur_sec: f32,
-    native_pal3: bool,
     issued: bool,
 }
 
 impl SceCommand for SceCommandIdle {
-    fn initialize(&mut self, _scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
-        self.native_pal3 = state.asset_mgr().game().is_pal3_family();
-    }
-
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
@@ -32,27 +27,21 @@ impl SceCommandIdle {
         Self {
             idle_sec,
             cur_sec: 0.,
-            native_pal3: false,
             issued: false,
         }
     }
 
     fn advance(&mut self, delta_sec: f32) -> bool {
-        if self.native_pal3 {
-            // Native 4322c0 attaches on issue, then checks before each later update.
-            if !self.issued {
-                self.issued = true;
-                return false;
-            }
-            if self.cur_sec >= self.idle_sec {
-                return true;
-            }
-            self.cur_sec += delta_sec;
-            false
-        } else {
-            self.cur_sec += delta_sec;
-            self.cur_sec > self.idle_sec
+        // Native 4322c0 attaches on issue, then checks before each later update.
+        if !self.issued {
+            self.issued = true;
+            return false;
         }
+        if self.cur_sec >= self.idle_sec {
+            return true;
+        }
+        self.cur_sec += delta_sec;
+        false
     }
 }
 
@@ -64,10 +53,7 @@ mod tests {
     #[test]
     fn native_idle_defers_issue_and_checks_before_updating() {
         for duration in [-0.125, 0.0, 0.125] {
-            let mut idle = SceCommandIdle {
-                native_pal3: true,
-                ..SceCommandIdle::new(duration)
-            };
+            let mut idle = SceCommandIdle::new(duration);
             assert!(!idle.advance(10.0));
             assert_eq!(idle.cur_sec, 0.0);
             if duration > 0.0 {
@@ -76,17 +62,6 @@ mod tests {
             assert!(idle.advance(10.0));
             assert_eq!(idle.cur_sec, duration.max(0.0));
         }
-    }
-
-    #[test]
-    fn legacy_idle_keeps_immediate_accumulation_and_strict_boundary() {
-        let mut idle = SceCommandIdle::new(0.125);
-        assert!(!idle.advance(0.125));
-        assert!(!idle.advance(0.0));
-        assert!(idle.advance(0.125));
-        let mut zero = SceCommandIdle::new(0.0);
-        assert!(!zero.advance(0.0));
-        assert!(zero.advance(0.125));
     }
 
     #[test]
@@ -128,10 +103,7 @@ mod tests {
                     .iter()
                     .filter(|command| command.frame == frame.frame && command.opcode == 1)
                 {
-                    let mut idle = SceCommandIdle {
-                        native_pal3: true,
-                        ..SceCommandIdle::new(f32::from_bits(command.value))
-                    };
+                    let mut idle = SceCommandIdle::new(f32::from_bits(command.value));
                     assert!(!idle.advance(delta));
                     active.push(idle);
                 }

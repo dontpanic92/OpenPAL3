@@ -4,8 +4,6 @@ mod call;
 mod caption;
 mod camera_control;
 mod camera_default;
-mod camera_move;
-mod camera_rotate;
 mod camera_set;
 mod camera_tween;
 mod climb;
@@ -52,7 +50,6 @@ mod object_not_load;
 mod open_door;
 mod pal3_fog;
 mod play_sound;
-mod quake;
 mod rnd;
 mod role_act_auto_stand;
 mod role_active;
@@ -98,8 +95,6 @@ pub use call::SceCommandCall;
 pub(crate) use caption::SceCommandCaption;
 pub use camera_control::SceCommandCameraControl;
 pub use camera_default::SceCommandCameraDefault;
-pub use camera_move::SceCommandCameraMove;
-pub use camera_rotate::SceCommandCameraRotate;
 pub use camera_set::SceCommandCameraSet;
 pub(crate) use camera_tween::SceCommandCameraTween;
 pub(crate) use climb::SceCommandClimb;
@@ -116,10 +111,6 @@ pub(crate) enum ScalarOperand {
 }
 
 pub(crate) use cmp::SceCommandNativeCmp;
-pub use cmp::{
-    SceCommandEq, SceCommandGeq, SceCommandGeq2, SceCommandGt, SceCommandLeq, SceCommandLs,
-    SceCommandNeq,
-};
 pub use combat::{SceCommandCombatBoss, SceCommandCombatSetting};
 pub use dlg::SceCommandDlg;
 pub use dlg_face::SceCommandDlgFace;
@@ -165,7 +156,6 @@ pub(crate) use object_not_load::SceCommandObjNotLoad;
 pub(crate) use open_door::SceCommandOpenDoor;
 pub use pal3_fog::SceCommandPal3Fog;
 pub use play_sound::SceCommandPlaySound;
-pub use quake::SceCommandQuake;
 pub use rnd::SceCommandRnd;
 pub use role_act_auto_stand::SceCommandRoleActAutoStand;
 pub use role_active::SceCommandRoleActive;

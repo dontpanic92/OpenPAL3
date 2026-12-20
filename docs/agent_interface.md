@@ -527,7 +527,11 @@ presentation retains its PAL3-specific assets/rules; ordinary encounters and
 unsupported graphics remain gated for both titles.
 
 Both titles now use the registered SCE scheduler; the legacy procedure-stack
-path has been removed. PAL3A's original Call16 (`0x43f186`) creates a child
+path has been removed. Native opcode decoding, local defaults, condition state,
+and role-input counting are the default for both titles; there is no opt-in
+flag or legacy decoder fallback. PAL3A's separate title flag still selects its
+additional operand and camera behavior. PAL3A's original Call16 (`0x43f186`)
+creates a child
 through `0x43addc`, and its outer scheduler (`0x43b0cb`) snapshots the registry
 count before visiting instances in order; the per-instance tick is `0x43af1b`.
 PAL3's corresponding scheduler/tick are `0x4323c0`/`0x4322c0`. Children first

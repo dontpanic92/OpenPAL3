@@ -33,41 +33,36 @@ use regex::Regex;
 
 struct AdventureInput {
     enabled: bool,
-    role_input_counter: Option<i32>,
+    role_input_counter: i32,
 }
 
 impl AdventureInput {
-    fn new(native_pal3: bool) -> Self {
+    fn new() -> Self {
         Self {
             enabled: true,
-            role_input_counter: native_pal3.then_some(1),
+            role_input_counter: 1,
         }
     }
 
     fn enabled(&self) -> bool {
-        self.enabled && self.role_input_counter.is_none_or(|count| count > 0)
+        self.enabled && self.role_input_counter > 0
     }
 
     fn role_input(&mut self, value: i32) {
-        if let Some(count) = &mut self.role_input_counter {
-            *count = if value != 0 {
-                count.wrapping_add(1)
-            } else {
-                count.wrapping_sub(1)
-            };
-            // RoleInput supersedes the legacy command override, not the
-            // counter. EOF/movie/dialog releases must not reset that counter.
-            self.enabled = true;
+        self.role_input_counter = if value != 0 {
+            self.role_input_counter.wrapping_add(1)
         } else {
-            self.enabled = value != 0;
-        }
+            self.role_input_counter.wrapping_sub(1)
+        };
+        // RoleInput supersedes transient command overrides, not the counter.
+        // EOF/movie/dialog releases must not reset that counter.
+        self.enabled = true;
     }
 }
 
 pub struct GlobalState {
     audio_engine: Rc<dyn AudioEngine>,
     persistent_state: Rc<RefCell<PersistentState>>,
-    fop_state: FopState,
     adv_input: AdventureInput,
     role_controlled: i32,
 
@@ -118,8 +113,7 @@ impl GlobalState {
         Self {
             persistent_state,
             audio_engine,
-            fop_state: FopState::new(),
-            adv_input: AdventureInput::new(asset_mgr.game().is_pal3_family()),
+            adv_input: AdventureInput::new(),
             role_controlled,
             asset_mgr,
             bgm_source,
@@ -161,9 +155,7 @@ impl GlobalState {
     }
 
     pub fn role_input_counter(&self) -> i32 {
-        self.adv_input
-            .role_input_counter
-            .unwrap_or(i32::from(self.adv_input.enabled))
+        self.adv_input.role_input_counter
     }
 
     pub fn apply_role_input(&mut self, value: i32) {
@@ -549,10 +541,6 @@ impl GlobalState {
             .map(|p| self.sound_sources.remove(p));
     }
 
-    pub fn fop_state_mut(&mut self) -> &mut FopState {
-        &mut self.fop_state
-    }
-
     pub fn update(&mut self, _delta_sec: f32) {
         if self.bgm_source.state() == AudioSourceState::Playing {
             self.bgm_source.update();
@@ -587,34 +575,24 @@ pub enum Fop {
 }
 
 pub struct FopState {
-    lhs: Option<bool>,
+    lhs: bool,
     op: Option<Fop>,
-    native_pal3: bool,
 }
 
 impl FopState {
     pub fn new() -> Self {
         Self {
-            lhs: None,
+            lhs: false,
             op: None,
-            native_pal3: false,
-        }
-    }
-
-    pub(crate) fn new_native() -> Self {
-        Self {
-            lhs: Some(false),
-            op: None,
-            native_pal3: true,
         }
     }
 
     pub fn push_value(&mut self, value: bool) {
-        self.lhs = match (&self.lhs, &self.op) {
-            (Some(lhs), Some(Fop::And)) => Some(*lhs && value),
-            (Some(lhs), Some(Fop::Or)) => Some(*lhs || value),
-            (_, Some(Fop::Keep)) => self.lhs,
-            (_, _) => Some(value),
+        self.lhs = match self.op {
+            Some(Fop::And) => self.lhs && value,
+            Some(Fop::Or) => self.lhs || value,
+            Some(Fop::Keep) => self.lhs,
+            None => value,
         }
     }
 
@@ -623,9 +601,6 @@ impl FopState {
     }
 
     pub fn reset(&mut self) {
-        if !self.native_pal3 {
-            self.lhs = None;
-        }
         self.op = None;
     }
 
@@ -634,21 +609,20 @@ impl FopState {
             0 => self.reset(),
             1 => self.set_op(Fop::And),
             2 => self.set_op(Fop::Or),
-            _ if self.native_pal3 => self.set_op(Fop::Keep),
-            _ => panic!("Fop {} not supported", op),
+            _ => self.set_op(Fop::Keep),
         }
     }
 
     pub(crate) fn clear_value(&mut self) {
-        self.lhs = Some(false);
+        self.lhs = false;
     }
 
     pub(crate) fn negate_value(&mut self) {
-        self.lhs = Some(!self.lhs.unwrap_or(false));
+        self.lhs = !self.lhs;
     }
 
     pub fn value(&self) -> Option<bool> {
-        self.lhs
+        Some(self.lhs)
     }
 }
 
@@ -771,8 +745,8 @@ END
 
     #[test]
     fn native_fop_preserves_accumulator_across_operator_changes() {
-        let mut first = FopState::new_native();
-        let mut second = FopState::new_native();
+        let mut first = FopState::new();
+        let mut second = FopState::new();
         assert_eq!(first.value(), Some(false));
         first.set_operation(2);
         first.push_value(true);
@@ -789,17 +763,6 @@ END
         first.push_value(false);
         assert_eq!(first.value(), Some(true));
         assert_eq!(second.value(), Some(false));
-    }
-
-    #[test]
-    fn legacy_fop_keeps_unset_initial_value_and_reset() {
-        let mut condition = FopState::new();
-        assert_eq!(condition.value(), None);
-        condition.set_operation(1);
-        condition.push_value(true);
-        assert_eq!(condition.value(), Some(true));
-        condition.set_operation(0);
-        assert_eq!(condition.value(), None);
     }
 
     #[test]
@@ -839,7 +802,7 @@ END
         .unwrap();
         assert!(!oracle.cases.is_empty());
         for case in oracle.cases {
-            let mut contexts = [FopState::new_native(), FopState::new_native()];
+            let mut contexts = [FopState::new(), FopState::new()];
             for step in case.steps {
                 let context = &mut contexts[step.owner];
                 match step.action {
@@ -859,7 +822,7 @@ END
 
     #[test]
     fn role_input_nesting_survives_transient_command_releases() {
-        let mut input = AdventureInput::new(true);
+        let mut input = AdventureInput::new();
         for (value, expected) in [(0, false), (0, false), (1, false), (1, true)] {
             input.role_input(value);
             assert_eq!(input.enabled(), expected);
@@ -871,17 +834,6 @@ END
         input.role_input(1);
         input.enabled = false;
         input.role_input(0);
-        assert!(input.enabled());
-    }
-
-    #[test]
-    fn role_input_keeps_legacy_boolean_behavior_outside_pal3() {
-        let mut input = AdventureInput::new(false);
-        for (value, expected) in [(0, false), (0, false), (1, true), (0, false)] {
-            input.role_input(value);
-            assert_eq!(input.enabled(), expected);
-        }
-        input.enabled = true;
         assert!(input.enabled());
     }
 
@@ -910,7 +862,7 @@ END
         for (index, case) in oracle.counters.iter().enumerate() {
             let mut input = AdventureInput {
                 enabled: true,
-                role_input_counter: Some(case.initial),
+                role_input_counter: case.initial,
             };
             for step in &case.steps {
                 if let Some(value) = step.argument {
@@ -918,7 +870,7 @@ END
                 }
                 assert_eq!(
                     input.role_input_counter,
-                    Some(step.count),
+                    step.count,
                     "counter {index}"
                 );
                 assert_eq!(input.enabled(), step.count > 0, "input {index}");

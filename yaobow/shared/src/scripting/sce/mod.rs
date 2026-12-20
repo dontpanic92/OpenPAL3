@@ -138,7 +138,6 @@ pub struct SceState {
     asset_mgr: Rc<AssetManager>,
     global_state: GlobalState,
     context: SceExecutionContext,
-    run_mode: i32,
     curtain: f32,
     pal3_fog: Option<Pal3Fog>,
     pal3_camera_stack: Vec<crate::openpal3::scene::AdventureCameraPose>,
@@ -256,8 +255,7 @@ impl SceState {
         let ext = HashMap::<String, Box<dyn Any>>::new();
         let menu_state = global_state.menu_state();
 
-        let mut context =
-            SceExecutionContext::new(sce, sce_name, options, asset_mgr.game().is_pal3_family());
+        let mut context = SceExecutionContext::new(sce, sce_name, options);
         if asset_mgr.game() == crate::GameType::PAL3A {
             context.enable_pal3a();
         }
@@ -266,7 +264,6 @@ impl SceState {
             asset_mgr: asset_mgr.clone(),
             global_state,
             context,
-            run_mode: 1,
             curtain: 1.,
             fades,
             fast_forward: false,
@@ -422,11 +419,7 @@ impl SceState {
     }
 
     pub(super) fn fop_state_mut(&mut self) -> &mut FopState {
-        if self.asset_mgr.game().is_pal3_family() {
-            self.context.current_proc_context_mut().fop_state_mut()
-        } else {
-            self.global_state.fop_state_mut()
-        }
+        self.context.current_proc_context_mut().fop_state_mut()
     }
 
     pub fn input(&self) -> Ref<'_, dyn InputEngine> {
@@ -438,19 +431,11 @@ impl SceState {
     }
 
     pub fn run_mode(&self) -> i32 {
-        if self.asset_mgr.game().is_pal3_family() {
-            self.context.run_mode()
-        } else {
-            self.run_mode
-        }
+        self.context.run_mode()
     }
 
     pub fn set_run_mode(&mut self, run_mode: i32) {
-        if self.asset_mgr.game().is_pal3_family() {
-            self.context.set_run_mode(run_mode);
-        } else {
-            self.run_mode = run_mode;
-        }
+        self.context.set_run_mode(run_mode);
     }
 
     /// Whether the agent-server fast-forward mode is active this frame.

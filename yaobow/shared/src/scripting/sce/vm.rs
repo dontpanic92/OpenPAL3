@@ -348,7 +348,6 @@ pub struct SceProcContext {
     local_vars: HashMap<i16, i32>,
     dlgsel: i32,
     timesel: i32,
-    native_pal3: bool,
     fop_state: FopState,
     run_mode: u8,
     pal3a_camera_tasks: Vec<(ComRc<IScnSceneComponent>, bool)>,
@@ -396,7 +395,7 @@ mod camera_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     fn pal3_context(inst: Vec<u8>) -> SceProcContext {
-        let mut context = SceProcContext::new_from_id(
+        SceProcContext::new_from_id(
             Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
@@ -415,9 +414,7 @@ mod camera_tests {
                 )]),
             }),
             1602,
-        );
-        context.native_pal3 = true;
-        context
+        )
     }
 
     #[test]
@@ -464,7 +461,6 @@ mod camera_tests {
             1,
         ];
         let mut context = pal3_context(words.into_iter().flat_map(u32::to_le_bytes).collect());
-        context.native_pal3 = false;
         assert_eq!(
             context.decode_next_cmd(true).unwrap().debug(),
             SceCommandCameraControl::Pal3aFocus {
@@ -592,7 +588,7 @@ mod camera_tests {
         };
         let owner = pal3_context(vec![]);
         let sce = owner.sce.clone();
-        let mut context = SceExecutionContext::new(sce.clone(), "camera".into(), None, true);
+        let mut context = SceExecutionContext::new(sce.clone(), "camera".into(), None);
         context.enable_pal3a();
         let owner = context.push_test_proc(owner);
 
@@ -694,25 +690,8 @@ impl SceProcContext {
             "Start executing SceProc {} Id {} Offset {}",
             proc.name, proc.id, proc.offset
         );
-        Self {
-            sce,
-            proc_id,
-            program_counter: 0,
-            local_vars: HashMap::new(),
-            dlgsel: 0,
-            timesel: 0,
-            native_pal3: false,
-            fop_state: FopState::new(),
-            run_mode: 1,
-            pal3a_camera_tasks: Vec::new(),
-        }
-    }
-
-    pub(super) fn enable_native_pal3(&mut self) {
-        self.native_pal3 = true;
-        self.fop_state = FopState::new_native();
         // Native 433dc0 copies scalar payload bits, including float defaults.
-        self.local_vars = self.sce.procs[&self.proc_id]
+        let local_vars = sce.procs[&proc_id]
             .local_vars
             .iter()
             .enumerate()
@@ -728,6 +707,17 @@ impl SceProcContext {
                 Some((index as i16, value))
             })
             .collect();
+        Self {
+            sce,
+            proc_id,
+            program_counter: 0,
+            local_vars,
+            dlgsel: 0,
+            timesel: 0,
+            fop_state: FopState::new(),
+            run_mode: 1,
+            pal3a_camera_tasks: Vec::new(),
+        }
     }
 
     pub fn set_local(&mut self, var: i16, value: i32) {
@@ -781,7 +771,7 @@ impl SceProcContext {
                 // Idle
                 command!(self, SceCommandIdle, length: f32)
             }
-            2 if self.native_pal3 && access_local_var & 1 != 0 => {
+            2 if access_local_var & 1 != 0 => {
                 let var = data_read::i16(self);
                 Some(Box::new(SceCommandScriptRunMode::from_variable(var)))
             }
@@ -793,12 +783,12 @@ impl SceProcContext {
                 // Goto
                 command!(self, SceCommandGoto, offset: u32)
             }
-            4 if self.native_pal3 => Some(Box::new(SceCommandFop::clear())),
+            4 => Some(Box::new(SceCommandFop::clear())),
             5 => {
                 // FOP
                 command!(self, SceCommandFop, op: i32)
             }
-            6..=11 if self.native_pal3 => {
+            6..=11 => {
                 let rhs = if access_local_var & 2 != 0 {
                     ScalarOperand::Variable(data_read::i16(self))
                 } else {
@@ -811,39 +801,11 @@ impl SceProcContext {
                 };
                 Some(Box::new(SceCommandNativeCmp::new(cmd, lhs, rhs)))
             }
-            6 => {
-                // GT
-                command!(self, SceCommandGt, var: i16, value: i32)
-            }
-            7 => {
-                // LS
-                command!(self, SceCommandLs, var: i16, value: i32)
-            }
-            8 => {
-                // EQ
-                command!(self, SceCommandEq, var: i16, value: i32)
-            }
-            9 => {
-                // NEQ
-                command!(self, SceCommandNeq, var: i16, value: i32)
-            }
-            10 => {
-                // GEQ
-                match access_local_var {
-                    1 => command!(self, SceCommandGeq, var: i16, value: i32),
-                    3 => command!(self, SceCommandGeq2, var: i16, var2: i16),
-                    _ => nop_command!(self, GeqNotSupported),
-                }
-            }
-            11 => {
-                // LEQ
-                command!(self, SceCommandLeq, var: i16, value: i32)
-            }
             12 => {
                 // TestGoto
                 command!(self, SceCommandTestGoto, offset: u32)
             }
-            13 if self.native_pal3 => {
+            13 => {
                 let flags = access_local_var as u16;
                 let source = if flags & 2 != 0 {
                     Some(data_read::i16(self))
@@ -867,10 +829,6 @@ impl SceProcContext {
                     Some(Box::new(SceCommandNop::new()))
                 }
             }
-            13 => {
-                // Let
-                command!(self, SceCommandLet, var: i16, value: i32)
-            }
             16 => {
                 //Call
                 command!(self, SceCommandCall, proc_id: u32)
@@ -879,7 +837,7 @@ impl SceProcContext {
                 // Rnd
                 command!(self, SceCommandRnd, var: i16, value: i32)
             }
-            18 if self.native_pal3 => Some(Box::new(SceCommandFop::negate())),
+            18 => Some(Box::new(SceCommandFop::negate())),
             19 => {
                 // Between
                 command!(self, SceCommandBetween, var: i16, lb: i32, rh: i32)
@@ -952,7 +910,7 @@ impl SceProcContext {
                     x, y, z,
                 ))))
             }
-            32..=35 if self.native_pal3 => {
+            32..=35 => {
                 let wait = pal3a.then(|| data_read::i32(self) > 0);
                 let easing = data_read::i32(self);
                 let duration = data_read::f32(self);
@@ -977,30 +935,6 @@ impl SceProcContext {
                 Some(Box::new(
                     SceCommandCameraTween::new(target, duration, easing).with_pal3a_wait(wait),
                 ))
-            }
-            32 => {
-                // CameraPush
-                nop_command!(self, CameraPush, f32, f32, i32)
-            }
-            33 => {
-                // CameraRotate
-                command!(self, SceCommandCameraRotate, to_rot_x: f32, to_rot_y: f32, duration: f32, _unknown: i32)
-            }
-            34 => {
-                // CameraMove
-                command!(
-                    self,
-                    SceCommandCameraMove,
-                    position_x: f32,
-                    position_y: f32,
-                    position_z: f32,
-                    unknown_1: f32,
-                    unknown_2: f32
-                )
-            }
-            35 => {
-                //CameraWag
-                nop_command!(self, CameraWag, f32, f32, f32, i32)
             }
             36 => {
                 // CameraSet
@@ -1124,7 +1058,7 @@ impl SceProcContext {
                 debug!("SceCommandRoleEmote {role} {id} wait={waiting}");
                 Some(Box::new(SceCommandRoleEmote::new(role, id, waiting)))
             }
-            74 if self.native_pal3 || pal3a => {
+            74 => {
                 let mut operand = |mask| {
                     if access_local_var & mask != 0 {
                         ScalarOperand::Variable(data_read::i16(self))
@@ -1136,7 +1070,6 @@ impl SceProcContext {
                 let object = operand(1);
                 Some(Box::new(SceCommandClimb::new(object, direction)))
             }
-            74 => nop_command!(self, Climb, i32, i32),
             76 => {
                 // DlgTime
                 command!(self, SceCommandDlgTime, text: string)
@@ -1287,17 +1220,13 @@ impl SceProcContext {
                     0,
                 )))
             }
-            118 if self.native_pal3 => {
+            118 => {
                 let amplitude = data_read::f32(self);
                 let duration = data_read::f32(self);
                 Some(Box::new(
                     SceCommandCameraTween::new(CameraTweenTarget::Quake(amplitude), duration, 0)
                         .with_pal3a_wait(pal3a.then_some(true)),
                 ))
-            }
-            118 => {
-                // Quake
-                command!(self, SceCommandQuake, duration: f32, amplitude: f32)
             }
             119 => {
                 // ShowChatRest
@@ -1600,17 +1529,13 @@ impl SceProcContext {
                 // CameraFree
                 command!(self, SceCommandCameraControl, follow: i32)
             }
-            251 if self.native_pal3 => {
+            251 => {
                 // CameraFocusObject
                 Some(Box::new(SceCommandCameraControl::FocusObject(
                     data_read::i32(self),
                 )))
             }
-            251 => {
-                // ObjectMove
-                nop_command!(self, ObjectMove, i32, f32, f32, f32, f32)
-            }
-            360 if self.native_pal3 => {
+            360 => {
                 let duration = data_read::f32(self);
                 let z = data_read::f32(self);
                 let y = data_read::f32(self);
@@ -1677,6 +1602,40 @@ mod assignment_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     #[test]
+    fn native_defaults_apply_without_opt_in_for_both_titles() {
+        for pal3a in [false, true] {
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "native".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "native".into(),
+                        local_vars: vec![crate::openpal3::loaders::sce_loader::SceLocalVar {
+                            unknown: 1,
+                            unknown_vec: 17i32.to_le_bytes().to_vec(),
+                        }],
+                        inst: vec![2, 0, 1, 0, 0, 0],
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            assert_eq!(context.get_local(0), Some(17));
+            assert_eq!(context.fop_state_mut().value(), Some(false));
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandScriptRunMode { mode: Variable(0) }"
+            );
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
     fn switch_rs_decodes_literals_and_variables_for_both_titles() {
         for pal3a in [false, true] {
             let mut inst = vec![];
@@ -1702,9 +1661,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandSwitchRs(Literal(4))",
                 "SceCommandSwitchRs(Variable(-1))",
@@ -1753,9 +1709,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandSetBigMapElement { id: Literal(7), option: Literal(2) }",
                 "SceCommandSetBigMapElement { id: Variable(4), option: Variable(-1) }",
@@ -1798,9 +1751,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandSwordSkill(Literal(-2))",
                 "SceCommandSwordSkill(Variable(-1))",
@@ -1846,9 +1796,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandMenuFeature { handbook: false, operand: Literal(-2) }",
                 "SceCommandMenuFeature { handbook: true, operand: Variable(-1) }",
@@ -1895,9 +1842,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandScreenEffect(Literal(1))",
                 "SceCommandScreenEffect(Variable(-1))",
@@ -1943,9 +1887,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandHyMode(Literal(-2))",
                 "SceCommandHyMode(Variable(-1))",
@@ -1991,9 +1932,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandWaterMagic(Literal(-2))",
                 "SceCommandWaterMagic(Variable(-1))",
@@ -2049,9 +1987,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "SceCommandWeather { snow: true, operand: Literal(-2) }",
                 "SceCommandWeather { snow: false, operand: Variable(-1) }",
@@ -2091,9 +2026,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             let command = context.decode_next_cmd(pal3a).unwrap();
             assert_eq!(command.debug(), "SceCommandXjPic");
             assert!(!command.blocks_script());
@@ -2135,9 +2067,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
                 format!(
@@ -2164,9 +2093,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
@@ -2208,9 +2134,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for (role, action) in [(2, "z04"), (-1, "z05")] {
                 let command = context.decode_next_cmd(pal3a).unwrap();
                 assert_eq!(
@@ -2248,9 +2171,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             let command = context.decode_next_cmd(pal3a).unwrap();
             assert_eq!(command.debug(), "SceCommandInitFlower");
             assert!(!command.blocks_script());
@@ -2294,9 +2214,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for id in ["Literal(-1)", "Literal(9)", "Variable(-1)"] {
                 let command = context.decode_next_cmd(pal3a).unwrap();
                 assert_eq!(command.debug(), format!("SceCommandObjNotLoad {{ id: {id} }}"));
@@ -2335,9 +2252,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             let command = context.decode_next_cmd(pal3a).unwrap();
             assert_eq!(command.debug(), "SceCommandNote { text: \"hello\" }");
             assert!(!command.blocks_script());
@@ -2371,9 +2285,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             let command = context.decode_next_cmd(pal3a).unwrap();
             assert_eq!(command.debug(), "SceCommandOpenDoor { id: 3, attached: false }");
             assert!(!command.blocks_script());
@@ -2397,9 +2308,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
@@ -2429,9 +2337,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             let command = context.decode_next_cmd(pal3a).unwrap();
             assert_eq!(command.debug(), "SceCommandSwitch2Menu");
             assert!(!command.blocks_script());
@@ -2487,9 +2392,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for (lhs, rhs) in [
                 ("Variable(0)", "Variable(1)"),
                 ("Variable(2)", "Literal(123456)"),
@@ -2516,7 +2418,6 @@ mod assignment_tests {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
         let sce = Rc::new(sce_load_from_file(&vfs, "/scene/m24/m24.sce"));
         let mut context = SceProcContext::new_from_id(sce, 1004);
-        context.enable_native_pal3();
         context.program_counter = 6424;
         assert_eq!(
             context.decode_next_cmd(false).unwrap().debug(),
@@ -2563,9 +2464,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
                 format!(
@@ -2627,9 +2525,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
         }
@@ -2659,9 +2554,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
                 "SceCommandSetRoleTexture { role: 2, texture: \"101A\" }"
@@ -2707,9 +2599,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             for expected in [
                 "Position(Vec3 { x: 1.0, y: 2.0, z: 3.0 })",
                 "Role(2)",
@@ -2745,9 +2634,6 @@ mod assignment_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
                 "Yaw(-4.37)"
@@ -2781,9 +2667,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             assert_eq!(
                 context.decode_next_cmd(pal3a).unwrap().debug(),
@@ -2842,9 +2725,6 @@ mod assignment_tests {
                     )]),
                 });
                 let mut context = SceProcContext::new_from_id(sce, 1);
-                if !pal3a {
-                    context.enable_native_pal3();
-                }
                 assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
                 assert!(context.proc_completed());
             }
@@ -2892,9 +2772,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             assert_eq!(
                 i16::from_le_bytes(
@@ -2948,9 +2825,6 @@ mod assignment_tests {
                     )]),
                 });
                 let mut context = SceProcContext::new_from_id(sce, 1);
-                if !pal3a {
-                    context.enable_native_pal3();
-                }
                 assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
                 assert!(context.proc_completed());
             }
@@ -2982,9 +2856,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), expected);
         }
@@ -3017,9 +2888,6 @@ mod assignment_tests {
                     )]),
                 });
                 let mut context = SceProcContext::new_from_id(sce, 1);
-                if !pal3a {
-                    context.enable_native_pal3();
-                }
                 let command = context.decode_next_cmd(pal3a).unwrap();
                 assert_eq!(
                     command.debug(),
@@ -3065,9 +2933,6 @@ mod assignment_tests {
                     )]),
                 });
                 let mut context = SceProcContext::new_from_id(sce, 1);
-                if !pal3a {
-                    context.enable_native_pal3();
-                }
                 let command = context.decode_next_cmd(pal3a).unwrap();
                 assert_eq!(command.debug(), expected);
                 assert!(!command.blocks_script());
@@ -3116,9 +2981,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             context.program_counter = offset;
             let current = i16::from_le_bytes(
                 context.sce.procs[&proc].inst[offset..offset + 2]
@@ -3152,9 +3014,6 @@ mod assignment_tests {
             let vfs = packfs::init_virtual_fs(&root, None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
             let mut context = SceProcContext::new_from_id(sce, proc);
-            if !pal3a {
-                context.enable_native_pal3();
-            }
             let mut found = false;
             while !context.proc_completed() {
                 let pc = context.program_counter;
@@ -3214,9 +3073,6 @@ mod assignment_tests {
             });
             for pal3a in [false, true] {
                 let mut context = SceProcContext::new_from_id(sce.clone(), 113);
-                if !pal3a {
-                    context.enable_native_pal3();
-                }
                 let cmd = context.decode_next_cmd(pal3a).unwrap();
                 assert_eq!(cmd.debug(), description);
                 assert!(cmd.blocks_script());
@@ -3296,7 +3152,6 @@ mod assignment_tests {
             )]),
         });
         let mut context = SceProcContext::new_from_id(sce, 1701);
-        context.enable_native_pal3();
         for expected in [
             "SceCommandRoleFade { role_id: 42, fade_in: false }",
             "SceCommandRoleFade { role_id: 43, fade_in: true }",
@@ -3345,7 +3200,6 @@ mod assignment_tests {
                         )]),
                     });
                     let mut context = SceProcContext::new_from_id(sce, 1701);
-                    context.enable_native_pal3();
                     let expected = SceCommandNativeCmp::new(
                         opcode,
                         lhs_ref
@@ -3406,7 +3260,6 @@ mod assignment_tests {
             )]),
         });
         let mut context = SceProcContext::new_from_id(sce, 1701);
-        context.enable_native_pal3();
         for (index, end) in [12, 22, 32, 40].into_iter().enumerate() {
             let command = context.get_next_cmd().unwrap();
             if index == 1 {
@@ -3708,7 +3561,6 @@ pub struct SceExecutionContext {
     init_sce: Rc<SceFile>,
     sce_name: String,
     options: Option<SceExecutionOptions>,
-    native_pal3: bool,
     pal3a: bool,
     next_instance_id: u64,
     instances: Vec<SceInstance>,
@@ -3724,14 +3576,12 @@ impl SceExecutionContext {
         sce: Rc<SceFile>,
         sce_name: String,
         options: Option<SceExecutionOptions>,
-        native_pal3: bool,
     ) -> Self {
         Self {
             init_sce: sce.clone(),
             sce,
             sce_name,
             options,
-            native_pal3,
             pal3a: false,
             next_instance_id: 1,
             instances: vec![],
@@ -3795,10 +3645,7 @@ impl SceExecutionContext {
             return None;
         }
         let sce = self.sce_for_proc(proc_id);
-        let mut context = SceProcContext::new_from_id(sce, proc_id);
-        if self.native_pal3 {
-            context.enable_native_pal3();
-        }
+        let context = SceProcContext::new_from_id(sce, proc_id);
         let id = ScriptInstanceId(self.next_instance_id);
         self.next_instance_id += 1;
         self.instances.push(SceInstance {
@@ -4161,7 +4008,7 @@ mod module_lifetime_tests {
     #[test]
     fn native_run_mode_follows_its_owner_and_truncates_to_a_byte() {
         let old = file(1701, "_a_1", 0);
-        let mut context = SceExecutionContext::new(old.clone(), "a".into(), None, true);
+        let mut context = SceExecutionContext::new(old.clone(), "a".into(), None);
         context.push_test_proc(SceProcContext::new_from_id(old.clone(), 1701));
         context.set_run_mode(257);
         assert_eq!(context.run_mode(), 1);
@@ -4207,9 +4054,8 @@ mod module_lifetime_tests {
                 .get_mut(&1701)
                 .unwrap()
                 .inst = case.body;
-            let mut context = SceExecutionContext::new(sce.clone(), "owner".into(), None, true);
+            let mut context = SceExecutionContext::new(sce.clone(), "owner".into(), None);
             let mut first = SceProcContext::new_from_id(sce.clone(), 1701);
-            first.enable_native_pal3();
             let expected = match case.source.as_str() {
                 "literal" => ScalarOperand::Literal(case.value),
                 "local" => ScalarOperand::Variable(0),
@@ -4257,9 +4103,8 @@ mod module_lifetime_tests {
     fn replacement_keeps_active_definition_but_changes_future_lookup() {
         for replacement_id in [1701, 1702] {
             let old = file(1701, "_a_1", 17);
-            let mut context = SceExecutionContext::new(old.clone(), "a".into(), None, true);
+            let mut context = SceExecutionContext::new(old.clone(), "a".into(), None);
             let mut active = SceProcContext::new_from_id(old.clone(), 1701);
-            active.enable_native_pal3();
             active.set_local(0, 27);
             context.push_test_proc(active);
             context.set_sce(file(replacement_id, "_b_1", 33), "b".into());
@@ -4277,8 +4122,7 @@ mod module_lifetime_tests {
                     .debug(),
                 "SceCommandScriptRunMode { mode: Literal(17) }"
             );
-            let mut fresh = SceProcContext::new_from_name(context.sce.clone(), "_b_1").unwrap();
-            fresh.enable_native_pal3();
+            let fresh = SceProcContext::new_from_name(context.sce.clone(), "_b_1").unwrap();
             assert_eq!(fresh.get_local(0), Some(33));
             context.push_test_proc(fresh);
             assert_eq!(context.current_proc_name().as_deref(), Some("_b_1"));
@@ -4347,7 +4191,6 @@ mod module_lifetime_tests {
             Some(SceExecutionOptions {
                 proc_hooks: vec![Box::new(TraceHooks(trace.clone()))],
             }),
-            true,
         );
         context.enable_pal3a();
         struct TestAudio;
@@ -4506,7 +4349,7 @@ mod module_lifetime_tests {
             )]),
         });
 
-        let mut ctx = SceExecutionContext::new(init_sce, "init".to_string(), None, true);
+        let mut ctx = SceExecutionContext::new(init_sce, "init".to_string(), None);
         ctx.set_sce(scene_sce, "q01".to_string());
         assert!(ctx.has_proc(99));
         assert!(ctx.has_proc(1001));

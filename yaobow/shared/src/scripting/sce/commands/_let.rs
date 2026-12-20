@@ -26,11 +26,9 @@ impl SceCommand for SceCommandLet {
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
-        let native_pal3 = state.asset_mgr().game().is_pal3_family();
         self.apply(
             state.context.try_current_proc_context_mut(),
             &mut state.global_state.persistent_state_mut(),
-            native_pal3,
         );
         true
     }
@@ -55,7 +53,6 @@ impl SceCommandLet {
         &self,
         local: Option<&mut SceProcContext>,
         persistent: &mut PersistentState,
-        native_pal3: bool,
     ) {
         let value = match self.value {
             AssignmentValue::Literal(value) => value,
@@ -65,7 +62,7 @@ impl SceCommandLet {
                 .and_then(|local| local.get_local(var))
                 .unwrap_or(0),
         };
-        if native_pal3 && self.var >= 0 {
+        if self.var >= 0 {
             if let Some(local) = local {
                 local.set_local(self.var, value);
             }
@@ -113,12 +110,9 @@ mod tests {
     fn scalar_defaults_and_conditions_are_owned_per_context() {
         let initial = [17, 0.125f32.to_bits() as i32, -3];
         let sce = file(&initial, &[1, 2, 4]);
-        let legacy = SceProcContext::new_from_id(sce.clone(), 1701);
-        assert_eq!(legacy.get_local(0), None);
         let mut first = SceProcContext::new_from_id(sce.clone(), 1701);
         let mut second = SceProcContext::new_from_id(sce.clone(), 1701);
-        first.enable_native_pal3();
-        second.enable_native_pal3();
+        assert_eq!(first.get_local(0), Some(17));
         first.set_local(0, -7);
         first.fop_state_mut().push_value(true);
         assert_eq!(first.fop_state_mut().value(), Some(true));
@@ -133,23 +127,22 @@ mod tests {
     }
 
     #[test]
-    fn assignments_scope_local_and_shared_values_without_changing_legacy_writes() {
+    fn assignments_scope_local_and_shared_values() {
         let mut local = SceProcContext::new_from_id(file(&[17, -3, 0], &[1, 1, 1]), 1701);
-        local.enable_native_pal3();
         let mut persistent = PersistentState::new("test".into());
         persistent.set_global(0, 999);
         persistent.set_global(-32768, 101);
-        SceCommandLet::new(0, -7).apply(Some(&mut local), &mut persistent, true);
+        SceCommandLet::new(0, -7).apply(Some(&mut local), &mut persistent);
         assert_eq!(local.get_local(0), Some(-7));
         assert_eq!(persistent.get_global(0), Some(999));
-        SceCommandLet::from_variable(1, -32768).apply(Some(&mut local), &mut persistent, true);
+        SceCommandLet::from_variable(1, -32768).apply(Some(&mut local), &mut persistent);
         assert_eq!(local.get_local(1), Some(101));
-        SceCommandLet::from_variable(-32767, 0).apply(Some(&mut local), &mut persistent, true);
+        SceCommandLet::from_variable(-32767, 0).apply(Some(&mut local), &mut persistent);
         assert_eq!(persistent.get_global(-32767), Some(-7));
-        SceCommandLet::new(0, 23).apply(Some(&mut local), &mut persistent, false);
-        assert_eq!(persistent.get_global(0), Some(23));
+        SceCommandLet::new(0, 23).apply(None, &mut persistent);
+        assert_eq!(persistent.get_global(0), Some(999));
         assert_eq!(local.get_local(0), Some(-7));
-        SceCommandLet::new(-32768, 31100).apply(None, &mut persistent, true);
+        SceCommandLet::new(-32768, 31100).apply(None, &mut persistent);
         assert_eq!(persistent.get_global(-32768), Some(31100));
     }
 
@@ -188,9 +181,7 @@ mod tests {
             assert_eq!(case.operations.len(), case.snapshots.len());
             let sce = file(&case.initial, &case.kinds);
             let mut first = SceProcContext::new_from_id(sce.clone(), 1701);
-            let mut second = SceProcContext::new_from_id(sce, 1701);
-            first.enable_native_pal3();
-            second.enable_native_pal3();
+            let second = SceProcContext::new_from_id(sce, 1701);
             let mut persistent = PersistentState::new("test".into());
             persistent.set_global(-32768, 101);
             persistent.set_global(-32767, -202);
@@ -200,7 +191,7 @@ mod tests {
                         Some(source) => SceCommandLet::from_variable(target, source),
                         None => SceCommandLet::new(target, operation.value.unwrap()),
                     };
-                    command.apply(Some(&mut first), &mut persistent, true);
+                    command.apply(Some(&mut first), &mut persistent);
                 }
                 for (index, expected) in expected.locals.iter().enumerate() {
                     assert_eq!(first.get_local(index as i16), Some(*expected));
