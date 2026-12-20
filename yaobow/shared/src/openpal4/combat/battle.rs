@@ -150,6 +150,7 @@ enum AutomaticAttack {
 enum AutomaticCastStage {
     Magic(i32, CombatTarget),
     Stunt(i32, CombatTarget),
+    Item(ItemImpact),
     Retiring,
     Continue,
 }
@@ -857,6 +858,14 @@ impl BattleSimulation {
                     let result = self.resolve_stunt(action.caster, stunt, target, &mut events);
                     self.automatic_cast_source = None;
                     Some(result)
+                }
+                AutomaticCastStage::Item(impact) => {
+                    // QuickUseProperty polls the returned EFF14 handle, but Automatic
+                    // Battle never initializes the group that could register it.
+                    self.automatic_cast_source = Some(action.caster);
+                    self.apply_item_impact(impact, false, &mut events);
+                    self.automatic_cast_source = None;
+                    Some(Ok(()))
                 }
                 AutomaticCastStage::Retiring => {
                     action.stage = AutomaticCastStage::Continue;
@@ -3278,7 +3287,13 @@ impl BattleSimulation {
             target,
             skill: prop.skill_id,
         };
-        if self.timed_actions && !self.config.quick_combat {
+        if self.config.automatic_entry && !self.config.quick_combat {
+            self.pending_automatic_cast = Some(AutomaticCast {
+                caster: actor_id,
+                side,
+                stage: AutomaticCastStage::Item(impact),
+            });
+        } else if self.timed_actions && !self.config.quick_combat {
             self.pending_item = Some(impact);
             events.push(CombatEvent::ItemStarted {
                 actor: actor_id,
@@ -7096,6 +7111,99 @@ mod tests {
         assert!(sim.combatant(3).unwrap().has_status(StatusKind::Sleep));
         assert_eq!(sim.combatant(3).unwrap().hp, 500);
         assert_eq!(sim.live_item_count(2, 5001), 0);
+    }
+
+    #[test]
+    fn automatic_item_spends_on_impact_and_retires_without_an_eft_handle() {
+        use crate::openpal4::{combat::state::ActiveStatus, gameplay::PropertyDefinition};
+
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.skills.insert(
+            8101,
+            make_skill(
+                super::super::skills::ESTT_USE,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        gameplay.properties.insert(
+            5001,
+            PropertyDefinition {
+                id: 5001,
+                name: "Bomb".into(),
+                description: String::new(),
+                detail: String::new(),
+                category: 1,
+                ai_cmd_type: 1,
+                target: 2,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: false,
+                droppable: true,
+                price: 10,
+                skill_id: 8101,
+            },
+        );
+        let gameplay = Rc::new(gameplay);
+
+        for conceal in [false, true] {
+            let mut enemy = make_combatant(1, CombatSide::Enemy, 20, 50, 20);
+            if conceal {
+                enemy.statuses.push(ActiveStatus {
+                    kind: StatusKind::Conceal,
+                    remaining_turns: 2,
+                    ..Default::default()
+                });
+            }
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                Rc::new(CombatCatalog::default()),
+                vec![make_combatant(0, CombatSide::Player, 50, 500, 20), enemy],
+                BattleConfig {
+                    automatic_entry: true,
+                    ..Default::default()
+                },
+            );
+            sim.enable_timed_actions();
+            let command = CombatCommand::Item {
+                item_id: 5001,
+                target: CombatTarget::Single(1),
+            };
+            assert!(sim.execute_command(0, command).unwrap().is_empty());
+            assert_eq!(sim.live_item_count(1, 5001), 1);
+            assert_eq!(sim.combatant(1).unwrap().hp, 50);
+
+            let impact = sim.tick(0.0);
+            assert!(
+                impact
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::ItemUsed { item_id: 5001, .. }))
+            );
+            assert!(!impact.iter().any(|e| matches!(
+                e,
+                CombatEvent::ItemTargetEffect { .. } | CombatEvent::CombatantDefeated { .. }
+            )));
+            assert_eq!(sim.live_item_count(1, 5001), 0);
+            assert_eq!(sim.combatant(1).unwrap().hp, if conceal { 50 } else { 0 });
+            assert!(sim.tick(0.0).is_empty());
+            assert!(sim.has_pending_action());
+            let completion = sim.tick(0.0);
+            assert_eq!(
+                completion.iter().any(|e| matches!(
+                    e,
+                    CombatEvent::CombatantDefeated {
+                        id: 1,
+                        by: Some(0),
+                        ..
+                    }
+                )),
+                !conceal
+            );
+            assert!(!sim.has_pending_action());
+        }
     }
 
     #[test]

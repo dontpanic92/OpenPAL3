@@ -11704,9 +11704,22 @@ retirement (`0x005653aa..0x005653ed`, `0x0056991a..0x0056995d`),
 but takes `QuickDead` first if the caster is Dying (`0x0056536d`,
 `0x005698dd`). Yaobow separates lethal HP changes from those death
 notifications. Exact settlement precedence for simultaneous caster
-and target deaths remains unverified. `QuickUseProperty` also uses a
-separate child and polls an EFT handle for completion (`0x0055c580`,
-`0x0055c590`); it does not share the magic/stunt retirement rule.
+and target deaths remains unverified.
+
+`QuickUseProperty` starts a bare `UsePropertyTask` child
+(`0x00569fe0` → `0x0055c580`). It polls its returned `EFF14` handle
+(`0x0055c590` → `0x006392e0`), but Automatic Battle cannot register
+that handle. Actor binding uses the combat group at stage `+0x1a8`
+(`0x0052e04f..0x0052e05d`), not the adventure group. Both original
+dumps bypass that group's initialization (`0x00574cab` skips
+`0x00574cd6`) and updates (`0x0057535a`, `0x0057539a`) in Automatic
+Battle. Its initialized byte starts clear (`0x0062e8e1`), so registration
+returns the invalid handle before loading the effect (`0x00630198..0x006301c7`).
+Without a target clump the bind helper returns the same sentinel even
+earlier (`0x0052e018..0x0052e02c`). Yaobow spends the item on the child
+impact scan, retires the child without an effect wait, then publishes
+knockouts on the parent continuation. A concealed anchor still consumes
+the item without applying its skill; no field or arena EFT is started.
 
 The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
