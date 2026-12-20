@@ -10,7 +10,7 @@ use std::rc::Rc;
 fn leap_needs_a_descending_support_crossing_before_landing_animation_can_unlock_walk() {
     use crate::openpal4::{
         game_context::Pal4GameContext,
-        leap::{Leap, LeapStep},
+        leap::{Leap, LeapInput, LeapStep},
     };
 
     let scene = Pal4Scene::new_empty();
@@ -33,34 +33,34 @@ fn leap_needs_a_descending_support_crossing_before_landing_animation_can_unlock_
     let start = Vec3::new(0., 3., 0.);
     let forward = Vec3::new(0., 0., 1.);
     assert!(matches!(
-        leap.step(game, 0, start, forward, 0.05, true, || false),
+        leap.step(game, 0, start, forward, 0.05, LeapInput::Held, || false),
         LeapStep::Walk
     ));
     let preview = leap.preview_ground().unwrap();
     assert_eq!([preview.x, preview.y, preview.z], [0., start.y, 100.]);
     assert!(matches!(
-        leap.step(game, 0, start, forward, 0.05, false, || false),
+        leap.step(game, 0, start, forward, 0.05, LeapInput::Release, || false),
         LeapStep::Takeoff
     ));
     assert!(leap.preview_ground().is_none());
     assert!(matches!(
-        leap.step(game, 0, start, forward, 0., false, || false),
+        leap.step(game, 0, start, forward, 0., LeapInput::Idle, || false),
         LeapStep::Hold
     ));
     let mut pos = start;
     for frame in 1..=20 {
-        match leap.step(game, 0, pos, forward, 0.05, false, || false) {
+        match leap.step(game, 0, pos, forward, 0.05, LeapInput::Idle, || false) {
             LeapStep::Airborne(to) => pos = to,
             LeapStep::Land(hit) => {
                 assert!(frame >= 18, "should not land while passing above the floor");
                 assert!((hit.y - start.y).abs() < 0.001);
                 assert!((100.0..110.0).contains(&hit.z));
                 assert!(matches!(
-                    leap.step(game, 0, hit, forward, 0.05, false, || false),
+                    leap.step(game, 0, hit, forward, 0.05, LeapInput::Idle, || false),
                     LeapStep::Hold
                 ));
                 assert!(matches!(
-                    leap.step(game, 0, hit, forward, 0.05, false, || true),
+                    leap.step(game, 0, hit, forward, 0.05, LeapInput::Idle, || true),
                     LeapStep::Walk
                 ));
                 return;

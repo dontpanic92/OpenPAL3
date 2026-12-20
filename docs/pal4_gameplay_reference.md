@@ -4817,6 +4817,11 @@ Release requires zero held count, a retained pulse and the previously
 set preview flag (`0x004226c8`). The pulse is not a one-frame key-up
 event: controlled execution of `0x00407fa0` preserved it at exactly
 100 ms after the first up sample and cleared it at 101 ms.
+OpenPAL4 samples Space before field-step admission and retains the
+release using the input clock, independent of paused gameplay time.
+An expired pulse cannot launch a prepared leap: in M03/1, releasing
+while paused and waiting 750 ms left the leader at the recorded
+position on resumption. A fresh held/released Space launched normally.
 
 The preview opens the charge widget at zero. The field actor update reads
 the current widget value before the UI tick advances it by `0.4 * dt`
@@ -4905,8 +4910,7 @@ The shipped `palobject.cpk` includes `JDumy.dff`, `jg.png`, and
 and references `MatFX\ReflectionTexture\008.png`. OpenPAL4 places and
 rotates the shipped `JDumy` mesh using the first valid static/floating
 hit within 100 units vertically. It renders the DFF's base material,
-not the retail companion reflection effect. The retained Space pulse
-is not yet modeled.
+not the retail companion reflection effect.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1

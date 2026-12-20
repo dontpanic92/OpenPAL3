@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crosscom::ComRc;
 use radiance::{comdef::IEntity, math::Vec3};
 
@@ -6,6 +8,43 @@ use super::game_context::Pal4GameContext;
 const GRAVITY: f32 = 588.;
 const CHARGE_SPEED: f32 = 0.4;
 const FALL_LIMIT: f32 = 600.;
+const RELEASE_WINDOW: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeapInput {
+    Idle,
+    Held,
+    Release,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct SpacePulse {
+    held: bool,
+    released_at: Option<Instant>,
+}
+
+impl SpacePulse {
+    pub fn sample(&mut self, held: bool, now: Instant) -> LeapInput {
+        let was_held = std::mem::replace(&mut self.held, held);
+        if held {
+            self.released_at = None;
+            LeapInput::Held
+        } else {
+            if was_held {
+                self.released_at = Some(now);
+            }
+            if self
+                .released_at
+                .is_some_and(|at| now - at <= RELEASE_WINDOW)
+            {
+                LeapInput::Release
+            } else {
+                self.released_at = None;
+                LeapInput::Idle
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Leap {
@@ -73,7 +112,7 @@ impl Leap {
         from: Vec3,
         facing: Vec3,
         dt: f32,
-        held: bool,
+        input: LeapInput,
         animation_done: impl FnOnce() -> bool,
     ) -> LeapStep {
         if !dt.is_finite() || dt <= 0. {
@@ -113,7 +152,7 @@ impl Leap {
             self.cancel_preview();
             return LeapStep::Walk;
         }
-        if held {
+        if input == LeapInput::Held {
             let charge = self.charge.get_or_insert(0.);
             let (range, _) = charge_tier(*charge);
             self.preview_ground = if facing.norm2() > 0. {
@@ -121,11 +160,9 @@ impl Leap {
             } else {
                 None
             };
-            *charge += CHARGE_SPEED * dt;
-            if *charge > 1. {
-                *charge = 0.;
-            }
-        } else if let Some(charge) = self.charge.take() {
+        } else if input == LeapInput::Release
+            && let Some(charge) = self.charge.take()
+        {
             self.preview_ground = None;
             let (range, height) = charge_tier(charge);
             if facing.norm2() == 0. {
@@ -137,6 +174,12 @@ impl Leap {
             let walls = game.leap_needs_walls(platform.as_ref(), end, height);
             self.phase = Phase::Flying(Flight::new(from, facing, range, height, walls, platform));
             return LeapStep::Takeoff;
+        }
+        if let Some(charge) = &mut self.charge {
+            *charge += CHARGE_SPEED * dt;
+            if *charge > 1. {
+                *charge = 0.;
+            }
         }
         LeapStep::Walk
     }
@@ -184,6 +227,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_pulse_survives_exactly_through_one_hundred_milliseconds() {
+        let mut pulse = SpacePulse::default();
+        let start = Instant::now();
+        let up = start + Duration::from_millis(30);
+        assert_eq!(pulse.sample(false, start), LeapInput::Idle);
+        assert_eq!(pulse.sample(true, start), LeapInput::Held);
+        assert_eq!(pulse.sample(false, up), LeapInput::Release);
+        assert_eq!(
+            pulse.sample(false, up + Duration::from_millis(100)),
+            LeapInput::Release
+        );
+        assert_eq!(
+            pulse.sample(false, up + Duration::from_millis(101)),
+            LeapInput::Idle
+        );
+    }
+
+    #[test]
+    fn a_paused_actor_can_only_launch_while_the_release_pulse_is_retained() {
+        let context = Pal4GameContext::create(radiance::scene::CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        let origin = Vec3::new(0., 20., 0.);
+        let facing = Vec3::new(1., 0., 0.);
+        for (delay, launched) in [(100, true), (101, false)] {
+            let mut pulse = SpacePulse::default();
+            let mut leap = Leap {
+                override_enabled: true,
+                ..Leap::default()
+            };
+            let start = Instant::now();
+            let up = start + Duration::from_millis(20);
+            leap.step(
+                game,
+                0,
+                origin,
+                facing,
+                0.05,
+                pulse.sample(true, start),
+                || false,
+            );
+            leap.step(game, 0, origin, facing, 0., pulse.sample(false, up), || {
+                false
+            });
+            let input = pulse.sample(false, up + Duration::from_millis(delay));
+            let step = leap.step(game, 0, origin, facing, 0.05, input, || false);
+            assert_eq!(matches!(step, LeapStep::Takeoff), launched, "{delay}ms");
+        }
+    }
+
+    #[test]
     fn retail_charge_boundaries_are_strict() {
         for boundary in [0., 0.5, 0.8, 1.] {
             assert_eq!(charge_tier(boundary), (100., 15.));
@@ -220,17 +313,17 @@ mod tests {
             ..Leap::default()
         };
         assert!(matches!(
-            leap.step(game, 0, origin, facing, 0.05, true, || false),
+            leap.step(game, 0, origin, facing, 0.05, LeapInput::Held, || false),
             LeapStep::Walk
         ));
         assert!(matches!(
-            leap.step(game, 0, origin, facing, 0.05, false, || false),
+            leap.step(game, 0, origin, facing, 0.05, LeapInput::Release, || false),
             LeapStep::Takeoff
         ));
         let mut from = origin;
         let mut fell = false;
         for _ in 0..100 {
-            match leap.step(game, 0, from, facing, 0.05, false, || false) {
+            match leap.step(game, 0, from, facing, 0.05, LeapInput::Idle, || false) {
                 LeapStep::Airborne(to) => from = to,
                 LeapStep::Fall(to) => {
                     from = to;
@@ -243,7 +336,7 @@ mod tests {
         assert!(fell);
         assert_eq!(game.take_pending_events(), ["danger"]);
         assert!(matches!(
-            leap.step(game, 0, from, facing, 0.05, false, || false),
+            leap.step(game, 0, from, facing, 0.05, LeapInput::Idle, || false),
             LeapStep::Hold
         ));
         assert!(game.take_pending_events().is_empty());

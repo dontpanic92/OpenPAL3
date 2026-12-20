@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::{cell::Cell, time::Instant};
 
 use crosscom::ComRc;
 use radiance::comdef::{ICameraControl, IComponentImpl, IEntity, IEntityExt};
@@ -10,7 +10,7 @@ use super::comdef::{
     IPal4ActorAnimationController, IPal4ActorController, IPal4ActorControllerImpl, IPal4GameContext,
 };
 use super::game_context::Pal4GameContext;
-use super::leap::LeapStep;
+use super::leap::{LeapStep, SpacePulse};
 
 const KEY_SPACE: i32 = 0;
 const KEY_A: i32 = 1;
@@ -51,6 +51,7 @@ pub(crate) struct Pal4PartyController {
     animations: [ComRc<IPal4ActorAnimationController>; 4],
     camera: ComRc<ICameraControl>,
     leap_marker: Option<ComRc<IEntity>>,
+    leap_input: Cell<SpacePulse>,
     locked: Cell<bool>,
     facing: Cell<[f32; 2]>,
     facing_seeded: Cell<bool>,
@@ -75,6 +76,7 @@ impl Pal4PartyController {
             animations,
             camera,
             leap_marker,
+            leap_input: Cell::default(),
             locked: Cell::new(true),
             facing: Cell::new([0., 1.]),
             facing_seeded: Cell::new(false),
@@ -181,6 +183,9 @@ impl IComponentImpl for Pal4PartyController {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, dt: f32) {
+        let mut pulse = self.leap_input.get();
+        let input = pulse.sample(self.input.key_down(KEY_SPACE), Instant::now());
+        self.leap_input.set(pulse);
         let Some(leader) = self.leader() else {
             self.update_leap_marker(None, 0.);
             return;
@@ -216,7 +221,7 @@ impl IComponentImpl for Pal4PartyController {
                 from,
                 facing,
                 field_dt,
-                self.input.key_down(KEY_SPACE),
+                input,
                 || anim.animation_completed(),
             );
             (step, leap.preview_ground())
