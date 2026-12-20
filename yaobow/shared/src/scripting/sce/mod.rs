@@ -194,6 +194,7 @@ pub struct SceState {
     pending_encampment: Option<i32>,
     encampment_active: bool,
     switch_loading: bool,
+    kill_flyer: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -307,11 +308,24 @@ impl SceState {
             pending_encampment: None,
             encampment_active: false,
             switch_loading: false,
+            kill_flyer: None,
         }
     }
 
     pub(crate) fn set_switch_loading(&mut self, active: bool) { self.switch_loading = active; }
     pub(crate) fn switch_loading(&self) -> bool { self.switch_loading }
+
+    pub(crate) fn set_kill_flyer(&mut self, active: bool) {
+        self.kill_flyer = active.then_some(false);
+    }
+    pub(crate) fn kill_flyer(&self) -> Option<bool> { self.kill_flyer }
+    pub(crate) fn start_kill_flyer(&mut self) {
+        if self.kill_flyer == Some(false) { self.kill_flyer = Some(true); }
+    }
+    pub(crate) fn render_kill_flyer(&self, started: bool) -> bool {
+        self.ui.with_ui_host(|ui| self.status_renderer.render_kill_flyer(ui.clone(), started))
+            .unwrap_or(false)
+    }
 
     pub fn request_hide_and_seek_entry(&mut self) {
         self.pending_hide_and_seek_entry = true;

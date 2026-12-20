@@ -1146,6 +1146,7 @@ impl SceProcContext {
                 // APPR Entry (`0x437080`)
                 command!(self, SceCommandApprEntry)
             }
+            105 if !pal3a => Some(Box::new(SceCommandKillFlyer::new())),
             106 if pal3a => {
                 let _ = data_read::i32(self);
                 Some(Box::new(SceCommandNop::new()))
@@ -1750,6 +1751,26 @@ mod assignment_tests {
             );
             assert!(context.proc_completed());
         }
+    }
+
+    #[test]
+    fn kill_flyer_opcode_105_waits_for_pal3() {
+        let mut inst = vec![];
+        inst.extend_from_slice(&105u16.to_le_bytes());
+        inst.extend_from_slice(&0u16.to_le_bytes());
+        inst.extend_from_slice(&156u16.to_le_bytes());
+        inst.extend_from_slice(&0u16.to_le_bytes());
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "flyer".into() }],
+            procs: HashMap::from([(1, SceProc { id: 1, name: "flyer".into(), local_vars: vec![], inst })]),
+        });
+        let mut context = SceProcContext::new_from_id(sce.clone(), 1);
+        let command = context.decode_next_cmd(false).unwrap();
+        assert_eq!(command.debug(), "SceCommandKillFlyer { requested: false }");
+        assert!(command.blocks_script());
+        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandXjPic");
+        assert!(context.proc_completed());
     }
 
     #[test]

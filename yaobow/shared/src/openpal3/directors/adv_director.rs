@@ -739,6 +739,14 @@ impl IDirectorImpl for AdventureDirector {
         if props.sce_vm.state().switch_loading() {
             props.sce_vm.state().render_loading(-1., effective_dt);
         }
+        if let Some(started) = props.sce_vm.state().kill_flyer() {
+            if props.sce_vm.state().render_kill_flyer(started) {
+                props.sce_vm.state_mut().start_kill_flyer();
+            }
+            if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
+                props.sce_vm.state_mut().set_kill_flyer(false);
+            }
+        }
         if props.ghost_hunt.is_none() && !was_loading && !props.sce_vm.is_loading() {
             props.sce_vm.state_mut().draw_emotes(&scenes);
             #[cfg(not(vita))]

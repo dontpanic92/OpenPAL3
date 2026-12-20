@@ -12,6 +12,25 @@ use super::ScalarOperand;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceCommandSwitchRs(pub(crate) ScalarOperand);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceCommandKillFlyer { requested: bool }
+
+impl SceCommandKillFlyer {
+    pub(crate) fn new() -> Self { Self { requested: false } }
+}
+
+impl SceCommand for SceCommandKillFlyer {
+    fn blocks_script(&self) -> bool { true }
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        if !self.requested {
+            self.requested = true;
+            state.set_kill_flyer(true);
+            return false;
+        }
+        state.kill_flyer().is_none()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SwitchAction {
     Adventure,
@@ -26,6 +45,7 @@ enum SwitchAction {
     Loading,
     NoScreen,
     Combat,
+    KillFlyer,
     Unsupported,
 }
 
@@ -54,6 +74,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::NoScreen
     } else if game == GameType::PAL3 && mode == 6 {
         SwitchAction::Combat
+    } else if game == GameType::PAL3 && mode == 9 {
+        SwitchAction::KillFlyer
     } else {
         SwitchAction::Unsupported
     }
@@ -89,7 +111,7 @@ impl SceCommandSwitchRs {
                 true
             }
             SwitchAction::NoScreen | SwitchAction::Combat => true,
-            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::KillFlyer | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -117,6 +139,11 @@ impl SceCommand for SceCommandSwitchRs {
             return true;
         }
         state.set_switch_loading(false);
+        if action(game, mode) == SwitchAction::KillFlyer {
+            if state.kill_flyer().is_none() { state.set_kill_flyer(true); }
+            return true;
+        }
+        state.set_kill_flyer(false);
         if action(game, mode) == SwitchAction::Combat {
             state.close_world_map();
             return true;
@@ -178,6 +205,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3A, 1), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 6), SwitchAction::Combat);
         assert_eq!(action(GameType::PAL3A, 6), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3, 9), SwitchAction::KillFlyer);
+        assert_eq!(action(GameType::PAL3A, 9), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);

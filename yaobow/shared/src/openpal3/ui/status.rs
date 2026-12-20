@@ -26,6 +26,7 @@ pub struct Pal3StatusRenderer {
     faces: [Option<ComRc<ISprite>>; 15],
     menu: RefCell<Menu>,
     loading: RefCell<LoadingScreen>,
+    kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -68,6 +69,7 @@ impl Pal3StatusRenderer {
             }),
             menu: RefCell::new(Menu::default()),
             loading: RefCell::new(LoadingScreen::new(&sprites)),
+            kill_flyer: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -79,6 +81,29 @@ impl Pal3StatusRenderer {
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn render_kill_flyer(&self, ui: ComRc<IUiHost>, started: bool) -> bool {
+        let Some(c) = Canvas::fitted(&ui, None) else { return false };
+        let mut cache = self.kill_flyer.borrow_mut();
+        if cache.is_none() {
+            let load = |name| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/KillFlyer/{name}.tga"));
+            if let (Some(kill), Some(pressed), Some(gold)) = (load("Kill"), load("Kill_pa"), load("Flyer_gold")) {
+                *cache = Some((kill, pressed, gold));
+            }
+        }
+        let Some((kill, pressed, gold)) = cache.as_ref() else { return false };
+        let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
+        let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
+        let over = (0. .. 64.).contains(&x) && (0. .. 58.).contains(&y);
+        c.fill([0., 0., 800., 600.], [0., 0., 0., 1.]);
+        if !started {
+            c.sprite(Some(if over { pressed } else { kill }), [0., 0., 64., 58.]);
+            for _ in 0..3 { c.sprite(Some(gold), [384., 284., 416., 316.]); }
+            return over && ui.mouse_clicked(0);
+        }
+        for _ in 0..3 { c.sprite(Some(gold), [384., 284., 416., 316.]); }
+        false
+    }
+
     fn render_composition(&self, ui: ComRc<IUiHost>, text: &str, roles: i32, selected: i32) -> i32 {
         let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.45]);

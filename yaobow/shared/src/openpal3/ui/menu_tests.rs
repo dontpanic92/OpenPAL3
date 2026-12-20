@@ -28,6 +28,37 @@ struct StatusHarness {
 }
 
 #[test]
+fn kill_flyer_native_entry_draws_gold_fly_and_start_control() {
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    native.recorder.mouse_pos.replace((400., 400.));
+    assert!(!native.renderer.render_kill_flyer(native.ui.clone(), false));
+    let art = |name: &str| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id(name)));
+    assert!(art("/basedata/basedata/SubGame/KillFlyer/Kill.tga"));
+    assert!(art("/basedata/basedata/SubGame/KillFlyer/Flyer_gold.tga"));
+    native.recorder.mouse_pos.replace((20., 20.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    native.recorder.calls.borrow_mut().clear();
+    assert!(native.renderer.render_kill_flyer(native.ui.clone(), false));
+    assert!(art("/basedata/basedata/SubGame/KillFlyer/Kill_pa.tga"));
+    native.recorder.calls.borrow_mut().clear();
+    assert!(!native.renderer.render_kill_flyer(native.ui.clone(), true));
+    assert!(!art("/basedata/basedata/SubGame/KillFlyer/Kill_pa.tga"));
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_kill_flyer_entry_artwork_exists() {
+    use mini_fs::StoreExt;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    for name in ["Kill", "Kill_pa", "Flyer_gold"] {
+        let path = format!("/basedata/basedata/SubGame/KillFlyer/{name}.tga");
+        assert!(vfs.open(&path).is_ok(), "{path}");
+    }
+}
+
+#[test]
 fn composition_picker_filters_roles_and_honors_mouse_cancel() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
