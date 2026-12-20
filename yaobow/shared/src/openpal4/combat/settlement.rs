@@ -326,13 +326,13 @@ impl BattleSettlement {
 
         // Per-role EXP calculation (`pal4_dump.exe` `0x005723d0`).
         // Native settlement checks the Automatic Battle flag. Manual Quick Combat
-        // retains Yaobow's existing reward policy.
+        // retains Yaobow's existing reward policy. The stage's ready-role pointer is
+        // cleared by its combat-over callback before settlement; KO credit is unrelated.
         let reduced_exp = sim.config.automatic_entry || sim.config.quick_combat;
         let mut exp_per_role = BTreeMap::new();
         for c in &sim.combatants {
             if c.side == CombatSide::Player {
                 if let Some(role) = c.role_slot {
-                    let is_last_hit = sim.last_hit_actor == Some(c.id);
                     let exp = settlement_exp(
                         &sim.catalog.formulas,
                         total_base_exp,
@@ -340,7 +340,6 @@ impl BattleSettlement {
                         c.alive(),
                         false,
                         reduced_exp,
-                        is_last_hit,
                     );
                     exp_per_role.insert(role, exp);
                 }
@@ -354,7 +353,6 @@ impl BattleSettlement {
                 r.hp > 0,
                 true,
                 reduced_exp,
-                false,
             );
             exp_per_role.insert(r.role_slot, exp);
         }
@@ -732,7 +730,8 @@ mod tests {
         assert_eq!(settlement.money_gained, 112); // 59 after interpolation, then 1.9x.
         assert_eq!(settlement.items_gained, vec![(3102, 1), (3103, 1)]);
         assert_eq!(settlement.grade_bonus_item, Some(3000));
-        assert_eq!(settlement.exp_per_role.get(&0), Some(&191)); // floor(190 * 1.01) last-hit
+        assert_eq!(sim.killer_actors, [0]);
+        assert_eq!(settlement.exp_per_role.get(&0), Some(&190));
         assert_eq!(sim.rng.next_u32(), 4_051_247_694);
 
         sim.rng = CombatRng::new(0);
@@ -745,7 +744,7 @@ mod tests {
         let mut ps = Pal4PersistentState::new("OpenPAL4".to_string());
         settlement.apply_to_persistent_state(&sim, &mut ps, &gameplay);
         assert_eq!(ps.money(), 112);
-        assert_eq!(ps.player(0).unwrap().experience, 191);
+        assert_eq!(ps.player(0).unwrap().experience, 190);
         assert_eq!(ps.battle_wins(), 1);
         assert_eq!(ps.battle_grade_count(0), 1);
         assert_eq!(ps.defeated_monster_count(), 1);

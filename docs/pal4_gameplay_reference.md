@@ -11914,6 +11914,20 @@ changing the manual Quick Combat or in-battle auto switches. Ask uses
 the native `CommonDialog.xml` presenter when artwork is available and
 a text-and-button fallback otherwise. The automatic settlement layout
 still needs rendered comparison with the original.
+
+The per-role EXP branch at `0x00572438` compares the role with the
+stage's ready-role pointer (`+0x40`), not with any knockout event
+source. The controller registers the settlement callback before the
+stage's ready-role clear callback (`0x005742e8`, `0x00574310`); both
+subscribe to `combat_over` at priority 1. The native insertion
+search (`0x00529350`) puts the later registration before an equal
+priority, and dispatch (`0x005625d0`) walks forward. Therefore the
+stage clear (`0x0057b920`) runs before either settlement call
+(`0x00579cff`, `0x00579f2c`). Both original builds place the clear
+before the equal-priority settlement entry and bypass formula 29
+after the pointer is cleared. Yaobow no longer awards the final
+attacker extra EXP; the knockout's source and prize credit are unchanged.
+
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap

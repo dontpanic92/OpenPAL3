@@ -191,7 +191,6 @@ pub struct BattleSimulation {
     pub combatants: Vec<Combatant>,
     pub reserve: Vec<ReserveMember>,
     pub prize_tracker: PrizeTracker,
-    pub last_hit_actor: Option<CombatantId>,
     pub killer_actors: Vec<CombatantId>,
     pub stolen_items: Vec<(i32, i32)>,
     pub stolen_money: i32,
@@ -487,7 +486,6 @@ impl BattleSimulation {
             combatants,
             reserve,
             prize_tracker: PrizeTracker::default(),
-            last_hit_actor: None,
             killer_actors: Vec::new(),
             stolen_items: Vec::new(),
             stolen_money: 0,
@@ -623,7 +621,6 @@ impl BattleSimulation {
             combatants,
             reserve: Vec::new(),
             prize_tracker: PrizeTracker::default(),
-            last_hit_actor: None,
             killer_actors: Vec::new(),
             stolen_items: Vec::new(),
             stolen_money: 0,
@@ -3795,7 +3792,6 @@ impl BattleSimulation {
         if side == CombatSide::Enemy {
             self.prize_tracker.record(PrizeCategory::MonsterDead);
             let credited_actor = attacker_id.filter(|&attacker| attacker != target_id);
-            self.last_hit_actor = credited_actor;
             if let Some(aid) = credited_actor {
                 self.killer_actors.push(aid);
             }
@@ -5904,7 +5900,6 @@ mod tests {
             }
         )));
         assert!(sim.killer_actors.is_empty());
-        assert_eq!(sim.last_hit_actor, None);
         assert!(
             !events
                 .iter()
@@ -5913,7 +5908,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_quick_end_keeps_prior_role_kill_credit_without_bonus_exp() {
+    fn automatic_quick_end_keeps_prior_role_kill_credit() {
         let mut sim = automatic_knockout_fixture(true);
         sim.tick(16.0);
         sim.tick(16.0);
@@ -5921,7 +5916,6 @@ mod tests {
         let events = sim.tick(16.0);
         assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
         assert_eq!(sim.killer_actors, [0]);
-        assert_eq!(sim.last_hit_actor, Some(0));
         let reserve_id = events
             .iter()
             .find_map(|event| match event {
@@ -5939,7 +5933,6 @@ mod tests {
                 if *id == reserve_id && *source == reserve_id
         )));
         assert_eq!(sim.killer_actors, [0]);
-        assert_eq!(sim.last_hit_actor, None);
     }
 
     fn automatic_knockout_fixture(with_reserve: bool) -> BattleSimulation {

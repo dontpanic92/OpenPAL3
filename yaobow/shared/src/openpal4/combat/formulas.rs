@@ -271,7 +271,6 @@ pub fn settlement_exp(
     alive: bool,
     is_reserve: bool,
     reduced_exp: bool,
-    is_last_hit: bool,
 ) -> i32 {
     if !alive || level >= 99 || base_exp <= 0 {
         return 0;
@@ -282,9 +281,6 @@ pub fn settlement_exp(
     }
     if reduced_exp {
         exp *= cfg.automatic_battle_exp_mult();
-    }
-    if is_last_hit {
-        exp *= 1.0 + cfg.last_hit_exp_bonus();
     }
     // `pal4_dump.exe` `0x57249c..0x5724a7` converts via `_ftol2_sse` (truncation toward zero).
     exp as i32
@@ -349,25 +345,12 @@ mod tests {
     }
 
     #[test]
-    fn exp_settlement_respects_dead_max_level_reserve_quick_and_last_hit() {
+    fn exp_settlement_respects_dead_max_level_reserve_and_reduced_exp() {
         let cfg = CombatFormulaConfig::default();
-        assert_eq!(
-            settlement_exp(&cfg, 1000, 10, false, false, false, false),
-            0
-        );
-        assert_eq!(settlement_exp(&cfg, 1000, 99, true, false, false, false), 0);
-        assert_eq!(
-            settlement_exp(&cfg, 1000, 10, true, true, false, false),
-            900
-        );
-        assert_eq!(
-            settlement_exp(&cfg, 1000, 10, true, false, true, false),
-            900
-        );
-        assert_eq!(
-            settlement_exp(&cfg, 1000, 10, true, false, false, true),
-            1010
-        );
+        assert_eq!(settlement_exp(&cfg, 1000, 10, false, false, false), 0);
+        assert_eq!(settlement_exp(&cfg, 1000, 99, true, false, false), 0);
+        assert_eq!(settlement_exp(&cfg, 1000, 10, true, true, false), 900);
+        assert_eq!(settlement_exp(&cfg, 1000, 10, true, false, true), 900);
     }
 
     #[test]

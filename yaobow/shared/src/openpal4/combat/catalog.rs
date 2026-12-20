@@ -50,7 +50,7 @@ impl Default for CombatFormulaConfig {
                 0.35,   // [26] ID 27: AoE rage attenuation
                 0.2,    // [27] ID 28: wounded rage factor
                 0.01,   // [28] ID 29: reserved
-                0.01,   // [29] ID 30: last-hit EXP bonus
+                0.01,   // [29] ID 30: ready-role EXP bonus
                 0.9,    // [30] ID 31: reserve party EXP multiplier
                 0.9,    // [31] ID 32: Automatic Battle EXP multiplier
             ],
@@ -117,9 +117,6 @@ impl CombatFormulaConfig {
     }
     pub fn aoe_rage_attenuation(&self) -> f32 {
         self.get(26)
-    }
-    pub fn last_hit_exp_bonus(&self) -> f32 {
-        self.get(29)
     }
     pub fn reserve_exp_mult(&self) -> f32 {
         self.get(30)
