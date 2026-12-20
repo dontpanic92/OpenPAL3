@@ -11560,6 +11560,15 @@ clamps valid authored lifetimes. The original strip initializer
 (`0x648860`) resolves `hook_blade_a` / `hook_blade_b` or
 `hook_blade_c` / `hook_blade_d`, depending on its endpoint selector.
 
+The weapon HEF reader (`0x0063bb68..0x0063bd18`) accepts integer or
+float records for its numeric fields. Native execution with only
+property lookup substituted confirmed tag `1.75` is accepted as 1,
+blend `0.99` is off, integer lifetime 2 becomes `2.0`, and colors
+retain the low byte of the truncated integer. Omitted color channels
+default to 255. All 25 shipped `DG` files use integer tags, blend flags
+and colors and float lifetimes; the alternate encodings are exercised
+by a synthetic regression.
+
 Equipment setup (`0x529c90`) registers the strip on the attached weapon,
 not at melee action start. The wrapper requires the A/B pair (`0x63bd87`);
 it creates an independent second ribbon if C/D also resolves (`0x63bdf9`).

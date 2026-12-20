@@ -769,30 +769,24 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
         let name = std::str::from_utf8(&bytes[off..off + name_len]).ok()?;
         off += name_len;
         match val_type {
-            1 => {
-                if off + 4 > bytes.len() {
-                    return None;
-                }
-                let v = i32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
+            1 | 2 => {
+                let raw = bytes.get(off..off + 4)?.try_into().ok()?;
                 off += 4;
+                let value = if val_type == 1 {
+                    f64::from(i32::from_le_bytes(raw))
+                } else {
+                    f64::from(f32::from_le_bytes(raw))
+                };
+                let integer = || native_ftol_i32(value);
                 match name {
-                    "Attr_StripSystem_AlphaBlend" => cfg.alpha_blend = v,
-                    "Attr_StripSystem_Color_Red" => cfg.color[0] = v as u8,
-                    "Attr_StripSystem_Color_Green" => cfg.color[1] = v as u8,
-                    "Attr_StripSystem_Color_Blue" => cfg.color[2] = v as u8,
-                    "Attr_StripSystem_Color_Alpha" => cfg.color[3] = v as u8,
-                    "Hook_Tag" => cfg.hook_tag = v,
+                    "Attr_StripSystem_AlphaBlend" => cfg.alpha_blend = integer(),
+                    "Attr_StripSystem_Color_Red" => cfg.color[0] = integer() as u8,
+                    "Attr_StripSystem_Color_Green" => cfg.color[1] = integer() as u8,
+                    "Attr_StripSystem_Color_Blue" => cfg.color[2] = integer() as u8,
+                    "Attr_StripSystem_Color_Alpha" => cfg.color[3] = integer() as u8,
+                    "Attr_StripSystem_Life" => cfg.life = value as f32,
+                    "Hook_Tag" => cfg.hook_tag = integer(),
                     _ => {}
-                }
-            }
-            2 => {
-                if off + 4 > bytes.len() {
-                    return None;
-                }
-                let v = f32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
-                off += 4;
-                if name == "Attr_StripSystem_Life" {
-                    cfg.life = v;
                 }
             }
             3 => {
@@ -6154,6 +6148,24 @@ mod tests {
         assert_eq!(parsed.life, 0.125);
         assert_eq!(parsed.texture, "HY\\DG.png");
         assert_eq!(parsed.hook_tag, 1);
+
+        let mut mixed = buf[..12].to_vec();
+        mixed.extend_from_slice(&7u32.to_le_bytes());
+        push_f32(&mut mixed, "Attr_StripSystem_AlphaBlend", 0.99);
+        push_f32(&mut mixed, "Attr_StripSystem_Color_Alpha", 100.75);
+        push_f32(&mut mixed, "Attr_StripSystem_Color_Blue", 4_294_967_808.0);
+        push_f32(&mut mixed, "Attr_StripSystem_Color_Red", -245.75);
+        push_i32(&mut mixed, "Attr_StripSystem_Life", 2);
+        push_str(&mut mixed, "Attr_StripSystem_Texture", "HY\\DG.png");
+        push_f32(&mut mixed, "Hook_Tag", 1.75);
+        let parsed = parse_hef_strip_system(&mixed).expect("valid mixed-type .hef");
+        assert_eq!(parsed.alpha_blend, 0);
+        assert_eq!(parsed.color, [11, 255, 0, 100]);
+        assert_eq!(parsed.life, 2.0);
+        assert_eq!(parsed.hook_tag, 1);
+        let tag_payload = mixed.len() - 4;
+        mixed[tag_payload..].copy_from_slice(&0.99f32.to_le_bytes());
+        assert!(parse_hef_strip_system(&mixed).is_none());
 
         for tag in [-1i32, 0, 2] {
             let mut other = buf.clone();
