@@ -1763,10 +1763,10 @@ impl Pal4Scene {
         }
     }
 
-    pub(crate) fn tick_field_effects(
+    pub(super) fn tick_field_effects(
         &self,
         dt: f32,
-        advance_bounded_objects: &mut dyn FnMut(u64),
+        advance_bounded_objects: &mut dyn FnMut(super::world_effect::FieldEffectPass),
     ) -> (Vec3, Vec3) {
         let camera_axes = |matrix: &Mat44| {
             (
@@ -1778,7 +1778,10 @@ impl Pal4Scene {
         let effects = self.field_effects.borrow();
         let (right, up) = camera_axes(view.matrix());
         let Some(effects) = effects.as_ref() else {
-            advance_bounded_objects(u64::MAX);
+            advance_bounded_objects(super::world_effect::FieldEffectPass::PollDetached);
+            advance_bounded_objects(super::world_effect::FieldEffectPass::ObjectsBefore(
+                u64::MAX,
+            ));
             return (right, up);
         };
         let mut player = effects.player.borrow_mut();

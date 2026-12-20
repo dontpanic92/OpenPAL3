@@ -11806,8 +11806,9 @@ passes and evaluates the camera before bounded GOB particle updates
 consume the shared CRT stream. A scene-wide registration sequence merges
 bounded GOB particle batches with general emitters in append order,
 including general nested emitters that re-register after startup. Bounded
-detached retirement still runs with its host's object update; this does not
-reproduce the native detached-root pass or its pointer-keyed iteration.
+detached retirement now polls after attached root updates and before
+nested tasks or object updates; the native pointer-keyed iteration
+order across all detached roots is not reproduced.
 
 The EFFECT GOB's active-state virtual (`0x0059bc00`, vtable `0x00849c14`
 slot `+0x9c`) is called during initial object setup (`0x005998d6`) and

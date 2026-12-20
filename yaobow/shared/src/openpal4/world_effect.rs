@@ -496,17 +496,13 @@ impl Instance {
         ));
     }
 
-    fn retire(&mut self, delta: f32) -> bool {
-        let (rates, remaining) = self.fade.as_mut().unwrap();
-        if !drain_frame(remaining, delta) {
-            return true;
-        }
+    fn advance_fade(&mut self, delta: f32) {
+        let (rates, _) = self.fade.as_ref().unwrap();
         for (source, rate) in self.objects.sources.iter_mut().zip(rates.iter()) {
             let mut color = source.color;
             color[3] = (color[3] as f64 - *rate as f64 * delta as f64).max(0.) as u8;
             source.color(color);
         }
-        false
     }
 }
 
@@ -1045,7 +1041,7 @@ impl DustHost {
         }
     }
 
-    fn advance_particles(&mut self, delta: f32, roots: &RefCell<ReleasedEffectRoots>) {
+    fn poll_detached(&mut self, delta: f32, roots: &RefCell<ReleasedEffectRoots>) {
         let mut i = 0;
         while i < self.draining.len() {
             let drain = &mut self.draining[i];
@@ -1054,15 +1050,20 @@ impl DustHost {
                 instance.hide();
                 self.release(instance, roots);
             } else {
-                let cylinder = &mut drain.instance.objects.cylinder;
-                if cylinder.visible {
-                    let mut color = cylinder.color;
-                    color[3] = (color[3] as f64 - drain.alpha_rate as f64 * delta as f64) as u8;
-                    cylinder.set_color(color);
-                }
-                drain.instance.advance_particles(delta);
                 i += 1;
             }
+        }
+    }
+
+    fn advance_particles(&mut self, delta: f32) {
+        for drain in &mut self.draining {
+            let cylinder = &mut drain.instance.objects.cylinder;
+            if cylinder.visible {
+                let mut color = cylinder.color;
+                color[3] = (color[3] as f64 - drain.alpha_rate as f64 * delta as f64) as u8;
+                cylinder.set_color(color);
+            }
+            drain.instance.advance_particles(delta);
         }
         if let Some(instance) = self.active.as_mut().filter(|i| !i.tasks.finished()) {
             instance.advance_particles(delta);
@@ -1348,26 +1349,23 @@ impl WallHost {
         }
     }
 
-    fn advance(
-        &mut self,
-        delta: f32,
-        owner: &ComRc<IEntity>,
-        roots: &RefCell<ReleasedEffectRoots>,
-    ) {
-        if !delta.is_finite() || delta < 0. {
-            return;
-        }
+    fn poll_detached(&mut self, delta: f32, roots: &RefCell<ReleasedEffectRoots>) {
         let mut i = 0;
         while i < self.draining.len() {
-            let (instance, frame, remaining) = &mut self.draining[i];
+            let (_, _, remaining) = &mut self.draining[i];
             if !drain_frame(remaining, delta) {
                 let (mut instance, _, _) = self.draining.remove(i);
                 instance.hide();
                 self.release(instance, roots);
             } else {
-                instance.advance(delta, *frame);
                 i += 1;
             }
+        }
+    }
+
+    fn advance(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+        for (instance, frame, _) in &mut self.draining {
+            instance.advance(delta, *frame);
         }
         if let Some(instance) = &mut self.active {
             instance.advance(delta, *owner.transform().borrow().matrix());
@@ -1414,28 +1412,39 @@ pub(crate) struct ObjectEffect {
     released_roots: Rc<RefCell<ReleasedEffectRoots>>,
 }
 
-pub(crate) fn advance_scene_effects<'a>(
+pub(super) enum FieldEffectPass {
+    PollDetached,
+    ObjectsBefore(u64),
+}
+
+pub(super) fn advance_scene_effects<'a>(
     effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
     delta: f32,
-    tick_shared: impl FnOnce(&mut dyn FnMut(u64)) -> (Vec3, Vec3),
+    tick_shared: impl FnOnce(&mut dyn FnMut(FieldEffectPass)) -> (Vec3, Vec3),
 ) {
     let mut effects: Vec<_> = effects
         .filter(|(_, effect)| !matches!(effect.kind, EffectKind::Generic(_)))
         .collect();
+    effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
     for (entity, effect) in &mut effects {
         effect.advance_tasks(delta, entity);
     }
-    effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
-    let (camera_right, camera_up) = {
-        let mut pending = effects.iter_mut().peekable();
-        tick_shared(&mut |before| {
-            while let Some((entity, effect)) =
-                pending.next_if(|(_, effect)| effect.playback_order < before)
+    let mut next = 0;
+    let (camera_right, camera_up) = tick_shared(&mut |pass| match pass {
+        FieldEffectPass::PollDetached => {
+            for (_, effect) in &mut effects {
+                effect.poll_detached(delta);
+            }
+        }
+        FieldEffectPass::ObjectsBefore(before) => {
+            while let Some((entity, effect)) = effects.get_mut(next)
+                && effect.playback_order < before
             {
                 effect.advance_objects(delta, entity);
+                next += 1;
             }
-        })
-    };
+        }
+    });
     if delta.is_finite() && delta >= 0. {
         for (_, effect) in effects {
             effect.publish_particle_meshes(camera_right, camera_up);
@@ -1686,6 +1695,7 @@ impl ObjectEffect {
         camera_up: Vec3,
     ) {
         self.advance_tasks(delta, owner);
+        self.poll_detached(delta);
         self.advance_objects(delta, owner);
         if delta.is_finite() && delta >= 0. {
             self.publish_particle_meshes(camera_right, camera_up);
@@ -1700,18 +1710,15 @@ impl ObjectEffect {
         }
     }
 
-    fn advance_objects(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+    fn poll_detached(&mut self, delta: f32) {
         if !delta.is_finite() || delta < 0. {
             return;
         }
         match &mut self.kind {
             EffectKind::Strip(host) => {
-                if let Some(instance) = &mut host.active {
-                    instance.advance(delta, *owner.transform().borrow().matrix());
-                }
                 let mut index = 0;
                 while index < host.retiring.len() {
-                    if host.retiring[index].retire(delta) {
+                    if !drain_frame(&mut host.retiring[index].fade.as_mut().unwrap().1, delta) {
                         let instance = host.retiring.remove(index);
                         instance.hide();
                         // Reuse hidden draws: queued frames retain the same backend resources.
@@ -1722,8 +1729,27 @@ impl ObjectEffect {
                     }
                 }
             }
-            EffectKind::Dust(host) => host.advance_particles(delta, &self.released_roots),
-            EffectKind::Wall(host) => host.advance(delta, owner, &self.released_roots),
+            EffectKind::Dust(host) => host.poll_detached(delta, &self.released_roots),
+            EffectKind::Wall(host) => host.poll_detached(delta, &self.released_roots),
+            EffectKind::Generic(_) => {}
+        }
+    }
+
+    fn advance_objects(&mut self, delta: f32, owner: &ComRc<IEntity>) {
+        if !delta.is_finite() || delta < 0. {
+            return;
+        }
+        match &mut self.kind {
+            EffectKind::Strip(host) => {
+                if let Some(instance) = &mut host.active {
+                    instance.advance(delta, *owner.transform().borrow().matrix());
+                }
+                for instance in &mut host.retiring {
+                    instance.advance_fade(delta);
+                }
+            }
+            EffectKind::Dust(host) => host.advance_particles(delta),
+            EffectKind::Wall(host) => host.advance(delta, owner),
             EffectKind::Generic(_) => {}
         }
     }
@@ -2718,11 +2744,12 @@ pub(super) mod tests {
                     [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
                     0.05,
                     |advance_objects| {
+                        advance_objects(FieldEffectPass::PollDetached);
                         if let Some(order) = between {
-                            advance_objects(order);
+                            advance_objects(FieldEffectPass::ObjectsBefore(order));
                             random.script_integer(0, 32768);
                         }
-                        advance_objects(u64::MAX);
+                        advance_objects(FieldEffectPass::ObjectsBefore(u64::MAX));
                         (Vec3::EAST, Vec3::UP)
                     },
                 );
@@ -2892,7 +2919,8 @@ pub(super) mod tests {
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
             |advance_objects| {
-                advance_objects(u64::MAX);
+                advance_objects(FieldEffectPass::PollDetached);
+                advance_objects(FieldEffectPass::ObjectsBefore(u64::MAX));
                 rng_after_birth.set(*random.state());
                 assert_ne!(rng_after_birth.get(), rng_before_birth);
                 assert!(
@@ -2960,7 +2988,24 @@ pub(super) mod tests {
         // A replay cannot recycle a root that has not passed the retirement poll yet.
         effect.set_active(&scene, &owner, true);
         assert_eq!(factory.0.borrow().len(), 6);
-        effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        let cache = effect.released_roots.clone();
+        let effect_cell = RefCell::new(effect);
+        let before_poll = *random.state();
+        advance_scene_effects(
+            std::iter::once((&owner, effect_cell.borrow_mut())),
+            0.05,
+            |run| {
+                assert_eq!(cache.borrow().available("H_187"), 0);
+                run(FieldEffectPass::PollDetached);
+                assert_eq!(cache.borrow().available("H_187"), 1);
+                assert!(entities.iter().all(|e| !e.visible() && !e.enabled()));
+                assert_eq!(*random.state(), before_poll);
+                run(FieldEffectPass::ObjectsBefore(u64::MAX));
+                assert_ne!(*random.state(), before_poll);
+                (Vec3::EAST, Vec3::UP)
+            },
+        );
+        let mut effect = effect_cell.into_inner();
         assert!(effect.wall().draining.is_empty());
         assert_eq!(effect.wall().idle.len(), 1);
         assert!(entities.iter().all(|e| !e.visible() && !e.enabled()));

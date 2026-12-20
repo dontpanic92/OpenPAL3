@@ -39,6 +39,7 @@ use crate::openpal4::{
         transform_vector as transform_particle_vector,
     },
     object_blend::Model as ClumpColorModel,
+    world_effect::FieldEffectPass,
 };
 
 // Native base-object tail duration at pal4_dump.exe 0x84362c (getter 0x605df0).
@@ -2425,7 +2426,7 @@ impl EftCombatPlayer {
         dt: f32,
         axes: (Vec3, Vec3),
         previous_camera: EftCameraPose,
-        advance_bounded_before: &mut dyn FnMut(u64),
+        bounded_pass: &mut dyn FnMut(FieldEffectPass),
     ) {
         self.update_frame(
             dt,
@@ -2433,7 +2434,7 @@ impl EftCombatPlayer {
             Some(previous_camera),
             wobble_ticks,
             None,
-            Some(advance_bounded_before),
+            Some(bounded_pass),
         );
     }
 
@@ -2494,7 +2495,7 @@ impl EftCombatPlayer {
         previous_camera: Option<EftCameraPose>,
         wobble_ticks: fn() -> u32,
         mut notify: Option<&mut EftNotifier<'_>>,
-        advance_bounded_before: Option<&mut dyn FnMut(u64)>,
+        mut bounded_pass: Option<&mut dyn FnMut(FieldEffectPass)>,
     ) {
         // The battle frame samples the scale before either EFT group starts its tasks.
         let dt = dt * self.time_scale;
@@ -2582,6 +2583,9 @@ impl EftCombatPlayer {
             {
                 let inst = self.active.remove(index);
                 self.release_instance(inst);
+            }
+            if let Some(run) = bounded_pass.as_deref_mut() {
+                run(FieldEffectPass::PollDetached);
             }
         }
 
@@ -2701,15 +2705,15 @@ impl EftCombatPlayer {
             }
         }
         particles.sort_by_key(|(object, ..)| object.particle_order);
-        if let Some(advance) = advance_bounded_before {
+        if let Some(run) = bounded_pass {
             for (object, spec, frame, draining) in particles {
-                advance(object.particle_order);
+                run(FieldEffectPass::ObjectsBefore(object.particle_order));
                 // Bounded emitters borrow the same CRT stream independently.
                 let mut seed = shared_random.as_ref().map(|rng| rng.state());
                 let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
                 update_emitter(object, spec, &frame, dt, draining, seed);
             }
-            advance(u64::MAX);
+            run(FieldEffectPass::ObjectsBefore(u64::MAX));
         } else {
             let mut seed = shared_random.as_ref().map(|rng| rng.state());
             let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
@@ -12824,8 +12828,10 @@ mod tests {
             up: Some(Vec3::UP),
         };
         let mut pending = Some(bounded_order);
-        player.update_field_frame(0.0, (Vec3::EAST, Vec3::UP), camera, &mut |before| {
-            if pending.is_some_and(|order| order < before) {
+        player.update_field_frame(0.0, (Vec3::EAST, Vec3::UP), camera, &mut |pass| {
+            if let FieldEffectPass::ObjectsBefore(before) = pass
+                && pending.is_some_and(|order| order < before)
+            {
                 pending = None;
                 assert_eq!(random.script_integer(0, 32768), 6334);
             }
