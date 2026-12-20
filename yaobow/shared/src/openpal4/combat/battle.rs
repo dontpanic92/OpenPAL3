@@ -148,7 +148,9 @@ enum AutomaticAttack {
 struct AutomaticKnockout {
     target: CombatantId,
     attacker: CombatantId,
-    scans_remaining: u8,
+    impact: PhysicalImpact,
+    // A reflected knockout waits for the attacking actor's continuation.
+    scans_remaining: Option<u8>,
 }
 
 /// Deterministic PAL4 ATB battle simulation core.
@@ -716,18 +718,20 @@ impl BattleSimulation {
         }
         for death in &mut self.pending_automatic_knockouts {
             // The second child requires positive elapsed time since the first retired.
-            if death.scans_remaining > 1 || delta_ms > 0.0 {
-                death.scans_remaining -= 1;
+            if let Some(scans) = &mut death.scans_remaining
+                && (*scans > 1 || (*scans == 1 && delta_ms > 0.0))
+            {
+                *scans -= 1;
             }
         }
         while let Some(death) = self
             .pending_automatic_knockouts
-            .pop_front_if(|death| death.scans_remaining == 0)
+            .pop_front_if(|death| death.scans_remaining == Some(0))
         {
             self.finish_knockout(
                 death.target,
                 Some(death.attacker),
-                Some(PhysicalImpact::Direct),
+                Some(death.impact),
                 &mut events,
             );
         }
@@ -754,6 +758,12 @@ impl BattleSimulation {
                 side,
                 target,
             }) => {
+                // QuickAttack chooses QuickDead before checking for another combo hit.
+                for death in &mut self.pending_automatic_knockouts {
+                    if death.target == actor && death.scans_remaining.is_none() {
+                        death.scans_remaining = Some(3);
+                    }
+                }
                 if !self.pending_automatic_knockouts.is_empty() {
                     self.pending_automatic_attack = Some(AutomaticAttack::Continue {
                         actor,
@@ -3367,17 +3377,18 @@ impl BattleSimulation {
         }
         if self.config.automatic_entry
             && !self.config.quick_combat
-            && attack_impact == Some(PhysicalImpact::Direct)
+            && let Some(impact @ (PhysicalImpact::Direct | PhysicalImpact::Reflected)) =
+                attack_impact
             && let Some(attacker) = attacker_id
             && attacker != target_id
         {
-            // QuickWounded/QuickFendOff hands off to QuickDead in the strike's successor pass.
-            // FireEventTask starts and retires before ShowWoundedTask publishes the death.
+            // Defender reactions hand off to QuickDead in the strike's successor pass.
             self.pending_automatic_knockouts
                 .push_back(AutomaticKnockout {
                     target: target_id,
                     attacker,
-                    scans_remaining: 3,
+                    impact,
+                    scans_remaining: (impact == PhysicalImpact::Direct).then_some(3),
                 });
         } else {
             self.finish_knockout(target_id, attacker_id, attack_impact, events);
@@ -5019,6 +5030,53 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn automatic_reflected_knockout_starts_after_the_attack_retires() {
+        let mut sim = automatic_knockout_fixture(false);
+        let hero = sim.combatant_mut(0).unwrap();
+        hero.hp = 1;
+        hero.physical_atk_range = 0;
+        hero.pending_extra_attacks = 2;
+        let enemy = sim.combatant_mut(1).unwrap();
+        enemy.hp = 100_000;
+        enemy.stats.max_hp = enemy.hp;
+        enemy.stats.react[0] = 1.0;
+
+        let impact = sim.tick(16.0);
+        assert!(impact.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged {
+                target: 0,
+                new_hp: 0,
+                attack_impact: Some(PhysicalImpact::Reflected),
+                ..
+            }
+        )));
+        assert!(
+            !impact
+                .iter()
+                .any(|e| matches!(e, CombatEvent::CombatantDefeated { .. }))
+        );
+        for _ in 0..4 {
+            assert!(sim.tick(16.0).is_empty());
+            assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+        }
+        let death = sim.tick(16.0);
+        assert!(matches!(
+            death.as_slice(),
+            [
+                CombatEvent::CombatantDefeated {
+                    id: 0,
+                    by: Some(1),
+                    attack_impact: Some(PhysicalImpact::Reflected),
+                },
+                CombatEvent::BattleEnded {
+                    outcome: BattleOutcome::Defeat
+                },
+            ]
+        ));
     }
 
     #[test]

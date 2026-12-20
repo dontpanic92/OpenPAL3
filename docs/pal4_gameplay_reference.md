@@ -11604,8 +11604,17 @@ Blocked hits use a separate `QuickFendOff` action (`0x0055744f` →
 but defers the defeat notification, reserve entry and settlement.
 The first `QuickDead` child starts and retires on separate scans; the
 second needs positive elapsed time past that retirement (`0x005ebed4`
-→ `0x005ebec9`). Timeout can still interrupt those scans. Reflected
-or triggered knockouts are not yet scheduled through native tasks.
+→ `0x005ebec9`). Timeout can still interrupt those scans.
+
+The attacker's Dying route is separate: melee reflection writes HP
+inside `cbAttackEffect` (`0x0055720e..0x00557226` /
+`0x0055735e..0x00557376`), but `QuickAttack` checks its own actor's
+state before checking for another combo hit (`0x005646b3..0x005646f2`).
+That continuation returns `QuickDead` with a `QuickEnd` successor
+(`0x00566cc0`, vtable `0x00846bb4`; `0x00567a60`, vtable
+`0x00846c94`). Yaobow starts the reflected knockout's death children
+at this continuation rather than on the strike scan. Other
+triggered or scripted HP changes still use their existing resolver.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw
