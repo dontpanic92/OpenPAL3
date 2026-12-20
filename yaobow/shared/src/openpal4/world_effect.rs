@@ -8,12 +8,9 @@ use anyhow::{Context, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::{
-    pal4::{
-        eft::EftFile,
-        gob::{
-            GobEffectProperty as Effect, GobEntry, GobFixedProperty as Fixed, GobObjectType,
-            GobProperty,
-        },
+    pal4::gob::{
+        GobEffectProperty as Effect, GobEntry, GobFixedProperty as Fixed, GobObjectType,
+        GobProperty,
     },
     utils::Pal4Node,
 };
@@ -256,11 +253,7 @@ fn metadata(entry: &GobEntry, kind: u32) -> bool {
 
 impl Definition {
     fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
-        let file = EftFile::read(
-            &loader
-                .vfs()
-                .read_to_end("/gamedata/effect/script/H_168.eft")?,
-        )?;
+        let file = loader.acquire_field_effect_script("H_168")?;
         Self::from_root(&file.root, |path| {
             let image = image::load_from_memory(&loader.vfs().read_to_end(path)?)
                 .with_context(|| format!("decode effect texture {}", path.display()))?
@@ -554,11 +547,7 @@ struct DustDefinition {
 
 impl DustDefinition {
     fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
-        let file = EftFile::read(
-            &loader
-                .vfs()
-                .read_to_end("/gamedata/effect/script/H_077.eft")?,
-        )?;
+        let file = loader.acquire_field_effect_script("H_077")?;
         Self::from_root(&file.root, |path| {
             let image = image::load_from_memory(&loader.vfs().read_to_end(path)?)
                 .with_context(|| format!("decode effect texture {}", path.display()))?
@@ -1124,11 +1113,7 @@ struct WallDefinition {
 
 impl WallDefinition {
     fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
-        let file = EftFile::read(
-            &loader
-                .vfs()
-                .read_to_end("/gamedata/effect/script/H_187.eft")?,
-        )?;
+        let file = loader.acquire_field_effect_script("H_187")?;
         Self::from_root(&file.root, |path| {
             let image = image::load_from_memory(&loader.vfs().read_to_end(path)?)
                 .with_context(|| format!("decode effect texture {}", path.display()))?
@@ -1717,6 +1702,7 @@ impl Pal4VmContext {
 #[cfg(all(test, not(vita)))]
 pub(super) mod tests {
     use super::*;
+    use fileformats::pal4::eft::EftFile;
     use radiance::{
         rendering::{
             RenderObject, RenderObjectHandle, RenderTarget, RenderingComponent, Texture,
@@ -2282,9 +2268,10 @@ pub(super) mod tests {
             .join("gamedata/effect/Effect");
         let loader = eft_fixture_loader(
             MiniFs::new(false)
-                .mount("/gamedata/effect/Effect", LocalFs::new(&path))
-                .mount("/gamedata/effect", LocalFs::new(&path)),
+                .mount("/gamedata/effect/tex", LocalFs::new(path.join("tex")))
+                .mount("/gamedata/effect/script", LocalFs::new(path.join("script"))),
         );
+        assert!(loader.load_effect_script("H_077").is_none());
         let random = loader.crt_random();
         random.set_seed_override(Some(41));
         let definition = Rc::new(DustDefinition::load(&loader).unwrap());
@@ -2377,6 +2364,27 @@ pub(super) mod tests {
                 "field teardown returns both roots"
             );
         }
+
+        let combat_first = eft_fixture_loader(
+            MiniFs::new(false)
+                .mount("/gamedata/effect/tex", LocalFs::new(path.join("tex")))
+                .mount(
+                    "/gamedata/effect/Effect/script",
+                    LocalFs::new(path.join("script")),
+                ),
+        );
+        assert!(DustDefinition::load(&combat_first).is_err());
+        let mut player = EftCombatPlayer::new();
+        assert!(player.play_camera(
+            "dust",
+            "H_077",
+            None,
+            EftCameraPlayback::NonBlocking,
+            &CoreScene::create(),
+            &combat_first,
+        ));
+        player.stop_tag("dust");
+        assert!(DustDefinition::load(&combat_first).is_ok());
     }
 
     #[test]

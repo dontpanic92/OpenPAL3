@@ -120,6 +120,8 @@ pub struct AssetLoader {
     crt_random: Rc<super::random::Pal4CrtRandom>,
     pub(super) eft_bias_random: Rc<super::random::EftBiasRandom>,
     effect_definitions: RefCell<HashMap<String, Rc<EftEffect>>>,
+    // The bounded field hosts validate the raw task graph before building their drawables.
+    field_effect_sources: RefCell<HashMap<String, Rc<EftFile>>>,
     pub(super) released_effect_roots: Rc<RefCell<super::effect_cache::ReleasedEffectRoots>>,
     combat_random: super::combat::rng::LiveCombatRandom,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
@@ -178,6 +180,7 @@ impl AssetLoader {
             crt_random: Rc::new(super::random::Pal4CrtRandom::new()),
             eft_bias_random: Rc::new(super::random::EftBiasRandom::new()),
             effect_definitions: Default::default(),
+            field_effect_sources: Default::default(),
             released_effect_roots: Default::default(),
             combat_random: super::combat::rng::LiveCombatRandom::new(),
             audio_mix: std::sync::Arc::new(crate::audio_mix::AudioMix::load()),
@@ -1177,11 +1180,36 @@ impl AssetLoader {
         if let Some(effect) = self.effect_definitions.borrow().get(&key).cloned() {
             return Some((key, effect));
         }
-        let effect = Rc::new(self.load_effect_script(effect_name)?);
+        let field_source = self.field_effect_sources.borrow().get(&key).cloned();
+        let source = match field_source {
+            Some(source) => source,
+            None => {
+                let source = Rc::new(self.read_combat_effect_script(effect_name)?);
+                if matches!(key.as_str(), "H_077" | "H_168" | "H_187") {
+                    self.field_effect_sources
+                        .borrow_mut()
+                        .insert(key.clone(), source.clone());
+                }
+                source
+            }
+        };
+        let effect = Rc::new(source.decode());
         self.effect_definitions
             .borrow_mut()
             .insert(key.clone(), effect.clone());
         Some((key, effect))
+    }
+
+    pub(super) fn acquire_field_effect_script(&self, name: &str) -> anyhow::Result<Rc<EftFile>> {
+        if let Some(source) = self.field_effect_sources.borrow().get(name).cloned() {
+            return Ok(source);
+        }
+        let path = format!("/gamedata/effect/script/{name}.eft");
+        let source = Rc::new(EftFile::read(&self.vfs.read_to_end(&path)?)?);
+        self.field_effect_sources
+            .borrow_mut()
+            .insert(name.to_owned(), source.clone());
+        Ok(source)
     }
 
     #[cfg(test)]
@@ -1192,6 +1220,10 @@ impl AssetLoader {
     }
 
     pub fn load_effect_script(&self, effect_name: &str) -> Option<EftEffect> {
+        Some(self.read_combat_effect_script(effect_name)?.decode())
+    }
+
+    fn read_combat_effect_script(&self, effect_name: &str) -> Option<EftFile> {
         let name = eft_script_name(effect_name)?;
         let candidates = [
             format!("/gamedata/effect/Effect/script/{name}.eft"),
@@ -1212,7 +1244,7 @@ impl AssetLoader {
             return None;
         }
         match EftFile::read(&bytes) {
-            Ok(eft) => Some(eft.decode()),
+            Ok(eft) => Some(eft),
             Err(err) => {
                 log::warn!("Failed to parse PAL4 effect {effect_name:?}: {err}");
                 None
