@@ -73,12 +73,33 @@ pub(super) fn set_npc_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
 }
 
 pub(super) fn npc_create(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _npc_name: i32, _behaviour_name: i32, _x_pos:f32,_y_pos:f32,_z_pos:f32);
+    as_params!(vm, npc_name: i32, model_name: i32, x: f32, y: f32, z: f32);
+    let (Some(name), Some(model)) = (
+        get_str(vm, npc_name as usize),
+        get_str(vm, model_name as usize),
+    ) else {
+        log::warn!("giNpcCreate: invalid NPC name or model string");
+        return Pal4FunctionState::Completed;
+    };
+    let context = vm.vm_context();
+    if let Err(error) =
+        context
+            .scene
+            .borrow()
+            .create_script_npc(&context.loader, &name, &model, Vec3::new(x, y, z))
+    {
+        log::warn!("giNpcCreate: could not create {name:?} from {model:?}: {error:#}");
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn npc_delete(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_npc_name:i32);
+    as_params!(vm, npc_name: i32);
+    if let Some(name) = get_str(vm, npc_name as usize) {
+        vm.vm_context_mut().delete_script_npc(&name);
+    } else {
+        log::warn!("giNpcDelete: invalid NPC name string");
+    }
     Pal4FunctionState::Completed
 }
 

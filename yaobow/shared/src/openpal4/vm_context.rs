@@ -1051,6 +1051,17 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Player(player))
     }
 
+    pub(super) fn delete_script_npc(&mut self, name: &str) {
+        let Some(npc) = self.scene.borrow_mut().delete_script_npc(name) else {
+            return;
+        };
+        self.moving_entities
+            .borrow_mut()
+            .remove(&ActorId::Npc(name.to_string()));
+        self.actor_blends
+            .retain(|blend| blend.entity.ptr_value() != npc.ptr_value());
+    }
+
     pub fn npc_to(&mut self, name: &str, target: &Vec3, run: bool) {
         let entity = self.scene.borrow().get_npc(name);
         if entity.is_none() {

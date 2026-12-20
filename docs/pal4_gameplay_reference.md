@@ -14929,11 +14929,17 @@ only hand ownership, not the existing leader visibility policy.
 
 All five `giNpcDelete` sites are in `Q06::func2027` and target
 `MN012` through `MN016`, the same five names created by that function.
-The `Q06` NPC hand attach/detach instead targets `MN001` in
-`func2002`. The original delete path also calls `0x0051c670`, but
-there is no stock hand-effect overlap demonstrated for these five
-dynamic NPCs. Their create/delete handlers remain separate work,
-as does rendered comparison.
+The model stems in creation order are `231`, `233`, `234`, `232`, and
+`487`. Native creation rejects an existing actor name, takes the given
+position with zero starting rotation, and inserts through `0x005d2e5d`
+→ `0x0051c5a0`; deletion removes through `0x005d2e9c` → `0x0051c670`
+before erasing the registry entries. Yaobow starts the first TAB clip
+before attaching the optional bottom EFT and drains the deleted actor's
+hand and bottom slots before removing its scene entity. The original
+Q06 NPC hand attach/detach targets `MN001` in `func2002`, not these five
+dynamic actors. The bottom-effect deletion test separately uses stock
+model `491` as a synthetic dynamic actor rather than claiming Q06
+exercises a bottom EFT.
 
 Costume commands drain hands when they actually reload the player
 model. The reload guard (`0x0043f9e0`) compares the requested model

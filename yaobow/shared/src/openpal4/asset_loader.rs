@@ -764,7 +764,7 @@ impl AssetLoader {
         Ok(Animation { keyframes, events })
     }
 
-    pub(super) fn load_field_monster_start_animation(
+    pub(super) fn load_actor_start_animation(
         &self,
         actor_name: &str,
     ) -> anyhow::Result<(String, Animation)> {

@@ -2220,6 +2220,51 @@ impl Pal4Scene {
         self.scene.find_entity_by_tag_and_name(TAG_NPC, name)
     }
 
+    pub(super) fn create_script_npc(
+        &self,
+        loader: &Rc<AssetLoader>,
+        name: &str,
+        model: &str,
+        position: Vec3,
+    ) -> anyhow::Result<()> {
+        if self.get_npc(name).is_some() {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            !name.is_empty() && !model.is_empty(),
+            "empty NPC name or model"
+        );
+        anyhow::ensure!(
+            position.x.is_finite() && position.y.is_finite() && position.z.is_finite(),
+            "non-finite NPC position"
+        );
+        let npc = loader.load_actor(name, model, None)?;
+        if let Some(controller) = actor_animation_controller(&npc) {
+            if let Err(error) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .initialize_dynamic_npc_animation()
+            {
+                log::warn!(
+                    "Could not load initial PAL4 dynamic NPC animation for {model:?}: {error:#}"
+                );
+            }
+        }
+        npc.transform().borrow_mut().set_position(&position);
+        npc.add_tag(TAG_NPC);
+        self.scene.add_entity(npc.clone());
+        self.start_actor_bottom_effect(&npc);
+        Ok(())
+    }
+
+    pub(super) fn delete_script_npc(&mut self, name: &str) -> Option<ComRc<IEntity>> {
+        let npc = self.get_npc(name)?;
+        self.set_script_actor_visible(&npc, false);
+        self.npc_functions.remove(name);
+        npc.remove_tag(TAG_NPC);
+        self.scene.remove_entity(&npc);
+        Some(npc)
+    }
+
     pub fn get_monster(&self, name: &str) -> Option<ComRc<IEntity>> {
         self.field_monsters
             .iter()
@@ -4445,6 +4490,91 @@ mod tests {
         scene.set_script_actor_visible(&hidden, false);
         assert!(!has_tag(&hidden_tag));
         assert!(has_tag(&visible_tag));
+    }
+
+    #[test]
+    #[ignore = "requires original Q06 actor models and 491.eft; set PAL4_ASSET_ROOT"]
+    fn script_npc_creation_and_deletion_own_the_exact_actor_and_bottom_effect() {
+        use radiance::components::mesh::skinned_mesh::ArmatureComponent;
+
+        let loader = stock_field_actor_loader();
+        let mut scene = Pal4Scene::new_empty();
+        let position = Vec3::new(12., 30., -42.);
+        for (name, model) in [
+            ("MN012", "231"),
+            ("MN013", "233"),
+            ("MN014", "234"),
+            ("MN015", "232"),
+            ("MN016", "487"),
+        ] {
+            scene
+                .create_script_npc(&loader, name, model, position)
+                .unwrap();
+            let npc = scene.get_npc(name).unwrap();
+            assert!(npc.visible() && npc.enabled());
+            assert_eq!(
+                Vec3::sub(&npc.transform().borrow().position(), &position).norm(),
+                0.
+            );
+            assert!(
+                object_armature(&npc)
+                    .unwrap()
+                    .inner::<ArmatureComponent>()
+                    .animation_length()
+                    > 0.
+            );
+            assert!(scene.delete_script_npc(name).is_some());
+            assert!(scene.get_npc(name).is_none());
+        }
+
+        let other = CoreEntity::create("cloud".into(), true);
+        scene.scene.add_entity(other.clone());
+        scene
+            .create_script_npc(&loader, "cloud", "491", position)
+            .unwrap();
+        let npc = scene.get_npc("cloud").unwrap();
+        let tag = actor_bottom_effect_tag(&npc);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let starting_frame = group.player.borrow().tag_root_frame(&tag).unwrap();
+        scene
+            .create_script_npc(&loader, "cloud", "491", Vec3::new_zeros())
+            .unwrap();
+        assert_eq!(scene.get_npc("cloud").unwrap().ptr_value(), npc.ptr_value());
+        assert_eq!(group.player.borrow().tag_root_frames(&tag).len(), 1);
+        assert!(scene.delete_script_npc("cloud").is_some());
+        assert!(scene.get_npc("cloud").is_none());
+        assert!(!group.player.borrow().has_tag(&tag));
+        assert_eq!(
+            scene
+                .scene
+                .root_entities()
+                .iter()
+                .filter(|entity| entity.name() == "cloud")
+                .map(|entity| entity.ptr_value())
+                .collect::<Vec<_>>(),
+            [other.ptr_value()]
+        );
+        npc.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new_zeros());
+        npc.update_world_transform(&Transform::new());
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("491")
+                .unwrap()
+                .floats(),
+            starting_frame.floats()
+        );
+
+        scene
+            .create_script_npc(&loader, "cloud", "491", Vec3::new_zeros())
+            .unwrap();
+        let replacement = scene.get_npc("cloud").unwrap();
+        let replacement_tag = actor_bottom_effect_tag(&replacement);
+        assert_ne!(replacement_tag, tag);
+        assert!(group.player.borrow().has_tag(&replacement_tag));
     }
 
     #[test]

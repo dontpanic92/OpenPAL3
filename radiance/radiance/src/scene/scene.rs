@@ -15,6 +15,7 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 
 enum ScenePendingChange {
     AddEntity(ComRc<IEntity>),
+    RemoveEntity(ComRc<IEntity>),
     RemoveEntitiesByName(String),
     AddComponent(Uuid, ComRc<IComponent>),
     RemoveComponent(Uuid),
@@ -100,12 +101,15 @@ impl CoreScene {
         }
     }
 
-    fn do_remove_entities_by_name_immediate(&self, name: &str) -> Vec<ComRc<IEntity>> {
+    fn remove_entities_immediate(
+        &self,
+        matches: impl Fn(&ComRc<IEntity>) -> bool,
+    ) -> Vec<ComRc<IEntity>> {
         let mut entities = vec![];
         let mut i = 0;
         while i < self.entities.borrow().len() {
             let e = self.entities.borrow()[i].clone();
-            if e.name() == name {
+            if matches(&e) {
                 entities.push(e.clone());
                 self.entities.borrow_mut().remove(i);
             } else {
@@ -158,7 +162,7 @@ impl CoreScene {
                 .enqueue(ScenePendingChange::RemoveEntitiesByName(name.to_string()));
             entities
         } else {
-            self.do_remove_entities_by_name_immediate(name)
+            self.remove_entities_immediate(|entity| entity.name() == name)
         }
     }
 
@@ -196,8 +200,11 @@ impl CoreScene {
     fn drain_pending(&self) {
         self.mutations.drain(|change| match change {
             ScenePendingChange::AddEntity(entity) => self.apply_or_queue_add_entity(entity),
+            ScenePendingChange::RemoveEntity(entity) => {
+                self.remove_entities_immediate(|root| root.ptr_value() == entity.ptr_value());
+            }
             ScenePendingChange::RemoveEntitiesByName(name) => {
-                self.do_remove_entities_by_name_immediate(&name);
+                self.remove_entities_immediate(|entity| entity.name() == name);
             }
             ScenePendingChange::AddComponent(uuid, component) => {
                 self.apply_or_queue_add_component(uuid, component);
@@ -209,6 +216,15 @@ impl CoreScene {
     }
 
     // ---- inherent counterparts of formerly-IDL accessors ----
+
+    pub fn remove_entity(&self, entity: &ComRc<IEntity>) {
+        if self.mutations.is_iterating() {
+            self.mutations
+                .enqueue(ScenePendingChange::RemoveEntity(entity.clone()));
+        } else {
+            self.remove_entities_immediate(|root| root.ptr_value() == entity.ptr_value());
+        }
+    }
 
     pub fn remove_entities_by_name(&self, name: &str) -> Vec<ComRc<IEntity>> {
         self.apply_or_queue_remove_entities_by_name(name)
@@ -289,6 +305,7 @@ impl CoreScene {
 /// Extension trait exposing `CoreScene`'s formerly-IDL accessors on a
 /// `ComRc<IScene>` handle.
 pub trait ISceneExt {
+    fn remove_entity(&self, entity: &ComRc<IEntity>);
     fn remove_entities_by_name(&self, name: &str) -> Vec<ComRc<IEntity>>;
     fn root_entities(&self) -> Vec<ComRc<IEntity>>;
     fn entities(&self) -> Vec<ComRc<IEntity>>;
@@ -351,6 +368,9 @@ pub trait ISceneExt {
 }
 
 impl ISceneExt for ComRc<IScene> {
+    fn remove_entity(&self, entity: &ComRc<IEntity>) {
+        self.inner::<CoreScene>().remove_entity(entity);
+    }
     fn remove_entities_by_name(&self, name: &str) -> Vec<ComRc<IEntity>> {
         self.inner::<CoreScene>().remove_entities_by_name(name)
     }
@@ -500,6 +520,25 @@ mod tests {
     use super::*;
     use crate::math::Vec3;
     use crate::scene::entity::CoreEntity;
+
+    #[test]
+    fn deferred_identity_removal_keeps_other_roots_with_the_same_name() {
+        let scene = CoreScene::create();
+        let original = CoreEntity::create("actor".into(), true);
+        let replacement = CoreEntity::create("actor".into(), true);
+        scene.add_entity(original.clone());
+        let core = scene.inner::<CoreScene>();
+        {
+            let _guard = core.mutations.iter_guard();
+            scene.add_entity(replacement.clone());
+            scene.remove_entity(&original);
+            assert_eq!(scene.root_entities()[0].ptr_value(), original.ptr_value());
+        }
+        core.drain_pending();
+        let roots = scene.root_entities();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].ptr_value(), replacement.ptr_value());
+    }
 
     #[test]
     fn anchored_light_follows_current_world_pose_without_replacing_scene_lighting() {

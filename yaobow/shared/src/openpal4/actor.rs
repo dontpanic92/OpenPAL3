@@ -371,7 +371,7 @@ impl Pal4ActorAnimationController {
     pub(super) fn initialize_field_monster_animation(&self) {
         let (clip, animation) = match self
             .asset_loader
-            .load_field_monster_start_animation(&self.actor_name)
+            .load_actor_start_animation(&self.actor_name)
         {
             Ok(animation) => animation,
             Err(error) => {
@@ -397,6 +397,18 @@ impl Pal4ActorAnimationController {
         self.armature
             .inner::<ArmatureComponent>()
             .publish_start_pose();
+    }
+
+    pub(super) fn initialize_dynamic_npc_animation(&self) -> anyhow::Result<()> {
+        let (_, animation) = self
+            .asset_loader
+            .load_actor_start_animation(&self.actor_name)?;
+        self.set_default(animation.keyframes, animation.events);
+        self.play_default();
+        self.armature
+            .inner::<ArmatureComponent>()
+            .publish_start_pose();
+        Ok(())
     }
 
     /// Play a custom action by name (e.g. "C03"). Mirrors `play()` but
