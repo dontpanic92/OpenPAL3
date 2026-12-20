@@ -8799,6 +8799,13 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   `giNewGame` (`0x005d2180`) tears down the old controller at `0x00423570`
   and clears both the DoT and slowdown flags through `0x004263b0`.
   OpenPAL4 clears them at the new-game callback, not just on block load.
+  The GOB reader stores binary32 `effTime`, `effDuration`, and `effHurt`
+  unchanged (`0x005a4a55`–`0x005a4ae2`), defaulting only absent values to
+  zero. An unordered clock comparison neither expires nor fires that clock.
+  Damage uses the signed low 32 bits of the truncated x87 integer result
+  (`0x0067441c`), then enforces the one-HP minimum; invalid conversion
+  supplies zero low bits. The shipped obstacle records use finite,
+  nonnegative values for all three properties.
   No type-3 entries were found in the 237 shipped obstacles; isolated
   retail probes and synthetic movement fixtures cover the path.
   Direct thrust captures the frame's complete forward basis, including its

@@ -173,11 +173,16 @@ impl ObstacleDamageState {
 /// Native obstacle damage formula (`0x426500`):
 /// removes `max(1, (int)(max_hp * 0.01 * hurt_pct))` HP and clamps leader HP to `>= 1`.
 pub(crate) fn apply_obstacle_damage(hp: &mut i32, max_hp: i32, hurt_pct: f32) -> i32 {
-    if *hp <= 1 || max_hp <= 0 || !hurt_pct.is_finite() {
+    if *hp <= 1 {
         return 0;
     }
-    // Retail multiplies by a binary32 constant without rounding the intermediate product to f32.
-    let raw = (f64::from(max_hp) * f64::from(0.01_f32) * f64::from(hurt_pct)) as i32;
+    // Retail uses the low 32 bits of the x87 i64 conversion, zero on invalid conversion.
+    let product = f64::from(max_hp) * f64::from(0.01_f32) * f64::from(hurt_pct);
+    let raw = if product.abs() < (i64::MAX as f64) {
+        (product as i64) as i32
+    } else {
+        0
+    };
     let dmg = raw.max(1);
     let before = *hp;
     *hp = (*hp - dmg).max(1);
@@ -247,11 +252,14 @@ impl ObjectObstacle {
                 .and_then(GobProperty::value_i32)
                 .unwrap_or(default)
         };
-        let param_f32 = |name, default| {
+        let float_property = |name| {
             entry
                 .get_parameter(name)
                 .or_else(|| entry.get_property(name))
                 .and_then(GobProperty::value_f32)
+        };
+        let param_f32 = |name, default| {
+            float_property(name)
                 .filter(|v| v.is_finite())
                 .unwrap_or(default)
         };
@@ -268,9 +276,9 @@ impl ObjectObstacle {
         let thrust = param_f32(Obstacle::THRUST, 0.0).max(0.0);
         let apply_direct = param_i32(Obstacle::APPLY_DIRECT, 0) != 0;
         let eff_type = param_i32(Obstacle::EFF_TYPE, 0);
-        let eff_time = param_f32(Obstacle::EFF_TIME, 0.0).max(0.0);
-        let eff_duration = param_f32(Obstacle::EFF_DURATION, 0.0).max(0.0);
-        let eff_hurt = param_f32(Obstacle::EFF_HURT, 0.0).max(0.0);
+        let eff_time = float_property(Obstacle::EFF_TIME).unwrap_or(0.0);
+        let eff_duration = float_property(Obstacle::EFF_DURATION).unwrap_or(0.0);
+        let eff_hurt = float_property(Obstacle::EFF_HURT).unwrap_or(0.0);
         let launch_name = param_str(Obstacle::LAUNCH_NAME);
         let launch_t_min = param_f32(Obstacle::LAUNCH_TMIN, 0.0);
         let launch_t_max = param_f32(Obstacle::LAUNCH_TMAX, 1.0);
@@ -1189,6 +1197,36 @@ mod tests {
 
         assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 0);
         assert_eq!(low_hp, 1);
+    }
+
+    #[test]
+    fn obstacle_damage_uses_the_low_half_of_the_retail_integer_conversion() {
+        let mut hp = 100;
+        assert_eq!(apply_obstacle_damage(&mut hp, 100, 3_000_000_000.0), 1);
+        assert_eq!(apply_obstacle_damage(&mut hp, 100, f32::INFINITY), 1);
+        assert_eq!(apply_obstacle_damage(&mut hp, 100, f32::NAN), 1);
+        assert_eq!(apply_obstacle_damage(&mut hp, 0, 10.0), 1);
+        assert_eq!(hp, 96);
+    }
+
+    #[test]
+    fn obstacle_dot_uses_authored_float_clock_values() {
+        let entry = sample_obstacle_entry(vec![
+            prop_i32(Obstacle::EFF_TYPE, 2),
+            prop_f32(Obstacle::EFF_TIME, f32::INFINITY),
+            prop_f32(Obstacle::EFF_DURATION, f32::NAN),
+            prop_f32(Obstacle::EFF_HURT, -10.0),
+        ]);
+        let effect = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner()
+            .effect;
+        assert_eq!(effect.eff_hurt, -10.0);
+        let mut state = ObstacleDamageState::default();
+        let mut hp = 100;
+        assert_eq!(state.trigger(effect, &mut hp, 100), 1);
+        assert_eq!(state.advance(60., &mut hp, 100), 0);
+        assert_eq!(state.trigger(effect, &mut hp, 100), 0);
     }
 
     #[test]
