@@ -8700,7 +8700,9 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   busy (`0x0059f065`). These are two separate scans even without a return group.
   The 51 M17 compound `16,22,6` obstacles (33 in block 1, 18 in block 3)
   use mode 1 with zero delays for all three tasks.
-  Task 16 applies the pose on startup, retires on a
+  Task 16 applies the pose on startup, preserving the current mesh scale
+  on both the outbound and generated return reset (`0x005981c0`,
+  `0x00598210`). It retires on a
   later scan, and Task 22 must then see a strictly later stored clock.
   The outbound completion scan consumes its entire motion delta, not
   passing any remainder to Task 6. Task 6 starts the return group through

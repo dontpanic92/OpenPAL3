@@ -24,7 +24,7 @@ use radiance::{
 };
 
 use super::{
-    mechanisms::{MotionTaskClock, TaskPhase},
+    mechanisms::{MotionTaskClock, TaskPhase, apply_task_start_pose},
     random::Pal4CrtRandom,
 };
 
@@ -1066,7 +1066,7 @@ fn apply_pose(entity: &ComRc<IEntity>, pos: Vec3, rot_deg: Vec3) {
         .rotate_axis_angle_local(&Vec3::UP, rot_deg.y.to_radians())
         .rotate_axis_angle_local(&Vec3::EAST, rot_deg.x.to_radians())
         .set_position(&pos);
-    entity.transform().borrow_mut().set_matrix(*pose.matrix());
+    apply_task_start_pose(entity, *pose.matrix());
 }
 
 fn advance_move_and_spin_clock(elapsed: &mut f32, duration: f32, delta: f32) -> bool {
@@ -1232,6 +1232,42 @@ mod tests {
         assert_pose(0.0, 0.0);
         assert!(!obs.running());
         assert_eq!(obs.motion_effect(), (true, None));
+    }
+
+    #[test]
+    fn obstacle_start_pose_replaces_position_and_rotation_without_resizing() {
+        let task = GobObject {
+            name: "PAL4-GOMTask-[ 0 ]".to_owned(),
+            prop_count: 3,
+            properties: vec![
+                prop_i32(Task::TYPE, 16),
+                prop_f32(Task::START_POS_Z, 10.0),
+                prop_f32(Task::START_ROT_Y, 90.0),
+            ],
+        };
+        let entry = sample_obstacle_entry(vec![GobProperty::GobPropertyObjectArray(
+            GobPropertyObjectArray(vec![task]),
+        )]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::BACK, 0.6)
+            .scale_local(&Vec3::new(0.5, 2.0, 3.0));
+
+        assert!(obstacle.start(&entity, &Pal4CrtRandom::new()));
+
+        let transform = entity.transform();
+        let transform = transform.borrow();
+        let pos = transform.position();
+        assert_eq!((pos.x, pos.y, pos.z), (0.0, 0.0, 10.0));
+        let matrix = transform.matrix();
+        assert!((matrix[2][0] + 0.5).abs() < 1e-5);
+        assert!((matrix[1][1] - 2.0).abs() < 1e-5);
+        assert!((matrix[0][2] - 3.0).abs() < 1e-5);
     }
 
     #[test]

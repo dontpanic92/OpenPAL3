@@ -916,26 +916,7 @@ impl ObjectMotion {
     }
 
     fn apply_authored_pose(&self, entity: &ComRc<IEntity>) {
-        let transform = entity.transform();
-        let mut transform = transform.borrow_mut();
-        let mut pose = self.initial_transform;
-        // Task 16 sets position/rotation, not the object's current scale.
-        for column in 0..3 {
-            let length = |matrix: &Mat44| {
-                (0..3)
-                    .map(|row| matrix[row][column].powi(2))
-                    .sum::<f32>()
-                    .sqrt()
-            };
-            let initial_scale = length(&pose);
-            if initial_scale > 0. {
-                let ratio = length(transform.matrix()) / initial_scale;
-                for row in 0..3 {
-                    pose[row][column] *= ratio;
-                }
-            }
-        }
-        transform.set_matrix(pose);
+        apply_task_start_pose(entity, self.initial_transform);
     }
 
     fn apply_pose(&self, entity: &ComRc<IEntity>) {
@@ -3082,6 +3063,28 @@ fn build_linear_program(
         automatic_pending: automatic != 0 && entry.active != 0,
         yaw,
     })
+}
+
+pub(super) fn apply_task_start_pose(entity: &ComRc<IEntity>, mut pose: Mat44) {
+    let transform = entity.transform();
+    let mut transform = transform.borrow_mut();
+    // Task 16 sets position/rotation, not the object's current scale.
+    for column in 0..3 {
+        let length = |matrix: &Mat44| {
+            (0..3)
+                .map(|row| matrix[row][column].powi(2))
+                .sum::<f32>()
+                .sqrt()
+        };
+        let initial_scale = length(&pose);
+        if initial_scale > 0. {
+            let ratio = length(transform.matrix()) / initial_scale;
+            for row in 0..3 {
+                pose[row][column] *= ratio;
+            }
+        }
+    }
+    transform.set_matrix(pose);
 }
 
 fn initial_motion_pose(
