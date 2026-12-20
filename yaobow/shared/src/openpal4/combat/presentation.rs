@@ -499,6 +499,7 @@ struct ActorVisual {
     dead: bool,
     fled: bool,
     /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
+    final_hit: Option<String>,
     death_hide_timer: f32,
 }
 
@@ -1183,6 +1184,7 @@ impl CombatPresentation {
                     weapon_effect_eft,
                     dead: !c.alive(),
                     fled: c.fled,
+                    final_hit: None,
                     death_hide_timer: 0.0,
                 },
             );
@@ -1234,8 +1236,10 @@ impl CombatPresentation {
                     // Hide defeated enemies from the previous wave and spawn the new wave's actors.
                     let pending_knockouts = self.pending_knockouts();
                     self.actors.retain(|id, actor| {
-                        let keep =
-                            actor.side != CombatSide::Enemy || pending_knockouts.contains(id);
+                        let keep = actor.side != CombatSide::Enemy
+                            || actor.final_hit.is_some()
+                            || (actor.dead && actor.death_hide_timer > 0.0)
+                            || pending_knockouts.contains(id);
                         if !keep {
                             actor.entity.set_visible(false);
                         }
@@ -2100,18 +2104,7 @@ impl CombatPresentation {
                 _ => {}
             }
         }
-        // Outgoing targets stay available as visual anchors through their knockout cue.
-        let pending_knockouts = self.pending_knockouts();
-        self.actors.retain(|id, actor| {
-            let active = sim.combatant(*id).is_some() || pending_knockouts.contains(id);
-            if !active {
-                actor.entity.set_visible(false);
-                if let Some(effect) = &actor.weapon_effect_eft {
-                    self.eft_player.stop_tag(effect.tag);
-                }
-            }
-            active
-        });
+        self.prune_departed_actors(sim);
         self.pending_hit_cues.retain(|cue| {
             cue.status_change.is_none()
                 || (self
@@ -2248,6 +2241,7 @@ impl CombatPresentation {
         let mut cleared_turned_back_side: Option<CombatSide> = None;
         let mut pending_lunge_clips = Vec::new();
         let mut arrival_pose_dt = HashMap::new();
+        let mut finished_death = false;
         for (&actor_id, actor) in &mut self.actors {
             if let Some(mut lunge) = actor.lunge.take() {
                 lunge.phase_elapsed += dt;
@@ -2420,7 +2414,9 @@ impl CombatPresentation {
                     && (actor.dead || actor.fled)
                     && actor.side == CombatSide::Enemy
                 {
+                    actor.active_model().0.set_visible(false);
                     actor.entity.set_visible(false);
+                    finished_death |= actor.dead;
                 }
             }
         }
@@ -2554,6 +2550,10 @@ impl CombatPresentation {
             self.sync_status_effects(sim, &sim.catalog);
         }
         self.poll_cast_completion();
+        self.poll_final_hits();
+        if finished_death {
+            self.prune_departed_actors(sim);
+        }
 
         // Camera update: authored `.eft` `CameraObject` tracks (`CA1..CA5` intro, `CA15..CA18`
         // command input orbit, `CA46` protect, `CA47` victory orbit, skill cinematics) drive
@@ -3497,14 +3497,12 @@ impl CombatPresentation {
     fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) -> bool {
         if cue.knockout {
             self.present_knockout(cue.target_id, sim);
-            if sim.combatant(cue.target_id).is_none()
-                && let Some(actor) = self.actors.remove(&cue.target_id)
+            if self
+                .actors
+                .get(&cue.target_id)
+                .is_some_and(|actor| actor.final_hit.is_none() && actor.death_hide_timer <= 0.0)
             {
-                actor.active_model().0.set_visible(false);
-                actor.entity.set_visible(false);
-                if let Some(effect) = actor.weapon_effect_eft {
-                    self.eft_player.stop_tag(effect.tag);
-                }
+                self.prune_departed_actors(sim);
             }
             return false;
         }
@@ -3537,6 +3535,9 @@ impl CombatPresentation {
                 && !actor.fled
             {
                 actor.dead = false;
+                if let Some(tag) = actor.final_hit.take() {
+                    self.eft_player.stop_tag(&tag);
+                }
                 actor.death_hide_timer = 0.0;
                 actor.entity.set_visible(true);
                 self.play_actor_clip(
@@ -3582,6 +3583,24 @@ impl CombatPresentation {
             .collect()
     }
 
+    fn prune_departed_actors(&mut self, sim: &BattleSimulation) {
+        let pending_knockouts = self.pending_knockouts();
+        self.actors.retain(|id, actor| {
+            let keep = sim.combatant(*id).is_some()
+                || pending_knockouts.contains(id)
+                || actor.final_hit.is_some()
+                || (actor.dead && actor.death_hide_timer > 0.0);
+            if !keep {
+                actor.active_model().0.set_visible(false);
+                actor.entity.set_visible(false);
+                if let Some(effect) = &actor.weapon_effect_eft {
+                    self.eft_player.stop_tag(effect.tag);
+                }
+            }
+            keep
+        });
+    }
+
     fn present_knockout(&mut self, id: CombatantId, sim: &BattleSimulation) {
         self.active_status_efts.retain(|&(actor_id, skill_id), _| {
             if actor_id != id {
@@ -3594,11 +3613,8 @@ impl CombatPresentation {
         let mut was_player = false;
         if let Some(actor) = self.actors.get_mut(&id) {
             actor.dead = true;
+            actor.lunge = None;
             was_player = actor.side == CombatSide::Player;
-            if !was_player {
-                // Native FadeOffTask (`0x56a91a`): 1.5s delay, then 1.0s fade.
-                actor.death_hide_timer = 2.5;
-            }
             let (clip, config) = match actor.side {
                 CombatSide::Player => ("Z12", Pal4ActorAnimationConfig::PauseOnHold),
                 CombatSide::Enemy => ("Z04", Pal4ActorAnimationConfig::OneTime),
@@ -3620,13 +3636,50 @@ impl CombatPresentation {
                 .and_then(|mid| sim.catalog.monsters.get(&mid))
                 .map(|m| m.eff_final_hit.trim())
                 .filter(|s| !s.is_empty());
-            if let (Some(effect), Some(actor)) = (effect, self.actors.get(&id)) {
-                self.eft_player
-                    .play_final_hit(effect, &actor.entity, &self.scene, &self.loader);
+            if let (Some(effect), Some(actor)) = (effect, self.actors.get_mut(&id)) {
+                let tag = format!("final_hit_{}", self.next_eft_action_id);
+                self.next_eft_action_id += 1;
+                if self.eft_player.play_final_hit(
+                    &tag,
+                    effect,
+                    actor.active_model().0,
+                    &self.scene,
+                    &self.loader,
+                ) {
+                    actor.final_hit = Some(tag);
+                    return;
+                }
             }
-            self.play_authored_eft("EFF6", id, Some(id));
-            self.play_sfx_first(&["WD01", "WD02", "WA14"]);
+            self.start_dead_effect(id);
         }
+    }
+
+    fn poll_final_hits(&mut self) {
+        let finished: Vec<_> = self
+            .actors
+            .iter_mut()
+            .filter_map(|(&id, actor)| {
+                if self.eft_player.has_tag(actor.final_hit.as_deref()?) {
+                    return None;
+                }
+                actor.final_hit = None;
+                Some(id)
+            })
+            .collect();
+        for id in finished {
+            self.start_dead_effect(id);
+        }
+    }
+
+    fn start_dead_effect(&mut self, id: CombatantId) {
+        if let Some(actor) = self.actors.get_mut(&id) {
+            // Native FadeOffTask (`0x56a91a`): 1.5s delay, then 1.0s fade.
+            actor.death_hide_timer = 2.5;
+            let anchor = actor.active_model().0.transform().borrow().position();
+            self.eft_player
+                .play("EFF6", anchor, anchor, &self.scene, &self.loader);
+        }
+        self.play_sfx_first(&["WD01", "WD02", "WA14"]);
     }
 
     /// Starts native 3-phase `RunTask(Z02 at 360 u/s) -> ActionHold(clip) -> RunBack(Z02)`
@@ -7002,13 +7055,10 @@ mod tests {
         assert!(outgoing.visible());
         pres.eft_player.pending_notifications = knockout;
         pres.update(0.0, false, &sim);
-        assert_eq!(
-            pres.eft_player.active_count(),
-            before + 2,
-            "final hit and EFF6"
-        );
-        assert!(!outgoing.visible());
-        assert!(!pres.actors.contains_key(&1));
+        assert_eq!(pres.eft_player.active_count(), before + 1, "only final hit");
+        assert!(outgoing.visible());
+        assert!(pres.actors[&1].dead);
+        assert_eq!(pres.actors[&1].death_hide_timer, 0.0);
         assert!(pres.actors[&3].entity.visible());
     }
 
@@ -7418,7 +7468,8 @@ mod tests {
 
         let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
         let loader = original_combat_effect_loader(&data);
-        for effect in ["", "CA45"] {
+        for effect in ["", "missing_test_final_hit", "CA45"] {
+            let has_final_hit = effect == "CA45";
             let def = MonsterDefinition {
                 id: 2,
                 model: "101".into(),
@@ -7448,21 +7499,45 @@ mod tests {
             assert!(sim.alive_ids(CombatSide::Enemy).is_empty());
             pres.on_events(&events, &sim, &catalog);
             assert!(pres.screen_flash.is_none());
+            assert_eq!(pres.eft_player.active_count(), 1);
+            assert_eq!(pres.actors[&1].final_hit.is_some(), has_final_hit);
             assert_eq!(
-                pres.eft_player.active_count(),
-                1 + usize::from(!effect.is_empty())
+                pres.actors[&1].death_hide_timer,
+                if has_final_hit { 0.0 } else { 2.5 }
             );
             let before = pres.elapsed;
             pres.update(0.1, false, &sim);
             assert!((pres.elapsed - before - 0.1).abs() < 1e-6);
-            if effect.is_empty() {
+            if !has_final_hit {
                 assert!(Vec3::sub(&pres.cam_target, &pres.overview_cam_target).norm() < 1e-4);
             }
             let camera_started = (0..20).any(|_| {
-                pres.eft_player.update(0.1);
+                pres.update(0.1, false, &sim);
                 pres.eft_player.active_camera.is_some()
             });
-            assert_eq!(camera_started, !effect.is_empty());
+            assert_eq!(camera_started, has_final_hit);
+            if has_final_hit {
+                let tag = pres.actors[&1].final_hit.clone().unwrap();
+                for _ in 0..35 {
+                    pres.update(0.1, false, &sim);
+                    assert!(pres.eft_player.has_tag(&tag));
+                    assert_eq!(pres.actors[&1].death_hide_timer, 0.0);
+                }
+                assert!(pres.eft_player.play_final_hit(
+                    "unrelated_final_hit",
+                    "CA45",
+                    &pres.actors[&0].entity,
+                    &pres.scene,
+                    &pres.loader,
+                ));
+                assert!((0..50).any(|_| {
+                    pres.update(0.1, false, &sim);
+                    pres.actors[&1].death_hide_timer > 0.0
+                }));
+                assert!(!pres.eft_player.has_tag(&tag));
+                assert!(pres.eft_player.has_tag("unrelated_final_hit"));
+                assert_eq!(pres.actors[&1].death_hide_timer, 2.5);
+            }
         }
     }
 
@@ -7521,9 +7596,14 @@ mod tests {
             (lunge.target_pos.x, lunge.target_pos.y, lunge.target_pos.z),
             (outgoing_pos.x, outgoing_pos.y, outgoing_pos.z)
         );
+        assert!(presentation.actors[&1].dead);
+        assert!(presentation.actors[&2].dead);
+        assert!(presentation.actors.contains_key(&3));
+        for _ in 0..26 {
+            presentation.update(0.1, false, &sim);
+        }
         assert!(!presentation.actors.contains_key(&1));
         assert!(!presentation.actors.contains_key(&2));
-        assert!(presentation.actors.contains_key(&3));
     }
 
     #[test]

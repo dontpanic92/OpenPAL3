@@ -817,7 +817,7 @@ pub(super) mod tests {
                 .borrow_mut()
                 .set_position(&Vec3::new(50.0, 5.0, 80.0));
             let mut player = EftCombatPlayer::new();
-            player.play_final_hit(name, &monster, &scene, &loader);
+            assert!(player.play_final_hit("final_hit", name, &monster, &scene, &loader));
             monster
                 .transform()
                 .borrow_mut()

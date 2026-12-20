@@ -1060,16 +1060,29 @@ impl EftCombatPlayer {
 
     pub(crate) fn play_final_hit(
         &mut self,
+        tag: &str,
         effect_name: &str,
         actor: &ComRc<IEntity>,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
-    ) {
+    ) -> bool {
         // cbFinalHitTask sets root translation and binds T1 without rotating the root.
         let anchor = actor.transform().borrow().position();
-        if self.play(effect_name, anchor, anchor, scene, loader) {
-            self.active.last_mut().unwrap().camera_target = Some(actor.clone());
+        if !self.play_internal(
+            Some(tag),
+            effect_name,
+            anchor,
+            anchor,
+            false,
+            EftLifetime::Once,
+            EftRootPlacement::Facing,
+            scene,
+            loader,
+        ) {
+            return false;
         }
+        self.active.last_mut().unwrap().camera_target = Some(actor.clone());
+        true
     }
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing

@@ -8559,7 +8559,12 @@ without an assigned effect. A nonempty assignment inserted `FinalHit`
 between `Dead` and `DeadEffect`; this branch tests monster metadata,
 not whether the monster was the last enemy. `cbFinalHitTask` starts
 the effect and waits for that effect's completion (`0x0055ac83`,
-`0x0055acd0`); it does not set a separate time scale. CA43–CA45 contain
+`0x0055acd0`); the callback compares both words of the handle. Yaobow
+waits for the exact registered root before starting EFF6 and the
+2.5-second hide timer. A missing effect starts that phase immediately.
+The defeated model stays available through the timer even after a
+reserve enters. This is still a timed hide, not the native alpha fade.
+The task does not set a separate time scale. CA43–CA45 contain
 camera tasks, while `EFF6` does not. Yaobow no longer overlays a
 generic last-knockout close-up, shake, flash, or slow-motion timer.
 
