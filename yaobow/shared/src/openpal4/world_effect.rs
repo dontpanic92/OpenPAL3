@@ -1691,6 +1691,16 @@ mod tests {
         }
     }
 
+    struct MemoryTexture(u32, u32);
+    impl Texture for MemoryTexture {
+        fn width(&self) -> u32 {
+            self.0
+        }
+        fn height(&self) -> u32 {
+            self.1
+        }
+    }
+
     #[derive(Default)]
     struct Factory(RefCell<Vec<Rc<MemoryObject>>>);
     impl ComponentFactory for Factory {
@@ -1701,11 +1711,14 @@ mod tests {
             &self,
             _: &[u8],
             _: u32,
-            _: u32,
-            _: u32,
+            width: u32,
+            height: u32,
             _: Option<imgui::TextureId>,
         ) -> (Box<dyn Texture>, imgui::TextureId) {
-            unreachable!()
+            (
+                Box::new(MemoryTexture(width, height)),
+                imgui::TextureId::new(0),
+            )
         }
         fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
             unreachable!()
@@ -2015,6 +2028,55 @@ mod tests {
                 .iter()
                 .all(|entity| !entity.visible() && !entity.enabled())
         );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_foot_effects_render_and_release_their_transient_quads() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::{
+            audio::SoftwareAudioEngine,
+            input::{Axis, AxisState, InputEngine, Key, KeyState},
+            scene::ISceneExt,
+        };
+
+        struct UnusedInput;
+        impl InputEngine for UnusedInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                unreachable!()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                unreachable!()
+            }
+        }
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let factory = Rc::new(Factory::default());
+        let loader = AssetLoader::new(
+            factory.clone(),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            Rc::new(RefCell::new(UnusedInput)),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new_field(scene.clone());
+        let origin = Vec3::new(50., 5., 100.);
+        for name in ["foot_0", "foot_1", "foot_2", "foot_2"] {
+            assert!(player.play_non_blocking(name, origin, origin, &scene, &loader));
+            assert!(player.renders_3d_quads(), "{name}");
+            assert!(!player.has_blocking_effect());
+            let mut shown = false;
+            for _ in 0..180 {
+                player.update(1. / 60.);
+                shown |= scene.root_entities().iter().any(|quad| quad.visible());
+            }
+            assert!(shown, "{name}");
+            assert_eq!(player.active_count(), 0, "{name}");
+            assert!(
+                scene.root_entities().is_empty(),
+                "{name} leaked scene quads"
+            );
+        }
     }
 
     #[test]

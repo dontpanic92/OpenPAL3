@@ -3,9 +3,11 @@ use std::{
     rc::Rc,
 };
 
+use crosscom::ComRc;
 use radiance::{
     audio::{AudioMemorySource, AudioSourceState, Codec},
-    math::Transform,
+    comdef::{IEntity, IEntityExt},
+    math::{Mat44, Transform, Vec3},
 };
 
 use super::asset_loader::AssetLoader;
@@ -49,8 +51,90 @@ impl FloorSurface {
     }
 }
 
+fn foot_effect(sound: &str) -> Option<&'static str> {
+    match sound {
+        "WF011" | "WF013" | "WF015" | "WF017" => Some("foot_2"),
+        "WF023" | "WF041" | "WF037" => Some("foot_1"),
+        "WF021" | "WF039" => Some("foot_0"),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct ObstacleFootClock(f32);
+
+impl ObstacleFootClock {
+    fn submit(&mut self, delta: f32, surface: Option<&str>) -> Option<&'static str> {
+        self.0 += delta;
+        if self.0 < 0.2 {
+            return None;
+        }
+        let surface = surface?;
+        self.0 = 0.;
+        foot_effect(surface)
+    }
+}
+
+type HookTransforms = Vec<Rc<RefCell<Transform>>>;
+
+fn bottom_hook(actor: &ComRc<IEntity>) -> Option<HookTransforms> {
+    fn find(entity: &ComRc<IEntity>, path: &mut HookTransforms) -> bool {
+        path.push(entity.transform());
+        if entity.name().eq_ignore_ascii_case("hook_ef_bottom")
+            || entity.children().iter().any(|child| find(child, path))
+        {
+            return true;
+        }
+        path.pop();
+        false
+    }
+    let mut path = vec![actor.transform()];
+    actor
+        .children()
+        .iter()
+        .any(|child| find(child, &mut path))
+        .then_some(path)
+}
+
+#[derive(Default)]
+pub(super) struct FieldFootVisuals {
+    obstacle_clock: ObstacleFootClock,
+    hooks: [Option<HookTransforms>; 4],
+    pending: Vec<(&'static str, Vec3)>,
+}
+
+impl FieldFootVisuals {
+    pub(super) fn bind_actor(&mut self, index: usize, actor: &ComRc<IEntity>) {
+        self.hooks[index] = bottom_hook(actor);
+    }
+
+    fn queue(&mut self, actor: usize, effect: &'static str) {
+        let Some(path) = &self.hooks[actor] else {
+            return;
+        };
+        let mut frame = Mat44::new_identity();
+        for transform in path {
+            frame.multiply(transform.borrow().matrix());
+        }
+        // Snapshot the hook before the next force or pose can move the actor.
+        self.pending
+            .push((effect, Transform::from_matrix(frame).position()));
+    }
+
+    pub(super) fn submit_obstacle(&mut self, actor: usize, delta: f32, surface: &FloorSurface) {
+        if let Some(effect) = self.obstacle_clock.submit(delta, surface.sound()) {
+            self.queue(actor, effect);
+        }
+    }
+
+    pub(super) fn take_pending(&mut self) -> Vec<(&'static str, Vec3)> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
 pub(super) struct FieldFootsteps {
     surface: Rc<RefCell<FloorSurface>>,
+    visuals: Rc<RefCell<FieldFootVisuals>>,
     transform: Rc<RefCell<Transform>>,
     leader: Rc<Cell<usize>>,
     actor_index: usize,
@@ -60,12 +144,14 @@ pub(super) struct FieldFootsteps {
 impl FieldFootsteps {
     pub(super) fn new(
         surface: Rc<RefCell<FloorSurface>>,
+        visuals: Rc<RefCell<FieldFootVisuals>>,
         transform: Rc<RefCell<Transform>>,
         leader: Rc<Cell<usize>>,
         actor_index: usize,
     ) -> Self {
         Self {
             surface,
+            visuals,
             transform,
             leader,
             actor_index,
@@ -80,6 +166,13 @@ impl FieldFootsteps {
         let Some(sound) = self.surface.borrow().sound() else {
             return;
         };
+        self.play_sound(sound, marker, loader);
+        if let Some(effect) = foot_effect(sound) {
+            self.visuals.borrow_mut().queue(self.actor_index, effect);
+        }
+    }
+
+    fn play_sound(&mut self, sound: &str, marker: &str, loader: &AssetLoader) {
         let data = match loader.load_sound(sound, "wav") {
             Ok(data) => data,
             Err(error) => {
@@ -110,6 +203,17 @@ impl FieldFootsteps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obstacle_foot_clock_retains_empty_surface_time_but_discards_overshoot() {
+        let mut clock = ObstacleFootClock::default();
+        assert_eq!(clock.submit(0.35, None), None);
+        assert_eq!(clock.submit(0.01, Some("WF021")), Some("foot_0"));
+        assert_eq!(clock.submit(0.19, Some("WF023")), None);
+        assert_eq!(clock.submit(0.02, Some("WF019")), None);
+        assert_eq!(clock.submit(0.02, Some("WF023")), None);
+        assert_eq!(clock.submit(0.2, Some("WF023")), Some("foot_1"));
+    }
 
     #[test]
     fn exact_rgb_majority_selects_sound_independently_of_alpha() {
@@ -183,8 +287,10 @@ mod tests {
             .get_component(IPal4ActorAnimationController::uuid())
             .unwrap();
         let controller = animation.inner::<Pal4ActorAnimationController>();
+        game.foot_visuals.borrow_mut().bind_actor(0, &actor);
         controller.set_field_footsteps(FieldFootsteps::new(
             game.floor_surface.clone(),
+            game.foot_visuals.clone(),
             actor.transform(),
             game.leader_index(),
             0,
@@ -219,6 +325,7 @@ mod tests {
             let before_marker = marker.tick - 0.001;
             armature.on_updating(before_marker - elapsed);
             audio.mixer().render_stereo_f32(&mut pcm);
+            assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
             assert!(
                 pcm.iter().all(|&sample| sample == 0.),
                 "no step before marker"
@@ -226,6 +333,10 @@ mod tests {
             armature.on_updating(0.002);
             elapsed = before_marker + 0.002;
             audio.mixer().render_stereo_f32(&mut pcm);
+            let visuals = game.foot_visuals.borrow_mut().take_pending();
+            assert_eq!(visuals.len(), 1, "{marker:?}");
+            assert_eq!(visuals[0].0, "foot_2");
+            assert!((visuals[0].1.x - position.x).abs() < 15.);
             assert!(
                 pcm.iter().any(|&sample| sample.abs() > 0.001),
                 "{expected_sound}"

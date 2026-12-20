@@ -9,7 +9,7 @@ use std::{
 };
 
 use crosscom::ComRc;
-use radiance::comdef::{IEntity, IScene};
+use radiance::comdef::{IEntity, IEntityExt, IScene};
 use radiance::components::collision::CollisionWorldComponent;
 use radiance::math::Vec3;
 use radiance::scene::ISceneExt;
@@ -17,7 +17,7 @@ use radiance::utils::ray_casting::RayCaster;
 
 use super::camera_collision::{CameraAxes, CameraCollision, FollowCameraCollision};
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
-use super::floor_audio::FloorSurface;
+use super::floor_audio::{FieldFootVisuals, FloorSurface};
 use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, floating_floor_hit, ground_hit};
 
 const MOVEMENT_PROBE_RADIUS: f32 = 18.;
@@ -41,6 +41,7 @@ pub struct Pal4GameContext {
     camera_tick_delta: Cell<Option<f32>>,
     field_tick_delta: Cell<Option<f32>>,
     pub(super) floor_surface: Rc<RefCell<FloorSurface>>,
+    pub(super) foot_visuals: Rc<RefCell<FieldFootVisuals>>,
 }
 
 pub(super) enum MovementEvfKind {
@@ -80,6 +81,7 @@ impl Pal4GameContext {
             camera_tick_delta: Cell::new(None),
             field_tick_delta: Cell::new(None),
             floor_surface: Rc::default(),
+            foot_visuals: Rc::default(),
         })
     }
 
@@ -412,12 +414,24 @@ impl Pal4GameContext {
         self.refresh_floor_support(leader, point, 0.53)
     }
 
-    pub(super) fn obstacle_destination(
+    pub(super) fn submit_obstacle_force(
         &self,
         leader: usize,
-        from: Vec3,
+        player: &ComRc<IEntity>,
         step: Vec3,
-    ) -> Option<Vec3> {
+        delta: f32,
+    ) {
+        let transform = player.transform();
+        let from = transform.borrow().position();
+        if let Some(position) = self.obstacle_destination(leader, from, step) {
+            transform.borrow_mut().set_position(&position);
+        }
+        self.foot_visuals
+            .borrow_mut()
+            .submit_obstacle(leader, delta, &self.floor_surface.borrow());
+    }
+
+    fn obstacle_destination(&self, leader: usize, from: Vec3, step: Vec3) -> Option<Vec3> {
         let target = Vec3::add(&from, &self.resolve_movement_step(leader, from, step));
         self.movement_ground(leader, target)
             .map(|height| Vec3::new(target.x, height, target.z))
@@ -703,7 +717,6 @@ mod tests {
     use super::*;
     use crate::openpal4::platforms::tests::UnrenderedFactory;
     use crate::openpal4::session::Pal4Session;
-    use radiance::comdef::IEntityExt;
     use radiance::scene::CoreScene;
     use std::rc::Rc;
 
@@ -735,9 +748,29 @@ mod tests {
         let start = Vec3::new(0., 3., 0.);
         let suction = Vec3::new(4., 0., 0.);
         let thrust = Vec3::new(-2., 0., 0.);
-        assert!(context.obstacle_destination(0, start, suction).is_none());
-        let accepted = context.obstacle_destination(0, start, thrust).unwrap();
+        let player = radiance::scene::CoreEntity::create("leader".into(), true);
+        let hook = radiance::scene::CoreEntity::create("hook_ef_bottom".into(), true);
+        hook.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 1.5, 0.));
+        player.attach(hook);
+        player.transform().borrow_mut().set_position(&start);
+        context.foot_visuals.borrow_mut().bind_actor(0, &player);
+        context
+            .floor_surface
+            .borrow_mut()
+            .refresh(Some([u32::from_le_bytes([255, 204, 153, 255]); 3]));
+        context.submit_obstacle_force(0, &player, suction, 0.1);
+        assert_eq!(player.transform().borrow().position().x, start.x);
+        assert!(context.foot_visuals.borrow_mut().take_pending().is_empty());
+        context.submit_obstacle_force(0, &player, thrust, 0.1);
+        let accepted = player.transform().borrow().position();
         assert_eq!((accepted.x, accepted.y), (-2., 3.));
+        player.transform().borrow_mut().set_position(&start);
+        let requests = context.foot_visuals.borrow_mut().take_pending();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "foot_2");
+        assert_eq!((requests[0].1.x, requests[0].1.y), (-2., 4.5));
         let summed = context
             .obstacle_destination(0, start, Vec3::add(&suction, &thrust))
             .unwrap();

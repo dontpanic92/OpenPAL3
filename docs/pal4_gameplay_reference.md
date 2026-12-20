@@ -4239,11 +4239,14 @@ submitting in the same update. The consumers of the separate alpha
 attribute remain unverified.
 
 The visual dispatch initializes a one-repeat root (`0x00424e1e`–`0x00424ec1`,
-`0x0062fcf0`). It samples a frame position as its base and copies
+`0x0062fcf0`). It samples `hook_ef_bottom` as its base and copies
 the actor position through `0x00639590` into the root's translation
 channel (`0x00627f90`–`0x00627ff3`); it does not pass an actor frame or a
 bone to follow. The root recomposes its scale, rotation, and translation
-at `0x00629cc0`.
+at `0x00629cc0`. The dispatch is also conditional on a bound actor and
+hook, a nonzero controller mode, the scene/control-mode switch (`+0x70`),
+and no active native climb controller (`+0x2dc`, entered via `0x0059ad73`).
+These guards run after the timer's reset, not before accumulation.
 
 OpenPAL4 carries raw prelight with the winning support hit. It refreshes
 the cached RGB after ordinary movement accepts that support, without
@@ -4252,7 +4255,12 @@ changing the floor height, ties, or platform handoff. The active leader's
 the actor position, with reference and maximum distances of 300 and 600
 respectively. The two scripted position bindings also refresh the cached
 surface without snapping the authored position or refreshing for another
-party member. Platform carry, the separate timer, and the alpha attribute
+party member. In ordinary field control, both the markers and the
+per-obstacle clock queue the same visual one-shots at the current hook
+position; only the markers play audio. The standalone effects retire
+their temporary scene geometry on completion. Retail's alternate scene
+control modes and native climb controller do not yet have corresponding
+foot-visual guards in OpenPAL4. Platform carry and the alpha attribute
 are not implemented here. Retail carry calls the same floor processor
 after moving the rider (`0x0059c682`–`0x0059c6c2`); that processor reads the
 active movement selector (`+0x08`), not the separate rider latch (`+0x7c`).
@@ -4261,8 +4269,10 @@ The Q01/Q01 crossing fixture uses adjacent triangles with world centroids
 `(413.08, 61.25, 246.02)` and `(455.12, 64.66, 193.74)`, obtained by applying
 the floor atomic's frame translation. The owned-data test casts against
 `Q01_floor.dff`, obtains `WF011` and `WF013` respectively, and verifies that
-the `C01` to `C03` change starts a fresh event clock, with no sound before
-either authored marker and playback through the headless mixer after it. It
+the `C01` to `C03` change starts a fresh event clock, with no sound or effect
+before either authored marker, and both mixer playback and a `foot_2` request
+after it. A separate owned-asset fixture runs all three one-shots to
+completion and checks that their render quads leave the scene. The Q01 fixture
 also verifies the scripted probe can refresh above walking range but
 leaves the cached sound untouched on a miss or for a nonleader.
 

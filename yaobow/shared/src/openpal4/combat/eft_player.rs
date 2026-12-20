@@ -25,7 +25,7 @@ use radiance::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
         ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
     },
-    scene::CoreEntity,
+    scene::{CoreEntity, ISceneExt},
 };
 
 use crate::openpal4::{
@@ -886,6 +886,7 @@ pub struct EftCombatPlayer {
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     next_draw_order: u64,
+    transient_quads: Option<(ComRc<IScene>, u64)>,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
@@ -914,6 +915,7 @@ impl Default for EftCombatPlayer {
             clump_pool: HashMap::new(),
             rump_clump_pool: HashMap::new(),
             next_draw_order: 0,
+            transient_quads: None,
             clip_distance: 1200.0,
             active: Vec::new(),
             live_amf_stop_tags: HashSet::new(),
@@ -936,6 +938,13 @@ impl Default for EftCombatPlayer {
 impl EftCombatPlayer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(in crate::openpal4) fn new_field(scene: ComRc<IScene>) -> Self {
+        Self {
+            transient_quads: Some((scene, 0)),
+            ..Self::default()
+        }
     }
 
     /// Loads (or retrieves from cache) an `.eft` script by name and starts
@@ -1357,7 +1366,7 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(super) fn release_group(&mut self) {
+    pub(in crate::openpal4) fn release_group(&mut self) {
         for trail in self.active_trails.drain(..) {
             trail.entity.set_visible(false);
         }
@@ -1865,6 +1874,10 @@ impl EftCombatPlayer {
                 }
                 _ => (None, 0),
             };
+            if let (Some(quad), Some((_, serial))) = (&quad_entity, &mut self.transient_quads) {
+                quad.set_name(&format!("pal4-field-eft-quad-{serial}"));
+                *serial += 1;
+            }
             register_source_draw(
                 &obj.kind,
                 quad_entity.as_ref(),
@@ -2317,7 +2330,11 @@ impl EftCombatPlayer {
                 ent.set_visible(false);
             }
             if let Some(qent) = obj.quad_entity {
-                qent.set_visible(false);
+                if let Some((scene, _)) = &self.transient_quads {
+                    scene.remove_entities_by_name(&qent.name());
+                } else {
+                    qent.set_visible(false);
+                }
             }
             if let Some((key, idx)) = obj.clump_slot {
                 if let Some(slot) = self.clump_pool.get_mut(&key).and_then(|p| p.get_mut(idx)) {

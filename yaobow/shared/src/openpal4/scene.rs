@@ -991,6 +991,7 @@ impl Pal4SceneLoader {
             let input_service = InputService::create(self.input.clone());
             let camera_ctrl = wrap_scene_camera(scene.clone());
             let anims: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|i| {
+                game.foot_visuals.borrow_mut().bind_actor(i, &players[i]);
                 let controller = players[i]
                     .get_component(IPal4ActorAnimationController::uuid())
                     .and_then(|c| c.query_interface::<IPal4ActorAnimationController>())
@@ -999,6 +1000,7 @@ impl Pal4SceneLoader {
                     .inner::<super::actor::Pal4ActorAnimationController>()
                     .set_field_footsteps(super::floor_audio::FieldFootsteps::new(
                         game.floor_surface.clone(),
+                        game.foot_visuals.clone(),
                         players[i].transform(),
                         game.leader_index(),
                         i,

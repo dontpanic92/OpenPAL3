@@ -2175,10 +2175,7 @@ impl ScriptVm<Pal4VmContext> {
                 if let Some(game) = game {
                     let game = game.inner::<super::game_context::Pal4GameContext>();
                     for step in impact.submissions.into_iter().flatten() {
-                        let from = transform.borrow().position();
-                        if let Some(next) = game.obstacle_destination(leader, from, step) {
-                            transform.borrow_mut().set_position(&next);
-                        }
+                        game.submit_obstacle_force(leader, &player, step, delta_sec);
                     }
                 }
                 if let Some(effect) = impact.triggered_effect {

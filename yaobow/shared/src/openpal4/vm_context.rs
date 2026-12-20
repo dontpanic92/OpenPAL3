@@ -77,6 +77,7 @@ pub struct PartySnapshot {
 use super::{
     actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimation, Pal4ActorAnimationConfig},
     asset_loader::AssetLoader,
+    combat::eft_player::{EftCameraPose, EftCombatPlayer},
     scene::{Pal4Scene, object_armature, play_object_animation_repeated},
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
@@ -154,6 +155,7 @@ pub struct Pal4VmContext {
     camera_run_generation: u64,
     object_camera: Option<ObjectCameraTask>,
     traversal_controller: Option<TraversalRun>,
+    field_foot_effects: Option<EftCombatPlayer>,
     pending_task_scripts: Vec<String>,
 
     /// Plot fast-forward toggle, driven by the PAL4 debug overlay.
@@ -376,6 +378,7 @@ impl Pal4VmContext {
             camera_run_generation: 0,
             object_camera: None,
             traversal_controller: None,
+            field_foot_effects: None,
             pending_task_scripts: Vec::new(),
             scene,
             dialog_box: DialogBox::new(ui),
@@ -448,14 +451,16 @@ impl Pal4VmContext {
         self.tick_camera_quake(delta_sec);
     }
 
-    fn tick_world_effects(&self, delta_sec: f32) {
-        let (camera_right, camera_up) = {
+    fn tick_world_effects(&mut self, delta_sec: f32) {
+        let (camera_right, camera_up, eye, forward) = {
             let scene = self.scene.borrow();
             let camera = scene.scene.camera();
             let matrix = *camera.transform().matrix();
             (
                 Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
                 Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]),
+                camera.transform().position(),
+                Vec3::new(-matrix[0][2], -matrix[1][2], -matrix[2][2]),
             )
         };
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
@@ -480,6 +485,40 @@ impl Pal4VmContext {
             camera_right,
             camera_up,
         );
+        let scene = self.scene.borrow();
+        let Some(game) = scene.game_context.as_ref() else {
+            return;
+        };
+        let requests = game
+            .inner::<super::game_context::Pal4GameContext>()
+            .foot_visuals
+            .borrow_mut()
+            .take_pending();
+        if !self.component_factory.supports_pal4_effects() {
+            return;
+        }
+        if !requests.is_empty() {
+            let effects = self
+                .field_foot_effects
+                .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));
+            for (name, origin) in requests {
+                if !effects.play_non_blocking(name, origin, origin, &scene.scene, &self.loader) {
+                    log::warn!("PAL4 field foot effect {name} could not be loaded");
+                }
+            }
+        }
+        if let Some(effects) = &mut self.field_foot_effects {
+            effects.update_with_camera(
+                delta_sec,
+                camera_right,
+                camera_up,
+                Some(EftCameraPose {
+                    eye,
+                    look_at: Vec3::add(&eye, &forward),
+                    up: Some(camera_up),
+                }),
+            );
+        }
     }
 
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {
@@ -1652,6 +1691,9 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        if let Some(mut effects) = self.field_foot_effects.take() {
+            effects.release_group();
+        }
         self.persistent_state_mut().set_camera_quake(None);
         self.cancel_traversal_controller();
         self.object_camera = None;
