@@ -14320,6 +14320,16 @@ M07/4 and M14/3 regressions cover mixed bounded/general scheduling.
 These cases do not verify all 144 resource graphs or replace rendered
 comparisons against the original.
 
+The field resource audit loads every distinct nonempty EFT name from
+EFFECT8 GOBs and recursively resolves explicit texture, clump, and
+sound references. It found one lookup defect: `HW_103`, `H_103`, and
+`H_112` use a GBK filename, `HY\smoke2 拷贝.png`. Lossy UTF-8 decoding
+made the corresponding shipped DDS unreachable. The EFT decoder now
+preserves the filename without changing byte-sensitive object or
+task keys. All 186 distinct explicit resource references in the 143
+loadable field roots resolve; the authored name `066` still has no
+exact script basename.
+
 ### Field save-point interaction
 
 The EFFECT8 examine callback (vtable `+0x50`, `0x0059b930`) reads `effect-saver`

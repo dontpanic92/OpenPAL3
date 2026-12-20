@@ -1,6 +1,7 @@
 //! Ordered effect-definition trees from PAL4's `Effect.cpk`.
 
 use anyhow::{Context, Result, bail, ensure};
+use encoding::{DecoderTrap, Encoding};
 use serde::Serialize;
 
 use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, SizedString, to_gbk_string};
@@ -575,6 +576,17 @@ fn prop_str(node: &Pal4Node, name: &str) -> String {
         .unwrap_or_default()
 }
 
+fn prop_resource_path(node: &Pal4Node, name: &str) -> String {
+    let bytes = property_cstr_bytes(node, name);
+    if let Ok(path) = std::str::from_utf8(bytes) {
+        return path.to_owned();
+    }
+    // Stock resource paths can contain GBK filenames. Leave byte-keyed bindings untouched.
+    encoding::all::GBK
+        .decode(bytes, DecoderTrap::Strict)
+        .unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned())
+}
+
 fn property_cstr_bytes<'a>(node: &'a Pal4Node, property: &str) -> &'a [u8] {
     let Some(Pal4NodeProperty::String(label)) = node.get_property_by_name(property) else {
         return &[];
@@ -668,7 +680,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
     let kind = match class_name.as_str() {
         "ClumpObject" => EftObjectKind::Clump(EftClump {
             dummy: prop_positive_flag(node, "Attr_Dumy"),
-            file_name: prop_str(node, "Attr_Clump_FileName"),
+            file_name: prop_resource_path(node, "Attr_Clump_FileName"),
             position: prop_native_vec3_lowercase(node, "Attr_Clump_Position", 0.0),
             rotate: prop_native_vec3_lowercase(node, "Attr_Clump_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_Clump_Scale", 1.0),
@@ -676,7 +688,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
         }),
         "RtkPrtStdAtomicObject" => EftObjectKind::Particle(EftParticle {
             pre_render_time: prop_native_f32(node, "Attr_PreRender_Time", 0.0),
-            texture: prop_str(node, "Attr_Prt_Texture"),
+            texture: prop_resource_path(node, "Attr_Prt_Texture"),
             position: prop_native_vec3_lowercase(node, "Attr_Prt_Atomic_Position", 0.0),
             rotate: prop_native_vec3_lowercase(node, "Attr_Prt_Atomic_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_Prt_Atomic_Scale", 1.0),
@@ -752,7 +764,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             additive: !prop_positive_flag(node, "Attr_Prt_AlphaBlend_off"),
         }),
         "BillBordObject" => EftObjectKind::Billboard(EftBillboard {
-            texture: prop_str(node, "Attr_BillBord_Texture"),
+            texture: prop_resource_path(node, "Attr_BillBord_Texture"),
             position: [
                 prop_native_f32(node, "Attr_BillBord_Position_x", 0.0),
                 prop_native_f32(node, "Attr_BillBord_Position_y", 0.0),
@@ -779,7 +791,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             render_last: prop_native_i32(node, "Attr_Render_Last", 1) > 0,
         }),
         "CylinderObject" => EftObjectKind::Cylinder(EftCylinder {
-            texture: prop_str(node, "Attr_Cylinder_Texture"),
+            texture: prop_resource_path(node, "Attr_Cylinder_Texture"),
             position: [
                 prop_native_f32(node, "Attr_Cylinder_Position_x", 0.0),
                 prop_native_f32(node, "Attr_Cylinder_Position_y", 0.0),
@@ -825,7 +837,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             target_name: target_key(node, "Attr_Camera_Target_Name"),
         }),
         "Sound3DObject" => EftObjectKind::Sound3D(EftSound3D {
-            sound_file: prop_str(node, "Attr_Sound3D_SoundFile"),
+            sound_file: prop_resource_path(node, "Attr_Sound3D_SoundFile"),
             positional: prop_positive_flag(node, "Attr_Sound3D_2D"),
             position: prop_native_vec3_lowercase(node, "Attr_Sound3D_SoundPos", 0.0),
         }),
@@ -841,7 +853,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
         }),
         "StripObject" => EftObjectKind::Strip(EftStrip {
             render_last: prop_native_i32(node, "Attr_Render_Last", 1) > 0,
-            texture: prop_str(node, "Attr_Strip_Texture"),
+            texture: prop_resource_path(node, "Attr_Strip_Texture"),
             position: [
                 prop_native_f32(node, "Attr_Strip_Position_x", 0.0),
                 prop_native_f32(node, "Attr_Strip_Position_y", 0.0),
@@ -887,7 +899,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
                 }),
         }),
         "DynamicStripObject" => EftObjectKind::DynamicStrip(EftDynamicStrip {
-            texture: prop_str(node, "Attr_StripSystem_Texture"),
+            texture: prop_resource_path(node, "Attr_StripSystem_Texture"),
             position: prop_native_vec3_lowercase(node, "Attr_StripSystem_Position", 0.0),
             rotate: prop_native_vec3_lowercase(node, "Attr_StripSystem_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_StripSystem_Scale", 1.0),
@@ -904,7 +916,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             alpha_blend: prop_positive_flag(node, "Attr_StripSystem_AlphaBlend"),
         }),
         "SequnceAnimObject" => EftObjectKind::SequenceAnim(EftSequenceAnim {
-            texture: prop_str(node, "Attr_SequenceAnim_Texture"),
+            texture: prop_resource_path(node, "Attr_SequenceAnim_Texture"),
             position: [
                 prop_native_f32(node, "Attr_SequenceAnim_Position_X", 0.0),
                 prop_native_f32(node, "Attr_SequenceAnim_Position_Y", 0.0),
@@ -932,7 +944,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             render_last: prop_native_i32(node, "Attr_Render_Last", 1) > 0,
         }),
         "ThunderObject" => EftObjectKind::Thunder(EftThunder {
-            texture: prop_str(node, "Attr_Thunder_Texture"),
+            texture: prop_resource_path(node, "Attr_Thunder_Texture"),
             position: prop_native_vec3_lowercase(node, "Attr_Thunder_Position", 0.0),
             rotate: prop_native_vec3_lowercase(node, "Attr_Thunder_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_Thunder_Scale", 1.0),
@@ -1630,6 +1642,28 @@ mod tests {
             write_node(node, &mut writer);
         }
         writer.into_inner()
+    }
+
+    #[test]
+    fn billboard_decodes_stock_gbk_and_utf8_resource_paths() {
+        let expected = "HY\\smoke2 拷贝.png";
+        for bytes in [
+            b"HY\\smoke2 \xbf\xbd\xb1\xb4.png".as_slice(),
+            expected.as_bytes(),
+        ] {
+            let billboard = node(
+                "BillBordObject",
+                vec![Pal4NodeProperty::String(Pal4NodePropertyValue {
+                    name: "Attr_BillBord_Texture".into(),
+                    value: SizedString::from_bytes(bytes.to_vec()),
+                })],
+                vec![],
+            );
+            let EftObjectKind::Billboard(billboard) = decode_oxn_object(&billboard).kind else {
+                panic!("expected a BillBordObject");
+            };
+            assert_eq!(billboard.texture, expected);
+        }
     }
 
     #[test]

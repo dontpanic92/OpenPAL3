@@ -12807,6 +12807,134 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_field_eft_resource_graph_resolves() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::{
+            binrw::BinRead,
+            pal4::gob::{GobEffectProperty, GobFile, GobObjectType, GobProperty},
+        };
+        use mini_fs::{EntryKind, Store};
+        use std::{collections::BTreeMap, io::Cursor};
+
+        fn directories(vfs: &mini_fs::MiniFs, path: &Path) -> Vec<std::ffi::OsString> {
+            vfs.entries_path(path)
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| matches!(entry.kind, EntryKind::Dir))
+                .map(|entry| Path::new(&entry.name).file_name().unwrap().to_os_string())
+                .collect()
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+        enum Resource {
+            Texture,
+            Clump,
+            Sound,
+        }
+
+        fn collect(
+            root: &str,
+            effect: &EftEffect,
+            references: &mut BTreeMap<(Resource, String), std::collections::BTreeSet<String>>,
+        ) {
+            for object in &effect.objects {
+                let (kind, name) = match &object.kind {
+                    EftObjectKind::Particle(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::Billboard(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::Cylinder(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::Strip(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::DynamicStrip(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::SequenceAnim(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::Thunder(spec) => (Resource::Texture, &spec.texture),
+                    EftObjectKind::Clump(spec) if !spec.dummy => (Resource::Clump, &spec.file_name),
+                    EftObjectKind::Sound3D(spec) => (Resource::Sound, &spec.sound_file),
+                    EftObjectKind::SubEffect(child) => {
+                        if let Some(effect) = &child.effect {
+                            collect(root, effect, references);
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if !name.trim().is_empty() {
+                    references
+                        .entry((kind, name.clone()))
+                        .or_default()
+                        .insert(root.to_owned());
+                }
+            }
+        }
+
+        let install = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let stock = packfs::init_virtual_fs(&install, None);
+        let scenedata = Path::new("/gamedata/scenedata");
+        let mut names = std::collections::BTreeSet::new();
+        for map in directories(&stock, scenedata) {
+            let map = scenedata.join(map);
+            for block in directories(&stock, &map) {
+                let path = map.join(block).join("GameObjs.gob");
+                let bytes = match stock.read_to_end(&path) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => panic!("{}: {error}", path.display()),
+                };
+                let gob = GobFile::read(&mut Cursor::new(bytes)).unwrap();
+                for (entry, &kind) in gob.entries.iter().zip(&gob.header.object_types) {
+                    if kind == GobObjectType::EFFECT
+                        && let Some(name) = entry
+                            .get_parameter(GobEffectProperty::NAME)
+                            .and_then(GobProperty::value_string)
+                        && !name.is_empty()
+                    {
+                        names.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+
+        // The EFT fixture does not instantiate the unrelated UI portrait atlas.
+        let mut portraits = mini_fs::RamFs::new();
+        for index in 0..9 {
+            portraits.touch(format!("portrait{index}_0.imageset"), Vec::new());
+        }
+        let loader = eft_fixture_loader(stock.mount("/gamedata/ui/portrait", portraits));
+        let mut missing_roots = Vec::new();
+        let mut references = BTreeMap::new();
+        for name in &names {
+            if let Some((_, effect)) = loader.acquire_effect_script(name) {
+                collect(name, &effect, &mut references);
+            } else {
+                missing_roots.push(name.as_str());
+            }
+        }
+        assert_eq!(names.len(), 144);
+        assert_eq!(missing_roots, ["066"]);
+        let mut unresolved = Vec::new();
+        for ((kind, name), roots) in &references {
+            let resolved = match kind {
+                Resource::Texture => resolve_eft_texture(&loader, name).is_some(),
+                Resource::Clump => loader.load_effect_clump_rel(name).is_some_and(|entity| {
+                    entity.unload();
+                    true
+                }),
+                Resource::Sound => loader.load_eft_sound(name).is_ok(),
+            };
+            if !resolved {
+                unresolved.push((kind, name, roots));
+            }
+        }
+        eprintln!(
+            "{} distinct field EFT resource references",
+            references.len()
+        );
+        assert!(
+            unresolved.is_empty(),
+            "Unresolved resources: {unresolved:#?}"
+        );
+    }
+
+    #[test]
     fn field_attached_tasks_follow_registration_before_the_detached_pass() {
         let mut player = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
         let mut last = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
