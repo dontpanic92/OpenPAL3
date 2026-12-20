@@ -181,6 +181,7 @@ pub use script_run_mode::SceCommandScriptRunMode;
 pub use scene_effect::SceCommandSceneEffect;
 pub use set_bigmap_element::SceCommandSetBigMapElement;
 pub use show_chat_rest::SceCommandShowChatRest;
+pub(crate) use show_chat_rest::{ChatRestEvent, ChatRestState};
 pub use skee_entry::SceCommandSkeeEntry;
 pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;

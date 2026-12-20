@@ -128,6 +128,7 @@ impl SceVm {
         if self.state.global_state().story_battle().suspended() {
             return None;
         }
+        self.state.update_chat_rest(delta_sec);
         if !self.state.asset_mgr().game().is_pal3_family() {
             self.draw_curtain();
         }
@@ -1617,6 +1618,31 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn show_chat_rest_decodes_native_reversed_procedures_and_config_for_both_titles() {
+        for pal3a in [false, true] {
+            let mut inst = vec![119, 0, 0, 0];
+            for value in [12i32, 11, 10] {
+                inst.extend_from_slice(&value.to_le_bytes());
+            }
+            inst.extend_from_slice(&9u16.to_le_bytes());
+            inst.extend_from_slice(b"rest.txt\0");
+            inst.extend_from_slice(&156u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "rest".into() }],
+                procs: HashMap::from([(1, SceProc { id: 1, name: "rest".into(), local_vars: vec![], inst })]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            let command = context.decode_next_cmd(pal3a).unwrap();
+            assert_eq!(command.debug(), "SceCommandShowChatRest { config_file: \"rest.txt\", enough_money_proc: 10, not_enough_money_proc: 11, after_rest_proc: 12 }");
+            assert!(!command.blocks_script());
+            assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), "SceCommandXjPic");
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn pal3a_native_stubs_consume_operands_without_blocking_or_loading() {

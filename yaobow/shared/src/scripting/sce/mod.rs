@@ -147,6 +147,7 @@ pub struct SceState {
     xj_pic: Option<xj_pic::XjPicState>,
     weather: weather::WeatherOverlay,
     screen_frame: screen_effect::ScreenFrame,
+    chat_rest: Option<commands::ChatRestState>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -286,6 +287,7 @@ impl SceState {
             xj_pic: None,
             weather: weather::WeatherOverlay::default(),
             screen_frame: screen_effect::ScreenFrame::default(),
+            chat_rest: None,
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -297,6 +299,44 @@ impl SceState {
 
     pub fn request_hide_and_seek_entry(&mut self) {
         self.pending_hide_and_seek_entry = true;
+    }
+
+    pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {
+        self.chat_rest = Some(rest);
+    }
+
+    pub(crate) fn update_chat_rest(&mut self, delta: f32) {
+        let Some(rest) = &mut self.chat_rest else { return };
+        let money = self.global_state.persistent_state().money();
+        let context = &self.context;
+        let event = rest.advance(self.ui.ui(), delta, self.fast_forward, money, |id| context.is_instance_alive(id));
+        let Some(event) = event else { return };
+        use commands::ChatRestEvent;
+        match event {
+            ChatRestEvent::Chat(proc) | ChatRestEvent::NotEnough(proc) => {
+                if proc != 0 {
+                    self.context.spawn_instance(proc, false, &mut self.global_state);
+                }
+                self.chat_rest = None;
+            }
+            ChatRestEvent::Enough(proc) => {
+                let id = (proc != 0)
+                    .then(|| self.context.spawn_instance(proc, false, &mut self.global_state))
+                    .flatten();
+                self.chat_rest.as_mut().unwrap().set_wait(id);
+            }
+            ChatRestEvent::Finish(proc, price) => {
+                let data = self.asset_mgr.stats_data();
+                let mut persistent = self.global_state.persistent_state_mut();
+                persistent.restore_rest_party(&data);
+                persistent.add_money(-price);
+                drop(persistent);
+                if proc != 0 {
+                    self.context.spawn_instance(proc, false, &mut self.global_state);
+                }
+                self.chat_rest = None;
+            }
+        }
     }
 
     pub(crate) fn request_ghost_hunt_entry(&mut self) {

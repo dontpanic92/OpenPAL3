@@ -1080,6 +1080,11 @@ impl PersistentState {
         }
     }
 
+    pub(crate) fn restore_rest_party(&mut self, data: &StatsData) {
+        self.restore_attribute(6, 0, data);
+        self.restore_attribute(6, 2, data);
+    }
+
     pub fn average_level(&mut self, role_id: i32, offset: i32, data: &StatsData) -> bool {
         let has_others = self.party.members().any(|role| role != role_id);
         if !self.stats.average_level(&self.party, role_id, offset, data) {
@@ -2131,6 +2136,22 @@ mod gameplay_tests {
             }
         );
         assert_eq!(state.stats().character(1).unwrap().current().hp, 1);
+    }
+
+    #[test]
+    fn rest_restores_party_hp_and_mp_but_keeps_qi() {
+        let data = test_data();
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        state.party_mut().set_in_team(2, true);
+        for role in [0, 1, 2] {
+            for resource in [Resource::Hp, Resource::Qi, Resource::Mp] {
+                state.stats_mut().set_resource(role, resource, 1, &data);
+            }
+        }
+        state.restore_rest_party(&data);
+        assert_eq!(state.stats().character(0).unwrap().current(), Resources { hp: 88, qi: 1, mp: 29 });
+        assert_eq!(state.stats().character(2).unwrap().current(), Resources { hp: 206, qi: 1, mp: 78 });
+        assert_eq!(state.stats().character(1).unwrap().current(), Resources { hp: 1, qi: 1, mp: 1 });
     }
 
     #[test]

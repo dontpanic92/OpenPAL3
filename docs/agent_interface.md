@@ -658,6 +658,11 @@ PAL3A's native `ENCAMP_Entry` (106), `Specify_Compos` (111), and `EntryRow`
 (127) handlers are stubs. Their operands are consumed for alignment, but they
 do not warn, block, load a scene, or call a procedure. PAL3's existing handlers
 are unchanged.
+`ShowChatRest` (119) now loads the shared rest configuration and presents chat,
+rest and leave choices. Chat starts the configured script; rest checks the
+price, starts the enough/not-enough script, and after a native one-second wait
+restores party HP/MP (not Qi), subtracts the price and starts the after-rest script.
+This uses the host dialog UI rather than claiming native artwork parity.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
