@@ -4431,7 +4431,7 @@ impl CombatPresentation {
             actor
                 .inner::<CoreEntity>()
                 .update_world_transform(&Transform::new());
-            EftRootPlacement::Socket(Some(socket), Vec3::new(0.0, 0.0, 0.0))
+            EftRootPlacement::Socket(Some(socket), Vec3::new(0.0, 1.0, 1.0))
         });
         let _ = self.eft_player.play_owner_managed_placed(
             &tag,
@@ -6829,8 +6829,9 @@ mod tests {
         for (local, attached) in local.iter().zip(&attached) {
             let p = local.world_pos;
             let transform_axis = |i: usize| {
-                socket_frame[i][0] * p.x - socket_frame[i][1] * p.z
-                    + socket_frame[i][2] * p.y
+                socket_frame[i][0] * p.x
+                    + socket_frame[i][1] * (1.0 - p.z)
+                    + socket_frame[i][2] * (1.0 + p.y)
                     + socket_frame[i][3]
             };
             let expected = Vec3::new(transform_axis(0), transform_axis(1), transform_axis(2));

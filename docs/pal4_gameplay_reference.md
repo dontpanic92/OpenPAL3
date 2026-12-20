@@ -11413,10 +11413,12 @@ handling. Native named attachment searches the current model
 (`0x0052e2c5` → `0x0052b960`, `0x00662c50`) and parents to the
 matching frame (`0x00662e8d`). The named-bind branch supplies additive
 Euler angles `(90, 0, 0)` (`0x0052e1d1..0x0052e1fc` →
-`0x00627f90`), not a positional offset. Native probes confirmed
-these arguments and that `0x00693800` attaches the frame without
-changing its local matrix. Yaobow composes the live boss socket
-matrix with the local X rotation before updating the EFT. A packed
+`0x00627f90`) without changing translation. The binder registers at
+`(0, 1, 1)` (`0x0052e044` loads `0x0084c1d4` in both builds), the
+same translation used on root reset (`0x0062882e`). The transform
+publication reads that translation (`0x00629d43`), and parenting via
+`0x00693800` preserves the local matrix. Yaobow composes the live boss
+socket with both that local offset and X rotation before updating the EFT. A packed
 `H_B20` regression compares actual particle spawn positions against
 the same authored effect unbound, with a translated, rotated, and
 nonuniformly scaled socket.
