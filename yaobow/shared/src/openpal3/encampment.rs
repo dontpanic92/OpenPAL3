@@ -31,6 +31,7 @@ pub(crate) struct WheelSprites {
     table: ComRc<ISprite>,
     pointer: ComRc<ISprite>,
     remark: ComRc<ISprite>,
+    heads: [ComRc<ISprite>; 5],
 }
 
 impl WheelSprites {
@@ -42,7 +43,8 @@ impl WheelSprites {
             uploader.upload(rgba.to_vec(), rgba.width(), rgba.height())
                 .ok_or_else(|| anyhow::anyhow!("Cannot upload Encampment {name}"))
         };
-        Ok(Self { table: load("TurnTable")?, pointer: load("Pointer")?, remark: load("Remark")? })
+        Ok(Self { table: load("TurnTable")?, pointer: load("Pointer")?, remark: load("Remark")?,
+            heads: [load("head0")?, load("head1")?, load("head2")?, load("head3")?, load("head4")?] })
     }
 }
 
@@ -52,10 +54,11 @@ pub(crate) struct Wheel {
     pub(crate) completed: bool,
     pub(crate) direction: bool,
     pub(crate) limit: f32,
+    pub(crate) roles: [i32; 4],
 }
 
 impl Default for Wheel {
-    fn default() -> Self { Self { progress: 0., running: false, completed: false, direction: true, limit: 10. } }
+    fn default() -> Self { Self { progress: 0., running: false, completed: false, direction: true, limit: 10., roles: [-1; 4] } }
 }
 
 impl Wheel {
@@ -74,6 +77,25 @@ impl Wheel {
     }
 
     pub(crate) fn angle(&self) -> f32 { 360. - self.progress * 36.6 }
+
+    pub(crate) fn select_roles(&mut self, roles: i32, draw: &mut impl FnMut() -> i32) {
+        for slot in &mut self.roles {
+            loop {
+                let role = draw().rem_euclid(5);
+                if roles & (1 << role) != 0 { *slot = role; break; }
+                if roles == 0 { return; }
+            }
+        }
+    }
+
+    pub(crate) fn selected(&self, role: i32) -> bool { self.roles.iter().all(|&selected| selected == role) }
+
+    pub(crate) fn reward_role(&self) -> Option<i32> {
+        if self.roles[0] < 0 { return None; }
+        (0..5).find(|&role| self.selected(role))
+    }
+
+    pub(crate) fn reset(&mut self) { self.progress = 0.; self.running = false; self.completed = false; self.direction = true; self.limit = 5.; self.roles = [-1; 4]; }
 }
 
 impl Encampment {
@@ -84,6 +106,14 @@ impl Encampment {
             self.wheel.direction = false;
         }
     }
+
+    pub(crate) fn select_roles(&mut self, roles: i32, draw: &mut impl FnMut() -> i32) {
+        if self.wheel.roles[0] < 0 && self.wheel.completed { self.wheel.select_roles(roles, draw); }
+    }
+
+    pub(crate) fn selected_roles(&self) -> [i32; 4] { self.wheel.roles }
+
+    pub(crate) fn reset(&mut self) { self.wheel.reset(); }
 }
 
 impl Encampment {
@@ -138,11 +168,21 @@ impl Encampment {
         };
         draw(&sprites.remark, [125., 172., 675., 428.])?;
         draw(&sprites.table, [300., 200., 500., 400.])?;
-        let angle = self.wheel.angle();
-        let radians = angle.to_radians();
-        let x = 400. + radians.sin() * 90.;
-        let y = 300. - radians.cos() * 90.;
-        draw(&sprites.pointer, [x - 15., y - 15., x + 15., y + 15.])?;
+        for (index, role) in self.wheel.roles.iter().enumerate() {
+            if let Ok(role) = usize::try_from(*role) && let Some(head) = sprites.heads.get(role) {
+                let x = 300. + index as f32 * 50.;
+                draw(head, [x, 420., x + 40., 460.])?;
+            }
+        }
+        let radians = self.wheel.angle().to_radians();
+        let pivot = [400., 300.];
+        let point = |x: f32, y: f32| [pivot[0] + (x - pivot[0]) * radians.cos() - (y - pivot[1]) * radians.sin(),
+            pivot[1] + (x - pivot[0]) * radians.sin() + (y - pivot[1]) * radians.cos()];
+        let pointer = textures.resolve(i64::from(sprites.pointer.com_id()))
+            .ok_or_else(|| anyhow::anyhow!("Encampment pointer texture unavailable"))?;
+        ui.get_background_draw_list().add_image_quad(pointer, point(370., 170.), point(430., 170.), point(430., 230.), point(370., 230.))
+            .uv([sprites.pointer.u0(), sprites.pointer.v0()], [sprites.pointer.u1(), sprites.pointer.v0()],
+                [sprites.pointer.u1(), sprites.pointer.v1()], [sprites.pointer.u0(), sprites.pointer.v1()]).build();
         if self.wheel.completed {
             ui.get_background_draw_list().add_text([360., 430.], [1., 1., 1., 1.], format!("{}", self.wheel.reward()));
         }
@@ -179,6 +219,27 @@ mod tests {
             wheel.progress = progress;
             assert_eq!(wheel.reward(), reward);
         }
+    }
+
+    #[test]
+    fn encampment_role_draws_reject_absent_party_roles_and_allows_repeats() {
+        let mut wheel = Wheel::default();
+        let mut values = [1, 4, 3, 4, 2, 1].into_iter();
+        wheel.select_roles((1 << 1) | (1 << 4), &mut || values.next().unwrap());
+        assert_eq!(wheel.roles, [1, 4, 4, 1]);
+        assert!(!wheel.selected(4));
+    }
+
+    #[test]
+    fn encampment_role_reward_and_reset() {
+        let mut wheel = Wheel::default();
+        assert_eq!(wheel.reward_role(), None);
+        wheel.roles = [4; 4];
+        assert_eq!(wheel.reward_role(), Some(4));
+        wheel.reset();
+        assert_eq!(wheel.roles, [-1; 4]);
+        assert_eq!(wheel.limit, 5.);
+        assert_eq!(wheel.reward_role(), None);
     }
 
     #[test]

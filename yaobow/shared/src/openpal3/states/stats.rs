@@ -584,6 +584,18 @@ impl StatsState {
         true
     }
 
+    pub(crate) fn encampment_reward(&mut self, role: i32, reward: i32, data: &StatsData) {
+        if let Some(character) = self.characters.get_mut(role as usize) {
+            let max = character.attributes(data, &self.magic_sword).resources();
+            let (value, maximum) = match role {
+                1 | 3 => (&mut character.current.mp, max.mp),
+                2 => (&mut character.current.hp, max.hp),
+                _ => return,
+            };
+            *value = (*value + (reward * maximum / 100)).clamp(0, maximum);
+        }
+    }
+
     pub fn add_base_attributes(
         &mut self,
         role_id: i32,
@@ -755,6 +767,23 @@ fn native_round(value: f64) -> i32 {
 mod tests {
     use super::*;
     use crate::openpal3::loaders::stats::test_data;
+
+    #[test]
+    fn encampment_rewards_only_native_role_resource_and_clamps() {
+        let data = test_data();
+        let mut stats = StatsState::default();
+        for character in &mut stats.characters {
+            character.base = Attributes::from_values([100; 12]);
+            character.current = Resources { hp: 20, qi: 30, mp: 40 };
+            character.equipment = [None; 6];
+        }
+        stats.encampment_reward(1, 50, &data);
+        assert_eq!(stats.character(1).unwrap().current(), Resources { hp: 20, qi: 30, mp: 90 });
+        stats.encampment_reward(2, 100, &data);
+        assert_eq!(stats.character(2).unwrap().current(), Resources { hp: 100, qi: 30, mp: 40 });
+        stats.encampment_reward(3, 50, &data);
+        assert_eq!(stats.character(3).unwrap().current(), Resources { hp: 20, qi: 30, mp: 90 });
+    }
 
     #[test]
     fn native_inventory_recommendation_weights_poison_twelve_times_without_scaling_deficits() {
