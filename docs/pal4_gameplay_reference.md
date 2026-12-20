@@ -10500,6 +10500,17 @@ on the owning `Z08` animation's `atk` prefix (`0x0055ccbc..0x0055cce3`,
 0.551724 seconds. Live support items now wait for that marker; a
 replaced clip with an authored marker does not consume an item or
 apply its skill. Headless and Quick Combat still apply it immediately.
+Z08 also registers `ae_attach_effect` and `effect_end` listeners
+(`0x0055c9b0..0x0055ca09`), not the offensive task's `ENDACT` message
+listener. A selected-target `EFF14` attachment records its exact
+handle and clears the completion flag (`0x0055ce20..0x0055cf88`); only
+the matching PlayEnd sets the flag again (`0x0055cfd0..0x0055d0a5`).
+The completion predicate also requires the base clip and numbered-slot
+checks (`0x0055cda0` → `0x005566d0`). Combat preserves that distinction
+when a Z08 item registers a selected-target `EFF14`; it neither treats
+`ENDACT` as PlayEnd nor adds the offensive nested handle gate. This does
+not establish cross-side EFF14 reachability for a stock support item
+or change the item's authored skill visuals.
 Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
 `atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only
 after arming and applies the item once at elapsed `> PA_ATK_DELAY`.

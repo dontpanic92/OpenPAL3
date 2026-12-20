@@ -3778,6 +3778,10 @@ impl CombatPresentation {
             }
         } else if what.eq_ignore_ascii_case("ENDACT")
             && let Some(EftActionOwner::Cast(action, _)) = owner
+            && !self.timed_cast.as_ref().is_some_and(|cast| {
+                matches!(cast.item_clock, Some(ItemClock::Marker))
+                    && cast.item_effect == Some(action)
+            })
         {
             self.latch_cast(action);
         }
@@ -6870,6 +6874,51 @@ mod tests {
             pulse.advance(dt);
             assert!((pulse.scale - scale).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn support_item_effect_latch_requires_its_exact_play_end() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(CombatCatalog::default()),
+            Vec::new(),
+            BattleConfig::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let (action, selected, other) = (EftActionId(1), EftActionId(2), EftActionId(3));
+        pres.bind_timed_cast(action, 0, true, Some(ItemClock::Marker));
+        pres.timed_cast.as_mut().unwrap().item_effect = Some(selected);
+        pres.active_casts.push(ActiveCast {
+            id: action,
+            caster: 0,
+            clip: "Z08".into(),
+            latched: false,
+            item_use_effect: None,
+            launch: None,
+        });
+        let mut access = SimulationAccess::Snapshot(&sim);
+        let mut events = Vec::new();
+        for notice in [
+            EftNotification::Message(
+                "ENDACT".into(),
+                Some(EftActionOwner::Cast(selected, Some(1))),
+            ),
+            EftNotification::PlayEnd(other),
+        ] {
+            pres.deliver_eft_notification(notice, &mut access, &mut events);
+            assert!(!pres.active_casts[0].latched);
+            assert_eq!(
+                pres.timed_cast.as_ref().unwrap().item_effect,
+                Some(selected)
+            );
+        }
+        pres.deliver_eft_notification(EftNotification::PlayEnd(selected), &mut access, &mut events);
+        assert!(pres.active_casts[0].latched);
+        assert!(pres.timed_cast.as_ref().unwrap().item_effect.is_none());
     }
 
     #[test]
