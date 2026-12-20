@@ -11979,13 +11979,16 @@ tests pass with the actual Vulkan loader/ICD, including per-instance
 RGBA at alpha 254/127/0, retained additive blending, unchanged shared
 materials, clearing overrides and queued-frame resource lifetimes.
 
-This is not clump or combat parity. Native reset `0x006099e0` reapplies
-the saved model color at `0x00609a22..0x00609a2e`, but those instructions
-do not visibly restore the cached getter bytes; the surrounding replay
-lifecycle still needs tracing. Decress/Incress composition, other object
-adapters, resource coverage, model animation and original-game visual
-acceptance remain open. No running-original comparison was performed
-for this slice, and no parity todo is closed.
+Native replay preparation resets the existing clump
+(`0x006296ca..0x006296d2` → `0x006099e0`). Reset writes the authored
+color to the backing model, but leaves the getter's cached bytes
+unchanged. Executing Reset and Get in both originals with graphics
+calls substituted produced authored model RGBA `[200, 150, 100, 254]`
+and retained getter RGBA `[20, 40, 80, 40]`. Yaobow preserves this
+distinction when the same effect instance restarts: the model displays
+the authored tint until the next color write or drain update, while the
+next task captures the previous cached color. This does not claim
+color-cache parity across released-root reuse, nor live visual parity.
 
 ### EFT dummy clumps and refined resource coverage (partial implementation)
 

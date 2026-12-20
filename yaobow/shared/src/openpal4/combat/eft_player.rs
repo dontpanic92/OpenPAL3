@@ -2480,6 +2480,19 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
     }
 }
 
+fn publish_clump_color(obj: &mut EftObjectRuntime, label: &str, color: [f32; 4]) {
+    if obj
+        .clump_color
+        .as_ref()
+        .is_some_and(|model| !model.set_color(Some(color.map(|c| (c * 255.0).round() as u8))))
+    {
+        log::warn!("EFT clump '{label}' lost material color support");
+        if let Some(model) = obj.clump_color.take() {
+            model.set_color(None);
+        }
+    }
+}
+
 fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
@@ -2493,9 +2506,11 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.cur_rot = obj.base_rot;
         obj.cur_scale = obj.base_scale;
         obj.clump_retained_scale = None;
-        obj.cur_color = obj.base_color;
-        if let Some(model) = obj.clump_color.as_ref() {
-            model.set_color(Some(obj.base_color.map(|c| (c * 255.0).round() as u8)));
+        if matches!(&def.kind, EftObjectKind::Clump(_)) {
+            // Reset writes the backing material, not the clump color getter's cache.
+            publish_clump_color(obj, &def.label, obj.base_color);
+        } else {
+            obj.cur_color = obj.base_color;
         }
         obj.particle_color = EftParticleColorControl::default();
         obj.particle_emission.reset();
@@ -2836,6 +2851,7 @@ fn update_instance(
                     .max(0.0)
                     .trunc() as f32
                         / 255.0;
+                    publish_clump_color(obj, &inst.effect.objects[obj_idx].label, obj.cur_color);
                 }
             } else if !matches!(
                 kind,
@@ -3483,11 +3499,9 @@ fn update_instance(
                 }
             }
             EftTaskKind::ChangeColor { total, .. } => {
+                let def = &inst.effect.objects[task.object_index];
                 if just_started {
-                    if matches!(
-                        inst.effect.objects[task.object_index].kind,
-                        EftObjectKind::Particle(_)
-                    ) {
+                    if matches!(def.kind, EftObjectKind::Particle(_)) {
                         obj_rt.particle_color.total = *total;
                     }
                     clock.color = Some(EftColorTaskState::new(
@@ -3505,11 +3519,12 @@ fn update_instance(
                         if written || just_completed {
                             obj_rt.particle_color.ramp_disabled = true;
                             if matches!(
-                                inst.effect.objects[task.object_index].kind,
+                                def.kind,
                                 EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_)
                             ) {
                                 obj_rt.cur_color[3] = obj_rt.cur_color[3].min(254.0 / 255.0);
                             }
+                            publish_clump_color(obj_rt, &def.label, obj_rt.cur_color);
                         }
                     }
                 }
@@ -3760,14 +3775,6 @@ fn update_instance(
         let object_frame = Mat44::multiplied(&world_frame, &object_local);
         let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
         if let Some(ref entity) = obj_rt.entity {
-            if obj_rt.clump_color.as_ref().is_some_and(|model| {
-                !model.set_color(Some(obj_rt.cur_color.map(|c| (c * 255.0).round() as u8)))
-            }) {
-                log::warn!("EFT clump '{}' lost material color support", def.label);
-                if let Some(model) = obj_rt.clump_color.take() {
-                    model.set_color(None);
-                }
-            }
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
                 entity.transform().borrow_mut().set_matrix(object_frame);
@@ -12313,6 +12320,7 @@ mod tests {
         object.cur_rot = Vec3::new(30.0, 60.0, 0.0);
         object.cur_scale = Vec3::new(2.0, 3.0, 4.0);
         object.cur_color = [53.0 / 255.0, 73.0 / 255.0, 253.0 / 255.0, 100.0 / 255.0];
+        publish_clump_color(object, "mx1", object.cur_color);
         object.visible = true;
         assert_eq!(object.rump.clumps.len(), 8);
         let source = object.entity.as_ref().unwrap().clone();
@@ -12341,6 +12349,14 @@ mod tests {
         begin_instance_drain(&mut player.active[0]);
         assert!(source.visible());
         assert!(!copy.visible());
+        restart_instance(&mut player.active[0]);
+        let authored_tint = player.active[0].objects[0]
+            .base_color
+            .map(|c| (c * 255.0).round() as u8);
+        assert_eq!(mesh_tint(&source), Some(authored_tint));
+        player.update(0.0);
+        assert_eq!(mesh_tint(&source), Some(authored_tint));
+        assert_task_color(&player, [53, 73, 253, 100]);
         let retired = player.active.pop().unwrap();
         player.release_instance(retired);
         assert_eq!(mesh_tint(&copy), None);
@@ -15998,6 +16014,25 @@ mod tests {
         player.active[0].objects[0].visible = true;
         player.update(0.25);
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
+    }
+
+    #[test]
+    fn eft_clump_color_replay_captures_the_previous_task_color() {
+        let mut player = color_task_player(true, false, 1.0, 0.0, 0.0, 0.0);
+        let instance = &mut player.active[0];
+        Rc::make_mut(&mut instance.effect).objects[0].kind =
+            EftObjectKind::Clump(fileformats::pal4::eft::EftClump::default());
+        instance.objects[0].base_color[3] = 254.0 / 255.0;
+        instance.objects[0].cur_color = instance.objects[0].base_color;
+        player.update(0.0);
+        player.update(0.5);
+        assert_task_color(&player, [255, 255, 255, 127]);
+
+        restart_instance(&mut player.active[0]);
+        player.update(0.0);
+        assert_task_color(&player, [255, 255, 255, 127]);
+        player.update(0.5);
+        assert_task_color(&player, [255, 255, 255, 64]);
     }
 
     #[test]
