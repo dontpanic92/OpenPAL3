@@ -1,6 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
-use radiance::math::Vec3;
+use crosscom::ComRc;
+use radiance::{
+    comdef::{IEntity, IEntityExt},
+    math::Vec3,
+};
 
 use crate::{
     as_params,
@@ -8,7 +12,7 @@ use crate::{
 };
 
 use super::{Pal4FunctionState, create_context, get_str};
-use crate::openpal4::vm_context::Pal4VmContext;
+use crate::openpal4::{scene::Pal4Scene, vm_context::Pal4VmContext};
 
 pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(
@@ -256,7 +260,16 @@ pub(super) fn always_jump(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
 }
 
 pub(super) fn effect_play(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _file_str:i32,_effect_id:i32,_x:f32,_y:f32,_z:f32);
+    as_params!(vm, file_str: i32, repeats: i32, x: f32, y: f32, z: f32);
+    if let Some(name) = get_str(vm, file_str as usize) {
+        let context = vm.vm_context();
+        context.scene.borrow().play_script_effect(
+            &context.loader,
+            &name,
+            repeats,
+            Vec3::new(x, y, z),
+        );
+    }
     Pal4FunctionState::Completed
 }
 
@@ -264,20 +277,45 @@ pub(super) fn effect_play_with_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_file_str:i32,_effect_id:i32,_player_id:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, file_str: i32, repeats: i32, player_id: i32);
+    play_at_actor(vm, file_str, repeats, |scene| {
+        scene.players.get(player_id as usize).cloned()
+    })
 }
 
 pub(super) fn effect_play_with_current_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_file_str:i32,_effect_id:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, file_str: i32, repeats: i32);
+    let leader = vm.vm_context().leader();
+    play_at_actor(vm, file_str, repeats, |scene| {
+        scene.players.get(leader).cloned()
+    })
 }
 
 pub(super) fn effect_play_with_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_file_str:i32,_effect_id:i32,_npc_file_str:i32);
+    as_params!(vm, file_str: i32, repeats: i32, npc_file_str: i32);
+    let Some(npc_name) = get_str(vm, npc_file_str as usize) else {
+        return Pal4FunctionState::Completed;
+    };
+    play_at_actor(vm, file_str, repeats, |scene| scene.get_npc(&npc_name))
+}
+
+fn play_at_actor(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    file_str: i32,
+    repeats: i32,
+    entity: impl FnOnce(&Pal4Scene) -> Option<ComRc<IEntity>>,
+) -> Pal4FunctionState {
+    if let Some(name) = get_str(vm, file_str as usize) {
+        let context = vm.vm_context();
+        let scene = context.scene.borrow();
+        if let Some(actor) = entity(&scene) {
+            let position = actor.world_transform().position();
+            scene.play_script_effect(&context.loader, &name, repeats, position);
+        }
+    }
     Pal4FunctionState::Completed
 }
 

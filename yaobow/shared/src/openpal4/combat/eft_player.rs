@@ -18,7 +18,7 @@ use fileformats::pal4::eft::{
     EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
 };
 use radiance::{
-    audio::{AudioMemorySource, AudioSourceState},
+    audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec},
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
@@ -186,6 +186,7 @@ struct ActiveEftInstance {
     )>,
     non_blocking: bool,
     looping: bool,
+    script_repeats: Option<i32>,
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
@@ -251,6 +252,7 @@ enum EftLifetime {
     Once,
     Loop,
     Owned,
+    Script(i32),
 }
 
 pub(crate) enum EftCameraPlayback {
@@ -1627,6 +1629,27 @@ impl EftCombatPlayer {
         true
     }
 
+    pub(in crate::openpal4) fn play_script_effect(
+        &mut self,
+        name: &str,
+        repeats: i32,
+        position: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            None,
+            name,
+            position,
+            position,
+            true,
+            EftLifetime::Script(repeats),
+            EftRootPlacement::Facing,
+            scene,
+            loader,
+        )
+    }
+
     fn play_internal(
         &mut self,
         tag: Option<&str>,
@@ -1683,6 +1706,9 @@ impl EftCombatPlayer {
             restore_released_objects(&mut instance, released, &key);
         }
         instance.cached_root = Some((cache.clone(), key));
+        if let EftLifetime::Script(repeats) = lifetime {
+            instance.script_repeats = Some(repeats);
+        }
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
@@ -1709,8 +1735,25 @@ impl EftCombatPlayer {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn set_sound_loader(
+    pub(in crate::openpal4) fn use_asset_sounds(
+        &mut self,
+        loader: Rc<AssetLoader>,
+        audio: Rc<dyn AudioEngine>,
+    ) {
+        self.set_sound_loader(move |name| match loader.load_eft_sound(name) {
+            Ok(data) => {
+                let mut source = audio.create_source();
+                source.set_data(data, Codec::Wav);
+                Some(source)
+            }
+            Err(error) => {
+                log::warn!("Failed to load PAL4 EFT sound {name:?}: {error}");
+                None
+            }
+        });
+    }
+
+    fn set_sound_loader(
         &mut self,
         load: impl Fn(&str) -> Option<Box<dyn AudioMemorySource>> + 'static,
     ) {
@@ -2247,6 +2290,7 @@ impl EftCombatPlayer {
             cached_root: None,
             non_blocking,
             looping,
+            script_repeats: None,
             effect,
             anchor_pos,
             target_pos,
@@ -2270,7 +2314,7 @@ impl EftCombatPlayer {
         })
     }
 
-    pub(super) fn set_clip_distance(&mut self, distance: f32) {
+    pub(in crate::openpal4) fn set_clip_distance(&mut self, distance: f32) {
         self.clip_distance = distance;
     }
 
@@ -2615,7 +2659,7 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(super) fn prepare_effect_draws(&mut self, eye: Vec3) {
+    pub(in crate::openpal4) fn prepare_effect_draws(&mut self, eye: Vec3) {
         let mut draws = Vec::new();
         for instance in &mut self.active {
             let frame = root_effect_frame(instance);
@@ -3275,10 +3319,29 @@ fn poll_attached_root(
     if inst.drain.is_some() {
         return RootTaskPoll::Skip;
     }
-    let finite = has_finite_task_group(inst);
-    if finite && first_task == 0 {
+    // The immediate group poll releases zero and skips task updates below -1.
+    if let Some(repeats) = inst.script_repeats {
+        if repeats == 0 {
+            return RootTaskPoll::Retire(inst.action);
+        }
+        if repeats < -1 {
+            return RootTaskPoll::Objects {
+                check_estimated_end: false,
+            };
+        }
+    }
+    let use_task_completion = inst.script_repeats.is_some() || has_finite_task_group(inst);
+    if use_task_completion && first_task == 0 {
         if !inst.prepared {
-            if !inst.looping {
+            let replay = match inst.script_repeats.as_mut() {
+                Some(repeats @ 1..) => {
+                    *repeats -= 1;
+                    *repeats > 0
+                }
+                Some(repeats) => *repeats == -1,
+                None => inst.looping,
+            };
+            if !replay {
                 return RootTaskPoll::Retire(inst.action);
             }
             restart_instance(inst);
@@ -3296,7 +3359,7 @@ fn poll_attached_root(
     match update_instance_tasks(inst, dt, out, None, yield_messages.then_some(first_task)) {
         Some((next_task, cue)) => RootTaskPoll::Message(next_task, cue),
         None => RootTaskPoll::Objects {
-            check_estimated_end: !finite,
+            check_estimated_end: !use_task_completion,
         },
     }
 }
@@ -7434,6 +7497,7 @@ mod tests {
             cached_root: None,
             non_blocking: false,
             looping: false,
+            script_repeats: None,
             duration: effect.total_duration(),
             task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
@@ -7670,6 +7734,7 @@ mod tests {
             cached_root: None,
             non_blocking: false,
             looping: false,
+            script_repeats: None,
             duration: 1.5,
             task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
@@ -7867,6 +7932,7 @@ mod tests {
             cached_root: None,
             non_blocking: false,
             looping: false,
+            script_repeats: None,
             duration: 2.0,
             task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
@@ -8238,6 +8304,61 @@ mod tests {
 
     #[test]
     #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn field_script_eft_replays_the_m16_tomb_cue_twice_at_the_same_position() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_190.eft");
+        let mut files = mini_fs::RamFs::new();
+        files.touch("H_190.eft", std::fs::read(file).unwrap());
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
+        );
+        let scene = CoreScene::create();
+        let position = Vec3::new(
+            f32::from_bits(3295972763),
+            f32::from_bits(1108580762),
+            f32::from_bits(1142859861),
+        );
+        let mut player = EftCombatPlayer::new();
+        assert!(player.play_script_effect("H_190", 2, position, &scene, &loader));
+        let mut starts = 0;
+        let mut playing = false;
+        for _ in 0..1800 {
+            let Some(root) = player.active.first() else {
+                break;
+            };
+            let actual = Transform::from_matrix(root_effect_frame(root)).position();
+            assert_eq!(
+                [actual.x, actual.y, actual.z],
+                [position.x, position.y, position.z]
+            );
+            assert!(root.attachment_socket.is_none());
+            if root.prepared && !playing {
+                starts += 1;
+            }
+            playing = root.prepared;
+            player.update(1.0 / 30.0);
+        }
+        assert_eq!(starts, 2);
+        assert_eq!(player.active_count(), 0);
+
+        assert!(player.play_script_effect("H_190", 0, position, &scene, &loader));
+        player.update(0.);
+        assert_eq!(player.active_count(), 0);
+
+        assert!(player.play_script_effect("H_190", -1, position, &scene, &loader));
+        for _ in 0..1800 {
+            player.update(1.0 / 30.0);
+        }
+        assert_eq!(player.active_count(), 1);
+        player.release_group();
+        assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
     fn eft_shipped_sampled_track_advances_one_resampled_segment_per_tick() {
         use fileformats::pal4::eft::EftFile;
 
@@ -8351,6 +8472,7 @@ mod tests {
             cached_root: None,
             non_blocking: false,
             looping: false,
+            script_repeats: None,
             duration: 1.5,
             task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
@@ -8478,6 +8600,7 @@ mod tests {
             cached_root: None,
             non_blocking: true,
             looping: true,
+            script_repeats: None,
             duration: 1.0,
             task_clocks: vec![],
             effect,
@@ -9444,6 +9567,7 @@ mod tests {
             cached_root: None,
             non_blocking: true,
             looping: true,
+            script_repeats: None,
             duration: 12.0,
             task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
@@ -9572,6 +9696,7 @@ mod tests {
             cached_root: None,
             non_blocking: true,
             looping: false,
+            script_repeats: None,
             duration: 4.0,
             task_clocks: vec![EftTaskClock::default(); effect.tasks.len()],
             effect,
@@ -10264,6 +10389,7 @@ mod tests {
             cached_root: None,
             non_blocking: true,
             looping: false,
+            script_repeats: None,
             duration: 2.0,
             task_clocks: vec![EftTaskClock::default(); child_effect.tasks.len()],
             effect: Rc::new(child_effect),
@@ -10331,6 +10457,7 @@ mod tests {
             cached_root: None,
             non_blocking: true,
             looping: false,
+            script_repeats: None,
             duration: 2.0,
             task_clocks: vec![EftTaskClock::default(); parent_effect.tasks.len()],
             effect: parent_effect,

@@ -537,6 +537,7 @@ impl Pal4VmContext {
                 }),
             );
         }
+        scene.tick_script_effects(delta_sec, camera_right, camera_up);
     }
 
     pub(super) fn play_obstacle_effect(

@@ -1091,20 +1091,7 @@ impl CombatPresentation {
         }
 
         let mut eft_player = EftCombatPlayer::new();
-        let sound_loader = loader.clone();
-        let sound_engine = audio_engine.clone();
-        eft_player.set_sound_loader(move |file_name| {
-            let data = match sound_loader.load_eft_sound(file_name) {
-                Ok(data) => data,
-                Err(error) => {
-                    log::warn!("Failed to load PAL4 EFT sound {file_name:?}: {error}");
-                    return None;
-                }
-            };
-            let mut source = sound_engine.create_source();
-            source.set_data(data, Codec::Wav);
-            Some(source)
-        });
+        eft_player.use_asset_sounds(loader.clone(), audio_engine.clone());
 
         let mut pres = Self {
             scene,

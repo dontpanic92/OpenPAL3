@@ -14230,6 +14230,33 @@ instructions, not searching literals; the same scan found 793 calls to
 builds or native callers. Yaobow's field-object script handlers remain
 unimplemented; this is not evidence of a shipped combat regression.
 
+### Immediate field script EFT playback
+
+The neighboring `giEffectPlay`, `giEffectPlayWithPlayer`,
+`giEffectPlayWithCurrentPlayer`, and `giEffectPlayWithNPC` commands
+have 3, 25, 119, and 50 call sites respectively in the same inventory.
+Their handlers (`0x005d4c00`, `0x005d4c60`, `0x005d4cc0`, `0x005d4d20`)
+all register an immediate EFT and discard the caller's handle. The
+actor variants copy translation at the call; they don't follow the
+actor or try a HEF.
+
+The manager stores the signed repeat count without normalization
+(`0x0062ff2b..0x0062ff55`). Positive values count total plays: on
+completion, the poll decrements the count, retires at zero, and
+otherwise prepares the same root for replay (`0x006310fb..0x00631119`).
+`-1` restarts without a decrement (`0x00630e94..0x00630ec5`);
+an initial zero releases on the first poll, and smaller negative
+values bypass task updates (`0x0063105b..0x006310e9`).
+
+Yaobow starts these roots in the field scene, using the existing EFT
+player, sound loader, and released-root cache. The scene drops its
+roots on replacement. `M16::func7001` supplies `H_190` with a repeat
+count of two, covered by the stock playback regression. Scripted
+camera overrides, combined scheduling with bounded GOB effects, and
+rendered original comparison are not established by this milestone.
+
+### Weapon HEF strips
+
 Yaobow's strip reader now requires the native tag and a positive authored
 lifetime, preserves native low-byte colors, and selects additive blending
 only for positive `Attr_StripSystem_AlphaBlend`. Playback no longer

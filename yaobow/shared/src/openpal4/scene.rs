@@ -30,6 +30,7 @@ use crate::scripting::angelscript::ScriptModule;
 use super::{
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
+    combat::eft_player::EftCombatPlayer,
     comdef::{
         IPal4ActorAnimationController, IPal4ActorController, IPal4GameContext,
         IPal4ObjectComponent, IPal4ScriptFactory,
@@ -304,8 +305,17 @@ pub struct Pal4Scene {
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
+    script_effects: RefCell<Option<ScriptEffects>>,
     effect_playback_seq: Cell<u64>,
     applied_clip_distance: Cell<f32>,
+}
+
+struct ScriptEffects(EftCombatPlayer);
+
+impl Drop for ScriptEffects {
+    fn drop(&mut self) {
+        self.0.release_group();
+    }
 }
 
 #[derive(Clone)]
@@ -474,6 +484,7 @@ impl Pal4Scene {
             field_monsters: Vec::new(),
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
+            script_effects: RefCell::new(None),
             effect_playback_seq: Cell::new(0),
             applied_clip_distance: Cell::new(1200.),
         }
@@ -1695,6 +1706,7 @@ impl Pal4SceneLoader {
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
+            script_effects: RefCell::new(None),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
         })
@@ -1702,6 +1714,36 @@ impl Pal4SceneLoader {
 }
 
 impl Pal4Scene {
+    pub(crate) fn play_script_effect(
+        &self,
+        loader: &Rc<AssetLoader>,
+        name: &str,
+        repeats: i32,
+        position: Vec3,
+    ) {
+        let mut effects = self.script_effects.borrow_mut();
+        let player = &mut effects
+            .get_or_insert_with(|| {
+                let mut player = EftCombatPlayer::new();
+                player.use_asset_sounds(loader.clone(), loader.audio_engine());
+                ScriptEffects(player)
+            })
+            .0;
+        if !player.play_script_effect(name, repeats, position, &self.scene, loader) {
+            log::warn!("Could not play PAL4 field EFT {name:?}");
+        }
+    }
+
+    pub(crate) fn tick_script_effects(&self, dt: f32, camera_right: Vec3, camera_up: Vec3) {
+        let mut effects = self.script_effects.borrow_mut();
+        let Some(ScriptEffects(player)) = effects.as_mut() else {
+            return;
+        };
+        player.set_clip_distance(self.applied_clip_distance.get());
+        player.update_with_camera(dt, camera_right, camera_up, None);
+        player.prepare_effect_draws(self.scene.camera().transform().position());
+    }
+
     pub(crate) fn sync_camera_clip_distance(&self, distance: f32) {
         if !distance.is_finite() || distance < 0. || self.applied_clip_distance.get() == distance {
             return;
@@ -3664,6 +3706,27 @@ mod tests {
             old_winner.inner::<TriggerVolumeComponent>().tag(),
             "func7006"
         );
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn field_script_effect_root_returns_to_cache_when_scene_is_replaced() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/H_190.eft");
+        let mut files = mini_fs::RamFs::new();
+        files.touch("H_190.eft", std::fs::read(file).unwrap());
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
+        );
+        let scene = Pal4Scene::new_empty();
+        scene.play_script_effect(&loader, "H_190", -1, Vec3::new_zeros());
+        scene.tick_script_effects(1.0, Vec3::EAST, Vec3::UP);
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+        drop(scene);
+        assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
     }
 
     /// Reset after a set-position call must restore the snapshot
