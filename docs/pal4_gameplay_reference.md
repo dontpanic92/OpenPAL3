@@ -8803,8 +8803,26 @@ handle, and matches it in the completion callbacks
 `0x0055e713..0x0055e747`). Yaobow likewise waits on the selected
 target's effect instance when registered. Group commands currently
 use the first admitted target for that owner; native selection of the
-group's anchor remains to verify. The offensive throw path still
-needs its separate projectile callback (`0x0055daa0`).
+group's anchor remains to verify.
+
+Offensive throws start `EFF13` and a single projectile on the first
+owned `Z09 atk*` (`0x0055d990..0x0055da31`). The model and texture come
+from the property row (`0x0055d518..0x0055d554`, `PALObject`). Its
+origin is the source position plus 0.6 times the actor bounds' upper
+Y (`0x0055d559..0x0055d598`); the bounds field is the max Y of the
+transformed AABB (`0x005f8e20`, `0x006a5230`), not the interaction
+radius. Yaobow uses the loaded local upper Y for the upright actor
+model. The velocity is 600 units per second along the difference
+between the actor base positions at launch. The projectile advances
+linearly by velocity times delta and applies the item once when the
+stored elapsed time reaches distance divided by 600
+(`0x0055d59d..0x0055d63a`, `0x0055d660`, `0x0055da40..0x0055daac`).
+This is not a collision test or a homing arc. The model stops moving
+on arrival and is released on action cleanup (`0x0055d3cb`,
+`0x0055d6f0`). The live throw uses its selected opponent's exact
+`EFF14` completion, not `EFF13`; a missing projectile drawable does
+not prevent the flight clock or impact from running. Headless and
+Quick Combat still resolve throws synchronously.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls

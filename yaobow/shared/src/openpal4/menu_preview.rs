@@ -1,9 +1,8 @@
 use std::{cell::RefCell, path::Path, rc::Rc};
 
 use anyhow::{Context, Result, ensure};
-use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::rwbs::{clump::Clump, read_dff};
+use fileformats::rwbs::clump::Clump;
 use mini_fs::MiniFs;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
@@ -16,11 +15,11 @@ use radiance_scripting::{
     services::{render_target::ScriptedRenderTarget, texture_cache::ImguiTextureCache},
 };
 
-use super::{asset_loader::AssetLoader, gameplay::GameplayCatalog};
-use crate::loaders::{
-    Pal4TextureResolver, TextureResolver,
-    dff::{DffLoaderConfig, create_entity_from_dff_chunks},
+use super::{
+    asset_loader::{AssetLoader, CatalogTextureResolver, read_catalog_model},
+    gameplay::GameplayCatalog,
 };
+use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_chunks};
 
 #[derive(Clone, Copy)]
 struct Request {
@@ -172,7 +171,7 @@ impl Pal4MenuPreview {
             texture,
         )?;
         let factory = self.loader.component_factory();
-        let resolver = PreviewTextureResolver;
+        let resolver = CatalogTextureResolver;
         let mut config = DffLoaderConfig::new(&resolver);
         config.ignore_root_frame_translation = true;
         config.fog_exempt = true;
@@ -281,23 +280,7 @@ fn read_preview_model(
     model: &str,
     texture: &str,
 ) -> Result<(String, Vec<Clump>)> {
-    let valid = |name: &str| {
-        name.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    };
-    ensure!(
-        !model.is_empty() && valid(model) && valid(texture),
-        "invalid preview asset name"
-    );
-    let pack = if equipment { "PALWeapon" } else { "PALObject" };
-    let mut path = format!("/gamedata/{pack}/{model}/{model}.dff");
-    if equipment && !vfs.exists(&path) {
-        path = format!("/gamedata/PALObject/{model}/{model}.dff");
-    }
-    let bytes = vfs
-        .read_to_end(&path)
-        .with_context(|| format!("reading {path}"))?;
-    let mut chunks = read_dff(&bytes).with_context(|| format!("parsing {path}"))?;
+    let (path, mut chunks) = read_catalog_model(vfs, equipment, model, texture)?;
     for chunk in &mut chunks {
         chunk.atomics.retain(|atomic| {
             let helper = chunk
@@ -318,34 +301,13 @@ fn read_preview_model(
             !(helper && untextured)
         });
     }
-    if !texture.is_empty() {
-        // The global texture store keys by name. Rename the parsed material as
-        // well as its disk lookup so shared models cannot reuse another item's skin.
-        let key = format!("pal4-menu:{path}#{texture}");
-        for chunk in &mut chunks {
-            for geometry in &mut chunk.geometries {
-                for material in &mut geometry.materials {
-                    if let Some(diffuse) = &mut material.texture {
-                        diffuse.name = key.clone();
-                    }
-                }
-            }
-        }
-    }
     Ok((path, chunks))
-}
-
-struct PreviewTextureResolver;
-impl TextureResolver for PreviewTextureResolver {
-    fn resolve_texture(&self, vfs: &MiniFs, path: &Path, name: &str) -> Option<Vec<u8>> {
-        let name = name.rsplit_once('#').map_or(name, |(_, name)| name);
-        Pal4TextureResolver.resolve_texture(vfs, path, name)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loaders::TextureResolver;
 
     #[test]
     fn extent_and_camera_framing_preserve_portrait_and_landscape_models() {
@@ -394,7 +356,7 @@ mod tests {
             assert!(!textures.is_empty());
             for diffuse in &textures {
                 assert!(
-                    PreviewTextureResolver
+                    CatalogTextureResolver
                         .resolve_texture(&vfs, Path::new(&path), &diffuse.name)
                         .is_some()
                 );

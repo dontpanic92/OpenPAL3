@@ -2698,15 +2698,7 @@ impl BattleSimulation {
             target,
             skill: prop.skill_id,
         };
-        let cast_item = self
-            .catalog
-            .property_vfx
-            .get(&item_id)
-            .is_some_and(|vfx| vfx.atk_type != 0);
-        if self.timed_actions
-            && !self.config.quick_combat
-            && (!matches!(prop.target, 2 | 4) || cast_item)
-        {
+        if self.timed_actions && !self.config.quick_combat {
             self.pending_item = Some(impact);
             events.push(CombatEvent::ItemStarted {
                 actor: actor_id,

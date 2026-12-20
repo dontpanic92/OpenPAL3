@@ -44,7 +44,9 @@ use crate::{
             IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig,
             Pal4ActorAnimationController,
         },
-        asset_loader::{Animation, AssetLoader, CombatPickAtomic},
+        asset_loader::{
+            Animation, AssetLoader, CatalogTextureResolver, CombatPickAtomic, read_catalog_model,
+        },
         comdef::IPal4ActorAnimationController,
         gameplay::EquipmentType,
         object_blend::Model as ClumpColorModel,
@@ -451,10 +453,41 @@ struct TimedCastPlayback {
     item_effect: Option<EftActionId>,
 }
 
-#[derive(Clone, Copy)]
 enum ItemClock {
     Marker,
-    Cast { delay: f32, elapsed: Option<f32> },
+    Cast {
+        delay: f32,
+        elapsed: Option<f32>,
+    },
+    Throw {
+        item: i32,
+        flight: Option<ItemProjectile>,
+    },
+}
+
+struct ItemProjectile {
+    model: Option<(String, ComRc<IEntity>)>,
+    velocity: Vec3,
+    elapsed: f32,
+    duration: f32,
+    arrived: bool,
+}
+
+impl ItemProjectile {
+    fn advance(&mut self, dt: f32) -> bool {
+        if self.arrived {
+            return false;
+        }
+        if let Some((_, model)) = &self.model {
+            let transform = model.transform();
+            let mut transform = transform.borrow_mut();
+            let next = Vec3::add(&transform.position(), &Vec3::scalar_mul(dt, &self.velocity));
+            transform.set_position(&next);
+        }
+        self.elapsed += dt;
+        self.arrived = self.elapsed >= self.duration;
+        self.arrived
+    }
 }
 
 enum SimulationAccess<'a> {
@@ -1809,13 +1842,18 @@ impl CombatPresentation {
                         meta.map_or(0, |meta| meta.atk_type),
                     )
                     .clip;
-                    let clock = if clip == "Z09" {
+                    let clock = if clip == "Z08" {
+                        ItemClock::Marker
+                    } else if meta.is_some_and(|meta| meta.atk_type != 0) {
                         ItemClock::Cast {
                             delay: meta.map_or(0.0, |meta| meta.atk_delay),
                             elapsed: None,
                         }
                     } else {
-                        ItemClock::Marker
+                        ItemClock::Throw {
+                            item: *item_id,
+                            flight: None,
+                        }
                     };
                     self.play_actor_clip_with_efts(
                         *actor,
@@ -3248,6 +3286,13 @@ impl CombatPresentation {
                     }
                     self.play_authored_eft_at_bind("EFF15", "hook_area", caster, None);
                 }
+                ItemClock::Throw { item, .. } => {
+                    if !cast.launched {
+                        cast.launched = true;
+                        let (caster, target, item) = (cast.caster, cast.item_target, *item);
+                        self.launch_item_throw(action, caster, target, item, access.read());
+                    }
+                }
             }
             return false;
         }
@@ -3257,6 +3302,85 @@ impl CombatPresentation {
             revived |= self.deliver_cast_impact(action, target, access, events);
         }
         revived
+    }
+
+    fn launch_item_throw(
+        &mut self,
+        action: EftActionId,
+        caster: CombatantId,
+        target: Option<CombatantId>,
+        item: i32,
+        sim: &BattleSimulation,
+    ) {
+        self.play_authored_eft_at_bind("EFF13", "hook_ef_pos", caster, None);
+        let actor = self.actors.get(&caster);
+        let target = target.and_then(|target| self.actors.get(&target));
+        let source = actor.map_or_else(Vec3::new_zeros, |actor| {
+            actor.entity.transform().borrow().position()
+        });
+        let destination =
+            target.map_or(source, |actor| actor.entity.transform().borrow().position());
+        let path = Vec3::sub(&destination, &source);
+        let distance = path.norm();
+        let velocity = if distance > 0.0 {
+            Vec3::scalar_mul(600.0 / distance, &path)
+        } else {
+            Vec3::new_zeros()
+        };
+        let model = sim.gameplay.properties.get(&item).and_then(|property| {
+            if property.model.is_empty() {
+                return None;
+            }
+            let name = format!("combat_item_projectile_{}", action.0);
+            let (path, chunks) = match read_catalog_model(
+                self.loader.vfs(),
+                false,
+                &property.model,
+                &property.texture,
+            ) {
+                Ok(model) => model,
+                Err(error) => {
+                    log::warn!("PAL4 throw model for item {item}: {error:#}");
+                    return None;
+                }
+            };
+            let mut config = DffLoaderConfig::new(&CatalogTextureResolver);
+            config.ignore_root_frame_translation = true;
+            let entity = create_entity_from_dff_chunks(
+                &self.loader.component_factory(),
+                self.loader.vfs(),
+                Path::new(&path),
+                name.clone(),
+                true,
+                &config,
+                chunks,
+            );
+            let upper_y = actor
+                .and_then(|actor| self.loader.actor_local_bounds(&actor.model_name))
+                .map_or(0.0, |(_, max)| max.y);
+            let position = Vec3::add(&source, &Vec3::new(0.0, upper_y * 0.6, 0.0));
+            entity.transform().borrow_mut().set_position(&position);
+            self.scene.add_entity(entity.clone());
+            Some((name, entity))
+        });
+        if let Some(playback) = self.timed_cast.as_mut()
+            && let Some(ItemClock::Throw { flight, .. }) = playback.item_clock.as_mut()
+        {
+            *flight = Some(ItemProjectile {
+                model,
+                velocity,
+                elapsed: 0.0,
+                duration: distance * (1.0 / 600.0),
+                arrived: false,
+            });
+        }
+        if let Some(active) = self
+            .active_casts
+            .iter_mut()
+            .find(|active| active.id == action)
+        {
+            active.latched = false;
+        }
     }
 
     fn advance_item_clock(
@@ -3271,20 +3395,26 @@ impl CombatPresentation {
         let Some(cast) = self.timed_cast.as_mut() else {
             return;
         };
-        let Some(ItemClock::Cast { delay, elapsed }) = cast.item_clock.as_mut() else {
-            return;
+        let reached = match cast.item_clock.as_mut() {
+            Some(ItemClock::Cast { delay, elapsed }) => {
+                let Some(previous) = *elapsed else {
+                    return;
+                };
+                let advanced = f64::from(previous) + f64::from(dt);
+                let reached = advanced >= f64::from(*delay);
+                *elapsed = (!reached).then_some(advanced as f32);
+                reached
+            }
+            Some(ItemClock::Throw {
+                flight: Some(flight),
+                ..
+            }) => flight.advance(dt),
+            _ => false,
         };
-        let Some(previous) = *elapsed else {
-            return;
-        };
-        let advanced = f64::from(previous) + f64::from(dt);
-        if advanced >= f64::from(*delay) {
-            *elapsed = None;
+        if reached {
             let action = cast.action;
             self.latch_cast(action);
             self.deliver_item_impact(action, access, events);
-        } else {
-            *elapsed = Some(advanced as f32);
         }
     }
 
@@ -3401,7 +3531,15 @@ impl CombatPresentation {
                 self.deliver_cast_impact(action, None, access, events)
             };
         if let SimulationAccess::Live(sim) = access {
-            self.timed_cast = None;
+            if let Some(playback) = self.timed_cast.take()
+                && let Some(ItemClock::Throw {
+                    flight: Some(flight),
+                    ..
+                }) = playback.item_clock
+                && let Some((name, _)) = flight.model
+            {
+                self.scene.remove_entities_by_name(&name);
+            }
             let final_events = if is_item {
                 sim.finish_timed_item(caster)
             } else {
@@ -6070,6 +6208,10 @@ mod tests {
                 .mount(
                     "/gamedata/effect/Effect",
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
+                )
+                .mount(
+                    "/gamedata/PALObject",
+                    packfs::cpk::CpkFs::new(gamedata.join("palobject.cpk")).unwrap(),
                 ),
         )
     }
@@ -8155,9 +8297,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn item_consumption_follows_the_owned_support_marker_or_cast_clock() {
+    fn item_consumption_follows_the_owned_support_marker() {
         use super::super::{
-            catalog::{CombatPropertyVfx, MonsterDefinition},
+            catalog::MonsterDefinition,
             skills::ESTT_USE,
             state::{BattlePhase, CombatCommand},
         };
@@ -8202,14 +8344,6 @@ mod tests {
                 status: 0,
             },
         );
-        let mut cast_item = gameplay.properties[&1].clone();
-        cast_item.id = 2;
-        cast_item.target = 2;
-        cast_item.skill_id = 2;
-        gameplay.properties.insert(2, cast_item);
-        let mut damage_skill = gameplay.skills[&1].clone();
-        damage_skill.parameters[4] = -15.0;
-        gameplay.skills.insert(2, damage_skill);
         let gameplay = Rc::new(gameplay);
         for (timed, interrupted) in [(false, false), (true, false), (true, true)] {
             let mut player = Combatant::from_monster(0, 0, &def, 0.0);
@@ -8290,90 +8424,202 @@ mod tests {
             );
             assert_eq!(sim.live_item_count(2, 1), if interrupted { 2 } else { 1 });
         }
+    }
 
-        let mut player = Combatant::from_monster(0, 0, &def, 0.0);
-        player.side = CombatSide::Player;
-        let mut enemy = Combatant::from_monster(1, 0, &def, 0.0);
-        enemy.hp = 50;
-        enemy.stats.max_hp = 100;
-        let mut catalog = CombatCatalog::default();
-        catalog.property_vfx.insert(
-            2,
-            CombatPropertyVfx {
-                atk_type: 1,
-                atk_delay: 0.125,
-                ..Default::default()
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn offensive_items_wait_for_their_clock_then_the_exact_target_effect() {
+        use super::super::{
+            catalog::{CombatPropertyVfx, MonsterDefinition},
+            skills::ESTT_USE,
+            state::{BattlePhase, CombatCommand},
+        };
+        use crate::openpal4::gameplay::{GameplayCatalog, SkillDefinition};
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let vfs = MiniFs::new(false).mount(
+            "/gamedata/database",
+            packfs::cpk::CpkFs::new(data.join("gamedata/database.cpk")).unwrap(),
+        );
+        let mut gameplay = GameplayCatalog::load(&vfs).unwrap();
+        let catalog = CombatCatalog::load(&vfs).unwrap();
+        let item = gameplay
+            .properties
+            .values()
+            .find(|item| {
+                item.target == 2
+                    && catalog.property_vfx[&item.id].atk_type == 0
+                    && !item.texture.is_empty()
+                    && !item.model.is_empty()
+            })
+            .expect("shipped single-target thrown item with a skinned model")
+            .id;
+        let skill = gameplay.properties[&item].skill_id;
+        gameplay.skills.insert(
+            skill,
+            SkillDefinition {
+                kind: 0,
+                trigger: ESTT_USE,
+                duration: 0,
+                function: 9118,
+                parameters: [1.0, 0.0, 0.0, 2.0, -15.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
             },
         );
-        let mut sim = BattleSimulation::from_combatants(
-            gameplay,
-            Rc::new(catalog),
-            vec![player, enemy],
-            Default::default(),
-        );
-        sim.enable_timed_actions();
-        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
-        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
-        pres.scene.load();
-        let start = sim
-            .submit_command(
-                0,
-                CombatCommand::Item {
-                    item_id: 2,
-                    target: CombatTarget::Single(1),
+        let gameplay = Rc::new(gameplay);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        for (thrown, interrupted) in [(false, false), (true, false), (true, true)] {
+            let mut player = Combatant::from_monster(0, 0, &def, 0.0);
+            player.side = CombatSide::Player;
+            let mut enemy = Combatant::from_monster(1, 0, &def, 0.0);
+            enemy.hp = 50;
+            enemy.stats.max_hp = 100;
+            let mut catalog = CombatCatalog::default();
+            catalog.property_vfx.insert(
+                item,
+                CombatPropertyVfx {
+                    atk_type: i32::from(!thrown),
+                    atk_delay: 0.125,
+                    ..Default::default()
                 },
-            )
-            .unwrap();
-        pres.on_events(&start, &sim, &sim.catalog);
-        assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
-        assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
-        assert_eq!(sim.combatant(1).unwrap().hp, 50);
-        assert_eq!(sim.live_item_count(2, 2), 2);
-        let marker = pres.amf_atk_tick(0, "Z09").unwrap();
-        pres.actors[&0]
-            .active_model()
-            .0
-            .inner::<CoreEntity>()
-            .publish_animation_before_scene(marker);
-        assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
-        assert!(pres.eft_player.active_count() >= 1);
-        assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
-        assert_eq!(sim.combatant(1).unwrap().hp, 50);
-        assert_eq!(sim.live_item_count(2, 2), 2);
-        let (_, hit) = pres.update_live(0.0625, false, &mut sim);
-        assert!(matches!(
-            hit.first(),
-            Some(CombatEvent::ItemUsed {
-                actor: 0,
-                item_id: 2
-            })
-        ));
-        assert_eq!(sim.combatant(1).unwrap().hp, 35);
-        assert_eq!(sim.live_item_count(2, 2), 1);
-        let playback = pres.timed_cast.as_ref().unwrap();
-        let effect = playback
-            .item_effect
-            .expect("the selected target owns its EFF14");
-        assert_ne!(effect, playback.action);
-        let unrelated = pres.allocate_eft_action_id();
-        pres.eft_player
-            .pending_notifications
-            .push(EftNotification::PlayEnd(unrelated));
-        pres.update_live(0.0, false, &mut sim);
-        assert_eq!(pres.timed_cast.as_ref().unwrap().item_effect, Some(effect));
-        assert!(!pres.active_casts[0].latched);
-        for _ in 0..80 {
-            let (_, events) = pres.update_live(0.0625, false, &mut sim);
-            assert!(
-                !events
-                    .iter()
-                    .any(|event| matches!(event, CombatEvent::ItemUsed { .. }))
             );
-            if !sim.has_pending_action() {
-                break;
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                Rc::new(catalog),
+                vec![player, enemy],
+                Default::default(),
+            );
+            sim.enable_timed_actions();
+            sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            pres.scene.load();
+            let start = sim
+                .submit_command(
+                    0,
+                    CombatCommand::Item {
+                        item_id: item,
+                        target: CombatTarget::Single(1),
+                    },
+                )
+                .unwrap();
+            pres.on_events(&start, &sim, &sim.catalog);
+            assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
+            assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
+            assert_eq!(sim.combatant(1).unwrap().hp, 50);
+            assert_eq!(sim.live_item_count(2, item), 2);
+            if interrupted {
+                pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+                for _ in 0..80 {
+                    assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
+                    if !sim.has_pending_action() {
+                        break;
+                    }
+                }
+                assert!(!sim.has_pending_action());
+                assert_eq!(sim.live_item_count(2, item), 2);
+                assert_eq!(sim.combatant(1).unwrap().hp, 50);
+                continue;
+            }
+            let source = Vec3::new(0.0, 0.0, 75.0);
+            if thrown {
+                pres.actors[&0]
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&source);
+                pres.actors[&1]
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(0.0, 0.0, -75.0));
+            }
+            let marker = pres.amf_atk_tick(0, "Z09").unwrap();
+            pres.actors[&0]
+                .active_model()
+                .0
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(marker);
+            assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
+            assert!(pres.eft_player.active_count() >= 1);
+            let projectile = if thrown {
+                let Some(ItemClock::Throw {
+                    flight: Some(flight),
+                    ..
+                }) = &pres.timed_cast.as_ref().unwrap().item_clock
+                else {
+                    panic!("missing flight")
+                };
+                let (name, model) = flight.model.as_ref().expect("shipped projectile model");
+                assert_eq!(flight.duration, 0.25);
+                assert_eq!(
+                    model.transform().borrow().position().y,
+                    loader.actor_local_bounds("101").unwrap().1.y * 0.6
+                );
+                Some((name.clone(), model.clone()))
+            } else {
+                None
+            };
+            let step = 0.0625;
+            assert!(pres.update_live(step, false, &mut sim).1.is_empty());
+            if let Some((_, model)) = &projectile {
+                assert!(pres.update_live(step, false, &mut sim).1.is_empty());
+                assert_eq!(model.transform().borrow().position().z, 0.0);
+                assert!(pres.update_live(step, false, &mut sim).1.is_empty());
+            }
+            assert_eq!(sim.combatant(1).unwrap().hp, 50);
+            assert_eq!(sim.live_item_count(2, item), 2);
+            let (_, hit) = pres.update_live(step, false, &mut sim);
+            assert!(matches!(
+                hit.first(),
+                Some(CombatEvent::ItemUsed {
+                    actor: 0,
+                    item_id
+                }) if *item_id == item
+            ));
+            assert_eq!(sim.combatant(1).unwrap().hp, 35);
+            assert_eq!(sim.live_item_count(2, item), 1);
+            if let Some((_, model)) = &projectile {
+                assert_eq!(model.transform().borrow().position().z, -75.0);
+            }
+            let playback = pres.timed_cast.as_ref().unwrap();
+            let effect = playback
+                .item_effect
+                .expect("the selected target owns its EFF14");
+            assert_ne!(effect, playback.action);
+            let unrelated = pres.allocate_eft_action_id();
+            pres.eft_player
+                .pending_notifications
+                .push(EftNotification::PlayEnd(unrelated));
+            pres.update_live(0.0, false, &mut sim);
+            assert_eq!(pres.timed_cast.as_ref().unwrap().item_effect, Some(effect));
+            assert!(!pres.active_casts[0].latched);
+            for _ in 0..80 {
+                let (_, events) = pres.update_live(0.0625, false, &mut sim);
+                assert!(
+                    !events
+                        .iter()
+                        .any(|event| matches!(event, CombatEvent::ItemUsed { .. }))
+                );
+                if !sim.has_pending_action() {
+                    break;
+                }
+            }
+            assert!(!sim.has_pending_action());
+            if let Some((name, _)) = projectile {
+                assert!(
+                    !pres
+                        .scene
+                        .root_entities()
+                        .iter()
+                        .any(|entity| entity.name() == name)
+                );
             }
         }
-        assert!(!sim.has_pending_action());
     }
 
     #[test]

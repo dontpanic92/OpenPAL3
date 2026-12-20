@@ -2,6 +2,7 @@ use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,
     io::{BufReader, Cursor},
+    path::Path,
     rc::Rc,
 };
 
@@ -28,7 +29,7 @@ use radiance::{
 
 use crate::{
     loaders::{
-        Pal4TextureResolver,
+        Pal4TextureResolver, TextureResolver,
         anm::{load_amf, load_anm},
         bsp::create_entity_from_bsp_model,
         dff::{DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model},
@@ -44,6 +45,54 @@ use super::{
     gameplay::GameplayCatalog,
     uv_anim::attach_uv_anim,
 };
+
+pub(super) fn read_catalog_model(
+    vfs: &MiniFs,
+    equipment: bool,
+    model: &str,
+    texture: &str,
+) -> anyhow::Result<(String, Vec<Clump>)> {
+    let valid = |name: &str| {
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    anyhow::ensure!(
+        !model.is_empty() && valid(model) && valid(texture),
+        "invalid catalog model or texture name"
+    );
+    let pack = if equipment { "PALWeapon" } else { "PALObject" };
+    let mut path = format!("/gamedata/{pack}/{model}/{model}.dff");
+    if equipment && !vfs.exists(&path) {
+        path = format!("/gamedata/PALObject/{model}/{model}.dff");
+    }
+    let bytes = vfs
+        .read_to_end(&path)
+        .with_context(|| format!("reading {path}"))?;
+    let mut chunks = read_dff(&bytes).with_context(|| format!("parsing {path}"))?;
+    if !texture.is_empty() {
+        // The texture cache keys by name, so isolate different skins on the same model.
+        let key = format!("pal4-catalog:{path}#{texture}");
+        for chunk in &mut chunks {
+            for geometry in &mut chunk.geometries {
+                for material in &mut geometry.materials {
+                    if let Some(diffuse) = &mut material.texture {
+                        diffuse.name = key.clone();
+                    }
+                }
+            }
+        }
+    }
+    Ok((path, chunks))
+}
+
+pub(super) struct CatalogTextureResolver;
+
+impl TextureResolver for CatalogTextureResolver {
+    fn resolve_texture(&self, vfs: &MiniFs, path: &Path, name: &str) -> Option<Vec<u8>> {
+        let name = name.rsplit_once('#').map_or(name, |(_, name)| name);
+        Pal4TextureResolver.resolve_texture(vfs, path, name)
+    }
+}
 
 // Vfs paths inside the per-launch PAL4 vfs (ui.cpk mounts at
 // `/gamedata/ui/`) for the ZJM start-menu backdrop.
