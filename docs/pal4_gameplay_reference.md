@@ -4804,6 +4804,60 @@ set at `(1576,-23,2205)` and `(1579,-22,2203)`, and cleared on return
 to the outside point. No scene script started. This isolates contact
 and exit, not the airborne trajectory.
 
+#### Retail leap input and flight
+
+The jump input comes from Space, not a separate action binding. The native
+key table (`0x008a2788`) contains `VK_SPACE` at index 4. The scanner
+(`0x004080b0`, `0x00407fa0`) uses a 16-byte record starting at input
+`+0x1878`, placing Space's press state, retained pulse and held-frame count
+at `+0x18b8`, `+0x18c0` and `+0x18c4`. Preview requires a positive held
+count and a nonzero low nibble of the press state (`0x0042250f`).
+Release requires zero held count, a retained pulse and the previously
+set preview flag (`0x004226c8`). The pulse is not a one-frame key-up
+event: the input scanner keeps it for up to 100 ms after release.
+
+The preview opens the charge widget at zero. The field actor update reads
+the current widget value before the UI tick advances it by `0.4 * dt`
+(`0x0058e13f`, `0x0058e155`, `0x004bea7a`, `0x004b4f20`). The widget
+resets to zero, without retaining overshoot, only when its new value
+exceeds `1.0`. Controlled execution of the retail selector
+(`0x00422464`–`0x0042250f`) produced:
+
+| Charge | Range | Height parameter |
+| --- | ---: | ---: |
+| Strictly between `0.5` and `0.8` | 160 | 15 |
+| Strictly between `0.8` and `1.0` | 240 | 20 |
+| Otherwise, including exactly `0.5`, `0.8`, and `1.0` | 100 | 15 |
+
+Preview accepts the first ground result from the static/floating query
+(`0x00428ad0`); release queries only the current support implementation
+(`0x00428a90`). Both use 100-unit rise/drop bounds. Missing release ground
+or a result higher than the launch position by more than the selected
+height parameter enables the static-wall stage; neither cancels launch.
+The airborne sweep goes through the normal ordered dispatcher
+(`0x00428930` → `0x00428e10`), with the first atomic and EVF stages
+enabled. The static-wall stage is also re-enabled once horizontal
+distance from the launch origin exceeds the selected range
+(`0x00422994`–`0x00422a03`), subject to the existing shared bypass.
+
+Takeoff initializes `C06_1` and a trajectory with gravity 588. A controlled
+retail launch with range 100, height parameter 15 and a level endpoint
+produced horizontal speed 110.680 and vertical speed 265.631; the first
+0.05-second step displaced the actor by 5.534 horizontally and 13.282
+vertically. The integrator (`0x005fabf0`) uses the old velocity for
+displacement, then subtracts gravity times delta from vertical velocity.
+It marks descent when that new velocity is zero or below.
+
+Airborne support selection (`0x00428980`) is separate from the landing
+segment intersection and snap (`0x00422cd2`–`0x00422d33`), which starts
+`C06_2`. The descending failure check compares the current position with
+the last ascending position and enters the `danger` branch beyond 600
+units of displacement. The script reset (`0x00422f90`) restores the
+recorded origin, selects `C01`, and clears the active/preview/in-flight
+flags without writing either the volume-contact or override flag.
+These are controlled routine and disassembly observations, not an
+end-to-end retail jump replay.
+
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1
 callback checks the active registry for a duplicate current-scene key
