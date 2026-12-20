@@ -4957,8 +4957,13 @@ combine flag selects the multiply-after-add variant: the shader adds
 the normal-projected reflection, scaled by the authored gain, to the
 lit color before multiplying by the diffuse texture. If the external
 normal map is unavailable, the material setup can generate the normal
-input from the diffuse texture (`0x0066c7cf` → `0x0066c300`). This
-fallback reads the mean of each diffuse pixel's RGB channels and scales
+input from the diffuse texture (`0x0066c7cf` → `0x0066c300`). JDumy's
+first companion string names `MatFX\NorTexture\创建自身NormalMap`
+("create own normal map"). The shipped archive resolves that path
+neither extensionless nor with `.dds`, `.png`, `.tga`, or `.bmp`; it
+does resolve the companion's separate `ReflectionTexture\008.png`.
+This is evidence for the diffuse-generated path, not a live material
+capture. The fallback reads the mean of each diffuse pixel's RGB channels and scales
 it by `20 × strength` before comparing neighboring heights (`0x007d73e5`,
 `0x007d7497`–`0x007d75e9`). It clamps the image edges when either texture
 address mode is clamp, otherwise it wraps both axes. The mip loop
@@ -4969,8 +4974,8 @@ At unit strength a 40-value-per-pixel ramp produced interior values
 `(6,128,166,255)` horizontally and `(128,6,166,255)` vertically. A
 right-ramp corner differed between clamp `(52,128,230,255)` and wrap
 `(140,128,254,255)`. These samples establish channel direction and
-edge behavior for the fallback; the actual JDumy normal source and
-reflection vertex basis still need verification.
+edge behavior for the fallback. The reflection vertex basis still needs
+verification.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1.
 They scan in registration order with class 3. In retail, the class-1
