@@ -4657,36 +4657,41 @@ fn camera_target_in_parent(
     world: &Mat44,
     local: Option<&Mat44>,
 ) -> Vec3 {
-    let position = |m: &Mat44, i: usize| Vec3::new(m[0][i], m[1][i], m[2][i]);
-    let translate = position(world, 3);
-    let live_relative = Vec3::sub(&live, &translate);
+    let live_relative = Vec3::sub(&live, &Vec3::new(world[0][3], world[1][3], world[2][3]));
     let reference_offset = Vec3::sub(&reference, &authored);
     let Some(local) = local else {
         return Vec3::sub(&live_relative, &reference_offset);
     };
+    let Some(mapping) = effect_world_to_modeling(world, local) else {
+        return authored;
+    };
     // Native transforms the live point and reference offset separately;
     // only the point receives the affine translation.
+    let point = transform_particle_point(&mapping, live_relative);
+    let offset = transform_particle_vector(&mapping, reference_offset);
+    Vec3::sub(&point, &offset)
+}
+
+fn effect_world_to_modeling(world: &Mat44, local: &Mat44) -> Option<Mat44> {
+    let position = |m: &Mat44, i: usize| Vec3::new(m[0][i], m[1][i], m[2][i]);
     let x = position(world, 0);
     let y = position(world, 1);
     let z = position(world, 2);
     let yz = Vec3::cross(&y, &z);
     let det = Vec3::dot(&x, &yz);
     if det.abs() <= f32::EPSILON {
-        return authored;
+        return None;
     }
-    let zx = Vec3::cross(&z, &x);
-    let xy = Vec3::cross(&x, &y);
-    let inverse_vector = |v| {
-        Vec3::new(
-            Vec3::dot(&v, &yz) / det,
-            Vec3::dot(&v, &zx) / det,
-            Vec3::dot(&v, &xy) / det,
-        )
-    };
-    let point =
-        transform_particle_point(local, inverse_vector(Vec3::sub(&live_relative, &translate)));
-    let offset = transform_particle_vector(local, inverse_vector(reference_offset));
-    Vec3::sub(&point, &offset)
+    let translation = position(world, 3);
+    let mut inverse = Mat44::new_identity();
+    for (i, row) in [yz, Vec3::cross(&z, &x), Vec3::cross(&x, &y)]
+        .into_iter()
+        .enumerate()
+    {
+        let row = Vec3::scalar_mul(1.0 / det, &row);
+        inverse[i] = [row.x, row.y, row.z, -Vec3::dot(&row, &translation)];
+    }
+    Some(Mat44::multiplied(local, &inverse))
 }
 
 fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32) -> EftCameraPose {
@@ -6216,14 +6221,24 @@ fn eye_facing_basis(
     (right, up)
 }
 
-fn resolve_thunder_end(spec: &EftThunder, targets: &[EftTarget], object_frame: &Mat44) -> Vec3 {
+fn resolve_thunder_end(
+    spec: &EftThunder,
+    targets: &[EftTarget],
+    world: &Mat44,
+    local: &Mat44,
+) -> Vec3 {
     if spec.local_model {
-        return transform_particle_point(object_frame, vec3_from(spec.target));
+        return transform_particle_point(world, vec3_from(spec.target));
     }
-    targets
+    let point = targets
         .iter()
         .find(|target| target.name == spec.target_name)
-        .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
+        .map_or_else(
+            || vec3_from(spec.target),
+            |target| vec3_from(target.position),
+        );
+    effect_world_to_modeling(world, local)
+        .map_or(point, |mapping| transform_particle_point(&mapping, point))
 }
 
 fn prepare_instance_draws<'a>(
@@ -6251,7 +6266,7 @@ fn prepare_instance_draws<'a>(
                 spec,
                 order,
                 source: transform_particle_point(&frame, Vec3::new_zeros()),
-                target: resolve_thunder_end(spec, &instance.effect.targets, &frame),
+                target: resolve_thunder_end(spec, &instance.effect.targets, &frame, &local),
                 clip,
             });
         } else if matches!(&def.kind, EftObjectKind::Particle(_)) {
@@ -9811,8 +9826,36 @@ mod tests {
                 lock_target,
                 ..Default::default()
             };
-            let end = resolve_thunder_end(&spec, &targets, &frame);
+            let end = resolve_thunder_end(&spec, &targets, &frame, &Mat44::new_identity());
             assert_eq!([end.x, end.y, end.z], [112.0, -6.0, 185.0]);
+        }
+    }
+
+    #[test]
+    fn thunder_nonlocal_endpoint_converts_named_and_fallback_points() {
+        let mut world = Mat44::new_identity();
+        world[0][3] = 100.0;
+        world[1][3] = 20.0;
+        world[2][3] = 30.0;
+        let mut local = Mat44::new_identity();
+        local[0][3] = 10.0;
+        local[1][3] = 3.0;
+        local[2][3] = 4.0;
+        let spec = EftThunder {
+            target: [5.0, -8.0, 3.0],
+            target_name: "target".into(),
+            ..Default::default()
+        };
+        let named = [EftTarget {
+            name: "target".into(),
+            position: [112.0, 24.0, 46.0],
+        }];
+        for (targets, expected) in [
+            (named.as_slice(), [22.0, 7.0, 20.0]),
+            (&[], [-85.0, -25.0, -23.0]),
+        ] {
+            let end = resolve_thunder_end(&spec, targets, &world, &local);
+            assert_eq!([end.x, end.y, end.z], expected);
         }
     }
 

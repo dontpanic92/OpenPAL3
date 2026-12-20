@@ -13079,10 +13079,18 @@ preallocated row storage, substituted the RenderWare allocator and frame
 lookups/updates, and skipped the zero-vector diagnostic after normalization.
 The vector math, row builder, and CRT ran natively in emulation.
 
-Nonlocal Thunder can look up live group objects and has a different frame
-conversion; Yaobow currently only resolves static named targets there.
-That unshipped mode, nonzero sampling, process-wide draw order, and
-original-game visual comparison remain open.
+Nonlocal Thunder seeds its endpoint from the authored coordinates before
+trying the group lookup (`0x0061ad71..0x0061ad82`). A missing name leaves
+those coordinates intact. Its draw path converts that endpoint through
+inverse object-world followed by object-modeling, without changing the
+world-space source (`0x00649bf8..0x00649c41`). With world translation
+`[100, 20, 30]` and modeling translation `[10, 3, 4]`, both original
+builds converted authored `[5, -8, 3]` to `[-85, -25, -23]` and resolved
+`[112, 24, 46]` to `[22, 7, 20]` in the native draw path with frame
+retrieval substituted. Yaobow now applies the conversion to authored and
+static named points. Nonlocal live group bindings, singular frame
+behavior, nonzero sampling, process-wide draw order, and original-game
+visual comparison remain open.
 
 ### EFT SequenceAnim atlas playback
 
