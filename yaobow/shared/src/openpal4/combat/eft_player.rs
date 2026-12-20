@@ -1840,6 +1840,11 @@ impl EftCombatPlayer {
                         Vec3::new(0.0, 0.0, 0.0),
                         Vec3::new(0.0, 0.0, 0.0),
                     ),
+                    EftObjectKind::MissingBinding => {
+                        log::warn!("PAL4 EFT has no object definition for {:?}", obj.label);
+                        self.release_objects(runtimes);
+                        return None;
+                    }
                     EftObjectKind::Other { position, .. } => (
                         vec3_from(*position),
                         Vec3::new(0.0, 0.0, 0.0),
@@ -10821,6 +10826,13 @@ mod tests {
             (0, clump("MISSING")),
             (2, clump("MISSING")),
             (1, wrapper(None)),
+            (
+                1,
+                EftObject {
+                    label: "missing-object".into(),
+                    kind: EftObjectKind::MissingBinding,
+                },
+            ),
         ] {
             let mut effect = EftEffect {
                 objects: vec![clump("CACHED"), cylinder(), broken_object],

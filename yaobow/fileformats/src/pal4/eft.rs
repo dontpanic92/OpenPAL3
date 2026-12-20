@@ -44,6 +44,7 @@ pub enum EftObjectKind {
     Camera(EftCamera),
     Sound3D(EftSound3D),
     SubEffect(EftSubEffect),
+    MissingBinding,
     Other {
         class_name: String,
         position: [f32; 3],
@@ -1098,25 +1099,20 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         .map(|list| list.children.iter().map(|n| decode_oxn_object(n)).collect())
         .unwrap_or_default();
 
-    // Bind ObjectList entries to OxnList by label (fallback to index).
+    // ObjectId binds by exact Attr_Label, not OxnList position.
     let objects: Vec<EftObject> = if let Some(obj_list) = root.get_child_by_name("ObjectList") {
         obj_list
             .children
             .iter()
-            .enumerate()
-            .map(|(idx, entry)| {
+            .map(|entry| {
                 let obj_id = prop_str(entry, "ObjectId");
                 oxn_objects
                     .iter()
-                    .find(|o| !obj_id.is_empty() && o.label.eq_ignore_ascii_case(&obj_id))
-                    .or_else(|| oxn_objects.get(idx))
+                    .find(|o| o.label == obj_id)
                     .cloned()
                     .unwrap_or(EftObject {
                         label: obj_id,
-                        kind: EftObjectKind::Other {
-                            class_name: "Unknown".to_string(),
-                            position: [0.0; 3],
-                        },
+                        kind: EftObjectKind::MissingBinding,
                     })
             })
             .collect()
@@ -2875,6 +2871,16 @@ mod tests {
         // wait_mode == 1 waits 0.25s after predecessor (end=2.5) -> start=2.75
         assert!((sched[1].start_time - 2.75).abs() < 1e-5);
         assert!((sched[2].start_time - 0.0).abs() < 1e-5);
+
+        let mut wrong_case = raw;
+        let offset = wrong_case
+            .windows(3)
+            .position(|bytes| bytes == b"cam")
+            .unwrap();
+        wrong_case[offset] = b'C';
+        let eft = EftFile::read(&wrong_case).unwrap().decode();
+        assert!(matches!(eft.objects[0].kind, EftObjectKind::MissingBinding));
+        assert!(matches!(eft.objects[1].kind, EftObjectKind::Clump(_)));
     }
 
     #[test]

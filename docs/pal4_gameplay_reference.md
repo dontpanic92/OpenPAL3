@@ -11478,6 +11478,12 @@ Both original builds also reject a named script whose root tag is not
 `Effect` (case-insensitive comparison at `0x006288d4..0x006288f1`).
 They also require an exact `OxnList` child (`0x00628ab1..0x00628aca`
 → `0x0063ef20`); the child-name search compares bytes at `0x005f50b3`.
+During cold preparation, each `ObjectList` entry resolves its `ObjectId`
+against the `OxnList` labels (`0x00628e0e..0x00628e36` → `0x0063eae0`).
+The label comparison is case-sensitive (`0x0040947a`); a miss supplies a
+null definition to the object factory and aborts preparation. Yaobow
+keeps the unresolved slot for task indexing but fails preparation there,
+without substituting the same-position definition or publishing drawables.
 Named and embedded playback both enforce these requirements. Combat
 checks the named root before caching the definition. A wrong-tag
 script does not register an active root or fall through to a casing
