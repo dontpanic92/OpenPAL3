@@ -3403,14 +3403,15 @@ fn update_instance_tasks(
 ) -> Option<(usize, EftNotification)> {
     let first_task = message_cursor.unwrap_or(0);
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
+    let socket_modeling = match &inst.attachment_socket {
+        Some((Some(_), offset)) if parent_frame.is_none() => Some(place_socket_effect_frame(
+            Transform::new(),
+            offset,
+            &inst.parent_scale,
+        )),
+        _ => None,
+    };
     if first_task == 0 {
-        let socket_modeling =
-            match &inst.attachment_socket {
-                Some((Some(_), offset)) if parent_frame.is_none() => Some(
-                    place_socket_effect_frame(Transform::new(), offset, &inst.parent_scale),
-                ),
-                _ => None,
-            };
         begin_instance_task_tick(
             inst,
             dt,
@@ -3426,8 +3427,9 @@ fn update_instance_tasks(
     }
     let t = inst.age;
     // An embedded Effect has its own identity modeling frame below the wrapper.
-    let socket_parent = matches!(&inst.attachment_socket, Some((Some(_), _)));
-    let track_modeling = (parent_frame.is_none() && !socket_parent).then_some(&world_frame);
+    let track_modeling = parent_frame
+        .is_none()
+        .then(|| socket_modeling.as_ref().unwrap_or(&world_frame));
 
     for (task_idx, task) in inst.effect.tasks.iter().enumerate().skip(first_task) {
         let Some(obj_rt) = inst.objects.get_mut(task.object_index) else {
@@ -8046,6 +8048,47 @@ mod tests {
                     "embedded={embedded}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn eft_track_captures_socket_local_placement_without_the_socket_world_transform() {
+        let mut player = nested_sub_effect_player();
+        let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+        let effect = Rc::make_mut(&mut root.effect);
+        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+        effect.tasks[0].kind = EftTaskKind::Track {
+            points: vec![[0.0; 3], [0.0, 10.0, 0.0]],
+            track_time: 2.0,
+            looping: false,
+            result_relative: false,
+            track_type: 1,
+            autoface: false,
+            sampled: false,
+            sampled_points: None,
+            min_time: 0.0,
+        };
+        effect.tasks[0].expect_time = 2.0;
+        root.duration = 2.0;
+        let socket = CoreEntity::create("track socket".into(), true);
+        socket
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(50.0, 5.0, 80.0))
+            .rotate_axis_angle_local(&Vec3::new(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
+        socket
+            .inner::<CoreEntity>()
+            .update_world_transform(&Transform::new());
+        root.attachment_socket = Some((Some(socket), Vec3::new(0.0, 1.0, 1.0)));
+        player.active[0] = root;
+        player.update(0.0);
+        let points = player.active[0].task_clocks[0]
+            .modeled_track_points
+            .as_ref()
+            .unwrap();
+        assert_eq!(points.len(), 2);
+        for (point, expected) in points.iter().zip([[0.0, 1.0, 1.0], [0.0, 1.0, 11.0]]) {
+            assert!(Vec3::sub(&vec3_from(*point), &vec3_from(expected)).norm() < 1e-5);
         }
     }
 

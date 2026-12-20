@@ -9770,7 +9770,12 @@ unattached root, a point transformed at Start is still written as the
 receiver's local translation and composed with the live parent again.
 Combat stores the modeled points per playback so changes to root
 placement after Start affect frame composition but not path speed or
-the stored points.
+the stored points. A socket-parented root still samples its own bind
+offset and rotation at Start; it excludes the socket's world transform.
+Both original builds transformed the path `[0, 0, 0]` to `[0, 10, 0]`
+into `[0, 1, 1]` to `[0, 1, 11]` with the native socket-local offset
+and X rotation. The native point transform read the modeling matrix
+even with a distinct socket-composed world matrix present.
 
 Running the native wrapper frame builder with RenderWare calls
 substituted confirmed XYZ scale, X/Y/Z rotation, then translation.
