@@ -9174,7 +9174,9 @@ number per HP-loss notification and inserts it in the actor's queue
 losses as separate numbers at the same owned strike marker. If the
 reflect defeats the attacker, its defeat pose starts after the impact
 instead of canceling the strike animation before the callback.
-Independent HP losses still retain their own presentation timing.
+If `EAST_F` intercepts lethal damage (`0x0052eab2`), its recovery number
+follows the damage number on the same impact; independent HP changes
+retain their own presentation timing.
 
 The actor's number queue (`0x0052aca3` → `0x004c2590`) uses a
 0.2-second motion interval. Inserting a number behind an existing

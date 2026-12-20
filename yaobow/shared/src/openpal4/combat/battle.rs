@@ -2392,7 +2392,12 @@ impl BattleSimulation {
     /// Skill `7432` (`0x1d08`); also records `PrizeCategory::Revive`
     /// (`0x573e00` -> `0x573e30(9, 1)`) for Player actors. Returns `true` if death was
     /// intercepted (actor remains alive with ATB and other buffs intact).
-    fn try_auto_revive(&mut self, target_id: CombatantId, events: &mut Vec<CombatEvent>) -> bool {
+    fn try_auto_revive(
+        &mut self,
+        target_id: CombatantId,
+        attack_impact: Option<PhysicalImpact>,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
         let Some(tgt) = self.combatant_mut(target_id) else {
             return false;
         };
@@ -2413,7 +2418,7 @@ impl BattleSimulation {
             target: target_id,
             delta,
             new_hp: max_hp,
-            attack_impact: None,
+            attack_impact,
         });
         tgt.statuses.retain(|s| {
             let remove = s.skill_id == 7432;
@@ -2486,7 +2491,7 @@ impl BattleSimulation {
             attack_impact,
         });
         if was_alive && new_hp <= 0 {
-            if self.try_auto_revive(target_id, events) {
+            if self.try_auto_revive(target_id, attack_impact, events) {
                 return false;
             }
             if let Some(tgt) = self.combatant_mut(target_id) {

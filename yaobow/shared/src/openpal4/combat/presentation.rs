@@ -1281,7 +1281,7 @@ impl CombatPresentation {
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
         let mut attack_hp_target = None;
-        let mut reflected_hp = Vec::new();
+        let mut attack_hp_followups: Vec<PendingHitCue> = Vec::new();
         let mut attack_knockouts = Vec::new();
         let mut impact_span = None;
         let mut counter_span = None;
@@ -1435,14 +1435,9 @@ impl CombatPresentation {
                             ..Default::default()
                         });
                     }
-                    for (target, delta) in reflected_hp.drain(..) {
-                        cues.push(PendingHitCue {
-                            attack_impact: Some(owner.slots),
-                            target_id: target,
-                            popup: Some((format!("{delta}"), PopupKind::Damage)),
-                            effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
-                            ..Default::default()
-                        });
+                    for mut cue in attack_hp_followups.drain(..) {
+                        cue.attack_impact = Some(owner.slots);
+                        cues.push(cue);
                     }
                     for target in attack_knockouts.drain(..) {
                         cues.push(PendingHitCue {
@@ -1819,6 +1814,14 @@ impl CombatPresentation {
                         }
                     }
                     if *delta > 0 {
+                        if attack_impact.is_some() {
+                            attack_hp_followups.push(PendingHitCue {
+                                target_id: *target,
+                                popup: Some((format!("+{delta}"), PopupKind::Heal)),
+                                ..Default::default()
+                            });
+                            continue;
+                        }
                         self.present_recovery(
                             *target,
                             *delta,
@@ -1834,7 +1837,12 @@ impl CombatPresentation {
                                 continue;
                             }
                             Some(PhysicalImpact::Reflected) => {
-                                reflected_hp.push((*target, *delta));
+                                attack_hp_followups.push(PendingHitCue {
+                                    target_id: *target,
+                                    popup: Some((format!("{delta}"), PopupKind::Damage)),
+                                    effect_3d: Some((Effect3DKind::ImpactRing, 38.0, 0.58)),
+                                    ..Default::default()
+                                });
                                 continue;
                             }
                             None => {}
@@ -6891,10 +6899,10 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn lethal_reflect_does_not_interrupt_the_strike_before_its_marker() {
+    fn lethal_reflect_presents_knockout_or_auto_revive_at_its_marker() {
         use super::super::{
             catalog::MonsterDefinition,
-            state::{BattlePhase, CombatCommand},
+            state::{ActiveStatus, BattlePhase, CombatCommand},
         };
 
         let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
@@ -6915,50 +6923,73 @@ mod tests {
         target.stats.max_hp = target.hp;
         target.stats.react[0] = 0.5;
         target.stats.fend_off = -10.0;
-        let mut sim = BattleSimulation::from_combatants(
-            Rc::new(Default::default()),
-            Rc::new(Default::default()),
-            vec![attacker, target],
-            Default::default(),
-        );
-        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
-        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
-        pres.scene.load();
-        let events = sim
-            .submit_command(0, CombatCommand::Attack { target: 1 })
-            .unwrap();
-        assert!(!sim.combatant(0).unwrap().alive());
-        assert!(sim.combatant(1).unwrap().alive());
-        pres.on_events(&events, &sim, &sim.catalog);
-        assert!(!pres.actors[&0].dead);
-        assert!(pres.popups.is_empty());
-        assert!((0..30).any(|_| {
-            pres.update(0.05, false, &sim);
-            pres.actors[&0].lunge.as_ref().unwrap().phase == LungePhase::ActionHold
-        }));
-        let marker = pres.amf_atk_tick(0, "Z03").unwrap();
-        pres.actors[&0]
-            .entity
-            .inner::<CoreEntity>()
-            .publish_animation_before_scene(marker + 0.01);
-        pres.update(0.0, false, &sim);
-        assert!(pres.actors[&0].dead);
-        assert!(pres.actors[&0].lunge.is_none());
-        assert_eq!(
-            pres.popups
+        for auto_revive in [false, true] {
+            let mut attacker = attacker.clone();
+            if auto_revive {
+                attacker.statuses.push(ActiveStatus {
+                    skill_id: 7432,
+                    mutex_id: 44,
+                    kind: StatusKind::StatMod,
+                    remaining_turns: 3,
+                    stat_deltas: BTreeMap::from([("EAST_44".into(), 1.0)]),
+                    ..Default::default()
+                });
+            }
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(Default::default()),
+                Rc::new(Default::default()),
+                vec![attacker, target.clone()],
+                Default::default(),
+            );
+            sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            pres.scene.load();
+            let events = sim
+                .submit_command(0, CombatCommand::Attack { target: 1 })
+                .unwrap();
+            assert_eq!(
+                sim.combatant(0).unwrap().hp,
+                if auto_revive { 100 } else { 0 }
+            );
+            assert!(sim.combatant(1).unwrap().alive());
+            pres.on_events(&events, &sim, &sim.catalog);
+            assert!(!pres.actors[&0].dead);
+            assert!(pres.popups.is_empty());
+            assert!((0..30).any(|_| {
+                pres.update(0.05, false, &sim);
+                pres.actors[&0].lunge.as_ref().unwrap().phase == LungePhase::ActionHold
+            }));
+            let marker = pres.amf_atk_tick(0, "Z03").unwrap();
+            pres.actors[&0]
+                .entity
+                .inner::<CoreEntity>()
+                .publish_animation_before_scene(marker + 0.01);
+            pres.update(0.0, false, &sim);
+            assert_eq!(pres.actors[&0].dead, !auto_revive);
+            assert_eq!(pres.actors[&0].lunge.is_none(), !auto_revive);
+            let source_numbers: Vec<_> = pres
+                .popups
                 .iter()
                 .filter(|p| p.target_id == Some(0))
-                .count(),
-            1
-        );
-        assert_eq!(
-            pres.popups
-                .iter()
-                .filter(|p| p.target_id == Some(1))
-                .count(),
-            1
-        );
-        assert!(pres.pending_hit_cues.is_empty());
+                .map(|p| p.text.as_str())
+                .collect();
+            assert_eq!(
+                source_numbers,
+                if auto_revive {
+                    &["-1", "+100"][..]
+                } else {
+                    &["-1"][..]
+                }
+            );
+            assert_eq!(
+                pres.popups
+                    .iter()
+                    .filter(|p| p.target_id == Some(1))
+                    .count(),
+                1
+            );
+            assert!(pres.pending_hit_cues.is_empty());
+        }
     }
 
     #[test]
