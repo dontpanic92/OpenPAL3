@@ -27,8 +27,8 @@ use super::{
     battle::BattleSimulation,
     catalog::CombatCatalog,
     eft_player::{
-        EftActionId, EftActionOwner, EftCameraPose, EftCombatPlayer, EftNotification,
-        EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
+        EftActionId, EftActionOwner, EftCameraPlayback, EftCameraPose, EftCombatPlayer,
+        EftNotification, EftParticleSprite, EftRootPlacement, WeaponBladeSockets,
     },
     state::{CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, StatusKind},
 };
@@ -952,7 +952,7 @@ impl CombatPresentation {
                         "ui_control",
                         eft_name,
                         Some(actor.entity.clone()),
-                        true,
+                        EftCameraPlayback::OwnerManaged,
                         &self.scene,
                         &self.loader,
                     );
@@ -1281,7 +1281,7 @@ impl CombatPresentation {
                                 "protect",
                                 PROTECT_CAMERA_EFT,
                                 Some(actor.entity.clone()),
-                                false,
+                                EftCameraPlayback::Blocking,
                                 &self.scene,
                                 &self.loader,
                             );
@@ -2157,7 +2157,7 @@ impl CombatPresentation {
                 "victory",
                 VICTORY_CAMERA_EFT,
                 None,
-                true,
+                EftCameraPlayback::NonBlocking,
                 &self.scene,
                 &self.loader,
             );
@@ -5955,6 +5955,55 @@ mod tests {
             assert_eq!(pres.eft_player.active_count(), 1, "{intro}");
             assert!(pres.eft_player.has_tag("ground_camera"), "{intro}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn command_camera_holds_past_its_motion_until_switch_or_close() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(Default::default()),
+            (0..4)
+                .map(|id| Combatant::from_monster(id, id as usize, &def, 0.0))
+                .collect(),
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("CA9".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        pres.eft_player.update(0.1);
+        let ground = pres.eft_player.active_camera.unwrap().eye;
+        for id in 0..4 {
+            pres.sync_ui_control_camera(Some((id, id as usize)));
+            for _ in 0..20 {
+                pres.eft_player.update(1.0);
+            }
+            assert!(pres.eft_player.has_tag("ui_control"), "role {id}");
+            assert_eq!(pres.eft_player.active_count(), 2, "role {id}");
+            assert!(!pres.eft_player.has_blocking_effect());
+            let eye = pres.eft_player.active_camera.unwrap().eye;
+            assert!(Vec3::sub(&eye, &ground).norm() > 1.0, "role {id}");
+            pres.sync_ui_control_camera(Some((id, id as usize)));
+            pres.eft_player.update(0.0);
+            let same = pres.eft_player.active_camera.unwrap().eye;
+            assert!(Vec3::sub(&same, &eye).norm() < 1e-4, "role {id}");
+        }
+        pres.sync_ui_control_camera(None);
+        pres.eft_player.update(0.0);
+        assert_eq!(pres.eft_player.active_count(), 1);
+        let restored = pres.eft_player.active_camera.unwrap().eye;
+        assert!(Vec3::sub(&restored, &ground).norm() < 1e-4);
     }
 
     #[test]

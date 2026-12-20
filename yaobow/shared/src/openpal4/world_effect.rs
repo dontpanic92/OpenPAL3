@@ -2131,7 +2131,8 @@ mod tests {
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_h077_root_reuse_crosses_field_and_combat() {
         use crate::openpal4::{
-            combat::eft_player::EftCombatPlayer, object_blend::tests::eft_fixture_loader,
+            combat::eft_player::{EftCameraPlayback, EftCombatPlayer},
+            object_blend::tests::eft_fixture_loader,
         };
         use mini_fs::{LocalFs, MiniFs};
 
@@ -2172,7 +2173,14 @@ mod tests {
         let combat_scene = CoreScene::create();
         let mut player = EftCombatPlayer::default();
         *random.state() = 99;
-        assert!(player.play_camera("dust", "H_077.eft", None, true, &combat_scene, &loader));
+        assert!(player.play_camera(
+            "dust",
+            "H_077.eft",
+            None,
+            EftCameraPlayback::NonBlocking,
+            &combat_scene,
+            &loader
+        ));
         assert_eq!(*random.state(), 99, "combat can reuse a drained GOB root");
         field.set_active(&field_scene, &owner, true);
         assert_eq!(*random.state(), 41, "idle draws do not imply a cached root");

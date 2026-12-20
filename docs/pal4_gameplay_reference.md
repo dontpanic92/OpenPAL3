@@ -9203,6 +9203,14 @@ Yaobow queues the ground effect before the intro, leaves it running
 underneath later camera shots, and does not let the ground effect
 delay combat input.
 
+Command cameras CA15–CA18 start once (`0x0053ce68`, `0x0053ce8d`,
+`0x0053ceb2`, `0x0053ced7`) and are stored in the control handle at
+`+0x188`. Both command takeover and close stop the old handle with
+argument 1 (`0x0053ce2b`, `0x0053d06b`). All four assets have indefinite
+camera-start and show tasks after their 11–15-second motion. Yaobow
+keeps the camera registered until the command owner switches or closes,
+without pausing ATB or falling back to the ground after 12 seconds.
+
 The `summon` subscriber (`0x0057a360`) requests a monster insertion
 for each requested reinforcement; it does not operate the camera.
 When a monster enters the stage, `me_join_stage` (`0x0053d3a0`)

@@ -231,6 +231,12 @@ enum EftLifetime {
     Owned,
 }
 
+pub(crate) enum EftCameraPlayback {
+    Blocking,
+    NonBlocking,
+    OwnerManaged,
+}
+
 pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
@@ -1003,16 +1009,13 @@ impl EftCombatPlayer {
         )
     }
 
-    /// Plays a tagged camera `.eft` script (replacing any existing instance with
-    /// the same `tag`). When `non_blocking` is `true`, the camera track does not
-    /// pause ATB via `has_blocking_effect()` (used for `CA15..CA18` UI-control
-    /// orbit cameras and `CA47` victory orbit).
-    pub fn play_camera(
+    /// Replaces the tagged camera; owner-managed shots hold until explicitly stopped.
+    pub(crate) fn play_camera(
         &mut self,
         tag: &str,
         effect_name: &str,
         actor: Option<ComRc<IEntity>>,
-        non_blocking: bool,
+        playback: EftCameraPlayback,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -1029,13 +1032,18 @@ impl EftCombatPlayer {
                     frame[0][2].atan2(frame[2][2]) + std::f32::consts::PI,
                 )
             });
+        let (non_blocking, lifetime) = match playback {
+            EftCameraPlayback::Blocking => (false, EftLifetime::Once),
+            EftCameraPlayback::NonBlocking => (true, EftLifetime::Once),
+            EftCameraPlayback::OwnerManaged => (true, EftLifetime::Owned),
+        };
         if !self.play_internal(
             Some(tag),
             effect_name,
             anchor_pos,
             anchor_pos,
             non_blocking,
-            EftLifetime::Once,
+            lifetime,
             EftRootPlacement::Yaw(yaw),
             scene,
             loader,
