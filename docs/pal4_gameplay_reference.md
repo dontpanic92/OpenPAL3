@@ -10159,7 +10159,12 @@ before translating the eye. Native matrix execution verified both CA6
 shots and a three-axis control. Yaobow uses the resulting positive
 forward and up vectors for the scene view, EFT billboard basis, and
 combat screen projection/picking. Screen shake translates this view
-without re-aiming it. Locked cameras use the target-based path.
+without re-aiming it. Locked cameras normalize the target direction
+without a one-unit minimum (`0x00607c5b..0x00607d4b`). The original
+update in both builds assembled the same basis at separations of
+0.25, 1, and 2 units with RenderWare publication stubbed. Combat
+publishes all three and still skips coincident eye and target points,
+where there is no usable look direction.
 
 Inherited cameras save the live view at Start (`0x006070a0`) without
 applying the authored Euler frame. Update (`0x00607020`) translates that

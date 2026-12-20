@@ -4213,7 +4213,7 @@ fn collect_instance_camera_writes(
         let distance = Vec3::sub(&look_at, &eye).norm();
         let pose = if !object.camera.locked.unwrap_or(camera.lock_look_at) {
             unlocked_camera_pose(eye, object.cur_rot, &world_frame, distance)
-        } else if distance > 1.0 {
+        } else if distance > 0.0 {
             EftCameraPose {
                 eye,
                 look_at,
@@ -8574,6 +8574,33 @@ mod tests {
             // Same-tick starts both saved the original view. A later start saves the visible shot.
             let expected = if delayed_first { 7.0 } else { 1.0 };
             assert_eq!(player.active_camera.unwrap().eye.x, expected);
+        }
+    }
+
+    #[test]
+    fn locked_camera_publishes_with_a_subunit_target_separation() {
+        for separation in [0.25, 1.0, 2.0] {
+            let mut player = camera_adapter_player(
+                EftCamera {
+                    position: [4.0, 5.0, 6.0],
+                    look_at: [4.0 + separation, 5.0, 6.0],
+                    pitch: 0.0,
+                    yaw: 0.0,
+                    roll: 0.0,
+                    lock_look_at: true,
+                    inherit_current: false,
+                    target_mode: 0,
+                    target_name: String::new(),
+                },
+                vec![],
+            );
+            player.update(0.0);
+            let pose = player.active_camera.expect("locked camera should publish");
+            assert_eq!([pose.eye.x, pose.eye.y, pose.eye.z], [4.0, 5.0, 6.0]);
+            assert_eq!(
+                [pose.look_at.x, pose.look_at.y, pose.look_at.z],
+                [4.0 + separation, 5.0, 6.0]
+            );
         }
     }
 
