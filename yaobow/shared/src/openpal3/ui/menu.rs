@@ -43,6 +43,7 @@ pub(super) struct Menu {
     sword_skill_hidden: bool,
     sword_page: i32,
     book_category: usize,
+    book_index: usize,
     list_cursor: i32,
     magic_first: i32,
 }
@@ -82,6 +83,7 @@ impl Default for Menu {
             sword_skill_hidden: false,
             sword_page: 0,
             book_category: 0,
+            book_index: 0,
             list_cursor: -1,
             magic_first: 0,
         }
@@ -219,6 +221,13 @@ impl Menu {
     }
 
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
+        if self.tab == 6 && (keys.left || keys.right) {
+            let count = game.handbook_count(self.book_category as i32) as usize;
+            if count > 0 {
+                self.book_index = if keys.left { self.book_index.saturating_sub(1) } else { (self.book_index + 1).min(count - 1) };
+            }
+            return true;
+        }
         if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.tab
             && !self.exit_confirmation && !self.browser.is_modal() {
             self.sword_page = (self.sword_page + 1) % 8;
@@ -1495,6 +1504,7 @@ impl Menu {
             .enumerate()
         {
             let y = 86. + i as f64 * 50.;
+            let over = p.over(706., y, 82., 25.);
             c.blit(
                 &format!(
                     "{root}{name}{}.tga",
@@ -1505,13 +1515,33 @@ impl Menu {
                 82.,
                 25.,
             );
-            if self.button(460 + i as i32, p.over(706., y, 82., 25.), p) {
+            if over && self.book_category != i { c.blit(&format!("{root}Pass{name}0.tga"), 706., y, 82., 25.); }
+            if self.button(460 + i as i32, over, p) {
                 self.book_category = i;
+                self.book_index = 0;
             }
         }
-        c.blit(&format!("{root}UnUp.tga"), 68., 368., 22., 36.);
-        c.blit(&format!("{root}UnDw.tga"), 690., 368., 22., 36.);
-        c.menu_text(156., 500., "图鉴记录尚未接入", true);
+        let count = game.handbook_count(self.book_category as i32) as usize;
+        if count == 0 {
+            c.blit(&format!("{root}UnUp.tga"), 68., 368., 22., 36.);
+            c.blit(&format!("{root}UnDw.tga"), 690., 368., 22., 36.);
+            c.menu_text(156., 500., if game.is_pal3a() { "图鉴记录尚未解锁" } else { "图鉴记录尚未接入" }, true);
+            return;
+        }
+        self.book_index = self.book_index.min(count - 1);
+        let up = p.over(68., 368., 22., 36.);
+        let down = p.over(690., 368., 22., 36.);
+        let up_art = if self.book_index == 0 { "UnUp".to_owned() } else { format!("Pgup{}", if up && p.down { 2 } else if up { 1 } else { 0 }) };
+        let down_art = if self.book_index + 1 == count { "UnDw".to_owned() } else { format!("Pgdw{}", if down && p.down { 2 } else if down { 1 } else { 0 }) };
+        c.blit(&format!("{root}{up_art}.tga"), 68., 368., 22., 36.);
+        c.blit(&format!("{root}{down_art}.tga"), 690., 368., 22., 36.);
+        if self.button(470, p.over(68., 368., 22., 36.), p) { self.book_index = self.book_index.saturating_sub(1); }
+        if self.button(471, p.over(690., 368., 22., 36.), p) { self.book_index = (self.book_index + 1).min(count - 1); }
+        let id = game.handbook_id(self.book_category as i32, self.book_index as i32);
+        c.menu_text(156., 140., game.handbook_name(id), true);
+        for (index, line) in wrap_description(game.handbook_description(id), 40).iter().take(14).enumerate() {
+            c.menu_text(156., 180. + index as f64 * 20., line, false);
+        }
     }
 
     fn paint_rwts(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {

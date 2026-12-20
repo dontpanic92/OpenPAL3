@@ -805,11 +805,12 @@ recovery. Row now applies native 83–116 collision damage, 2-second cooldown,
 1000 HP, and retry at the entry stage; the host HUD shows the native `hp/1000`
 format. Row obstacle roles now trigger native ordinary encounters from their
 shipped palettes and captured role ownership. Remaining local screen work is
-bounded: PAL3A handbook record data and Encampment's exact wheel/confirmation
-geometry. The combat
-ledger also retains the unverified scripted phase-4 handoff and unsupported
-synthetic resource/status profiles; those profiles are controlled rejection
-gates, while the shipped action audit has no failures.
+bounded: Encampment's exact wheel/confirmation geometry. PAL3A handbook
+records now use shipped GDB role names/descriptions and native category mapping;
+defeated enemy roles in slots 5–10 unlock records persistently. The combat
+ledger also retains unsupported synthetic resource/status profiles; those
+profiles are controlled rejection gates, while the shipped action audit has no
+failures.
 Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
@@ -1266,9 +1267,11 @@ result; it does not claim native cast-to-ending rendering or cancellation parity
 Must-fail encounters now enter the trial with finite round limits. At the
 limit, new turns stop and the terminal stays `Fighting` while living enemies
 remain; pending effects can still drain. Enemy defeat still selects victory,
-and party defeat still selects defeat. The scripted phase-4 handoff and its
-story continuation are not independently verified; ordinary `CombatBoss`
-request/result continuation is wired and tested. Party members entering combat
+and party defeat still selects defeat. The shipped PAL3 M25 proc 1004 now
+verifies the exact scripted phase-4 handoff: `CombatNotGameOver` at 1618,
+`CombatBoss(738)` at 1645, `GetCombat(local 0)` at 1673; victory and defeat
+both release the script, with defeat returning false without Game Over.
+Party members entering combat
 at zero HP now retain a disabled, revivable actor and display the native dead
 pose instead of blocking battle preparation; revival restores their live idle.
 Ordinary surprise openings now face the caught side away from the attacker

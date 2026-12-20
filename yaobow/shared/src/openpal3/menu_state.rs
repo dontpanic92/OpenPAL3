@@ -888,6 +888,30 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                 }
             })
     }
+
+    fn handbook_count(&self, category: i32) -> i32 {
+        self.handbook_ids(category).len() as i32
+    }
+
+    fn handbook_id(&self, category: i32, index: i32) -> i32 {
+        usize::try_from(index).ok().and_then(|index| self.handbook_ids(category).get(index).copied()).unwrap_or(0) as i32
+    }
+
+    fn handbook_name(&self, id: i32) -> &str {
+        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or("", |role| role.name.as_str())
+    }
+
+    fn handbook_description(&self, id: i32) -> &str {
+        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or("", |role| role.description.as_str())
+    }
+}
+
+impl Pal3MenuState {
+    fn handbook_ids(&self, category: i32) -> Vec<u32> {
+        let kind = match category { 0 => 4, 1 => 3, 2 => 5, 3 => 2, 4 => 1, 5 => 6, _ => return Vec::new() };
+        let Some(data) = self.data.as_ref() else { return Vec::new(); };
+        self.state.borrow().handbook_records().iter().copied().filter(|id| data.combat_role(*id).is_some_and(|role| role.kind == kind)).collect()
+    }
 }
 
 fn clean_description(text: &str) -> String {
@@ -1477,6 +1501,48 @@ mod tests {
         let text = format!("{}abc", "水".repeat(32));
         assert_eq!(clean_description(&text), text);
         assert_eq!(clean_description(""), "");
+    }
+
+    #[test]
+    fn pal3a_handbook_filters_unlocked_gdb_roles_by_native_category() {
+        use fileformats::pal3::gdb::RoleDefinition;
+        let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(), ..Default::default() }],
+            &[], &[],
+        ));
+        let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
+        let ui = Pal3MenuState::create(state.clone(), Some(data));
+        assert_eq!(ui.handbook_count(0), 0);
+        assert!(state.borrow_mut().unlock_handbook(701));
+        assert!(!state.borrow_mut().unlock_handbook(701));
+        assert_eq!(ui.handbook_count(0), 1);
+        assert_eq!(ui.handbook_count(1), 0);
+        assert_eq!(ui.handbook_id(0, 0), 701);
+        assert_eq!(ui.handbook_name(701), "God");
+        assert_eq!(ui.handbook_description(701), "record");
+        let restored: PersistentState = serde_json::from_str(&serde_json::to_string(&*state.borrow()).unwrap()).unwrap();
+        assert_eq!(restored.handbook_records(), &[701]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_handbook_gdb_records_match_native_categories() {
+        use crate::openpal3::asset_manager::AssetManager;
+        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None));
+        let assets = AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3A);
+        let data = assets.stats_data();
+        for (id, kind, category) in [(710, 1, 4), (701, 2, 3), (706, 3, 1), (717, 4, 0), (7804, 5, 2), (708, 6, 5)] {
+            let role = data.combat_role(id).unwrap();
+            assert_eq!(role.kind, kind);
+            assert!(!role.name.is_empty());
+            assert!(!role.description.is_empty());
+            let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
+            state.borrow_mut().unlock_handbook(id);
+            let ui = Pal3MenuState::create(state, Some(data.clone()));
+            assert_eq!(ui.handbook_count(category), 1);
+            assert_eq!(ui.handbook_id(category, 0), id as i32);
+        }
     }
 
     #[test]

@@ -283,6 +283,10 @@ interface IPal3MenuState: IUnknown {
     &str magic_description(int id);
     // 0 means unlearned; spells display levels 1..4, learned special skills return 1.
     int magic_level(int role, int id);
+    int handbook_count(int category);
+    int handbook_id(int category, int index);
+    &str handbook_name(int id);
+    &str handbook_description(int id);
     // Queues offscreen work; zero until this exact selection is ready.
     int item_preview_texture(int id, bool equipment);
     int native_page_preview_texture(int page);

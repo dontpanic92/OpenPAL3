@@ -226,6 +226,8 @@ pub struct PersistentState {
     #[serde(default)]
     hockshop_investment: i32,
     #[serde(default)]
+    handbook_records: Vec<u32>,
+    #[serde(default)]
     favor: [i32; 5],
     #[serde(default)]
     favor_extra: i32,
@@ -332,6 +334,7 @@ impl PersistentState {
             party: PartyState::default(),
             money: 0,
             hockshop_investment: 0,
+            handbook_records: Vec::new(),
             favor: [0; 5],
             favor_extra: 0,
             five_wheel_charges: [0; 5],
@@ -710,6 +713,14 @@ impl PersistentState {
     }
 
     pub fn hockshop_investment(&self) -> i32 { self.hockshop_investment }
+
+    pub fn handbook_records(&self) -> &[u32] { &self.handbook_records }
+
+    pub fn unlock_handbook(&mut self, id: u32) -> bool {
+        if id == 0 || self.handbook_records.contains(&id) { return false; }
+        self.handbook_records.push(id);
+        true
+    }
 
     pub(crate) fn invest_hockshop(&mut self, amount: i32) -> bool {
         let max = self.money.max(0).min((HOCKSHOP_MAX - self.hockshop_investment.max(0)).max(0));

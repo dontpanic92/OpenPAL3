@@ -59,6 +59,7 @@ pub struct BattleSettlement {
     before: BattleFields,
     after: BattleFields,
     report: SettlementReport,
+    handbook: Vec<u32>,
 }
 
 impl BattleSettlement {
@@ -76,6 +77,9 @@ impl BattleSettlement {
         validate_party_roster(battle, &before)?;
         let mut staged = state.clone();
         repair_missing_weapons(&mut staged, data)?;
+        let handbook = if data.game() == crate::GameType::PAL3A {
+            (5..11).filter_map(|slot| battle.actor(slot)).filter(|actor| actor.role_id.is_some() && !actor.vitals.removed && actor.vitals.current.hp <= 0 && !actor.escaped).filter_map(|actor| actor.role_id).collect()
+        } else { Vec::new() };
         let mut report = SettlementReport {
             pending_experience: [0; 5],
             applied_experience: [0; 5],
@@ -95,6 +99,7 @@ impl BattleSettlement {
                 before,
                 after: staged.battle_fields(),
                 report,
+                handbook,
             });
         }
         if outcome == BattleOutcome::Other {
@@ -103,6 +108,7 @@ impl BattleSettlement {
                 before,
                 after: staged.battle_fields(),
                 report,
+                handbook,
             });
         }
         if let Some(magic) = battle.party_magic() {
@@ -139,6 +145,7 @@ impl BattleSettlement {
             before,
             after: staged.battle_fields(),
             report,
+            handbook,
         })
     }
 
@@ -151,6 +158,7 @@ impl BattleSettlement {
         state: &mut PersistentState,
     ) -> Result<SettlementReport, SettlementFailure> {
         state.commit_battle_fields(&self.before, self.after)?;
+        for id in self.handbook { state.unlock_handbook(id); }
         Ok(self.report)
     }
 }
@@ -615,6 +623,20 @@ mod tests {
             BattleState::new(actors, Opening::PartyReady, 1, 123),
             data,
         )
+    }
+
+    #[test]
+    fn pal3a_handbook_unlocks_defeated_enemy_roles_only_once() {
+        let (mut state, battle, _) = fixture();
+        let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+            crate::GameType::PAL3A,
+            &[RoleDefinition { id: 706, ..Default::default() }],
+            &[], &[],
+        );
+        let plan = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Defeat, false).unwrap();
+        plan.commit(&mut state).unwrap();
+        assert_eq!(state.handbook_records(), &[706]);
+        assert!(!state.unlock_handbook(706));
     }
 
     #[test]

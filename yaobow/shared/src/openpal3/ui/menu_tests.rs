@@ -779,6 +779,25 @@ fn switch_rs_pal3a_standalone_handbook_uses_native_art_without_toolbar_tab() {
 }
 
 #[test]
+fn pal3a_handbook_renders_unlocked_gdb_record() {
+    use fileformats::pal3::gdb::RoleDefinition;
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+        crate::GameType::PAL3A,
+        &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(), ..Default::default() }],
+        &[], &[],
+    ));
+    let native = StatusHarness::new(Some(data), &[]);
+    native.recorder.set_display_size(800, 600);
+    native.state.borrow_mut().unlock_handbook(701);
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
+    native.frame(0., 0., false, 0);
+    native.frame(0., 0., false, 16);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "God")));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "record")));
+}
+
+#[test]
 fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
     let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
     native.recorder.set_display_size(800, 600);
