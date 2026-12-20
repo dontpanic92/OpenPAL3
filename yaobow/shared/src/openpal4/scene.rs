@@ -520,11 +520,14 @@ impl Pal4Scene {
                 if let Some(projectile) = self.get_object(&name) {
                     projectile.transform().borrow_mut().set_position(&position);
                     projectile.set_enabled(true);
-                    if let Some(component) = object_component(&projectile)
-                        && let Some(projectile_motion) =
-                            &component.inner::<Pal4ObjectComponent>().obstacle
-                    {
-                        projectile_motion.borrow_mut().relaunch(&projectile, random);
+                    if let Some(component) = object_component(&projectile) {
+                        let component = component.inner::<Pal4ObjectComponent>();
+                        component.active.set(true);
+                        if let Some(projectile_motion) = &component.obstacle {
+                            let mut motion = projectile_motion.borrow_mut();
+                            projectile.set_visible(motion.self_visible);
+                            motion.relaunch(&projectile, random);
+                        }
                     }
                     obstacle.borrow_mut().sample_launch_interval(random);
                     return Some(projectile);
@@ -3996,9 +3999,28 @@ mod tests {
         };
         let (owner, state) = make_launcher("cookie01_1");
         let (other, other_state) = make_launcher("cookie02_1");
-        let projectile = CoreEntity::create("cookie01_2".into(), false);
-        add_test_object(&scene, projectile.clone(), Mat44::new_identity());
-        projectile.set_enabled(false);
+        let projectile_name = "cookie01_2";
+        let projectile = CoreEntity::create(projectile_name.into(), true);
+        let projectile_entry = gob
+            .entries
+            .iter()
+            .find(|e| e.name.to_string().unwrap() == projectile_name)
+            .unwrap();
+        let projectile_component = Pal4ObjectComponent::create(
+            projectile_entry.clone(),
+            GobObjectType::OBSTACLE,
+            Mat44::new_identity(),
+        );
+        projectile.add_tag(TAG_OBJECT);
+        projectile.add_component(
+            IPal4ObjectComponent::uuid(),
+            projectile_component
+                .query_interface::<IComponent>()
+                .unwrap(),
+        );
+        scene.scene.add_entity(projectile.clone());
+        scene.enable_object(projectile_name, false).unwrap();
+        assert!(!scene.object_active(projectile_name));
         let position = Vec3::new(40., 20., -17.);
         owner.transform().borrow_mut().set_position(&position);
         owner.update_world_transform(&Transform::new());
@@ -4030,6 +4052,17 @@ mod tests {
         assert!(group.player.borrow().has_tag(&other_tag));
         scene.advance_obstacle_launch(&loader, &owner, &state, 1. / 30., &rng);
         assert!(projectile.enabled());
+        assert!(scene.object_active(projectile_name));
+        assert!(!projectile.visible());
+        assert!(
+            projectile_component
+                .inner::<Pal4ObjectComponent>()
+                .obstacle
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .running()
+        );
         let launched_at = projectile.transform().borrow().position();
         assert_eq!(
             (launched_at.x, launched_at.y, launched_at.z),

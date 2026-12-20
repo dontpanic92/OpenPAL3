@@ -9471,6 +9471,28 @@ interleaved sequence. Until it can be matched against the port, both
   Native immediate registration precedes frame attachment; Yaobow
   uses its existing GOB frame placement from registration. The first
   rendered frame and original device timing are not compared here.
+  Both launch branches remove the projectile, reread properties, set its
+  position, reactivate and touch it, restore opaque white, and reinsert it
+  (`0x005a43c7`–`0x005a4434`, `0x005a449d`–`0x005a450a`). Reinsertion
+  checks the active/render flags (`0x0051c452`–`0x0051c464`). Yaobow
+  restores both entity and GOB activation on relaunch and keeps obstacle
+  mesh visibility under `selfvisible`. The stock M17/1 `cookie01_2`
+  regression starts from a disabled projectile and checks that the
+  movement task starts without showing its placeholder mesh.
+- **Launcher EFT teardown:** Both executables' GOB collection loader
+  (`0x00518f90` → `0x005a68f0`) clears the previous collection when it
+  opens the new GOB. That clear calls each object's cleanup slot `+0x2c`
+  before its deleting destructor (`0x005a69d9` → `0x005a62b8`).
+  Deserialization instead constructs a new object via the type factory
+  before calling `0x00599740`; its model-load slot `+0x40` also calls
+  `+0x2c` on entry. For obstacles this is `0x005a3f90`, which smooth-stops
+  a live launcher handle before base cleanup. The destructor's separate
+  handle release (`0x006392d0` → `0x00639a00`) only clears the handle
+  fields; it does not stop the instance. Neither ordinary visibility
+  removal (`0x0051c4f0`) nor the property reread slot `+0x74` is this
+  cleanup boundary. Yaobow replaces the entire scene-owned effect group
+  on map replacement; whether a native detached launcher tail survives
+  the rest of the map transition has not been verified.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored
