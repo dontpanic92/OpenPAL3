@@ -3412,9 +3412,17 @@ impl CombatPresentation {
                 chunks,
             );
             let upper_y = actor
-                .and_then(|actor| self.loader.actor_local_bounds(&actor.model_name))
-                .map_or(0.0, |(_, max)| max.y);
-            let position = Vec3::add(&source, &Vec3::new(0.0, upper_y * 0.6, 0.0));
+                .and_then(|actor| {
+                    let (name, model) = match &actor.alt_model {
+                        Some((name, model, _)) if model.visible() => (name, model),
+                        _ => (&actor.model_name, &actor.entity),
+                    };
+                    let bounds = self.loader.actor_local_bounds(name)?;
+                    Some(world_aabb_upper_y(&model.transform().borrow(), bounds))
+                })
+                .unwrap_or(0.0);
+            let launch_y = (f64::from(source.y) + f64::from(upper_y) * f64::from(0.6_f32)) as f32;
+            let position = Vec3::new(source.x, launch_y, source.z);
             entity.transform().borrow_mut().set_position(&position);
             self.scene.add_entity(entity.clone());
             Some((name, entity))
@@ -5996,16 +6004,17 @@ fn eft_ground_frame(transform: &Transform) -> (Vec3, Vec3) {
     (anchor, facing)
 }
 
+fn world_aabb_upper_y(transform: &Transform, (min, max): (Vec3, Vec3)) -> f32 {
+    let row = &transform.matrix()[1];
+    let upper = |coefficient, lo, hi| coefficient * if coefficient < 0. { lo } else { hi };
+    upper(row[0], min.x, max.x) + upper(row[1], min.y, max.y) + upper(row[2], min.z, max.z) + row[3]
+}
+
 /// Native adds the published world AABB's upper Y, not the box's height.
 fn native_target_cursor_pos(transform: &Transform, local_bounds: Option<(Vec3, Vec3)>) -> Vec3 {
     let actor_pos = transform.position();
-    let top = local_bounds.map_or(DEFAULT_ACTOR_HEAD_HEIGHT, |(min, max)| {
-        let row = &transform.matrix()[1];
-        let upper = |coefficient, lo, hi| coefficient * if coefficient < 0. { lo } else { hi };
-        upper(row[0], min.x, max.x)
-            + upper(row[1], min.y, max.y)
-            + upper(row[2], min.z, max.z)
-            + row[3]
+    let top = local_bounds.map_or(DEFAULT_ACTOR_HEAD_HEIGHT, |bounds| {
+        world_aabb_upper_y(transform, bounds)
     });
     Vec3::new(
         actor_pos.x,
@@ -8607,8 +8616,9 @@ mod tests {
             sim.phase = BattlePhase::AwaitingPlayerCommand(0);
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             pres.scene.load();
-            let source = Vec3::new(0.0, 0.0, 75.0);
-            let destination = Vec3::new(0.0, 0.0, -75.0);
+            let base_y = if thrown && !group { 25.0 } else { 0.0 };
+            let source = Vec3::new(0.0, base_y, 75.0);
+            let destination = Vec3::new(0.0, base_y, -75.0);
             pres.eft_player.release_group();
             pres.actors[&0]
                 .entity
@@ -8702,10 +8712,14 @@ mod tests {
                 };
                 let (name, model) = flight.model.as_ref().expect("shipped projectile model");
                 assert_eq!(flight.duration, 0.25);
-                assert_eq!(
-                    model.transform().borrow().position().y,
-                    loader.actor_local_bounds("101").unwrap().1.y * 0.6
+                let (min, max) = loader.actor_local_bounds("101").unwrap();
+                let (_, world_max) = radiance::math::transform_aabb(
+                    [min.x, min.y, min.z],
+                    [max.x, max.y, max.z],
+                    &throw_frame,
                 );
+                let launch_y = source.y + 0.6 * world_max[1];
+                assert!((model.transform().borrow().position().y - launch_y).abs() < 1e-4);
                 Some((name.clone(), model.clone()))
             } else {
                 let frame = pres.eft_player.effect_root_frame("EFF15").unwrap();

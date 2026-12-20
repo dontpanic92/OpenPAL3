@@ -10516,8 +10516,10 @@ from the property row (`0x0055d518..0x0055d554`, `PALObject`). Its
 origin is the source position plus 0.6 times the actor bounds' upper
 Y (`0x0055d559..0x0055d598`); the bounds field is the max Y of the
 transformed AABB (`0x005f8e20`, `0x006a5230`), not the interaction
-radius. Yaobow uses the loaded local upper Y for the upright actor
-model. The velocity is 600 units per second along the difference
+radius. Both local builds read the same upper-Y field as the `OM03`
+cursor (`0x0052b940`). Yaobow samples the visible caster model's
+transformed upper Y at launch, including pitch and vertical translation.
+The velocity is 600 units per second along the difference
 between the actor base positions at launch. The projectile advances
 linearly by velocity times delta and applies the item once when the
 stored elapsed time reaches distance divided by 600
