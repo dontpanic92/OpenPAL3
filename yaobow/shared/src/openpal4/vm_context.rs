@@ -2306,6 +2306,7 @@ impl Pal4VmContext {
             target,
             duration,
             auto_seek: program.auto_seek,
+            pending_catalog: Some(data),
             generation: None,
             saved_collision: None,
         });
@@ -2376,6 +2377,9 @@ impl Pal4VmContext {
         let Some(run) = self.orbit_camera_run(task.target, task.duration) else {
             return false;
         };
+        if let Some(catalog) = task.pending_catalog.take() {
+            self.camera_data = Some(catalog);
+        }
         self.replace_camera_run(Some(run));
         task.generation = Some(self.camera_run_generation);
         task.input.set(true);
@@ -2803,6 +2807,7 @@ struct ObjectCameraTask {
     target: fileformats::pal4::cam::CameraOrbitTarget,
     duration: f32,
     auto_seek: bool,
+    pending_catalog: Option<CameraDataFile>,
     generation: Option<u64>,
     saved_collision: Option<bool>,
 }
@@ -3874,14 +3879,22 @@ mod tests {
             ctx.session.borrow().set_camera_dist_opt_enabled(circle);
             assert!(ctx.start_object_camera(&controller));
             assert_eq!(ctx.session.borrow().camera_collide_enabled(), !circle);
+            assert!(
+                ctx.camera_data
+                    .as_ref()
+                    .unwrap()
+                    .get_camera_data(&name)
+                    .is_some()
+            );
             assert!(ctx.tick_object_camera(0.125));
             assert!(ctx.object_camera.as_ref().unwrap().auto_seek);
             assert!(ctx.session.borrow().camera_input_blocked());
             assert!(!ctx.session.borrow().camera_collide_enabled());
+            assert!(!ctx.start_camera_run(&name));
             assert!(if circle {
                 ctx.start_camera_circle()
             } else {
-                ctx.start_camera_run(&name)
+                ctx.start_camera_run("restoreMode5")
             });
             ctx.finish_world_update(0.125, false);
             assert!(ctx.camera_running() && ctx.object_camera_running());
@@ -3889,7 +3902,7 @@ mod tests {
             assert!(!ctx.session.borrow().camera_collide_enabled());
 
             if circle {
-                ctx.prepare_camera("restoreMode5").unwrap();
+                ctx.prepare_camera("viewfloor").unwrap();
             } else {
                 ctx.finish_world_update(10., false);
                 assert!(ctx.camera_running() && ctx.object_camera_running());
@@ -3903,6 +3916,9 @@ mod tests {
             assert_eq!(ctx.persistent_state().camera_mode(), Some(preset));
             assert_eq!(ctx.session.borrow().camera_collide_enabled(), circle);
             assert_eq!(ctx.session.borrow().camera_dist_opt_enabled(), circle);
+            let catalog = ctx.camera_data.as_ref().unwrap();
+            assert_eq!(catalog.get_camera_data(&name).is_some(), circle);
+            assert_eq!(catalog.get_camera_data("restoreMode5").is_some(), !circle);
         }
 
         let controller = camera_entity("camera1");
@@ -4854,6 +4870,7 @@ mod tests {
             },
             duration: 2.,
             auto_seek: true,
+            pending_catalog: None,
             generation: None,
             saved_collision: None,
         };

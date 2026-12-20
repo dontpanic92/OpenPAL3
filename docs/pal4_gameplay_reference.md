@@ -6038,7 +6038,10 @@ wait-mode1, zero delay/expiry and no floating/collision/activation companions.
 The referenced CAM file must contain exactly one supported noninstant
 coordinate-mode1 orbit, and its starting target must be known and unrolled.
 Missing/unsupported assets fail before consuming an activation or acquiring
-input ownership; script-prepared CAM data is never overwritten.
+input ownership. Successful Task 11 startup replaces the shared named-shot
+catalog; the mechanism loader (`0x0059320b`–`0x00593212`) and script
+lookup (`0x005e39c9`–`0x005e39d0`) both use the same singleton
+(`0x00524a00`). The catalog is not restored when Task 11 completes.
 
 The task starts on the first positive simulation tick and interpolates on
 subsequent ticks. A weak, transient session input lease blocks manual movement,
