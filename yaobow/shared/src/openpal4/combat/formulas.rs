@@ -270,7 +270,7 @@ pub fn settlement_exp(
     level: i32,
     alive: bool,
     is_reserve: bool,
-    is_quick_combat: bool,
+    reduced_exp: bool,
     is_last_hit: bool,
 ) -> i32 {
     if !alive || level >= 99 || base_exp <= 0 {
@@ -280,8 +280,8 @@ pub fn settlement_exp(
     if is_reserve {
         exp *= cfg.reserve_exp_mult();
     }
-    if is_quick_combat {
-        exp *= cfg.quick_combat_exp_mult();
+    if reduced_exp {
+        exp *= cfg.automatic_battle_exp_mult();
     }
     if is_last_hit {
         exp *= 1.0 + cfg.last_hit_exp_bonus();

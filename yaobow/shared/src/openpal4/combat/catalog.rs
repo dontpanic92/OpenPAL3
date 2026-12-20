@@ -52,7 +52,7 @@ impl Default for CombatFormulaConfig {
                 0.01,   // [28] ID 29: reserved
                 0.01,   // [29] ID 30: last-hit EXP bonus
                 0.9,    // [30] ID 31: reserve party EXP multiplier
-                0.9,    // [31] ID 32: quick-combat EXP multiplier
+                0.9,    // [31] ID 32: Automatic Battle EXP multiplier
             ],
         }
     }
@@ -124,7 +124,7 @@ impl CombatFormulaConfig {
     pub fn reserve_exp_mult(&self) -> f32 {
         self.get(30)
     }
-    pub fn quick_combat_exp_mult(&self) -> f32 {
+    pub fn automatic_battle_exp_mult(&self) -> f32 {
         self.get(31)
     }
 }

@@ -325,6 +325,9 @@ impl BattleSettlement {
         let grade_bonus_item = grade_bonus_items.first().map(|&(id, _)| id);
 
         // Per-role EXP calculation (`pal4_dump.exe` `0x005723d0`).
+        // Native settlement checks the Automatic Battle flag. Manual Quick Combat
+        // retains Yaobow's existing reward policy.
+        let reduced_exp = sim.config.automatic_entry || sim.config.quick_combat;
         let mut exp_per_role = BTreeMap::new();
         for c in &sim.combatants {
             if c.side == CombatSide::Player {
@@ -336,7 +339,7 @@ impl BattleSettlement {
                         c.stats.level,
                         c.alive(),
                         false,
-                        sim.config.quick_combat,
+                        reduced_exp,
                         is_last_hit,
                     );
                     exp_per_role.insert(role, exp);
@@ -350,7 +353,7 @@ impl BattleSettlement {
                 r.stats.level,
                 r.hp > 0,
                 true,
-                sim.config.quick_combat,
+                reduced_exp,
                 false,
             );
             exp_per_role.insert(r.role_slot, exp);
@@ -945,6 +948,13 @@ mod tests {
         assert_eq!(sett_quick.grade, CombatGrade::Fourth);
         assert_eq!(sett_quick.money_gained, 100);
         assert!(sett_quick.grade_bonus_items.is_empty());
+        assert_eq!(sett_quick.exp_per_role.get(&0), Some(&90));
+
+        let mut sim_automatic = make_sim(false);
+        sim_automatic.config.automatic_entry = true;
+        let sett_automatic = BattleSettlement::compute(&mut sim_automatic);
+        assert_eq!(sett_automatic.grade, CombatGrade::Fourth);
+        assert_eq!(sett_automatic.exp_per_role.get(&0), Some(&90));
 
         // Verify `pre_exp_per_role` + `ending_exp_display` match `pal4_dump.exe` `0x54738e..0x5473d8`
         // + `0x4e97f0`: `getLevelExp(role, cur_level + 1)` looks up `UpgradeData[role, cur_level].CA_EXPERIENCE`.

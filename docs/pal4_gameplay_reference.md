@@ -9245,8 +9245,11 @@ function dispatch table, and AngelScript syscall signatures:
 - **Joint attack / 合击 (`0x005578a2..0x005578ff`):**
   Probability `cfg[15]` (`0.25`) when partner action bar `>= cfg[16]` (`0.75`).
 - **EXP settlement (`0x005723dc..0x00572493`):**
-  Reserve members multiply by `cfg[30]` (`0.9`); quick combat multiplies by
-  `cfg[31]` (`0.9`); last-hit actor multiplies by `1.0 + cfg[29]` (`1.01`);
+  Reserve members multiply by `cfg[30]` (database ID 31, `0.9`); Automatic
+  Battle multiplies by `cfg[31]` (database ID 32, `0.9`), gated by the same `+0x204` flag that skips
+  the arena EFT group (`0x00572413` → `0x005746d0`). Yaobow keeps this
+  multiplier for its manual Quick Combat as well. The last-hit actor
+  multiplies by `1.0 + cfg[29]` (`1.01`);
   dead members or level `>= 99` receive `0` EXP.
 
 ### AngelScript combat syscalls (`pal4_dump.exe`)
