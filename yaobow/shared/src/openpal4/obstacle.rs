@@ -990,8 +990,8 @@ impl ObjectObstacle {
         let dx = obj_pos.x - player_pos.x;
         let dz = obj_pos.z - player_pos.z;
         let dist = dx.hypot(dz);
-        let in_range =
-            dist <= self.touch_radius && (player_pos.y - obj_pos.y).abs() <= player_height;
+        let height_gap = (f64::from(player_pos.y) - f64::from(obj_pos.y)).abs();
+        let in_range = dist <= self.touch_radius && height_gap < f64::from(player_height);
 
         if in_range {
             let was_touching = self.touching;
@@ -1537,6 +1537,27 @@ mod tests {
         assert!(decay.triggered_effect.is_none());
         assert!(decay.submissions[0].is_none());
         assert!((decay.submissions[1].unwrap().z - 146.25).abs() < 1e-3);
+    }
+
+    #[test]
+    fn obstacle_contact_includes_the_radius_but_excludes_both_height_boundaries() {
+        let entry = sample_obstacle_entry(vec![prop_f32(Obstacle::THRUST, 2.0)]);
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        for (x, y, expected) in [
+            (20., 49.999, true),
+            (20., 50., false),
+            (20., -50., false),
+            (20., -49.999, true),
+            (20.001, 0., false),
+        ] {
+            let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner();
+            obstacle.touch_radius = 20.;
+            let hit =
+                obstacle.apply_player_interaction(&entity, Vec3::new(x, y, 0.), 10., 50., 0.5);
+            assert_eq!(hit.submissions[1].is_some(), expected, "at ({x}, {y})");
+        }
     }
 
     #[test]

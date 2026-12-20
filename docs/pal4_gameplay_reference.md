@@ -8720,11 +8720,14 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   than submitting a zero-delta scan.
   Other obstacle task shapes still use the existing scheduler.
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
-  `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
+  `<= trigger_distance` and vertical `|player.y - obj.y| < player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`
   push (`applyDirect` forward or radial outward), and `effType` 1 (instant),
   2 (DoT ticking every `effDuration` for `effTime` with immediate initial tick),
   or 3 (stun/slow).
+  An isolated retail probe confirmed that the exact horizontal boundary is
+  inside, while the exact vertical boundary is outside above and below the
+  obstacle (`0x005a4044`–`0x005a407c`).
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
   Direct thrust captures the frame's complete forward basis, including its
