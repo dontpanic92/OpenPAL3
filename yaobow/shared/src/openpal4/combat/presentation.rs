@@ -492,7 +492,16 @@ impl ItemProjectile {
         if let Some((_, model)) = &self.model {
             let transform = model.transform();
             let mut transform = transform.borrow_mut();
-            let next = Vec3::add(&transform.position(), &Vec3::scalar_mul(dt, &self.velocity));
+            let position = transform.position();
+            // Native keeps the X/Y products on the x87 stack but spills Z to f32.
+            let advance_xy = |position, velocity| {
+                (f64::from(position) + f64::from(velocity) * f64::from(dt)) as f32
+            };
+            let next = Vec3::new(
+                advance_xy(position.x, self.velocity.x),
+                advance_xy(position.y, self.velocity.y),
+                position.z + self.velocity.z * dt,
+            );
             transform.set_position(&next);
         }
         self.elapsed += dt;
@@ -6919,6 +6928,32 @@ mod tests {
             pulse.advance(dt);
             assert!((pulse.scale - scale).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn thrown_item_motion_rounds_z_before_adding_position() {
+        let entity = CoreEntity::create("throw precision fixture".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(-1.0, -1.0, -1.0));
+        let speed = 1.0 - f32::EPSILON;
+        let dt = 1.0 + f32::EPSILON;
+        let mut flight = ItemProjectile {
+            model: Some(("throw precision fixture".into(), entity.clone())),
+            velocity: Vec3::new(speed, speed, speed),
+            elapsed: 0.0,
+            duration: dt,
+            arrived: false,
+        };
+        assert!(flight.advance(dt));
+        let position = entity.transform().borrow().position();
+        let residual = -f32::EPSILON * f32::EPSILON;
+        assert_eq!(
+            [position.x, position.y, position.z],
+            [residual, residual, 0.0]
+        );
+        assert!(!flight.advance(dt));
     }
 
     #[test]

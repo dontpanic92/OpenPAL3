@@ -10644,6 +10644,10 @@ between the actor base positions at launch. The projectile advances
 linearly by velocity times delta and applies the item once when the
 stored elapsed time reaches distance divided by 600
 (`0x0055d59d..0x0055d63a`, `0x0055d660`, `0x0055da40..0x0055daac`).
+Both builds keep the velocity-times-delta products for X and Y in x87
+registers until after adding the current position. Z spills the product
+to a 32-bit float first (`0x0055d68f`, `0x0055d69e`, `0x0055d6b3`,
+`0x0055d6c1`). Combat applies the same per-axis rounding.
 This is not a collision test or a homing arc. The model stops moving
 on arrival and is released on action cleanup (`0x0055d3cb`,
 `0x0055d6f0`). The live throw uses its selected opponent's exact
