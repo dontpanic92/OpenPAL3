@@ -11387,7 +11387,12 @@ the three stored handles (`0x0052dc4c..0x0052dc68` → `0x00639b60`)
 in both originals, unlike the hard stops for status effects. Combat
 unregisters the aura immediately and lets the old tail drain at its last
 socket frame, even if a fresh aura is admitted before the tail expires.
-This matches the stop type, not the native knockout-to-teardown timing.
+Ordinary monster knockout reaches actor teardown in the hit callback
+with or without reserve entry (`0x0057a518..0x0057a520`, `0x0057a751`).
+Combat keeps the old aura when a simulation snapshot is already
+post-impact but the knockout cue is still pending. The cue detaches it
+before starting the final-hit presentation rather than waiting for the
+defeat animation or removing it before the impact.
 Yaobow starts each aura once and keeps its root clock running until
 owner cleanup rather than wrapping at the estimated visual duration.
 The original-asset regression covers hand `EFF22` and ground `H_B20`

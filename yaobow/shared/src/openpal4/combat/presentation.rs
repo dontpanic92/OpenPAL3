@@ -4387,11 +4387,12 @@ impl CombatPresentation {
 
     fn sync_boss_auras(&mut self, sim: &BattleSimulation) {
         let desired = desired_boss_auras(sim);
+        let pending_knockouts = self.pending_knockouts();
         let stale: Vec<(CombatantId, usize)> = self
             .active_boss_auras
             .keys()
             .copied()
-            .filter(|k| !desired.contains_key(k))
+            .filter(|k| !desired.contains_key(k) && !pending_knockouts.contains(&k.0))
             .collect();
         for (actor_id, idx) in stale {
             self.active_boss_auras.remove(&(actor_id, idx));
@@ -4399,7 +4400,9 @@ impl CombatPresentation {
             self.eft_player.drain_tag(&tag);
         }
         for ((actor_id, idx), (ef, bind)) in desired {
-            if self.active_boss_auras.contains_key(&(actor_id, idx)) {
+            if pending_knockouts.contains(&actor_id)
+                || self.active_boss_auras.contains_key(&(actor_id, idx))
+            {
                 continue;
             }
             self.start_boss_aura(actor_id, idx, ef, bind);
@@ -4624,6 +4627,13 @@ impl CombatPresentation {
                 }
                 false
             });
+        self.active_boss_auras.retain(|&(actor_id, idx), _| {
+            if actor_id != id {
+                return true;
+            }
+            self.eft_player.drain_tag(&boss_aura_tag(actor_id, idx));
+            false
+        });
         let mut was_player = false;
         if let Some(actor) = self.actors.get_mut(&id) {
             actor.dead = true;
@@ -6687,6 +6697,46 @@ mod tests {
             assert_eq!(pres.eft_player.tag_age(tag), Some(16.0), "{tag}");
         }
         assert_eq!(pres.eft_player.tag_age(&tags[2]), Some(32.0));
+
+        sim.combatants[0].hp = 0;
+        pres.on_events(
+            &[
+                CombatEvent::MagicCast {
+                    caster: 1,
+                    magic_id: 1,
+                    mp_cost: 0,
+                    target: CombatTarget::Single(0),
+                    targets: vec![0],
+                },
+                CombatEvent::CastTargetImpact {
+                    target: 0,
+                    event_count: 1,
+                },
+                CombatEvent::CombatantDefeated {
+                    id: 0,
+                    by: Some(1),
+                    attack_impact: None,
+                },
+            ],
+            &sim,
+            &catalog,
+        );
+        for tag in &tags[..2] {
+            assert!(
+                pres.eft_player.has_tag(tag),
+                "{tag} survives until the impact"
+            );
+        }
+        let cue = pres
+            .pending_hit_cues
+            .extract_if(.., |cue| cue.knockout)
+            .next()
+            .unwrap();
+        pres.fire_hit_cue(cue, &sim);
+        for tag in &tags[..2] {
+            assert!(!pres.eft_player.has_tag(tag), "{tag} detaches on impact");
+        }
+        assert!(pres.eft_player.has_tag(&tags[2]));
     }
 
     #[test]
