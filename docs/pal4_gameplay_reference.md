@@ -8623,14 +8623,15 @@ same effect. Native `ENDACT` receivers also check ownership before
 setting the action's completion byte (for example `0x00559576` →
 `0x005595df` for magic). The effect-play-end callback (`0x00559610`)
 also sets that byte if the `cbCast` lookup returns the owning action.
-Combat does not use an unregistered root's `ENDACT` to release the host
-action lock. The registered-root shortcut is still not equivalent to
-native action completion: the magic completion predicate (`0x00558a40`)
-additionally requires the base action check and no registered effects
+The magic completion predicate (`0x00558a40`) requires the latch,
+the base action check, and no registered effects
 in its five handle slots (`0x005566d0`, `0x006392e0`). Twenty-four native
 predicate fixtures covered both latch and base-action values, each
-occupied slot, and an empty handle list. The remaining handle lifetime
-and per-target callbacks are not modeled by this cue filter.
+occupied slot, and an empty handle list. Yaobow checks those gates at
+the action level. A matching cast root's `ENDACT` or retirement sets
+the latch; a numbered attachment or unregistered root cannot set it.
+Retirement still uses the existing host fallback where an indefinite
+effect's native stop owner is unknown.
 
 The base animation check (`0x00555ae0`) is not an elapsed timer. It
 accepts a different current clip name (case-insensitive), or a positive
@@ -8649,6 +8650,9 @@ branches set the latch and invoke the area impact handler immediately
 (`0x00558d28`, `0x0055b7bc`), rather than waiting for a nonexistent
 play-end. The per-target branches have their own fallback writes; the
 shared latch is not a count of unfinished cast roots.
+Yaobow currently initializes the latch as satisfied when no cast root
+started. The original's deferred root launch and per-target impact
+callbacks remain separate parity work.
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared

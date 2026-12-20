@@ -138,9 +138,15 @@ struct EftObjectRuntime {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct EftActionId(pub u64);
 
+#[derive(Clone, Copy)]
+enum EftActionOwner {
+    Cast(EftActionId),
+    Attachment(EftActionId),
+}
+
 struct ActiveEftInstance {
     tag: Option<String>,
-    action: Option<EftActionId>,
+    action: Option<EftActionOwner>,
     cached_root: Option<(
         Rc<RefCell<super::super::effect_cache::ReleasedEffectRoots>>,
         String,
@@ -161,8 +167,6 @@ struct ActiveEftInstance {
     duration: f32,
     objects: Vec<EftObjectRuntime>,
     task_clocks: Vec<EftTaskClock>,
-    /// Host action-lock shortcut for ENDACT from an action-registered root.
-    end_act_fired: bool,
     drain: Option<EftDrain>,
     parent_drain_latched: bool,
 }
@@ -708,6 +712,7 @@ struct EftUpdateOutputs<'a> {
     pending_sounds: &'a mut Vec<String>,
     load_sound: Option<&'a EftSoundLoader>,
     pending_messages: &'a mut Vec<(String, Option<EftActionId>)>,
+    completed_casts: &'a mut Vec<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
@@ -878,6 +883,7 @@ pub struct EftCombatPlayer {
     /// Authored `MessageTask` cues (`"ATK"`, `"ENDACT"`) emitted on their scheduled timestamp,
     /// paired with the cast owning the root effect, if any.
     pub(super) pending_messages: Vec<(String, Option<EftActionId>)>,
+    pub(super) completed_casts: Vec<EftActionId>,
 }
 
 impl Default for EftCombatPlayer {
@@ -902,6 +908,7 @@ impl Default for EftCombatPlayer {
             pending_sounds: Vec::new(),
             load_sound: None,
             pending_messages: Vec::new(),
+            completed_casts: Vec::new(),
         }
     }
 }
@@ -947,7 +954,7 @@ impl EftCombatPlayer {
         if !self.play(effect_name, anchor_pos, target_pos, scene, loader) {
             return false;
         }
-        self.active.last_mut().unwrap().action = Some(action);
+        self.active.last_mut().unwrap().action = Some(EftActionOwner::Cast(action));
         true
     }
 
@@ -1289,7 +1296,7 @@ impl EftCombatPlayer {
         self.drain_tag(tag);
         let inst = self.active.last_mut().unwrap();
         inst.tag = Some(tag.to_string());
-        inst.action = action;
+        inst.action = action.map(EftActionOwner::Attachment);
         true
     }
 
@@ -1877,7 +1884,6 @@ impl EftCombatPlayer {
             duration,
             objects: runtimes,
             task_clocks,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
         }
@@ -1927,6 +1933,7 @@ impl EftCombatPlayer {
             pending_sounds: &mut self.pending_sounds,
             load_sound: self.load_sound.as_deref(),
             pending_messages: &mut self.pending_messages,
+            completed_casts: &mut self.completed_casts,
             task_random_seed: match shared_state.as_mut() {
                 Some(seed) => &mut **seed,
                 None => &mut self.task_random_seed,
@@ -2002,6 +2009,9 @@ impl EftCombatPlayer {
 
         for idx in finished_indices.into_iter().rev() {
             let inst = self.active.remove(idx);
+            if let Some(EftActionOwner::Cast(action)) = inst.action {
+                self.completed_casts.push(action);
+            }
             self.release_instance(inst);
         }
 
@@ -2116,13 +2126,11 @@ impl EftCombatPlayer {
         self.active.len()
     }
 
-    /// Returns `true` while any blocking `.eft` instance is still running and has not yet
-    /// released its action lock via `"ENDACT"`. Non-blocking ambient/UI/victory camera scripts
-    /// (`CA9..11`, `CA15..18`, `CA47`) never stall ATB.
+    /// Cast roots use action-level completion instead of blocking independently.
     pub fn has_blocking_effect(&self) -> bool {
         self.active
             .iter()
-            .any(|inst| !inst.non_blocking && !inst.end_act_fired)
+            .any(|inst| !inst.non_blocking && !matches!(inst.action, Some(EftActionOwner::Cast(_))))
     }
 
     fn acquire_clump(
@@ -2244,7 +2252,6 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
     inst.particle_preroll_pending = true;
-    inst.end_act_fired = false;
     inst.drain = None;
     for clock in &mut inst.task_clocks {
         clock.reset_progress();
@@ -3317,14 +3324,15 @@ fn update_instance(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    // Numbered attachments have cbAttachCast, not the cbCast completion owner.
-                    if inst.action.is_some()
-                        && inst.tag.is_none()
+                    if let Some(EftActionOwner::Cast(action)) = inst.action
                         && what.eq_ignore_ascii_case("ENDACT")
                     {
-                        inst.end_act_fired = true;
+                        out.completed_casts.push(action);
                     }
-                    out.pending_messages.push((what.clone(), inst.action));
+                    let action = inst.action.map(|owner| match owner {
+                        EftActionOwner::Cast(action) | EftActionOwner::Attachment(action) => action,
+                    });
+                    out.pending_messages.push((what.clone(), action));
                 }
             }
             EftTaskKind::Track {
@@ -6545,7 +6553,6 @@ mod tests {
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             objects: runtimes,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
         });
@@ -6776,7 +6783,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -6879,7 +6885,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -6940,7 +6945,7 @@ mod tests {
         player.pending_messages.clear();
         restart_instance(&mut player.active[0]);
         let action = EftActionId(17);
-        player.active[0].action = Some(action);
+        player.active[0].action = Some(EftActionOwner::Cast(action));
         player.update(0.9);
         assert_eq!(
             player.pending_messages,
@@ -6950,10 +6955,13 @@ mod tests {
             ]
         );
         assert!(!player.has_blocking_effect());
+        assert_eq!(player.completed_casts, [action]);
         assert_eq!(player.active_count(), 1);
 
         player.pending_messages.clear();
+        player.completed_casts.clear();
         restart_instance(&mut player.active[0]);
+        player.active[0].action = Some(EftActionOwner::Attachment(action));
         player.active[0].tag = Some("slot".into());
         player.update(0.9);
         assert_eq!(
@@ -6961,6 +6969,17 @@ mod tests {
             Some(&("ENDACT".into(), Some(action)))
         );
         assert!(player.has_blocking_effect());
+        assert!(player.completed_casts.is_empty());
+
+        player.pending_messages.clear();
+        player.active[0].action = Some(EftActionOwner::Cast(action));
+        player.active[0].tag = None;
+        for _ in 0..4 {
+            player.update(0.1);
+        }
+        assert_eq!(player.active_count(), 0);
+        assert_eq!(player.completed_casts, [action]);
+        assert!(player.pending_messages.is_empty());
     }
 
     #[test]
@@ -7296,7 +7315,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -7418,7 +7436,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![],
@@ -8235,7 +8252,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -8358,7 +8374,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -8982,7 +8997,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -9045,7 +9059,6 @@ mod tests {
             yaw_rad: 0.0,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
-            end_act_fired: false,
             drain: None,
             parent_drain_latched: false,
             objects: vec![EftObjectRuntime {
@@ -9095,7 +9108,7 @@ mod tests {
     fn embedded_messages_cannot_trigger_the_root_action_or_unlock_it() {
         let mut player = nested_sub_effect_player();
         let root = &mut player.active[0];
-        root.action = Some(EftActionId(42));
+        root.action = Some(EftActionOwner::Attachment(EftActionId(42)));
         root.non_blocking = false;
         let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
         for what in ["ATK", "ENDACT"] {

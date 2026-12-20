@@ -201,6 +201,14 @@ impl Pal4ActorAnimationController {
             && self.armature.animation_state() == AnimationState::Playing
     }
 
+    pub(super) fn combat_animation_finished(&self) -> bool {
+        match self.armature.animation_state() {
+            AnimationState::Playing => false,
+            AnimationState::Paused => self.combat_events.borrow().is_some(),
+            AnimationState::Stopped | AnimationState::NoAnimation => true,
+        }
+    }
+
     /// Completion check for a synchronous `giPlayerDoAction` / `giNpcDoAction`
     /// call (`sync != 0`). Mirrors native `ActorDoAction::update` (`0x5df5f0`):
     /// - `flag == -1` (`PauseOnHold`): completes when `"hold"` pauses the
