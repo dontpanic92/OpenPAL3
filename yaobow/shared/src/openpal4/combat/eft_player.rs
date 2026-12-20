@@ -2743,7 +2743,7 @@ fn update_instance(
                         0.0
                     });
                 }
-                if (*smooth && just_completed) || (!*smooth && just_started) {
+                if just_completed || (!*smooth && just_started) {
                     obj_rt.visible = false;
                     obj_rt.sub_playing = false;
                     if let Some(ref mut sub) = obj_rt.sub_instance {
@@ -9655,6 +9655,34 @@ mod tests {
             assert!(running_past_estimate(&player.active[0]), "{name}");
             player.stop_tag("status");
             assert_eq!(player.active_count(), 0);
+        }
+    }
+
+    #[test]
+    fn eft_hard_stop_completion_stops_a_child_replayed_during_its_expectation() {
+        let mut player = nested_sub_effect_player();
+        let parent = &mut player.active[0];
+        let tasks = &mut Rc::make_mut(&mut parent.effect).tasks;
+        tasks[1].wait_time = 0.25;
+        tasks[1].expect_time = 0.5;
+        tasks[1].kind = EftTaskKind::StopEffect { smooth: false };
+        tasks[2].wait_time = 0.5;
+        tasks[2].kind = EftTaskKind::PlayEffect { looping: false };
+        tasks[3].wait_time = 1.0;
+        tasks[3].kind = EftTaskKind::PlayEffect { looping: false };
+        tasks.truncate(4);
+        parent.task_clocks.truncate(4);
+
+        for (dt, playing) in [
+            (0.0, true),
+            (0.25, false),
+            (0.25, true),
+            (0.25, false),
+            (0.25, true),
+        ] {
+            player.update(dt);
+            assert_eq!(player.active[0].objects[0].sub_playing, playing);
+            assert_eq!(!player.collect_sprites().is_empty(), playing);
         }
     }
 

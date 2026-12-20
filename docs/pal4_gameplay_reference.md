@@ -7993,6 +7993,13 @@ Clean-room disassembly of the owned `pal4_dump.exe` establishes:
   native probe, the saved time rounded up to the 0.8-second delay without
   triggering Stop; the following update with zero delta triggered it.
   The combat player preserves that boundary for smooth stops.
+  The hard variant still uses the ordinary authored expectation for
+  completion (`0x623ddb`). The completion callback (`0x623e70`) calls
+  the same hard-stop slot again and clears its interface pointer.
+  Executing both callbacks against the native wrapper (`0x60fda0`)
+  stopped a child at Start and again after it was reactivated.
+  Thus a Play between Start and completion can run temporarily, but a
+  Play after completion is not affected by that StopEffectTask.
 
 The smooth-stop delay getter (`0x0060fdd0`) is not a passive duration query:
 it calls the object's main vtable slots `+0x30` / `+0x34`
