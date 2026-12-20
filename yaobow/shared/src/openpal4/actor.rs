@@ -20,6 +20,18 @@ use super::{
     comdef::{IPal4ActorAnimationController, IPal4ActorAnimationControllerImpl},
 };
 
+thread_local! {
+    static WEAPON_TRAIL_SEQUENCE: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(super) fn next_weapon_trail_sequence() -> u64 {
+    WEAPON_TRAIL_SEQUENCE.with(|sequence| {
+        let next = sequence.get() + 1;
+        sequence.set(next);
+        next
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pal4ActorAnimation {
     Idle,
@@ -197,8 +209,8 @@ impl Pal4ActorAnimationController {
             }
         }
         if changed {
-            let revision = &self.weapon_visibility_revision;
-            revision.set(revision.get().wrapping_add(1));
+            self.weapon_visibility_revision
+                .set(next_weapon_trail_sequence());
         }
     }
 

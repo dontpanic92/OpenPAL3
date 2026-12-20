@@ -821,10 +821,17 @@ struct ActiveWeaponTrail {
     owner: ComRc<IEntity>,
     blade: WeaponBladeSockets,
     visibility_revision: Option<(Rc<Cell<u64>>, u64)>,
+    pair_index: usize,
     history: EftDynamicStripTrail,
     capacity: usize,
     color: [u8; 4],
     life: f32,
+}
+
+fn weapon_trail_draw_key(sequence: u64, pair_index: usize) -> (u8, u64) {
+    // One native handle owns A/B followed by the optional C/D ribbon.
+    debug_assert!(pair_index < 2);
+    (0, sequence * 2 + pair_index as u64)
 }
 
 #[derive(Clone)]
@@ -1152,12 +1159,15 @@ impl EftCombatPlayer {
             };
             let material = eft_quad_material(texture, cfg.alpha_blend > 0);
             let factory = loader.component_factory();
-            for blade in pairs {
+            let sequence = crate::openpal4::actor::next_weapon_trail_sequence();
+            for (pair_index, blade) in pairs.iter().enumerate() {
                 let factory = factory.clone();
                 let material = material.clone();
                 let allocate = move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
                 let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
-                let entity = add_eft_quad_entity(scene, &cfg.texture, allocate(capacity));
+                let rendering = allocate(capacity);
+                rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, pair_index));
+                let entity = add_eft_quad_entity(scene, &cfg.texture, rendering);
                 let mut history = EftDynamicStripTrail::new(dims);
                 history.allocate_mesh = Some(Box::new(allocate));
                 self.active_trails.push(ActiveWeaponTrail {
@@ -1167,6 +1177,7 @@ impl EftCombatPlayer {
                     visibility_revision: visibility_revision
                         .as_ref()
                         .map(|revision| (revision.clone(), revision.get())),
+                    pair_index,
                     history,
                     capacity,
                     color: cfg.color,
@@ -1974,18 +1985,24 @@ impl EftCombatPlayer {
 
         // Update active `.hef` weapon blade-trail ribbons (`Equip.EA_EF1` / `EA_EF2`).
         for trail in &mut self.active_trails {
-            let visibility_changed =
+            let visibility_change =
                 trail
                     .visibility_revision
                     .as_mut()
-                    .is_some_and(|(revision, last)| {
+                    .and_then(|(revision, last)| {
                         let revision = revision.get();
-                        std::mem::replace(last, revision) != revision
+                        (std::mem::replace(last, revision) != revision).then_some(revision)
                     });
             let visible = trail.owner.visible() && trail.blade.weapon.visible();
-            if visibility_changed || !visible {
+            if visibility_change.is_some() || !visible {
                 trail.history.samples.clear();
                 trail.history.last_endpoints = None;
+            }
+            if let Some(sequence) = visibility_change
+                && let Some(rendering) = trail.entity.get_rendering_component()
+            {
+                rendering
+                    .set_transparent_order(0, weapon_trail_draw_key(sequence, trail.pair_index));
             }
             if !visible {
                 trail.entity.set_visible(false);
@@ -4735,7 +4752,7 @@ fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
 }
 
 fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
-    const CLUMP_PASS: u8 = 0;
+    const CLUMP_PASS: u8 = 1;
     if let Some(rendering) = entity.get_rendering_component() {
         for index in 0..rendering.render_objects().len() {
             if let Some(order) = order {

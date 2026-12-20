@@ -4476,6 +4476,10 @@ mod tests {
                 .mount(
                     "/gamedata/effect",
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&gamedata.join("effect/Effect")),
                 ),
         );
         let scene = CoreScene::create();
@@ -4538,13 +4542,23 @@ mod tests {
             .inner::<CoreEntity>()
             .publish_animation_before_scene(0.0);
         player.update(0.0);
-        let visible_trails = || {
+        let trail_orders = |visible_only: bool| {
             scene
                 .root_entities()
                 .iter()
-                .filter(|root| root.name().starts_with("eft-quads-") && root.visible())
-                .count()
+                .filter(|root| {
+                    root.name().starts_with("eft-quads-") && (!visible_only || root.visible())
+                })
+                .map(|root| {
+                    root.get_rendering_component()
+                        .unwrap()
+                        .transparent_order(0)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
         };
+        let visible_trails = || trail_orders(true).len();
+        let last_original_order = trail_orders(false).into_iter().max().unwrap();
         assert_eq!(visible_trails(), 0);
         let tip = &pairs[0].endpoints[0];
         let initial = tip.world_transform().position();
@@ -4562,9 +4576,19 @@ mod tests {
             2,
             "both pairs should produce ribbons from the newly published motion"
         );
+        let original_orders = trail_orders(true);
+        assert_eq!(
+            original_orders[1],
+            (original_orders[0].0, original_orders[0].1 + 1),
+            "A/B must precede C/D within one registration"
+        );
         events.on_animation_event("wpshow");
         player.update(0.0);
-        assert_eq!(visible_trails(), 2, "redundant show preserves live history");
+        assert_eq!(
+            trail_orders(true),
+            original_orders,
+            "redundant show preserves live history and registration"
+        );
         events.on_animation_event("wphide");
         actor
             .transform()
@@ -4588,9 +4612,27 @@ mod tests {
             .inner::<CoreEntity>()
             .publish_animation_before_scene(0.0);
         player.update(0.01);
-        assert_eq!(visible_trails(), 2, "new motion forms a fresh ribbon");
+        let new_orders = trail_orders(true);
+        assert_eq!(new_orders.len(), 2, "new motion forms a fresh ribbon");
+        assert!(new_orders[0] > last_original_order);
+        assert_eq!(new_orders[1], (new_orders[0].0, new_orders[0].1 + 1));
         player.update(1.0);
         assert_eq!(visible_trails(), 0, "stationary history should expire");
+
+        let trail_orders_before_effect = trail_orders(false);
+        assert!(player.play(
+            "H_437_X01.2",
+            Vec3::new_zeros(),
+            Vec3::new(1.0, 0.0, 0.0),
+            &scene,
+            &loader
+        ));
+        let effect_orders: Vec<_> = trail_orders(false)
+            .into_iter()
+            .filter(|order| !trail_orders_before_effect.contains(order))
+            .collect();
+        assert!(!effect_orders.is_empty());
+        assert!(effect_orders.iter().all(|&order| order > new_orders[1]));
     }
 
     #[test]

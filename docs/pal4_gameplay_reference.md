@@ -11597,7 +11597,18 @@ Combat tracks real visibility transitions from animation events, so
 even a `wphide`/`wpshow` pair between two ribbon updates restarts the
 motion baseline. A shipped dual-ribbon weapon regression verifies both
 the same-tick reset and preservation on redundant `wpshow`.
-Live-original render comparison remains open.
+
+The manager draw entry calls the equipped-hook pass at `0x62f54e`
+before the ordinary and final EFT lists (`0x62f566`). The hook pass
+walks the handle tree (`0x6318fb`) in key order and dispatches draw
+slot `+0x10` (`0x631912`). Registration assigns increasing handles
+(`0x630641..0x630662`); show after hide creates a fresh handle. A
+native traversal probe with two handles observed A/B, C/D, the
+second handle's A/B, then entry into the ordinary EFT lists. Combat
+assigns weapon ribbons an earlier generic transparent pass than
+Clumps; a fresh show reorders them using the animation event sequence,
+while redundant show leaves their keys unchanged. Live-original render
+comparison remains open.
 
 ### Combat particle drawing and alpha publication
 
