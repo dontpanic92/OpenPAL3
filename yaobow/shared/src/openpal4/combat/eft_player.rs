@@ -4662,9 +4662,7 @@ fn camera_target_in_parent(
     let Some(local) = local else {
         return Vec3::sub(&live_relative, &reference_offset);
     };
-    let Some(mapping) = effect_world_to_modeling(world, local) else {
-        return authored;
-    };
+    let mapping = effect_world_to_modeling(world, local);
     // Native transforms the live point and reference offset separately;
     // only the point receives the affine translation.
     let point = transform_particle_point(&mapping, live_relative);
@@ -4672,26 +4670,26 @@ fn camera_target_in_parent(
     Vec3::sub(&point, &offset)
 }
 
-fn effect_world_to_modeling(world: &Mat44, local: &Mat44) -> Option<Mat44> {
+fn effect_world_to_modeling(world: &Mat44, local: &Mat44) -> Mat44 {
     let position = |m: &Mat44, i: usize| Vec3::new(m[0][i], m[1][i], m[2][i]);
     let x = position(world, 0);
     let y = position(world, 1);
     let z = position(world, 2);
     let yz = Vec3::cross(&y, &z);
     let det = Vec3::dot(&x, &yz);
-    if det.abs() <= f32::EPSILON {
-        return None;
-    }
+    // RenderWare leaves the cofactors unscaled for a zero determinant.
+    let inv_det = if det == 0.0 { 1.0 } else { 1.0 / det as f64 };
     let translation = position(world, 3);
     let mut inverse = Mat44::new_identity();
     for (i, row) in [yz, Vec3::cross(&z, &x), Vec3::cross(&x, &y)]
         .into_iter()
         .enumerate()
     {
-        let row = Vec3::scalar_mul(1.0 / det, &row);
+        let scale = |v: f32| (v as f64 * inv_det) as f32;
+        let row = Vec3::new(scale(row.x), scale(row.y), scale(row.z));
         inverse[i] = [row.x, row.y, row.z, -Vec3::dot(&row, &translation)];
     }
-    Some(Mat44::multiplied(local, &inverse))
+    Mat44::multiplied(local, &inverse)
 }
 
 fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32) -> EftCameraPose {
@@ -6237,8 +6235,7 @@ fn resolve_thunder_end(
             || vec3_from(spec.target),
             |target| vec3_from(target.position),
         );
-    effect_world_to_modeling(world, local)
-        .map_or(point, |mapping| transform_particle_point(&mapping, point))
+    transform_particle_point(&effect_world_to_modeling(world, local), point)
 }
 
 fn prepare_instance_draws<'a>(
@@ -9850,10 +9847,17 @@ mod tests {
             name: "target".into(),
             position: [112.0, 24.0, 46.0],
         }];
-        for (targets, expected) in [
-            (named.as_slice(), [22.0, 7.0, 20.0]),
-            (&[], [-85.0, -25.0, -23.0]),
+        for (targets, scale_x, expected) in [
+            (named.as_slice(), 1.0, [22.0, 7.0, 20.0]),
+            (&[], 1.0, [-85.0, -25.0, -23.0]),
+            (named.as_slice(), 0.0, [22.0, 3.0, 4.0]),
+            (
+                named.as_slice(),
+                f32::EPSILON / 2.0,
+                [201_326_592.0, 7.0, 20.0],
+            ),
         ] {
+            world[0][0] = scale_x;
             let end = resolve_thunder_end(&spec, targets, &world, &local);
             assert_eq!([end.x, end.y, end.z], expected);
         }

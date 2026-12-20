@@ -13088,8 +13088,13 @@ world-space source (`0x00649bf8..0x00649c41`). With world translation
 builds converted authored `[5, -8, 3]` to `[-85, -25, -23]` and resolved
 `[112, 24, 46]` to `[22, 7, 20]` in the native draw path with frame
 retrieval substituted. Yaobow now applies the conversion to authored and
-static named points. Nonlocal live group bindings, singular frame
-behavior, nonzero sampling, process-wide draw order, and original-game
+static named points. The generic inverse (`0x0069b370`) uses the unscaled
+adjugate when its determinant is zero, not an identity transform or an
+epsilon cutoff. In both originals the same named point resolves to
+`[22, 3, 4]` when the world X scale is zero and
+`[201326592, 7, 20]` at X scale `2^-24`. Combat keeps those cases on the
+same conversion path as noncollapsed frames. Nonlocal live group
+bindings, nonzero sampling, process-wide draw order, and original-game
 visual comparison remain open.
 
 ### EFT SequenceAnim atlas playback
