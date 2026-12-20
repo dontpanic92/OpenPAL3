@@ -5415,8 +5415,12 @@ converted to distance from the unoffset aim point, floored at 19, and
 cached together with its world-space point. Native queries cover the
 RenderWare world and a separate camera-only callback. Class-4 EVFs feed
 that callback, not the scripted movement trigger registry. OpenPAL4 now
-excludes them from script trigger registration; their occluder meshes
-are not yet loaded.
+excludes them from script trigger registration. Its EVF decoder can recover
+the camera mesh and atomic frame from the bounded clump payload, without
+reading into the next event to satisfy the overstated atomic extension
+length. Original Q01 and Q05 assets cover both the 46-vertex/88-triangle
+`camWall` mesh and four-vertex panels. The scene does not yet query these
+meshes for camera collision.
 
 Yaobow's follow controller still uses a single ray and immediate
 clamping; its agent now exposes the live eye and target for comparing

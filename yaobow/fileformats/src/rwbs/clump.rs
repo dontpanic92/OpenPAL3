@@ -82,7 +82,7 @@ impl Clump {
         Ok(frame)
     }
 
-    fn read_frame_list(cursor: &mut dyn Read) -> anyhow::Result<Vec<Frame>> {
+    pub(crate) fn read_frame_list(cursor: &mut dyn Read) -> anyhow::Result<Vec<Frame>> {
         let header = ChunkHeader::read(cursor)?;
         check_ty!(header.ty, ChunkType::STRUCT);
 
@@ -102,7 +102,7 @@ impl Clump {
         Ok(frames)
     }
 
-    fn read_geometry_list(cursor: &mut dyn Read) -> anyhow::Result<Vec<Geometry>> {
+    pub(crate) fn read_geometry_list(cursor: &mut dyn Read) -> anyhow::Result<Vec<Geometry>> {
         let header = ChunkHeader::read(cursor)?;
         check_ty!(header.ty, ChunkType::STRUCT);
 

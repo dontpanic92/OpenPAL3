@@ -1,8 +1,12 @@
+use std::io::{Cursor, Read, Seek, SeekFrom};
+
+use anyhow::ensure;
 use binrw::BinRead;
+use common::read_ext::ReadExt;
 use serde::Serialize;
 
 use crate::{
-    rwbs::{ChunkHeader, Vec3f},
+    rwbs::{ChunkHeader, ChunkType, Vec3f, clump::Clump, frame::Frame, geometry::Geometry},
     utils::SizedString,
 };
 
@@ -31,6 +35,7 @@ pub struct EvfEvent {
 
     pub unknown4: u32,
     pub unknown5: u32,
+    #[br(args(event_class == 4))]
     pub chunk: EvfClump,
 }
 
@@ -42,6 +47,68 @@ impl EvfEvent {
     pub fn is_script_segment_trigger(&self) -> bool {
         !matches!(self.event_class, 3 | 4) && matches!(self.vertex_count, 4 | 8)
     }
+
+    pub fn camera_occluder(&self) -> anyhow::Result<Option<EvfCameraOccluder>> {
+        if self.event_class != 4 {
+            return Ok(None);
+        }
+
+        let mut reader = Cursor::new(self.chunk.camera_payload.as_slice());
+        ensure!(
+            self.chunk.header.ty == ChunkType::CLUMP,
+            "expected EVF clump"
+        );
+        let header = ChunkHeader::read(&mut reader)?;
+        ensure!(
+            header.ty == ChunkType::STRUCT && header.length == 12,
+            "expected EVF clump struct"
+        );
+        ensure!(reader.read_u32_le()? == 1, "expected one EVF atomic");
+        ensure!(
+            reader.read_u32_le()? == 0 && reader.read_u32_le()? == 0,
+            "unexpected EVF light or camera"
+        );
+        ensure!(
+            ChunkHeader::read(&mut reader)?.ty == ChunkType::FRAME_LIST,
+            "missing EVF frame list"
+        );
+        let frames = Clump::read_frame_list(&mut reader)?;
+        ensure!(
+            ChunkHeader::read(&mut reader)?.ty == ChunkType::GEOMETRY_LIST,
+            "missing EVF geometry list"
+        );
+        let geometries = Clump::read_geometry_list(&mut reader)?;
+        ensure!(
+            ChunkHeader::read(&mut reader)?.ty == ChunkType::ATOMIC,
+            "missing EVF atomic"
+        );
+        let header = ChunkHeader::read(&mut reader)?;
+        ensure!(
+            header.ty == ChunkType::STRUCT && header.length == 16,
+            "expected EVF atomic struct"
+        );
+        let frame = reader.read_u32_le()? as usize;
+        let geometry = reader.read_u32_le()? as usize;
+        reader.read_u32_le()?;
+        reader.read_u32_le()?;
+        ensure!(frame < frames.len(), "invalid EVF atomic frame");
+        // The atomic extension advertises bytes that are absent from this EVF.
+        let geometry = geometries
+            .into_iter()
+            .nth(geometry)
+            .ok_or_else(|| anyhow::anyhow!("invalid EVF atomic geometry"))?;
+        Ok(Some(EvfCameraOccluder {
+            frames,
+            frame,
+            geometry,
+        }))
+    }
+}
+
+pub struct EvfCameraOccluder {
+    pub frames: Vec<Frame>,
+    pub frame: usize,
+    pub geometry: Geometry,
 }
 
 #[derive(Debug, BinRead, Serialize)]
@@ -70,24 +137,41 @@ pub struct EvfTrigger {
 #[derive(Debug, Serialize)]
 pub struct EvfClump {
     pub header: ChunkHeader,
+    #[serde(skip)]
+    camera_payload: Vec<u8>,
 }
 
 impl BinRead for EvfClump {
-    type Args<'a> = ();
+    type Args<'a> = (bool,);
 
-    fn read_options<R: std::io::prelude::Read + std::io::prelude::Seek>(
+    fn read_options<R: Read + Seek>(
         reader: &mut R,
         endian: binrw::Endian,
-        args: Self::Args<'_>,
+        (keep_camera_payload,): Self::Args<'_>,
     ) -> binrw::prelude::BinResult<Self> {
-        let header = ChunkHeader::read_options(reader, endian, args)?;
+        let header = ChunkHeader::read_options(reader, endian, ())?;
 
-        // Looks like the clump is truncated and short by 0x20 bytes.
-        reader.seek(std::io::SeekFrom::Current(
-            header.length as i64 - 0xC - 0x20,
-        ))?;
+        // The EVF record ends 0x20 bytes before the advertised boundary.
+        let payload_len = i64::from(header.length) - 0xC - 0x20;
+        let camera_payload = if keep_camera_payload {
+            let len = u64::try_from(payload_len).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "short EVF camera clump")
+            })?;
+            let mut payload = Vec::new();
+            Read::take(reader, len).read_to_end(&mut payload)?;
+            if payload.len() as u64 != len {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
+            payload
+        } else {
+            reader.seek(SeekFrom::Current(payload_len))?;
+            Vec::new()
+        };
 
-        Ok(Self { header })
+        Ok(Self {
+            header,
+            camera_payload,
+        })
     }
 }
 
@@ -96,6 +180,40 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires unpacked original PAL4 scene data; set PAL4_ASSET_ROOT"]
+    fn original_camera_occluders_keep_the_mesh_and_atomic_frame() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let scenes = root.join("gamedata").join("scenedata").join("scenedata");
+        for (scene, block, count) in [("Q01", "Q01", 2), ("Q05", "Q05", 10)] {
+            let file =
+                std::fs::File::open(scenes.join(scene).join(block).join(format!("{block}.evf")))
+                    .unwrap();
+            let events = EvfFile::read(&mut std::io::BufReader::new(file)).unwrap();
+            let mut found = 0;
+            for event in events.events {
+                let Some(mesh) = event.camera_occluder().unwrap() else {
+                    continue;
+                };
+                found += 1;
+                assert_eq!(mesh.frame, 1);
+                assert_eq!(mesh.frames[mesh.frame].parent, 0);
+                let vertices = mesh.geometry.morph_targets[0].vertices.as_ref().unwrap();
+                assert_eq!(vertices.len(), event.vertex_count as usize);
+                assert!(mesh.geometry.triangles.iter().all(|triangle| {
+                    triangle
+                        .index
+                        .iter()
+                        .all(|&index| usize::from(index) < vertices.len())
+                }));
+                if event.name.to_string().unwrap() == "camWall" {
+                    assert_eq!((vertices.len(), mesh.geometry.triangles.len()), (46, 88));
+                }
+            }
+            assert_eq!(found, count);
+        }
+    }
 
     #[test]
     fn camera_and_wall_bypass_volumes_do_not_qualify_as_script_triggers() {
@@ -109,6 +227,11 @@ mod tests {
             record[length_offset..length_offset + 4].copy_from_slice(&44u32.to_le_bytes());
             let event = EvfEvent::read(&mut Cursor::new(record)).unwrap();
             assert_eq!(event.is_script_segment_trigger(), expected);
+            if event_class == 4 {
+                assert!(event.camera_occluder().is_err());
+            } else {
+                assert!(event.camera_occluder().unwrap().is_none());
+            }
         }
     }
 }
