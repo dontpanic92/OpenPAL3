@@ -46,6 +46,7 @@ mod menu_preview;
 pub mod menu_state;
 mod menu_shell;
 mod mission_menu;
+mod native_math;
 pub mod modes;
 mod native_dialog;
 mod native_ui;

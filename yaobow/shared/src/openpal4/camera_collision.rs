@@ -2,6 +2,8 @@ use anyhow::{Context, ensure};
 use fileformats::{pal4::evf::EvfAtomicMesh, rwbs::sector::Sector};
 use radiance::math::{Mat44, Vec3};
 
+use super::native_math::vector_length;
+
 const PROBE_OFFSET: f32 = 14.96;
 const PRIMARY_MIN: f32 = 19.;
 const RECOVERY_MIN: f32 = 5.;
@@ -271,7 +273,7 @@ impl FollowCameraCollision {
             }
         }
         if let Some(point) = primary {
-            let radius = Vec3::sub(&point, &axes.target).norm().max(PRIMARY_MIN);
+            let radius = vector_length(Vec3::sub(&point, &axes.target)).max(PRIMARY_MIN);
             self.hit = Some(Hit { point, radius });
             self.radius = radius.min(desired);
         } else if recovering {
@@ -398,8 +400,8 @@ mod tests {
             None
         );
         assert_eq!(state.update(&obstacle, &axes, (0, 100.), true, 0.1), 100.);
-        let shortened = 40f32.hypot(PROBE_OFFSET);
-        assert!((state.update(&obstacle, &axes, (0, 100.), true, 0.1) - shortened).abs() < 0.001);
+        let shortened = f32::from_bits(0x422a_d257);
+        assert_eq!(state.update(&obstacle, &axes, (0, 100.), true, 0.1), shortened);
         axes.target.x = 2.; // The old hit is inside the box despite all four probe misses.
         assert!((state.update(&obstacle, &axes, (0, 100.), true, 0.1) - shortened).abs() < 0.001);
         axes.target.x = 20.;

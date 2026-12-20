@@ -5951,7 +5951,11 @@ the final radius is published by a pose rebuild.
 The four probes run parallel to the camera axis, starting at ±14.96
 along camera up and right from the aim point. The closest segment hit is
 converted to distance from the unoffset aim point, floored at 19, and
-cached together with its world-space point. Native queries cover the
+cached together with its world-space point. The conversion calls the
+same lookup-based vector length as GOB interaction (`0x005e9a93` →
+`0x006677a0`). With an offset of 14.96 and a hit 40 units down the
+probe, the original radius is `0x422ad257`, not exact Euclidean
+distance. Native queries cover the
 RenderWare world and a separate camera-only callback. Class-4 EVFs feed
 that callback, not the scripted movement trigger registry. OpenPAL4 now
 excludes them from script trigger registration. Its EVF decoder can recover

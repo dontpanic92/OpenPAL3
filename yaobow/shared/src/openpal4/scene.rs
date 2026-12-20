@@ -327,20 +327,7 @@ fn gob_name_key(name: &fileformats::utils::SizedString) -> &[u8] {
 }
 
 fn gob_interaction_distance(dx: f32, dz: f32) -> f32 {
-    let (x, z) = (f64::from(dx), f64::from(dz));
-    let squared = (x * x + z * z) as f32;
-    if squared == 0. || !squared.is_finite() {
-        return squared;
-    }
-
-    // Reconstruct one entry of the retail sqrt table, indexed by exponent
-    // parity and the top 13 mantissa bits of the promoted squared distance.
-    let bits = f64::from(squared).to_bits();
-    let exponent = (bits >> 52) as i32 - 1023;
-    let sample = (((1023 + (exponent & 1)) as u64) << 52) | (bits & 0x000f_ff80_0000_0000);
-    let mantissa = f64::from_bits(sample).sqrt().to_bits() & 0x000f_ffff_0000_0000;
-    let exponent = ((1023 + (exponent >> 1)) as u64) << 52;
-    f64::from_bits(exponent | mantissa | (bits & u64::from(u32::MAX))) as f32
+    super::native_math::vector_length(Vec3::new(dx, 0., dz))
 }
 
 pub(super) fn gob_interaction_height_contains(player_y: f32, tolerance: f32, object_y: f32) -> bool {
