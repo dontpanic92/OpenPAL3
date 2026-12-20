@@ -8008,6 +8008,11 @@ That routine destroys task playback through `0x005ec190`, clears task
 bindings, starts every loaded object's drain callback and returns their
 maximum tail duration. An already-draining child has no task playback left;
 a repeated query returns zero, not a fresh drain interval.
+The recursive walk calls the initialized wrapper's drain callback even
+if that wrapper has not played. Emulating the walk with a dormant
+grandchild returned its 0.8-second billboard tail when prepared and
+zero when its task runtime was absent. Its tail extends the outer stop
+delay without making it visible.
 
 The base duration getter `0x00605df0` returns **0.8 seconds** from
 `0x0084362c`. Standard billboard/strip/cylinder/sequence/thunder drain

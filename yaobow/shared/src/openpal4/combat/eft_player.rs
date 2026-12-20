@@ -2311,7 +2311,7 @@ fn uses_byte_fade(kind: &EftObjectKind) -> bool {
 
 fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     // Native 0x629b60 destroys task playback, then drains every loaded object.
-    if inst.drain.is_some() {
+    if !inst.prepared || inst.drain.is_some() {
         return 0.0;
     }
     let mut duration = 0.0_f32;
@@ -2319,15 +2319,10 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         obj.sound = None;
         let tail = match &def.kind {
-            EftObjectKind::SubEffect(_) => {
-                if obj.sub_playing {
-                    obj.sub_instance
-                        .as_deref_mut()
-                        .map_or(0.0, begin_instance_drain)
-                } else {
-                    0.0
-                }
-            }
+            EftObjectKind::SubEffect(_) => obj.sub_instance.as_deref_mut().map_or(0.0, |sub| {
+                sub.parent_drain_latched = true;
+                begin_instance_drain(sub)
+            }),
             EftObjectKind::Particle(p) => (p.prt_life + p.prt_life_bias).max(0.0),
             EftObjectKind::DynamicStrip(s) => s.life,
             _ => EFT_OBJECT_FADE_DURATION,
@@ -10044,6 +10039,40 @@ mod tests {
         assert!(player.collect_sprites().is_empty());
         player.update(0.0);
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn eft_smooth_stop_includes_dormant_prepared_descendants() {
+        for prepared in [true, false] {
+            let mut child = nested_sub_effect_player().active.pop().unwrap();
+            let tasks = &mut Rc::make_mut(&mut child.effect).tasks;
+            tasks.truncate(1);
+            tasks[0].wait_time = 10.0;
+            child.task_clocks.truncate(1);
+            child.objects[0].sub_instance.as_mut().unwrap().prepared = prepared;
+
+            let mut player = nested_sub_effect_player();
+            let root = &mut player.active[0];
+            let tasks = &mut Rc::make_mut(&mut root.effect).tasks;
+            tasks.truncate(2);
+            tasks[1].kind = EftTaskKind::StopEffect { smooth: true };
+            root.task_clocks.truncate(2);
+            root.objects[0].sub_instance = Some(Box::new(child));
+
+            player.update(0.125);
+            player.update(0.25);
+            let root = &player.active[0];
+            assert_eq!(
+                root.task_clocks[1].stop_delay,
+                Some(if prepared { 0.8 } else { 0.0 })
+            );
+            assert!(player.collect_sprites().is_empty());
+
+            player.update(0.5);
+            assert_eq!(player.active[0].objects[0].sub_playing, prepared);
+            player.update(0.375);
+            assert!(!player.active[0].objects[0].sub_playing);
+        }
     }
 
     #[test]
