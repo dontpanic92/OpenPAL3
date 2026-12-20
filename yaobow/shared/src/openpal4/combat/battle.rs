@@ -2698,11 +2698,20 @@ impl BattleSimulation {
             target,
             skill: prop.skill_id,
         };
-        if self.timed_actions && !self.config.quick_combat && !matches!(prop.target, 2 | 4) {
+        let cast_item = self
+            .catalog
+            .property_vfx
+            .get(&item_id)
+            .is_some_and(|vfx| vfx.atk_type != 0);
+        if self.timed_actions
+            && !self.config.quick_combat
+            && (!matches!(prop.target, 2 | 4) || cast_item)
+        {
             self.pending_item = Some(impact);
             events.push(CombatEvent::ItemStarted {
                 actor: actor_id,
                 item_id,
+                target,
             });
         } else {
             self.apply_item_impact(impact, false, events);
@@ -2758,8 +2767,10 @@ impl BattleSimulation {
             }
             if timed {
                 events.push(CombatEvent::ItemTargetImpact {
+                    actor: impact.actor,
                     target: tid,
                     skill_id: impact.skill,
+                    opposing: impact.side != tgt.side,
                 });
             }
             self.wake_sleep_if_enemy(impact.actor, tid, events);

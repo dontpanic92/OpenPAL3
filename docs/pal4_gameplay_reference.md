@@ -8792,10 +8792,19 @@ on the owning `Z08` animation's `atk` prefix (`0x0055ccbc..0x0055cce3`,
 0.551724 seconds. Live support items now wait for that marker; a
 replaced clip with an authored marker does not consume an item or
 apply its skill. Headless and Quick Combat still apply it immediately.
-The offensive throw and cast tasks use different gameplay clocks:
-the throw projectile callback calls the same use task at `0x0055daa0`,
-while the cast uses a one-shot `PA_ATK_DELAY` check at `0x0055e373..0x0055e3b1`.
-These offensive item clocks and their completion ownership remain open.
+Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
+`atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only
+after arming and applies the item once at elapsed `>= PA_ATK_DELAY`
+(`0x0055e369..0x0055e3b1`); `EFF15` messages do not apply it. A
+cross-side impact launches `EFF14` on `hook_ef_chest`. The native
+registration filters by effect and selected actor, stores the exact
+handle, and matches it in the completion callbacks
+(`0x0055e460..0x0055e5c8`, `0x0055e60b..0x0055e6c5`,
+`0x0055e713..0x0055e747`). Yaobow likewise waits on the selected
+target's effect instance when registered. Group commands currently
+use the first admitted target for that owner; native selection of the
+group's anchor remains to verify. The offensive throw path still
+needs its separate projectile callback (`0x0055daa0`).
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
