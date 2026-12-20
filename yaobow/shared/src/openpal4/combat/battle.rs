@@ -2469,12 +2469,12 @@ impl BattleSimulation {
             attacker_id,
             events,
         );
-        // Trigger equipped/innate `ESTT_HITTED` (3) on self and
-        // `ESTT_HITTED_AND_REACT` (12) retaliating against attacker if target survived.
         if !target_died {
             self.trigger_thunder_poison_on_hit(attacker_id, effective_target_id, events);
         }
-        if !target_died && dmg_out.target_damage > 0 {
+        // The native hit branch dispatches both defender triggers before checking final
+        // HP, so a Dying defender can still retaliate during an automatic strike.
+        if automatic_strike || (!target_died && dmg_out.target_damage > 0) {
             self.fire_triggers_for(
                 effective_target_id,
                 super::skills::ESTT_HITTED,
@@ -5412,13 +5412,15 @@ mod tests {
             ESTT_HIT_TARGET, ESTT_HIT_TARGET_FOR_SELF, ESTT_HITTED, ESTT_HITTED_AND_REACT,
         };
 
-        for (triggers, deaths) in [
-            (vec![(ESTT_HIT_TARGET, 0)], vec![(3, 1)]),
-            (vec![(ESTT_HITTED_AND_REACT, 1)], vec![(5, 0)]),
+        for (lethal_strike, triggers, deaths) in [
+            (false, vec![(ESTT_HIT_TARGET, 0)], vec![(3, 1)]),
+            (false, vec![(ESTT_HITTED_AND_REACT, 1)], vec![(5, 0)]),
             (
+                false,
                 vec![(ESTT_HIT_TARGET_FOR_SELF, 0), (ESTT_HITTED, 1)],
                 vec![(3, 1), (5, 0)],
             ),
+            (true, vec![(ESTT_HITTED_AND_REACT, 1)], vec![(3, 1), (5, 0)]),
         ] {
             let mut sim = automatic_knockout_fixture(false);
             let mut gameplay = GameplayCatalog::default();
@@ -5440,16 +5442,19 @@ mod tests {
                     .push(skill_id);
             }
             sim.gameplay = Rc::new(gameplay);
-            let enemy = sim.combatant_mut(1).unwrap();
-            enemy.hp = 100_000;
-            enemy.stats.max_hp = enemy.hp;
+            if !lethal_strike {
+                let enemy = sim.combatant_mut(1).unwrap();
+                enemy.hp = 100_000;
+                enemy.stats.max_hp = enemy.hp;
+            }
 
             let strike = sim.tick(16.0);
             for &(_, victim) in &deaths {
+                let impact = (lethal_strike && victim == 1).then_some(PhysicalImpact::Direct);
                 assert!(strike.iter().any(|e| matches!(
                     e,
-                    CombatEvent::HpChanged { target, new_hp: 0, attack_impact: None, .. }
-                        if *target == victim
+                    CombatEvent::HpChanged { target, new_hp: 0, attack_impact, .. }
+                        if *target == victim && *attack_impact == impact
                 )));
             }
             assert!(
@@ -5467,7 +5472,10 @@ mod tests {
                         CombatEvent::CombatantDefeated {
                             id, attack_impact, ..
                         } => {
-                            assert_eq!(*attack_impact, None);
+                            assert_eq!(
+                                *attack_impact,
+                                (lethal_strike && *id == 1).then_some(PhysicalImpact::Direct)
+                            );
                             Some((scan, *id))
                         }
                         _ => None,
