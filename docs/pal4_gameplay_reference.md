@@ -14845,6 +14845,18 @@ there is no stock hand-effect overlap demonstrated for these five
 dynamic NPCs. Their create/delete handlers remain separate work,
 as does rendered comparison.
 
+Costume commands drain hands when they actually reload the player
+model. The reload guard (`0x0043f9e0`) compares the requested model
+name with the current one. For example, `giPlayerGarb1` removes an
+actor only on a name change (`0x005d5ea7`, `0x005d5f72`) and then
+reloads it (`0x0043f8f0`). The shipped calls are in Q06:
+`giAllPlayerGarb2` in `func2004`, and `giPlayerGarb1` for players 0
+and 2 in `func2023` and player 1 in `func2025`. Q06's only indexed
+hand effect, player 0's `H_130` in `func2029`, has an explicit detach
+in the same function and no intervening costume command. Yaobow's
+costume commands are still stubs; unconditional hand cleanup there
+would not model the original's reload guard.
+
 Player and NPC blend-in remove and reinsert their actor at registration
 (`0x005e2516`, `0x005e3827`); blend-out removes the actor when the
 accumulated time reaches its duration (`0x005e23d3`, `0x005e36c3`).
