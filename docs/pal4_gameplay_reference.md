@@ -8809,6 +8809,12 @@ filter at this step (`0x0057bcd0`, `0x0057bd05`, `0x0057bd36..0x0057bdd1`).
 The command forwards that actor through `0x0057b84f` / `0x00566460` to
 the item task (`0x00569cc2`, `0x00569d59`), which uses it to select
 the `EFF14` callback and, for throws, the projectile destination.
+The offensive item command adds a separate face task before `Z09`
+when the caster and stored target differ (`0x00569c27..0x00569c78`).
+It snapshots the target's live position for `TARGET=2`, or the
+target-side center for `TARGET=4` (`0x00569b29..0x00569b6d`).
+The face task writes yaw at once (`0x00559fd0..0x0055a279`); facing the
+group center does not change the projectile or callback target.
 The native AI item pipeline instead passes its selected candidate
 (`0x0056185e`, `0x00561897`); Yaobow's AI does not yet issue item commands.
 At impact, `UsePropertyTask` consumes inventory before querying

@@ -1865,6 +1865,13 @@ impl CombatPresentation {
                             flight: None,
                         }
                     };
+                    if clip == "Z09" {
+                        self.face_offensive_item(
+                            *actor,
+                            *anchor,
+                            item.is_some_and(|p| p.target == 4),
+                        );
+                    }
                     self.play_actor_clip_with_efts(
                         *actor,
                         clip,
@@ -3312,6 +3319,33 @@ impl CombatPresentation {
             revived |= self.deliver_cast_impact(action, target, access, events);
         }
         revived
+    }
+
+    fn face_offensive_item(&self, caster: CombatantId, anchor: CombatantId, group: bool) {
+        if caster == anchor {
+            return;
+        }
+        let (Some(actor), Some(target)) = (self.actors.get(&caster), self.actors.get(&anchor))
+        else {
+            return;
+        };
+        let aim = if group {
+            cast_area_anchor(target.side)
+        } else {
+            target.active_model().0.transform().borrow().position()
+        };
+        let transform = actor.entity.transform();
+        let mut transform = transform.borrow_mut();
+        let offset = Vec3::sub(&aim, &transform.position());
+        if offset.x.abs() < 0.0001 && offset.y.abs() < 0.0001 && offset.z.abs() < 0.0001 {
+            return;
+        }
+        // The native face task measures against +Z in 3D, then writes only yaw.
+        let angle = (offset.z / offset.norm()).clamp(-1.0, 1.0).acos();
+        let yaw = if offset.x > 0.0 { angle } else { -angle };
+        transform
+            .clear_rotation()
+            .rotate_axis_angle_local(&Vec3::UP, yaw);
     }
 
     fn launch_item_throw(
@@ -8499,6 +8533,7 @@ mod tests {
             (false, false, false),
             (false, false, true),
             (true, false, false),
+            (true, false, true),
             (true, true, false),
         ] {
             let mut player = Combatant::from_monster(0, 0, &def, 0.0);
@@ -8542,6 +8577,18 @@ mod tests {
             sim.phase = BattlePhase::AwaitingPlayerCommand(0);
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             pres.scene.load();
+            let source = Vec3::new(0.0, 0.0, 75.0);
+            let destination = Vec3::new(0.0, 0.0, -75.0);
+            pres.actors[&0]
+                .entity
+                .transform()
+                .borrow_mut()
+                .set_position(&source);
+            pres.actors[&1]
+                .entity
+                .transform()
+                .borrow_mut()
+                .set_position(&destination);
             let start = sim
                 .submit_command(
                     0,
@@ -8556,6 +8603,12 @@ mod tests {
                 )
                 .unwrap();
             pres.on_events(&start, &sim, &sim.catalog);
+            let transform = pres.actors[&0].entity.transform();
+            let aimed_frame = *transform.borrow().matrix();
+            let expected = if group { MONSTER_SLOTS[1] } else { destination };
+            let expected = Vec3::normalized(&Vec3::sub(&expected, &source));
+            let forward = Vec3::new(aimed_frame[0][2], aimed_frame[1][2], aimed_frame[2][2]);
+            assert!(Vec3::sub(&forward, &expected).norm() < 1e-5);
             assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
             assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
             assert_eq!(sim.combatant(1).unwrap().hp, 50);
@@ -8573,23 +8626,16 @@ mod tests {
                 assert_eq!(sim.combatant(1).unwrap().hp, 50);
                 continue;
             }
-            let source = Vec3::new(0.0, 0.0, 75.0);
-            let mut throw_frame = Transform::new();
-            throw_frame
-                .rotate_axis_angle_local(&Vec3::EAST, 0.3)
-                .set_position(&source);
-            if thrown {
-                pres.actors[&0]
-                    .entity
-                    .transform()
-                    .borrow_mut()
-                    .set_matrix(*throw_frame.matrix());
-                pres.actors[&1]
-                    .entity
-                    .transform()
-                    .borrow_mut()
-                    .set_position(&Vec3::new(0.0, 0.0, -75.0));
-            }
+            let throw_frame = if thrown && !group {
+                let mut pitched_frame = Transform::new();
+                pitched_frame
+                    .rotate_axis_angle_local(&Vec3::EAST, 0.3)
+                    .set_position(&source);
+                transform.borrow_mut().set_matrix(*pitched_frame.matrix());
+                *pitched_frame.matrix()
+            } else {
+                aimed_frame
+            };
             let marker = pres.amf_atk_tick(0, "Z09").unwrap();
             pres.actors[&0]
                 .active_model()
@@ -8612,7 +8658,7 @@ mod tests {
                 );
                 for row in 0..3 {
                     for col in 0..3 {
-                        assert!((frame[row][col] - throw_frame.matrix()[row][col]).abs() < 1e-5);
+                        assert!((frame[row][col] - throw_frame[row][col]).abs() < 1e-5);
                     }
                 }
                 let Some(ItemClock::Throw {
@@ -8642,6 +8688,7 @@ mod tests {
             if let Some((_, model)) = &projectile {
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
                 assert_eq!(model.transform().borrow().position().z, 0.0);
+                assert_eq!(model.transform().borrow().position().x, destination.x);
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
             }
             assert_eq!(sim.combatant(1).unwrap().hp, 50);
