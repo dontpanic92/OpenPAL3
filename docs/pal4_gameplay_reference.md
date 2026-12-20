@@ -4775,7 +4775,11 @@ The main instance receives the static wall mesh at `0x00518d39` and
 EVF classes 0–3. The floating instance receives class 0 separately
 (`0x0051b489`–`0x0051b4a7`), but not the static wall mesh or classes 1–3.
 OpenPAL4 uses that subset while the leader owns floating support;
-dismount restores the main collision set. Camera collision is unaffected.
+dismount restores the main collision set. Leap movement also calls the
+active-instance dispatcher (`0x004229de`), then reselects support for
+the next step (`0x00422a66`). A leap keeps the registry associated with
+its selected support without receiving platform carry. Camera collision
+is unaffected.
 
 The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
 

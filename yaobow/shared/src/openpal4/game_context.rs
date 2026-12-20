@@ -340,7 +340,7 @@ impl Pal4GameContext {
     }
 
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
-        self.resolve_collision_step(leader, from, step, true)
+        self.resolve_collision_step(leader, from, step, true, self.has_floating_support(leader))
     }
 
     pub(super) fn resolve_collision_step(
@@ -349,12 +349,12 @@ impl Pal4GameContext {
         from: Vec3,
         step: Vec3,
         static_walls: bool,
+        floating_support: bool,
     ) -> Vec3 {
         let diameter = self.player_diameters.get()[leader];
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
         let valid_diameter = diameter.is_finite() && diameter > 0.;
-        let floating_support = self.has_floating_support(leader);
         // The floating registry has class-0 barriers, but no static wall mesh.
         let (resolved, wall_responded) = if valid_diameter
             && static_walls

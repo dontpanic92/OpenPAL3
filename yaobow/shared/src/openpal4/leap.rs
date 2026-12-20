@@ -127,7 +127,12 @@ impl Leap {
                 let origin = self.origin.unwrap_or(from);
                 let delta = flight.advance(dt);
                 flight.walls |= (from.x - origin.x).hypot(from.z - origin.z) > flight.range;
-                let resolved = game.resolve_collision_step(leader, from, delta, flight.walls);
+                let floating_support = flight
+                    .platform
+                    .as_ref()
+                    .is_some_and(|platform| platform.enabled() && platform.visible());
+                let resolved =
+                    game.resolve_collision_step(leader, from, delta, flight.walls, floating_support);
                 let to = Vec3::new(from.x + resolved.x, from.y + delta.y, from.z + resolved.z);
                 let descending = flight.velocity.y <= 0.;
                 let hit = game.leap_landing(leader, from, to, &mut flight.platform, descending);

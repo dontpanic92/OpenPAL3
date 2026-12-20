@@ -71,6 +71,61 @@ fn leap_needs_a_descending_support_crossing_before_landing_animation_can_unlock_
     panic!("did not sweep onto the floor");
 }
 
+#[test]
+fn leap_selects_collision_by_flight_support_after_releasing_platform_carry() {
+    use crate::openpal4::{
+        game_context::{MovementEvfKind, Pal4GameContext},
+        leap::{Leap, LeapInput, LeapStep},
+    };
+
+    let start = Vec3::new(0., 0., -25.);
+    let forward = Vec3::new(0., 0., 1.);
+    for floating in [false, true] {
+        let context = Pal4GameContext::create(Pal4Scene::new_empty().scene);
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        let ride = game.platform_rider();
+        if floating {
+            *ride.borrow_mut() = Some(PlatformRide {
+                platform: CoreEntity::create("support".into(), true),
+                leader: 0,
+                position: Vec3::new(0., 0., 0.),
+                yaw: 0.,
+                rider_position: start,
+            });
+        }
+        game.attach_movement_evf(
+            0,
+            MovementEvfKind::Script("entry".into()),
+            vec![
+                Vec3::new(-100., 0., -6.),
+                Vec3::new(-100., 100., -6.),
+                Vec3::new(100., 100., -6.),
+                Vec3::new(100., 0., -6.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let mut leap = Leap::default();
+        leap.override_enabled = true;
+        leap.step(game, 0, start, forward, 0.05, LeapInput::Held, || false);
+        assert!(matches!(
+            leap.step(game, 0, start, forward, 0.05, LeapInput::Release, || false),
+            LeapStep::Takeoff
+        ));
+        assert!(ride.borrow().is_none());
+        assert!(matches!(
+            leap.step(game, 0, start, forward, 0.05, LeapInput::Idle, || false),
+            LeapStep::Airborne(_)
+        ));
+        let events = game.take_pending_events();
+        if floating {
+            assert!(events.is_empty());
+        } else {
+            assert_eq!(events, ["entry"]);
+        }
+    }
+}
+
 pub(in crate::openpal4) struct UnrenderedFactory(pub bool);
 impl ComponentFactory for UnrenderedFactory {
     fn supports_camera_clip(&self) -> bool {
