@@ -927,7 +927,7 @@ pub struct CombatPresentation {
     actors: HashMap<CombatantId, ActorVisual>,
     /// Active per-actor status `.eft` map (`cbActor` `[esi+0x344]`,
     /// `pal4_dump.exe` `0x52e450` / `0x52e5f0`): `(actor_id, skill_id) -> bind_hook`.
-    active_status_efts: BTreeMap<(CombatantId, i32), String>,
+    status_eft_attempts: BTreeMap<(CombatantId, i32), Option<String>>,
     /// Active per-boss innate looping aura `.eft` map (`cbCombatMonster` `[ebp+0x36c]`/`[ebp+0x374]`,
     /// `pal4_dump.exe` `0x52cd93`, `0x531d6d`, stopped on death at `0x52dc4c`):
     /// `(actor_id, aura_idx) -> bind_hook`.
@@ -1017,7 +1017,7 @@ impl CombatPresentation {
             loader,
             audio_engine,
             actors: HashMap::new(),
-            active_status_efts: BTreeMap::new(),
+            status_eft_attempts: BTreeMap::new(),
             active_boss_auras: HashMap::new(),
             effects_3d: Vec::new(),
             pending_hit_cues: Vec::new(),
@@ -4256,21 +4256,23 @@ impl CombatPresentation {
                     .map(|(skill, _)| (cue.target_id, *skill))
             })
             .collect();
-        self.active_status_efts.retain(|&key, _| {
+        self.status_eft_attempts.retain(|&key, bind| {
             if pending_knockouts.contains(&key.0)
                 || pending.contains(&key)
                 || desired.iter().any(|&(wanted, _)| wanted == key)
             {
                 return true;
             }
-            self.eft_player.stop_tag(&status_eft_tag(key.0, key.1));
+            if bind.is_some() {
+                self.eft_player.stop_tag(&status_eft_tag(key.0, key.1));
+            }
             false
         });
 
         for ((actor_id, skill_id), (ef, bind)) in desired {
             if !pending_knockouts.contains(&actor_id)
                 && !pending.contains(&(actor_id, skill_id))
-                && !self.active_status_efts.contains_key(&(actor_id, skill_id))
+                && !self.status_eft_attempts.contains_key(&(actor_id, skill_id))
                 && self
                     .actors
                     .get(&actor_id)
@@ -4300,24 +4302,27 @@ impl CombatPresentation {
             }
         };
         let tag = status_eft_tag(actor_id, skill_id);
-        if self.eft_player.play_owner_managed_tagged(
+        let started = self.eft_player.play_owner_managed_tagged(
             &tag,
             ef,
             anchor,
             facing,
             &self.scene,
             &self.loader,
-        ) {
-            self.active_status_efts
-                .insert((actor_id, skill_id), bind.to_string());
+        );
+        if !started {
+            log::debug!("PAL4 status {skill_id} on actor {actor_id}: EFT {ef} unavailable");
         }
+        // A failed lookup has no native handle, but only a new application may retry it.
+        self.status_eft_attempts
+            .insert((actor_id, skill_id), started.then(|| bind.to_string()));
     }
 
     fn stop_status_effect(&mut self, actor_id: CombatantId, skill_id: i32) {
         if self
-            .active_status_efts
+            .status_eft_attempts
             .remove(&(actor_id, skill_id))
-            .is_some()
+            .is_some_and(|bind| bind.is_some())
         {
             self.eft_player
                 .stop_tag(&status_eft_tag(actor_id, skill_id));
@@ -4355,26 +4360,27 @@ impl CombatPresentation {
 
     /// Bone hooks follow the actor; ground binds snapshot the root at registration.
     fn update_status_effect_anchors(&mut self) {
-        let entries: Vec<(CombatantId, i32, String)> = self
-            .active_status_efts
-            .iter()
-            .map(|(&(id, skill_id), bind)| (id, skill_id, bind.clone()))
-            .collect();
-        for (actor_id, skill_id, bind) in entries {
-            let active = self
-                .actors
-                .get(&actor_id)
-                .is_some_and(|a| !a.dead && !a.fled);
-            let tag = status_eft_tag(actor_id, skill_id);
-            if !active {
-                self.active_status_efts.remove(&(actor_id, skill_id));
-                self.eft_player.stop_tag(&tag);
-                continue;
-            }
-            if let EffectBindKind::BoneHook(_) = resolve_bind_kind(&bind) {
-                if let Some(anchor) = self.resolve_bind_pos(actor_id, &bind) {
-                    self.eft_player.update_tag_anchor(&tag, anchor);
+        self.status_eft_attempts
+            .retain(|&(actor_id, skill_id), bind| {
+                let active = self
+                    .actors
+                    .get(&actor_id)
+                    .is_some_and(|a| !a.dead && !a.fled);
+                if !active {
+                    if bind.is_some() {
+                        self.eft_player
+                            .stop_tag(&status_eft_tag(actor_id, skill_id));
+                    }
                 }
+                active
+            });
+        for (&(actor_id, skill_id), bind) in &self.status_eft_attempts {
+            if let Some(bind) = bind
+                && let EffectBindKind::BoneHook(_) = resolve_bind_kind(bind)
+                && let Some(anchor) = self.resolve_bind_pos(actor_id, bind)
+            {
+                self.eft_player
+                    .update_tag_anchor(&status_eft_tag(actor_id, skill_id), anchor);
             }
         }
     }
@@ -4607,14 +4613,17 @@ impl CombatPresentation {
     }
 
     fn present_knockout(&mut self, id: CombatantId, sim: &BattleSimulation) {
-        self.active_status_efts.retain(|&(actor_id, skill_id), _| {
-            if actor_id != id {
-                return true;
-            }
-            self.eft_player
-                .stop_tag(&status_eft_tag(actor_id, skill_id));
-            false
-        });
+        self.status_eft_attempts
+            .retain(|&(actor_id, skill_id), bind| {
+                if actor_id != id {
+                    return true;
+                }
+                if bind.is_some() {
+                    self.eft_player
+                        .stop_tag(&status_eft_tag(actor_id, skill_id));
+                }
+                false
+            });
         let mut was_player = false;
         if let Some(actor) = self.actors.get_mut(&id) {
             actor.dead = true;
@@ -10055,6 +10064,67 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn missing_status_effect_is_not_retried_until_reapplication() {
+        use super::super::{catalog::CombatSkillVfx, state::ActiveStatus};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let skill_id = 7446;
+        let mut catalog = CombatCatalog::default();
+        catalog.skill_vfx.insert(
+            skill_id,
+            CombatSkillVfx {
+                id: skill_id,
+                ef: "H_TY05_3".into(),
+                bind: "hook_ef_bottom".into(),
+                ef1: String::new(),
+                bind1: String::new(),
+            },
+        );
+        let mut actor = Combatant::from_monster(0, 0, &Default::default(), 0.0);
+        actor.model = "101".into();
+        actor.hp = 100;
+        actor.stats.max_hp = 100;
+        actor.statuses.push(ActiveStatus {
+            skill_id,
+            ..Default::default()
+        });
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(catalog.clone()),
+            vec![actor],
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let tag = status_eft_tag(0, skill_id);
+        pres.sync_status_effects(&sim, &catalog);
+        assert!(!pres.eft_player.has_tag(&tag));
+
+        catalog.skill_vfx.get_mut(&skill_id).unwrap().ef = "OM03".into();
+        pres.sync_status_effects(&sim, &catalog);
+        assert!(
+            !pres.eft_player.has_tag(&tag),
+            "snapshot sync must not retry a failed application"
+        );
+
+        pres.on_events(
+            &[CombatEvent::StatusApplied {
+                target: 0,
+                skill_id,
+                kind: StatusKind::Sleep,
+                duration: 2,
+            }],
+            &sim,
+            &catalog,
+        );
+        assert!(
+            pres.eft_player.has_tag(&tag),
+            "a new application may register an effect"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn cast_status_replacements_wait_for_their_target_impact() {
         use super::super::{catalog::CombatSkillVfx, state::ActiveStatus};
 
@@ -10328,7 +10398,11 @@ mod tests {
                 &catalog,
             );
             if skill_id == 7446 {
-                assert!(!presentation.active_status_efts.contains_key(&(1, skill_id)));
+                assert!(
+                    !presentation
+                        .status_eft_attempts
+                        .contains_key(&(1, skill_id))
+                );
             }
             assert_eq!(
                 *random.state(),

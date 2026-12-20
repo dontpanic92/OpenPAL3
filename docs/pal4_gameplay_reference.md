@@ -11359,7 +11359,11 @@ The status `7446` instead names `H_TY05_3` at `hook_ef_bottom`. Neither
 the packed `Effect.cpk` nor its extraction contains that name.
 `H_TY05_1` and `H_TY05.1` are different entries; the original attachment
 manager returns an empty handle when the named template lookup fails
-(`0x006302a8..0x006302c4` → `0x00630552`). Do not substitute either file.
+(`0x006302a8..0x006302c4` → `0x00630552`). The actor tests that handle
+and skips inserting it on failure (`0x0052e4a1..0x0052e4a8` in both
+builds). Yaobow records the attempt without a live binding so snapshot
+synchronization does not retry it; explicit reapplication can try again.
+Do not substitute either file.
 
 The original weapon owner also passes repeat 1 for `Equip.EA_EF3`
 (`0x00529d55`), and hard-stops its previous handle when rebuilding or
