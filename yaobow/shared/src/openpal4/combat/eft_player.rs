@@ -4659,15 +4659,13 @@ fn camera_target_in_parent(
 ) -> Vec3 {
     let position = |m: &Mat44, i: usize| Vec3::new(m[0][i], m[1][i], m[2][i]);
     let translate = position(world, 3);
-    let delta = Vec3::add(
-        &Vec3::sub(&live, &translate),
-        &Vec3::sub(&authored, &reference),
-    );
+    let live_relative = Vec3::sub(&live, &translate);
+    let reference_offset = Vec3::sub(&reference, &authored);
     let Some(local) = local else {
-        return delta;
+        return Vec3::sub(&live_relative, &reference_offset);
     };
-    // Native 0x607b89 multiplies inverse parent-world by parent-local
-    // in RenderWare's row-vector order. Apply that affine map to the delta.
+    // Native transforms the live point and reference offset separately;
+    // only the point receives the affine translation.
     let x = position(world, 0);
     let y = position(world, 1);
     let z = position(world, 2);
@@ -4676,13 +4674,19 @@ fn camera_target_in_parent(
     if det.abs() <= f32::EPSILON {
         return authored;
     }
-    let offset = Vec3::sub(&delta, &translate);
-    let in_world_inverse = Vec3::new(
-        Vec3::dot(&offset, &yz) / det,
-        Vec3::dot(&offset, &Vec3::cross(&z, &x)) / det,
-        Vec3::dot(&offset, &Vec3::cross(&x, &y)) / det,
-    );
-    transform_particle_point(local, in_world_inverse)
+    let zx = Vec3::cross(&z, &x);
+    let xy = Vec3::cross(&x, &y);
+    let inverse_vector = |v| {
+        Vec3::new(
+            Vec3::dot(&v, &yz) / det,
+            Vec3::dot(&v, &zx) / det,
+            Vec3::dot(&v, &xy) / det,
+        )
+    };
+    let point =
+        transform_particle_point(local, inverse_vector(Vec3::sub(&live_relative, &translate)));
+    let offset = transform_particle_vector(local, inverse_vector(reference_offset));
+    Vec3::sub(&point, &offset)
 }
 
 fn unlocked_camera_pose(eye: Vec3, rotation: Vec3, parent: &Mat44, distance: f32) -> EftCameraPose {
@@ -8878,6 +8882,22 @@ mod tests {
         );
         // Native 0x607a90 with the Windows matrix backend (0x8412a0).
         assert!(Vec3::sub(&target, &Vec3::new(135.5878, 60.0, -178.33568)).norm() < 3e-5);
+    }
+
+    #[test]
+    fn nested_camera_target_subtracts_the_offset_after_transforming_the_live_point() {
+        let world = Mat44::new_identity();
+        let mut local = world;
+        local[0][3] = 16_777_216.0;
+        let target = camera_target_in_parent(
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new_zeros(),
+            Vec3::new(1.0, 0.0, 0.0),
+            &world,
+            Some(&local),
+        );
+        assert_eq!(target.x.to_bits(), 0x4b80_0000);
+        assert_eq!(target.y, 1.0);
     }
 
     #[test]

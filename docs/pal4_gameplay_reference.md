@@ -10209,12 +10209,18 @@ interruption, nested shutdown, and effect retirement.
 
 Locked target-mode cameras use the live named target and its authored
 reference position separately (`0x00628190` and `0x00628110`). The
-target delta is `live - parent_world_translation + LookAt - reference`;
-the nested path maps it by inverse parent-world followed by
-parent-modeling before constructing the local camera frame
-(`0x00607af8..0x00607c5f`). The effect parent then transforms the eye
-and basis into the scene. The original Windows matrix backend
-(`0x008412a0`) verified both a rotated root and a rotated nested parent.
+target delta is `live - parent_world_translation + LookAt - reference`.
+Before constructing a nested camera's local frame, native maps
+`live - parent_world_translation` as a point (`0x00607bb9`) and
+`reference - LookAt` as a vector (`0x00607c31`) through inverse
+parent-world followed by parent-modeling, then subtracts the two results.
+Combining the inputs first changes the rounding: both original builds
+produce X `16777216`, not `16777218`, in a nested probe with modeling
+translation X `16777216`, live X `1`, and LookAt X `1`. The probe executes
+the camera arithmetic and native matrix/transform code, substituting
+target lookup and frame retrieval. Yaobow preserves the separate
+point and vector operations. The effect parent then transforms the eye
+and basis into the scene.
 Combat command and protect tracks bind `T1` to the live actor and
 initialize the root from the actor's current position and its yaw
 plus 180 degrees (`0x0053cf7b..0x0053d021`, `0x0053d16c..0x0053d205`).
