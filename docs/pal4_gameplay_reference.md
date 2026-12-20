@@ -14818,7 +14818,16 @@ smooth-stops right then left (`0x00443110`).
 Yaobow keeps independent hands on the scene-owned EFT manager. An
 asset regression uses Liu Mengli's original hand hooks and the two
 shipped effects to verify live frame composition, same-hand
-replacement, detached tails, and release to the cache. Native
+replacement, detached tails, and release to the cache.
+
+The explicit player and current-player visibility commands both remove
+the actor before any reinsertion (`0x005d2b70`, `0x005d45b0` →
+`0x0051c130`). NPC visibility follows the corresponding NPC path
+(`0x005d2d10` → `0x0051c670`). Both removal paths reach `0x004430b0`
+and smooth-stop both hands even when the requested operation is Show.
+Yaobow applies the same cleanup to these three script commands without
+changing unrelated visibility setters. The asset regression checks both
+Hide and Show leave independent, detached tails. Other native
 actor-wide cleanup callers and rendered comparison remain separate.
 
 ### Authored field GOB effect coverage

@@ -1816,6 +1816,12 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn set_script_actor_visible(&self, actor: &ComRc<IEntity>, visible: bool) {
+        self.detach_script_hand_effects(actor);
+        actor.set_visible(visible);
+        actor.set_enabled(visible);
+    }
+
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
         // Standalone save draws the field group without advancing it; Property draws its own.
         if session.menu_tab().is_some() {
@@ -3975,6 +3981,23 @@ mod tests {
         assert!(released.take("H_TL03.2"));
         assert!(!released.take("H_TL03.2"));
         assert!(released.take("H_138_1"));
+        drop(released);
+
+        for visible in [false, true] {
+            scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
+            scene.attach_script_hand_effect(&loader, &actor, "H_138_1", false);
+            let frame = attached(&left_tag);
+            scene.set_script_actor_visible(&actor, visible);
+            assert_eq!(actor.visible(), visible);
+            assert_eq!(actor.enabled(), visible);
+            let player = group.player.borrow();
+            assert!(!player.has_tag(&left_tag));
+            assert!(!player.has_tag(&right_tag));
+            assert_eq!(
+                player.effect_root_frame("H_TL03.2").unwrap().floats(),
+                &frame
+            );
+        }
     }
 
     #[test]

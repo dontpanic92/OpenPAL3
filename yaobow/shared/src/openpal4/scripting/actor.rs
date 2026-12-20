@@ -18,9 +18,15 @@ pub(super) fn player_set_leader(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
 
 pub(super) fn player_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, is_visible: i32);
-    vm.vm_context
-        .enable_player(player_id as usize, is_visible != 0);
+    set_script_player_visible(vm, player_id as usize, is_visible as u8 != 0);
     Pal4FunctionState::Completed
+}
+
+fn set_script_player_visible(vm: &ScriptVm<Pal4VmContext>, player_id: usize, visible: bool) {
+    let scene = vm.vm_context().scene.borrow();
+    if let Some(player) = scene.players.get(player_id) {
+        scene.set_script_actor_visible(player, visible);
+    }
 }
 
 pub(super) fn player_attach_collision(
@@ -54,8 +60,12 @@ pub(super) fn player_unlock(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Fu
 pub(super) fn set_npc_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_name: i32, is_visible: i32);
 
-    let npc_name = get_str(vm, npc_name as usize).unwrap();
-    vm.vm_context.enable_npc(&npc_name, is_visible != 0);
+    if let Some(npc_name) = get_str(vm, npc_name as usize) {
+        let scene = vm.vm_context().scene.borrow();
+        if let Some(npc) = scene.get_npc(&npc_name) {
+            scene.set_script_actor_visible(&npc, is_visible as u8 != 0);
+        }
+    }
 
     Pal4FunctionState::Completed
 }
@@ -91,7 +101,7 @@ pub(super) fn player_current_set_visible(
 ) -> Pal4FunctionState {
     as_params!(vm, is_visible: i32);
     let leader = vm.vm_context.leader();
-    vm.vm_context.enable_player(leader, is_visible != 0);
+    set_script_player_visible(vm, leader, is_visible as u8 != 0);
     Pal4FunctionState::Completed
 }
 
