@@ -10637,6 +10637,11 @@ to idle even though the flight or cast delay still owns the item action,
 or an impact registration still holds it. Recovery does not apply the
 item or release its effect gates.
 
+When a turned-back role recovers, the ally scan only restores actors
+playing the default `z01` clip (`0x00539045..0x005390dc`;
+the default name is initialized from `0x008b77b0`). Allies still
+playing an action such as Z09 keep their own facing until recovery.
+
 Offensive throws start `EFF13` and a single projectile on the first
 owned `Z09 atk*` (`0x0055d990..0x0055da31`). The model and texture come
 from the property row (`0x0055d518..0x0055d554`, `PALObject`). Its

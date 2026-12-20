@@ -2752,10 +2752,15 @@ impl CombatPresentation {
             finished_death |= actor.advance_death_hide(dt) && actor.dead;
         }
         // Native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x539045..0x5390dc`):
-        // once a turned-back actor returns to idle, restore facing for idle allies on that side.
+        // The ally scan compares the current clip with the authored default `z01`.
         if let Some(side) = cleared_turned_back_side {
             for actor in self.actors.values_mut() {
-                if actor.side == side && actor.turned_back && !actor.dead && !actor.fled {
+                if actor.side == side
+                    && actor.turned_back
+                    && !actor.dead
+                    && !actor.fled
+                    && (actor.last_clip.is_empty() || actor.last_clip.eq_ignore_ascii_case("Z01"))
+                {
                     actor.turned_back = false;
                     orient_actor_toward(
                         &mut actor.entity.transform().borrow_mut(),
@@ -11577,6 +11582,53 @@ mod tests {
             tf.matrix()[2][2] > 0.99,
             "ambushed party should face away (+Z), got {}",
             tf.matrix()[2][2]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn recovering_ambushed_actor_only_turns_allies_in_default_idle() {
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = super::super::catalog::MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let party = (0..3)
+            .map(|id| {
+                let mut actor = Combatant::from_monster(id, id as usize, &def, 0.0);
+                actor.side = CombatSide::Player;
+                actor
+            })
+            .collect();
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(crate::openpal4::gameplay::GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            party,
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        for id in 0..3 {
+            let actor = pres.actors.get_mut(&id).unwrap();
+            actor.turned_back = true;
+            orient_actor_toward(
+                &mut actor.entity.transform().borrow_mut(),
+                actor.home_pos,
+                effective_facing_target(actor.home_pos, actor.facing_target, true),
+            );
+        }
+        pres.actors.get_mut(&0).unwrap().action_recover_timer = 0.01;
+        pres.play_actor_clip(2, "Z09", Pal4ActorAnimationConfig::OneTime);
+        let facing = pres.actors[&2].entity.transform().borrow().matrix()[2][2];
+        pres.update(0.02, false, &sim);
+
+        assert!(!pres.actors[&0].turned_back);
+        assert!(!pres.actors[&1].turned_back);
+        assert!(pres.actors[&2].turned_back);
+        assert_eq!(pres.actors[&2].last_clip, "Z09");
+        assert_eq!(
+            pres.actors[&2].entity.transform().borrow().matrix()[2][2],
+            facing
         );
     }
 
