@@ -10221,7 +10221,8 @@ bytes before the first NUL, converts integers to decimal, and formats
 floats with the legacy CRT's six-decimal `%f`. Both original formatters
 produce `0.007813` for the exactly representable tie `0.0078125` and
 `0.000000` for negative zero. Playback compares encoded keys, so
-different byte names cannot alias through lossy UTF-8 conversion.
+different byte names cannot alias through text decoding. JSON inspection
+decodes those same bytes as GBK, like other PAL4 effect strings.
 
 The target delta is `live - parent_world_translation + LookAt - reference`.
 Before constructing a nested camera's local frame, native maps

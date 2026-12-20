@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
-use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, SizedString};
+use crate::utils::{Pal4Node, Pal4NodeProperty, Pal4NodePropertyValue, SizedString, to_gbk_string};
 
 #[derive(Debug, Serialize)]
 pub struct EftFile {
@@ -630,7 +630,8 @@ fn serialize_target_key<S: serde::Serializer>(
     bytes: &[u8],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&String::from_utf8_lossy(bytes))
+    let text = to_gbk_string(bytes).map_err(serde::ser::Error::custom)?;
+    serializer.serialize_str(&text)
 }
 
 fn prop_native_rgba_bytes(node: &Pal4Node, prefix: &str, default: u8) -> [u8; 4] {
@@ -1518,6 +1519,17 @@ mod tests {
             decode_effect_node(&effect).targets[0].position,
             [-3.0, 0.5, 0.0]
         );
+    }
+
+    #[test]
+    fn eft_target_inspection_decodes_gbk_without_changing_key_bytes() {
+        let target = EftTarget {
+            name: b"\xc4\xe3".to_vec(),
+            position: [0.0; 3],
+        };
+        let json = serde_json::to_value(&target).unwrap();
+        assert_eq!(json["name"], "\u{4f60}");
+        assert_eq!(target.name, b"\xc4\xe3");
     }
 
     #[test]
