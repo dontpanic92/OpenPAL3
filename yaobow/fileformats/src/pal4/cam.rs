@@ -31,11 +31,11 @@ pub struct CameraData {
     name: SizedString,
 
     look_at: [f32; 3],
-    unknown: [f32; 3],
+    pitch_yaw_roll: [f32; 3],
     unknown_i1: i32,
     unknown_i2: i32,
-    unknown_f1: f32,
-    unknown_i3: i32,
+    distance: f32,
+    coordinate_mode: i32,
     duration: f32,
     is_instant: i32,
     unknown_i5: i32,
@@ -48,6 +48,14 @@ pub struct CameraOrbitTarget {
     pub cached_eye: [f32; 3],
     pub cached_look_at: [f32; 3],
     pub distance: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CameraInstantPose {
+    pub look_at: [f32; 3],
+    pub pitch_yaw_roll: [f32; 3],
+    pub distance: f32,
+    pub keep_target: bool,
 }
 
 impl CameraData {
@@ -96,18 +104,37 @@ impl CameraData {
         self.is_instant != 0
     }
 
+    pub fn instant_pose(&self) -> Option<CameraInstantPose> {
+        if self.is_instant != 1
+            || !self
+                .look_at
+                .into_iter()
+                .chain(self.pitch_yaw_roll)
+                .chain([self.distance])
+                .all(f32::is_finite)
+        {
+            return None;
+        }
+        Some(CameraInstantPose {
+            look_at: self.look_at,
+            pitch_yaw_roll: self.pitch_yaw_roll,
+            distance: self.distance,
+            keep_target: self.coordinate_mode != 0,
+        })
+    }
+
     /// The bounded noninstant orbit family. Native startup derives angular
     /// deltas from the named cached vectors, not the header's Euler fields.
     pub fn orbit_target(&self) -> Option<CameraOrbitTarget> {
         if self.is_instant != 0
-            || self.unknown_i3 != 1
+            || self.coordinate_mode != 1
             || self.unknown_i1 != -1
             || self.unknown_i2 != -1
             || self.unknown_i5 != 0
             || !self.duration.is_finite()
             || self.duration <= 0.
-            || !self.unknown_f1.is_finite()
-            || self.unknown_f1 <= 0.
+            || !self.distance.is_finite()
+            || self.distance <= 0.
         {
             return None;
         }
@@ -128,7 +155,7 @@ impl CameraData {
             look_at: self.look_at,
             cached_eye: vector("eye")?,
             cached_look_at: vector("lookat")?,
-            distance: self.unknown_f1,
+            distance: self.distance,
         };
         target
             .look_at
@@ -142,8 +169,8 @@ impl CameraData {
         (
             self.unknown_i1,
             self.unknown_i2,
-            self.unknown_f1,
-            self.unknown_i3,
+            self.distance,
+            self.coordinate_mode,
             self.duration,
             self.is_instant,
             self.unknown_i5,
@@ -193,11 +220,11 @@ mod tests {
         let mut data = CameraData {
             name: "camera".into(),
             look_at: [1., 2., 3.],
-            unknown: [0.; 3],
+            pitch_yaw_roll: [0.; 3],
             unknown_i1: -1,
             unknown_i2: -1,
-            unknown_f1: 30.,
-            unknown_i3: 1,
+            distance: 30.,
+            coordinate_mode: 1,
             duration: 2.,
             is_instant: 0,
             unknown_i5: 0,
@@ -209,9 +236,9 @@ mod tests {
         let node = &mut data.data.root.as_mut().unwrap().children[0];
         node.properties.reverse();
         assert_eq!(data.orbit_target().unwrap().cached_eye, target.cached_eye);
-        data.unknown_i3 = 0;
+        data.coordinate_mode = 0;
         assert!(data.orbit_target().is_none());
-        data.unknown_i3 = 1;
+        data.coordinate_mode = 1;
         data.is_instant = 1;
         assert!(data.orbit_target().is_none());
         data.is_instant = 0;
@@ -224,9 +251,9 @@ mod tests {
         data.duration = f32::NAN;
         assert!(data.orbit_target().is_none());
         data.duration = 2.;
-        data.unknown_f1 = f32::INFINITY;
+        data.distance = f32::INFINITY;
         assert!(data.orbit_target().is_none());
-        data.unknown_f1 = target.distance;
+        data.distance = target.distance;
         if let Pal4NodeProperty::Float(property) =
             &mut data.data.root.as_mut().unwrap().children[0].properties[0]
         {

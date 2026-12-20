@@ -2372,6 +2372,20 @@ impl Pal4VmContext {
     fn start_camera_record(&mut self, index: usize) {
         let camera_data = &self.camera_data.as_ref().unwrap().entries()[index];
         let name = String::from_utf8_lossy(camera_data.name_bytes());
+        if camera_data.is_instant() {
+            let Some(pose) = camera_data.instant_pose() else {
+                log::warn!("Camera data '{}' has an invalid instant pose", name);
+                return;
+            };
+            if let Some(scene) = self.scene_manager.scene() {
+                let mut camera = scene.camera_mut();
+                let transform = camera.transform_mut();
+                let (matrix, target) = instant_camera_frame(transform.position(), pose);
+                transform.set_matrix(matrix);
+                self.persistent_state_mut().set_camera_target(Some(target));
+            }
+            return;
+        }
         let look_at_arr = camera_data.get_look_at();
         let look_at = Vec3::new(look_at_arr[0], look_at_arr[1], look_at_arr[2]);
         let raw_duration = camera_data.duration();
@@ -2410,7 +2424,7 @@ impl Pal4VmContext {
             return;
         }
 
-        if camera_data.is_instant() || raw_duration <= 0.0 {
+        if raw_duration <= 0.0 {
             snap_to(self, *keyframes.last().unwrap());
             return;
         }
@@ -3019,6 +3033,26 @@ fn camera_matrix_from_ypr(
     (out, at_rw)
 }
 
+fn instant_camera_frame(
+    current_eye: Vec3,
+    pose: fileformats::pal4::cam::CameraInstantPose,
+) -> (Mat44, Vec3) {
+    let [pitch, yaw, roll] = pose.pitch_yaw_roll;
+    let (mut matrix, at) = camera_matrix_from_ypr(yaw, pitch, roll, current_eye);
+    let offset = Vec3::scalar_mul(pose.distance.clamp(5., 45000.), &at);
+    let target = if pose.keep_target {
+        let target = Vec3::from(pose.look_at);
+        let eye = Vec3::sub(&target, &offset);
+        matrix[0][3] = eye.x;
+        matrix[1][3] = eye.y;
+        matrix[2][3] = eye.z;
+        target
+    } else {
+        Vec3::add(&current_eye, &offset)
+    };
+    (matrix, target)
+}
+
 fn adjust_camera_yprd(
     transform: &mut Transform,
     state: &mut Pal4PersistentState,
@@ -3408,11 +3442,46 @@ mod tests {
         assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
         vm.vm_context.tick_camera_run(0.);
         assert_eq!(current_target(&vm.vm_context), Some(targets[0]));
+        let expected_eye = Vec3::new(-1177.9624, 171.82162, 1829.3516);
+        assert!(Vec3::sub(&vm.vm_context.camera_position(), &expected_eye).norm() < 0.01);
         assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
         vm.vm_context.tick_camera_run(0.);
         assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
         vm.vm_context.tick_camera_run(0.);
         assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Completed));
+
+        vm.vm_context
+            .persistent_state_mut()
+            .set_scene("Q09".into(), "Q09Y".into());
+        vm.vm_context.prepare_camera("MC001").unwrap();
+        let eye = vm.vm_context.camera_position();
+        assert!(vm.vm_context.start_camera_run("010"));
+        vm.vm_context.tick_camera_run(0.);
+        assert!(Vec3::sub(&vm.vm_context.camera_position(), &eye).norm() < 0.001);
+        let target = Vec3::from(current_target(&vm.vm_context).unwrap());
+        let offset = Vec3::sub(&target, &eye);
+        assert!((offset.norm() - 981.4004).abs() < 0.01);
+        assert!(offset.x.abs() < 0.01 && offset.y > 59. && offset.z < -979.);
+    }
+
+    #[test]
+    fn instant_camera_frame_preserves_authored_roll_and_clamps_distance() {
+        use super::{Vec3, instant_camera_frame};
+        use fileformats::pal4::cam::CameraInstantPose;
+
+        let (matrix, target) = instant_camera_frame(
+            Vec3::new(-1., -2., -3.),
+            CameraInstantPose {
+                look_at: [10., 20., 30.],
+                pitch_yaw_roll: [0., 0., 90.],
+                distance: 1.,
+                keep_target: true,
+            },
+        );
+        assert_eq!([target.x, target.y, target.z], [10., 20., 30.]);
+        assert_eq!([matrix[0][3], matrix[1][3], matrix[2][3]], [10., 20., 25.]);
+        assert!(matrix[0][0].abs() < 0.001 && (matrix[1][0] + 1.).abs() < 0.001);
+        assert!((matrix[0][1] + 1.).abs() < 0.001 && matrix[1][1].abs() < 0.001);
     }
 
     #[test]

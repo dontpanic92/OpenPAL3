@@ -6044,6 +6044,13 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   counted on the following scan. The continuation uses the sync
   argument's low byte (`0x007dbc50`–`0x007dbc58`) and waits when that
   byte is nonzero (`0x007dbd00`–`0x007dbd12`).
+- **Instant camera framing:** the instant branch (`0x00591912`–`0x00591998`)
+  bypasses the cached vectors and reads the header's look-at, pitch, yaw,
+  roll and distance. It builds the ordinary camera basis (`0x005e93b0`)
+  and clamps distance to 5–45000 (`0x005e8ef0`). Nonzero coordinate mode
+  keeps the authored target and moves the eye; mode 0 keeps the current
+  eye and derives the target from orientation and distance. The latter is
+  authored in `Q09/Q09Y/MC001.cam`, shot `010`.
 - **Camera waits:** the single, circle, and explicit `giCameraWait`
   continuations all poll the same queue-complete byte at `cam + 0x1c`
   (`0x005e3b26`, `0x005e3d56`, `0x005e3e8f`). Replacing a shot while
