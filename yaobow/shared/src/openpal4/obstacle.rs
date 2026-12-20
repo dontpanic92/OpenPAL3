@@ -1076,15 +1076,44 @@ fn advance_move_and_spin_clock(elapsed: &mut f32, duration: f32, delta: f32) -> 
 }
 
 fn apply_self_rotation(transform: &mut Transform, speed_deg: Vec3, delta_sec: f32) {
-    if speed_deg.x != 0.0 {
-        transform.rotate_axis_angle_local(&Vec3::EAST, (speed_deg.x * delta_sec).to_radians());
+    if speed_deg.x == 0.0 && speed_deg.y == 0.0 && speed_deg.z == 0.0 {
+        return;
     }
-    if speed_deg.y != 0.0 {
-        transform.rotate_axis_angle_local(&Vec3::UP, (speed_deg.y * delta_sec).to_radians());
+
+    let mut basis = *transform.matrix();
+    let scale: [f32; 3] = std::array::from_fn(|column| {
+        Vec3::new(basis[0][column], basis[1][column], basis[2][column]).norm()
+    });
+    // Retail rebuilds the frame from the new rotation and the stored scale.
+    let separate_scale = scale.iter().all(|&value| value.is_finite() && value > 0.0);
+    if separate_scale {
+        for row in 0..3 {
+            for (column, factor) in scale.iter().enumerate() {
+                basis[row][column] /= factor;
+            }
+        }
     }
-    if speed_deg.z != 0.0 {
-        transform.rotate_axis_angle_local(&Vec3::BACK, (speed_deg.z * delta_sec).to_radians());
+
+    let mut rotated = Transform::from_matrix(basis);
+    for (axis, speed) in [
+        (Vec3::EAST, speed_deg.x),
+        (Vec3::UP, speed_deg.y),
+        (Vec3::BACK, speed_deg.z),
+    ] {
+        if speed != 0.0 {
+            rotated.rotate_axis_angle_local(&axis, (speed * delta_sec).to_radians());
+        }
     }
+
+    let mut pose = *rotated.matrix();
+    if separate_scale {
+        for row in 0..3 {
+            for (column, factor) in scale.iter().enumerate() {
+                pose[row][column] *= factor;
+            }
+        }
+    }
+    transform.set_matrix(pose);
 }
 
 #[cfg(test)]
@@ -1227,6 +1256,52 @@ mod tests {
         assert_eq!(state.advance((interval - below) * 0.75, &mut hp, 100), 0);
         assert_eq!(state.advance(0.0, &mut hp, 100), 9);
         assert_eq!(state.advance(0.0, &mut hp, 100), 0);
+    }
+
+    #[test]
+    fn task22_mixed_axis_spin_preserves_nonuniform_scale_and_position() {
+        let position = Vec3::new(10.0, 20.0, 30.0);
+        for (speed, expected_columns) in [
+            (
+                Vec3::new(20.0, 30.0, 40.0),
+                [
+                    [1.0840943, 1.4700183, -0.8147304],
+                    [-0.7983955, 1.8298514, 2.2392428],
+                    [3.1883757, -1.1847155, 2.1049252],
+                ],
+            ),
+            (
+                Vec3::new(-20.0, -30.0, -40.0),
+                [
+                    [1.6925651, -0.9460477, 0.4901195],
+                    [1.5642594, 2.4893141, -0.5969992],
+                    [-0.4368477, 1.184756, 3.79546],
+                ],
+            ),
+        ] {
+            let mut transform = Transform::new();
+            transform.rotate_axis_angle_local(&Vec3::UP, 25.0_f32.to_radians());
+            let mut pose = *transform.matrix();
+            for row in 0..3 {
+                for (column, factor) in [2.0, 3.0, 4.0].into_iter().enumerate() {
+                    pose[row][column] *= factor;
+                }
+            }
+            transform.set_matrix(pose).set_position(&position);
+
+            apply_self_rotation(&mut transform, speed, 1.0);
+
+            let actual_position = transform.position();
+            assert_eq!(
+                [actual_position.x, actual_position.y, actual_position.z],
+                [position.x, position.y, position.z]
+            );
+            for (column, expected) in expected_columns.iter().enumerate() {
+                for (row, value) in expected.iter().enumerate() {
+                    assert!((transform.matrix()[row][column] - value).abs() < 0.0005);
+                }
+            }
+        }
     }
 
     #[test]

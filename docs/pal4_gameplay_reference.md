@@ -8660,8 +8660,16 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   still multiplies the angular speed by the full update delta at `0x00595ecc`.
   The spin guard tests for exact zero (`0x00595e8f`–`0x00595eca`); a retail
   routine probe confirmed it forwards even speeds below `0.0001` degrees
-  per second. The combined-axis transform convention is not established by
-  this probe.
+  per second. The rotation helper (`0x00661cd0`) rotates about the captured
+  right, up, and forward axes; for an orthonormal starting orientation this
+  is equivalent to appending local X, Y, then Z rotations. The Euler setter
+  (`0x00665990`) reapplies the stored scale and translation. An isolated
+  retail probe using the native matrix multiply and a substituted reciprocal
+  square root confirmed this for a yawed frame scaled `(2, 3, 4)`, with both
+  positive and negative mixed-axis spin. OpenPAL4 separates the positive
+  basis lengths before composing the rotation and reapplies them afterward.
+  In a scan of 271 shipped GOBs, the 37 records with explicit spin speeds
+  were all in M17: 17 spin only about Z, and 20 have all speeds zero.
   The rollback constructor at `0x00595f58` negates all three angular speeds.
   The 20 moving M17 projectiles also author `H_168` with effect count `-1`.
   Task startup attaches and plays it (`0x00595cd3`–`0x00595d3b`), while a
