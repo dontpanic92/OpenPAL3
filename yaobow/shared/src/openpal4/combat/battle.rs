@@ -715,6 +715,12 @@ impl BattleSimulation {
                 break;
             };
 
+            // Native role readiness bypasses the rail after 50 completed round starts in Quick Combat.
+            let skip_quick_role_rail = self.config.quick_combat
+                && side == CombatSide::Player
+                && self
+                    .combatant(actor_id)
+                    .is_some_and(|actor| actor.action_count >= 50);
             if let Some(c) = self.combatant_mut(actor_id) {
                 c.defending = false;
                 c.action_count += 1;
@@ -728,14 +734,16 @@ impl BattleSimulation {
             self.tick_actor_statuses(actor_id, &mut events);
             let died_on_turn_start = !self.combatant(actor_id).is_some_and(Combatant::alive);
             // The ready notification follows round-start effects; the rail only owns active slots.
-            if self.combatant(actor_id).is_some_and(|actor| {
-                actor.alive()
-                    && actor.slot
-                        < match actor.side {
-                            CombatSide::Player => MAX_ACTIVE_PLAYERS,
-                            CombatSide::Enemy => MAX_ENEMIES,
-                        }
-            }) {
+            if !skip_quick_role_rail
+                && self.combatant(actor_id).is_some_and(|actor| {
+                    actor.alive()
+                        && actor.slot
+                            < match actor.side {
+                                CombatSide::Player => MAX_ACTIVE_PLAYERS,
+                                CombatSide::Enemy => MAX_ENEMIES,
+                            }
+                })
+            {
                 events.push(CombatEvent::ActionRailReady { actor: actor_id });
             }
 
@@ -3831,6 +3839,44 @@ mod tests {
                     .iter()
                     .position(|event| matches!(event, CombatEvent::ActionRailReady { actor: 0 })),
                 announced.then_some(3)
+            );
+        }
+    }
+
+    #[test]
+    fn quick_combat_role_sparkle_uses_the_pre_round_count() {
+        for (side, quick_combat, count, announced) in [
+            (CombatSide::Player, true, 49, true),
+            (CombatSide::Player, true, 50, false),
+            (CombatSide::Player, false, 50, true),
+            (CombatSide::Enemy, true, 50, true),
+        ] {
+            let mut first = make_combatant(0, side, 100, 100, 10);
+            first.atb_progress = 1.0;
+            first.action_count = count;
+            let opponent_side = match side {
+                CombatSide::Player => CombatSide::Enemy,
+                CombatSide::Enemy => CombatSide::Player,
+            };
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                vec![first, make_combatant(1, opponent_side, 10, 100, 10)],
+                BattleConfig {
+                    quick_combat,
+                    ..BattleConfig::default()
+                },
+            );
+            let events = sim.tick(1.0);
+            assert!(matches!(
+                events.first(),
+                Some(CombatEvent::TurnReady { actor: 0 })
+            ));
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, CombatEvent::ActionRailReady { actor: 0 })),
+                announced
             );
         }
     }

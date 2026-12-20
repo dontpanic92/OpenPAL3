@@ -14382,8 +14382,13 @@ is dead afterward. The rail itself accepts monster slots below six and
 role slots below three (`0x0054cca2..0x0054ccbf`). Yaobow starts `jdg`
 only after round-start effects for a surviving actor in an active slot.
 The earlier `TurnReady` event still resets presentation action context
-before status changes or triggered skills. The native role quick-combat
-bypass is separate from this normal-turn comparison.
+before status changes or triggered skills. The role callback also bypasses
+the normal ready publication in Quick Combat when its round counter is
+already at least 50 (`0x005379c4..0x005379ec`); the normal increment would
+occur later at `0x0052b5ee`. Both original callbacks took the bypass at
+counts 50 and 51 in Quick Combat, but not at 49 or outside that mode.
+Yaobow applies the same gate to the sparkle without changing simulation
+settlement or the monster rail.
 
 ### Combat MT and CRT are independent native random domains
 
