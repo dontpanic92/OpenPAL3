@@ -1704,6 +1704,7 @@ impl Pal4VmContext {
         }
         {
             let session = self.session.borrow();
+            session.clear_obstacle_minimap_positions();
             if let Some(enabled) = session
                 .catalog()
                 .scene_foot_visuals(scene_name, session.state().block_name())

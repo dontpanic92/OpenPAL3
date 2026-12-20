@@ -18,7 +18,7 @@ use super::{
     mission_menu::Pal4MissionMenu,
     system_menu::Pal4SystemMenu,
     random::Pal4CrtRandom,
-    session::Pal4Session,
+    session::{MinimapUpdate, Pal4Session},
 };
 
 pub struct Pal4MenuState {
@@ -314,22 +314,39 @@ impl Pal4MenuState {
     }
 
     pub fn set_leader_world_pos(&self, x: f32, z: f32) {
-        let requests = self.session.borrow().take_minimap_levels();
+        let requests = self.session.borrow().take_minimap_updates();
         let uploader = self.thumbnail_uploader.borrow();
         let Some(uploader) = uploader.as_ref() else {
             return;
         };
         let exploring = self.session.borrow().minimap_exploring();
         if let Some(block) = self.load_minimap_block() {
-            for level in requests {
-                block.select(level);
-                if let Some(layer) = block.active_layer() {
-                    Self::update_minimap_layer(layer, x, z, exploring, uploader);
+            Self::update_minimap_block(&block, requests, x, z, exploring, uploader);
+        }
+    }
+
+    fn update_minimap_block(
+        block: &MiniMapBlock,
+        updates: Vec<MinimapUpdate>,
+        x: f32,
+        z: f32,
+        exploring: bool,
+        uploader: &radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        for update in updates {
+            let (x, z, exploring) = match update {
+                MinimapUpdate::SelectLevel(level) => {
+                    block.select(level);
+                    (x, z, exploring)
                 }
-            }
+                MinimapUpdate::ObstaclePosition { x, z, exploring } => (x, z, exploring),
+            };
             if let Some(layer) = block.active_layer() {
                 Self::update_minimap_layer(layer, x, z, exploring, uploader);
             }
+        }
+        if let Some(layer) = block.active_layer() {
+            Self::update_minimap_layer(layer, x, z, exploring, uploader);
         }
     }
 
@@ -1768,6 +1785,55 @@ fn clean_description(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_reveals_accepted_intermediate_obstacle_positions() {
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance::math::Vec3;
+        use radiance_scripting::services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache};
+
+        let cache = ImguiTextureCache::new(Rc::new(UnrenderedFactory(false)));
+        let uploader = SpriteUploader::new(&cache);
+        let block = MiniMapBlock {
+            layers: vec![Some(MiniMapLayer {
+                pixels: RefCell::new(image::RgbaImage::from_pixel(
+                    120,
+                    80,
+                    image::Rgba([1, 2, 3, 0]),
+                )),
+                def: Some(MiniMapDef {
+                    scale: 1.,
+                    min_x: 0.,
+                    min_y: 0.,
+                    min_z: 0.,
+                    max_x: 120.,
+                    max_y: 80.,
+                    max_z: 80.,
+                }),
+                view: RefCell::new(None),
+            })],
+            level: Cell::new(0),
+        };
+        let session = Pal4Session::new();
+        session.record_obstacle_minimap_position(Vec3::new(20., 0., 40.));
+        session.set_minimap_expmode(1);
+        session.record_obstacle_minimap_position(Vec3::new(60., 0., 40.));
+        session.set_minimap_expmode(0);
+        Pal4MenuState::update_minimap_block(
+            &block,
+            session.take_minimap_updates(),
+            100.,
+            40.,
+            session.minimap_exploring(),
+            &uploader,
+        );
+        let layer = block.active_layer().unwrap();
+        let pixels = layer.pixels.borrow();
+        assert_eq!(pixels.get_pixel(20, 40)[3], 254);
+        assert_eq!(pixels.get_pixel(60, 40)[3], 0);
+        assert_eq!(pixels.get_pixel(100, 40)[3], 254);
+        assert_eq!(layer.view.borrow().as_ref().unwrap().center, Some((100, 40)));
+    }
 
     #[test]
     fn minimap_mode_redraws_the_held_crop_without_revealing_an_invalid_position() {

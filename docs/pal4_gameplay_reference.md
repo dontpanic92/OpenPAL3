@@ -4233,7 +4233,9 @@ query succeeds (`0x00427f78`–`0x00427fde`), before that submission's
 timer call. OpenPAL4 resolves suction first and then active or decaying
 thrust through the shared field collision and support queries. Each
 submission starts from the last accepted position; a floor miss leaves
-both the actor and cached support color unchanged. Advancing the timer
+both the actor and cached support color unchanged. The minimap consumes
+each accepted position in order, preserving intermediate exploration
+before drawing the crop at the final position. Advancing the timer
 once per frame would miss cases such as suction and thrust both
 submitting in the same update. The consumers of the separate alpha
 attribute remain unverified.

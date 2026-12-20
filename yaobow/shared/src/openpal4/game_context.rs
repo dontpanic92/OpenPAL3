@@ -425,6 +425,9 @@ impl Pal4GameContext {
         let from = transform.borrow().position();
         if let Some(position) = self.obstacle_destination(leader, from, step) {
             transform.borrow_mut().set_position(&position);
+            if let Some(session) = self.session.borrow().upgrade() {
+                session.borrow().record_obstacle_minimap_position(position);
+            }
         }
         self.foot_visuals
             .borrow_mut()
@@ -744,6 +747,8 @@ mod tests {
             .attach_static_floor(&floor);
         let context = Pal4GameContext::create(scene);
         let context = context.inner::<Pal4GameContext>();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        context.set_session(Rc::downgrade(&session));
         context.set_player_diameters([80.; 4]);
         let start = Vec3::new(0., 3., 0.);
         let suction = Vec3::new(4., 0., 0.);
@@ -771,6 +776,14 @@ mod tests {
         context.submit_obstacle_force(0, &player, thrust, 0.1);
         let accepted = player.transform().borrow().position();
         assert_eq!((accepted.x, accepted.y), (-2., 3.));
+        assert_eq!(
+            session.borrow().take_minimap_updates(),
+            [super::super::session::MinimapUpdate::ObstaclePosition {
+                x: -2.,
+                z: 0.,
+                exploring: true,
+            }]
+        );
         player
             .transform()
             .borrow_mut()

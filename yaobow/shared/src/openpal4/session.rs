@@ -209,7 +209,13 @@ pub struct Pal4SessionTransient {
     /// Inverted so `Default` enables camera distance optimization (`giCameraSetDistOptEnable`).
     camera_dist_opt_disabled: Cell<bool>,
     minimap_exploration_disabled: Cell<bool>,
-    pending_minimap_levels: RefCell<Vec<i32>>,
+    pending_minimap_updates: RefCell<Vec<MinimapUpdate>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum MinimapUpdate {
+    SelectLevel(i32),
+    ObstaclePosition { x: f32, z: f32, exploring: bool },
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -240,13 +246,31 @@ impl Pal4Session {
 
     pub(super) fn request_minimap_level(&self, level: i32) {
         self.transient
-            .pending_minimap_levels
+            .pending_minimap_updates
             .borrow_mut()
-            .push(level);
+            .push(MinimapUpdate::SelectLevel(level));
     }
 
-    pub(super) fn take_minimap_levels(&self) -> Vec<i32> {
-        self.transient.pending_minimap_levels.take()
+    pub(super) fn record_obstacle_minimap_position(&self, position: Vec3) {
+        self.transient
+            .pending_minimap_updates
+            .borrow_mut()
+            .push(MinimapUpdate::ObstaclePosition {
+                x: position.x,
+                z: position.z,
+                exploring: self.minimap_exploring(),
+            });
+    }
+
+    pub(super) fn clear_obstacle_minimap_positions(&self) {
+        self.transient
+            .pending_minimap_updates
+            .borrow_mut()
+            .retain(|update| matches!(update, MinimapUpdate::SelectLevel(_)));
+    }
+
+    pub(super) fn take_minimap_updates(&self) -> Vec<MinimapUpdate> {
+        self.transient.pending_minimap_updates.take()
     }
 
     pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {
@@ -597,7 +621,7 @@ impl Pal4Session {
     pub fn replace_state(&mut self, state: Pal4PersistentState) {
         self.state = state;
         self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
-        self.transient.pending_minimap_levels.get_mut().clear();
+        self.transient.pending_minimap_updates.get_mut().clear();
         self.transient.camera_collide_override.set(None);
         self.reset_camera_obstruction();
     }
