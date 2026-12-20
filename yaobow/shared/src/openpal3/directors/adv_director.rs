@@ -859,7 +859,7 @@ impl AdventureDirectorProps {
         self.sce_vm.state_mut().set_row_active(false, 0);
     }
 
-    fn update_row(&mut self) -> bool {
+    fn update_row(&mut self, dt: f32) -> bool {
         let Some(arena) = &self.row else { return false };
         if !arena.owns_current_scene(&self.scene_manager) {
             self.leave_row();
@@ -869,6 +869,21 @@ impl AdventureDirectorProps {
             let proc = self.sce_vm.state().row_proc().unwrap_or(0);
             self.leave_row();
             if proc > 0 { self.sce_vm.call_proc(proc as u32); }
+            return true;
+        }
+        let input = self.input_engine.borrow();
+        let left = input.get_key_state(Key::Left).is_down();
+        let right = input.get_key_state(Key::Right).is_down();
+        drop(input);
+        let assets = self.sce_vm.state().asset_mgr().clone();
+        match self.row.as_mut().unwrap().update(&assets, &self.scene_manager, dt, left, right) {
+            Ok(false) => {}
+            Ok(true) => {
+                let proc = self.sce_vm.state().row_proc().unwrap_or(0);
+                self.leave_row();
+                if proc > 0 { self.sce_vm.call_proc(proc as u32); }
+            }
+            Err(error) => log::warn!("PAL3 Row stage update failed: {error:#}"),
         }
         true
     }
@@ -1930,7 +1945,7 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
-        if self.update_row() {
+        if self.update_row(delta_sec) {
             self.sce_vm.update(delta_sec);
             return None;
         }
