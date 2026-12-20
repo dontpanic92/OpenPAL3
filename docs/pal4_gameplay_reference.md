@@ -9882,6 +9882,17 @@ filters. Combat steps along the sampled points using the same
 constant-speed state as unsampled tracks; nonconstant modes retain their
 previous behavior.
 
+Sampled type 1 is open regardless of the playback loop flag. Its filter
+uses the first or last window of at most ten authored points at the
+boundaries and a moving window in the interior (`0x007d6646`). After
+applying the open coefficient table (`0x007d7130`), the filter reflects
+the second control before the first and the penultimate control past
+the last. The evaluator traverses
+one fewer span than the periodic path and reaches the last authored
+point instead of returning to the first. Both original executables
+produced matching synthetic samples at four, five and twelve authored
+points. No sampled type-1 binding was found in the shipped corpus.
+
 Combat EFT looping sounds now belong to their `Sound3DObject`.
 The reader (`0x0061f410`) enables looping only for a positive integer;
 the task (`0x0061f470`) passes a play count of zero for loop or one

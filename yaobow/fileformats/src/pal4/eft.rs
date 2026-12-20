@@ -433,13 +433,63 @@ pub struct ScheduledEftTask<'a> {
     pub task: &'a EftTask,
 }
 
-fn sample_closed_track(points: &[[f32; 3]], coefficient: i32) -> Option<Vec<[f32; 3]>> {
-    let n = points.len();
+fn track_sample_count(n: usize, coefficient: i32) -> Option<usize> {
     let samples_per_point = usize::try_from(coefficient.checked_add(1)?).ok()?;
     let count = n.checked_mul(samples_per_point)?;
-    if n < 4 || !(2..=65_536).contains(&count) {
-        return None;
+    (n >= 4 && (2..=65_536).contains(&count)).then_some(count)
+}
+
+fn sample_open_track(points: &[[f32; 3]], coefficient: i32) -> Option<Vec<[f32; 3]>> {
+    let n = points.len();
+    let count = track_sample_count(n, coefficient)?;
+    let width = n.min(10);
+    let recurrence = |second| {
+        let mut values = [1; 10];
+        values[1] = second;
+        for i in 2..width {
+            values[i] = 4 * values[i - 1] - values[i - 2];
+        }
+        values
+    };
+    // Leading minors of the open filter, with endpoint diagonal 2 instead of 4.
+    let endpoint = recurrence(2);
+    let denominator = f64::from(recurrence(4)[width - 2]);
+    let mut weights = [[0.0; 10]; 10];
+    for (row, entries) in weights.iter_mut().take(width).enumerate() {
+        for (col, weight) in entries.iter_mut().take(width).enumerate() {
+            let (r, c) = if col <= row {
+                (row, col)
+            } else {
+                (width - 1 - row, width - 1 - col)
+            };
+            let column_scale = if c == 0 || c == width - 1 { 1 } else { 2 };
+            let sign = if (r - c) % 2 == 0 { 1 } else { -1 };
+            let numerator = sign * column_scale * endpoint[c] * endpoint[width - 1 - r];
+            *weight = (f64::from(numerator) / denominator) as f32;
+        }
     }
+    let mut controls = Vec::with_capacity(n + 2);
+    controls.push([0.0; 3]);
+    for i in 0..n {
+        let start = i.saturating_sub(width / 2).min(n - width);
+        controls.push(std::array::from_fn(|axis| {
+            points[start..start + width]
+                .iter()
+                .zip(&weights[i - start])
+                .map(|(point, &weight)| f64::from(point[axis]) * f64::from(weight))
+                .sum::<f64>() as f32
+        }));
+    }
+    controls[0] = controls[2];
+    controls.push(controls[n - 1]);
+    Some(sample_track_segments(count, n - 1, |span| {
+        std::array::from_fn(|i| controls[span + i])
+    }))
+}
+
+fn sample_closed_track(points: &[[f32; 3]], coefficient: i32) -> Option<Vec<[f32; 3]>> {
+    let n = points.len();
+    let count = track_sample_count(n, coefficient)?;
 
     // The periodic spline uses a truncated inverse filter, at most ten input points.
     let width = n.min(10);
@@ -478,6 +528,16 @@ fn sample_closed_track(points: &[[f32; 3]], coefficient: i32) -> Option<Vec<[f32
         }));
     }
 
+    Some(sample_track_segments(count, n, |span| {
+        std::array::from_fn(|i| controls[(span + n + i - 1) % n])
+    }))
+}
+
+fn sample_track_segments(
+    count: usize,
+    spans: usize,
+    controls: impl Fn(usize) -> [[f32; 3]; 4],
+) -> Vec<[f32; 3]> {
     let basis = |index: usize| {
         let t = index as f64 / 256.0;
         let sixth = f64::from(1.0_f32 / 6.0);
@@ -488,28 +548,21 @@ fn sample_closed_track(points: &[[f32; 3]], coefficient: i32) -> Option<Vec<[f32
             (t.powi(3) * sixth) as f32,
         ]
     };
-    Some(
-        (0..count)
-            .map(|i| {
-                let t = (i as f64 / (count - 1) as f64) as f32;
-                if t < 1.0 {
-                    let span = (f64::from(t) * n as f64) as f32;
-                    let segment = (span as usize).min(n - 1);
-                    let fraction = (f64::from(span) - segment as f64) * 256.0;
-                    let cell = (fraction as usize).min(255);
-                    let k = fraction - cell as f64;
-                    evaluate_closed_track(&controls, segment, basis(cell), basis(cell + 1), k)
-                } else {
-                    evaluate_closed_track(&controls, n - 1, basis(255), basis(256), 1.0)
-                }
-            })
-            .collect(),
-    )
+    (0..count)
+        .map(|i| {
+            let t = (i as f64 / (count - 1) as f64) as f32;
+            let span = (f64::from(t) * spans as f64) as f32;
+            let segment = (span as usize).min(spans - 1);
+            let fraction = (f64::from(span) - segment as f64) * 256.0;
+            let cell = (fraction as usize).min(255);
+            let k = fraction - cell as f64;
+            evaluate_track_segment(controls(segment), basis(cell), basis(cell + 1), k)
+        })
+        .collect()
 }
 
-fn evaluate_closed_track(
-    controls: &[[f32; 3]],
-    span: usize,
+fn evaluate_track_segment(
+    controls: [[f32; 3]; 4],
     left: [f32; 4],
     right: [f32; 4],
     k: f64,
@@ -523,7 +576,7 @@ fn evaluate_closed_track(
             } else {
                 weight
             };
-            let control = controls[(span + controls.len() + i - 1) % controls.len()][axis];
+            let control = controls[i][axis];
             value = (f64::from(value) + weight * f64::from(control)) as f32;
         }
         value
@@ -1094,13 +1147,11 @@ fn decode_task(object_index: usize, node: &Pal4Node) -> EftTask {
                 .collect();
             let track_type = prop_native_i32(node, "Attr_Task_Track_Type", 2);
             let sampled = prop_native_i32(node, "Attr_Task_Track_Sample", 1) > 0;
-            let sampled_points = if sampled && track_type == 2 {
-                sample_closed_track(
-                    &points,
-                    prop_native_i32(node, "Attr_Task_Track_Sample_Coeff", 4),
-                )
-            } else {
-                None
+            let coefficient = prop_native_i32(node, "Attr_Task_Track_Sample_Coeff", 4);
+            let sampled_points = match (sampled, track_type) {
+                (true, 1) => sample_open_track(&points, coefficient),
+                (true, 2) => sample_closed_track(&points, coefficient),
+                _ => None,
             };
             EftTaskKind::Track {
                 points,
@@ -3576,6 +3627,89 @@ mod tests {
             panic!("expected a TrackTask");
         };
         assert_eq!(points, [[-3.0, 0.5, 0.0], [0.0, 0.0, 2.0]]);
+    }
+
+    #[test]
+    fn sampled_open_tracks_match_native_windowed_splines() {
+        for (n, expected) in [
+            (
+                4,
+                [
+                    [0x40062533, 0xbfdc8352, 0x40987849],
+                    [0x408d11c3, 0x40741323, 0x3fe05274],
+                    [0x41263dbb, 0x3f1f41f4, 0xbf43c246],
+                ],
+            ),
+            (
+                5,
+                [
+                    [0x4004b105, 0xbfd90e33, 0x40981c1d],
+                    [0x40c00000, 0x407fffff, 0x3f800000],
+                    [0x4188b23d, 0x4018ef8f, 0xc030383a],
+                ],
+            ),
+            (
+                12,
+                [
+                    [0x400652e5, 0xbfd15569, 0x40968134],
+                    [0x42083ede, 0x3f930a0b, 0xc0ca4ba1],
+                    [0x42efab6b, 0x4012074d, 0xc185a04d],
+                ],
+            ),
+        ] {
+            let authored: Vec<_> = (0..n)
+                .map(|i| [i * i + 2, i * 3 % 7 - 2, 5 - i * 2])
+                .collect();
+            let track = node(
+                "TrackTask",
+                vec![
+                    integer("Attr_Task_Track_Type", 1),
+                    integer("Attr_Task_Track_Sample_Coeff", 2),
+                    integer("Attr_Task_Track_Loop", 1),
+                ],
+                authored
+                    .iter()
+                    .map(|&[x, y, z]| {
+                        node(
+                            "Attr_Task_Track_Position",
+                            vec![
+                                integer("Attr_Task_Track_Position_x", x),
+                                integer("Attr_Task_Track_Position_y", y),
+                                integer("Attr_Task_Track_Position_z", z),
+                            ],
+                            vec![],
+                        )
+                    })
+                    .collect(),
+            );
+            let EftTaskKind::Track {
+                sampled_points: Some(samples),
+                ..
+            } = decode_task(0, &track).kind
+            else {
+                panic!("expected sampled open Track");
+            };
+            let count = n as usize * 3;
+            assert_eq!(samples.len(), count);
+            for (index, expected) in [1, count / 2, count - 2].into_iter().zip(expected) {
+                for (actual, expected) in
+                    samples[index].into_iter().zip(expected.map(f32::from_bits))
+                {
+                    assert!(
+                        (actual - expected).abs() <= 2e-6 * expected.abs().max(1.0),
+                        "points={n}, sample={index}: {actual} != {expected}"
+                    );
+                }
+            }
+            for (actual, expected) in [
+                (samples[0], authored[0]),
+                (samples[count - 1], authored[n as usize - 1]),
+            ] {
+                for (actual, expected) in actual.into_iter().zip(expected) {
+                    assert!((actual - expected as f32).abs() < 2e-5);
+                }
+            }
+        }
     }
 
     #[test]
