@@ -915,7 +915,11 @@ pub enum CombatEvent {
         actor: CombatantId,
         target: CombatantId,
         skill_id: i32,
-        opposing: bool,
+    },
+    /// Cross-side EFF14 registration after this target's item skill returns.
+    ItemTargetEffect {
+        actor: CombatantId,
+        target: CombatantId,
     },
     ItemUsed {
         actor: CombatantId,

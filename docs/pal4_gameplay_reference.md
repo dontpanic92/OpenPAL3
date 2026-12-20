@@ -8824,6 +8824,11 @@ If the anchor passes, the group loop checks each member's life state
 but does not repeat the Conceal query (`0x0055c7ae..0x0055c80b`).
 That allows the item hook and `EFF14` on a concealed non-anchor even
 if the individual skill rejects the resulting HP delta (e.g. `9118`).
+For each target, the item hook and skill call precede `EFF14`
+registration (`0x0055c640`, `0x0055c650`, `0x0055c6ff`; group
+`0x0055c7fa`, `0x0055c80b`, `0x0055c90c`). Yaobow presents the
+skill outcomes before registering that target's `EFF14`, using the
+original target ID even if the skill has already promoted a reserve.
 
 Offensive item completion also checks the nested `UsePropertyTask`
 handle (`0x0055c590`, `0x0055dacd`, `0x0055e3d9`). A single-target

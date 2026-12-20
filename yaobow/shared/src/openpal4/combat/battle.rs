@@ -2783,17 +2783,23 @@ impl BattleSimulation {
             let Some(tgt) = self.combatant(tid) else {
                 continue;
             };
+            let opposing = impact.side != tgt.side;
             if timed {
                 events.push(CombatEvent::ItemTargetImpact {
                     actor: impact.actor,
                     target: tid,
                     skill_id: impact.skill,
-                    opposing: impact.side != tgt.side,
                 });
             }
             self.wake_sleep_if_enemy(impact.actor, tid, events);
             self.trigger_thunder_poison_on_hit(impact.actor, tid, events);
             self.apply_skill_chain(impact.actor, impact.skill, None, 0.0, &[tid], events);
+            if timed && opposing {
+                events.push(CombatEvent::ItemTargetEffect {
+                    actor: impact.actor,
+                    target: tid,
+                });
+            }
         }
     }
 

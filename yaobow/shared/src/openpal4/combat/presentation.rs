@@ -1908,16 +1908,15 @@ impl CombatPresentation {
                     actor,
                     target,
                     skill_id,
-                    opposing,
                 } => {
                     if let Some(vfx) = catalog.skill_vfx.get(skill_id)
                         && !vfx.ef.is_empty()
                     {
                         self.play_authored_eft_at_bind(&vfx.ef, &vfx.bind, *actor, Some(*target));
                     }
-                    if *opposing {
-                        self.play_item_target_effect(*actor, *target);
-                    }
+                }
+                CombatEvent::ItemTargetEffect { actor, target } => {
+                    self.play_item_target_effect(*actor, *target);
                 }
                 CombatEvent::ItemUsed { actor, item_id } => {
                     if self
@@ -8709,6 +8708,19 @@ mod tests {
             ));
             assert_eq!(sim.combatant(1).unwrap().hp, 35);
             assert_eq!(sim.live_item_count(2, item), 1);
+            let impact_order: Vec<_> = hit
+                .iter()
+                .filter_map(|event| match event {
+                    CombatEvent::ItemTargetImpact { target, .. } => Some((*target, "skill")),
+                    CombatEvent::HpChanged { target, .. } => Some((*target, "hp")),
+                    CombatEvent::ItemTargetEffect { target, .. } => Some((*target, "EFF14")),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<_> = (1..=if group { 2 } else { 1 })
+                .flat_map(|target| [(target, "skill"), (target, "hp"), (target, "EFF14")])
+                .collect();
+            assert_eq!(impact_order, expected);
             if let Some((_, model)) = &projectile {
                 assert_eq!(model.transform().borrow().position().z, -75.0);
             }
