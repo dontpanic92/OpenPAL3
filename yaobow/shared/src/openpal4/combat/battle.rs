@@ -119,12 +119,10 @@ struct PendingPhysical {
     damage: i32,
 }
 
-enum AutomaticAttackTarget {
-    Group(CombatantId),
-    Single {
-        target: CombatantId,
-        protected_by: Option<CombatantId>,
-    },
+#[derive(Clone, Copy)]
+struct AutomaticAttackTarget {
+    id: CombatantId,
+    side: CombatSide,
 }
 
 enum AutomaticAttack {
@@ -133,18 +131,19 @@ enum AutomaticAttack {
         turn_side: CombatSide,
         actor: CombatantId,
         target: AutomaticAttackTarget,
+        protected_by: Option<CombatantId>,
     },
     Retiring {
         turn_actor: CombatantId,
         turn_side: CombatSide,
         actor: CombatantId,
-        target: CombatantId,
+        target: AutomaticAttackTarget,
     },
     Continue {
         turn_actor: CombatantId,
         turn_side: CombatSide,
         actor: CombatantId,
-        target: CombatantId,
+        target: AutomaticAttackTarget,
     },
 }
 
@@ -749,8 +748,16 @@ impl BattleSimulation {
                 turn_side,
                 actor,
                 target,
+                protected_by,
             }) => {
-                self.resolve_automatic_attack(turn_actor, turn_side, actor, target, &mut events);
+                self.resolve_automatic_attack(
+                    turn_actor,
+                    turn_side,
+                    actor,
+                    target,
+                    protected_by,
+                    &mut events,
+                );
                 return events;
             }
             Some(AutomaticAttack::Retiring {
@@ -1378,7 +1385,15 @@ impl BattleSimulation {
         match command {
             CombatCommand::Attack { target } => {
                 if self.config.automatic_entry && !self.config.quick_combat {
-                    self.start_automatic_attack(actor_id, actor_side, actor_id, target);
+                    let side = self.combatant(target).map(|c| c.side).ok_or_else(|| {
+                        anyhow::anyhow!("missing Automatic Battle recipient {target}")
+                    })?;
+                    self.start_automatic_attack(
+                        actor_id,
+                        actor_side,
+                        actor_id,
+                        AutomaticAttackTarget { id: target, side },
+                    );
                 } else if self.timed_actions && !self.config.quick_combat {
                     self.start_timed_physical(actor_id, actor_side, target, &mut events);
                 } else {
@@ -1725,33 +1740,20 @@ impl BattleSimulation {
         turn_actor: CombatantId,
         turn_side: CombatSide,
         attacker: CombatantId,
-        raw_target: CombatantId,
+        target: AutomaticAttackTarget,
     ) {
         let Some(actor) = self.combatant(attacker) else {
             return;
         };
-        let targeting = actor.physical_atk_target;
-        let target = if targeting == 1 {
-            AutomaticAttackTarget::Group(raw_target)
-        } else {
-            // QuickAttack carries its original recipient into every repeat (0x005647bf).
-            let (_, protected_by) = self.check_protect(actor.side, targeting, raw_target);
-            AutomaticAttackTarget::Single {
-                target: raw_target,
-                protected_by,
-            }
-        };
+        let (_, protected_by) =
+            self.check_protect(actor.side, actor.physical_atk_target, target.id);
         // QuickAttack starts inline; cbAttackEffect runs in the next child scan.
         self.pending_automatic_attack = Some(AutomaticAttack::Strike {
             turn_actor,
             turn_side,
-            actor: match target {
-                AutomaticAttackTarget::Single { protected_by, .. } => {
-                    protected_by.unwrap_or(attacker)
-                }
-                AutomaticAttackTarget::Group(_) => attacker,
-            },
+            actor: protected_by.unwrap_or(attacker),
             target,
+            protected_by,
         });
     }
 
@@ -1761,44 +1763,40 @@ impl BattleSimulation {
         turn_side: CombatSide,
         actor: CombatantId,
         target: AutomaticAttackTarget,
+        protected_by: Option<CombatantId>,
         events: &mut Vec<CombatEvent>,
     ) {
         let Some(attacker) = self.combatant(actor).cloned() else {
             log::warn!("PAL4 Automatic Battle strike lost attacker {actor}");
             return;
         };
-        let next_target = match target {
-            AutomaticAttackTarget::Group(target) | AutomaticAttackTarget::Single { target, .. } => {
-                target
-            }
-        };
         if attacker.alive() {
-            let result = match target {
-                AutomaticAttackTarget::Group(target) => {
-                    self.resolve_basic_attack(actor, target, events)
-                }
-                AutomaticAttackTarget::Single { protected_by, .. }
-                    if protected_by.is_some() && attacker.physical_atk_target == 1 =>
-                {
-                    let mut targets = ActionTargets::group(attacker.side);
-                    let mut result = Ok(());
-                    while let Some(target) = targets.next(self) {
-                        result = self.resolve_automatic_single_hit(
-                            &attacker,
-                            target,
-                            protected_by,
-                            events,
-                        );
-                        if result.is_err() {
-                            break;
-                        }
+            let result = if attacker.physical_atk_target == 1 {
+                let mut targets = ActionTargets::group(target.side);
+                let mut result = Ok(());
+                while let Some(id) = targets.next(self) {
+                    if protected_by.is_none()
+                        && !self.combatant(id).is_some_and(Combatant::is_targetable)
+                    {
+                        continue;
                     }
-                    result
+                    let Some(source) = self.combatant(actor).cloned() else {
+                        break;
+                    };
+                    result = self.resolve_automatic_hit(
+                        &source,
+                        id,
+                        protected_by,
+                        self.catalog.formulas.aoe_rage_attenuation(),
+                        events,
+                    );
+                    if result.is_err() {
+                        break;
+                    }
                 }
-                AutomaticAttackTarget::Single {
-                    target,
-                    protected_by,
-                } => self.resolve_automatic_single_hit(&attacker, target, protected_by, events),
+                result
+            } else {
+                self.resolve_automatic_hit(&attacker, target.id, protected_by, 1.0, events)
             };
             if let Err(err) = result {
                 log::warn!("PAL4 Automatic Battle strike failed: {err:#}");
@@ -1815,7 +1813,7 @@ impl BattleSimulation {
                 turn_actor,
                 turn_side,
                 actor,
-                target: next_target,
+                target,
             });
         } else {
             if let Some(actor) = self.combatant_mut(actor) {
@@ -1825,11 +1823,12 @@ impl BattleSimulation {
         }
     }
 
-    fn resolve_automatic_single_hit(
+    fn resolve_automatic_hit(
         &mut self,
         attacker: &Combatant,
         target: CombatantId,
         protected_by: Option<CombatantId>,
+        rage_factor: f32,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
         if !self.combatant(target).is_some_and(Combatant::alive) {
@@ -1843,7 +1842,7 @@ impl BattleSimulation {
             attacker,
             target,
             protected_by,
-            1.0,
+            rage_factor,
             false,
             false,
             false,
@@ -5514,6 +5513,31 @@ mod tests {
     }
 
     #[test]
+    fn automatic_group_strike_keeps_recipient_side_after_its_anchor_leaves() {
+        let mut sim = automatic_knockout_fixture(false);
+        sim.pending_automatic_attack = None;
+        sim.combatant_mut(0).unwrap().physical_atk_target = 1;
+        let anchor = make_combatant(2, CombatSide::Player, 20, 500, 20);
+        let ally = make_combatant(3, CombatSide::Player, 20, 500, 20);
+        sim.combatants.extend([anchor, ally]);
+        sim.execute_command(0, CombatCommand::Attack { target: 2 })
+            .unwrap();
+        sim.combatants.retain(|c| c.id != 2);
+
+        let events = sim.tick(16.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::AttackPerformed { target: 3, .. }))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::AttackPerformed { target: 1 | 2, .. }))
+        );
+    }
+
+    #[test]
     fn automatic_group_strike_finishes_its_target_scan_after_lethal_reflection() {
         let mut sim = automatic_knockout_fixture(false);
         let hero = sim.combatant_mut(0).unwrap();
@@ -5533,7 +5557,11 @@ mod tests {
             turn_actor: 0,
             turn_side: CombatSide::Player,
             actor: 0,
-            target: AutomaticAttackTarget::Group(1),
+            target: AutomaticAttackTarget {
+                id: 1,
+                side: CombatSide::Enemy,
+            },
+            protected_by: None,
         });
 
         let events = sim.tick(16.0);
@@ -5563,7 +5591,11 @@ mod tests {
             turn_actor: 0,
             turn_side: CombatSide::Player,
             actor: 0,
-            target: AutomaticAttackTarget::Group(1),
+            target: AutomaticAttackTarget {
+                id: 1,
+                side: CombatSide::Enemy,
+            },
+            protected_by: None,
         });
         sim.combatant_mut(0).unwrap().physical_atk_target = 1;
         let mut vip = sim.combatant(1).unwrap().clone();

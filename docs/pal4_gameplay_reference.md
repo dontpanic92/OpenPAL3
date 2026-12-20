@@ -11564,6 +11564,9 @@ Its group-target loop checks each recipient and continues to the next
 roster entry after the hit (`0x00556ff9..0x0055702b`). It does not stop
 mid-scan when reflection leaves the source Dying; the source's
 `QuickDead` is selected by the later action continuation.
+The roster comes from the original recipient's team (`0x00556fd0..0x00556fdd`),
+even for a same-team attack. Yaobow retains that team across child scans
+and repeats rather than inferring it from the source if the recipient leaves.
 The continuation (`0x00564670`) checks for battle phases 2–5 before
 selecting the next task. If the actor in `+0x2c` is Dying (state 3,
 `0x005844c0`), it returns `QuickDead` with `EndAction` as its
