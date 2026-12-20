@@ -442,16 +442,20 @@ fn separate_movement_probe(
         .meshes()
         .find_map(|mesh| mesh.sphere_contact(&end, MOVEMENT_PROBE_RADIUS))
     {
-        let offset = Vec3::sub(&end, &point);
-        let distance = offset.norm();
-        if distance > 0. {
-            *accumulated = Vec3::add(accumulated, &Vec3::scalar_mul(1. / distance, &offset));
-            *step = Vec3::add(
-                step,
-                &Vec3::scalar_mul(MOVEMENT_PROBE_RADIUS - distance, accumulated),
-            );
-        }
+        apply_probe_overlap(end, point, step, accumulated);
     }
+}
+
+fn apply_probe_overlap(end: Vec3, point: Vec3, step: &mut Vec3, accumulated: &mut Vec3) {
+    let offset = Vec3::sub(&end, &point);
+    let distance = offset.norm();
+    if distance > 0. {
+        *accumulated = Vec3::add(accumulated, &Vec3::scalar_mul(1. / distance, &offset));
+    }
+    *step = Vec3::add(
+        step,
+        &Vec3::scalar_mul(MOVEMENT_PROBE_RADIUS - distance, accumulated),
+    );
 }
 
 fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f32) -> (Vec3, bool) {
@@ -471,15 +475,8 @@ fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f3
         for (center, accumulated) in centers.iter().zip(&mut separation).rev() {
             let end = Vec3::add(center, &resolved);
             if let Some(point) = wall.sphere_contact(&end, radius) {
-                let offset = Vec3::sub(&end, &point);
-                let distance = offset.norm();
-                if distance > 0. {
-                    *accumulated =
-                        Vec3::add(accumulated, &Vec3::scalar_mul(1. / distance, &offset));
-                    resolved =
-                        Vec3::add(&resolved, &Vec3::scalar_mul(radius - distance, accumulated));
-                    contacted = true;
-                }
+                apply_probe_overlap(end, point, &mut resolved, accumulated);
+                contacted = true;
             }
         }
     }
@@ -698,6 +695,16 @@ mod tests {
         assert!((graze.z - step.z).abs() < 0.001);
         let end = Vec3::add(&from, &graze);
         assert!((Vec3::new(end.x, end.y + 50. - 56., 0.).norm() - 18.).abs() < 0.001);
+    }
+
+    #[test]
+    fn static_wall_exact_plane_contact_still_claims_the_collision_stage() {
+        let wall = static_wall(48., 52.);
+        let from = Vec3::new(-30., 0., 0.);
+        let step = Vec3::new(30., 0., 0.);
+        let (resolved, contacted) = resolve_static_walls(&wall, from, step, 80.);
+        assert!(contacted);
+        assert_eq!(resolved.x, step.x);
     }
 
     #[test]

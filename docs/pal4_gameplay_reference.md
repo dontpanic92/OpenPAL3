@@ -4751,7 +4751,10 @@ otherwise; the response pushes along the separating vector by the overlap
 depth (`0x005fee90`, `0x005ff090`). Separation runs upper probe first
 (`0x005fe766`), then lower (`0x005fe787`). After overlap response, the
 upper probe rechecks the corrected direction for 1.5 radii (`0x005fe7c2`)
-and cancels the step on a hit.
+and cancels the step on a hit. A probe centered exactly on a face still
+reports contact. Its zero-length separation direction contributes zero
+to the accumulated direction without discarding earlier contributions
+(`0x00694260`, `0x005ff158`–`0x005ff1e5`).
 
 Yaobow applies this stage to authored static walls, before bounded grounding,
 without changing input or the shared script/camera caster. Original EVF
