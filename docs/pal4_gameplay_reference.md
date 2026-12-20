@@ -11494,6 +11494,11 @@ battle group for phase 7. Yaobow likewise skips its presentation tick
 when settlement has already been dismissed. The `H_190` fixture checks
 that a due root can retire during settlement but remains group-owned
 on the close frame and is released at teardown.
+After a defeat leaves settlement, the separate `CombatOver` state draws
+only the Game Over image and advances its fade timer
+(`0x0058a520`, `0x0058a590` in both builds). Yaobow stops advancing and
+preparing battle EFT draws during that image fade too; the existing
+overlay and group teardown are unchanged.
 
 The battle startup callback (`0x0058a370`) selects `MainCamera` and
 sets that byte when called with mode 1; the ordinary `CombatCamera`

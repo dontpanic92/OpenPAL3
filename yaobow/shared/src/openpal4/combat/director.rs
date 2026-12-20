@@ -45,6 +45,12 @@ pub enum BattleDirectorPhase {
     Done,
 }
 
+impl BattleDirectorPhase {
+    fn runs_battle_presentation(self) -> bool {
+        matches!(self, Self::Fighting | Self::Ending)
+    }
+}
+
 const QUICK_COMBAT_OVERLAY_DURATION: f32 = 0.85;
 /// Native `CombatOver` state (`pal4_dump.exe` `0x58a4df`: `mov eax, 0x40a00000` = `5.0f`).
 const GAME_OVER_SCREEN_DURATION: f32 = 5.0;
@@ -79,7 +85,9 @@ ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
 
 impl Pal4BattleDirector {
     fn prepare_effect_draws(&self) {
-        if let Some(presentation) = self.presentation.borrow_mut().as_mut() {
+        if self.phase.get().runs_battle_presentation()
+            && let Some(presentation) = self.presentation.borrow_mut().as_mut()
+        {
             presentation.prepare_effect_draws();
         }
     }
@@ -736,8 +744,8 @@ impl IDirectorImpl for Pal4BattleDirector {
         let phase = self.phase.get();
         let ending = phase == BattleDirectorPhase::Ending;
         let (time_scale, impact_events) =
-            // Native phase 7 closes the battle without another presentation/EFT tick.
-            if phase != BattleDirectorPhase::Done
+            // Native close and CombatOver do not run the battle presentation/EFT tick.
+            if phase.runs_battle_presentation()
                 && let Some(ref mut pres) = *self.presentation.borrow_mut()
             {
                 let in_target_select = matches!(
@@ -1088,7 +1096,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
-    fn dismissing_settlement_leaves_the_last_effect_for_group_teardown() {
+    fn leaving_settlement_keeps_effects_for_group_teardown() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
         struct NoInput;
@@ -1118,51 +1126,64 @@ mod tests {
                     ),
                 ),
         );
-        let session = Rc::new(RefCell::new(Pal4Session::new()));
-        let battle = Pal4BattleDirector::new(
-            loader.clone(),
-            ComRc::from_object(DefaultSceneManager::new()),
-            Rc::new(RefCell::new(NoInput)),
-            loader.audio_engine(),
-            session.clone(),
-            ComRc::from_object(ReturnDirector),
-            PendingBattleRequest {
-                config: super::super::BattleConfig::default(),
-                monsters: vec![(2501, 0)],
-                source_monster_names: vec![],
-                seed: Some(1),
-            },
-        );
-        battle.sim.borrow_mut().phase = BattlePhase::Ended(BattleOutcome::Victory);
-        battle.phase.set(BattleDirectorPhase::Ending);
-        let pres =
-            CombatPresentation::build(&battle.sim.borrow(), loader.clone(), loader.audio_engine());
-        *battle.presentation.borrow_mut() = Some(pres);
+        for outcome in [BattleOutcome::Victory, BattleOutcome::Defeat] {
+            let session = Rc::new(RefCell::new(Pal4Session::new()));
+            let battle = Pal4BattleDirector::new(
+                loader.clone(),
+                ComRc::from_object(DefaultSceneManager::new()),
+                Rc::new(RefCell::new(NoInput)),
+                loader.audio_engine(),
+                session.clone(),
+                ComRc::from_object(ReturnDirector),
+                PendingBattleRequest {
+                    config: super::super::BattleConfig::default(),
+                    monsters: vec![(2501, 0)],
+                    source_monster_names: vec![],
+                    seed: Some(1),
+                },
+            );
+            battle.sim.borrow_mut().phase = BattlePhase::Ended(outcome);
+            battle.phase.set(BattleDirectorPhase::Ending);
+            let pres = CombatPresentation::build(
+                &battle.sim.borrow(),
+                loader.clone(),
+                loader.audio_engine(),
+            );
+            *battle.presentation.borrow_mut() = Some(pres);
 
-        let play = || {
-            let mut pres = battle.presentation.borrow_mut();
-            let pres = pres.as_mut().unwrap();
-            let scene = pres.scene();
-            assert!(pres.eft_player.play_script_effect(
-                "H_190",
-                0,
-                Vec3::new_zeros(),
-                &scene,
-                &loader,
-            ));
-        };
-        let returned_root = || loader.released_effect_roots.borrow_mut().take("H_190");
-        play();
-        assert!(battle.update(0.1).is_none());
-        assert!(returned_root(), "settlement still ticks battle EFT");
+            let play = || {
+                let mut pres = battle.presentation.borrow_mut();
+                let pres = pres.as_mut().unwrap();
+                let scene = pres.scene();
+                assert!(pres.eft_player.play_script_effect(
+                    "H_190",
+                    0,
+                    Vec3::new_zeros(),
+                    &scene,
+                    &loader,
+                ));
+            };
+            let returned_root = || loader.released_effect_roots.borrow_mut().take("H_190");
+            play();
+            assert!(battle.update(0.1).is_none());
+            assert!(returned_root(), "settlement still ticks battle EFT");
 
-        play();
-        battle.dismiss_ending();
-        assert!(battle.update(0.1).is_some());
-        assert_eq!(session.borrow().combat_generation(), 1);
-        assert!(!returned_root(), "the close frame must not tick EFT");
-        battle.deactivate();
-        assert!(returned_root(), "teardown releases the remaining effect");
+            play();
+            battle.dismiss_ending();
+            if outcome == BattleOutcome::Defeat {
+                assert_eq!(battle.phase(), BattleDirectorPhase::GameOverScreen);
+                for _ in 0..2 {
+                    assert!(battle.update(0.1).is_none());
+                    assert!(!returned_root(), "CombatOver must not tick battle EFT");
+                }
+                battle.dismiss_ending();
+            }
+            assert!(battle.update(0.1).is_some());
+            assert_eq!(session.borrow().combat_generation(), 1);
+            assert!(!returned_root(), "the close frame must not tick EFT");
+            battle.deactivate();
+            assert!(returned_root(), "teardown releases the remaining effect");
+        }
     }
 
     #[test]
