@@ -14795,6 +14795,32 @@ the camera published in that same frame, rather than the incoming view
 axes. The camera-cut regression checks both signed quad edges, alongside
 the existing point-facing particle, Billboard and SequenceAnim cases.
 
+### Scripted actor hand EFTs
+
+The shipped scripts have nine indexed-player attach/detach pairs and
+six NPC attach and six NPC detach sites; the current-player variants
+have no sites in this inventory. For example, `M06::func2002` attaches
+`H_TL03.2` to player 2 at `0x10e0`, and `M19::func2002` attaches
+`H_138_1` to `MN001` at `0xf70e`. These are actor-bound, unlike the
+position-only `giEffectPlayWith*` commands.
+
+Both original builds dispatch the attach handlers at
+`0x005d6510`, `0x005d6560`, and `0x005d6610` to the same two actor
+slots. A zero boolean byte selects `hook_ef_rhand` (`+0x520`); a
+nonzero byte selects `hook_ef_lhand` (`+0x528`). The selected slot
+smooth-stops its existing handle before the new hook and name are
+resolved (`0x00442ef0`, `0x00442fb0`). Registration requests one play
+with distance clipping disabled. The root is parented to the live
+hook before Start, with local translation `(0,1,1)` and no combat
+socket quarter turn (`0x00639710` → `0x00628070`). Explicit detach
+smooth-stops right then left (`0x00443110`).
+
+Yaobow keeps independent hands on the scene-owned EFT manager. An
+asset regression uses Liu Mengli's original hand hooks and the two
+shipped effects to verify live frame composition, same-hand
+replacement, detached tails, and release to the cache. Native
+actor-wide cleanup callers and rendered comparison remain separate.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`

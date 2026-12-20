@@ -1742,6 +1742,10 @@ impl Pal4SceneLoader {
     }
 }
 
+fn script_hand_effect_tag(actor: &ComRc<IEntity>, left: bool) -> String {
+    format!("hand:{:p}:{left}", actor.ptr_value())
+}
+
 impl Pal4Scene {
     pub(crate) fn play_script_effect(
         &self,
@@ -1761,6 +1765,54 @@ impl Pal4Scene {
             loader,
         ) {
             log::warn!("Could not play PAL4 field EFT {name:?}");
+        }
+    }
+
+    pub(super) fn attach_script_hand_effect(
+        &self,
+        loader: &Rc<AssetLoader>,
+        actor: &ComRc<IEntity>,
+        name: &str,
+        left: bool,
+    ) {
+        let tag = script_hand_effect_tag(actor, left);
+        let mut effects = self.field_effects.borrow_mut();
+        if let Some(effects) = effects.as_ref() {
+            effects.player.borrow_mut().drain_tag(&tag);
+        }
+        if name.is_empty() {
+            return;
+        }
+        let bind = if left {
+            "hook_ef_lhand"
+        } else {
+            "hook_ef_rhand"
+        };
+        let Some(hook) = super::combat::presentation::find_eft_socket(actor, bind) else {
+            return;
+        };
+        let effects = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        if !effects.player.borrow_mut().play_actor_hook_effect(
+            &tag,
+            name,
+            hook,
+            &self.scene,
+            loader,
+        ) {
+            log::warn!(
+                "Could not attach PAL4 field EFT {name:?} to {} ({bind})",
+                actor.name()
+            );
+        }
+    }
+
+    pub(super) fn detach_script_hand_effects(&self, actor: &ComRc<IEntity>) {
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            let mut player = effects.player.borrow_mut();
+            for left in [false, true] {
+                player.drain_tag(&script_hand_effect_tag(actor, left));
+            }
         }
     }
 
@@ -3838,6 +3890,91 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires original actor 106, H_TL03.2 and H_138_1; set PAL4_ASSET_ROOT"]
+    fn stock_field_hand_effects_follow_hooks_and_drain_independent_slots() {
+        use super::super::{
+            combat::presentation::find_eft_socket, object_blend::tests::eft_fixture_loader,
+        };
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/PALActor",
+                    mini_fs::LocalFs::new(&data.join("PALActor")),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&data.join("effect/Effect")),
+                ),
+        );
+        let scene = Pal4Scene::new_empty();
+        let actor = loader.load_actor("LiuMengli", "106", None).unwrap();
+        scene.scene.add_entity(actor.clone());
+        let right = find_eft_socket(&actor, "hook_ef_rhand").unwrap();
+        let left = find_eft_socket(&actor, "hook_ef_lhand").unwrap();
+        let expected = |hook: &ComRc<IEntity>| {
+            *hook
+                .world_transform()
+                .translate_local(&Vec3::new(0., 1., 1.))
+                .matrix()
+                .floats()
+        };
+        let right_tag = script_hand_effect_tag(&actor, false);
+        let left_tag = script_hand_effect_tag(&actor, true);
+        actor.update_world_transform(&Transform::new());
+        assert_ne!(expected(&left), expected(&right));
+
+        scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
+        scene.attach_script_hand_effect(&loader, &actor, "H_138_1", false);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let attached = |tag| *group.player.borrow().tag_root_frame(tag).unwrap().floats();
+        assert_eq!(attached(&left_tag), expected(&left));
+        assert_eq!(attached(&right_tag), expected(&right));
+
+        actor
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(40., 20., -17.));
+        actor.update_world_transform(&Transform::new());
+        let left_tail = attached(&left_tag);
+        assert_eq!(left_tail, expected(&left));
+        scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_TL03.2"));
+
+        actor
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 0.6);
+        actor.update_world_transform(&Transform::new());
+        assert_eq!(attached(&left_tag), expected(&left));
+        assert_eq!(attached(&right_tag), expected(&right));
+        assert_ne!(left_tail, attached(&left_tag));
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_TL03.2")
+                .unwrap()
+                .floats(),
+            &left_tail
+        );
+
+        scene.detach_script_hand_effects(&actor);
+        assert!(!group.player.borrow().has_tag(&left_tag));
+        assert!(!group.player.borrow().has_tag(&right_tag));
+        for _ in 0..600 {
+            scene.tick_field_effects(1. / 30., &mut |_| {});
+        }
+        let mut released = loader.released_effect_roots.borrow_mut();
+        assert!(released.take("H_TL03.2"));
+        assert!(released.take("H_TL03.2"));
+        assert!(!released.take("H_TL03.2"));
+        assert!(released.take("H_138_1"));
     }
 
     #[test]

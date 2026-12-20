@@ -407,43 +407,82 @@ pub(super) fn effect_attach_to_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_player_id:i32,_effect_file_str:i32,_attach_effect:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, player_id: i32, effect_file_str: i32, left: i32);
+    attach_hand_effect(vm, effect_file_str, left, |scene| {
+        scene.players.get(player_id as usize).cloned()
+    })
 }
 
 pub(super) fn effect_attach_to_current_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_effect_file_str:i32,_attach_effect:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, effect_file_str: i32, left: i32);
+    let leader = vm.vm_context().leader();
+    attach_hand_effect(vm, effect_file_str, left, |scene| {
+        scene.players.get(leader).cloned()
+    })
 }
 
 pub(super) fn effect_detach_from_player(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_player_id:i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, player_id: i32);
+    detach_hand_effects(vm, |scene| scene.players.get(player_id as usize).cloned())
 }
 
 pub(super) fn effect_detach_from_current_player(
     _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
+    vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    Pal4FunctionState::Completed
+    let leader = vm.vm_context().leader();
+    detach_hand_effects(vm, |scene| scene.players.get(leader).cloned())
 }
 
 pub(super) fn effect_attach_to_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _npc_file_str: i32, _effect_file_str: i32, _attach_effect: i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, npc_file_str: i32, effect_file_str: i32, left: i32);
+    let Some(npc_name) = get_str(vm, npc_file_str as usize) else {
+        return Pal4FunctionState::Completed;
+    };
+    attach_hand_effect(vm, effect_file_str, left, |scene| scene.get_npc(&npc_name))
 }
 
 pub(super) fn effect_detach_from_npc(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm, _npc_file_str: i32);
+    as_params!(vm, npc_file_str: i32);
+    let Some(npc_name) = get_str(vm, npc_file_str as usize) else {
+        return Pal4FunctionState::Completed;
+    };
+    detach_hand_effects(vm, |scene| scene.get_npc(&npc_name))
+}
+
+fn attach_hand_effect(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    effect_file_str: i32,
+    left: i32,
+    entity: impl FnOnce(&Pal4Scene) -> Option<ComRc<IEntity>>,
+) -> Pal4FunctionState {
+    if let Some(name) = get_str(vm, effect_file_str as usize) {
+        let context = vm.vm_context();
+        let scene = context.scene.borrow();
+        if let Some(actor) = entity(&scene) {
+            scene.attach_script_hand_effect(&context.loader, &actor, &name, left as u8 != 0);
+        }
+    }
+    Pal4FunctionState::Completed
+}
+
+fn detach_hand_effects(
+    vm: &ScriptVm<Pal4VmContext>,
+    entity: impl FnOnce(&Pal4Scene) -> Option<ComRc<IEntity>>,
+) -> Pal4FunctionState {
+    let scene = vm.vm_context().scene.borrow();
+    if let Some(actor) = entity(&scene) {
+        scene.detach_script_hand_effects(&actor);
+    }
     Pal4FunctionState::Completed
 }
 

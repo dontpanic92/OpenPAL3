@@ -5735,7 +5735,10 @@ fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEnti
     find_model_node(entity, &|name| name.eq_ignore_ascii_case(target))
 }
 
-fn find_eft_socket(model: &ComRc<IEntity>, bind: &str) -> Option<ComRc<IEntity>> {
+pub(in crate::openpal4) fn find_eft_socket(
+    model: &ComRc<IEntity>,
+    bind: &str,
+) -> Option<ComRc<IEntity>> {
     if model.has_tag(PAL4_EFT_HOOK_MODEL_TAG) {
         return find_eft_atomic_hook(model, bind).map(|(_, entity)| entity);
     }

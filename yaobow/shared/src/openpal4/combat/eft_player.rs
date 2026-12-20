@@ -309,6 +309,7 @@ pub(super) enum EftRootPlacement {
         entity: ComRc<IEntity>,
         distance_clip: bool,
     },
+    ActorHook(ComRc<IEntity>),
 }
 
 pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
@@ -331,6 +332,7 @@ enum EftRootOrientation {
     Fixed(Mat44),
     Camera(Rc<Cell<Mat44>>),
     GobFrame(ComRc<IEntity>),
+    ActorHook(ComRc<IEntity>),
 }
 
 #[derive(Clone, Default)]
@@ -1712,6 +1714,27 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(in crate::openpal4) fn play_actor_hook_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        hook: ComRc<IEntity>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            Some(tag),
+            name,
+            GOB_EFFECT_LOCAL_OFFSET,
+            GOB_EFFECT_LOCAL_OFFSET,
+            true,
+            EftLifetime::Script(1),
+            EftRootPlacement::ActorHook(hook),
+            scene,
+            loader,
+        )
+    }
+
     fn play_internal(
         &mut self,
         tag: Option<&str>,
@@ -1729,8 +1752,13 @@ impl EftCombatPlayer {
         let Some((key, mut effect)) = loader.acquire_effect_script(effect_name) else {
             return false;
         };
-        if let EftRootPlacement::GobFrame { distance_clip, .. } = &placement {
-            let clip = if *distance_clip { 1.0 } else { 0.0 };
+        let clip_override = match &placement {
+            EftRootPlacement::GobFrame { distance_clip, .. } => Some(*distance_clip),
+            EftRootPlacement::ActorHook(_) => Some(false),
+            _ => None,
+        };
+        if let Some(distance_clip) = clip_override {
+            let clip = if distance_clip { 1.0 } else { 0.0 };
             if effect.distance_clip != clip {
                 Rc::make_mut(&mut effect).distance_clip = clip;
             }
@@ -1790,6 +1818,9 @@ impl EftCombatPlayer {
             }
             EftRootPlacement::GobFrame { entity, .. } => {
                 instance.root_orientation = Some(EftRootOrientation::GobFrame(entity));
+            }
+            EftRootPlacement::ActorHook(hook) => {
+                instance.root_orientation = Some(EftRootOrientation::ActorHook(hook));
             }
             _ => {}
         }
@@ -3225,11 +3256,18 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     let detached_frame = (inst.attachment_socket.is_some()
         || matches!(
             inst.root_orientation,
-            Some(EftRootOrientation::Camera(_) | EftRootOrientation::GobFrame(_))
+            Some(
+                EftRootOrientation::Camera(_)
+                    | EftRootOrientation::GobFrame(_)
+                    | EftRootOrientation::ActorHook(_)
+            )
         ))
     .then(|| root_effect_frame(inst));
     inst.attachment_socket = None;
-    if matches!(inst.root_orientation, Some(EftRootOrientation::GobFrame(_))) {
+    if matches!(
+        inst.root_orientation,
+        Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::ActorHook(_))
+    ) {
         inst.root_orientation = None;
     }
     let mut duration = 0.0_f32;
@@ -3422,6 +3460,12 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
                 .matrix();
         }
         Some(EftRootOrientation::GobFrame(owner)) => return gob_effect_frame(owner),
+        Some(EftRootOrientation::ActorHook(hook)) => {
+            return *hook
+                .world_transform()
+                .translate_local(&GOB_EFFECT_LOCAL_OFFSET)
+                .matrix();
+        }
         None => {
             let mut frame = Transform::new();
             frame.rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
@@ -3692,7 +3736,10 @@ fn update_instance_tasks(
             &inst.parent_scale,
         )),
         _ if parent_frame.is_none()
-            && matches!(inst.root_orientation, Some(EftRootOrientation::GobFrame(_))) =>
+            && matches!(
+                inst.root_orientation,
+                Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::ActorHook(_))
+            ) =>
         {
             Some(*Transform::new().set_position(&inst.anchor_pos).matrix())
         }
