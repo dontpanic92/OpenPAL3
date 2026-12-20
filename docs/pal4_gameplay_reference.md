@@ -8834,8 +8834,9 @@ The primary physical knockout follows that same cue: it starts the
 defeat pose and final-hit effect after the hit reaction, while simulation
 and reserve entry still run once, synchronously.
 `EndAttack` schedules the counter through the physical attack pipeline
-(`0x005643e6..0x00564591`). The counter summary adds the counter label;
-it does not restart that attack's animation or queue a second impact.
+(`0x005643e6..0x00564591`). Yaobow presents the counter label and starts
+its own strike only after the provoking strike and its combo finish;
+the counter summary does not independently replay an animation or impact.
 The combo continuation returns another `PhysicalAttack` task
 (`0x00563ee8..0x00563fda`, vtable `0x00846940`) rather than replacing the
 current animation. Yaobow queues consecutive strikes from the same

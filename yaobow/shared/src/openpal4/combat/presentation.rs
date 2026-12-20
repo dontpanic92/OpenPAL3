@@ -414,6 +414,8 @@ struct PhysicalStrike {
     attacker: CombatantId,
     target: CombatantId,
     owner: AmfEftOwner,
+    counter: bool,
+    after: Option<EftActionId>,
     cues: Vec<PendingHitCue>,
 }
 
@@ -1282,6 +1284,7 @@ impl CombatPresentation {
         let mut reflected_hp = Vec::new();
         let mut attack_knockouts = Vec::new();
         let mut impact_span = None;
+        let mut counter_span = None;
         for (index, ev) in events.iter().enumerate() {
             let impact_target = impact_span
                 .filter(|&(end, _)| index < end)
@@ -1348,6 +1351,9 @@ impl CombatPresentation {
                 } => {
                     let effective_target = protected_by.unwrap_or(*target);
                     let show_damage = attack_hp_target.take() == Some(effective_target);
+                    let counter_source = counter_span
+                        .filter(|&(end, source, _)| index < end && source == *attacker)
+                        .map(|(_, _, after)| after);
                     if let Some(protector) = *protected_by {
                         self.trigger_protect_dash(protector, *target);
                         // Native `ae_protect_action` (`pal4_dump.exe` `0x53f6a0..0x53f703`):
@@ -1450,12 +1456,20 @@ impl CombatPresentation {
                         attacker: *attacker,
                         target: effective_target,
                         owner,
+                        counter: counter_source.is_some(),
+                        after: counter_source.flatten(),
                         cues,
                     };
-                    if self.active_physical_strikes.contains_key(attacker) {
+                    if strike.after.is_some()
+                        || self.active_physical_strikes.contains_key(attacker)
+                        || self
+                            .queued_physical_strikes
+                            .iter()
+                            .any(|s| s.attacker == *attacker)
+                    {
                         self.queued_physical_strikes.push(strike);
                     } else {
-                        self.start_physical_strike(strike, false);
+                        self.start_physical_strike(strike, false, sim);
                     }
                 }
                 CombatEvent::TurnReady { .. } => {
@@ -1485,9 +1499,24 @@ impl CombatPresentation {
                     // The partner's QuickAttack is already presented by `AttackPerformed`.
                     self.joint_attack_hint_timer = 1.2;
                 }
-                CombatEvent::CounterAttack { attacker, .. } => {
-                    // `AttackPerformed` already owns the counter's clip and impact.
-                    self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
+                CombatEvent::CounterAttack {
+                    attacker,
+                    target,
+                    event_count,
+                    ..
+                } => {
+                    let end = index + 1 + (*event_count).min(events.len() - index - 1);
+                    if events[index + 1..end].iter().any(|event| {
+                        matches!(event, CombatEvent::AttackPerformed { attacker: source, .. } if source == attacker)
+                    }) {
+                        let after = self.queued_physical_strikes.iter().rev()
+                            .find(|strike| strike.attacker == *target)
+                            .map(|strike| strike.owner.slots)
+                            .or_else(|| self.active_physical_strikes.get(target).map(|(owner, _)| owner.slots));
+                        counter_span = Some((end, *attacker, after));
+                    } else {
+                        self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
+                    }
                 }
                 CombatEvent::MagicCast {
                     caster,
@@ -2603,7 +2632,7 @@ impl CombatPresentation {
         for cue in timed_out {
             revived |= self.fire_hit_cue(cue, sim);
         }
-        self.advance_physical_strikes();
+        self.advance_physical_strikes(sim);
         if revived {
             self.sync_status_effects(sim, &sim.catalog);
         }
@@ -2716,13 +2745,23 @@ impl CombatPresentation {
         }
     }
 
-    fn start_physical_strike(&mut self, strike: PhysicalStrike, in_place: bool) {
+    fn start_physical_strike(
+        &mut self,
+        strike: PhysicalStrike,
+        in_place: bool,
+        sim: &BattleSimulation,
+    ) {
         let PhysicalStrike {
             attacker,
             target,
             owner,
+            counter,
             mut cues,
+            ..
         } = strike;
+        if counter {
+            self.push_popup(attacker, "反击".to_string(), PopupKind::Counter, sim);
+        }
         let actor = self.actors.get(&attacker);
         let run_out = if actor.is_some_and(|actor| !actor.dead && !actor.fled) {
             let ranged = actor.is_some_and(|actor| actor.ranged_weapon);
@@ -2772,11 +2811,23 @@ impl CombatPresentation {
             .insert(attacker, (owner, target));
     }
 
-    fn advance_physical_strikes(&mut self) {
+    fn advance_physical_strikes(&mut self, sim: &BattleSimulation) {
         let mut ready = Vec::new();
         let mut handled = BTreeSet::new();
         for (index, strike) in self.queued_physical_strikes.iter().enumerate() {
             if !handled.insert(strike.attacker) {
+                continue;
+            }
+            if let Some(after) = strike.after
+                && (self
+                    .active_physical_strikes
+                    .values()
+                    .any(|(owner, _)| owner.slots == after)
+                    || self
+                        .queued_physical_strikes
+                        .iter()
+                        .any(|strike| strike.owner.slots == after))
+            {
                 continue;
             }
             let Some(&(owner, target)) = self.active_physical_strikes.get(&strike.attacker) else {
@@ -2798,7 +2849,7 @@ impl CombatPresentation {
         }
         for (offset, (index, in_place)) in ready.into_iter().enumerate() {
             let strike = self.queued_physical_strikes.remove(index - offset);
-            self.start_physical_strike(strike, in_place);
+            self.start_physical_strike(strike, in_place, sim);
         }
         let mut active = std::mem::take(&mut self.active_physical_strikes);
         active.retain(|attacker, (owner, _)| {
@@ -6139,6 +6190,7 @@ mod tests {
                 attacker: 1,
                 target: 2,
                 damage: 28,
+                event_count: 0,
             },
             CombatEvent::JointAttackTriggered {
                 leader: 0,
@@ -6624,6 +6676,7 @@ mod tests {
                 attacker: 0,
                 target: 1,
                 damage: 0,
+                event_count: 0,
             }],
             &sim,
             &sim.catalog,
@@ -6683,6 +6736,24 @@ mod tests {
                 reflect_damage: 0,
             });
         }
+        events.extend([
+            CombatEvent::CounterAttack {
+                attacker: 1,
+                target: 0,
+                damage: 0,
+                event_count: 1,
+            },
+            CombatEvent::AttackPerformed {
+                attacker: 1,
+                target: 0,
+                protected_by: None,
+                hit: false,
+                blocked: false,
+                crit: false,
+                damage: 0,
+                reflect_damage: 0,
+            },
+        ]);
         pres.on_events(&events, &sim, &sim.catalog);
         let first = pres.active_physical_strikes[&0].0.slots;
         let second = pres.queued_physical_strikes[0].owner.slots;
@@ -6722,7 +6793,9 @@ mod tests {
 
         pres.dispatch_amf_eft(slot, AmfEftCue::Stop);
         pres.update(0.0, false, &sim);
-        assert!(pres.queued_physical_strikes.is_empty());
+        assert_eq!(pres.queued_physical_strikes.len(), 1);
+        assert!(pres.actors[&1].lunge.is_none());
+        assert!(!pres.popups.iter().any(|popup| popup.text == "反击"));
         assert_eq!(pres.active_physical_strikes[&0].0.slots, second);
         let lunge = pres.actors[&0].lunge.as_ref().unwrap();
         assert_eq!(lunge.phase, LungePhase::ActionHold);
@@ -6733,6 +6806,19 @@ mod tests {
         pres.update(0.0, false, &sim);
         assert!(pres.popups.iter().any(|popup| popup.text == "-23"));
         assert!(pres.pending_hit_cues.is_empty());
+        assert!(pres.actors[&1].lunge.is_none());
+        assert!((0..80).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.actors[&1].lunge.is_some()
+        }));
+        assert!(pres.actors[&0].lunge.is_none());
+        assert_eq!(
+            pres.popups
+                .iter()
+                .filter(|popup| popup.text == "反击")
+                .count(),
+            1
+        );
     }
 
     #[test]

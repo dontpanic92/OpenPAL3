@@ -1802,11 +1802,15 @@ impl BattleSimulation {
                         _ => None,
                     })
                     .sum();
-                events.push(CombatEvent::CounterAttack {
-                    attacker: effective_target_id,
-                    target: attacker_id,
-                    damage: counter_damage,
-                });
+                events.insert(
+                    events_before,
+                    CombatEvent::CounterAttack {
+                        attacker: effective_target_id,
+                        target: attacker_id,
+                        damage: counter_damage,
+                        event_count: events.len() - events_before,
+                    },
+                );
             }
         }
 
@@ -5564,17 +5568,28 @@ mod tests {
         let e2_hp_before = sim.combatant(2).unwrap().hp;
         events.clear();
         sim.resolve_basic_attack(2, 1, &mut events).unwrap();
-        assert!(
-            events.iter().any(|e| matches!(
-                e,
+        let (start, event_count) = events
+            .iter()
+            .enumerate()
+            .find_map(|(index, event)| match event {
                 CombatEvent::CounterAttack {
                     attacker: 1,
                     target: 2,
                     damage: 0,
-                }
-            )),
-            "counterattack against ImmunePhysical attacker must deal 0 damage via full pipeline"
-        );
+                    event_count,
+                } => Some((index + 1, *event_count)),
+                _ => None,
+            })
+            .expect("counterattack against ImmunePhysical attacker must deal 0 damage");
+        assert!(events[start..start + event_count].iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                attacker: 1,
+                target: 2,
+                damage: 0,
+                ..
+            }
+        )));
         assert_eq!(sim.combatant(2).unwrap().hp, e2_hp_before);
 
         // 5. Enemy AI avoids targeting Concealed player (`0x57f148..0x57fbee`).

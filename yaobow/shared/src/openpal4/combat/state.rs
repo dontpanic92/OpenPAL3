@@ -874,6 +874,8 @@ pub enum CombatEvent {
         attacker: CombatantId,
         target: CombatantId,
         damage: i32,
+        /// The next `event_count` events belong to this counter.
+        event_count: usize,
     },
     MagicCast {
         caster: CombatantId,
