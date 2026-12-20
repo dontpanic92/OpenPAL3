@@ -11502,6 +11502,11 @@ The native parser enumerates only `Object` children of `ObjectList` and
 only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
 same-tag sibling at `0x005f5110`). Other nodes do not allocate object
 slots or consume a position in the parallel task parameter list.
+Cold preparation refuses an empty authored `ObjectList` or `TaskList`
+(`0x0062947f..0x006294c1`), after the camera-permission sample at
+`0x00629814..0x0062985e`, but before constructing objects. The runtime
+checks the authored rows, not the filtered task list; omitting dummy
+tasks does not turn a nonempty authored list into a cold-prepare error.
 Named and embedded playback both enforce these requirements. Combat
 checks the named root before caching the definition. A wrong-tag
 script does not register an active root or fall through to a casing

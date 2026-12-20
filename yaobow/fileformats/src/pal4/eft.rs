@@ -17,6 +17,9 @@ pub struct EftEffect {
     pub objects: Vec<EftObject>,
     pub tasks: Vec<EftTask>,
     pub targets: Vec<EftTarget>,
+    /// Cold preparation checks authored rows before omitting dummy tasks.
+    #[serde(skip)]
+    pub missing_authored_list: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1138,7 +1141,8 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         .unwrap_or_default();
 
     // ObjectId binds by exact Attr_Label, not OxnList position.
-    let objects: Vec<EftObject> = if let Some(obj_list) = root.get_child_by_name("ObjectList") {
+    let object_list = root.get_child_by_name("ObjectList");
+    let objects: Vec<EftObject> = if let Some(obj_list) = object_list {
         obj_list
             .children
             .iter()
@@ -1159,11 +1163,19 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         oxn_objects.iter().map(|o| decode_oxn_object(o)).collect()
     };
 
+    let task_list = root.get_child_by_name("TaskList");
+    let missing_authored_list = if object_list.is_none() || objects.is_empty() {
+        Some("ObjectList")
+    } else if !task_list.is_some_and(|list| list.children.iter().any(|entry| entry.name == "TASK"))
+    {
+        Some("TaskList")
+    } else {
+        None
+    };
     let mut tasks = Vec::new();
-    if let (Some(task_list), Some(param_list)) = (
-        root.get_child_by_name("TaskList"),
-        root.get_child_by_name("TaskParamList"),
-    ) {
+    if let (Some(task_list), Some(param_list)) =
+        (task_list, root.get_child_by_name("TaskParamList"))
+    {
         let mut previous_timing = None;
         let task_entries = task_list
             .children
@@ -1224,6 +1236,7 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         objects,
         tasks,
         targets,
+        missing_authored_list,
     }
 }
 

@@ -1717,6 +1717,10 @@ impl EftCombatPlayer {
         // Native effect preparation samples before building the runtime objects.
         let camera_allowed =
             sample_camera_permission(effect.camera_start, &mut loader.crt_random().state());
+        if let Some(list) = effect.missing_authored_list {
+            log::warn!("PAL4 EFT cannot prepare without authored {list} entries");
+            return None;
+        }
         let mut runtimes = Vec::with_capacity(effect.objects.len());
         for (idx, obj) in effect.objects.iter().enumerate() {
             if !reuse_emitters && matches!(obj.kind, EftObjectKind::Particle(_)) {
@@ -7191,6 +7195,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let mut player = EftCombatPlayer::new();
@@ -7546,6 +7551,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let mut player = EftCombatPlayer::new();
@@ -7648,6 +7654,7 @@ mod tests {
                     })
                     .collect(),
                 targets: vec![],
+                ..Default::default()
             })
         };
         let mut player = EftCombatPlayer::new();
@@ -7741,6 +7748,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let mut player = EftCombatPlayer::new();
@@ -8183,6 +8191,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let mut player = EftCombatPlayer::new();
@@ -8310,6 +8319,7 @@ mod tests {
             objects: vec![],
             tasks: vec![],
             targets: vec![],
+            ..Default::default()
         });
         let mut player = EftCombatPlayer::new();
         player.active.push(ActiveEftInstance {
@@ -9222,6 +9232,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let mut player = EftCombatPlayer::new();
@@ -9349,6 +9360,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let mut player = EftCombatPlayer::new();
@@ -9928,6 +9940,7 @@ mod tests {
                 kind: EftTaskKind::ShowObj,
             }],
             targets: vec![],
+            ..Default::default()
         };
 
         let parent_effect = Rc::new(EftEffect {
@@ -9980,6 +9993,7 @@ mod tests {
                 },
             ],
             targets: vec![],
+            ..Default::default()
         });
 
         let sub_instance = ActiveEftInstance {
@@ -13497,6 +13511,44 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn named_effect_requires_authored_object_and_task_lists() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use mini_fs::{MiniFs, RamFs};
+        use radiance::{comdef::ISceneExt, scene::CoreScene};
+
+        let script = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script/TX2.eft");
+        let bytes = std::fs::read(script).unwrap();
+        let mut files = RamFs::new();
+        for (script, list) in [
+            ("no_objects.eft", b"ObjectList".as_slice()),
+            ("no_tasks.eft", b"TaskList".as_slice()),
+        ] {
+            let mut modified = bytes.clone();
+            let offset = modified
+                .windows(list.len())
+                .position(|name| name == list)
+                .unwrap();
+            modified[offset] = modified[offset].to_ascii_lowercase();
+            files.touch(script, modified);
+        }
+        let loader =
+            eft_fixture_loader(MiniFs::new(false).mount("/gamedata/effect/Effect/script", files));
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        for name in ["no_objects", "no_tasks"] {
+            assert!(
+                !player.play_non_blocking(name, origin, origin, &scene, &loader),
+                "{name}"
+            );
+            assert_eq!(player.active_count(), 0);
+            assert!(scene.root_entities().is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn named_effect_lookup_preserves_subpaths_suffixes_and_cache_separators() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
@@ -13651,6 +13703,7 @@ mod tests {
             objects: vec![object.clone()],
             tasks: vec![task.clone()],
             targets: vec![],
+            ..Default::default()
         });
         let scene = CoreScene::create();
         let anchor = Vec3::new(10.0, 0.0, 0.0);
@@ -13931,6 +13984,7 @@ mod tests {
                 }],
                 tasks: vec![],
                 targets: vec![],
+                ..Default::default()
             });
             player
                 .build_instance(
