@@ -6043,9 +6043,12 @@ catalog; the mechanism loader (`0x0059320b`–`0x00593212`) and script
 lookup (`0x005e39c9`–`0x005e39d0`) both use the same singleton
 (`0x00524a00`). The catalog is not restored when Task 11 completes.
 
-The task starts on the first simulation scan, even at zero delta: its
+Task 11 starts on the first GOB scan, even at zero delta: its
 predecessor-free wait mode 1 compares the clock and zero wait inclusively
-(`0x005ebeb5`–`0x005ebed3`). The startup scan does not advance interpolation.
+(`0x005ebeb5`–`0x005ebed3`). It appends and arms the child shot
+(`0x005932b9`, `0x005932ec`) without starting it. The next shared camera
+scan starts that shot without consuming interpolation time (`0x005ec132`
+–`0x005ec154`); interpolation first advances on the scan after that.
 Reaching the endpoint leaves the playback queue busy until a distinct scan
 recognizes the finished shot (`0x005ec0f2`, `0x005ec175`); Task 11 then
 observes completion on the GOB pass of that same frame, including at zero

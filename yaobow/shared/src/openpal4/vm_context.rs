@@ -304,17 +304,14 @@ impl ScriptVm<Pal4VmContext> {
     pub(crate) fn update_world(&mut self, delta_sec: f32, task_dt: f32, script_present: bool) {
         let _timer = radiance::perf::timer("pal4.app_context.update_total_ns");
         let app = self.vm_context_mut();
-        let standalone_camera = app.object_camera.is_some();
-        if standalone_camera {
-            // Task 11 polls the shared queue during the later, ordered GOB pass.
-            app.tick_camera_run(delta_sec);
-        }
+        // The adventure callback scans shared playback before the ordered GOB pass.
+        app.tick_camera_run(delta_sec);
         let world_dt = app.begin_world_update(delta_sec);
         if let Some(world_dt) = world_dt {
             self.tick_world_gobs(world_dt, delta_sec, task_dt, script_present);
         }
         let app = self.vm_context_mut();
-        app.finish_world_update(delta_sec, world_dt.is_some(), standalone_camera);
+        app.finish_world_update(delta_sec, world_dt.is_some());
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
     }
@@ -422,7 +419,7 @@ impl Pal4VmContext {
         Some(notice_dt)
     }
 
-    fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool, camera_scanned: bool) {
+    fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool) {
         if advance_world {
             self.tick_traversal_controller(delta_sec);
             self.scene.borrow().carry_platform_rider();
@@ -448,18 +445,7 @@ impl Pal4VmContext {
         // Motion / rotation tweens are ticked by `OpenPAL4Director::update`
         // (it owns the authoritative `Rc<RefCell<_>>` cells and can call
         // back into `Pal4VmContext` for the `*_play_animation` completion
-        // hooks). Camera runs and UV animations stay on real time so
-        // visuals don't go pathological if a fast-forwarded scene is
-        // paused partway through (the planner can still see the visual
-        // state in `/v1/screenshot`).
-        if !camera_scanned
-            && self
-                .object_camera
-                .as_ref()
-                .is_none_or(|task| task.generation.is_none())
-        {
-            self.tick_camera_run(delta_sec);
-        }
+        // hooks).
         self.tick_camera_quake(delta_sec);
     }
 
@@ -2319,8 +2305,6 @@ impl Pal4VmContext {
             owner: entity.clone(),
             active,
             input,
-            target,
-            duration,
             auto_seek: program.auto_seek,
             pending_catalog: Some(data),
             generation: None,
@@ -2391,18 +2375,12 @@ impl Pal4VmContext {
             self.object_camera = Some(task);
             return;
         }
-        let Some(run) = self.orbit_camera_run(task.target, task.duration) else {
+        let Some(catalog) = task.pending_catalog.take() else {
             return;
         };
-        if let Some(catalog) = task.pending_catalog.take() {
-            self.camera_data = Some(catalog);
-        }
-        self.replace_camera_run(Some(run));
-        self.camera_queue = Some(CameraQueue {
-            pending: Default::default(),
-            elapsed: 0.,
-            phase: CameraQueuePhase::Playing,
-        });
+        self.camera_data = Some(catalog);
+        self.replace_camera_run(None);
+        self.camera_queue = Some(CameraQueue::new([0].into()));
         task.generation = Some(self.camera_run_generation);
         task.input.set(true);
         {
@@ -2522,6 +2500,19 @@ impl Pal4VmContext {
     fn start_camera_record(&mut self, index: usize) {
         let camera_data = &self.camera_data.as_ref().unwrap().entries()[index];
         let name = String::from_utf8_lossy(camera_data.name_bytes());
+        if self
+            .object_camera
+            .as_ref()
+            .is_some_and(|task| task.generation == Some(self.camera_run_generation))
+        {
+            self.camera_run = camera_data
+                .orbit_target()
+                .and_then(|target| self.orbit_camera_run(target, camera_data.duration()));
+            if self.camera_run.is_none() {
+                log::warn!("PAL4 object camera '{name}' could not start its orbit");
+            }
+            return;
+        }
         if camera_data.is_instant() {
             let Some(pose) = camera_data.instant_pose() else {
                 log::warn!("Camera data '{}' has an invalid instant pose", name);
@@ -2824,8 +2815,6 @@ struct ObjectCameraTask {
     owner: ComRc<IEntity>,
     active: Rc<Cell<bool>>,
     input: Rc<Cell<bool>>,
-    target: fileformats::pal4::cam::CameraOrbitTarget,
-    duration: f32,
     auto_seek: bool,
     pending_catalog: Option<CameraDataFile>,
     generation: Option<u64>,
@@ -3984,7 +3973,15 @@ mod tests {
             assert!(ctx.object_camera.as_ref().unwrap().auto_seek);
             assert!(ctx.session.borrow().camera_input_blocked());
             assert!(!ctx.session.borrow().camera_collide_enabled());
+            assert!(ctx.camera_run.is_none());
+            assert!(ctx.camera_running());
+            let pose = *ctx.camera_transform().unwrap().matrix();
+            ctx = scan(ctx, 0.125);
             assert_eq!(ctx.camera_run.as_ref().unwrap().elapsed, 0.);
+            assert_eq!(
+                ctx.camera_transform().unwrap().matrix().floats(),
+                pose.floats()
+            );
             assert!(!ctx.start_camera_run(&name));
             assert!(if circle {
                 ctx.start_camera_circle()
@@ -4029,6 +4026,8 @@ mod tests {
             ctx.session
                 .borrow()
                 .set_camera_collide_enabled(!saved_collision);
+            ctx = scan(ctx, 0.);
+            assert_eq!(ctx.camera_run.as_ref().unwrap().elapsed, 0.);
             ctx = scan(ctx, 10.);
             assert!(ctx.camera_run.is_none());
             assert!(ctx.camera_running() && ctx.object_camera_running());
@@ -4107,6 +4106,9 @@ mod tests {
         assert!(vm.task_script_running(&module, &function));
         ctx = vm.vm_context;
 
+        ctx = scan(ctx, 10.);
+        assert_eq!(ctx.camera_run.as_ref().unwrap().elapsed, 0.);
+        assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 8);
         ctx = scan(ctx, 10.);
         assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 8);
         ctx = scan(ctx, 0.);
@@ -5034,7 +5036,6 @@ mod tests {
     fn object_camera_input_ownership_does_not_clear_script_locks_or_replacement_owners() {
         use super::{Cell, ObjectCameraTask, Rc};
         use crate::openpal4::session::Pal4Session;
-        use fileformats::pal4::cam::CameraOrbitTarget;
         use radiance::scene::CoreEntity;
         let mut session = Pal4Session::new();
         session.state_mut().set_player_locked(true);
@@ -5044,13 +5045,6 @@ mod tests {
             owner: CoreEntity::create("camera".into(), true),
             active: Rc::new(Cell::new(true)),
             input: Rc::new(Cell::new(true)),
-            target: CameraOrbitTarget {
-                look_at: [0.; 3],
-                cached_eye: [1.; 3],
-                cached_look_at: [0.; 3],
-                distance: 1.,
-            },
-            duration: 2.,
             auto_seek: true,
             pending_catalog: None,
             generation: None,
