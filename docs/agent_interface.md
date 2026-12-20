@@ -527,7 +527,9 @@ presentation includes ordinary world encounters in both titles and title-specifi
 PAL3A combat artwork. Shipped CPU round trips verify encounter polling, battle
 completion and adventure scene/BGM restoration; full role pose and playback
 are preserved across those round trips. Unsupported effects still stop or skip
-explicitly according to their existing contracts, rather than being fabricated.
+explicitly according to their existing contracts, rather than being fabricated;
+unknown kinds now log the effect ID. All authored PAL3/PAL3A effect kinds
+prepare successfully, including particles and models; fog remains gated.
 
 Both titles now use the registered SCE scheduler; the legacy procedure-stack
 path has been removed. Native opcode decoding, local defaults, condition state,
@@ -2995,12 +2997,18 @@ and items from `StealPool` with immediate `PersistentState` inventory sync),
 (`0x4f26d3`/`0x4ecb9b..0x4ecc3a`: arms 4-turn HP drain `+0x56e`/`+0x56f` dealing
 5%/10%/15%/0% of target max HP per accepted turn and healing slot 3 by `-delta`),
 and prerequisites `0, 1, 2, 9, 10, 16` (HP/Qi/MP/Level/Money/Item `0x17e1` with
-immediate inventory sync); prerequisites `3..=8` remain cleanly gated. Verified with
+immediate inventory sync). Prerequisites `3..=8` are now admitted by the UI and
+command path: `3/4` use effective attack/defense, `5` checks favor and deducts it
+with the native role exclusions, `6` checks `+0x2c0` experience and deducts
+`+0x2c4` battle experience, `7/8` check effective speed/luck and deduct from
+the raw stat (speed updates initiative). `11..=15` remain native no-ops.
+Verified with
 portable unit tests
 `special_skills_and_prerequisites_match_native_hooks`,
 `skill_command_emits_skill_ready_deducts_qi_and_cancels_when_source_disabled`, and
 `skill_list_to_command_execution_and_cancel_roundtrip` across both full PAL3/PAL3A
-portable combat suites.
+portable combat suites, plus `skill_prerequisites_admit_effective_stats_and_apply_native_costs`
+and `skill_prerequisite_favor_cost_honors_title_exclusions_and_clamps`.
 
 **Protect (`援护`) melee interception and favor persistence (clean-room verified):**
 Disassembly of `0x4eed60` (`CanProtectRole`), `0x4feb3f..0x4fec9c`, `0x4eee60`

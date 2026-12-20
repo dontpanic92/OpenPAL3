@@ -289,11 +289,18 @@ impl EffectRuntime {
         let plan = self
             .plans
             .entry(effect_id)
-            .or_insert_with(|| EffectPlan::prepare(&self.catalog, effect_id).map(std::rc::Rc::new));
+            .or_insert_with(|| {
+                let result = EffectPlan::prepare(&self.catalog, effect_id).map(std::rc::Rc::new);
+                if matches!(
+                    result,
+                    Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+                ) {
+                    log::warn!("Skipping combat effect {effect_id}: unsupported effect kind");
+                }
+                result
+            });
         let plan = match plan {
             Ok(plan) => plan.clone(),
-            // Unsupported effect kinds (particles, meshes, etc.) stay gated
-            // rather than fabricating output or blocking casting.
             Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => return Ok(None),
             Err(error) => bail!("Invalid spell effect {effect_id}: {error:?}"),
         };

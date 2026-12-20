@@ -169,6 +169,7 @@ impl BattleSetup {
                 stats.attributes(role as i32, data).unwrap(),
                 character.current(),
             );
+            actor.experience = character.experience();
             // Native 0x4ed3d8..0x4ed40e: copy persistent party poisons directly into battle flags.
             for (index, &value) in character.poisons().iter().enumerate() {
                 actor.poison.active[index] = value != 0;
@@ -386,6 +387,7 @@ pub(crate) fn build_enemy_actor(
         Resources { hp, qi, mp },
     );
     actor.normal_attack = definition.normal_attack;
+    actor.experience = definition.experience;
     actor.role_id = Some(id);
     actor.is_boss = definition.model.starts_with(['B', 'b']);
     actor.qi_gain = definition.qi_gain;
@@ -441,6 +443,7 @@ mod tests {
             }],
         );
         let mut state = PersistentState::new("OpenPAL3".into());
+        assert!(state.stats_mut().add_experience(0, 17));
         for role in 0..5 {
             for slot in 0..6 {
                 state.stats_mut().set_equipment(role, slot, None, &data);
@@ -457,6 +460,7 @@ mod tests {
             0,
         )
         .unwrap();
+        assert_eq!(setup.battle.actor(0).unwrap().experience, 17);
         let mut commands = BattleCommands::new(setup.battle);
         assert_eq!(commands.battle().unsupported_attack_redirect(0), Some(508));
         // No opponent is admitted by this setup; the catalog must not bypass

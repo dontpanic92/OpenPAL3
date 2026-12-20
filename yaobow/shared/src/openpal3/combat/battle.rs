@@ -59,6 +59,10 @@ pub struct PhysicalActor {
     pub money_bonus_percent: f32,
     pub extra_drop: u32,
     pub level: i32,
+    /// Native `0x4f7200` prerequisite 6 reads `+0x2c0`.
+    pub experience: i32,
+    /// Native `0x4f29c5` subtracts prerequisite 6 from `+0x2c4`, not `+0x2c0`.
+    pub battle_experience: i32,
     pub attributes: Attributes,
     pub vitals: CombatVitals,
     pub normal_attack: u32,
@@ -155,6 +159,7 @@ impl PhysicalActor {
         actor.role_id = self.role_id;
         actor.is_boss = self.is_boss;
         actor.turn_escape_chance = self.turn_escape_chance;
+        actor.experience = self.experience;
         actor.normal_attack = self.normal_attack;
         actor.qi_gain = self.qi_gain;
         actor.poison_immune = self.poison_immune;
@@ -430,6 +435,8 @@ impl PhysicalActor {
             money_bonus_percent: 0.0,
             extra_drop: 0,
             level,
+            experience: 0,
+            battle_experience: 0,
             attributes,
             vitals: CombatVitals::new(
                 Resources {
@@ -2782,6 +2789,36 @@ impl BattleState {
                     return Err(SpellError::InsufficientMp);
                 }
             }
+            3 => {
+                if self.effective_attack_for_slot(source) < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            4 => {
+                if self.effective_defense_for_slot(source) < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            5 => {
+                if caster.favor < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            6 => {
+                if caster.experience < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            7 => {
+                if caster.effective_speed() < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
+            8 => {
+                if caster.effective_luck() < def.prerequisite_value {
+                    return Err(SpellError::InsufficientMp);
+                }
+            }
             9 => {
                 if caster.level < def.prerequisite_value {
                     return Err(SpellError::InsufficientMp);
@@ -3299,6 +3336,30 @@ impl BattleState {
             }
         }
         match def.prerequisite {
+            5 if self.game != crate::GameType::PAL3A && source == 4
+                || self.game == crate::GameType::PAL3A && matches!(source, 3 | 4) => {}
+            5 => {
+                let actor = self.actors[source].as_mut().unwrap();
+                let before = actor.favor;
+                actor.favor = actor.favor.wrapping_sub(def.prerequisite_value).clamp(0, 999);
+                self.favor_deltas[source] =
+                    self.favor_deltas[source].wrapping_add(actor.favor.wrapping_sub(before));
+            }
+            6 => {
+                let actor = self.actors[source].as_mut().unwrap();
+                actor.battle_experience =
+                    actor.battle_experience.wrapping_sub(def.prerequisite_value);
+            }
+            7 => {
+                let actor = self.actors[source].as_mut().unwrap();
+                actor.attributes.speed = actor.attributes.speed.wrapping_sub(def.prerequisite_value);
+                let speed = actor.effective_speed();
+                self.timeline.update_speed(source, speed);
+            }
+            8 => {
+                let actor = self.actors[source].as_mut().unwrap();
+                actor.attributes.luck = actor.attributes.luck.wrapping_sub(def.prerequisite_value);
+            }
             10 => {
                 let is_money_heal = (self.game != crate::GameType::PAL3A && def.id == 0x1006)
                     || (self.game == crate::GameType::PAL3A && def.id == 0x100a);

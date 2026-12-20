@@ -25,6 +25,140 @@ fn actor() -> PhysicalActor {
 }
 
 #[test]
+fn skill_prerequisites_admit_effective_stats_and_apply_native_costs() {
+    use crate::openpal3::states::magic::MagicState;
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    for prerequisite in 3..=8 {
+        let mut skill = MagicDefinition {
+            id: 5000 + prerequisite as u32,
+            kind: 0,
+            target_mode: 3,
+            usable_by: [true; 5],
+            prerequisite,
+            prerequisite_value: 25,
+            ..Default::default()
+        };
+        skill.resource_amounts[0] = -1;
+        let data = crate::openpal3::loaders::stats::test_data_with_magic(&[skill.clone()]);
+        let mut magic = MagicState::default();
+        assert!(magic.learn(1, skill.id, &data));
+        let mut actors = std::array::from_fn(|_| None);
+        let mut source = actor();
+        source.attributes.attack = 20;
+        source.attributes.defense = 20;
+        source.attributes.speed = 20;
+        source.attributes.luck = 20;
+        source.stat_modifiers.active = [true, false, true, false, true, false, true, false];
+        source.favor = 25;
+        source.experience = 25;
+        source.battle_experience = 100;
+        actors[1] = Some(source);
+        actors[5] = Some(actor());
+        let mut battle =
+            BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
+        assert!(super::super::spell_selection::skill_row_enabled(
+            &battle,
+            1,
+            &skill,
+            None
+        ));
+        assert_eq!(
+            battle.validate_player_skill(1, skill.id, SpellTargets::Single(5), None, &data),
+            Ok(vec![5])
+        );
+        let before = *battle.rng();
+        let mut unavailable = skill.clone();
+        unavailable.prerequisite_value = 26;
+        assert!(!super::super::spell_selection::skill_row_enabled(
+            &battle,
+            1,
+            &unavailable,
+            None
+        ));
+        let data_high = crate::openpal3::loaders::stats::test_data_with_magic(&[unavailable.clone()]);
+        assert_eq!(
+            battle.resolve_player_skill(1, unavailable.id, SpellTargets::Single(5), None, &data_high),
+            Err(SpellError::InsufficientMp)
+        );
+        assert_eq!(*battle.rng(), before);
+        assert_eq!(battle.actor(1).unwrap().favor, 25);
+        assert_eq!(battle.actor(1).unwrap().battle_experience, 100);
+        battle
+            .resolve_player_skill(1, skill.id, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        let source = battle.actor(1).unwrap();
+        match prerequisite {
+            3 | 4 => {
+                assert_eq!(source.attributes.attack, 20);
+                assert_eq!(source.attributes.defense, 20);
+            }
+            5 => {
+                assert_eq!(source.favor, 0);
+                assert_eq!(battle.favor_delta(1), -25);
+            }
+            6 => {
+                assert_eq!(source.experience, 25);
+                assert_eq!(source.battle_experience, 75);
+            }
+            7 => {
+                assert_eq!(source.attributes.speed, -5);
+                assert_eq!(source.effective_speed(), -6);
+                assert_eq!(battle.timeline().meter(1).unwrap().ready_rate, 246);
+            }
+            8 => assert_eq!(source.attributes.luck, -5),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn skill_prerequisite_favor_cost_honors_title_exclusions_and_clamps() {
+    use crate::openpal3::states::magic::MagicState;
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    let mut skill = MagicDefinition {
+        id: 5005,
+        kind: 0,
+        target_mode: 3,
+        usable_by: [true; 5],
+        prerequisite: 5,
+        prerequisite_value: 10,
+        ..Default::default()
+    };
+    skill.resource_amounts[0] = -1;
+    let data = crate::openpal3::loaders::stats::test_data_with_magic(&[skill]);
+    for (game, source, excluded) in [
+        (crate::GameType::PAL3, 4, true),
+        (crate::GameType::PAL3A, 3, true),
+        (crate::GameType::PAL3A, 4, true),
+        (crate::GameType::PAL3, 3, false),
+        (crate::GameType::PAL3A, 1, false),
+    ] {
+        let mut magic = MagicState::default();
+        assert!(magic.learn(source as i32, 5005, &data));
+        let mut actors = std::array::from_fn(|_| None);
+        let mut caster = actor();
+        caster.favor = 3;
+        actors[source] = Some(caster);
+        actors[5] = Some(actor());
+        let mut battle =
+            BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
+        battle.set_game(game);
+        assert_eq!(
+            battle.validate_player_skill(source, 5005, SpellTargets::Single(5), None, &data),
+            Err(SpellError::InsufficientMp)
+        );
+        battle.actors[source].as_mut().unwrap().favor = 10;
+        battle
+            .resolve_player_skill(source, 5005, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        assert_eq!(battle.actor(source).unwrap().favor, if excluded { 10 } else { 0 });
+        assert_eq!(battle.favor_delta(source), if excluded { 0 } else { -10 });
+    }
+}
+
+#[test]
 fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_conditions() {
     use fileformats::pal3::gdb::CombinedActionDefinition;
     let rule = CombinedActionDefinition {

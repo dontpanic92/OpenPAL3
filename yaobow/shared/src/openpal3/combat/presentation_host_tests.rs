@@ -10529,6 +10529,10 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         supported > 0 && probe_effects.len() == 4,
         "shipped PAL3A catalog must prepare Quad, Particle, Cylinder, and Model effects (supported={supported}, unsupported={unsupported}, found={probe_effects:?}, particle_err={particle_err:?})"
     );
+    assert_eq!(
+        unsupported, 0,
+        "shipped PAL3A effect kinds must not be silently skipped"
+    );
 
     let data = assets.stats_data();
     let enemy_id = (1000u32..10000)
