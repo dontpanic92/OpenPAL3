@@ -12279,6 +12279,13 @@ checks that first node's tag against `Effect` case-insensitively
 (`0x006288d4..0x006288f1`); it does not search for a sibling with the
 right tag. The decoder uses the same admission rule.
 
+The clump loader opens and decodes each admitted model independently
+(`0x0066514b` → `0x006612b0`, including the open and decode calls at
+`0x00661350` and `0x00661376` in both builds). It has no four-instance
+per-file limit. Combat reuses idle clump slots, but now loads another
+model if every existing slot is busy, rather than playing a meshless
+copy after the fourth overlap.
+
 Validation passes 142 combat/object-blend tests, 13 EFT decoder/corpus
 tests covering all 499 files, five combat E2E tests, the game build and
 targeted format/whitespace checks. Dummy flags absent, negative, zero

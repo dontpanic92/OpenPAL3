@@ -1720,13 +1720,12 @@ impl EftCombatPlayer {
             let (clump_entity, acquired_clump_slot) = match &obj.kind {
                 EftObjectKind::Clump(c) if !c.dummy => {
                     match self.acquire_clump(&c.file_name, scene, loader, false) {
-                        Ok(Some((e, k, i))) => (Some(e), Some((k, i))),
-                        Err(()) => {
+                        Some((e, k, i)) => (Some(e), Some((k, i))),
+                        None => {
                             log::warn!("PAL4 EFT could not load required clump {}", c.file_name);
                             self.release_objects(runtimes);
                             return None;
                         }
-                        Ok(None) => (None, None),
                     }
                 }
                 _ => (None, None),
@@ -2076,7 +2075,7 @@ impl EftCombatPlayer {
                 && clump_color.is_some()
             {
                 for _ in 0..rump_capacity() {
-                    let Ok(Some((entity, key, slot))) =
+                    let Some((entity, key, slot)) =
                         self.acquire_clump(&c.file_name, scene, loader, true)
                     else {
                         break;
@@ -2631,10 +2630,10 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
         afterimage: bool,
-    ) -> Result<Option<(ComRc<IEntity>, String, usize)>, ()> {
+    ) -> Option<(ComRc<IEntity>, String, usize)> {
         let key = file_name.trim().to_ascii_uppercase();
         if key.is_empty() {
-            return Err(());
+            return None;
         }
         let pools = if afterimage {
             &mut self.rump_clump_pool
@@ -2646,19 +2645,16 @@ impl EftCombatPlayer {
             pool.iter_mut().enumerate().find(|(_, (_, used))| !*used)
         {
             *in_use = true;
-            return Ok(Some((entity.clone(), key, idx)));
+            return Some((entity.clone(), key, idx));
         }
-        if !afterimage && pool.len() >= 4 {
-            return Ok(None);
-        }
-        let entity = loader.load_effect_clump_rel(file_name).ok_or(())?;
+        let entity = loader.load_effect_clump_rel(file_name)?;
         entity.set_visible(false);
         // Register model draws even if the scene defers adding the entity.
         entity.load();
         scene.add_entity(entity.clone());
         let idx = pool.len();
         pool.push((entity.clone(), true));
-        Ok(Some((entity, key, idx)))
+        Some((entity, key, idx))
     }
 
     fn release_instance(&mut self, mut inst: ActiveEftInstance) {
@@ -13367,6 +13363,55 @@ mod tests {
             .and_then(|c| c.query_interface::<IStaticMeshComponent>())
             .and_then(|c| c.inner::<StaticMeshComponent>().color_override())
             .or_else(|| entity.children().iter().find_map(mesh_tint))
+    }
+
+    #[test]
+    #[ignore = "requires original SJ.dff; set PAL4_ASSET_ROOT"]
+    fn overlapping_effects_each_get_a_required_clump_beyond_four_instances() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::pal4::eft::{EftClump, EftObject};
+        use radiance::scene::CoreScene;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let key = "HY\\SJ\\SJ";
+        player.cache.insert(
+            "CLUMP".into(),
+            Some(Rc::new(EftEffect {
+                camera_start: 1.0,
+                objects: vec![EftObject {
+                    label: String::new(),
+                    kind: EftObjectKind::Clump(EftClump {
+                        file_name: key.into(),
+                        ..Default::default()
+                    }),
+                }],
+                ..Default::default()
+            })),
+        );
+        let origin = Vec3::new_zeros();
+        let play = |player: &mut EftCombatPlayer, tag| {
+            player.play_owner_managed_tagged(tag, "CLUMP", origin, origin, &scene, &loader)
+        };
+        for (index, tag) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            assert!(play(&mut player, tag));
+            let object = &player.active[index].objects[0];
+            assert!(object.entity.is_some());
+            assert_eq!(object.clump_slot.as_ref().unwrap().1, index);
+        }
+        player.release_group();
+        assert!(play(&mut player, "replay"));
+        assert_eq!(player.clump_pool[key].len(), 5);
+        assert_eq!(
+            player.active[0].objects[0].clump_slot.as_ref().unwrap().1,
+            0
+        );
     }
 
     #[test]
