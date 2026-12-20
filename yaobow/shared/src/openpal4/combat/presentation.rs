@@ -1403,7 +1403,7 @@ impl CombatPresentation {
                         .map(|c| c.id)
                         .collect();
                     for eid in enemy_ids {
-                        self.play_authored_eft("EFF7", eid, Some(eid));
+                        self.play_actor_position_eft("EFF7", eid);
                     }
                     self.show_action_banner(
                         format!("连战 {}/{}", wave_index, total_waves),
@@ -1417,7 +1417,7 @@ impl CombatPresentation {
                             .or_else(|| sim.defeated_monsters.iter().find(|c| c.id == *spawned_id)),
                     );
                     // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a reserve monster joins.
-                    self.play_authored_eft("EFF7", *spawned_id, Some(*spawned_id));
+                    self.play_actor_position_eft("EFF7", *spawned_id);
                 }
                 CombatEvent::PhysicalStrikeStarted {
                     attacker,
@@ -2199,14 +2199,7 @@ impl CombatPresentation {
                         v.fled = true;
                         v.death_hide_timer = 1.0;
                         // ae_fleed starts EFF6 at the live model position and discards its handle.
-                        let anchor = v.active_model().0.transform().borrow().position();
-                        self.eft_player.play_non_blocking(
-                            "EFF6",
-                            anchor,
-                            anchor,
-                            &self.scene,
-                            &self.loader,
-                        );
+                        self.play_actor_position_eft("EFF6", *actor);
                     }
                     // Native `ae_fleeing` (`0x53f710`: `GameString[259]`) & `ae_flee_fail`
                     // (`0x53f790`: `GameString[269]`): hide `Combathint2Window` and display
@@ -2227,7 +2220,7 @@ impl CombatPresentation {
                     self.spawn_side_actors(sim, CombatSide::Enemy);
                     for &sid in spawned_ids {
                         // Original PAL4 `me_join_stage` (`0x53d3a0`) plays `EFF7.eft` when a monster joins stage.
-                        self.play_authored_eft("EFF7", sid, Some(sid));
+                        self.play_actor_position_eft("EFF7", sid);
                         self.push_vfx(
                             sid,
                             VfxKind::StatusPulse,
@@ -3872,13 +3865,13 @@ impl CombatPresentation {
         }
     }
 
-    fn play_authored_eft(
-        &mut self,
-        effect_name: &str,
-        caster: CombatantId,
-        target: Option<CombatantId>,
-    ) -> bool {
-        self.play_authored_eft_at_bind(effect_name, "", caster, target)
+    fn play_actor_position_eft(&mut self, effect_name: &str, actor: CombatantId) {
+        let Some(actor) = self.actors.get(&actor) else {
+            return;
+        };
+        let anchor = actor.active_model().0.transform().borrow().position();
+        self.eft_player
+            .play_non_blocking(effect_name, anchor, anchor, &self.scene, &self.loader);
     }
 
     fn play_authored_eft_at_bind(
@@ -9822,6 +9815,12 @@ mod tests {
         let spawned_ids = (0..2)
             .map(|_| sim.summon_monster(2, &mut events).unwrap())
             .collect::<Vec<_>>();
+        pres.spawn_actors(&sim, sim.combatant(spawned_ids[0]));
+        pres.actors[&spawned_ids[0]]
+            .entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(33.0, 24.0, -19.0));
         events.push(CombatEvent::MonsterSummoned {
             caster: 0,
             spawned_ids: spawned_ids.clone(),
@@ -9829,6 +9828,9 @@ mod tests {
         pres.on_events(&events, &sim, &catalog);
         assert!(spawned_ids.iter().all(|id| pres.actors.contains_key(id)));
         assert_eq!(pres.eft_player.active_count(), spawned_ids.len());
+        assert!(!pres.eft_player.has_blocking_effect());
+        let frame = pres.eft_player.effect_root_frame("EFF7").unwrap();
+        assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [33.0, 24.0, -19.0]);
         for _ in 0..10 {
             pres.eft_player.update(0.1);
             assert!(pres.eft_player.active_camera.is_none());

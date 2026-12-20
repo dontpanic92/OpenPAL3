@@ -10253,7 +10253,9 @@ generic last-knockout close-up, shake, flash, or slow-motion timer.
 On successful monster flee, `ae_fleed` (`0x0053d470..0x0053d51e`) starts a
 separate one-shot EFF6 at the model's live position rather than its formation
 position. It keeps default orientation and scale and discards the handle
-without waiting for playback.
+without waiting for playback. The reinforcement handler `me_join_stage`
+does the same for EFF7 (`0x0053d3a0..0x0053d462`); wave, reserve and
+summon joins use that placement without adding an EFT action gate.
 
 The manager updates root task groups (`0x0062f451` → `0x00630e50`)
 before the camera-object pass (`0x0062f484` → `0x00631350`). Camera
