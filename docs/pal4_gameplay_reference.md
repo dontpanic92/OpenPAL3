@@ -11570,9 +11570,13 @@ delay on the `QuickDead` child group. `ShowWoundedTask` invokes actor
 `+0x220` (`0x00557f40`), which sets Dead and notifies listeners
 (`0x0052bef0..0x0052bf55`). The `EndAction` start hook calls actor
 `+0x1e0` and can enqueue `QuickDead` itself if the actor is Dying
-(`0x005655b0..0x005655dd`). Yaobow still resolves these actions eagerly;
-it does not yet reproduce the start, strike and continuation boundaries
-across battle ticks.
+(`0x005655b0..0x005655dd`). The physical strike factory installs
+`cbAttackEffect` (`0x00564ce0` → `0x00556ef0`), whose child start hook
+applies damage (`0x00556f10` → `0x00556f20`). Yaobow now chooses the
+protector at action start, then runs the strike on the next action
+scan without starting arena presentation. Follow-ups, death handling
+and turn completion still resolve together with the strike rather than
+at their native task boundaries.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw

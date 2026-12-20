@@ -119,6 +119,14 @@ struct PendingPhysical {
     damage: i32,
 }
 
+enum AutomaticAttackTarget {
+    Group(CombatantId),
+    Single {
+        target: CombatantId,
+        protected_by: Option<CombatantId>,
+    },
+}
+
 /// Deterministic PAL4 ATB battle simulation core.
 pub struct BattleSimulation {
     pub gameplay: Rc<GameplayCatalog>,
@@ -157,6 +165,7 @@ pub struct BattleSimulation {
     timed_actions: bool,
     pending_cast: Option<CastImpact>,
     pending_physical: Option<PendingPhysical>,
+    pending_automatic_attack: Option<(CombatantId, AutomaticAttackTarget)>,
     pending_item: Option<ItemImpact>,
 }
 
@@ -441,6 +450,7 @@ impl BattleSimulation {
             timed_actions: false,
             pending_cast: None,
             pending_physical: None,
+            pending_automatic_attack: None,
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -570,6 +580,7 @@ impl BattleSimulation {
             timed_actions: false,
             pending_cast: None,
             pending_physical: None,
+            pending_automatic_attack: None,
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -666,10 +677,14 @@ impl BattleSimulation {
     /// enemy / auto-controlled turns automatically.
     pub fn tick(&mut self, delta_ms: f32) -> Vec<CombatEvent> {
         let mut events = Vec::new();
-        if !matches!(self.phase, BattlePhase::AtbRunning)
-            || self.has_pending_action()
-            || delta_ms <= 0.0
-        {
+        if !matches!(self.phase, BattlePhase::AtbRunning) {
+            return events;
+        }
+        if let Some((actor, target)) = self.pending_automatic_attack.take() {
+            self.resolve_automatic_attack(actor, target, &mut events);
+            return events;
+        }
+        if self.has_pending_action() || delta_ms <= 0.0 {
             return events;
         }
 
@@ -1032,6 +1047,7 @@ impl BattleSimulation {
         if matches!(self.phase, BattlePhase::Ended(_)) {
             return events;
         }
+        self.pending_automatic_attack = None;
         // The native timeout samples once, then takes the first joined role.
         if self.rng.next_u32() % 1000 >= 500
             && let Some(actor) = self
@@ -1121,7 +1137,9 @@ impl BattleSimulation {
 
         match command {
             CombatCommand::Attack { target } => {
-                if self.timed_actions && !self.config.quick_combat {
+                if self.config.automatic_entry && !self.config.quick_combat {
+                    self.start_automatic_attack(actor_id, actor_side, target);
+                } else if self.timed_actions && !self.config.quick_combat {
                     self.start_timed_physical(actor_id, actor_side, target, &mut events);
                 } else {
                     self.resolve_basic_attack(actor_id, target, &mut events)?;
@@ -1456,6 +1474,69 @@ impl BattleSimulation {
         });
     }
 
+    fn start_automatic_attack(
+        &mut self,
+        attacker: CombatantId,
+        side: CombatSide,
+        raw_target: CombatantId,
+    ) {
+        let Some(actor) = self.combatant(attacker) else {
+            return;
+        };
+        let targeting = actor.physical_atk_target;
+        let target = if targeting == 1 {
+            AutomaticAttackTarget::Group(raw_target)
+        } else {
+            let Some(target) = self.select_physical_target(side, raw_target) else {
+                return;
+            };
+            let (target, protected_by) = self.check_protect(side, targeting, target);
+            AutomaticAttackTarget::Single {
+                target,
+                protected_by,
+            }
+        };
+        // QuickAttack starts inline; cbAttackEffect runs in the next child scan.
+        self.pending_automatic_attack = Some((attacker, target));
+    }
+
+    fn resolve_automatic_attack(
+        &mut self,
+        actor: CombatantId,
+        target: AutomaticAttackTarget,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(attacker) = self.combatant(actor).cloned() else {
+            log::warn!("PAL4 Automatic Battle strike lost attacker {actor}");
+            return;
+        };
+        if attacker.alive() {
+            let result = match target {
+                AutomaticAttackTarget::Group(target) => {
+                    self.resolve_basic_attack(actor, target, events)
+                }
+                AutomaticAttackTarget::Single {
+                    target,
+                    protected_by,
+                } => self.resolve_prepared_basic_attack(
+                    &attacker,
+                    target,
+                    protected_by,
+                    1.0,
+                    true,
+                    true,
+                    true,
+                    false,
+                    events,
+                ),
+            };
+            if let Err(err) = result {
+                log::warn!("PAL4 Automatic Battle strike failed: {err:#}");
+            }
+        }
+        self.finish_turn(actor, attacker.side, events);
+    }
+
     fn start_timed_physical(
         &mut self,
         attacker: CombatantId,
@@ -1757,13 +1838,39 @@ impl BattleSimulation {
         } else {
             (target_id, None)
         };
+        self.resolve_prepared_basic_attack(
+            &attacker,
+            effective_target_id,
+            protected_by,
+            rage_factor,
+            allow_extra_attacks,
+            allow_joint_attack,
+            allow_counter,
+            is_joint_attack,
+            events,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_prepared_basic_attack(
+        &mut self,
+        attacker: &Combatant,
+        effective_target_id: CombatantId,
+        protected_by: Option<CombatantId>,
+        rage_factor: f32,
+        allow_extra_attacks: bool,
+        allow_joint_attack: bool,
+        allow_counter: bool,
+        is_joint_attack: bool,
+        events: &mut Vec<CombatEvent>,
+    ) -> Result<()> {
         let target = self
             .combatant(effective_target_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("missing target {effective_target_id}"))?;
 
         let Some(target_died) = self.resolve_physical_impact(
-            &attacker,
+            attacker,
             &target,
             protected_by,
             rage_factor,
@@ -1774,7 +1881,7 @@ impl BattleSimulation {
         };
 
         self.resolve_eager_physical_follow_ups(
-            &attacker,
+            attacker,
             &target,
             rage_factor,
             allow_extra_attacks,
@@ -2591,6 +2698,7 @@ impl BattleSimulation {
     pub(super) fn has_pending_action(&self) -> bool {
         self.pending_cast.is_some()
             || self.pending_physical.is_some()
+            || self.pending_automatic_attack.is_some()
             || self.pending_item.is_some()
     }
 
@@ -4460,6 +4568,78 @@ mod tests {
                 outcome: BattleOutcome::Victory
             }
         )));
+    }
+
+    #[test]
+    fn automatic_attack_checks_protect_before_the_next_child_scan() {
+        let mut hero = make_combatant(0, CombatSide::Player, 30, 500, 20);
+        hero.hp = 50;
+        let guard = make_combatant(1, CombatSide::Player, 30, 500, 20);
+        let enemy = make_combatant(2, CombatSide::Enemy, 50, 500, 200);
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![hero, guard, enemy],
+            BattleConfig {
+                automatic_entry: true,
+                favor: [10000; 4],
+                ..Default::default()
+            },
+        );
+        let events = sim
+            .execute_command(2, CombatCommand::Attack { target: 0 })
+            .unwrap();
+        assert!(events.is_empty());
+        assert!(sim.has_pending_action());
+        assert_eq!(sim.combatant(1).unwrap().hp, 500);
+
+        sim.config.favor = [0; 4];
+        let events = sim.tick(0.0);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::AttackPerformed {
+                attacker: 2,
+                target: 1,
+                protected_by: Some(1),
+                blocked: true,
+                damage: 1,
+                ..
+            }
+        )));
+        assert_eq!(sim.combatant(0).unwrap().hp, 50);
+        assert_eq!(sim.combatant(1).unwrap().hp, 499);
+        assert!(!sim.has_pending_action());
+    }
+
+    #[test]
+    fn automatic_timeout_cancels_the_queued_strike_before_impact() {
+        for (seed, outcome) in [(1, BattleOutcome::Fled), (2, BattleOutcome::Victory)] {
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(GameplayCatalog::default()),
+                Rc::new(CombatCatalog::default()),
+                vec![
+                    make_combatant(0, CombatSide::Player, 30, 500, 20),
+                    make_combatant(1, CombatSide::Enemy, 50, 500, 200),
+                ],
+                BattleConfig {
+                    automatic_entry: true,
+                    rng_seed: seed,
+                    ..Default::default()
+                },
+            );
+            sim.execute_command(0, CombatCommand::Attack { target: 1 })
+                .unwrap();
+            assert!(sim.has_pending_action());
+            let mut events = sim.automatic_entry_timeout();
+            events.extend(sim.tick(16.0));
+            assert!(!sim.has_pending_action());
+            assert_eq!(sim.outcome(), outcome);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::AttackPerformed { .. }))
+            );
+        }
     }
 
     #[test]
