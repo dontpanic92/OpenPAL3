@@ -8737,6 +8737,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   leaves the horizontal range unbounded.
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
+  The retail routine multiplies by the binary32 `0.01` constant in a wider
+  accumulator, then truncates (`0x00426576`–`0x00426592`). Thus 10% of
+  200 max HP removes 19 HP, and an admitted zero-percent hit still removes
+  one HP.
   Direct thrust captures the frame's complete forward basis, including its
   Y component and scale, multiplied by horizontal distance at first contact
   (`0x005a414a`–`0x005a4189`). The latched vector is used even if distance or

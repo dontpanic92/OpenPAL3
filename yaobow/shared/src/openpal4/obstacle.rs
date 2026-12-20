@@ -172,10 +172,11 @@ impl ObstacleDamageState {
 /// Native obstacle damage formula (`0x426500`):
 /// removes `max(1, (int)(max_hp * 0.01 * hurt_pct))` HP and clamps leader HP to `>= 1`.
 pub(crate) fn apply_obstacle_damage(hp: &mut i32, max_hp: i32, hurt_pct: f32) -> i32 {
-    if *hp <= 1 || max_hp <= 0 || !hurt_pct.is_finite() || hurt_pct <= 0.0 {
+    if *hp <= 1 || max_hp <= 0 || !hurt_pct.is_finite() {
         return 0;
     }
-    let raw = ((max_hp as f32) * 0.01 * hurt_pct) as i32;
+    // Retail multiplies by a binary32 constant without rounding the intermediate product to f32.
+    let raw = (f64::from(max_hp) * f64::from(0.01_f32) * f64::from(hurt_pct)) as i32;
     let dmg = raw.max(1);
     let before = *hp;
     *hp = (*hp - dmg).max(1);
@@ -1138,7 +1139,8 @@ mod tests {
     #[test]
     fn obstacle_damage_uses_max_hp_percent_and_clamps_to_one() {
         let mut hp = 100;
-        assert_eq!(apply_obstacle_damage(&mut hp, 200, 10.0), 20);
+        assert_eq!(apply_obstacle_damage(&mut hp, 200, 10.0), 19);
+        assert_eq!(apply_obstacle_damage(&mut hp, 200, 0.0), 1);
         assert_eq!(hp, 80);
 
         let mut low_hp = 5;
@@ -1159,13 +1161,13 @@ mod tests {
             eff_duration: 1.0,
             eff_hurt: 5.0,
         };
-        assert_eq!(state.trigger(spec, &mut hp, 100), 5);
-        assert_eq!(hp, 95);
+        assert_eq!(state.trigger(spec, &mut hp, 100), 4);
+        assert_eq!(hp, 96);
         assert_eq!(state.advance(0.5, &mut hp, 100), 0);
-        assert_eq!(state.advance(0.5, &mut hp, 100), 5);
-        assert_eq!(hp, 90);
-        assert_eq!(state.advance(2.5, &mut hp, 100), 10);
-        assert_eq!(hp, 80);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 4);
+        assert_eq!(hp, 92);
+        assert_eq!(state.advance(2.5, &mut hp, 100), 8);
+        assert_eq!(hp, 84);
         assert_eq!(state.advance(5.0, &mut hp, 100), 0);
     }
 
