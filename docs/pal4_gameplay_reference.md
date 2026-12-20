@@ -7804,6 +7804,9 @@ duration without a draw. Both original builds advance the seed in
 these zero-bias duration blocks without changing the one-second result.
 The bounded field host uses the loader's shared CRT stream for these
 draws; a detached source fade does not restart its color tasks.
+The stock M17 GOB regression loads each of the three marks through
+that host and ticks the field scene: from seed 1 the two task starts
+consume 41 and 18467, leaving 6334 for the next script draw.
 
 Trail reader `0x006213a0` converts FPS to its reciprocal. Update
 `0x00621910` samples only when its accumulated time is **strictly greater**

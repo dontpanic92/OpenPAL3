@@ -2540,8 +2540,31 @@ pub(super) mod tests {
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_h168_strips_textures_and_m17_effect_metadata_are_admitted_but_other_shapes_are_not()
     {
+        use crate::openpal4::{object_blend::tests::eft_fixture_loader, session::Pal4Session};
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
-        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        use mini_fs::{LocalFs, MiniFs};
+
+        let asset_root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let vfs = packfs::init_virtual_fs(&asset_root, None);
+        let archive = asset_root.join("gamedata/Effect.cpk");
+        let effect_vfs = if archive.is_file() {
+            MiniFs::new(false).mount(
+                "/gamedata/Effect",
+                packfs::cpk::CpkFs::new(archive).unwrap(),
+            )
+        } else {
+            let effect_path = asset_root.join("gamedata/effect/Effect");
+            MiniFs::new(false)
+                .mount(
+                    "/gamedata/effect/script",
+                    LocalFs::new(effect_path.join("script")),
+                )
+                .mount(
+                    "/gamedata/effect/tex",
+                    LocalFs::new(effect_path.join("tex")),
+                )
+        };
+        let loader = eft_fixture_loader(effect_vfs);
         let bytes = vfs
             .read_to_end("/gamedata/effect/script/H_168.eft")
             .unwrap();
@@ -2569,7 +2592,7 @@ pub(super) mod tests {
         ))
         .unwrap();
         let mut count = 0;
-        for (entry, kind) in gob.entries.iter().zip(&gob.header.object_types) {
+        for (index, (entry, kind)) in gob.entries.iter().zip(&gob.header.object_types).enumerate() {
             if entry.name.to_string().unwrap().starts_with("mark0") {
                 assert!(metadata(entry, *kind));
                 let entity = CoreEntity::create(entry.name.to_string().unwrap(), true);
@@ -2581,11 +2604,19 @@ pub(super) mod tests {
                     component.query_interface().unwrap(),
                 );
                 assert!(!super::super::mechanisms::activation_target(&entity));
-                *component.inner::<Pal4ObjectComponent>().effect.borrow_mut() = Some(fixture().0);
+                let effect = ObjectEffect::load(entry, index, &loader, || {
+                    panic!("H_168 should use the bounded field host")
+                })
+                .expect("stock mark loads its bounded strip effect");
+                *component.inner::<Pal4ObjectComponent>().effect.borrow_mut() = Some(effect);
                 let scene = super::super::scene::Pal4Scene::new_empty();
                 scene.scene.add_entity(entity.clone());
+                let random = loader.crt_random();
+                random.set_seed_override(Some(1));
                 assert!(scene.activate_object(&entity.name(), true).is_some());
                 assert!(entity.visible() && entity.enabled());
+                scene.advance_field_effects(0., &Pal4Session::new());
+                assert_eq!(random.script_integer(0, 32768), 6334);
                 assert!(scene.activate_object(&entity.name(), false).is_some());
                 assert!(!entity.visible() && !entity.enabled());
                 assert_eq!(
