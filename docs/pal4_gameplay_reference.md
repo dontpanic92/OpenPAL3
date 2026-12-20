@@ -8697,7 +8697,21 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   the trail without consuming motion time (`0x005ec132`–`0x005ec154`).
   Finishing travel drains the effect but leaves the group busy until a later
   scan counts the already-finished task (`0x005ec0f2`, `0x005ec175`).
-  The 17 compound `16,22,6` launchers still use the existing scheduler.
+  The 51 M17 compound `16,22,6` obstacles (33 in block 1, 18 in block 3)
+  use mode 1 with zero delays for all three tasks.
+  Task 16 applies the pose on startup, retires on a
+  later scan, and Task 22 must then see a strictly later stored clock.
+  The outbound completion scan consumes its entire motion delta, not
+  passing any remainder to Task 6. Task 6 starts the return group through
+  `0x00597190`; the machine scans it only after the primary group settles
+  (`0x0059f039`–`0x0059f058`, `0x0059f0fe`). The return movement starts
+  without advancing, then the return pose and cleanup tasks start and retire
+  in order before machine settlement. An isolated execution of the retail
+  scheduler with controlled callbacks confirmed the primary scan sequence,
+  including a positive delta that rounds away at the strict successor boundary.
+  A separate probe of the machine update confirmed that it scans the return
+  group only after primary recognition and clears busy after return recognition.
+  Other obstacle task shapes still use the existing scheduler.
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`

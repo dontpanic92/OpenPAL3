@@ -23,7 +23,10 @@ use radiance::{
     scene::IEntityExt,
 };
 
-use super::{mechanisms::TaskPhase, random::Pal4CrtRandom};
+use super::{
+    mechanisms::{MotionTaskClock, TaskPhase},
+    random::Pal4CrtRandom,
+};
 
 const SELF_ROT_EPS: f32 = 1e-4;
 const THRUST_DECAY: f32 = 0.75;
@@ -55,6 +58,29 @@ pub(crate) enum ObstacleTask {
         effect: Option<String>,
     },
     Rollback,
+}
+
+#[derive(Clone, Copy)]
+enum CompoundGroup {
+    Outbound,
+    Return,
+    Settled,
+}
+
+#[derive(Clone, Copy)]
+struct CompoundScan {
+    group: CompoundGroup,
+    // Outbound: reset, move, rollback barrier. Return: move, reset, cleanup.
+    tasks: [MotionTaskClock; 3],
+}
+
+impl CompoundScan {
+    fn new() -> Self {
+        Self {
+            group: CompoundGroup::Outbound,
+            tasks: [MotionTaskClock::new(); 3],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,6 +218,7 @@ pub(crate) struct ObjectObstacle {
     motion_effect: Option<String>,
     motion_effect_changed: bool,
     projectile_task_phase: Option<TaskPhase>,
+    compound_scan: Option<CompoundScan>,
     touching: bool,
     active_thrust: f32,
     thrust_dir: Vec3,
@@ -246,7 +273,7 @@ impl ObjectObstacle {
         };
 
         let mut tasks = Vec::new();
-        let mut single_projectile_task = false;
+        let mut zero_delay_mode_one = true;
         for property in &entry.parameters {
             let GobProperty::GobPropertyObjectArray(array) = property else {
                 continue;
@@ -269,6 +296,11 @@ impl ObjectObstacle {
                         .and_then(GobProperty::value_i32)
                         .unwrap_or(default)
                 };
+                zero_delay_mode_one &= ti(Task::WAIT_MODE, 0) == 1
+                    && task
+                        .get_property(Task::WAIT_TIME)
+                        .and_then(GobProperty::value_f32)
+                        == Some(0.0);
                 match opcode {
                     16 => tasks.push(ObstacleTask::StartPose {
                         pos: Vec3::new(
@@ -309,12 +341,6 @@ impl ObjectObstacle {
                         }
                     }
                     22 => {
-                        single_projectile_task = tasks.is_empty()
-                            && ti(Task::WAIT_MODE, 0) == 1
-                            && task
-                                .get_property(Task::WAIT_TIME)
-                                .and_then(GobProperty::value_f32)
-                                == Some(0.0);
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
                         let effect = task
                             .get_property(Task::MOVE_SELF_ROT_EFFECT_NAME)
@@ -355,9 +381,19 @@ impl ObjectObstacle {
             })
             .unwrap_or(1);
 
-        let projectile_task_phase = (single_projectile_task
+        let projectile_task_phase = (zero_delay_mode_one
             && matches!(tasks.as_slice(), [ObstacleTask::MoveAndSelfRot { .. }]))
         .then_some(TaskPhase::Waiting);
+        let compound_scan = (zero_delay_mode_one
+            && matches!(
+                tasks.as_slice(),
+                [
+                    ObstacleTask::StartPose { .. },
+                    ObstacleTask::MoveAndSelfRot { .. },
+                    ObstacleTask::Rollback
+                ]
+            ))
+        .then(CompoundScan::new);
 
         Some(RefCell::new(Self {
             self_visible,
@@ -400,6 +436,7 @@ impl ObjectObstacle {
             motion_effect: None,
             motion_effect_changed: false,
             projectile_task_phase,
+            compound_scan,
             touching: false,
             active_thrust: 0.0,
             thrust_dir: Vec3::new(0.0, 0.0, 0.0),
@@ -437,6 +474,8 @@ impl ObjectObstacle {
         self.saved_starts.clear();
         if let Some(phase) = &mut self.projectile_task_phase {
             *phase = TaskPhase::Waiting;
+        } else if let Some(scan) = &mut self.compound_scan {
+            *scan = CompoundScan::new();
         } else {
             self.begin_current_task(entity);
         }
@@ -606,6 +645,11 @@ impl ObjectObstacle {
             return linked_touches;
         }
 
+        if let Some(scan) = self.compound_scan {
+            self.advance_compound(scan, entity, delta_sec, random);
+            return linked_touches;
+        }
+
         match self.projectile_task_phase {
             Some(TaskPhase::Waiting) => {
                 self.projectile_task_phase = Some(TaskPhase::Running);
@@ -678,33 +722,14 @@ impl ObjectObstacle {
                 } => {
                     let left = (self.task_duration - self.task_elapsed).max(0.0);
                     let step = remaining;
-                    let finished = advance_move_and_spin_clock(
-                        &mut self.task_elapsed,
-                        self.task_duration,
+                    let finished = self.advance_move_and_spin(
+                        entity,
+                        target,
+                        speed_deg,
+                        direct.then_some(direct_dist),
                         step,
                     );
                     remaining -= step.min(left);
-                    let t = if self.task_duration > 0.0 {
-                        (self.task_elapsed / self.task_duration).clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let pos = if direct {
-                        let d = direct_dist * t;
-                        Vec3::new(
-                            self.task_start_pos.x + self.task_forward.x * d,
-                            self.task_start_pos.y + self.task_forward.y * d,
-                            self.task_start_pos.z + self.task_forward.z * d,
-                        )
-                    } else {
-                        Vec3::lerp(&self.task_start_pos, &target, t)
-                    };
-                    {
-                        let tf = entity.transform();
-                        let mut transform = tf.borrow_mut();
-                        transform.set_position(&pos);
-                        apply_self_rotation(&mut transform, speed_deg, step);
-                    }
                     if finished {
                         if let Some(phase) = &mut self.projectile_task_phase {
                             *phase = TaskPhase::Finished;
@@ -727,6 +752,133 @@ impl ObjectObstacle {
         linked_touches
     }
 
+    fn advance_compound(
+        &mut self,
+        mut scan: CompoundScan,
+        entity: &ComRc<IEntity>,
+        delta: f32,
+        random: &Pal4CrtRandom,
+    ) {
+        if matches!(scan.group, CompoundGroup::Settled) {
+            self.finish_group();
+            if self.start_pending {
+                self.start(entity, random);
+            }
+            return;
+        }
+        if scan
+            .tasks
+            .iter()
+            .all(|task| task.phase == TaskPhase::Finished)
+        {
+            scan.group = match scan.group {
+                CompoundGroup::Outbound => CompoundGroup::Return,
+                CompoundGroup::Return | CompoundGroup::Settled => CompoundGroup::Settled,
+            };
+            scan.tasks = [MotionTaskClock::new(); 3];
+            self.compound_scan = Some(scan);
+            return;
+        }
+
+        for index in 0..scan.tasks.len() {
+            let predecessor = index.checked_sub(1).map(|p| scan.tasks[p]);
+            let task = &mut scan.tasks[index];
+            if task.phase == TaskPhase::Finished {
+                continue;
+            }
+            task.clock += delta;
+            if task.phase == TaskPhase::Waiting {
+                if !task.ready_mode_one(predecessor, 0.0) {
+                    continue;
+                }
+                match (scan.group, index) {
+                    (CompoundGroup::Outbound, 0 | 1) => {
+                        self.task_index = index;
+                        self.begin_current_task(entity);
+                    }
+                    (CompoundGroup::Return, 0) => {
+                        self.rollback_index = 2;
+                        self.begin_next_rollback_step(entity);
+                    }
+                    (CompoundGroup::Return, 1) => {
+                        self.task_index = 0;
+                        self.begin_current_task(entity);
+                    }
+                    _ => {}
+                }
+                task.phase = TaskPhase::Running;
+                continue;
+            }
+
+            let finished = match (scan.group, index) {
+                (CompoundGroup::Outbound, 1) => {
+                    let ObstacleTask::MoveAndSelfRot {
+                        target,
+                        speed_deg,
+                        direct,
+                        direct_dist,
+                        ..
+                    } = self.tasks[1]
+                    else {
+                        unreachable!("compound scan requires Task 22");
+                    };
+                    self.advance_move_and_spin(
+                        entity,
+                        target,
+                        speed_deg,
+                        direct.then_some(direct_dist),
+                        delta,
+                    )
+                }
+                (CompoundGroup::Return, 0) => self.update_rollback_motion(entity, delta),
+                _ => true,
+            };
+            if finished {
+                task.phase = TaskPhase::Finished;
+                task.finished_at = task.clock;
+                if matches!(
+                    (scan.group, index),
+                    (CompoundGroup::Outbound, 1) | (CompoundGroup::Return, 0)
+                ) {
+                    self.set_motion_effect(None);
+                }
+            }
+        }
+        self.compound_scan = Some(scan);
+    }
+
+    fn advance_move_and_spin(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        target: Vec3,
+        speed_deg: Vec3,
+        direct_dist: Option<f32>,
+        delta: f32,
+    ) -> bool {
+        let finished =
+            advance_move_and_spin_clock(&mut self.task_elapsed, self.task_duration, delta);
+        let t = if self.task_duration > 0.0 {
+            (self.task_elapsed / self.task_duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let pos = if let Some(dist) = direct_dist {
+            let d = dist * t;
+            Vec3::new(
+                self.task_start_pos.x + self.task_forward.x * d,
+                self.task_start_pos.y + self.task_forward.y * d,
+                self.task_start_pos.z + self.task_forward.z * d,
+            )
+        } else {
+            Vec3::lerp(&self.task_start_pos, &target, t)
+        };
+        let tf = entity.transform();
+        let mut transform = tf.borrow_mut();
+        transform.set_position(&pos);
+        apply_self_rotation(&mut transform, speed_deg, delta);
+        finished
+    }
+
     fn advance_rollback(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) {
         if matches!(self.tasks[self.rollback_index], ObstacleTask::Wait { .. }) {
             let elapsed = f64::from(self.rollback_elapsed) + f64::from(delta_sec);
@@ -736,6 +888,12 @@ impl ObjectObstacle {
             }
             return;
         }
+        if self.update_rollback_motion(entity, delta_sec) {
+            self.begin_next_rollback_step(entity);
+        }
+    }
+
+    fn update_rollback_motion(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) -> bool {
         let finished = if matches!(
             self.tasks[self.rollback_index],
             ObstacleTask::MoveAndSelfRot { .. }
@@ -761,9 +919,7 @@ impl ObjectObstacle {
             transform.set_position(&pos);
             apply_self_rotation(&mut transform, self.rollback_speed_deg, delta_sec);
         }
-        if finished {
-            self.begin_next_rollback_step(entity);
-        }
+        finished
     }
 
     fn advance_to_next_task(&mut self, entity: &ComRc<IEntity>) {
@@ -1104,6 +1260,86 @@ mod tests {
     }
 
     #[test]
+    fn authored_launcher_scans_outbound_and_return_groups_separately() {
+        let task = |opcode, mut properties: Vec<GobProperty>| {
+            properties.extend([
+                prop_i32(Task::TYPE, opcode),
+                prop_i32(Task::WAIT_MODE, 1),
+                prop_f32(Task::WAIT_TIME, 0.0),
+            ]);
+            GobObject {
+                name: "PAL4-GOMTask-[ 0 ]".to_owned(),
+                prop_count: properties.len() as u32,
+                properties,
+            }
+        };
+        let entry = sample_obstacle_entry(vec![GobProperty::GobPropertyObjectArray(
+            GobPropertyObjectArray(vec![
+                task(16, vec![prop_f32(Task::START_POS_Z, 10.0)]),
+                task(
+                    22,
+                    vec![
+                        prop_i32(Task::MOVE_SELF_ROT_DIRECT, 1),
+                        prop_f32(Task::MOVE_SELF_ROT_DIRECT_DIST, 100.0),
+                        prop_f32(Task::MOVE_SELF_ROT_SPEED_Z, 80.0),
+                        prop_f32(Task::EXPT_TIME, 1.0),
+                        prop_str(Task::MOVE_SELF_ROT_EFFECT_NAME, "H_168"),
+                        prop_i32(Task::MOVE_SELF_ROT_EFFECT_TIME, -1),
+                    ],
+                ),
+                task(6, vec![]),
+            ]),
+        )]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("launcher".to_owned(), true);
+        let random = Pal4CrtRandom::new();
+        let z = || entity.transform().borrow().position().z;
+        assert!(obstacle.start(&entity, &random));
+        assert_eq!(z(), 0.0);
+        for _ in 0..2 {
+            obstacle.advance_tasks(&entity, 2.0, &random);
+            assert_eq!(z(), 10.0);
+            assert_eq!(obstacle.motion_effect(), (false, None));
+        }
+        // A positive delta that rounds away does not satisfy the successor's strict wait.
+        obstacle.advance_tasks(&entity, f32::EPSILON, &random);
+        assert_eq!(obstacle.motion_effect(), (false, None));
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert_eq!(z(), 10.0);
+        assert_eq!(obstacle.motion_effect(), (true, Some("H_168")));
+        obstacle.advance_tasks(&entity, 1.5, &random);
+        assert_eq!(z(), 110.0);
+        assert_eq!(obstacle.motion_effect(), (true, None));
+
+        for _ in 0..3 {
+            // Rollback barrier starts, completes, then the primary group settles.
+            obstacle.advance_tasks(&entity, 2.0, &random);
+            assert_eq!(z(), 110.0);
+            assert_eq!(obstacle.motion_effect(), (false, None));
+        }
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert_eq!(z(), 110.0);
+        assert_eq!(obstacle.motion_effect(), (true, Some("H_168")));
+        obstacle.advance_tasks(&entity, 0.25, &random);
+        assert_eq!(z(), 85.0);
+        obstacle.advance_tasks(&entity, 1.0, &random);
+        assert_eq!(z(), 10.0);
+        assert_eq!(obstacle.motion_effect(), (true, None));
+        let rotation = || entity.transform().borrow().matrix()[0][0];
+        assert!(rotation() < 0.99);
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert_eq!(rotation(), 1.0);
+        for _ in 0..4 {
+            obstacle.advance_tasks(&entity, 2.0, &random);
+            assert!(obstacle.running());
+        }
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert!(!obstacle.running());
+    }
+
+    #[test]
     fn task22_can_reach_its_endpoint_before_the_unrounded_clock_finishes() {
         let entry = sample_obstacle_entry(vec![]);
         let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
@@ -1287,6 +1523,7 @@ mod tests {
         let mut launch_effects = 0;
         let mut motion_effects = 0;
         let mut single_projectiles = 0;
+        let mut compound_by_block = [0; 2];
         let mut saw_cookie_launcher = false;
         let mut saw_wait = false;
         let random = Pal4CrtRandom::new();
@@ -1310,13 +1547,25 @@ mod tests {
                     launch_effects += 1;
                 }
                 for task in &obstacle.tasks {
-                    if let ObstacleTask::MoveAndSelfRot { effect: Some(effect), .. } = task {
+                    if let ObstacleTask::MoveAndSelfRot {
+                        effect: Some(effect),
+                        ..
+                    } = task
+                    {
                         assert_eq!(effect, "H_168");
                         motion_effects += 1;
                     }
                     if obstacle.projectile_task_phase.is_some() {
                         assert!(matches!(scene, "M17"), "{scene}/{block}/{name}");
                         single_projectiles += 1;
+                    }
+                    if obstacle.compound_scan.is_some() {
+                        let index = match (scene, block) {
+                            ("M17", "1") => 0,
+                            ("M17", "3") => 1,
+                            _ => panic!("unexpected compound obstacle {scene}/{block}/{name}"),
+                        };
+                        compound_by_block[index] += 1;
                     }
                 }
                 *random.state() = 0x1234_5678;
@@ -1357,6 +1606,7 @@ mod tests {
         assert_eq!(launch_effects, 20);
         assert_eq!(motion_effects, 20);
         assert_eq!(single_projectiles, 20);
+        assert_eq!(compound_by_block, [33, 18]);
         assert!(saw_cookie_launcher);
         assert!(saw_wait);
     }
