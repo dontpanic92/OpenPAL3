@@ -13380,6 +13380,7 @@ mod tests {
             Missing,
             Malformed,
             WrongRoot,
+            MissingObjectDefinitions,
             Valid,
         }
 
@@ -13387,6 +13388,7 @@ mod tests {
             state: Rc<Cell<ScriptState>>,
             malformed: RamFs,
             wrong_root: RamFs,
+            missing_object_definitions: RamFs,
             valid: RamFs,
         }
 
@@ -13398,6 +13400,9 @@ mod tests {
                     ScriptState::Missing => Err(std::io::ErrorKind::NotFound.into()),
                     ScriptState::Malformed => self.malformed.open_path(path),
                     ScriptState::WrongRoot => self.wrong_root.open_path(path),
+                    ScriptState::MissingObjectDefinitions => {
+                        self.missing_object_definitions.open_path(path)
+                    }
                     ScriptState::Valid => self.valid.open_path(path),
                 }
             }
@@ -13416,6 +13421,14 @@ mod tests {
         let mut wrong_root = RamFs::new();
         wrong_root.touch("TX2.eft", wrong_bytes);
         wrong_root.touch("tx2.eft", bytes.clone());
+        let mut missing_definitions = bytes.clone();
+        let offset = bytes
+            .windows(b"OxnList".len())
+            .position(|window| window == b"OxnList")
+            .unwrap();
+        missing_definitions[offset] = b'o';
+        let mut missing_object_definitions = RamFs::new();
+        missing_object_definitions.touch("TX2.eft", missing_definitions);
         bytes[12..18].copy_from_slice(b"eFfEcT");
         let mut valid = RamFs::new();
         valid.touch("TX2.eft", bytes.clone());
@@ -13429,6 +13442,7 @@ mod tests {
                 state: state.clone(),
                 malformed,
                 wrong_root,
+                missing_object_definitions,
                 valid,
             },
         ));
@@ -13439,6 +13453,7 @@ mod tests {
             ScriptState::Missing,
             ScriptState::Malformed,
             ScriptState::WrongRoot,
+            ScriptState::MissingObjectDefinitions,
         ] {
             state.set(unavailable);
             assert!(!player.play_non_blocking("TX2", origin, origin, &scene, &loader));

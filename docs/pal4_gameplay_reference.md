@@ -11476,7 +11476,10 @@ opened, a read or parse failure stops that start; it does not switch
 to another variant.
 Both original builds also reject a named script whose root tag is not
 `Effect` (case-insensitive comparison at `0x006288d4..0x006288f1`).
-Combat checks that tag before caching the definition. A wrong-tag
+They also require an exact `OxnList` child (`0x00628ab1..0x00628aca`
+→ `0x0063ef20`); the child-name search compares bytes at `0x005f50b3`.
+Named and embedded playback both enforce these requirements. Combat
+checks the named root before caching the definition. A wrong-tag
 script does not register an active root or fall through to a casing
 alias; a later start can still load a corrected script.
 This does not add retries to existing status/attachment owners.

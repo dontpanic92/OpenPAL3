@@ -1254,16 +1254,7 @@ impl AssetLoader {
 
     fn parse_effect_source(bytes: &[u8]) -> anyhow::Result<EftFile> {
         let eft = EftFile::read(bytes)?;
-        anyhow::ensure!(
-            eft.root
-                .name
-                .data()
-                .split(|&byte| byte == 0)
-                .next()
-                .is_some_and(|tag| tag.eq_ignore_ascii_case(b"Effect")),
-            "expected Effect root, got {:?}",
-            eft.root.name
-        );
+        eft.validate_playback_root()?;
         Ok(eft)
     }
 

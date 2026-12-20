@@ -745,14 +745,7 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             effect: node
                 .children
                 .first()
-                .filter(|child| {
-                    child
-                        .name
-                        .data()
-                        .split(|&byte| byte == 0)
-                        .next()
-                        .is_some_and(|tag| tag.eq_ignore_ascii_case(b"Effect"))
-                })
+                .filter(|child| validate_playback_node(child).is_ok())
                 .map(|child| Box::new(decode_effect_node(child))),
         }),
         "StripObject" => EftObjectKind::Strip(EftStrip {
@@ -1067,6 +1060,28 @@ impl EftFile {
     pub fn decode(&self) -> EftEffect {
         decode_effect_node(&self.root)
     }
+
+    /// Checks the native root requirements before admitting a named effect to playback.
+    pub fn validate_playback_root(&self) -> Result<()> {
+        validate_playback_node(&self.root)
+    }
+}
+
+fn validate_playback_node(root: &Pal4Node) -> Result<()> {
+    ensure!(
+        root.name
+            .data()
+            .split(|&byte| byte == 0)
+            .next()
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(b"Effect")),
+        "expected Effect root, got {:?}",
+        root.name
+    );
+    ensure!(
+        root.get_child_by_name("OxnList").is_some(),
+        "missing OxnList in PAL4 effect"
+    );
+    Ok(())
 }
 
 fn decode_effect_node(root: &Pal4Node) -> EftEffect {
@@ -1525,6 +1540,7 @@ mod tests {
                             node("Effect", vec![], vec![]),
                         ],
                     ),
+                    node("EffectObject", vec![], vec![node("Effect", vec![], vec![])]),
                 ],
             )],
         )]);
@@ -1552,6 +1568,10 @@ mod tests {
             panic!("expected effect object with invalid first child");
         };
         assert!(wrong_first_child.effect.is_none());
+        let EftObjectKind::SubEffect(no_object_definitions) = &decoded.objects[3].kind else {
+            panic!("expected effect object without definitions");
+        };
+        assert!(no_object_definitions.effect.is_none());
     }
 
     #[test]
