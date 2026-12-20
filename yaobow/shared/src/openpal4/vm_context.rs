@@ -3591,6 +3591,7 @@ mod tests {
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn obstacle_world_scan_uses_the_leader_diameter_as_its_strict_height_limit() {
         use super::*;
+        use crate::loaders::cegui::imageset::load_imageset_with_atlas;
         use crate::openpal4::{
             comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent,
             platforms::tests::UnrenderedFactory, scene::WorldGob, scripting::create_script_vm,
@@ -3611,9 +3612,16 @@ mod tests {
             input::CoreInputEngine,
             scene::{CoreEntity, DefaultSceneManager},
         };
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
+        };
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
         let vfs = packfs::init_virtual_fs(&root, None);
+        let (font_atlas, font_png) =
+            load_imageset_with_atlas(&vfs, "/gamedata/ui/fonts/RoleHpDec.imageset").unwrap();
+        let font_image = image::load_from_memory(&font_png).unwrap().to_rgba8();
         let gob = GobFile::read(&mut std::io::Cursor::new(
             vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
                 .unwrap(),
@@ -3674,6 +3682,9 @@ mod tests {
             .transform_mut()
             .set_position(&Vec3::new(10., 79.999 + bounds.y + 20., 100.));
         let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session.borrow().set_texture_cache(Rc::new(RefCell::new(
+            ImguiTextureCache::new(factory.clone()),
+        )));
         let mut observed_hp = Vec::new();
         for name in ["a-probe", "z-probe"] {
             let value = Rc::new(Cell::new(0));
@@ -3755,6 +3766,30 @@ mod tests {
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].anchor, [0.5, 0.5]);
         assert_eq!(labels[0].rise, 10.);
+
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        vm.vm_context().draw_obstacle_damage_labels(&ui);
+        {
+            let calls = recorder.calls.borrow();
+            assert_eq!(calls.len(), 3);
+            for ((call, glyph), left) in calls.iter().zip(["-", "1", "9"]).zip([
+                353.6875, 384.5625, 415.4375,
+            ]) {
+                let UiCall::TintedImageRect { rect, uv, color, .. } = call else {
+                    panic!("expected an atlas glyph, got {call:?}");
+                };
+                let bounds = &font_atlas.images[glyph];
+                assert_eq!((uv[0] * font_image.width() as f32).floor() as u32, bounds.x);
+                assert_eq!((uv[1] * font_image.height() as f32).floor() as u32, bounds.y);
+                assert_eq!(*rect, [left, 269.6875, left + 30.875, 310.3125]);
+                assert_eq!(*color, [1.; 4]);
+            }
+        }
+        vm.tick_world_gobs(0., 0.375, 0., false);
+        recorder.calls.borrow_mut().clear();
+        vm.vm_context().draw_obstacle_damage_labels(&ui);
+        assert!(recorder.calls.borrow().is_empty());
     }
 
     #[test]

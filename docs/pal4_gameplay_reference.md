@@ -8851,6 +8851,8 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   scale and Y offset are `(1.625, -10)` at 0.125 seconds and `(1, -20)`
   at 0.25 seconds. OpenPAL4 draws the same atlas with a fixed screen
   anchor and advances the pulse in simulation, not in the UI draw.
+  The M17/1 obstacle fixture records the shipped atlas's `-19` glyph quads
+  for a hit that removes only 9 HP, then verifies no draw at expiry.
   An active damage-over-time effect rejects a new one without refreshing its
   clocks or applying another initial hit (`0x004262c0`). The update checks
   expiry first, including exact equality, then submits at most one periodic
