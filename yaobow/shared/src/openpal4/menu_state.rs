@@ -75,6 +75,7 @@ struct MiniMapLayer {
 struct MiniMapView {
     center: Option<(u32, u32)>,
     exploring: bool,
+    revealed_center: bool,
     sprite: ComRc<radiance_scripting::comdef::services::ISprite>,
 }
 
@@ -314,37 +315,54 @@ impl Pal4MenuState {
 
     pub fn set_leader_world_pos(&self, x: f32, z: f32) {
         let requests = self.session.borrow().take_minimap_levels();
+        let uploader = self.thumbnail_uploader.borrow();
+        let Some(uploader) = uploader.as_ref() else {
+            return;
+        };
+        let exploring = self.session.borrow().minimap_exploring();
         if let Some(block) = self.load_minimap_block() {
             for level in requests {
                 block.select(level);
                 if let Some(layer) = block.active_layer() {
-                    self.update_minimap_layer(layer, x, z);
+                    Self::update_minimap_layer(layer, x, z, exploring, uploader);
                 }
             }
             if let Some(layer) = block.active_layer() {
-                self.update_minimap_layer(layer, x, z);
+                Self::update_minimap_layer(layer, x, z, exploring, uploader);
             }
         }
     }
 
-    fn update_minimap_layer(&self, asset: &MiniMapLayer, x: f32, z: f32) {
-        let exploring = asset.def.is_some() && self.session.borrow().minimap_exploring();
+    fn update_minimap_layer(
+        asset: &MiniMapLayer,
+        x: f32,
+        z: f32,
+        exploring: bool,
+        uploader: &radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        let exploring = asset.def.is_some() && exploring;
         let mut pixels = asset.pixels.borrow_mut();
         let mut view = asset.view.borrow_mut();
-        let center = asset
+        let valid_center = asset
             .def
             .and_then(|def| minimap_texel(&def, pixels.width(), pixels.height(), x, z));
+        let center = valid_center.or_else(|| view.as_ref().and_then(|view| view.center));
         if asset.def.is_some() && center.is_none() {
             return;
         }
-        if view
+        let revealed_center = view
             .as_ref()
-            .is_some_and(|view| view.center == center && view.exploring == exploring)
+            .is_some_and(|view| view.center == center && view.revealed_center);
+        let reveal = exploring && valid_center.is_some() && !revealed_center;
+        if !reveal
+            && view
+                .as_ref()
+                .is_some_and(|view| view.center == center && view.exploring == exploring)
         {
             return;
         }
         let (rgba, width, height) = if let Some(center) = center {
-            if exploring {
+            if reveal {
                 reveal_minimap(&mut pixels, center);
             }
             (
@@ -363,11 +381,11 @@ impl Pal4MenuState {
             }
             (rgba.into_raw(), pixels.width(), pixels.height())
         };
-        let uploader = self.thumbnail_uploader.borrow();
-        if let Some(sprite) = uploader.as_ref().and_then(|u| u.upload(rgba, width, height)) {
+        if let Some(sprite) = uploader.upload(rgba, width, height) {
             *view = Some(MiniMapView {
                 center,
                 exploring,
+                revealed_center: revealed_center || reveal,
                 sprite,
             });
         }
@@ -1750,6 +1768,48 @@ fn clean_description(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_mode_redraws_the_held_crop_without_revealing_an_invalid_position() {
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache};
+
+        let cache = ImguiTextureCache::new(Rc::new(UnrenderedFactory(false)));
+        let uploader = SpriteUploader::new(&cache);
+        let layer = MiniMapLayer {
+            pixels: RefCell::new(image::RgbaImage::from_pixel(80, 80, image::Rgba([1, 2, 3, 0]))),
+            def: Some(MiniMapDef {
+                scale: 1.,
+                min_x: 0.,
+                min_y: 0.,
+                min_z: 0.,
+                max_x: 80.,
+                max_y: 0.,
+                max_z: 80.,
+            }),
+            view: RefCell::new(None),
+        };
+        Pal4MenuState::update_minimap_layer(&layer, 40., 40., false, &uploader);
+        let snapshot = || {
+            let view = layer.view.borrow();
+            let view = view.as_ref().unwrap();
+            (view.center, view.exploring, view.sprite.com_id())
+        };
+        let (center, exploring, full_id) = snapshot();
+        assert_eq!(center, Some((40, 40)));
+        assert!(!exploring);
+
+        Pal4MenuState::update_minimap_layer(&layer, 80., 40., true, &uploader);
+        let (held_center, exploring, hidden_id) = snapshot();
+        assert_eq!(held_center, center);
+        assert!(exploring);
+        assert_ne!(hidden_id, full_id);
+        assert_eq!(layer.pixels.borrow().get_pixel(40, 40)[3], 0);
+
+        Pal4MenuState::update_minimap_layer(&layer, 40., 40., true, &uploader);
+        assert_ne!(snapshot().2, hidden_id);
+        assert_eq!(layer.pixels.borrow().get_pixel(40, 40)[3], 254);
+    }
 
     #[test]
     fn minimap_level_uses_its_own_projection_and_keeps_each_reveal_mask() {

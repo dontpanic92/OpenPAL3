@@ -4194,10 +4194,25 @@ sound. Confirmed registrations include RGB `(255,204,153)` → `WF011.wav`,
 `(150,150,150)` → `WF017.wav` (`0x0041fb82`–`0x0041fe30`). All four colors
 occur in the shipped Q01/Q01 support mesh `Q01_floor.dff`, alongside slightly
 different neighboring values; do not round those values to a palette
-entry without evidence. The player callback at `0x00421b80` reads the cached
-path and emits it at the actor's current position only when nonempty
-(`0x00421be3`–`0x00421c1d`). The exact playback timing and the consumers of
-the separate alpha attribute remain unverified.
+entry without evidence. The player registers `FL` and `FR` at
+`0x004232d7`–`0x004232f9`. Both use the callback at `0x00421b80`, which reads
+the cached path and emits it at the actor's current position only when
+nonempty (`0x00421be3`–`0x00421c1d`). The shipped walk/run clips for the four
+party actors author both markers at clip-specific times: for actor `101`,
+walk `C02` uses `FR` at 0.172414 s and `FL` at 0.758621 s, while run `C04`
+uses `FL` at 0.379310 s and `FR` at 0.896552 s. Do not replace these authored
+markers with a uniform interval. A separate movement path calls a
+0.2-second timer after submitting movement (`0x005a40ec`–`0x005a4100`,
+`0x005a41fa`–`0x005a420e`, `0x005a4282`–`0x005a4296`). That timer emits once
+and clears the accumulator on a nonempty path, and does not clear it when
+the path is empty (`0x00426120`–`0x004261c5`). Its full scene-route scope and
+the consumers of the separate alpha attribute remain unverified.
+
+An authored Q01/Q01 candidate for a crossing replay is the shared triangle
+edge between world centroids `(413.08, 61.25, 246.02)` and
+`(455.12, 64.66, 193.74)`, obtained by applying the floor atomic's frame
+translation. These triangles select `WF011` and `WF013`, respectively.
+This identifies adjacent support geometry, not an observed audio transition.
 
 The native evidence distinguishes controllers from rollback scheduling:
 
@@ -7825,7 +7840,10 @@ raster run retained RGB `(17, 37, 77)` and produced alpha
 Updates accumulate by maximum alpha, clip to the image, and reject a
 center at the exact width or height. OpenPAL4 applies that brush in
 exploration mode and displays the authored RGB without masking or revealing
-new texels in full-map mode. Masks are kept per scene block and layer during
+new texels in full-map mode. The draw branch reads the mode independently
+of position refresh (`0x0040dba0`–`0x0040dc82`), so a mode change redraws a
+held crop even while the leader's position is outside the map, without
+revealing the held center. Masks are kept per scene block and layer during
 the active playthrough; loading a save clears them.
 
 The loader selects layer 0 when a block first loads (`0x0040e125`).
