@@ -11204,7 +11204,20 @@ phases separate. An earlier root's visible, full particle emitter
 still consumes a gap draw, but it no longer takes the draw for a later
 root's Scale task. From CRT seed 1 the task takes 41 and the emitter
 takes 18467. This checks top-level root task versus regular particle
-update ordering, not nested or cross-host object registration order.
+update ordering. An embedded `EffectObject` is polled separately:
+the wrapper tree at group `+0xd4` calls its Update virtual
+(`0x0062f473` → `0x00631650` → `0x0060fab0`), which advances the
+child task group through `0x0060fbef` → `0x00629c50`. This pass is
+before the standard particle class list (`0x0062f484` →
+`0x00631540`). Combat therefore polls nested tasks before regular
+object updates as well; the same two-root regression checks a nested
+Scale task against the earlier emitter. The wrapper tree compares
+pointer keys (`0x00632b8f..0x00632b96`); this does not establish a
+portable order between sibling wrappers or reproduce every class
+registration list. Field (`0x005199a8` → `0x005228a0`) and battle
+(`0x00575369` → `0x0053dbe0`) invoke the same update routine for their
+respective groups. Within-group ordering does not establish the order
+in a live frame that updates both groups.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap

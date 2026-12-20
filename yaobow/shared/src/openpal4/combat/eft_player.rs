@@ -183,6 +183,7 @@ struct ActiveEftInstance {
     task_clocks: Vec<EftTaskClock>,
     drain: Option<EftDrain>,
     parent_drain_latched: bool,
+    nested_objects_pending: bool,
 }
 
 fn nonnegative_scale(value: Vec3) -> Vec3 {
@@ -2116,6 +2117,7 @@ impl EftCombatPlayer {
             task_clocks,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
         }
     }
 
@@ -2206,13 +2208,19 @@ impl EftCombatPlayer {
             object_ticks.push((inst_idx, !poll_group));
         }
 
-        // The native manager polls all attached root tasks before updating objects.
-        for (inst_idx, check_estimated_end) in object_ticks {
+        // The native wrapper pass advances child task groups before object updates.
+        for &(inst_idx, _) in &object_ticks {
             let inst = &mut self.active[inst_idx];
             if let Some(drain) = inst.drain.as_mut() {
                 drain.duration -= dt;
                 update_instance_tasks(inst, dt, &mut out, None);
             }
+            let frame = root_effect_frame(inst);
+            update_nested_groups(inst, dt, &mut out, &frame);
+        }
+
+        for (inst_idx, check_estimated_end) in object_ticks {
+            let inst = &mut self.active[inst_idx];
             let camera_start = out.camera_writes.len();
             update_instance_objects(inst, dt, cam_right, cam_up, &mut out, None);
 
@@ -2614,6 +2622,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
     inst.age = 0.0;
     inst.particle_preroll_pending = true;
     inst.drain = None;
+    inst.nested_objects_pending = false;
     for clock in &mut inst.task_clocks {
         clock.reset_progress();
     }
@@ -2928,16 +2937,57 @@ fn preroll_particles(inst: &mut ActiveEftInstance, world_frame: &Mat44, random_s
     }
 }
 
-fn update_instance(
+fn update_nested_groups(
     inst: &mut ActiveEftInstance,
     dt: f32,
-    cam_right: Vec3,
-    cam_up: Vec3,
     out: &mut EftUpdateOutputs<'_>,
-    parent_frame: Option<(&Mat44, &Mat44)>,
+    parent_frame: &Mat44,
 ) {
-    update_instance_tasks(inst, dt, out, parent_frame);
-    update_instance_objects(inst, dt, cam_right, cam_up, out, parent_frame);
+    for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
+        if !matches!(&def.kind, EftObjectKind::SubEffect(_)) {
+            continue;
+        }
+        let Some(child) = obj.sub_instance.as_deref_mut() else {
+            continue;
+        };
+        child.nested_objects_pending = false;
+        if !obj.sub_playing {
+            stop_instance_cameras(child, out.active_camera);
+            hide_instance(child);
+            continue;
+        }
+        let local = particle_emitter_matrix(
+            obj.cur_pos,
+            obj.cur_rot,
+            obj.clump_retained_scale.unwrap_or(obj.cur_scale),
+        );
+        let world = Mat44::multiplied(parent_frame, &local);
+        child.anchor_pos = transform_particle_point(&world, Vec3::new_zeros());
+        child.target_pos = inst.target_pos;
+        child.looping = obj.sub_looping;
+        if child.parent_drain_latched && child.drain.is_none() {
+            continue;
+        }
+        if !child.prepared {
+            if child.looping {
+                restart_instance(child);
+                register_instance_sources(child, out.next_draw_order);
+                prepare_playback(child, out.task_random_seed, out.bias_random);
+                child.camera_allowed = inst.camera_allowed;
+                preroll_particles(child, &world, out.task_random_seed);
+            } else {
+                obj.sub_playing = false;
+            }
+            continue;
+        }
+        if has_finite_task_group(child) && child.drain.is_none() && task_group_finished(child) {
+            complete_task_group(child, out.active_camera);
+            continue;
+        }
+        update_instance_tasks(child, dt, out, Some((&local, &world)));
+        child.nested_objects_pending = true;
+        update_nested_groups(child, dt, out, &world);
+    }
 }
 
 fn update_instance_tasks(
@@ -4046,46 +4096,17 @@ fn update_instance_objects(
             if obj_rt.visible && obj_rt.quad_capacity != 0 {
                 advance_thunder_refresh(&mut obj_rt.thunder_timer, th.fps, dt);
             }
-        } else if let Some(ref mut sub) = obj_rt.sub_instance {
-            if obj_rt.sub_playing {
-                sub.anchor_pos = world_pos;
-                sub.target_pos = inst.target_pos;
-                sub.looping = obj_rt.sub_looping;
-                // The wrapper stops polling tasks after smooth stop, even after Play.
-                if sub.parent_drain_latched && sub.drain.is_none() {
-                    continue;
-                }
-                if !sub.prepared {
-                    // Native completion destroys the task group. A looping child
-                    // prepares on its next object update, without ticking that group yet.
-                    if sub.looping {
-                        restart_instance(sub);
-                        register_instance_sources(sub, out.next_draw_order);
-                        prepare_playback(sub, out.task_random_seed, out.bias_random);
-                        sub.camera_allowed = inst.camera_allowed;
-                        preroll_particles(sub, &object_frame, out.task_random_seed);
-                    } else {
-                        obj_rt.sub_playing = false;
-                    }
-                    continue;
-                }
-                // Native groups count only tasks already complete at the start of the poll.
-                if has_finite_task_group(sub) && sub.drain.is_none() && task_group_finished(sub) {
-                    complete_task_group(sub, out.active_camera);
-                    continue;
-                }
-                update_instance(
-                    sub,
-                    dt,
-                    cam_right,
-                    cam_up,
-                    out,
-                    Some((&object_local, &object_frame)),
-                );
-            } else {
-                stop_instance_cameras(sub, out.active_camera);
-                hide_instance(sub);
-            }
+        } else if let Some(sub) = obj_rt.sub_instance.as_deref_mut()
+            && std::mem::take(&mut sub.nested_objects_pending)
+        {
+            update_instance_objects(
+                sub,
+                dt,
+                cam_right,
+                cam_up,
+                out,
+                Some((&object_local, &object_frame)),
+            );
         }
 
         if obj_rt.camera_active {
@@ -6930,6 +6951,7 @@ mod tests {
             objects: runtimes,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
         });
 
         // Wobble starts alongside the interpolated camera, particles and sound.
@@ -7161,6 +7183,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7264,6 +7287,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7702,6 +7726,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 entity: None,
@@ -7824,6 +7849,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![],
         });
 
@@ -8641,6 +8667,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(-5.0, 58.0, -74.0),
@@ -8764,6 +8791,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: true,
                 base_pos: Vec3::new(0.0, 0.0, 0.0),
@@ -9388,6 +9416,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(0.0, 10.0, 0.0),
@@ -9451,6 +9480,7 @@ mod tests {
             age: 0.0,
             drain: None,
             parent_drain_latched: false,
+            nested_objects_pending: false,
             objects: vec![EftObjectRuntime {
                 visible: false,
                 base_pos: Vec3::new(5.0, 0.0, 0.0),
@@ -11259,27 +11289,47 @@ mod tests {
     }
 
     #[test]
-    fn eft_root_tasks_draw_before_an_earlier_roots_particle_updates() {
-        let mut player = particle_color_task_player(false);
-        let emitter = &mut player.active[0];
-        emitter.particle_preroll_pending = false;
-        // A full emitter still samples its next gap without taking birth draws.
-        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
-        else {
-            unreachable!();
-        };
-        spec.max_prt = 0;
-        spec.emit_gap = 2.0;
-        spec.emit_gap_bias = 0.25;
-        let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
-        player.active.push(scale.active.remove(0));
-        player.task_random_seed = 1;
-        player.update(0.0);
+    fn eft_root_and_nested_tasks_draw_before_an_earlier_roots_particle_updates() {
+        for nested in [false, true] {
+            let mut player = particle_color_task_player(false);
+            let emitter = &mut player.active[0];
+            emitter.particle_preroll_pending = false;
+            // A full emitter still samples its next gap without taking birth draws.
+            let EftObjectKind::Particle(spec) =
+                &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
+            else {
+                unreachable!();
+            };
+            spec.max_prt = 0;
+            spec.emit_gap = 2.0;
+            spec.emit_gap_bias = 0.25;
+            let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
+            if nested {
+                let mut wrapper = nested_sub_effect_player().active.remove(0);
+                let child = wrapper.objects[0].sub_instance.as_deref_mut().unwrap();
+                Rc::make_mut(&mut child.effect).tasks = scale.active[0].effect.tasks.clone();
+                child.task_clocks = vec![EftTaskClock::default()];
+                player.active.push(wrapper);
+            } else {
+                player.active.push(scale.active.remove(0));
+            }
+            player.task_random_seed = 1;
+            player.update(0.0);
 
-        let duration = player.active[1].task_clocks[0].vector.unwrap().duration;
-        assert!((duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6);
-        let gap = player.active[0].objects[0].particle_emission.next_gap();
-        assert!((gap - (1.75 + 0.5 * (18467.0 / 32767.0))).abs() < 1e-6);
+            let scale = &player.active[1];
+            let scale = if nested {
+                scale.objects[0].sub_instance.as_deref().unwrap()
+            } else {
+                scale
+            };
+            let duration = scale.task_clocks[0].vector.unwrap().duration;
+            assert!(
+                (duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6,
+                "nested={nested}: {duration}"
+            );
+            let gap = player.active[0].objects[0].particle_emission.next_gap();
+            assert!((gap - (1.75 + 0.5 * (18467.0 / 32767.0))).abs() < 1e-6);
+        }
     }
 
     #[test]
