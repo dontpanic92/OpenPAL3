@@ -3883,6 +3883,32 @@ mod tests {
     #[test]
     #[ignore = "requires original M07/4 GameObjs.gob and EFT resources; set PAL4_ASSET_ROOT"]
     fn stock_m07_field_frame_mixes_bounded_dust_and_general_roots() {
+        assert_stock_mixed_field_frame(
+            "M07",
+            "4",
+            "H_077",
+            &["H_165", "H_077", "H_077", "H_077", "H_077", "H_065"],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original M14/3 GameObjs.gob and EFT resources; set PAL4_ASSET_ROOT"]
+    fn stock_m14_field_frame_mixes_bounded_walls_and_general_roots() {
+        assert_stock_mixed_field_frame(
+            "M14",
+            "3",
+            "H_187",
+            &[
+                &["H_058", "H_103", "H_102"][..],
+                &["H_059"; 18],
+                &["H_065"],
+                &["H_187"; 6],
+            ]
+            .concat(),
+        );
+    }
+
+    fn assert_stock_mixed_field_frame(map: &str, block_id: &str, bounded: &str, expected: &[&str]) {
         use super::super::{
             object_blend::tests::eft_fixture_loader,
             world_effect::{FieldEffectPass, ObjectEffect, advance_scene_effects},
@@ -3892,17 +3918,18 @@ mod tests {
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
         let stock = packfs::init_virtual_fs(&root, None);
+        let block_path = format!("/gamedata/scenedata/{map}/{block_id}");
         let mut block = mini_fs::RamFs::new();
         block.touch(
             "GameObjs.gob",
             stock
-                .read_to_end("/gamedata/scenedata/M07/4/GameObjs.gob")
+                .read_to_end(format!("{block_path}/GameObjs.gob"))
                 .unwrap(),
         );
         let effects = std::path::Path::new(&root).join("gamedata/effect/Effect");
         let loader = eft_fixture_loader(
             mini_fs::MiniFs::new(false)
-                .mount("/gamedata/scenedata/M07/4", block)
+                .mount(&block_path, block)
                 .mount(
                     "/gamedata/effect/script",
                     mini_fs::LocalFs::new(effects.join("script")),
@@ -3913,7 +3940,7 @@ mod tests {
                 )
                 .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&effects)),
         );
-        let gob = loader.load_gob("M07", "4").unwrap();
+        let gob = loader.load_gob(map, block_id).unwrap();
         let scene = Pal4Scene::new_empty();
         let group = FieldEffects::new(&loader, scene.effect_playback_seq.clone());
         *scene.field_effects.borrow_mut() = Some(group.clone());
@@ -3933,7 +3960,7 @@ mod tests {
             else {
                 continue;
             };
-            if !matches!(name, "H_165" | "H_077" | "H_065") {
+            if !expected.contains(&name) {
                 continue;
             }
             let owner = CoreEntity::create(entry.name.to_string().unwrap(), true);
@@ -3943,7 +3970,7 @@ mod tests {
                 .set_position(&Vec3::from(entry.position));
             let mut effect = ObjectEffect::load(entry, index, &loader, || group.clone())
                 .unwrap_or_else(|| panic!("could not load stock {name} on {}", owner.name()));
-            assert_eq!(effect.is_bounded(), name == "H_077");
+            assert_eq!(effect.is_bounded(), name == bounded);
             let start = scene.effect_playback_seq.get();
             effect.set_scene_active(&scene.scene, &owner, true, &scene.effect_playback_seq);
             if !effect.is_bounded() {
@@ -3952,10 +3979,7 @@ mod tests {
             names.push(name);
             owners.push((owner, RefCell::new(effect)));
         }
-        assert_eq!(
-            names,
-            ["H_165", "H_077", "H_077", "H_077", "H_077", "H_065"]
-        );
+        assert_eq!(names, expected);
 
         let mut cutoffs = Vec::new();
         let mut bounded_births = false;

@@ -11812,6 +11812,8 @@ nested tasks or object updates; the native pointer-keyed iteration
 order across all detached roots is not reproduced.
 The stock M07/4 regression exercises the shared frame with `H_165`,
 four bounded `H_077` dust effects, then `H_065` in authored order.
+The M14/3 regression covers 22 general roots followed by six bounded
+`H_187` walls, including all 18 authored instances of `H_059`.
 
 The EFFECT GOB's active-state virtual (`0x0059bc00`, vtable `0x00849c14`
 slot `+0x9c`) is called during initial object setup (`0x005998d6`) and
