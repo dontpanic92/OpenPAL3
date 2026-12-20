@@ -1460,7 +1460,8 @@ impl BattleSimulation {
                             });
                         }
                     }
-                    self.finish_knockout(id, None, None, &mut events);
+                    // Stage QuickEnd publishes the monster as both victim and source.
+                    self.finish_knockout(id, Some(id), None, &mut events);
                 }
             }
             let outcome = BattleOutcome::Victory;
@@ -3793,8 +3794,9 @@ impl BattleSimulation {
         super::skills::rebuild_knockout_passives(self, target_id, events);
         if side == CombatSide::Enemy {
             self.prize_tracker.record(PrizeCategory::MonsterDead);
-            self.last_hit_actor = attacker_id;
-            if let Some(aid) = attacker_id {
+            let credited_actor = attacker_id.filter(|&attacker| attacker != target_id);
+            self.last_hit_actor = credited_actor;
+            if let Some(aid) = credited_actor {
                 self.killer_actors.push(aid);
             }
         } else {
@@ -5897,15 +5899,47 @@ mod tests {
             e,
             CombatEvent::CombatantDefeated {
                 id: 0,
-                by: None,
+                by: Some(0),
                 ..
             }
         )));
+        assert!(sim.killer_actors.is_empty());
+        assert_eq!(sim.last_hit_actor, None);
         assert!(
             !events
                 .iter()
                 .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 1, .. }))
         );
+    }
+
+    #[test]
+    fn automatic_quick_end_keeps_prior_role_kill_credit_without_bonus_exp() {
+        let mut sim = automatic_knockout_fixture(true);
+        sim.tick(16.0);
+        sim.tick(16.0);
+        sim.tick(16.0);
+        let events = sim.tick(16.0);
+        assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+        assert_eq!(sim.killer_actors, [0]);
+        assert_eq!(sim.last_hit_actor, Some(0));
+        let reserve_id = events
+            .iter()
+            .find_map(|event| match event {
+                CombatEvent::ReserveEnemyEntered { spawned_id, .. } => Some(*spawned_id),
+                _ => None,
+            })
+            .unwrap();
+
+        sim.rng = CombatRng::new(2);
+        let events = sim.automatic_entry_timeout();
+        assert_eq!(sim.outcome(), BattleOutcome::Victory);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CombatEvent::CombatantDefeated { id, by: Some(source), .. }
+                if *id == reserve_id && *source == reserve_id
+        )));
+        assert_eq!(sim.killer_actors, [0]);
+        assert_eq!(sim.last_hit_actor, None);
     }
 
     fn automatic_knockout_fixture(with_reserve: bool) -> BattleSimulation {

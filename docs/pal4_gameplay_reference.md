@@ -11729,6 +11729,12 @@ selected gauge without dispatch if the opposing iterator only finds
 Dying actors (`0x0057b511`, `0x0057b671` → `0x0052b120`). The timeout's
 stage-level `quick_end` instead walks the joined enemy roster and
 publishes its remaining knockouts directly (`0x0057aabc..0x0057aaf9`).
+It passes each victim as its own source (`0x0057aadc..0x0057aadf`);
+the knockout callback copies that argument into `ae_become_dead`
+(`0x0052bf24..0x0052bf40`). Yaobow preserves the source in the event
+without giving the monster role kill credit. The native prize
+subscriber counts the death but only grants a role's kill credit to
+source type 1 with a valid role index (`0x005739b0..0x005739fb`).
 
 `QuickUseProperty` starts a bare `UsePropertyTask` child
 (`0x00569fe0` → `0x0055c580`). It polls its returned `EFF14` handle
