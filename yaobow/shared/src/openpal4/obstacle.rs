@@ -274,11 +274,6 @@ impl ObjectObstacle {
         let launch_eff = param_str(Obstacle::LAUNCH_EFF);
         let repeat = param_i32(Machine::REPEAT, 0) != 0;
         let auto_touch = param_i32(Machine::AUTO_TOUCH, 0) != 0;
-        let touch_radius = if entry.trigger_distance.is_finite() && entry.trigger_distance > 0.0 {
-            entry.trigger_distance
-        } else {
-            60.0
-        };
 
         let mut tasks = Vec::new();
         let mut zero_delay_mode_one = true;
@@ -418,7 +413,7 @@ impl ObjectObstacle {
             launch_t_min,
             launch_t_max,
             launch_eff,
-            touch_radius,
+            touch_radius: entry.trigger_distance,
             repeat,
             auto_touch,
             tasks,
@@ -1554,6 +1549,31 @@ mod tests {
             let hit =
                 obstacle.apply_player_interaction(&entity, Vec3::new(x, y, 0.), 10., 50., 0.5);
             assert_eq!(hit.submissions[1].is_some(), expected, "at ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn obstacle_contact_uses_the_authored_trigger_radius_without_a_fallback() {
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        for (radius, x, expected) in [
+            (0., 0., true),
+            (0., 1., false),
+            (-1., 0., false),
+            (f32::NAN, 0., false),
+            (f32::INFINITY, 100., true),
+        ] {
+            let mut entry = sample_obstacle_entry(vec![prop_f32(Obstacle::THRUST, 2.0)]);
+            entry.trigger_distance = radius;
+            let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner();
+            let hit =
+                obstacle.apply_player_interaction(&entity, Vec3::new(x, 0., 0.), 10., 50., 0.5);
+            assert_eq!(
+                hit.submissions[1].is_some(),
+                expected,
+                "radius {radius}, x {x}"
+            );
         }
     }
 

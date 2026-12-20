@@ -8731,6 +8731,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   An isolated retail probe confirmed that the exact horizontal boundary is
   inside, while the exact vertical boundary is outside above and below the
   obstacle (`0x005a4044`–`0x005a407c`).
+  The GOB loader copies `trigger_distance` verbatim (`0x00599856`); the
+  horizontal comparison does not substitute a default radius. Zero admits
+  only coincident XZ, negative or NaN admits nothing, and positive infinity
+  leaves the horizontal range unbounded.
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
   Direct thrust captures the frame's complete forward basis, including its
