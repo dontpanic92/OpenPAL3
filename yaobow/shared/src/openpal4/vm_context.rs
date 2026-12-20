@@ -2344,7 +2344,7 @@ impl Pal4VmContext {
 
     fn advance_camera_run_queue(&mut self) {
         while let Some(name) = self.camera_run_queue.pop_front() {
-            if self.start_camera_run_inner(&name, false) {
+            if self.start_camera_run_inner(&name, false) == Some(true) {
                 return;
             }
         }
@@ -2358,21 +2358,21 @@ impl Pal4VmContext {
         self.camera_run_generation == generation && self.camera_running()
     }
 
-    /// Begin a (possibly multi-frame) camera animation. Returns true if an
-    /// async animation is now in flight; false if the camera was snapped
-    /// (instant flag, missing data, or fewer than 2 keyframes).
-    pub fn start_camera_run(&mut self, name: &str) -> bool {
+    /// Begin a named camera run. `None` means the name was not found;
+    /// a found record reports whether playback continues over later frames.
+    pub fn start_camera_run(&mut self, name: &str) -> Option<bool> {
         self.start_camera_run_inner(name, true)
     }
 
-    fn start_camera_run_inner(&mut self, name: &str, replace_generation: bool) -> bool {
+    fn start_camera_run_inner(&mut self, name: &str, replace_generation: bool) -> Option<bool> {
         log::debug!("start_camera_run: {}", name);
-        let Some(data) = self.camera_data.as_ref() else {
-            return false;
-        };
-        let Some(camera_data) = data.get_camera_data(name) else {
+        let Some(camera_data) = self
+            .camera_data
+            .as_ref()
+            .and_then(|data| data.get_camera_data(name))
+        else {
             log::warn!("Requested camera data '{}' not found", name);
-            return false;
+            return None;
         };
 
         let look_at_arr = camera_data.get_look_at();
@@ -2387,7 +2387,7 @@ impl Pal4VmContext {
             } else {
                 self.camera_run = Some(run);
             }
-            return true;
+            return Some(true);
         }
         let mut keyframes: Vec<Vec3> = camera_data
             .keyframes()
@@ -2418,7 +2418,8 @@ impl Pal4VmContext {
             } else {
                 self.camera_run = None;
             }
-            return false;
+            log::warn!("Camera data '{}' has no usable keyframes or timing", name);
+            return Some(false);
         }
 
         if camera_data.is_instant() || raw_duration <= 0.0 {
@@ -2428,7 +2429,7 @@ impl Pal4VmContext {
             } else {
                 self.camera_run = None;
             }
-            return false;
+            return Some(false);
         }
 
         // PAL4 cam entries often record only the destination keyframe; in that
@@ -2488,7 +2489,7 @@ impl Pal4VmContext {
         } else {
             self.camera_run = Some(run);
         }
-        true
+        Some(true)
     }
 
     pub fn camera_running(&self) -> bool {
@@ -3145,6 +3146,74 @@ mod tests {
             None
         );
         assert_eq!(script.advance(0., false, false).as_deref(), Some("test"));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn missing_named_camera_preserves_the_active_shot() {
+        use super::*;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance::{
+            application::Platform,
+            audio::SoftwareAudioEngine,
+            input::{Axis, AxisState, Key, KeyState},
+            scene::DefaultSceneManager,
+        };
+
+        struct UnusedInput;
+        impl InputEngine for UnusedInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                unreachable!()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                unreachable!()
+            }
+        }
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let input = Rc::new(RefCell::new(UnusedInput));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = Pal4Scene::new_empty();
+        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(0., 40., 100.))
+            .look_at(&Vec3::new(0., 0., 0.));
+        manager.push_scene(scene.scene.clone());
+        let mut platform = Platform::new();
+        let mut ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            manager,
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        assert_eq!(ctx.start_camera_run("missing"), None);
+        ctx.persistent_state_mut()
+            .set_scene("M08".into(), "2".into());
+        ctx.prepare_camera("viewfloor").unwrap();
+        let name = ctx.camera_data.as_ref().unwrap().entries()[0]
+            .name()
+            .unwrap();
+        assert_eq!(ctx.start_camera_run(&name), Some(true));
+        let generation = ctx.camera_run_generation();
+        assert_eq!(ctx.start_camera_run("missing"), None);
+        assert!(ctx.camera_generation_running(generation));
     }
 
     #[test]

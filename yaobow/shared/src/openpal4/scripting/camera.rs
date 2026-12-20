@@ -126,13 +126,20 @@ pub(super) fn camera_prepare(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 
 pub(super) fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, camera_data: i32, sync: i32);
-    let name = get_str(vm, camera_data as usize).unwrap();
+    let Some(name) = get_str(vm, camera_data as usize) else {
+        log::warn!("giCameraRunSingle: invalid camera name argument");
+        vm.set_ret_value(0);
+        return Pal4FunctionState::Completed;
+    };
 
-    let running = vm.vm_context.start_camera_run(&name);
+    let Some(running) = vm.vm_context.start_camera_run(&name) else {
+        vm.set_ret_value(0);
+        return Pal4FunctionState::Completed;
+    };
 
     vm.set_ret_value(1);
 
-    if sync == 1 && running {
+    if sync & 0xff != 0 && running {
         let generation = vm.vm_context.camera_run_generation();
         Pal4FunctionState::Yield(Box::new(move |vm, _| {
             if vm.vm_context.camera_generation_running(generation)

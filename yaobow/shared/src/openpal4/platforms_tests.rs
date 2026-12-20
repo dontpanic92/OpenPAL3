@@ -204,7 +204,7 @@ impl ComponentFactory for UnrenderedFactory {
         unreachable!()
     }
     fn create_video_player(&self) -> Box<VideoPlayer> {
-        unreachable!()
+        Box::new(VideoPlayer::new())
     }
     fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
         unreachable!()
