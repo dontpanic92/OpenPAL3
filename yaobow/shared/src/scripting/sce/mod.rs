@@ -191,6 +191,8 @@ pub struct SceState {
     pending_skiing_entry: Option<i32>,
     skiing_active: bool,
     composition_prompt: Option<String>,
+    pending_encampment: Option<i32>,
+    encampment_active: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -301,12 +303,20 @@ impl SceState {
             pending_skiing_entry: None,
             skiing_active: false,
             composition_prompt: None,
+            pending_encampment: None,
+            encampment_active: false,
         }
     }
 
     pub fn request_hide_and_seek_entry(&mut self) {
         self.pending_hide_and_seek_entry = true;
     }
+
+    pub(crate) fn request_encampment(&mut self, operand: i32) { self.pending_encampment = Some(operand); }
+    pub(crate) fn take_encampment(&mut self) -> Option<i32> { self.pending_encampment.take() }
+    pub(crate) fn encampment_pending(&self) -> bool { self.pending_encampment.is_some() }
+    pub(crate) fn set_encampment_active(&mut self, active: bool) { self.encampment_active = active; }
+    pub(crate) fn encampment_active(&self) -> bool { self.encampment_active }
 
     pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {
         self.chat_rest = Some(rest);

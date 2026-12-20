@@ -4,12 +4,24 @@ use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
 #[derive(Debug, Clone)]
-pub(crate) struct SceCommandEncampEntry(pub(crate) i32);
+pub(crate) struct SceCommandEncampEntry {
+    operand: i32,
+    requested: bool,
+}
+
+impl SceCommandEncampEntry {
+    pub(crate) fn new(operand: i32) -> Self { Self { operand, requested: false } }
+}
 
 impl SceCommand for SceCommandEncampEntry {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
-        log::warn!("ENCAMP_Entry: PAL3 Encampment screen is not implemented (operand {})", self.0);
-        true
+    fn blocks_script(&self) -> bool { true }
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        if !self.requested {
+            self.requested = true;
+            state.request_encampment(self.operand);
+            return false;
+        }
+        !state.encampment_pending() && !state.encampment_active()
     }
 }
 

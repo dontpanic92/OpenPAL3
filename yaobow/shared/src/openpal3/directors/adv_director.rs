@@ -350,6 +350,7 @@ impl AdventureDirector {
                 skiing: None,
                 skiing_return_to_cover: false,
                 ghost_hunt: None,
+                encampment: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -479,6 +480,7 @@ impl AdventureDirector {
                 skiing: None,
                 skiing_return_to_cover: false,
                 ghost_hunt: None,
+                encampment: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -746,6 +748,7 @@ impl IDirectorImpl for AdventureDirector {
     fn deactivate(&self) {
         let mut props = self.props_mut();
         props.leave_ghost_hunt();
+        props.leave_encampment();
         props.sce_vm.global_state_mut().stop_combat_travel_sounds();
     }
 }
@@ -768,6 +771,7 @@ struct AdventureDirectorProps {
     skiing: Option<SkiingSession>,
     skiing_return_to_cover: bool,
     ghost_hunt: Option<GhostHuntArena>,
+    encampment: Option<crate::openpal3::encampment::Encampment>,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
@@ -783,6 +787,27 @@ enum SaveLoadPhase {
 }
 
 impl AdventureDirectorProps {
+    fn leave_encampment(&mut self) {
+        if let Some(arena) = self.encampment.take() {
+            arena.leave(&self.scene_manager);
+        }
+        self.sce_vm.state_mut().set_encampment_active(false);
+    }
+
+    fn update_encampment(&mut self) -> bool {
+        let Some(arena) = &self.encampment else { return false };
+        if !arena.owns_current_scene(&self.scene_manager) {
+            self.leave_encampment();
+            return false;
+        }
+        let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
+        if escape {
+            self.leave_encampment();
+            return false;
+        }
+        true
+    }
+
     fn update_ghost_hunt(&mut self, advance: bool, delta_sec: f32) {
         let arena = self.ghost_hunt.as_mut().unwrap();
         if !arena.owns_current_scene(&self.scene_manager) {
@@ -1788,6 +1813,9 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if self.update_encampment() {
+            return None;
+        }
         if self.update_appraisal(delta_sec) {
             return None;
         }
@@ -1799,6 +1827,20 @@ impl AdventureDirectorProps {
         }
         let was_loading = self.sce_vm.is_loading();
         self.sce_vm.update(delta_sec);
+        if let Some(operand) = self.sce_vm.state_mut().take_encampment() {
+            match crate::openpal3::encampment::Encampment::enter(
+                self.sce_vm.state().asset_mgr(), &self.scene_manager, operand,
+            ) {
+                Ok(arena) => {
+                    self.encampment = Some(arena);
+                    self.sce_vm.state_mut().set_encampment_active(true);
+                }
+                Err(error) => {
+                    log::warn!("Cannot enter PAL3 Encampment: {error:#}");
+                    self.sce_vm.state_mut().set_encampment_active(false);
+                }
+            }
+        }
         if self.sce_vm.state_mut().take_ghost_hunt_entry() {
             match GhostHuntArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager) {
                 Ok(mut arena) => {

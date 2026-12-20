@@ -583,6 +583,14 @@ impl AssetManager {
         None
     }
 
+    pub(crate) fn load_encampment_model(&self, path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        let path = self.basedata_path.join(path);
+        let file = self.vfs.open(&path)?;
+        create_pol_entity_from_open_file(
+            &self.factory, self.texture_source(), &path, file, path.to_string_lossy().into(), true,
+        )
+    }
+
     pub fn load_scn_cvd(
         &self,
         cpk_name: &str,

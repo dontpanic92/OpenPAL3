@@ -699,7 +699,10 @@ PAL3A's native `ENCAMP_Entry` (106), `Specify_Compos` (111), and `EntryRow`
 do not warn, block, load a scene, or call a procedure. PAL3 is different:
 `ENCAMP_Entry` stores operand `0xdba248`, switches to native screen 10, and
 queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
-(`Encamp_scene.lgt`, `Encamp.rmk` and flag POLs); it is not implemented here.
+(`Encamp_scene.lgt`, `Encamp.rmk` and flag POLs). Opcode 106 now loads the
+scene, five native role models and selected flag, freezes adventure, waits until
+Escape, and restores the previous scene. The native wheel/gameplay UI remains
+unimplemented.
 `Specify_Compos` calls `0x47e030` with its operand, queues the UI wait object
 at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
 `AddSkill` notice with the role and item names. The Rust PAL3 handlers now

@@ -1152,7 +1152,7 @@ impl SceProcContext {
             }
             106 => {
                 // ENCAMP_Entry
-                Some(Box::new(SceCommandEncampEntry(data_read::i32(self))))
+                Some(Box::new(SceCommandEncampEntry::new(data_read::i32(self))))
             }
             107 => {
                 // SKEE_Entry (`0x436f40`)
