@@ -1765,8 +1765,8 @@ impl Pal4Scene {
     }
 
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
-        // PALIV_GAME_SAVE has a separate tick that does not update the scene group.
-        if session.field_save_active() {
+        // Property ticks its UI effect group, not the scene group. Field save ticks neither.
+        if session.menu_tab().is_some() {
             return;
         }
         let objects: Vec<_> = self
@@ -3831,22 +3831,39 @@ mod tests {
 
     #[test]
     #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
-    fn field_save_pauses_effect_completion_until_adventure_resumes() {
+    fn field_effects_pause_under_property_and_save_until_adventure_resumes() {
         let loader = field_script_effect_fixture("H_190");
-        let scene = Pal4Scene::new_empty();
-        let mut session = Pal4Session::new();
-        session.set_menu_host_available(true);
-        session.state_mut().set_player_locked(false);
-        scene.play_script_effect(&loader, "H_190", 0, Vec3::new_zeros());
-        assert!(session.request_field_save());
-        let before = *loader.crt_random().state();
-        scene.advance_field_effects(1.0, &session);
-        assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
-        assert_eq!(*loader.crt_random().state(), before);
-
-        session.close_menu();
-        scene.advance_field_effects(0.0, &session);
-        assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
+        for field_save in [true, false] {
+            let scene = Pal4Scene::new_empty();
+            let mut session = Pal4Session::new();
+            session.set_menu_host_available(true);
+            session.state_mut().set_player_locked(false);
+            scene.play_script_effect(&loader, "H_190", 0, Vec3::new_zeros());
+            let before = *loader.crt_random().state();
+            let assert_paused = |session: &Pal4Session| {
+                scene.advance_field_effects(1.0, session);
+                assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+                assert_eq!(*loader.crt_random().state(), before);
+            };
+            if field_save {
+                assert!(session.request_field_save());
+            } else {
+                session.state_mut().grant_menu(1, true);
+                session.state_mut().grant_menu(6, true);
+                assert!(session.request_menu(1, false));
+                assert_paused(&session);
+                assert!(session.request_portable_save());
+            }
+            assert_paused(&session);
+            session.close_menu();
+            if !field_save {
+                assert_eq!(session.menu_tab(), Some(1));
+                assert_paused(&session);
+                session.close_menu();
+            }
+            scene.advance_field_effects(0.0, &session);
+            assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
+        }
     }
 
     #[test]

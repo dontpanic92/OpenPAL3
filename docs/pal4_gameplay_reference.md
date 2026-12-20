@@ -14368,8 +14368,14 @@ The standalone field save state's tick (`0x0058f0d0`, vtable slot
 `0x00849650` in both local builds) polls the window and returns to
 adventure on close without calling the scene or field EFT update.
 Yaobow likewise leaves active and detached field effects at their
-current playback positions while that window is open. It does not
-apply that gate to the portable item's Property underlay.
+current playback positions while that window is open. The ordinary
+Property state also freezes the adventure group: `giOpenSystemUi`
+switches to state 2 (`0x005d60c1..0x005d60cc`), whose tick
+(`0x0058f400`, vtable slot `0x0084a43c` in both builds) advances UI
+and updates the effect group on the UI singleton from `0x004bb0d0`.
+Adventure instead passes its distinct scene group from `0x00522460`
+to the updater. Yaobow pauses only the field group under Property,
+including the portable save dialog and the return to its underlay.
 
 The local corpus has 72 saver entries, including M01/1 `save1` (`H_065`,
 radius 60, height-limited). The field trigger uses the GOB's active state
