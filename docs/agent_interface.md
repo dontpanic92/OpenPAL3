@@ -685,8 +685,10 @@ in both titles with a five-second fade; input after 4.5 seconds returns to the
 status menu. PAL3 stretches the artwork vertically; PAL3A centers its native
 600-pixel height. PAL3A mode 17 opens its standalone JusticeBook through the
 existing handbook page; its native `UI/SubGame/JusticeBook` artwork is used,
-without exposing a PAL3A toolbar tab. Mode 13 opens the world map in both
-titles. Other native modes are still unsupported and reported explicitly.
+without exposing a PAL3A toolbar tab. PAL3 modes 8 and 11 route to the existing
+Appraisal and Skiing minigames (without queuing a script wait). Mode 13 opens
+the world map in both titles. Other native modes are still unsupported and
+reported explicitly.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.

@@ -18,6 +18,8 @@ enum SwitchAction {
     Menu,
     Sword,
     Handbook,
+    Appraisal,
+    Skiing,
     GameOver,
     WorldMap,
     Unsupported,
@@ -30,6 +32,10 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Menu
     } else if game == GameType::PAL3 && mode == 5 {
         SwitchAction::Sword
+    } else if game == GameType::PAL3 && mode == 8 {
+        SwitchAction::Appraisal
+    } else if game == GameType::PAL3 && mode == 11 {
+        SwitchAction::Skiing
     } else if game == GameType::PAL3A && mode == 17 {
         SwitchAction::Handbook
     } else if game.is_pal3_family() && mode == 15 {
@@ -70,7 +76,7 @@ impl SceCommandSwitchRs {
                 renderer.set_game_over(true);
                 true
             }
-            SwitchAction::WorldMap | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::WorldMap | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -92,6 +98,18 @@ impl SceCommand for SceCommandSwitchRs {
         };
         if action(game, mode) == SwitchAction::WorldMap {
             state.open_world_map();
+            return true;
+        }
+        if action(game, mode) == SwitchAction::Appraisal {
+            if !state.global_state().persistent_state().appraisal_attempted() {
+                state.request_appraisal_entry();
+            }
+            return true;
+        }
+        if action(game, mode) == SwitchAction::Skiing {
+            if !state.is_skiing_active() && !state.has_pending_skiing_entry() {
+                state.request_skiing_entry(0);
+            }
             return true;
         }
         if action(game, mode) == SwitchAction::Adventure {
@@ -121,10 +139,14 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 4), SwitchAction::Menu);
         assert_eq!(action(GameType::PAL3A, 3), SwitchAction::Menu);
         assert_eq!(action(GameType::PAL3, 5), SwitchAction::Sword);
+        assert_eq!(action(GameType::PAL3, 8), SwitchAction::Appraisal);
+        assert_eq!(action(GameType::PAL3, 11), SwitchAction::Skiing);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 8), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 11), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 17), SwitchAction::Handbook);
         assert_eq!(action(GameType::PAL3, 17), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 15), SwitchAction::GameOver);
