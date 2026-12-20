@@ -880,9 +880,10 @@ impl IDirectorImpl for OpenPAL4Director {
             };
             {
                 let mut session = session.borrow_mut();
-                if session
-                    .menu_tab()
-                    .is_some_and(|tab| !session.state().menu_enabled(tab))
+                if (!session.field_save_active()
+                    && session
+                        .menu_tab()
+                        .is_some_and(|tab| !session.state().menu_enabled(tab)))
                     || (!available && !session.menu_forced() && session.menu_tab().is_some())
                 {
                     session.close_menu();
@@ -893,6 +894,16 @@ impl IDirectorImpl for OpenPAL4Director {
             let pos = self.vm.borrow().vm_context().leader_pos();
             menu_state_ref.set_leader_world_pos(pos.x, pos.z);
             menu.tick();
+            if session.borrow().take_field_save_cue() {
+                let vm = self.vm.borrow();
+                let context = vm.vm_context();
+                context.scene.borrow().play_script_effect(
+                    &context.loader,
+                    "H_XS027",
+                    1,
+                    context.leader_pos(),
+                );
+            }
             let open = session.borrow().menu_tab().is_some();
             if open != self.menu_was_open.replace(open) {
                 let thumbnail = if open {

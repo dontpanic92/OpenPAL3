@@ -509,7 +509,7 @@ impl Pal4MenuState {
     fn action_allowed(&self, tab: i32) -> bool {
         let session = self.session.borrow();
         session.menu_tab() == Some(tab)
-            && session.state().menu_enabled(tab)
+            && (session.state().menu_enabled(tab) || (tab == 6 && session.field_save_active()))
             && (self.available.get() || session.menu_forced())
     }
 
@@ -618,7 +618,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn set_audio_volume(&self, music: bool, volume: f32) -> bool {
-        if !self.action_allowed(6) || self.portable_save_active() {
+        if !self.action_allowed(6) || self.session.borrow().standalone_save_active() {
             return false;
         }
         if music {
@@ -629,7 +629,10 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     }
 
     fn save_audio_settings(&self) -> bool {
-        if !self.persist_audio.get() || !self.action_allowed(6) || self.portable_save_active() {
+        if !self.persist_audio.get()
+            || !self.action_allowed(6)
+            || self.session.borrow().standalone_save_active()
+        {
             return false;
         }
         let mut config = crate::config::YaobowConfig::load();
@@ -646,6 +649,10 @@ impl IPal4MenuStateImpl for Pal4MenuState {
 
     fn portable_save_active(&self) -> bool {
         self.session.borrow().portable_save_active()
+    }
+
+    fn field_save_active(&self) -> bool {
+        self.session.borrow().field_save_active()
     }
 
     fn magic_elements_granted(&self) -> bool {

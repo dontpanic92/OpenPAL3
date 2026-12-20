@@ -14295,13 +14295,30 @@ as an ordinary child of the live GOB frame (`0x00628070`). Unlike a
 combat socket attachment, it has no extra X-axis quarter turn. Re-enable
 hard-stops the prior attached root; disable detaches at the last world
 matrix and drains, and object teardown hard-stops an attached handle
-(`0x0059b760`). The activation save uses explicit `STORE`; the separate
-`effect-saver` callback at `0x0059b930` is not implemented by this path.
+(`0x0059b760`). The activation save uses explicit `STORE` independently
+of the separate `effect-saver` callback.
 
 The stock M16 `H_075` test observes geometry, live translation/rotation/
 scale, replacement, detached retirement and scene teardown. This does
 not verify all 144 resource graphs or unify the bounded host's task and
 particle scheduling with the general player.
+
+### Field save-point interaction
+
+The EFFECT8 examine callback (vtable `+0x50`, `0x0059b930`) reads `effect-saver`
+and requests state 9 (`PALIV_GAME_SAVE`). State entry `0x0058f070` sends
+the same `show_save_ui` event as the portable save item (`0x00473776`),
+but enters from the field, not from Property. It displays the standalone
+`savewindow` layout with no Property underlay or inventory transaction.
+State exit (`0x0058f110`, dispatched via `0x005b5b15`) restores party HP
+and MP and plays `H_XS027` once at the leader. The GOB's looping marker and
+the one-shot recovery EFT have independent lifetimes.
+
+The local corpus has 72 saver entries, including M01/1 `save1` (`H_065`,
+radius 60, height-limited). The field trigger uses the GOB's active state
+and examine range. The save-only window closes to adventure and plays
+the recovery cue on close, including cancellation, not merely when a slot
+is written. Original Windows rendered UI acceptance remains open.
 
 ### Weapon HEF strips
 

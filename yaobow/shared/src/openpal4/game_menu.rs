@@ -1253,6 +1253,13 @@ impl Pal4GameMenu {
         let press = down && !state.mouse && !state.guard;
         let release = !down && state.mouse && !state.guard;
         state.guard = false;
+        if self.game.field_save_active() {
+            self.system
+                .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+            self.sync(&mut state);
+            state.mouse = down;
+            return;
+        }
         if tab < 0 {
             if self.help.active() {
                 self.help

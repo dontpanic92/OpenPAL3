@@ -128,6 +128,8 @@ pub struct Pal4SessionTransient {
     help_open: Cell<bool>,
     portable_save: Cell<bool>,
     portable_property_category: Cell<Option<i32>>,
+    field_save: Cell<bool>,
+    pending_field_save_cue: Cell<bool>,
     pending_earth_ball: Cell<bool>,
     pending_ui_sounds: RefCell<Vec<&'static str>>,
     menu_input_cooldown: Cell<u8>,
@@ -442,7 +444,7 @@ impl Pal4Session {
     }
 
     pub fn request_menu(&self, tab: i32, forced: bool) -> bool {
-        if self.portable_save_active()
+        if self.standalone_save_active()
             || !matches!(tab, 0..=6)
             || self.camera_input_blocked()
             || !self.state.menu_enabled(tab)
@@ -457,6 +459,32 @@ impl Pal4Session {
 
     pub fn portable_save_active(&self) -> bool {
         self.transient.portable_save.get()
+    }
+
+    pub(crate) fn field_save_active(&self) -> bool {
+        self.transient.field_save.get()
+    }
+
+    pub(crate) fn standalone_save_active(&self) -> bool {
+        self.portable_save_active() || self.field_save_active()
+    }
+
+    pub(crate) fn request_field_save(&self) -> bool {
+        if self.menu_input_blocked()
+            || self.system_busy()
+            || self.camera_input_blocked()
+            || self.state.player_locked()
+            || !self.transient.menu_host_available.get()
+        {
+            return false;
+        }
+        self.transient.menu_tab.set(Some(6));
+        self.transient.field_save.set(true);
+        true
+    }
+
+    pub(crate) fn take_field_save_cue(&self) -> bool {
+        self.transient.pending_field_save_cue.replace(false)
     }
 
     pub(crate) fn request_portable_save(&self) -> bool {
@@ -513,7 +541,7 @@ impl Pal4Session {
         if self.menu_tab() != Some(6)
             || self.system_busy()
             || self.menu_forced()
-            || (self.portable_save_active() && !matches!(action, SystemAction::Save(_)))
+            || (self.standalone_save_active() && !matches!(action, SystemAction::Save(_)))
         {
             return false;
         }
@@ -550,8 +578,13 @@ impl Pal4Session {
     }
 
     pub fn close_menu(&mut self) {
-        if self.portable_save_active() && self.system_busy() {
+        if self.standalone_save_active() && self.system_busy() {
             return;
+        }
+        if self.transient.field_save.replace(false) {
+            self.state.restore_party_resources(true);
+            self.state.restore_party_resources(false);
+            self.transient.pending_field_save_cue.set(true);
         }
         let returning = self.transient.portable_save.replace(false);
         if returning {
@@ -1191,6 +1224,57 @@ mod tests {
         assert_eq!(session.take_system_action(), None);
         assert_eq!(session.menu_tab(), None);
         assert_eq!(session.system_message(), "");
+    }
+
+    #[test]
+    fn field_save_closes_to_adventure_and_recovers_only_the_party() {
+        let mut session = Pal4Session::new();
+        session.set_menu_host_available(true);
+        assert!(!session.request_field_save(), "player is still locked");
+        session.state_mut().set_player_locked(false);
+        session.state_mut().grant_menu(6, false);
+        session.state_mut().set_in_team(0, true);
+        {
+            let member = session.state_mut().player_mut(0);
+            member.hp = 10;
+            member.mp = 15;
+            member.max_hp = 100;
+            member.max_mp = 60;
+            member.rage = 21;
+        }
+        {
+            let absent = session.state_mut().player_mut(1);
+            absent.in_team = false;
+            absent.hp = 8;
+            absent.max_hp = 90;
+        }
+        assert!(session.request_field_save());
+        assert!(session.field_save_active());
+        assert!(!session.portable_save_active());
+        assert_eq!(session.state().player(0).unwrap().hp, 10);
+        assert!(!session.request_system_action(SystemAction::Load(1)));
+        assert!(!session.request_system_action(SystemAction::Title));
+        assert!(session.request_system_action(SystemAction::Save(1)));
+        session.close_menu();
+        assert!(session.field_save_active());
+        assert!(!session.take_field_save_cue());
+        assert_eq!(session.take_system_action(), Some(SystemAction::Save(1)));
+        session.finish_system_action("saved".into());
+        session.close_menu();
+        assert_eq!(session.menu_tab(), None);
+        let member = session.state().player(0).unwrap();
+        assert_eq!((member.hp, member.mp, member.rage), (100, 60, 21));
+        assert_eq!(session.state().player(1).unwrap().hp, 8);
+        assert!(session.take_field_save_cue());
+        assert!(!session.take_field_save_cue());
+        session.advance_menu_input_frame();
+        session.advance_menu_input_frame();
+        session.state_mut().player_mut(0).hp = 3;
+        assert!(session.request_field_save());
+        session.close_menu();
+        assert_eq!(session.take_system_action(), None);
+        assert_eq!(session.state().player(0).unwrap().hp, 100);
+        assert!(session.take_field_save_cue());
     }
 
     #[test]

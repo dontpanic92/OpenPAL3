@@ -667,6 +667,10 @@ impl Pal4VmContext {
                 self.start_object_camera(&entity);
                 None
             }
+            Some(super::scene::SceneInteraction::FieldSave) => {
+                self.session.borrow().request_field_save();
+                None
+            }
             Some(super::scene::SceneInteraction::Script(function)) => Some(function),
             Some(super::scene::SceneInteraction::Reward(entity)) => {
                 self.start_object_reward(entity);

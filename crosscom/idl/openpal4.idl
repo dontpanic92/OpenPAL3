@@ -183,6 +183,7 @@ interface IPal4MenuState: IUnknown {
     bool set_audio_volume(bool music, float volume);
     bool save_audio_settings();
     bool portable_save_active();
+    bool field_save_active();
     bool magic_elements_granted();
     bool magic_learn_granted();
     int magic_count(int element);

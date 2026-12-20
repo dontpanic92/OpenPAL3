@@ -371,6 +371,7 @@ pub(crate) enum SceneInteraction {
     ItemActivation(ComRc<IEntity>),
     Traversal(ComRc<IEntity>),
     Camera(ComRc<IEntity>),
+    FieldSave,
     Script(String),
     Reward(ComRc<IEntity>),
     Switch(ComRc<IEntity>),
@@ -2323,10 +2324,23 @@ impl Pal4Scene {
                 .traversal
                 .as_ref()
                 .is_some_and(|c| c.borrow().available());
+            let saver_available = component.object_type() == GobObjectType::EFFECT
+                && component
+                    .entry()
+                    .get_parameter(fileformats::pal4::gob::GobEffectProperty::SAVER)
+                    .and_then(GobProperty::value_i32)
+                    .is_some_and(|saver| saver != 0)
+                && component
+                    .entry()
+                    .get_property(GobFixedProperty::RESEARCH_NUM)
+                    .and_then(GobProperty::value_i32)
+                    .unwrap_or(-1)
+                    != 0;
             let active = if component.camera.is_some()
                 || component.traversal.is_some()
                 || component.item_activation.is_some()
                 || component.quake.is_some()
+                || saver_available
             {
                 component.active.get()
             } else {
@@ -2364,6 +2378,8 @@ impl Pal4Scene {
                     SceneInteraction::Camera(entity)
                 } else if switch_available {
                     SceneInteraction::Switch(entity)
+                } else if saver_available {
+                    SceneInteraction::FieldSave
                 } else if reward_available {
                     SceneInteraction::Reward(entity)
                 } else {
@@ -3769,6 +3785,76 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires original M01/1 GameObjs.gob; set PAL4_ASSET_ROOT"]
+    fn stock_field_saver_requires_examine_and_respects_height_and_activation() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::input::{Axis, AxisState, Key, KeyState, SyntheticInputBridge};
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+
+        let stock = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let bytes = stock
+            .read_to_end("/gamedata/scenedata/M01/1/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let (index, entry) = gob
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name.to_string().unwrap() == "save1")
+            .unwrap();
+        assert_eq!(gob.header.object_types[index], GobObjectType::EFFECT);
+
+        let mut scene = Pal4Scene::new_empty();
+        scene.player_interaction_diameters[0] = 30.;
+        let owner = CoreEntity::create("save1".into(), true);
+        owner.add_tag(TAG_OBJECT);
+        owner.add_component(
+            IPal4ObjectComponent::uuid(),
+            Pal4ObjectComponent::create(
+                entry.clone(),
+                GobObjectType::EFFECT,
+                Mat44::new_identity(),
+            )
+            .query_interface::<IComponent>()
+            .unwrap(),
+        );
+        scene.scene.add_entity(owner.clone());
+        let examine = |pressed| {
+            let bridge = SyntheticInputBridge::new(Rc::new(RefCell::new(NoInput)));
+            if pressed {
+                bridge.tap(Key::F);
+            }
+            scene.test_interaction(Rc::new(RefCell::new(bridge)), 0)
+        };
+        assert!(examine(false).is_none());
+        owner
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 500., 0.));
+        owner.update_world_transform(&Transform::new());
+        assert!(examine(true).is_none());
+        owner
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new_zeros());
+        owner.update_world_transform(&Transform::new());
+        assert!(matches!(examine(true), Some(SceneInteraction::FieldSave)));
+        scene.enable_object("save1", false).unwrap();
+        assert!(examine(true).is_none());
     }
 
     #[test]

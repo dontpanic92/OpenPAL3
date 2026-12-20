@@ -123,6 +123,10 @@ pub(crate) struct Pal4SystemMenu {
 ComObject_Pal4SystemMenu!(super::Pal4SystemMenu);
 
 impl Pal4SystemMenu {
+    fn standalone_save_active(&self) -> bool {
+        self.game.portable_save_active() || self.game.field_save_active()
+    }
+
     pub fn create(
         game: ComRc<IPal4MenuState>,
         input: ComRc<IInputService>,
@@ -194,7 +198,7 @@ impl Pal4SystemMenu {
                 state.feedback = "该存档无法读取。".into();
                 state.modal = 4;
             }
-        } else if status == 0 && !self.game.portable_save_active() {
+        } else if status == 0 && !self.standalone_save_active() {
             self.submit(state, 0);
         } else {
             state.modal = 0;
@@ -250,7 +254,7 @@ impl Pal4SystemMenu {
         let mut node = id;
         while node >= 0 {
             let ancestor = layout.window_name(node);
-            if self.game.portable_save_active()
+            if self.standalone_save_active()
                 && [
                     "kuang",
                     "BtnSaveData",
@@ -311,13 +315,13 @@ impl Pal4SystemMenu {
                 {
                     continue;
                 }
-            } else if !self.game.portable_save_active() && !self.visible(layout, id, state) {
+            } else if !self.standalone_save_active() && !self.visible(layout, id, state) {
                 continue;
             }
             let rect = art.window_rect(id);
             let over = rect.contains(x, y) && layout.draw_is_interactive(i);
             let selected =
-                !modal && !self.game.portable_save_active() && self.setting_selected(state, name);
+                !modal && !self.standalone_save_active() && self.setting_selected(state, name);
             let focused = !modal
                 && !self.game.portable_save_active()
                 && state.mode == 2
@@ -392,7 +396,7 @@ impl Pal4SystemMenu {
         state: &State,
     ) {
         let art = self.art.borrow();
-        let portable = self.game.portable_save_active();
+        let portable = self.standalone_save_active();
         let art = NativeLayout(if portable {
             art.portable.clone()
         } else {
@@ -728,7 +732,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
     ) {
         let mut state = self.state.borrow_mut();
         let art = self.art.borrow();
-        let portable = self.game.portable_save_active();
+        let portable = self.standalone_save_active();
         let layout = if portable {
             art.portable.clone()
         } else {
