@@ -881,8 +881,8 @@ fn boss_aura_tag(actor_id: CombatantId, idx: usize) -> String {
 
 fn desired_boss_auras(
     sim: &BattleSimulation,
-) -> HashMap<(CombatantId, usize), (&'static str, &'static str)> {
-    let mut out = HashMap::new();
+) -> Vec<((CombatantId, usize), (&'static str, &'static str))> {
+    let mut out = Vec::new();
     for c in &sim.combatants {
         if !c.alive() || c.fled {
             continue;
@@ -891,7 +891,7 @@ fn desired_boss_auras(
             continue;
         };
         for (idx, &(ef, bind)) in boss_innate_auras(mid).iter().enumerate() {
-            out.insert((c.id, idx), (ef, bind));
+            out.push(((c.id, idx), (ef, bind)));
         }
     }
     out
@@ -931,7 +931,7 @@ pub struct CombatPresentation {
     /// Active per-boss innate looping aura `.eft` map (`cbCombatMonster` `[ebp+0x36c]`/`[ebp+0x374]`,
     /// `pal4_dump.exe` `0x52cd93`, `0x531d6d`, stopped on death at `0x52dc4c`):
     /// `(actor_id, aura_idx) -> bind_hook`.
-    active_boss_auras: HashMap<(CombatantId, usize), &'static str>,
+    active_boss_auras: BTreeMap<(CombatantId, usize), &'static str>,
     effects_3d: Vec<Active3DEffect>,
     pending_hit_cues: Vec<PendingHitCue>,
     active_physical_strikes: BTreeMap<CombatantId, (AmfEftOwner, CombatantId)>,
@@ -1018,7 +1018,7 @@ impl CombatPresentation {
             audio_engine,
             actors: HashMap::new(),
             status_eft_attempts: BTreeMap::new(),
-            active_boss_auras: HashMap::new(),
+            active_boss_auras: BTreeMap::new(),
             effects_3d: Vec::new(),
             pending_hit_cues: Vec::new(),
             active_physical_strikes: BTreeMap::new(),
@@ -4392,7 +4392,9 @@ impl CombatPresentation {
             .active_boss_auras
             .keys()
             .copied()
-            .filter(|k| !desired.contains_key(k) && !pending_knockouts.contains(&k.0))
+            .filter(|k| {
+                !pending_knockouts.contains(&k.0) && !desired.iter().any(|(key, _)| key == k)
+            })
             .collect();
         for (actor_id, idx) in stale {
             self.active_boss_auras.remove(&(actor_id, idx));
@@ -6255,27 +6257,38 @@ mod tests {
         use super::super::state::{BattleConfig, Combatant};
         use crate::openpal4::gameplay::GameplayCatalog;
 
-        let boss = Combatant::from_monster(
-            1,
-            0,
-            &MonsterDefinition {
-                id: 2592,
-                name: "Boss".into(),
-                ..Default::default()
-            },
-            0.0,
-        );
+        let boss = |id, slot, monster| {
+            Combatant::from_monster(
+                id,
+                slot,
+                &MonsterDefinition {
+                    id: monster,
+                    name: "Boss".into(),
+                    ..Default::default()
+                },
+                0.0,
+            )
+        };
         let mut sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::default()),
             Rc::new(CombatCatalog::default()),
-            vec![boss],
+            vec![boss(2, 0, 2592), boss(1, 1, 2598)],
             BattleConfig::default(),
         );
         let desired = desired_boss_auras(&sim);
-        assert_eq!(desired.get(&(1, 0)), Some(&("EFF20", "hook_ef_lhand")));
-        assert_eq!(desired.get(&(1, 1)), Some(&("EFF20", "hook_ef_rhand")));
+        assert_eq!(
+            desired,
+            [
+                ((2, 0), ("EFF20", "hook_ef_lhand")),
+                ((2, 1), ("EFF20", "hook_ef_rhand")),
+                ((1, 0), ("H_B20", "hook_ef_bottom")),
+            ]
+        );
         sim.combatants[0].hp = 0;
-        assert!(desired_boss_auras(&sim).is_empty());
+        assert_eq!(
+            desired_boss_auras(&sim),
+            [((1, 0), ("H_B20", "hook_ef_bottom"))]
+        );
     }
 
     #[test]
@@ -6684,6 +6697,11 @@ mod tests {
 
         sim.combatants[0].hp = 1;
         pres.sync_boss_auras(&sim);
+        assert!(
+            pres.eft_player.tag_registration_index(&tags[0]).unwrap()
+                < pres.eft_player.tag_registration_index(&tags[1]).unwrap(),
+            "resynchronization registers the left hand before the right hand"
+        );
         assert_eq!(
             pres.eft_player.active_count(),
             registered + 2,

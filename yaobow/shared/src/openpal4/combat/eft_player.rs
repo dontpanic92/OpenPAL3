@@ -1464,6 +1464,13 @@ impl EftCombatPlayer {
     }
 
     #[cfg(test)]
+    pub(super) fn tag_registration_index(&self, tag: &str) -> Option<usize> {
+        self.active
+            .iter()
+            .position(|inst| inst.tag.as_deref() == Some(tag))
+    }
+
+    #[cfg(test)]
     pub(super) fn cast_root_frames(&self, id: EftActionId) -> Vec<Mat44> {
         self.active
             .iter()

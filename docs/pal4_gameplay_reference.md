@@ -11382,7 +11382,10 @@ indefinitely. The boss setup switches (`0x0052ce48`, `0x00531e17`)
 invoke actor vtable slot `+0x180`; the actor tables use `0x0052dff0`,
 which passes repeat `1` and flags `0` (`0x0052e041..0x0052e05d`).
 A native dispatch probe captured those arguments for all seven names
-with context and group lookup substituted. Actor teardown smooth-stops
+with context and group lookup substituted. Both setup switches register
+the left hand before the right for every paired aura; snapshot
+resynchronization now preserves that slot order and visits actors in
+roster order instead of using hash iteration. Actor teardown smooth-stops
 the three stored handles (`0x0052dc4c..0x0052dc68` → `0x00639b60`)
 in both originals, unlike the hard stops for status effects. Combat
 unregisters the aura immediately and lets the old tail drain at its last
