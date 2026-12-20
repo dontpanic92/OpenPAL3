@@ -1734,18 +1734,28 @@ impl Pal4Scene {
         }
     }
 
-    pub(crate) fn tick_script_effects(&self, dt: f32, camera_right: Vec3, camera_up: Vec3) {
+    pub(crate) fn tick_script_effects(&self, dt: f32) -> (Vec3, Vec3) {
+        let camera_axes = |matrix: &Mat44| {
+            (
+                Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
+                Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]),
+            )
+        };
+        let view = self.scene.camera().transform().clone();
         let mut effects = self.script_effects.borrow_mut();
+        let (right, up) = camera_axes(view.matrix());
         let Some(ScriptEffects(player)) = effects.as_mut() else {
-            return;
+            return (right, up);
         };
         player.set_clip_distance(self.applied_clip_distance.get());
-        let previous = EftCameraPose::from_view(self.scene.camera().transform());
-        player.update_with_camera(dt, camera_right, camera_up, Some(previous));
+        player.update_with_camera(dt, right, up, Some(EftCameraPose::from_view(&view)));
         if let Some(pose) = player.active_camera {
             pose.apply_to_view(self.scene.camera_mut().transform_mut());
         }
-        player.prepare_effect_draws(self.scene.camera().transform().position());
+        let camera = self.scene.camera();
+        let view = camera.transform();
+        player.prepare_effect_draws(view.position());
+        camera_axes(view.matrix())
     }
 
     pub(crate) fn sync_camera_clip_distance(&self, distance: f32) {
@@ -3732,7 +3742,7 @@ mod tests {
         let loader = field_script_effect_fixture("H_190");
         let scene = Pal4Scene::new_empty();
         scene.play_script_effect(&loader, "H_190", -1, Vec3::new_zeros());
-        scene.tick_script_effects(1.0, Vec3::EAST, Vec3::UP);
+        scene.tick_script_effects(1.0);
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
@@ -3759,7 +3769,7 @@ mod tests {
         let expected = initial.matrix().floats();
         let mut saw_camera_motion = false;
         for _ in 0..1800 {
-            scene.tick_script_effects(1. / 30., Vec3::EAST, Vec3::UP);
+            scene.tick_script_effects(1. / 30.);
             let view = *scene.scene.camera().transform().matrix();
             let actual = view.floats();
             assert!(actual.iter().flatten().all(|v| v.is_finite()));

@@ -14260,8 +14260,13 @@ The field scene now passes its live view to the EFT manager and
 publishes the resulting camera pose before preparing the script
 effect's camera-facing draws. The stock regression observes the
 camera move without losing roll and restore its pre-effect view.
-Combined ordering with bounded GOB effects and rendered original
-comparison remain open.
+Bounded GOB particle meshes now also use the resulting view on the
+same frame. GOB task and particle simulation retain their previous
+order; only the camera-facing vertex writes move after the script
+camera update. The `H_187` fixture checks the first vertex buffer
+against the post-cut axes and confirms publication draws no CRT
+random numbers. Unified task and particle scheduling across both
+effect populations, and rendered original comparison, remain open.
 
 ### Weapon HEF strips
 

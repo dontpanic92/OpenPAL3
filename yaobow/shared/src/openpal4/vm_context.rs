@@ -469,21 +469,9 @@ impl Pal4VmContext {
     }
 
     fn tick_world_effects(&mut self, delta_sec: f32) {
-        let (camera_right, camera_up, eye, forward) = {
-            let scene = self.scene.borrow();
-            let camera = scene.scene.camera();
-            let matrix = *camera.transform().matrix();
-            (
-                Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
-                Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]),
-                camera.transform().position(),
-                Vec3::new(-matrix[0][2], -matrix[1][2], -matrix[2][2]),
-            )
-        };
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
-        let objects: Vec<_> = self
-            .scene
-            .borrow()
+        let scene = self.scene.borrow();
+        let objects: Vec<_> = scene
             .object_entities()
             .into_iter()
             .filter_map(|entity| {
@@ -499,45 +487,53 @@ impl Pal4VmContext {
                     .map(|effect| (entity, effect))
             }),
             delta_sec,
-            camera_right,
-            camera_up,
-        );
-        let scene = self.scene.borrow();
-        let requests = scene.game_context.as_ref().map_or_else(Vec::new, |game| {
-            game.inner::<super::game_context::Pal4GameContext>()
-                .foot_visuals
-                .borrow_mut()
-                .take_pending()
-        });
-        if self.component_factory.supports_pal4_effects() && !requests.is_empty() {
-            let effects = self
-                .field_effects
-                .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));
-            for request in requests {
-                if !effects.play_field_foot_effect(
-                    request.name,
-                    request.origin,
-                    request.rotation,
-                    &scene.scene,
-                    &self.loader,
-                ) {
-                    log::warn!("PAL4 field foot effect {} could not be loaded", request.name);
+            || {
+                let requests = scene.game_context.as_ref().map_or_else(Vec::new, |game| {
+                    game.inner::<super::game_context::Pal4GameContext>()
+                        .foot_visuals
+                        .borrow_mut()
+                        .take_pending()
+                });
+                if self.component_factory.supports_pal4_effects() && !requests.is_empty() {
+                    let effects = self
+                        .field_effects
+                        .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));
+                    for request in requests {
+                        if !effects.play_field_foot_effect(
+                            request.name,
+                            request.origin,
+                            request.rotation,
+                            &scene.scene,
+                            &self.loader,
+                        ) {
+                            log::warn!(
+                                "PAL4 field foot effect {} could not be loaded",
+                                request.name
+                            );
+                        }
+                    }
                 }
-            }
-        }
-        if let Some(effects) = &mut self.field_effects {
-            effects.update_with_camera(
-                delta_sec,
-                camera_right,
-                camera_up,
-                Some(EftCameraPose {
-                    eye,
-                    look_at: Vec3::add(&eye, &forward),
-                    up: Some(camera_up),
-                }),
-            );
-        }
-        scene.tick_script_effects(delta_sec, camera_right, camera_up);
+                if let Some(effects) = &mut self.field_effects {
+                    let camera = scene.scene.camera();
+                    let matrix = camera.transform().matrix();
+                    let right = Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]);
+                    let up = Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]);
+                    let eye = camera.transform().position();
+                    let forward = Vec3::new(-matrix[0][2], -matrix[1][2], -matrix[2][2]);
+                    effects.update_with_camera(
+                        delta_sec,
+                        right,
+                        up,
+                        Some(EftCameraPose {
+                            eye,
+                            look_at: Vec3::add(&eye, &forward),
+                            up: Some(up),
+                        }),
+                    );
+                }
+                scene.tick_script_effects(delta_sec)
+            },
+        );
     }
 
     pub(super) fn play_obstacle_effect(

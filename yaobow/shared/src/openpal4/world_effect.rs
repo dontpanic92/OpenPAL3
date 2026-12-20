@@ -920,10 +920,9 @@ impl DustInstance {
         self.tasks.advance(delta, &mut self.objects);
     }
 
-    fn advance_particles(&mut self, delta: f32, camera_right: Vec3, camera_up: Vec3) {
+    fn advance_particles(&mut self, delta: f32) {
         for slot in &mut self.objects.particles {
             slot.runtime.update(delta, &self.objects.owner);
-            slot.sync_mesh(camera_right, camera_up);
         }
     }
 }
@@ -1046,13 +1045,7 @@ impl DustHost {
         }
     }
 
-    fn advance_particles(
-        &mut self,
-        delta: f32,
-        camera_right: Vec3,
-        camera_up: Vec3,
-        roots: &RefCell<ReleasedEffectRoots>,
-    ) {
+    fn advance_particles(&mut self, delta: f32, roots: &RefCell<ReleasedEffectRoots>) {
         let mut i = 0;
         while i < self.draining.len() {
             let drain = &mut self.draining[i];
@@ -1067,14 +1060,12 @@ impl DustHost {
                     color[3] = (color[3] as f64 - drain.alpha_rate as f64 * delta as f64) as u8;
                     cylinder.set_color(color);
                 }
-                drain
-                    .instance
-                    .advance_particles(delta, camera_right, camera_up);
+                drain.instance.advance_particles(delta);
                 i += 1;
             }
         }
         if let Some(instance) = self.active.as_mut().filter(|i| !i.tasks.finished()) {
-            instance.advance_particles(delta, camera_right, camera_up);
+            instance.advance_particles(delta);
         }
     }
 }
@@ -1273,10 +1264,9 @@ impl WallInstance {
         }
     }
 
-    fn advance(&mut self, delta: f32, owner: Mat44, camera_right: Vec3, camera_up: Vec3) {
+    fn advance(&mut self, delta: f32, owner: Mat44) {
         for slot in &mut self.particles {
             slot.runtime.update(delta, &owner);
-            slot.sync_mesh(camera_right, camera_up);
         }
     }
 }
@@ -1362,8 +1352,6 @@ impl WallHost {
         &mut self,
         delta: f32,
         owner: &ComRc<IEntity>,
-        camera_right: Vec3,
-        camera_up: Vec3,
         roots: &RefCell<ReleasedEffectRoots>,
     ) {
         if !delta.is_finite() || delta < 0. {
@@ -1377,17 +1365,12 @@ impl WallHost {
                 instance.hide();
                 self.release(instance, roots);
             } else {
-                instance.advance(delta, *frame, camera_right, camera_up);
+                instance.advance(delta, *frame);
                 i += 1;
             }
         }
         if let Some(instance) = &mut self.active {
-            instance.advance(
-                delta,
-                *owner.transform().borrow().matrix(),
-                camera_right,
-                camera_up,
-            );
+            instance.advance(delta, *owner.transform().borrow().matrix());
         }
     }
 }
@@ -1424,8 +1407,7 @@ pub(crate) struct ObjectEffect {
 pub(crate) fn advance_scene_effects<'a>(
     effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
     delta: f32,
-    camera_right: Vec3,
-    camera_up: Vec3,
+    publish_camera: impl FnOnce() -> (Vec3, Vec3),
 ) {
     let mut effects: Vec<_> = effects.collect();
     // The manager services all roots before visiting the particle class in append order.
@@ -1433,8 +1415,16 @@ pub(crate) fn advance_scene_effects<'a>(
         effect.advance_tasks(delta, entity);
     }
     effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
-    for (entity, mut effect) in effects {
-        effect.advance_objects(delta, entity, camera_right, camera_up);
+    for (entity, effect) in &mut effects {
+        effect.advance_objects(delta, entity);
+    }
+
+    // Publishing the GOB billboards against the final camera is independent of birth RNG.
+    let (camera_right, camera_up) = publish_camera();
+    if delta.is_finite() && delta >= 0. {
+        for (_, effect) in effects {
+            effect.publish_particle_meshes(camera_right, camera_up);
+        }
     }
 }
 
@@ -1606,7 +1596,10 @@ impl ObjectEffect {
         camera_up: Vec3,
     ) {
         self.advance_tasks(delta, owner);
-        self.advance_objects(delta, owner, camera_right, camera_up);
+        self.advance_objects(delta, owner);
+        if delta.is_finite() && delta >= 0. {
+            self.publish_particle_meshes(camera_right, camera_up);
+        }
     }
 
     fn advance_tasks(&mut self, delta: f32, owner: &ComRc<IEntity>) {
@@ -1617,13 +1610,7 @@ impl ObjectEffect {
         }
     }
 
-    fn advance_objects(
-        &mut self,
-        delta: f32,
-        owner: &ComRc<IEntity>,
-        camera_right: Vec3,
-        camera_up: Vec3,
-    ) {
+    fn advance_objects(&mut self, delta: f32, owner: &ComRc<IEntity>) {
         if !delta.is_finite() || delta < 0. {
             return;
         }
@@ -1645,11 +1632,34 @@ impl ObjectEffect {
                     }
                 }
             }
+            EffectKind::Dust(host) => host.advance_particles(delta, &self.released_roots),
+            EffectKind::Wall(host) => host.advance(delta, owner, &self.released_roots),
+        }
+    }
+
+    fn publish_particle_meshes(&self, camera_right: Vec3, camera_up: Vec3) {
+        let publish = |slot: &ParticleSlot| slot.sync_mesh(camera_right, camera_up);
+        match &self.kind {
+            EffectKind::Strip(_) => {}
             EffectKind::Dust(host) => {
-                host.advance_particles(delta, camera_right, camera_up, &self.released_roots)
+                for instance in host
+                    .draining
+                    .iter()
+                    .map(|drain| &drain.instance)
+                    .chain(host.active.iter().filter(|i| !i.tasks.finished()))
+                {
+                    instance.objects.particles.iter().for_each(publish);
+                }
             }
             EffectKind::Wall(host) => {
-                host.advance(delta, owner, camera_right, camera_up, &self.released_roots)
+                for instance in host
+                    .draining
+                    .iter()
+                    .map(|(instance, _, _)| instance)
+                    .chain(&host.active)
+                {
+                    instance.particles.iter().for_each(publish);
+                }
             }
         }
     }
@@ -2534,7 +2544,8 @@ pub(super) mod tests {
                 before,
                 "root tasks must not simulate particles"
             );
-            effect.advance_objects(0.05, &owner, Vec3::EAST, Vec3::UP);
+            effect.advance_objects(0.05, &owner);
+            effect.publish_particle_meshes(Vec3::EAST, Vec3::UP);
             if let Some(active) = effect.dust().active.as_ref() {
                 if active.tasks.finished() {
                     saw_completion = true;
@@ -2615,8 +2626,7 @@ pub(super) mod tests {
                 advance_scene_effects(
                     [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
                     0.05,
-                    Vec3::EAST,
-                    Vec3::UP,
+                    || (Vec3::EAST, Vec3::UP),
                 );
             }
             (snapshot(&a), snapshot(&b), random.script_integer(0, 100))
@@ -2766,7 +2776,42 @@ pub(super) mod tests {
         assert!(effect.wall().active.is_some());
         assert_eq!(factory.0.borrow().len(), 3);
 
-        effect.advance_with_camera(0.05, &owner, Vec3::EAST, Vec3::UP);
+        let rng_before_birth = *random.state();
+        let effect_cell = RefCell::new(effect);
+        let rng_after_birth = Cell::new(rng_before_birth);
+        let cut_right = Vec3::new(0., 0., 1.);
+        advance_scene_effects(
+            std::iter::once((&owner, effect_cell.borrow_mut())),
+            0.05,
+            || {
+                rng_after_birth.set(*random.state());
+                assert_ne!(rng_after_birth.get(), rng_before_birth);
+                assert!(
+                    factory.0.borrow()[2]
+                        .0
+                        .borrow()
+                        .data()
+                        .iter()
+                        .all(|&b| b == 0)
+                );
+                (cut_right, Vec3::UP)
+            },
+        );
+        assert_eq!(*random.state(), rng_after_birth.get());
+        let mut effect = effect_cell.into_inner();
+        let captured = factory.0.borrow()[2].0.borrow().clone();
+        let mut expected = captured.clone();
+        let slot = &effect.wall().active.as_ref().unwrap().particles[2];
+        slot.runtime
+            .write_billboard_vertices(cut_right, Vec3::UP, &mut expected);
+        assert_eq!(captured.data(), expected.data());
+        slot.runtime
+            .write_billboard_vertices(Vec3::EAST, Vec3::UP, &mut expected);
+        assert_ne!(
+            captured.data(),
+            expected.data(),
+            "vertices used the pre-cut camera"
+        );
         assert!(
             effect
                 .wall()
