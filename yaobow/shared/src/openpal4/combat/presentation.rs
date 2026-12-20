@@ -1746,15 +1746,14 @@ impl CombatPresentation {
                                 Pal4ActorAnimationConfig::Looping,
                             );
                         }
-                        self.push_popup(*target, format!("+{}", delta), PopupKind::Heal, sim);
-                        self.push_vfx(
+                        self.present_recovery(
                             *target,
-                            VfxKind::HealPillar,
-                            [0.32, 0.96, 0.48, 0.88],
-                            0.65,
+                            *delta,
+                            PopupKind::Heal,
+                            last_eft_action,
+                            last_action_hit_delay,
                             sim,
                         );
-                        self.spawn_3d_effect(Effect3DKind::HealDome, *target, 4.0, 0.90);
                     } else if *delta < 0 {
                         if *attack_impact {
                             attack_hp_target = Some(*target);
@@ -1810,7 +1809,14 @@ impl CombatPresentation {
                 }
                 CombatEvent::MpChanged { target, delta, .. } => {
                     if *delta > 0 {
-                        self.push_popup(*target, format!("+{}", delta), PopupKind::MpHeal, sim);
+                        self.present_recovery(
+                            *target,
+                            *delta,
+                            PopupKind::MpHeal,
+                            last_eft_action,
+                            last_action_hit_delay,
+                            sim,
+                        );
                     }
                 }
                 CombatEvent::StatusApplied {
@@ -3275,6 +3281,34 @@ impl CombatPresentation {
             .map(|ev| ev.tick.max(0.0))
     }
 
+    fn present_recovery(
+        &mut self,
+        target: CombatantId,
+        amount: i32,
+        kind: PopupKind,
+        action: Option<EftActionId>,
+        delay_sec: f32,
+        sim: &BattleSimulation,
+    ) {
+        let cue = PendingHitCue {
+            delay_sec,
+            eft_action: action,
+            target_id: target,
+            react_clip: None,
+            popup: Some((format!("+{amount}"), kind)),
+            vfx: None,
+            effect_3d: None,
+            authored_eft: None,
+            screen_flash: None,
+            sfx_candidates: Vec::new(),
+        };
+        if action.is_some() {
+            self.pending_hit_cues.push(cue);
+        } else {
+            self.fire_hit_cue(cue, sim);
+        }
+    }
+
     fn fire_hit_cue(&mut self, cue: PendingHitCue, sim: &BattleSimulation) {
         for sfx in &cue.sfx_candidates {
             self.play_sfx_first(&[sfx.as_str()]);
@@ -3284,6 +3318,16 @@ impl CombatPresentation {
         }
         if let Some((text, kind)) = cue.popup {
             self.push_popup(cue.target_id, text, kind, sim);
+            if kind == PopupKind::Heal {
+                self.push_vfx(
+                    cue.target_id,
+                    VfxKind::HealPillar,
+                    [0.32, 0.96, 0.48, 0.88],
+                    0.65,
+                    sim,
+                );
+                self.spawn_3d_effect(Effect3DKind::HealDome, cue.target_id, 4.0, 0.90);
+            }
         }
         let mut played_authored = false;
         if let Some((ef, bind, caster)) = cue.authored_eft {
@@ -6386,7 +6430,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn authored_cast_roots_use_selected_targets_without_hp_events() {
+    fn authored_cast_roots_use_selected_targets_and_route_recovery() {
         use super::super::{
             catalog::{CombatMagicMeta, MonsterDefinition},
             state::BattleConfig,
@@ -6452,11 +6496,23 @@ mod tests {
                         caster: 0,
                         target: 1,
                     },
+                    CombatEvent::HpChanged {
+                        target: 2,
+                        delta: 22,
+                        new_hp: 42,
+                        attack_impact: false,
+                    },
+                    CombatEvent::MpChanged {
+                        target: 2,
+                        delta: 7,
+                        new_mp: 12,
+                    },
                 ],
                 &sim,
                 &sim.catalog,
             );
             assert_eq!(pres.eft_player.active_count(), 0);
+            assert!(pres.popups.is_empty());
             let id = pres.active_casts[0].id;
             assert_eq!(pres.pending_hit_cues[0].eft_action, Some(id));
             assert!(pres.actors[&0].lunge.is_none());
@@ -6503,27 +6559,22 @@ mod tests {
                 expected.repeat(2)
             );
 
-            pres.pending_hit_cues.push(PendingHitCue {
-                delay_sec: 5.0,
-                eft_action: Some(id),
-                target_id: 2,
-                react_clip: None,
-                popup: Some(("-22".into(), PopupKind::Damage)),
-                vfx: None,
-                effect_3d: None,
-                authored_eft: None,
-                screen_flash: None,
-                sfx_candidates: Vec::new(),
-            });
-            pres.eft_player
-                .pending_messages
-                .extend(messages.into_iter().take(1));
+            let mut impacts = messages.into_iter().filter(|(what, _)| what == "ATK");
+            pres.eft_player.pending_messages.extend(impacts.next());
             pres.update(0.0, false, &sim);
             assert_eq!(pres.popups[0].kind, PopupKind::Miss);
-            assert_eq!(
-                pres.pending_hit_cues.len(),
-                usize::from(bind != "hook_area")
-            );
+            if bind != "hook_area" {
+                assert_eq!(pres.popups.len(), 1);
+                assert_eq!(pres.pending_hit_cues.len(), 2);
+                pres.eft_player.pending_messages.extend(impacts.next());
+                pres.update(0.0, false, &sim);
+            }
+            assert_eq!(pres.popups.len(), 3);
+            assert_eq!(pres.popups[1].kind, PopupKind::Heal);
+            assert_eq!(pres.popups[1].text, "+22");
+            assert_eq!(pres.popups[2].kind, PopupKind::MpHeal);
+            assert_eq!(pres.popups[2].text, "+7");
+            assert!(pres.pending_hit_cues.is_empty());
         }
     }
 

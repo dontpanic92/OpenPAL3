@@ -8689,8 +8689,15 @@ root releases only its target's. A magic miss no longer starts a
 physical lunge that would interrupt the cast. The simulation still
 resolves gameplay synchronously; the presentation uses a snapshot of
 the launch roster rather than re-running the native live iterator.
-Repeat damage resolution and callback timing for healing and status
-presentation remain open.
+Native single-target impact applies the attached skill through actor
+vtable slot `+0x108` (magic `0x005585d1`, stunt `0x0055b1d0`);
+the resulting resource notifications drive both recovery numbers through
+`0x0053fa50`. Yaobow queues cast HP/MP recovery popups and the existing
+HP recovery effects with the same action/target cue used for damage.
+Area cues release all queued recovery for that cast; a per-target cue
+releases only its target's. Item and other non-cast recovery remains
+immediate. Repeat gameplay resolution, revival state, and status
+presentation timing remain open.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
