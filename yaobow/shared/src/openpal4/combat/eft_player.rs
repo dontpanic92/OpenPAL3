@@ -114,6 +114,7 @@ struct EftObjectRuntime {
     cur_color: [f32; 4],
     particle_color: EftParticleColorControl,
     particle_emission: ParticleEmissionControl,
+    particle_order: u64,
     particle_render_frame: Option<Mat44>,
     emit_accum: f32,
     rump: EftRumpTrail,
@@ -744,6 +745,7 @@ struct EftUpdateOutputs<'a> {
     camera_writes: Vec<(u64, EftCameraWrite)>,
     next_camera_order: &'a mut u64,
     next_draw_order: &'a mut u64,
+    next_particle_order: &'a mut u64,
     wobble_ticks: fn() -> u32,
     time_scale: &'a mut f32,
     #[cfg(test)]
@@ -905,6 +907,7 @@ pub struct EftCombatPlayer {
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     next_draw_order: u64,
     transient_quads: Option<(ComRc<IScene>, u64)>,
+    next_particle_order: u64,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
@@ -934,6 +937,7 @@ impl Default for EftCombatPlayer {
             rump_clump_pool: HashMap::new(),
             next_draw_order: 0,
             transient_quads: None,
+            next_particle_order: 0,
             clip_distance: 1200.0,
             active: Vec::new(),
             live_amf_stop_tags: HashSet::new(),
@@ -1978,11 +1982,12 @@ impl EftCombatPlayer {
                 quad.set_name(&format!("pal4-field-eft-quad-{serial}"));
                 *serial += 1;
             }
-            register_source_draw(
+            let particle_order = register_source(
                 &obj.kind,
                 quad_entity.as_ref(),
                 entity.as_ref(),
                 &mut self.next_draw_order,
+                &mut self.next_particle_order,
             );
             let base_color = eft_initial_color(&obj.kind);
             let clump_color = entity.as_ref().and_then(|entity| {
@@ -2066,6 +2071,7 @@ impl EftCombatPlayer {
                 cur_color: base_color,
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order,
                 particle_render_frame: None,
                 // Native starts immediately due, even on a zero-delta visible update.
                 emit_accum: match &obj.kind {
@@ -2160,6 +2166,7 @@ impl EftCombatPlayer {
             camera_writes: Vec::new(),
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &mut self.next_draw_order,
+            next_particle_order: &mut self.next_particle_order,
             wobble_ticks,
             time_scale: &mut self.time_scale,
             #[cfg(test)]
@@ -2188,7 +2195,11 @@ impl EftCombatPlayer {
                 if !inst.prepared {
                     if inst.looping {
                         restart_instance(inst);
-                        register_instance_sources(inst, out.next_draw_order);
+                        register_instance_sources(
+                            inst,
+                            out.next_draw_order,
+                            out.next_particle_order,
+                        );
                         prepare_playback(inst, out.task_random_seed, out.bias_random);
                         let frame = root_effect_frame(inst);
                         preroll_particles(inst, &frame, out.task_random_seed);
@@ -2217,6 +2228,20 @@ impl EftCombatPlayer {
             }
             let frame = root_effect_frame(inst);
             update_nested_groups(inst, dt, &mut out, &frame);
+        }
+
+        // Standard particles tick in manager registration order, even without draw resources.
+        let mut particles = Vec::new();
+        let mut ticks = object_ticks.iter().peekable();
+        for (idx, inst) in self.active.iter_mut().enumerate() {
+            if ticks.next_if(|(tick_idx, _)| *tick_idx == idx).is_some() {
+                let frame = root_effect_frame(inst);
+                collect_particle_updates(inst, &frame, &mut particles);
+            }
+        }
+        particles.sort_by_key(|(object, ..)| object.particle_order);
+        for (object, spec, frame, draining) in particles {
+            update_emitter(object, spec, &frame, dt, draining, out.task_random_seed);
         }
 
         for (inst_idx, check_estimated_end) in object_ticks {
@@ -2971,7 +2996,7 @@ fn update_nested_groups(
         if !child.prepared {
             if child.looping {
                 restart_instance(child);
-                register_instance_sources(child, out.next_draw_order);
+                register_instance_sources(child, out.next_draw_order, out.next_particle_order);
                 prepare_playback(child, out.task_random_seed, out.bias_random);
                 child.camera_allowed = inst.camera_allowed;
                 preroll_particles(child, &world, out.task_random_seed);
@@ -3159,7 +3184,11 @@ fn update_instance_tasks(
                     stop_instance_cameras(sub, out.active_camera);
                     restart_instance(sub);
                     if !sub.prepared {
-                        register_instance_sources(sub, out.next_draw_order);
+                        register_instance_sources(
+                            sub,
+                            out.next_draw_order,
+                            out.next_particle_order,
+                        );
                         prepare_playback(sub, out.task_random_seed, out.bias_random);
                     }
                     sub.camera_allowed = inst.camera_allowed;
@@ -3940,6 +3969,38 @@ fn update_instance_tasks(
     }
 }
 
+fn collect_particle_updates<'a>(
+    inst: &'a mut ActiveEftInstance,
+    world_frame: &Mat44,
+    updates: &mut Vec<(&'a mut EftObjectRuntime, &'a EftParticle, Mat44, bool)>,
+) {
+    let draining = inst.drain.is_some();
+    for (def, object) in inst.effect.objects.iter().zip(&mut inst.objects) {
+        let local = || {
+            particle_emitter_matrix(
+                object.cur_pos,
+                object.cur_rot,
+                object.clump_retained_scale.unwrap_or(object.cur_scale),
+            )
+        };
+        match &def.kind {
+            EftObjectKind::Particle(spec) if object.visible => {
+                let frame = Mat44::multiplied(world_frame, &local());
+                updates.push((object, spec, frame, draining));
+            }
+            EftObjectKind::SubEffect(_) => {
+                let frame = Mat44::multiplied(world_frame, &local());
+                if let Some(child) = object.sub_instance.as_deref_mut()
+                    && child.nested_objects_pending
+                {
+                    collect_particle_updates(child, &frame, updates);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn update_instance_objects(
     inst: &mut ActiveEftInstance,
     dt: f32,
@@ -3972,7 +4033,6 @@ fn update_instance_objects(
         }
 
         if let EftObjectKind::Particle(p) = &def.kind {
-            update_emitter(obj_rt, p, &object_frame, dt, draining, out.task_random_seed);
             if let Some(ref qe) = obj_rt.quad_entity {
                 update_particle_quad_mesh(
                     qe,
@@ -5218,34 +5278,48 @@ fn stop_rump_trail(kind: &EftObjectKind, obj: &mut EftObjectRuntime) {
     obj.rump.reset();
 }
 
-fn register_instance_sources(inst: &ActiveEftInstance, next_order: &mut u64) {
-    for (def, object) in inst.effect.objects.iter().zip(&inst.objects) {
-        register_source_draw(
+fn register_instance_sources(
+    inst: &mut ActiveEftInstance,
+    next_draw_order: &mut u64,
+    next_particle_order: &mut u64,
+) {
+    for (def, object) in inst.effect.objects.iter().zip(&mut inst.objects) {
+        object.particle_order = register_source(
             &def.kind,
             object.quad_entity.as_ref(),
             object.entity.as_ref(),
-            next_order,
+            next_draw_order,
+            next_particle_order,
         );
-        if let Some(child) = &object.sub_instance {
-            register_instance_sources(child, next_order);
+        if let Some(child) = &mut object.sub_instance {
+            register_instance_sources(child, next_draw_order, next_particle_order);
         }
     }
 }
 
-fn register_source_draw(
+fn register_source(
     kind: &EftObjectKind,
     quad: Option<&ComRc<IEntity>>,
     clump: Option<&ComRc<IEntity>>,
-    next_order: &mut u64,
-) {
+    next_draw_order: &mut u64,
+    next_particle_order: &mut u64,
+) -> u64 {
+    let particle_order = if matches!(kind, EftObjectKind::Particle(_)) {
+        let order = *next_particle_order;
+        *next_particle_order += 1;
+        order
+    } else {
+        0
+    };
     if let Some(pass) = eft_draw_pass(kind)
         && let Some(rendering) = quad.and_then(|entity| entity.get_rendering_component())
     {
-        register_eft_draws(&rendering, pass, 0..1, next_order);
+        register_eft_draws(&rendering, pass, 0..1, next_draw_order);
     }
     if let Some(entity) = clump {
-        set_clump_draw_order(entity, take_eft_draw_order(next_order));
+        set_clump_draw_order(entity, take_eft_draw_order(next_draw_order));
     }
+    particle_order
 }
 
 fn update_strip_quad_mesh(
@@ -6831,6 +6905,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -6869,6 +6944,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -6907,6 +6983,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -7203,6 +7280,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -7307,6 +7385,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -7746,6 +7825,7 @@ mod tests {
                 cur_color: [1.0, 1.0, 1.0, 1.0],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -8688,6 +8768,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -8812,6 +8893,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -9437,6 +9519,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -9501,6 +9584,7 @@ mod tests {
                 particles: vec![],
                 particle_color: EftParticleColorControl::default(),
                 particle_emission: ParticleEmissionControl::default(),
+                particle_order: 0,
                 particle_render_frame: None,
                 emit_accum: 0.0,
                 rump: EftRumpTrail::default(),
@@ -11285,6 +11369,53 @@ mod tests {
             player.update(0.5);
             assert_eq!(player.active[0].objects[0].cur_scale.x, 2.5);
             assert!(player.active[0].task_clocks[0].finished_at.is_none());
+        }
+    }
+
+    #[test]
+    fn eft_replayed_nested_particle_moves_behind_later_root_in_simulation_order() {
+        let mut player = nested_sub_effect_player();
+        let mut later = particle_color_task_player(false).active.remove(0);
+        let particle = EftObjectKind::Particle(EftParticle {
+            emit_gap: 2.0,
+            emit_gap_bias: 0.25,
+            max_prt: 0,
+            ..Default::default()
+        });
+        let child = player.active[0].objects[0].sub_instance.as_mut().unwrap();
+        Rc::make_mut(&mut child.effect).objects[0].kind = particle.clone();
+        Rc::make_mut(&mut later.effect).objects[0].kind = particle;
+        register_instance_sources(
+            &mut player.active[0],
+            &mut player.next_draw_order,
+            &mut player.next_particle_order,
+        );
+        register_instance_sources(
+            &mut later,
+            &mut player.next_draw_order,
+            &mut player.next_particle_order,
+        );
+        player.active.push(later);
+
+        player.update(0.0);
+        player.update(1.0);
+        assert!(!player.active[0].objects[0].sub_playing);
+        player.active[1].objects[0].emit_accum = 2.25;
+        player.task_random_seed = 1;
+        player.update(0.25);
+
+        let nested = player.active[0].objects[0].sub_instance.as_ref().unwrap();
+        // Child preparation consumes 41 for its camera gate before either regular update.
+        for (object, draw) in [
+            (&player.active[1].objects[0], 18467),
+            (&nested.objects[0], 6334),
+        ] {
+            assert!(object.quad_entity.is_none() && object.visible);
+            let gap = object.particle_emission.next_gap();
+            assert!(
+                (gap - (1.75 + 0.5 * (draw as f32 / 32767.0))).abs() < 1e-6,
+                "expected draw {draw}, gap was {gap}"
+            );
         }
     }
 

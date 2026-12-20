@@ -11213,8 +11213,17 @@ before the standard particle class list (`0x0062f484` →
 object updates as well; the same two-root regression checks a nested
 Scale task against the earlier emitter. The wrapper tree compares
 pointer keys (`0x00632b8f..0x00632b96`); this does not establish a
-portable order between sibling wrappers or reproduce every class
-registration list. Field (`0x005199a8` → `0x005228a0`) and battle
+portable order between sibling wrappers. Standard particle objects
+append to the manager class list (`0x0062f776` → `0x00632aa0`).
+Combat preserves that order for regular simulation independently of
+draw resources. An earlier nested emitter that stops and prepares
+again falls behind an already-registered later root; meshless emitters
+and still-active drain tails use the same pass. Preparation prerolls
+remain in their existing phase. A regression with two meshless
+emitters checks that replay preparation takes CRT sample 41 and the
+later root and nested emitter then take 18467 and 6334, respectively.
+This does not establish the order for other classes.
+Field (`0x005199a8` → `0x005228a0`) and battle
 (`0x00575369` → `0x0053dbe0`) invoke the same update routine for their
 respective groups. Within-group ordering does not establish the order
 in a live frame that updates both groups.
