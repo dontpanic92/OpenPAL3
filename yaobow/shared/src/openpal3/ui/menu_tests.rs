@@ -624,6 +624,25 @@ fn switch_rs_pal3a_game_over_centers_native_height() {
 }
 
 #[test]
+fn switch_rs_pal3a_standalone_handbook_uses_native_art_without_toolbar_tab() {
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    let data = Rc::new(menu_data().with_game_for_test(crate::GameType::PAL3A));
+    let native = StatusHarness::new(Some(data), &[]);
+    native.recorder.set_display_size(800, 600);
+    assert!(!native.game.menu_page_available(6));
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
+    native.frame(0., 0., false, 0);
+    native.frame(0., 0., false, 16);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/Menu/background.tga"))));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
+    assert!(!native.game.menu_page_available(6));
+}
+
+#[test]
 fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
     let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
     native.recorder.set_display_size(800, 600);
@@ -674,6 +693,25 @@ fn shipped_pal3_family_game_over_artwork_exists() {
     for var in ["PAL3_ASSET_PATH", "PAL3A_ASSET_PATH"] {
         let vfs = packfs::init_virtual_fs(std::env::var(var).unwrap(), None);
         assert!(vfs.open("/basedata/basedata/ui/GameOver/di.tga").is_ok(), "{var}");
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_standalone_handbook_artwork_exists() {
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(crate::openpal3::ui_atlas::Pal3UiAtlas::manifest_path(
+        crate::openpal3::ui_atlas::AtlasManifest::Plug,
+    )).unwrap();
+    let manifest = crate::openpal3::loaders::pos::parse(&bytes);
+    for path in [
+        "UI/Menu/background.tga",
+        "UI/SubGame/JusticeBook/Gods0.tga",
+        "UI/SubGame/JusticeBook/UnUp.tga",
+        "UI/SubGame/JusticeBook/UnDw.tga",
+    ] {
+        assert!(manifest.get(path).is_some(), "{path}");
     }
 }
 

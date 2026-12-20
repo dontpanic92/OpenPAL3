@@ -683,8 +683,10 @@ PAL3, while mode 3 opens it in PAL3A. PAL3 mode 5 selects the Sword tab when
 its native menu feature is enabled. Mode 15 shows the native Game Over artwork
 in both titles with a five-second fade; input after 4.5 seconds returns to the
 status menu. PAL3 stretches the artwork vertically; PAL3A centers its native
-600-pixel height. Mode 13 opens the world map in both titles. Other native modes
-are still unsupported and reported explicitly.
+600-pixel height. PAL3A mode 17 opens its standalone JusticeBook through the
+existing handbook page; its native `UI/SubGame/JusticeBook` artwork is used,
+without exposing a PAL3A toolbar tab. Mode 13 opens the world map in both
+titles. Other native modes are still unsupported and reported explicitly.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.

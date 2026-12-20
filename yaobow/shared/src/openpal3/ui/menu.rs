@@ -139,7 +139,9 @@ impl Menu {
     }
 
     pub fn select_page(&mut self, game: &ComRc<IPal3MenuState>, page: i32) {
-        if (0..=7).contains(&page) && game.menu_page_available(page) {
+        if (0..=7).contains(&page)
+            && (game.menu_page_available(page) || (page == 6 && game.is_pal3a()))
+        {
             self.tab = page;
             self.enter_panel(game);
             self.feedback.clear();
@@ -1465,6 +1467,10 @@ impl Menu {
     }
 
     fn paint_handbook(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        let root = if game.is_pal3a() { "UI/SubGame/JusticeBook/" } else { "ui/GameMainUI/JusticeBook/" };
+        if game.is_pal3a() {
+            c.blit("UI/Menu/background.tga", 0., 0., 800., 600.);
+        }
         paint_page_preview(c, game, 6);
         for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"]
             .iter()
@@ -1473,7 +1479,7 @@ impl Menu {
             let y = 86. + i as f64 * 50.;
             c.blit(
                 &format!(
-                    "{ROOT}JusticeBook/{name}{}.tga",
+                    "{root}{name}{}.tga",
                     if self.book_category == i { "1" } else { "0" }
                 ),
                 706.,
@@ -1485,8 +1491,8 @@ impl Menu {
                 self.book_category = i;
             }
         }
-        c.blit(&format!("{ROOT}JusticeBook/UnUp.tga"), 68., 368., 22., 36.);
-        c.blit(&format!("{ROOT}JusticeBook/UnDw.tga"), 690., 368., 22., 36.);
+        c.blit(&format!("{root}UnUp.tga"), 68., 368., 22., 36.);
+        c.blit(&format!("{root}UnDw.tga"), 690., 368., 22., 36.);
         c.menu_text(156., 500., "图鉴记录尚未接入", true);
     }
 

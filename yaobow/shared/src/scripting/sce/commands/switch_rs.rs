@@ -17,6 +17,7 @@ enum SwitchAction {
     Adventure,
     Menu,
     Sword,
+    Handbook,
     GameOver,
     WorldMap,
     Unsupported,
@@ -29,6 +30,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Menu
     } else if game == GameType::PAL3 && mode == 5 {
         SwitchAction::Sword
+    } else if game == GameType::PAL3A && mode == 17 {
+        SwitchAction::Handbook
     } else if game.is_pal3_family() && mode == 15 {
         SwitchAction::GameOver
     } else if game.is_pal3_family() && mode == 13 {
@@ -56,6 +59,11 @@ impl SceCommandSwitchRs {
             SwitchAction::Sword => {
                 renderer.set_game_over(false);
                 renderer.set_menu_page(5);
+                true
+            }
+            SwitchAction::Handbook => {
+                renderer.set_game_over(false);
+                renderer.set_menu_page(6);
                 true
             }
             SwitchAction::GameOver => {
@@ -89,7 +97,7 @@ impl SceCommand for SceCommandSwitchRs {
         if action(game, mode) == SwitchAction::Adventure {
             state.close_world_map();
         }
-        if matches!(action(game, mode), SwitchAction::Menu | SwitchAction::Sword | SwitchAction::GameOver) {
+        if matches!(action(game, mode), SwitchAction::Menu | SwitchAction::Sword | SwitchAction::Handbook | SwitchAction::GameOver) {
             state.close_world_map();
         }
         if !Self::apply(&state.status_renderer(), game, mode) {
@@ -117,6 +125,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 17), SwitchAction::Handbook);
+        assert_eq!(action(GameType::PAL3, 17), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 15), SwitchAction::GameOver);
     }
 }
