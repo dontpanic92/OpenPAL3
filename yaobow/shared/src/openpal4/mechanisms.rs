@@ -2238,33 +2238,34 @@ impl ScriptVm<Pal4VmContext> {
             for target in linked_touches {
                 app.touch_object_motion(&target);
             }
-            if !player_locked {
-                let (player, diameter, game) = {
-                    let scene = app.scene.borrow();
-                    (
-                        scene.get_player(leader),
-                        scene.player_interaction_diameters[leader],
-                        scene.game_context.clone(),
-                    )
-                };
-                let transform = player.transform();
-                let impact = obstacle.borrow_mut().apply_player_interaction(
-                    &entity,
-                    transform.borrow().position(),
-                    diameter * 0.5,
-                    diameter,
-                    delta_sec,
-                );
-                if let Some(game) = game {
-                    let game = game.inner::<super::game_context::Pal4GameContext>();
-                    for step in impact.submissions.into_iter().flatten() {
-                        game.submit_obstacle_force(leader, &player, step, delta_sec);
-                    }
-                }
+            if player_locked {
+                return;
+            }
 
-                if let Some(effect) = impact.triggered_effect {
-                    triggered_effects.push(effect);
+            let (player, diameter, game) = {
+                let scene = app.scene.borrow();
+                (
+                    scene.get_player(leader),
+                    scene.player_interaction_diameters[leader],
+                    scene.game_context.clone(),
+                )
+            };
+            let transform = player.transform();
+            let impact = obstacle.borrow_mut().apply_player_interaction(
+                &entity,
+                transform.borrow().position(),
+                diameter * 0.5,
+                diameter,
+                delta_sec,
+            );
+            if let Some(game) = game {
+                let game = game.inner::<super::game_context::Pal4GameContext>();
+                for step in impact.submissions.into_iter().flatten() {
+                    game.submit_obstacle_force(leader, &player, step, delta_sec);
                 }
+            }
+            if let Some(effect) = impact.triggered_effect {
+                triggered_effects.push(effect);
             }
             let tag = (!obstacle.borrow().launch_eff.is_empty())
                 .then(|| format!("obstacle-launch:{}", entity.name()));

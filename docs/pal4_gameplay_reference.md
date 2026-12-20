@@ -8698,7 +8698,11 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   OpenPAL4 uses the tagged field EFT lifetime for this gate, not a fixed
   guessed duration. A real zero-delta scan leaves a positive countdown
   unchanged but can release or retry an expired warning once its handle
-  has retired.
+  has retired. The obstacle update runs its inherited machine tasks first,
+  then exits when the player controller is inactive or unbound
+  (`0x005a3fdd`–`0x005a3ffa`), before contact or either launcher branch.
+  Consequently `giPlayerLock` freezes both countdown and release without
+  stopping motion tasks or rewinding an existing warning effect.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

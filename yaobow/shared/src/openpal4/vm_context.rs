@@ -3603,7 +3603,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn retired_obstacle_warning_releases_its_projectile_on_a_zero_delta_world_scan() {
+    fn obstacle_launch_pauses_under_script_lock_and_resumes_at_zero_delta() {
         use super::*;
         use crate::openpal4::{
             comdef::IPal4ObjectComponent,
@@ -3691,8 +3691,8 @@ mod tests {
         ctx.lock_player(true);
         let mut vm = create_script_vm(ctx);
 
-        vm.tick_world_gobs(0.0, 0.0, 0.0, false);
-        assert!(!projectile.enabled(), "positive countdown does not expire");
+        vm.tick_world_gobs(1000., 1000., 1000., true);
+        assert!(!projectile.enabled());
         // Expire the countdown without rendering; no warning handle remains in the world scan.
         let component = object_component(&launcher).unwrap();
         let obstacle = component
@@ -3704,7 +3704,10 @@ mod tests {
             obstacle.borrow_mut().advance_launch(&launcher, 1000.0, false),
             Some(ObstacleLaunch::Effect(name)) if name == "H_167"
         ));
-        vm.tick_world_gobs(0.0, 0.0, 0.0, false);
+        vm.tick_world_gobs(0., 0., 0., true);
+        assert!(!projectile.enabled(), "a retired warning cannot release while locked");
+        vm.vm_context_mut().lock_player(false);
+        vm.tick_world_gobs(0., 0., 0., false);
         assert!(projectile.enabled());
         let position = projectile.transform().borrow().position();
         assert_eq!((position.x, position.y, position.z), (10., 20., 30.));
