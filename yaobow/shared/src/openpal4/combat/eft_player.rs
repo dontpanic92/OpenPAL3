@@ -5778,8 +5778,7 @@ fn step_emitter(
                 .sample_next_gap(spec.emit_gap, spec.emit_gap_bias, random_seed);
             let max_prt = rt
                 .particle_emission
-                .emission_limit(spec.max_prt.max(0) as usize, dt)
-                .min(spec.max_prt.max(0) as usize);
+                .emission_limit(spec.max_prt.max(0) as usize, dt);
             let slots = if rt.particles.len() < max_prt {
                 let requested =
                     sample_particle_burst(spec.prt_emit, spec.prt_emit_bias, random_seed);
@@ -15166,6 +15165,32 @@ mod tests {
             object.particle_emission.apply_task(true, false, 2.0, 4);
             step_emitter(object, spec, &frame, dt, false, &mut 1);
             assert_eq!(object.particles.len(), 4);
+            assert_eq!(object.particle_emission.current_limit(4), next_cap);
+        }
+    }
+
+    #[test]
+    fn eft_particle_negative_decrease_uses_the_growing_cap_for_births() {
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut instance.effect).objects[0].kind
+        else {
+            unreachable!()
+        };
+        spec.max_prt = 4;
+        spec.prt_emit = 4;
+        spec.prt_life = 10.0;
+        spec.emit_gap = 0.0;
+        let frame = Mat44::new_identity();
+        let object = &mut instance.objects[0];
+        let mut seed = 1;
+        step_emitter(object, spec, &frame, 0.0, false, &mut seed);
+        assert_eq!(object.particles.len(), 4);
+
+        object.particle_emission.apply_task(true, false, -1.0, 4);
+        for (expected_count, next_cap) in [(4, 5), (5, 6)] {
+            step_emitter(object, spec, &frame, 0.25, false, &mut seed);
+            assert_eq!(object.particles.len(), expected_count);
             assert_eq!(object.particle_emission.current_limit(4), next_cap);
         }
     }

@@ -10743,6 +10743,13 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   delta: with cap 4 and rate 2, the native stored cap is 3 at `dt = 0.5`
   but 2 at `dt = 0.5 + 2^-26`, even though both values round to the same
   single-precision delta.
+- A negative duration can make the cap exceed authored `MaxPrt`. With
+  `MaxPrt = 4`, four live particles, and duration `-1`, both native burst
+  kernels stored 5 without a birth on the first 0.25-second tick, then
+  admitted a fifth particle and stored 6 on the second tick. The probe
+  substituted the RNG and particle initializer, not the admission logic.
+  Combat uses the growing cap for simulation; the authored-size mesh
+  and native rendering above that capacity have not been compared.
 - The same paths emit at most one burst per update and reset the emission
   accumulator to zero instead of catching up missed bursts. Decrease
   advances only on emission ticks and uses that update's delta, not the
@@ -10763,8 +10770,11 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   stopped emission. Standard reset (`0x644830`) clears both control
   flags and the increase rate, re-enables emission, discards live
   particles, and copies the retained gap to the accumulator. The star
-  mode bypasses this reset. General increase and star-mode behavior
-  remain unverified.
+  mode bypasses this reset. Both owned dumps call the star initializer
+  (`0x6443e0`) from the separate model-hook HEF factory (`0x63b7fe`);
+  the standard EFT reader calls the normal initializer (`0x61324b` →
+  `0x644370`). Star reset is not an authored standard-EFT option.
+  General increase and model-hook star behavior remain unverified.
 
 An inventory reproducing runtime label/index object binding and recursive
 bound `EffectObject` traversal across **499** owned EFT files found
