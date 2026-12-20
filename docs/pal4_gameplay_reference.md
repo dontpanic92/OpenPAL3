@@ -10065,6 +10065,14 @@ deferring normalization until rendering. The regression covers a
 relative write, an absolute task's subsequent interpolation, and
 its final Stop write.
 
+Billboard (`0x6052d0` / `0x605240`) and SequenceAnim (`0x615790` /
+`0x615700`) expose only two ScaleTask channels. Native adapter
+execution gave `(-2, 0.015625, 0)` after an absolute write with Z 14,
+then `(-1, -0.015625, 0)` after adding `(1, -0.03125, -50)`.
+The getters always return zero for Z; the setters never write it.
+Combat keeps signed XY and zero Z across authored initialization,
+task writes and restart. This does not alter quad width or height.
+
 Nested Clumps also inherit the complete parent frame. Group preparation
 attaches the Clump's object frame to the group root (`0x006296fe`).
 EffectObject attaches that child group root to its own frame on both

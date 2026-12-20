@@ -1401,7 +1401,7 @@ impl EftCombatPlayer {
                     EftObjectKind::Billboard(b) => (
                         vec3_from(b.position),
                         Vec3::new(b.rotate[0], 0.0, 0.0),
-                        Vec3::new(b.scale_width, b.scale_height, 1.0),
+                        Vec3::new(b.scale_width, b.scale_height, 0.0),
                         None,
                         None,
                         Vec3::new(0.0, 0.0, 0.0),
@@ -1437,7 +1437,7 @@ impl EftCombatPlayer {
                     EftObjectKind::SequenceAnim(sa) => (
                         vec3_from(sa.position),
                         vec3_from(sa.rotate),
-                        Vec3::new(sa.scale_width, sa.scale_height, 1.0),
+                        Vec3::new(sa.scale_width, sa.scale_height, 0.0),
                         None,
                         None,
                         Vec3::new(0.0, 0.0, 0.0),
@@ -3093,17 +3093,25 @@ fn update_instance(
                 } else if active_window {
                     let kind = &inst.effect.objects[task.object_index].kind;
                     let is_clump = matches!(kind, EftObjectKind::Clump(_));
+                    let planar_scale = is_scale
+                        && matches!(
+                            kind,
+                            EftObjectKind::Billboard(_) | EftObjectKind::SequenceAnim(_)
+                        );
                     let clamp_scale = is_scale
                         && matches!(
                             kind,
                             EftObjectKind::DynamicStrip(_) | EftObjectKind::Thunder(_)
                         );
                     let mut write = |current: &mut Vec3, value, relative| {
-                        let value = if relative {
+                        let mut value = if relative {
                             Vec3::add(current, &value)
                         } else {
                             value
                         };
+                        if planar_scale {
+                            value.z = 0.0;
+                        }
                         if is_clump && is_scale {
                             write_clump_task_scale(
                                 current,
@@ -10778,6 +10786,49 @@ mod tests {
         player.active[0].objects[0].visible = true;
         player.update(0.0);
         check_dimensions();
+    }
+
+    #[test]
+    fn eft_planar_scale_tasks_preserve_signed_xy_and_ignore_z() {
+        for kind in [
+            EftObjectKind::Billboard(EftBillboard::default()),
+            EftObjectKind::SequenceAnim(EftSequenceAnim::default()),
+        ] {
+            let mut player = scale_task_player(false, true, 0.0, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.objects[0].kind = kind;
+            let EftTaskKind::Scale { scale, .. } = &mut effect.tasks[0].kind else {
+                unreachable!()
+            };
+            *scale = [-2.0, 0.015625, 14.0];
+            effect.tasks.push(EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.5,
+                expect_time: 0.5,
+                kind: EftTaskKind::Scale {
+                    scale: [2.0, -0.0625, -100.0],
+                    rollback: false,
+                    time_bias: 0.0,
+                    interval: 0.0,
+                    interval2: 0.0,
+                    is_absolute_target: false,
+                },
+            });
+            instance.task_clocks.push(EftTaskClock::default());
+
+            player.update(0.0);
+            for (dt, expected) in [
+                (0.0, [-2.0, 0.015625, 0.0]),
+                (0.5, [-2.0, 0.015625, 0.0]),
+                (0.5, [-1.0, -0.015625, 0.0]),
+            ] {
+                player.update(dt);
+                let scale = player.active[0].objects[0].cur_scale;
+                assert_eq!([scale.x, scale.y, scale.z], expected);
+            }
+        }
     }
 
     #[test]
