@@ -16,20 +16,6 @@ impl SceCommand for SceCommandEncampEntry {
 #[derive(Debug, Clone)]
 pub(crate) struct SceCommandSpecifyCompos(pub(crate) i32);
 
-fn composition_skill(id: i32) -> Option<u32> {
-    match id {
-        0x183a => Some(0x1839),
-        0x183c => Some(0x183b),
-        0x183e => Some(0x183d),
-        0x1840 => Some(0x183f),
-        0x1842 => Some(0x1841),
-        0x184e => Some(0x184d),
-        0x184f => Some(0x1850),
-        0x1855 => Some(0x1854),
-        _ => None,
-    }
-}
-
 fn composition_category(id: i32) -> Option<i32> {
     match id {
         0x183a => Some(0),
@@ -57,19 +43,21 @@ impl SceCommand for SceCommandSpecifyCompos {
 
 pub(crate) fn select_composition(state: &mut SceState, operand: i32, role: i32) -> bool {
     let Some(category) = composition_category(operand) else { return false };
-    let Some(skill) = composition_skill(operand) else { return false };
-    let data = state.asset_mgr().stats_data();
     let mut persistent = state.global_state_mut().persistent_state_mut();
-    if !persistent.party().contains(role) || (0..8).filter(|&i| persistent.composition_skill(role, i)).count() >= 6 {
+    if !persistent.party().contains(role)
+        || (0..8).filter(|&i| persistent.composition_skill(role, i)).count() >= 6
+    {
         return false;
     }
-    if !persistent.set_composition_skill(role, category) {
-        return false;
-    }
-    if !persistent.magic_mut().learn(role, skill, &data) {
-        log::warn!("Specify_Compos: unsupported PAL3 skill {skill} for role {role}");
-    }
-    true
+    persistent.set_composition_skill(role, category)
+}
+
+pub(crate) fn composition_result(state: &SceState, operand: i32, role: i32) -> Option<String> {
+    composition_category(operand)?;
+    let data = state.asset_mgr().stats_data();
+    let item = data.item(operand as u32)?;
+    let role = ["景天", "雪见", "龙葵", "紫萱", "长卿"].get(usize::try_from(role).ok()?)?;
+    Some(format!("{role}习得{item}", item = item.name))
 }
 
 pub(crate) fn composition_notice(state: &SceState, operand: i32) -> Option<String> {
@@ -82,6 +70,22 @@ pub(crate) fn composition_notice(state: &SceState, operand: i32) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_composition_operands_resolve_to_native_items() {
+        use common::store_ext::StoreExt2;
+        use crate::openpal3::loaders::stats::StatsData;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let data = StatsData::load_for_game(
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap(),
+            crate::GameType::PAL3,
+        ).unwrap();
+        for operand in [0x183a, 0x183c, 0x183e, 0x1840, 0x1842, 0x184e, 0x184f, 0x1855] {
+            assert!(data.item(operand).is_some(), "{operand:x}");
+        }
+    }
 
     #[test]
     fn native_composition_categories_match_original_operand_table() {

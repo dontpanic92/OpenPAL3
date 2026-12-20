@@ -700,11 +700,11 @@ do not warn, block, load a scene, or call a procedure. PAL3 is different:
 queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
 (`Encamp_scene.lgt`, `Encamp.rmk` and flag POLs); it is not implemented here.
 `Specify_Compos` calls `0x47e030` with its operand, queues the UI wait object
-at `0xdc0de8+0x48`, and on selection sets a skill bit and calls `AddSkill`
-with the selected role name and localized skill text. The Rust PAL3 handlers
-now preserve native composition selection bits and can expose the native
-item-name prompt. The Encampment screen and interactive composition selection/
-script waits are still unimplemented.
+at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
+`AddSkill` notice with the role and item names. The Rust PAL3 handlers now
+preserve native composition selection bits and can expose the native item-name
+prompt. The Encampment screen and interactive composition selection/script
+waits are still unimplemented.
 `ShowChatRest` (119) now loads the shared rest configuration and presents chat,
 rest and leave choices. Chat starts the configured script; rest checks the
 price, starts the enough/not-enough script, and after a native one-second wait

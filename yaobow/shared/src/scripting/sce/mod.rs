@@ -963,7 +963,13 @@ impl SceState {
     }
 
     pub(crate) fn choose_composition(&mut self, operand: i32, role: i32) -> bool {
-        commands::select_composition(self, operand, role)
+        if !commands::select_composition(self, operand, role) {
+            return false;
+        }
+        if let Some(text) = commands::composition_result(self, operand, role) {
+            self.show_reward_notices(vec![text]);
+        }
+        true
     }
 
     pub(crate) fn skip_object_restore(&mut self, id: i32) {

@@ -119,7 +119,7 @@ pub use dlg_sel::SceCommandDlgSel;
 pub use dlg_time::SceCommandDlgTime;
 pub(crate) use dist::SceCommandDist;
 pub use entry_row::SceCommandEntryRow;
-pub(crate) use composition::{SceCommandEncampEntry, SceCommandSpecifyCompos, select_composition, composition_notice};
+pub(crate) use composition::{SceCommandEncampEntry, SceCommandSpecifyCompos, select_composition, composition_notice, composition_result};
 pub use fade_in::SceCommandFadeIn;
 pub use fade_in_white::SceCommandFadeInWhite;
 pub use fade_out::SceCommandFadeOut;
