@@ -29,7 +29,7 @@ use super::{
 };
 
 const SELF_ROT_EPS: f32 = 1e-4;
-const THRUST_DECAY: f32 = 0.75;
+const THRUST_DECAY_PER_SCAN: f32 = 0.75;
 const SUCTION_STOP_RATIO: f32 = 0.8;
 
 #[derive(Clone, Debug)]
@@ -972,7 +972,7 @@ impl ObjectObstacle {
         )
     }
 
-    /// Evaluates proximity suction, thrust (with 0.75 decay), and effect triggers
+    /// Evaluates proximity suction, thrust, and effect triggers
     /// matching native `GameObjectObstacle::Update` (`0x5a3fd0`).
     pub(crate) fn apply_player_interaction(
         &mut self,
@@ -1035,17 +1035,17 @@ impl ObjectObstacle {
                 }
             }
         } else {
-            self.touching = false;
             if self.active_thrust > 0.0 {
-                self.active_thrust *= THRUST_DECAY;
-                if self.active_thrust < 0.05 {
-                    self.active_thrust = 0.0;
-                } else {
+                self.active_thrust = (self.active_thrust - THRUST_DECAY_PER_SCAN).max(0.0);
+                if self.active_thrust > 0.0 {
                     impact.submissions[1] = Some(Vec3::scalar_mul(
                         self.active_thrust * delta_sec,
                         &self.thrust_dir,
                     ));
                 }
+            }
+            if self.active_thrust == 0.0 {
+                self.touching = false;
             }
         }
 
@@ -1543,7 +1543,34 @@ mod tests {
             obs.apply_player_interaction(&entity, Vec3::new(500.0, 0.0, 500.0), 10.0, 50.0, 0.5);
         assert!(decay.triggered_effect.is_none());
         assert!(decay.submissions[0].is_none());
-        assert!((decay.submissions[1].unwrap().z - 11.25).abs() < 1e-3);
+        assert!((decay.submissions[1].unwrap().z - 14.625).abs() < 1e-3);
+    }
+
+    #[test]
+    fn thrust_latches_until_linear_decay_reaches_zero() {
+        let entry = sample_obstacle_entry(vec![
+            prop_f32(Obstacle::THRUST, 1.515625),
+            prop_i32(Obstacle::EFF_TYPE, 1),
+        ]);
+        let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        let mut scan = |z, delta| {
+            let hit =
+                obstacle.apply_player_interaction(&entity, Vec3::new(0., 0., z), 10., 50., delta);
+            (
+                hit.submissions[1].map(|step| step.z),
+                hit.triggered_effect.is_some(),
+            )
+        };
+        assert_eq!(scan(10., 1.), (Some(1.515625), true));
+        assert_eq!(scan(500., 0.25), (Some(0.19140625), false));
+        // Re-entry neither re-arms the effect nor replaces the latched direction.
+        assert_eq!(scan(-10., 2.), (Some(1.53125), false));
+        assert_eq!(scan(500., 1.), (Some(0.015625), false));
+        assert_eq!(scan(500., 0.5), (None, false));
+        assert_eq!(scan(-10., 1.), (Some(-1.515625), true));
     }
 
     #[test]

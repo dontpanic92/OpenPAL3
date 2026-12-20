@@ -8722,11 +8722,18 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
   applies `suction` pull (stopping within `0.8 * combined_radius`), `thrust`
-  push (`applyDirect` forward or radial outward, decaying by `0.75` per frame
-  after leaving range), and `effType` 1 (instant), 2 (DoT ticking every
-  `effDuration` for `effTime` with immediate initial tick), or 3 (stun/slow).
+  push (`applyDirect` forward or radial outward), and `effType` 1 (instant),
+  2 (DoT ticking every `effDuration` for `effTime` with immediate initial tick),
+  or 3 (stun/slow).
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
+  Out of range, `0x005a4232`–`0x005a4253` subtracts a fixed `0.75`
+  from the latched thrust per scan, then scales any positive remainder by
+  delta for submission. It does not multiply the stored thrust by `0.75`
+  or discard positive tails below `0.05`. Re-entering before exhaustion
+  resumes the reduced thrust in its latched direction without retriggering
+  the contact effect (`0x005a4126`). A retail routine probe confirmed this
+  sequence at varying frame deltas.
 
 #### Combat EFT Embedded Effects (Partial Implementation)
 
