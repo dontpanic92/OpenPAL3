@@ -1098,9 +1098,22 @@ impl Pal4VmContext {
         }
     }
 
-    /// Recenter without discarding the active preset, orbit, or camera playback.
+    /// Recenter the live view without replacing its framing or camera playback.
     pub fn seek_camera_to_leader(&mut self) {
-        self.seek_camera_to(self.leader_pos());
+        let target = self.leader_pos();
+        let previous = self.persistent_state().camera_target();
+        if let (Some(scene), Some(previous)) = (self.scene_manager.scene(), previous) {
+            let mut camera = scene.camera_mut();
+            let transform = camera.transform_mut();
+            if camera_forward_faces_target(transform, previous) {
+                let offset = Vec3::sub(&transform.position(), &previous);
+                transform.set_position(&Vec3::add(&target, &offset));
+                self.session.borrow().reset_camera_obstruction();
+                self.persistent_state_mut().set_camera_target(Some(target));
+                return;
+            }
+        }
+        self.seek_camera_to(target);
     }
 
     pub fn set_camera_mode(&mut self, mode: i32, auto_seek: bool) {
@@ -3611,21 +3624,22 @@ mod tests {
         assert!(vm.vm_context.start_camera_run("003"));
         vm.vm_context.tick_camera_run(0.);
         assert!(Vec3::sub(&vm.vm_context.camera_position(), &start_eye).norm() < 0.001);
-        for (dt, eye, angles, forward) in [
+        for (step, (eye, angles, forward)) in [
             (
-                2.5,
                 expected_mid_eye,
                 Vec3::new(13.47422, 302.6503, 15.),
                 Vec3::new(-0.73055476, -0.43698257, 0.52472466),
             ),
             (
-                2.5,
                 end_eye,
                 Vec3::new(6.94844, 215.30063, 15.),
                 Vec3::new(-0.5228874, -0.26535824, -0.81004554),
             ),
-        ] {
-            vm.vm_context.tick_camera_run(dt);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vm.vm_context.tick_camera_run(2.5);
             assert!(Vec3::sub(&vm.vm_context.camera_position(), &eye).norm() < 0.01);
             assert!(Vec3::sub(&vm.vm_context.camera_euler_deg(), &angles).norm() < 0.02);
             let target = Vec3::from(current_target(&vm.vm_context).unwrap());
@@ -3633,6 +3647,23 @@ mod tests {
                 Vec3::sub(&Vec3::normalized(&Vec3::sub(&target, &eye)), &forward).norm()
                     < 0.0001
             );
+            if step == 0 {
+                let elapsed = vm.vm_context.camera_run.as_ref().unwrap().elapsed;
+                let before = vm.vm_context.camera_transform().unwrap();
+                let leader = vm.vm_context.leader_pos();
+                (seek.func)("giCameraSeekToPlayer", &mut vm);
+                let after = vm.vm_context.camera_transform().unwrap();
+                let expected_eye = Vec3::add(&leader, &Vec3::sub(&before.position(), &target));
+                assert!(Vec3::sub(&after.position(), &expected_eye).norm() < 0.001);
+                for row in 0..3 {
+                    assert_eq!(after.matrix()[row][..3], before.matrix()[row][..3]);
+                }
+                assert_eq!(
+                    current_target(&vm.vm_context),
+                    Some([leader.x, leader.y, leader.z])
+                );
+                assert_eq!(vm.vm_context.camera_run.as_ref().unwrap().elapsed, elapsed);
+            }
         }
 
         let set_mode = bindings

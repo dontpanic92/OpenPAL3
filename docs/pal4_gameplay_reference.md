@@ -6083,7 +6083,11 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   is idle, rather than releasing it when the original shot is removed.
 - **`giCameraSeekToPlayer` (`0x005d3f90`):** recenters the active camera
   through `0x005e9e70` → `0x005e8800` → `0x005e8e90`, then publishes the
-  pose to the renderer. It does not touch the camera task queue. A pending
+  pose to the renderer. `0x005e93b0` rebuilds the eye using the live Euler
+  angles and current radius (`+0x3c`–`+0x48`), not the saved preset.
+  OpenPAL4 translates the live view when its target is known; otherwise
+  it retains the gameplay-orbit fallback. The recenter changes neither
+  the camera basis nor the camera task queue. A pending
   shot still starts, and an active shot resumes on its existing clock;
   neither case releases an outstanding camera wait.
 - **`giCameraPrepare(string)` (`0x005e3950`):** clears active and queued
