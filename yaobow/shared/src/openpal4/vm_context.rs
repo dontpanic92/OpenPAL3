@@ -730,6 +730,14 @@ impl Pal4VmContext {
             .set_position(&pos);
     }
 
+    pub(super) fn set_script_player_pos(&mut self, player: i32, pos: &Vec3) {
+        self.set_player_pos(player, pos);
+        if let Some(game) = &self.scene.borrow().game_context {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .refresh_script_position_surface(self.map_player(player), *pos);
+        }
+    }
+
     pub fn random_player_pos(&mut self, player: i32, min_dist: f32, max_dist: f32) {
         if !min_dist.is_finite() || !max_dist.is_finite() {
             return;

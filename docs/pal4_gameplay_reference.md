@@ -4179,9 +4179,13 @@ minimap/floor-attribute refresh and wider original-route checks remain incomplet
 The retail ground-success branch refreshes two independent consumers. Player
 walking at `0x00427605`–`0x00427624` submits the accepted position and facing
 to `palColorMiniMapManager`, then calls `palFloorAttributeProcessor`. The
-scripted movement branches at `0x005dfbfe`–`0x005dfc1d` and
-`0x005dfe57`–`0x005dfe76` also call both, in reverse order, only after a floor
-hit. The attribute processor (`0x004207a0`) reads the three prelight colors
+`giPlayerSetPos` (`0x005dfb30`) and `giPlayerCurrentSetPos` (`0x005dfda0`)
+also call both, in reverse order, only after a floor hit for the leader
+(`0x005dfbfe`–`0x005dfc1d`, `0x005dfe57`–`0x005dfe76`). The position is
+published first. These calls probe up `0.35` and down `2.53` actor
+diameters (not the walking drop of `0.53`); the final `0x00428a90` query
+does not write a snapped actor position. The attribute processor
+(`0x004207a0`) reads the three prelight colors
 from the active support atomic's selected triangle. It updates the RGB-derived
 attribute only when two vertices agree on a value different from the current
 one. Separately, the majority of the original vertex alpha bytes selects
@@ -4213,14 +4217,20 @@ the cached RGB after ordinary movement accepts that support, without
 changing the floor height, ties, or platform handoff. The active leader's
 `FL` and `FR` markers play the cached sample through the Sound channel at
 the actor position, with reference and maximum distances of 300 and 600
-respectively. This does not implement the scripted-movement or
-platform-carry refresh paths, the separate timer, or the alpha attribute.
+respectively. The two scripted position bindings also refresh the cached
+surface without snapping the authored position or refreshing for another
+party member. Platform carry, the separate timer, and the alpha attribute
+are not implemented here. Retail carry calls the same floor processor
+after moving the rider (`0x0059c682`–`0x0059c6c2`); that processor reads the
+active movement selector (`+0x08`), not the separate rider latch (`+0x7c`).
 
 The Q01/Q01 crossing fixture uses adjacent triangles with world centroids
 `(413.08, 61.25, 246.02)` and `(455.12, 64.66, 193.74)`, obtained by applying
 the floor atomic's frame translation. The owned-data test casts against
 `Q01_floor.dff`, obtains `WF011` and `WF013` respectively, and verifies that
-the authored `C04` markers produce audio through the headless mixer.
+the authored `C04` markers produce audio through the headless mixer. It
+also verifies the scripted probe can refresh above walking range but
+leaves the cached sound untouched on a miss or for a nonleader.
 
 The native evidence distinguishes controllers from rollback scheduling:
 

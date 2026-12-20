@@ -373,7 +373,8 @@ pub(super) fn player_current_end_action(
 
 pub(super) fn player_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, x: f32, y: f32, z: f32);
-    vm.vm_context.set_player_pos(player_id, &Vec3::new(x, y, z));
+    vm.vm_context
+        .set_script_player_pos(player_id, &Vec3::new(x, y, z));
     Pal4FunctionState::Completed
 }
 
@@ -382,7 +383,8 @@ pub(super) fn player_current_set_pos(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     as_params!(vm, x:f32, y:f32, z:f32);
-    vm.vm_context.set_player_pos(-1, &Vec3::new(x, y, z));
+    vm.vm_context
+        .set_script_player_pos(-1, &Vec3::new(x, y, z));
     Pal4FunctionState::Completed
 }
 

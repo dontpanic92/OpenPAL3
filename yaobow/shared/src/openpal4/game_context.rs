@@ -409,19 +409,33 @@ impl Pal4GameContext {
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
+        self.refresh_floor_support(leader, point, 0.53)
+    }
+
+    pub(super) fn refresh_script_position_surface(&self, player: usize, point: Vec3) {
+        if player == self.current_leader.get() {
+            self.refresh_floor_support(player, point, 2.53);
+        }
+    }
+
+    fn refresh_floor_support(
+        &self,
+        leader: usize,
+        point: Vec3,
+        drop_diameters: f32,
+    ) -> Option<f32> {
         let diameter = self.player_diameters.get()[leader];
         if !diameter.is_finite() || diameter <= 0. {
             return None;
         }
 
         let world = self.scene.collision_world();
-        // The movement path at 0x427553 uses separate rise and drop ranges
-        // derived from the actor diameter, not the floating boarding window.
+        // Native locomotion and scripted positioning share the rise, not the drop.
         let support = ground_hit(
             world.inner::<CollisionWorldComponent>(),
             point,
             0.35 * diameter,
-            0.53 * diameter,
+            drop_diameters * diameter,
         )?;
         let riding = self.has_floating_support(leader);
         if riding != support.platform.is_some()

@@ -224,5 +224,14 @@ mod tests {
                 "{expected_sound}"
             );
         }
+
+        let above_wf011 = Vec3::new(413.08, 121.25, 246.02);
+        assert!(game.movement_ground(0, above_wf011).is_none());
+        game.refresh_script_position_surface(1, above_wf011);
+        assert_eq!(game.floor_surface.borrow().sound(), Some("WF013"));
+        game.refresh_script_position_surface(0, Vec3::new(413.08, 181.25, 246.02));
+        assert_eq!(game.floor_surface.borrow().sound(), Some("WF013"));
+        game.refresh_script_position_surface(0, above_wf011);
+        assert_eq!(game.floor_surface.borrow().sound(), Some("WF011"));
     }
 }
