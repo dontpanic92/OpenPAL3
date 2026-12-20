@@ -132,17 +132,18 @@ mod tests {
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_q01_support_drives_authored_footsteps() {
         use crate::openpal4::{
-            actor::Pal4ActorAnimationController, game_context::Pal4GameContext,
+            actor::{Pal4ActorAnimation, Pal4ActorAnimationConfig, Pal4ActorAnimationController},
+            comdef::IPal4ActorAnimationController,
+            game_context::Pal4GameContext,
             platforms::tests::UnrenderedFactory,
         };
-        use crosscom::ComRc;
         use radiance::{
             audio::{AudioEngine, SoftwareAudioEngine},
-            comdef::IAnimationEventObserver,
+            comdef::{IAnimationEventObserver, IArmatureComponent, IComponentImpl},
             components::{collision::CollisionWorldComponent, mesh::armature::ArmatureComponent},
             input::{Axis, AxisState, InputEngine, Key, KeyState},
             math::Vec3,
-            scene::{CoreEntity, CoreScene, IEntityExt, ISceneExt},
+            scene::{CoreScene, IEntityExt, ISceneExt},
         };
 
         struct UnusedInput;
@@ -173,26 +174,29 @@ mod tests {
         let game = game.inner::<Pal4GameContext>();
         game.set_player_diameters([40.; 4]);
 
-        let actor = CoreEntity::create("Footstep test actor".into(), true);
-        let armature = ComRc::from_object(ArmatureComponent::new(
-            actor.clone(),
-            actor.clone(),
-            Vec::new(),
+        let actor = loader
+            .load_actor("Footstep test actor", "101", Some("C01"))
+            .unwrap();
+        let armature = actor.get_component(IArmatureComponent::uuid()).unwrap();
+        let armature = armature.inner::<ArmatureComponent>();
+        let animation = actor
+            .get_component(IPal4ActorAnimationController::uuid())
+            .unwrap();
+        let controller = animation.inner::<Pal4ActorAnimationController>();
+        controller.set_field_footsteps(FieldFootsteps::new(
+            game.floor_surface.clone(),
+            actor.transform(),
+            game.leader_index(),
+            0,
         ));
-        let animation =
-            Pal4ActorAnimationController::create("101".into(), loader.clone(), armature);
-        animation
-            .inner::<Pal4ActorAnimationController>()
-            .set_field_footsteps(FieldFootsteps::new(
-                game.floor_surface.clone(),
-                actor.transform(),
-                game.leader_index(),
-                0,
-            ));
         let observer = animation
             .query_interface::<IAnimationEventObserver>()
             .unwrap();
-        let markers = loader.load_amf("101", "C04");
+        let markers = loader.load_amf("101", "C03");
+        armature.on_updating(0.25);
+        assert!(armature.animation_tick() > 0.);
+        controller.play(Pal4ActorAnimation::Run, Pal4ActorAnimationConfig::Looping);
+        let mut elapsed = 0.;
         for (position, expected_sound, marker) in [
             (Vec3::new(413.08, 61.25, 246.02), "WF011", "FL"),
             (Vec3::new(455.12, 64.66, 193.74), "WF013", "FR"),
@@ -212,12 +216,15 @@ mod tests {
             game.set_current_leader(1);
             observer.on_animation_event(&marker.name);
             game.set_current_leader(0);
+            let before_marker = marker.tick - 0.001;
+            armature.on_updating(before_marker - elapsed);
             audio.mixer().render_stereo_f32(&mut pcm);
             assert!(
                 pcm.iter().all(|&sample| sample == 0.),
                 "no step before marker"
             );
-            observer.on_animation_event(&marker.name);
+            armature.on_updating(0.002);
+            elapsed = before_marker + 0.002;
             audio.mixer().render_stereo_f32(&mut pcm);
             assert!(
                 pcm.iter().any(|&sample| sample.abs() > 0.001),

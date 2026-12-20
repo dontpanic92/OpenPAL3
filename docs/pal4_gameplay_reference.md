@@ -4201,22 +4201,30 @@ different neighboring values; do not round those values to a palette
 entry without evidence. The player registers `FL` and `FR` at
 `0x004232d7`–`0x004232f9`. Both use the callback at `0x00421b80`, which reads
 the cached path and emits it at the actor's current position only when
-nonempty (`0x00421be3`–`0x00421c1d`). The shipped walk/run clips for the four
-party actors author both markers at clip-specific times: for actor `101`,
-walk `C02` uses `FR` at 0.172414 s and `FL` at 0.758621 s, while run `C04`
-uses `FL` at 0.379310 s and `FR` at 0.896552 s. Do not replace these authored
-markers with a uniform interval.
+nonempty (`0x00421be3`–`0x00421c1d`). The shipped locomotion clips author
+both markers at clip-specific times: for actor `101`, walk `C02` uses `FR`
+at 0.172414 s and `FL` at 0.758621 s. Ordinary run selects `C03`
+(`0x0042748e`–`0x004274c3`); `C04` is a separate action with its own `FL`
+at 0.379310 s and `FR` at 0.896552 s. Do not replace these authored markers
+with a uniform interval.
 
-The separate timed step is driven by GOB class 10 (`OBSTACLE`), not by
-ordinary locomotion or floating-platform carry. The registration at
+The separate timed foot **effect** is driven by GOB class 10 (`OBSTACLE`),
+not by ordinary locomotion or floating-platform carry. The registration at
 `0x005b6581`–`0x005b6595` assigns constructor `0x005a3dc0` to type 10;
 vtable `0x0084a1a0` selects update `0x005a3fd0`. Suction, active thrust,
 and decaying thrust each submit a displacement and then advance the
 same leader-controller accumulator (`0x005a40ec`–`0x005a4100`,
 `0x005a41fa`–`0x005a420e`, `0x005a4282`–`0x005a4296`). The timer advances
-on each submission even if the movement is rejected; it emits once
-at or above 0.2 seconds and resets to zero only when the cached path
-is nonempty (`0x00426120`–`0x004261c5`).
+on each submission even if the movement is rejected. At or above
+0.2 seconds with a nonempty cached path, it resets to zero and dispatches
+`0x00424ef0` (`0x00426120`–`0x004261c5`). That dispatcher uses the path
+as an effect selector; it does not play the WAV. It selects `foot_2` for
+`WF011`, `WF013`, `WF015`, or `WF017`; `foot_1` for `WF023`, `WF041`, or
+`WF037`; `foot_0` for `WF021` or `WF039`; otherwise it starts no effect.
+The three EFT assets are under `Effect/script`. The field `FL`/`FR`
+callback calls this same effect selector after its separate positional
+WAV call (`0x00421c22`–`0x00421c36`; installed at
+`0x004234fe`–`0x00423515`).
 
 Obstacle displacement itself (`0x00427e30`) sweeps through the active
 support's collision function (`0x00428930`), then resolves floor support.
@@ -4244,7 +4252,8 @@ The Q01/Q01 crossing fixture uses adjacent triangles with world centroids
 `(413.08, 61.25, 246.02)` and `(455.12, 64.66, 193.74)`, obtained by applying
 the floor atomic's frame translation. The owned-data test casts against
 `Q01_floor.dff`, obtains `WF011` and `WF013` respectively, and verifies that
-the authored `C04` markers produce audio through the headless mixer. It
+the `C01` to `C03` change starts a fresh event clock, with no sound before
+either authored marker and playback through the headless mixer after it. It
 also verifies the scripted probe can refresh above walking range but
 leaves the cached sound untouched on a miss or for a nonleader.
 

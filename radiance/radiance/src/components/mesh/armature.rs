@@ -189,19 +189,8 @@ impl ArmatureComponent {
                 .set_keyframes(kf);
         }
 
-        // Restart the clock for the new clip. Without this, every bone keeps
-        // the `last_time` left over from the previous animation, so the first
-        // rendered frame samples the freshly-installed keyframes at a stale
-        // (often end-of-clip) time and the whole model snaps to a wrong pose
-        // for one frame before the clock advances/loops back to the start.
-        self.animation_tick.replace(0.);
-        for b in &self.bones {
-            b.get_component(IHAnimBoneComponent::uuid())
-                .unwrap()
-                .query_interface::<IHAnimBoneComponent>()
-                .unwrap()
-                .reset_timestamp();
-        }
+        // The new clip's pose and markers must start on the same clock.
+        self.reset_animation_state();
 
         self.animation_state.replace(AnimationState::Playing);
         self.animation_length.replace(animation_length);
