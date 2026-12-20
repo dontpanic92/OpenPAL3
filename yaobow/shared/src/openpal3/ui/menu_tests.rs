@@ -718,6 +718,10 @@ fn pal3_sword_skill_page_progression_advances_only_after_native_click() {
     keys.right = true;
     assert!(!menu.panel_keys(&native.game, keys));
     menu.sword_skill_hidden = true;
+    menu.exit_confirmation = true;
+    assert!(!menu.panel_keys(&native.game, keys));
+    assert_eq!(menu.sword_page, 0);
+    menu.exit_confirmation = false;
     assert!(menu.panel_keys(&native.game, keys));
     assert_eq!(menu.sword_page, 1);
     for _ in 0..3 { assert!(menu.panel_keys(&native.game, keys)); }

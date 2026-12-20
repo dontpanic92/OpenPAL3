@@ -704,7 +704,8 @@ PAL3 mode 6 selects the existing combat-system screen (`0x44fa5c` returns
 `0xbfda74+4`); it does not create a battle without a prior combat request.
 PAL3 SwordSkill now advances its downstream pages after the native click;
 the optional pages 5 and 6 follow their native SCE feature flags and are
-skipped when disabled. The exact native downstream action key is still unverified.
+skipped when disabled. Modal UI also blocks progression (`0x4a5a80` checks
+native `0xde5ce4`). The exact native downstream action key is still unverified.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.
