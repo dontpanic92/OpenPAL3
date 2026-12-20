@@ -2343,11 +2343,9 @@ impl Pal4VmContext {
             }
             return false;
         }
-        if let Some(generation) = task.generation {
-            if generation != self.camera_run_generation {
-                return false;
-            }
-            if self.camera_run.is_none() {
+        if task.generation.is_some() {
+            // Task 11 polls the shared playback queue, including replacement shots.
+            if self.camera_run.is_none() && self.camera_queue.is_none() {
                 if task.auto_seek {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
                     self.session.borrow_mut().select_camera_mode(mode);
@@ -2430,23 +2428,15 @@ impl Pal4VmContext {
 
     fn replace_camera_run(&mut self, run: Option<CameraRun>) {
         self.cancel_traversal_controller();
-        self.object_camera = None;
         self.camera_queue = None;
         self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
         self.camera_run = run;
     }
 
     fn clear_camera_playback(&mut self) {
-        let previous = self.camera_run_generation;
         self.camera_queue = None;
-        self.camera_run_generation = previous.wrapping_add(1);
+        self.camera_run_generation = self.camera_run_generation.wrapping_add(1);
         self.camera_run = None;
-        // Let the owning mechanism see normal camera completion on its next tick.
-        if let Some(task) = &mut self.object_camera
-            && task.generation == Some(previous)
-        {
-            task.generation = Some(self.camera_run_generation);
-        }
         if let Some(run) = &self.traversal_controller
             && let Some(component) = super::scene::object_component(&run.owner)
             && let Some(controller) = &component
@@ -3744,14 +3734,20 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn named_camera_lookup_and_prepare_have_distinct_cancellation_rules() {
+    fn camera_queue_replacement_preserves_standalone_mechanism_ownership() {
         use super::*;
-        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use crate::openpal4::{
+            comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent,
+            platforms::tests::UnrenderedFactory,
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
         use radiance::{
             application::Platform,
             audio::SoftwareAudioEngine,
+            comdef::IComponent,
             input::{Axis, AxisState, Key, KeyState},
-            scene::DefaultSceneManager,
+            scene::{CoreEntity, DefaultSceneManager},
         };
 
         struct UnusedInput;
@@ -3768,12 +3764,26 @@ mod tests {
         let factory = Rc::new(UnrenderedFactory(false));
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let input = Rc::new(RefCell::new(UnusedInput));
-        let loader = AssetLoader::new(
-            factory.clone(),
-            audio.clone(),
-            input.clone(),
-            packfs::init_virtual_fs(&root, None),
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M08/2/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let (index, entry) = gob
+            .entries
+            .into_iter()
+            .enumerate()
+            .find(|(_, entry)| entry.name.to_string().unwrap() == "camera2")
+            .unwrap();
+        let controller = CoreEntity::create("camera2".into(), true);
+        let component =
+            Pal4ObjectComponent::create(entry, gob.header.object_types[index], Mat44::new_identity());
+        controller.add_component(
+            IPal4ObjectComponent::uuid(),
+            component.query_interface::<IComponent>().unwrap(),
         );
+        let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
         let scene = Pal4Scene::new_empty();
         let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
         scene
@@ -3823,6 +3833,38 @@ mod tests {
             pose.floats()
         );
         assert!(!ctx.start_camera_run(&name));
+
+        for circle in [false, true] {
+            ctx.prepare_camera("viewfloor").unwrap();
+            ctx.persistent_state_mut()
+                .set_camera_target(Some(Vec3::new(0., 0., 0.)));
+            assert!(ctx.start_object_camera(&controller));
+            assert!(ctx.tick_object_camera(0.125));
+            assert!(ctx.object_camera.as_ref().unwrap().auto_seek);
+            assert!(ctx.session.borrow().camera_input_blocked());
+            assert!(if circle {
+                ctx.start_camera_circle()
+            } else {
+                ctx.start_camera_run(&name)
+            });
+            ctx.finish_world_update(0.125, false);
+            assert!(ctx.camera_running() && ctx.object_camera_running());
+            assert!(ctx.session.borrow().camera_input_blocked());
+
+            if circle {
+                ctx.prepare_camera("restoreMode5").unwrap();
+            } else {
+                ctx.finish_world_update(10., false);
+                assert!(ctx.camera_running() && ctx.object_camera_running());
+                ctx.finish_world_update(0.125, false);
+            }
+            assert!(!ctx.camera_running());
+            assert!(ctx.session.borrow().camera_input_blocked());
+            ctx.finish_world_update(0.125, false);
+            assert!(!ctx.object_camera_running());
+            assert!(!ctx.session.borrow().camera_input_blocked());
+            assert_eq!(ctx.persistent_state().camera_mode(), Some(0));
+        }
 
         ctx.persistent_state_mut()
             .set_scene("M01".into(), "1".into());

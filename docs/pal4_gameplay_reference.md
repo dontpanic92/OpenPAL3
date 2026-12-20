@@ -5713,7 +5713,7 @@ animation. The correctly invoked original `M08.csb` string-table inspection
 does not contain either mechanism name or either camera filename.
 
 Native task11 startup (`0x005931d0`) builds camera-data tasks, temporarily
-changes the global input mode and disables camera distance optimization.
+changes the global input mode and disables camera collision.
 Completion (`0x00593350`) restores those settings and performs the authored
 autoseek. These ownership and controller semantics are **not implemented by
 this prerequisite**; enabling task11 on an ordinary script camera run would
@@ -6025,9 +6025,10 @@ Native evidence from the original executable:
   `camera1`'s authored auto-disappear flag does not remove it.
 - Task11 startup `0x005931d0` resolves the scene/block CAM file, replaces the
   camera task group and starts its records. It saves the global input/system
-  mode and distance-optimization flag, then selects mode0 and disables
-  optimization. Update `0x00593350` waits for camera completion and restores
-  those saved values. Its optional autoseek reselects the current preset
+  mode and camera-collision flag (`+0x1a8`), then selects mode0 and clears
+  that flag. This is separate from the renderer's distance-optimization
+  setting. Update `0x00593350` waits for camera completion and restores those
+  saved values. Its optional autoseek reselects the current preset
   (`0x005eab30`) and seeks the player (`0x005e9e70`); it does **not** call the
   per-player follow-mask setter.
 
@@ -6049,8 +6050,15 @@ leader and releases the lease. Unlimited controllers can then be activated
 again. Agent `script_running` includes pending/running object-camera tasks.
 
 Reset, activation changes, disable/unload, explicit seek/transform restoration,
-scene replacement and replacement camera runs cancel ownership without a
-completion autoseek. Cleanup cannot clear a replacement owner's input lease.
+and scene replacement cancel ownership without a completion autoseek.
+Replacing playback with `giCameraRunSingle` or `giCameraRunCircle` instead
+leaves the standalone mechanism and its input lease intact: Task 11 polls
+the shared queue-complete byte (`0x00593380`), so it autoseeks only after the
+replacement queue settles or is cleared by `giCameraPrepare`. An isolated
+retail execution verified that the busy byte state leaves the task pending,
+and completion restores input, reselects the preset and seeks. Cleanup cannot
+clear a replacement owner's input lease. The collision-flag lifecycle is not
+implemented by this queue change.
 Camera wait continuations capture their run generation instead of waiting on
 an unrelated replacement run. Cancellation uses scoped cleanup rather than
 leaving the native global mode0 latched after a task is destroyed.
