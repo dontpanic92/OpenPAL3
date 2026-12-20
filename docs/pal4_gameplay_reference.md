@@ -14251,9 +14251,17 @@ values bypass task updates (`0x0063105b..0x006310e9`).
 Yaobow starts these roots in the field scene, using the existing EFT
 player, sound loader, and released-root cache. The scene drops its
 roots on replacement. `M16::func7001` supplies `H_190` with a repeat
-count of two, covered by the stock playback regression. Scripted
-camera overrides, combined scheduling with bounded GOB effects, and
-rendered original comparison are not established by this milestone.
+count of two, covered by the stock playback regression.
+
+`M01::func2004` (`0x4f3c`) and `M20::func2001` (`0x11f2`) call the
+NPC variant with `H_082` and count two. `H_082` has `CameraStart=1`,
+an inheriting CameraObject, and authored Start/Stop camera tasks.
+The field scene now passes its live view to the EFT manager and
+publishes the resulting camera pose before preparing the script
+effect's camera-facing draws. The stock regression observes the
+camera move without losing roll and restore its pre-effect view.
+Combined ordering with bounded GOB effects and rendered original
+comparison remain open.
 
 ### Weapon HEF strips
 

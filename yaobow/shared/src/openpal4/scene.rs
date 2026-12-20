@@ -30,7 +30,7 @@ use crate::scripting::angelscript::ScriptModule;
 use super::{
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
-    combat::eft_player::EftCombatPlayer,
+    combat::eft_player::{EftCameraPose, EftCombatPlayer},
     comdef::{
         IPal4ActorAnimationController, IPal4ActorController, IPal4GameContext,
         IPal4ObjectComponent, IPal4ScriptFactory,
@@ -1740,7 +1740,11 @@ impl Pal4Scene {
             return;
         };
         player.set_clip_distance(self.applied_clip_distance.get());
-        player.update_with_camera(dt, camera_right, camera_up, None);
+        let previous = EftCameraPose::from_view(self.scene.camera().transform());
+        player.update_with_camera(dt, camera_right, camera_up, Some(previous));
+        if let Some(pose) = player.active_camera {
+            pose.apply_to_view(self.scene.camera_mut().transform_mut());
+        }
         player.prepare_effect_draws(self.scene.camera().transform().position());
     }
 
@@ -3525,6 +3529,20 @@ mod tests {
         s.scene.add_entity(entity);
     }
 
+    fn field_script_effect_fixture(name: &str) -> Rc<AssetLoader> {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let filename = format!("{name}.eft");
+        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script")
+            .join(&filename);
+        let mut files = mini_fs::RamFs::new();
+        files.touch(&filename, std::fs::read(file).unwrap());
+        eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
+        )
+    }
+
     #[test]
     fn scripted_examine_ranks_eligible_origins_and_breaks_ties_by_gob_name() {
         use fileformats::pal4::gob::GobPropertyI32;
@@ -3711,15 +3729,7 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
     fn field_script_effect_root_returns_to_cache_when_scene_is_replaced() {
-        use super::super::object_blend::tests::eft_fixture_loader;
-
-        let file = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
-            .join("gamedata/effect/Effect/script/H_190.eft");
-        let mut files = mini_fs::RamFs::new();
-        files.touch("H_190.eft", std::fs::read(file).unwrap());
-        let loader = eft_fixture_loader(
-            mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
-        );
+        let loader = field_script_effect_fixture("H_190");
         let scene = Pal4Scene::new_empty();
         scene.play_script_effect(&loader, "H_190", -1, Vec3::new_zeros());
         scene.tick_script_effects(1.0, Vec3::EAST, Vec3::UP);
@@ -3727,6 +3737,60 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_082.eft; set PAL4_ASSET_ROOT"]
+    fn field_script_effect_inherits_and_restores_the_live_scene_camera() {
+        let loader = field_script_effect_fixture("H_082");
+        let scene = Pal4Scene::new_empty();
+        let mut initial = Transform::new();
+        initial
+            .set_position(&Vec3::new(30., 80., 200.))
+            .look_at(&Vec3::new(15., 20., 25.))
+            .rotate_axis_angle_local(&Vec3::new(0., 0., 1.), 0.4);
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_matrix(*initial.matrix());
+        scene.play_script_effect(&loader, "H_082", 2, Vec3::new(200., 30., 10.));
+
+        let expected = initial.matrix().floats();
+        let mut saw_camera_motion = false;
+        for _ in 0..1800 {
+            scene.tick_script_effects(1. / 30., Vec3::EAST, Vec3::UP);
+            let view = *scene.scene.camera().transform().matrix();
+            let actual = view.floats();
+            assert!(actual.iter().flatten().all(|v| v.is_finite()));
+            if Vec3::sub(
+                &Transform::from_matrix(view).position(),
+                &initial.position(),
+            )
+            .norm()
+                > 0.1
+            {
+                saw_camera_motion = true;
+                for (a, b) in actual[..3].iter().zip(&expected[..3]) {
+                    for (a, b) in a[..3].iter().zip(&b[..3]) {
+                        assert!((a - b).abs() < 0.0001, "inherited view must preserve roll");
+                    }
+                }
+            }
+        }
+        assert!(saw_camera_motion, "H_082 never published its field camera");
+        let final_view = *scene.scene.camera().transform().matrix();
+        for (a, b) in final_view
+            .floats()
+            .iter()
+            .flatten()
+            .zip(expected.iter().flatten())
+        {
+            assert!(
+                (a - b).abs() < 0.0001,
+                "H_082 did not restore its saved view"
+            );
+        }
     }
 
     /// Reset after a set-position call must restore the snapshot

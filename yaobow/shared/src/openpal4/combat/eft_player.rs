@@ -61,6 +61,35 @@ pub struct EftCameraPose {
     pub up: Option<Vec3>,
 }
 
+impl EftCameraPose {
+    pub(in crate::openpal4) fn from_view(view: &Transform) -> Self {
+        let frame = view.matrix();
+        let eye = view.position();
+        Self {
+            eye,
+            look_at: Vec3::sub(&eye, &Vec3::new(frame[0][2], frame[1][2], frame[2][2])),
+            up: Some(Vec3::new(frame[0][1], frame[1][1], frame[2][1])),
+        }
+    }
+
+    pub(in crate::openpal4) fn apply_to_view(self, view: &mut Transform) {
+        let Some(up) = self.up else {
+            view.set_position(&self.eye).look_at(&self.look_at);
+            return;
+        };
+        let back = Vec3::normalized(&Vec3::sub(&self.eye, &self.look_at));
+        let right = Vec3::normalized(&Vec3::cross(&up, &back));
+        let up = Vec3::cross(&back, &right);
+        let mut frame = *view.matrix();
+        for (column, axis) in [right, up, back, self.eye].into_iter().enumerate() {
+            frame[0][column] = axis.x;
+            frame[1][column] = axis.y;
+            frame[2][column] = axis.z;
+        }
+        view.set_matrix(frame);
+    }
+}
+
 struct LiveParticle {
     slot: usize,
     pos: Vec3,
