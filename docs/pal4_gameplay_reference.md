@@ -5400,7 +5400,25 @@ In a controlled native update, a current radius of 60 and a desired
 radius of 100 recover to approximately 70.69 in 0.1 seconds without a
 hit; a primary hit can reduce the radius to 45, and a secondary
 constraint can cap recovery at 55. The recovery path has a radius floor
-of 5. Yaobow's follow controller still uses a single ray and immediate
+of 5. The trial rebuild replaces only the segments: the secondary test
+still uses the oriented box from the last pose rebuild at the old radius.
+Controlled calls to the point/box routine (`0x005fa030`) accepted the
+boundary and points 0.004 units outside; 0.006 units outside was rejected.
+The tolerance constant is 0.005. At full radius the first primary hit
+stores a shorter radius without publishing a new transform in this
+update (`0x005e9e90` calls the optimizer last). In the shortened branch,
+the final radius is published by a pose rebuild.
+
+The four probes run parallel to the camera axis, starting at ±14.96
+along camera up and right from the aim point. The closest segment hit is
+converted to distance from the unoffset aim point, floored at 19, and
+cached together with its world-space point. Native queries cover the
+RenderWare world and a separate camera-only callback. Class-4 EVFs feed
+that callback, not the scripted movement trigger registry. OpenPAL4 now
+excludes them from script trigger registration; their occluder meshes
+are not yet loaded.
+
+Yaobow's follow controller still uses a single ray and immediate
 clamping; its agent now exposes the live eye and target for comparing
 replays, but neither native recovery nor the four-segment geometry is
 implemented here.

@@ -66,7 +66,7 @@ pub(super) fn camera_set_collide(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
     vm.vm_context
         .session_handle()
         .borrow()
-        .set_camera_collide_enabled(collide & 0xff != 0);
+        .set_camera_collide_enabled(collide & 0xff == 1);
     Pal4FunctionState::Completed
 }
 

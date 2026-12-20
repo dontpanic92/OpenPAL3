@@ -38,6 +38,10 @@ impl EvfEvent {
     pub fn ignores_static_walls(&self) -> bool {
         self.event_class == 3
     }
+
+    pub fn is_script_segment_trigger(&self) -> bool {
+        !matches!(self.event_class, 3 | 4) && matches!(self.vertex_count, 4 | 8)
+    }
 }
 
 #[derive(Debug, BinRead, Serialize)]
@@ -84,5 +88,27 @@ impl BinRead for EvfClump {
         ))?;
 
         Ok(Self { header })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn camera_and_wall_bypass_volumes_do_not_qualify_as_script_triggers() {
+        for (event_class, vertex_count, expected) in
+            [(0u32, 4, true), (3, 4, false), (4, 4, false), (4, 8, false)]
+        {
+            let mut record = vec![0; 40 + vertex_count * 80 + 20];
+            record[8..12].copy_from_slice(&event_class.to_le_bytes());
+            record[36..40].copy_from_slice(&(vertex_count as u32).to_le_bytes());
+            let length_offset = record.len() - 8;
+            record[length_offset..length_offset + 4].copy_from_slice(&44u32.to_le_bytes());
+            let event = EvfEvent::read(&mut Cursor::new(record)).unwrap();
+            assert_eq!(event.is_script_segment_trigger(), expected);
+        }
     }
 }

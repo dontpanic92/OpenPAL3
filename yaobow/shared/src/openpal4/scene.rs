@@ -871,10 +871,8 @@ impl Pal4SceneLoader {
             }
         };
 
-        // Register each EVF event region with the scene collision world
-        // as a segment-crossing trigger carrying the event index as its
-        // opaque `id` payload. The world owns the holder entity and the
-        // registry — the game keeps no parallel Vec.
+        // Script triggers carry the original EVF index. Wall bypass and
+        // camera-only volumes must not enter the scripted trigger registry.
         let world_com = scene.collision_world();
         let world = world_com.inner::<CollisionWorldComponent>();
         let game_context = Pal4GameContext::create(scene.clone());
@@ -903,7 +901,7 @@ impl Pal4SceneLoader {
 
             if event.ignores_static_walls() {
                 game.attach_wall_bypass(trigger);
-            } else if event.vertex_count == 8 || event.vertex_count == 4 {
+            } else if event.is_script_segment_trigger() {
                 world.attach_segment_trigger(trigger, i as i64, String::new());
             }
         }
