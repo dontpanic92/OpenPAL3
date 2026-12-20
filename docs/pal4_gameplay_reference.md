@@ -10508,8 +10508,9 @@ Support items apply and consume inventory through `UsePropertyTask`
 on the owning `Z08` animation's `atk` prefix (`0x0055ccbc..0x0055cce3`,
 `0x0055c5ea..0x0055c650`). The shipped `101/Z08` fires at about
 0.551724 seconds. Live support items now wait for that marker; a
-replaced clip with an authored marker does not consume an item or
-apply its skill. Headless and Quick Combat still apply it immediately.
+replaced clip, or a clip without an `atk` marker, does not consume an
+item or apply its skill when it finishes. Headless and Quick Combat
+still apply it immediately.
 Z08 also registers `ae_attach_effect` and `effect_end` listeners
 (`0x0055c9b0..0x0055ca09`), not the offensive task's `ENDACT` message
 listener. A selected-target `EFF14` attachment records its exact
@@ -10518,9 +10519,15 @@ the matching PlayEnd sets the flag again (`0x0055cfd0..0x0055d0a5`).
 The completion predicate also requires the base clip and numbered-slot
 checks (`0x0055cda0` → `0x005566d0`). Combat preserves that distinction
 when a Z08 item registers a selected-target `EFF14`; it neither treats
-`ENDACT` as PlayEnd nor adds the offensive nested handle gate. This does
-not establish cross-side EFF14 reachability for a stock support item
-or change the item's authored skill visuals.
+`ENDACT` as PlayEnd nor adds the offensive nested handle gate. The
+listener skips `EFF13` and tests specifically for `EFF14`
+(`0x0055ce6b`, `0x0055cec5`, `0x0055cef7`, `0x0055cf5a` in both local
+builds); it does not latch other skill visuals. In the shipped
+`Property` table all 214 non-offensive rows have `TARGET` 0 (self),
+1 (one ally), or 3 (all allies). The item task only starts `EFF14`
+across teams, stock battle AI does not choose items, and none of
+the seven shipped `Z08.amf` clips contains an EFT cue. No stock
+support-item route to this latch was found in the local data.
 The stock item visuals come from an attached skill, not the item's
 top-level `Skill.EF`. Across the `Property.PA_ATTACHED_SKILL` chains in
 the inspected database, the visual-bearing rows use `EF1`/`BIND1` with

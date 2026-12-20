@@ -3600,6 +3600,7 @@ impl CombatPresentation {
         let (action, caster, is_item) = (cast.action, cast.caster, cast.item_clock.is_some());
         let fallback = !cast.launched
             && !cast.has_amf_launch
+            && !matches!(cast.item_clock, Some(ItemClock::Marker))
             && access
                 .read()
                 .combatant(caster)
@@ -5533,8 +5534,7 @@ fn stunt_movement_mode(act_type: i32, same_side: bool) -> StuntMovementMode {
 /// (`pal4_dump.exe` `0x569b20..0x569d78`), `PropertyActionTask` (`0x55c9b0`),
 /// `ThrowPropertyActionTask` (`0x55d462`), `CastPropertyActionTask` (`0x55e256`), and
 /// `UsePropertyTask::exec` (`0x55c656..0x55c873`):
-/// - Support / ally items (`TARGET != 2 && TARGET != 4`): play `Z08`; no `EFF13`/`EFF14`/`EFF15`
-///   (only the attached `Skill.EF`/`EF1`).
+/// - Stock support / ally items (`TARGET` 0, 1, 3): play `Z08`; no cross-team `EFF14`.
 /// - Offensive items (`TARGET == 2 || TARGET == 4`): play `Z09`:
 ///   - `PA_ATK_TYPE == 0` (`ThrowPropertyActionTask`): `EFF13` on caster's `hook_ef_pos`, then
 ///     `EFF14` on enemy target(s)' `hook_ef_chest`.
@@ -8656,7 +8656,22 @@ mod tests {
             },
         );
         let gameplay = Rc::new(gameplay);
-        for (timed, interrupted) in [(false, false), (true, false), (true, true)] {
+        let mut markerless = mini_fs::RamFs::new();
+        markerless.touch("101/Z08.amf", vec![0; 8]);
+        let markerless_loader = crate::openpal4::object_blend::tests::eft_fixture_loader(
+            MiniFs::new(false)
+                .mount(
+                    "/gamedata/PALActor",
+                    packfs::cpk::CpkFs::new(data.join("gamedata/PALActor.cpk")).unwrap(),
+                )
+                .mount("/gamedata/PALActor", markerless),
+        );
+        for (timed, interrupted, markerless) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
             let mut player = Combatant::from_monster(0, 0, &def, 0.0);
             player.side = CombatSide::Player;
             player.hp = 50;
@@ -8697,13 +8712,20 @@ mod tests {
             ));
             assert_eq!(sim.combatant(0).unwrap().hp, 50);
             assert_eq!(sim.live_item_count(2, 1), 2);
+            let loader = if markerless {
+                &markerless_loader
+            } else {
+                &loader
+            };
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             pres.scene.load();
             pres.on_events(&started, &sim, &sim.catalog);
-            assert!(
-                pres.amf_atk_tick(0, "Z08")
-                    .is_some_and(|marker| (marker - 0.551724).abs() < 1e-5)
-            );
+            let marker = pres.amf_atk_tick(0, "Z08");
+            if markerless {
+                assert!(marker.is_none());
+            } else {
+                assert!(marker.is_some_and(|marker| (marker - 0.551724).abs() < 1e-5));
+            }
             assert!(pres.update_live(0.05, false, &mut sim).1.is_empty());
             if interrupted {
                 pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
@@ -8728,12 +8750,16 @@ mod tests {
                 }
             }
             assert!(!sim.has_pending_action());
-            assert_eq!(consumed, usize::from(!interrupted));
+            let expect_consumed = !interrupted && !markerless;
+            assert_eq!(consumed, usize::from(expect_consumed));
             assert_eq!(
                 sim.combatant(0).unwrap().hp,
-                if interrupted { 50 } else { 65 }
+                if expect_consumed { 65 } else { 50 }
             );
-            assert_eq!(sim.live_item_count(2, 1), if interrupted { 2 } else { 1 });
+            assert_eq!(
+                sim.live_item_count(2, 1),
+                if expect_consumed { 1 } else { 2 }
+            );
         }
     }
 
@@ -8800,6 +8826,12 @@ mod tests {
                     .then_some(events)
             })
             .expect("Z08 impact");
+        assert!(
+            !impact
+                .iter()
+                .any(|event| matches!(event, CombatEvent::ItemTargetEffect { .. }))
+        );
+        assert!(pres.eft_player.effect_root_frame("EFF14").is_none());
         let recovery = impact
             .iter()
             .position(|event| matches!(event, CombatEvent::HpChanged { target: 1, delta, .. } if *delta > 0))
