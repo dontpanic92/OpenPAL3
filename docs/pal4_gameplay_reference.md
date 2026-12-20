@@ -10911,13 +10911,23 @@ Executing the reset and the rotation setter (`0x00627f90`) confirmed
 that rotation preserves this translation. With no matching frame
 the lookup returns without parenting (`0x00662e36..0x00662f00`), so
 the root stays at `(0, 1, 1)` in world space, not on the caster.
-For nonempty named binds, the native visitor truncates each candidate
-to the bind's byte length and then compares bytes
+The native visitor reads geometry UserData from each atomic, not the
+display name of its attached frame. Initialization flags an atomic as a
+hook when its geometry string starts with lowercase `hook_` and is
+longer than five bytes (`0x00662b60..0x00662c1e`). Across 311 shipped
+actor DFFs, all 12,249 geometry string arrays were single values named
+`name` in slot zero. The binder truncates each candidate to the bind's
+byte length and then compares bytes
 (`0x00662cca..0x00662ce4`, `0x00662d52..0x00662e08`, `0x00406260`).
-Both builds accept an exact name or prefix, but reject different case
-and trailing spaces. Yaobow uses that rule for named EFT sockets without
-changing the case-insensitive special-hook or weapon-model lookups.
-Yaobow uses the visible action model and follows resolved sockets.
+It stops at the first flagged match; the streamed clump reader prepends
+atomics (`0x006b6e9b..0x006b6ef6`), so the last matching atomic in stream
+order wins (`0x006b6020`). An empty name matches the first eligible hook
+when the caller enters this binder, not a body mesh. Yaobow records
+the geometry names and indices before filtering renderable atomics and
+parents to the winning atomic's frame on the visible action model.
+The stock actor `101` regression covers `hook_ef_bottomShape`, ambiguous
+prefix `hook_ef_` (left hand), and an empty status bind (left weapon).
+Case-insensitive special hooks and weapon-model lookup are separate.
 The smooth-stop path copies the full root world matrix before drain
 (`0x00639bc0..0x00639bf0`); the detached tail keeps that position and
 basis when the socket moves. Yaobow dispatches numbered markers after

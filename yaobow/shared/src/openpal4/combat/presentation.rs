@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     rc::{Rc, Weak},
@@ -39,7 +40,10 @@ use super::{
 use crate::{
     loaders::{
         Pal4TextureResolver, TextureResolver,
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
+        dff::{
+            DffLoaderConfig, PAL4_EFT_HOOK_MODEL_TAG, PAL4_EFT_HOOK_TAG,
+            create_entity_from_dff_chunks,
+        },
     },
     openpal4::{
         actor::{
@@ -4389,11 +4393,18 @@ impl CombatPresentation {
         let Some(actor) = self.actors.get(&actor_id) else {
             return;
         };
-        let (anchor, facing, placement) = cast_root_placement(actor, bind).unwrap_or((
-            actor.home_pos,
-            actor.home_pos,
-            EftRootPlacement::Facing,
-        ));
+        let (anchor, facing, placement) = cast_root_placement(actor, bind).unwrap_or_else(|| {
+            let (model, _) = actor.active_model();
+            let placement = if model.has_tag(PAL4_EFT_HOOK_MODEL_TAG) {
+                EftRootPlacement::Socket {
+                    entity: find_eft_socket(model, bind),
+                    scale: 1.0,
+                }
+            } else {
+                EftRootPlacement::Facing
+            };
+            (actor.home_pos, actor.home_pos, placement)
+        });
         let tag = status_eft_tag(actor_id, skill_id);
         let started = self.eft_player.play_owner_managed_placed(
             &tag,
@@ -5681,11 +5692,44 @@ fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEnti
 }
 
 fn find_eft_socket(model: &ComRc<IEntity>, bind: &str) -> Option<ComRc<IEntity>> {
-    if bind.is_empty() {
-        return None;
+    if model.has_tag(PAL4_EFT_HOOK_MODEL_TAG) {
+        return find_eft_atomic_hook(model, bind).map(|(_, entity)| entity);
     }
-    // The native EFT binder clips each candidate name to the requested byte length.
-    find_model_node(model, &|name| name.starts_with(bind))
+    (!bind.is_empty())
+        .then(|| find_model_node(model, &|name| name.starts_with(bind)))
+        .flatten()
+}
+
+type EftHookOrder = (usize, Reverse<usize>);
+
+fn find_eft_atomic_hook(
+    entity: &ComRc<IEntity>,
+    bind: &str,
+) -> Option<(EftHookOrder, ComRc<IEntity>)> {
+    let order = entity
+        .tags()
+        .iter()
+        .filter_map(|tag| {
+            let mut fields = tag.strip_prefix(PAL4_EFT_HOOK_TAG)?.splitn(3, ':');
+            let clump = fields.next()?.parse().ok()?;
+            let atomic = fields.next()?.parse().ok()?;
+            fields
+                .next()?
+                .starts_with(bind)
+                .then_some((clump, Reverse(atomic)))
+        })
+        .min();
+    // The original clump reader prepends each streamed atomic.
+    order
+        .map(|order| (order, entity.clone()))
+        .into_iter()
+        .chain(
+            entity
+                .children()
+                .into_iter()
+                .filter_map(|child| find_eft_atomic_hook(&child, bind)),
+        )
+        .min_by_key(|(order, _)| *order)
 }
 
 fn find_model_node(
@@ -10781,14 +10825,34 @@ mod tests {
         }
 
         let name = socket.name();
-        let prefix = name.strip_suffix("tom").unwrap();
-        catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = prefix.into();
-        pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
-        assert_eq!(
-            pres.eft_player.tag_root_frame(&tag).unwrap().floats(),
-            root.floats(),
-            "a native named bind accepts a frame-name prefix"
-        );
+        for bind in [
+            name.strip_suffix("tom").unwrap().into(),
+            format!("{name}Shape"),
+        ] {
+            catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = bind;
+            pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
+            assert_eq!(
+                pres.eft_player.tag_root_frame(&tag).unwrap().floats(),
+                root.floats(),
+                "a native named bind accepts the atomic geometry name or its prefix"
+            );
+        }
+        for (bind, frame) in [("hook_ef_", "hook_ef_lhand"), ("", "hook_LHWeapon")] {
+            let model = pres.actors[&0].active_model().0;
+            let expected = find_named_child(model, frame).unwrap();
+            let anchor = expected
+                .world_transform()
+                .translate_local(&Vec3::new(0.0, 1.0, 1.0))
+                .position();
+            catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = bind.into();
+            pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
+            let actual = pres.eft_player.tag_root_frame(&tag).unwrap();
+            assert_eq!(
+                [actual[0][3], actual[1][3], actual[2][3]],
+                [anchor.x, anchor.y, anchor.z],
+                "{bind:?} should bind to {frame}"
+            );
+        }
         for bind in [format!(" {name}"), name.to_ascii_uppercase()] {
             assert_ne!(bind, name);
             catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = bind;

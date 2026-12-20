@@ -39,7 +39,10 @@ use crate::{
         Pal4TextureResolver, TextureResolver,
         anm::{load_amf, load_anm},
         bsp::{create_entity_from_bsp_model, create_entity_from_bsp_model_with_sector},
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model},
+        dff::{
+            DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model,
+            create_pal4_actor_entity_from_dff_chunks,
+        },
         smp::load_smp,
     },
     scripting::angelscript::ScriptModule,
@@ -515,12 +518,11 @@ impl AssetLoader {
         if let Some(pick_mesh) = pick_mesh {
             Self::add_actor_pick_meshes(pick_mesh, &chunks);
         }
-        let entity = create_entity_from_dff_chunks(
+        let entity = create_pal4_actor_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
             std::path::Path::new(&model_path),
             entity_name.to_string(),
-            true,
             &DffLoaderConfig {
                 texture_resolver: &self.texture_resolver,
                 keep_right_to_render_only: true,
@@ -535,7 +537,7 @@ impl AssetLoader {
                 fog_exempt: false,
                 foliage_resolver: None,
             },
-            chunks,
+            &chunks,
         );
 
         let armature = entity

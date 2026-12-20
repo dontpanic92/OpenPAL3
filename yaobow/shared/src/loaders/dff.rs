@@ -3,8 +3,12 @@ use std::{collections::HashMap, io::Read, path::Path, rc::Rc};
 use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::rwbs::{
-    Matrix44f, TexCoord, Triangle, Vec3f, clump::Clump, extension::Extension, frame::Frame,
-    material::Material, read_dff,
+    Matrix44f, TexCoord, Triangle, Vec3f,
+    clump::Clump,
+    extension::{Extension, UserData},
+    frame::Frame,
+    material::Material,
+    read_dff,
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -198,7 +202,53 @@ pub fn create_entity_from_dff_chunks_ref(
     config: &DffLoaderConfig,
     chunks: &[Clump],
 ) -> ComRc<IEntity> {
+    create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        visible,
+        config,
+        chunks,
+        false,
+    )
+}
+
+#[cfg(feature = "pal4")]
+pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+) -> ComRc<IEntity> {
+    create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        true,
+        config,
+        chunks,
+        true,
+    )
+}
+
+fn create_dff_entity(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    visible: bool,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+    pal4_hooks: bool,
+) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
+    if pal4_hooks {
+        entity.add_tag(PAL4_EFT_HOOK_MODEL_TAG);
+    }
     for (clump_index, chunk) in chunks.iter().enumerate() {
         load_clump(
             chunk,
@@ -208,6 +258,7 @@ pub fn create_entity_from_dff_chunks_ref(
             path,
             config,
             clump_index,
+            pal4_hooks,
         );
     }
 
@@ -260,6 +311,8 @@ pub(crate) struct SkinnedMeshInfo {
 }
 
 pub(crate) const DFF_ATOMIC_TAG: &str = "rw_atomic:";
+pub(crate) const PAL4_EFT_HOOK_MODEL_TAG: &str = "pal4_eft_hook_model";
+pub(crate) const PAL4_EFT_HOOK_TAG: &str = "pal4_eft_hook:";
 
 fn load_clump(
     chunk: &Clump,
@@ -269,6 +322,7 @@ fn load_clump(
     path: &Path,
     config: &DffLoaderConfig,
     clump_index: usize,
+    pal4_hooks: bool,
 ) {
     let mut root_bone = None;
     let mut root_bone_frame_idx: Option<usize> = None;
@@ -474,6 +528,26 @@ fn load_clump(
         .unwrap_or_else(|| parent.clone());
 
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
+        if pal4_hooks
+            && let Some(geometry) = chunk.geometries.get(atomic.geometry as usize)
+            && let Some((frame, _)) = entities.get(atomic.frame as usize)
+        {
+            let name = geometry
+                .extensions
+                .iter()
+                .find_map(|extension| match extension {
+                    Extension::UserDataPlugin(data) => match data.data().get("name")?.first()? {
+                        UserData::String(name) => Some(name),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+            if let Some(name) = name.filter(|name| name.len() > 5 && name.starts_with("hook_")) {
+                frame.add_tag(&format!(
+                    "{PAL4_EFT_HOOK_TAG}{clump_index}:{atomic_index}:{name}"
+                ));
+            }
+        }
         if config.keep_right_to_render_only && !atomic.contains_right_to_render() {
             continue;
         }
