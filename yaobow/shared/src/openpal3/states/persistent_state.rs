@@ -210,6 +210,8 @@ struct FieldPoison {
     first_hit: bool,
 }
 
+pub(crate) const HOCKSHOP_MAX: i32 = 500_000;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PersistentState {
     app_name: String,
@@ -221,6 +223,8 @@ pub struct PersistentState {
     role_controlled: i32,
     party: PartyState,
     money: i32,
+    #[serde(default)]
+    hockshop_investment: i32,
     #[serde(default)]
     favor: [i32; 5],
     #[serde(default)]
@@ -327,6 +331,7 @@ impl PersistentState {
             role_controlled: 0,
             party: PartyState::default(),
             money: 0,
+            hockshop_investment: 0,
             favor: [0; 5],
             favor_extra: 0,
             five_wheel_charges: [0; 5],
@@ -702,6 +707,16 @@ impl PersistentState {
 
     pub fn money(&self) -> i32 {
         self.money
+    }
+
+    pub fn hockshop_investment(&self) -> i32 { self.hockshop_investment }
+
+    pub(crate) fn invest_hockshop(&mut self, amount: i32) -> bool {
+        let max = self.money.max(0).min((HOCKSHOP_MAX - self.hockshop_investment.max(0)).max(0));
+        if amount <= 0 || amount > max { return false; }
+        self.hockshop_investment += amount;
+        self.add_money(-amount);
+        true
     }
 
     pub fn play_seconds(&self) -> i32 {
@@ -1364,6 +1379,22 @@ mod gameplay_tests {
         let restored: PersistentState =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert!(restored.sword_skill());
+    }
+
+    #[test]
+    fn hockshop_investment_caps_total_and_persists_money_and_principal() {
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        state.add_money(600_000);
+        assert!(!state.invest_hockshop(0));
+        assert!(state.invest_hockshop(499_999));
+        assert_eq!(state.money(), 100_001);
+        assert!(!state.invest_hockshop(2));
+        assert!(state.invest_hockshop(1));
+        assert_eq!(state.money(), 100_000);
+        assert!(!state.invest_hockshop(1));
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(restored.hockshop_investment(), 500_000);
     }
 
     #[test]

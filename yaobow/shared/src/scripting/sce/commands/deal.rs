@@ -79,11 +79,12 @@ impl DealConfig {
         Some(price)
     }
 
-    pub fn sell(&self, state: &mut PersistentState, data: &StatsData, item: i32) -> Option<i32> {
+    pub fn sell(state: &mut PersistentState, data: &StatsData, item: i32) -> Option<i32> {
         let id = u32::try_from(item).ok()?;
         if state.inventory().quantity(id) <= 0 { return None; }
         let price = data.item(id)?.price;
         if price < 0 { return None; }
+        let price = price / 2;
         state.inventory_mut().remove_one(id);
         state.add_money(price);
         Some(price)
@@ -238,8 +239,8 @@ mod tests {
         assert_eq!(config.buy(&mut state, &data, 42, 0), Some(50));
         assert_eq!(state.money(), 50);
         assert_eq!(state.inventory().quantity(42), 1);
-        assert_eq!(config.sell(&mut state, &data, 42), Some(100));
-        assert_eq!(state.money(), 150);
+        assert_eq!(DealConfig::sell(&mut state, &data, 42), Some(50));
+        assert_eq!(state.money(), 100);
         assert_eq!(state.inventory().quantity(42), 0);
     }
 

@@ -219,7 +219,7 @@ impl Menu {
     }
 
     fn panel_keys(&mut self, game: &ComRc<IPal3MenuState>, keys: BrowserKeys) -> bool {
-        if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.right
+        if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.tab
             && !self.exit_confirmation && !self.browser.is_modal() {
             self.sword_page = (self.sword_page + 1) % 8;
             if self.sword_page == 5 && !game.sword_page_enabled(5) { self.sword_page = 6; }

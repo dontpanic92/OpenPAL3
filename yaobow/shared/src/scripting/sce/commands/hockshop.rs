@@ -16,6 +16,17 @@ pub(crate) struct HockShopLevel {
 pub(crate) struct HockShopLevels(pub [HockShopLevel; 5]);
 
 impl HockShopLevels {
+    pub fn investment_grade(total: i32) -> usize {
+        if total >= crate::openpal3::states::persistent_state::HOCKSHOP_MAX { return 4; }
+        if total <= 0 { return 0; }
+        let ratio = (100. - 500_000. / total as f64) * 0.01;
+        if ratio < 0.25 { 0 } else if ratio < 0.5 { 1 } else if ratio < 0.75 { 2 } else { 3 }
+    }
+
+    pub fn investment_max(total: i32, money: i32) -> i32 {
+        money.max(0).min((crate::openpal3::states::persistent_state::HOCKSHOP_MAX - total.max(0)).max(0))
+    }
+
     pub fn can_invest(&self, level: usize, money: i32) -> bool {
         level < 4 && money > 0 && self.0.get(level).is_some_and(|level| level.flags & (1 << 4) != 0)
     }
@@ -110,6 +121,14 @@ mod tests {
         assert!(levels.can_invest(0, 1));
         assert!(!levels.can_invest(0, 0));
         assert!(!levels.can_invest(4, 1));
+        assert_eq!(HockShopLevels::investment_grade(0), 0);
+        assert_eq!(HockShopLevels::investment_grade(6_666), 0);
+        assert_eq!(HockShopLevels::investment_grade(6_667), 1);
+        assert_eq!(HockShopLevels::investment_grade(10_000), 2);
+        assert_eq!(HockShopLevels::investment_grade(20_000), 3);
+        assert_eq!(HockShopLevels::investment_grade(499_999), 3);
+        assert_eq!(HockShopLevels::investment_grade(500_000), 4);
+        assert_eq!(HockShopLevels::investment_max(499_000, 10_000), 1_000);
     }
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]

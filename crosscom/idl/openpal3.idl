@@ -340,7 +340,7 @@ interface IPal3StatusRenderer: IUnknown {
     int kill_flyer_score();
     int render_smelting(IUiHost ui, &str recipes);
     int render_deal(IUiHost ui, &str items);
-    int render_hockshop(IUiHost ui, int flags, int invest);
+    int render_hockshop(IUiHost ui, int flags, int invest, int sale, &str items, int total, int selected, int money);
 
     // Open (`true`) or close (`false`) the full-screen character-status
     // (状态) menu overlay. Lets the agent server pop the menu without a

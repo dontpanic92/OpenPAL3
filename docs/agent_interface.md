@@ -706,9 +706,10 @@ PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
 The parent now loads native `HockShopLevel.hsl`, including per-level feature
 flags, purchase discounts, inventory counts, category weights and dividend
 modifiers; level E gates its visible Sale and Invest options. Gameplay beyond
-that parent data remains open. The Invest parent action now checks native
-positive-money/level gating and enters a visible investment state; the native
-dividend formula is implemented, but the full investment child remains open.
+that parent data remains open. Invest now checks native positive-money/level
+gating, accepts and caps funding at 500000, deducts money, persists principal,
+and derives the native E/D/C/B/A grade thresholds. The dividend formula is
+also implemented.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
@@ -717,9 +718,9 @@ its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
 GBK. Full Deal data and gameplay, and smelting/HockShop gameplay, remain open.
 Deal now also exposes configured Equip/Prop rows and purchases at base price
 or a native 50–90% discount when invoked through the purchase helper.
-The host Deal list also exposes selling an owned selected item at native
-item price; bargain selection uses native 0x460a00's separate LCG and
-accept/refuse/harsh tiers.
+The host Deal and HockShop lists expose native half-price selling from
+inventory (native shared sale UI `0x4767d0`); bargain selection uses native
+0x460a00's separate LCG and accept/refuse/harsh tiers.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Native recipe
 category 12 and item fields `0x308`/`0x30c` now enumerate owned input pairs;
@@ -743,7 +744,8 @@ PAL3 mode 6 selects the existing combat-system screen (`0x44fa5c` returns
 PAL3 SwordSkill now advances its downstream pages after the native click;
 the optional pages 5 and 6 follow their native SCE feature flags and are
 skipped when disabled. Modal UI also blocks progression (`0x4a5a80` checks
-native `0xde5ce4`). The exact native downstream action key is still unverified.
+native `0xde5ce4`). Its downstream action is Tab: native action index 11
+(`0xbfc6a4`) defaults to key `0x09` at `0x406a21`.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.

@@ -94,7 +94,7 @@ impl Pal3StatusRenderer {
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
 
-    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32) -> i32 {
+    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
         let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
         let mut cache = self.hockshop.borrow_mut();
         if cache.is_none() {
@@ -113,7 +113,31 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 if (x .. x + 110.).contains(&mx) && (y .. y + 18.).contains(&my) && ui.mouse_clicked(0) { return index as i32; }
             }
         }
-        if invest != 0 { c.text(265., 280., 15., [1., 1., 1., 1.], "Investment"); }
+        if invest != 0 {
+            c.text(265., 280., 15., [1., 1., 1., 1.], &format!("Investment: {total} / 500000"));
+            c.text(265., 300., 15., [1., 1., 1., 1.], &format!("Selected: {selected}  Money: {money}"));
+            for (index, label) in ["+1000", "+10000", "Max", "Confirm", "Cancel", "-1000"].iter().enumerate() {
+                let x = 250. + index as f64 * 85.;
+                let y = 330.;
+                let over = (x .. x + 80.).contains(&mx) && (y .. y + 24.).contains(&my);
+                c.fill([x, y, x + 80., y + 24.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+                c.text(x + 5., y + 3., 14., [1., 1., 1., 1.], label);
+                if over && ui.mouse_clicked(0) { return 300 + index as i32; }
+            }
+        }
+        if sale != 0 {
+            for (index, item) in items.lines().take(8).enumerate() {
+                let y = 320. + index as f64 * 22.;
+                let over = (250. .. 550.).contains(&mx) && (y .. y + 20.).contains(&my);
+                c.fill([250., y, 550., y + 20.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+                c.text(260., y + 2., 15., [1., 1., 1., 1.], item);
+                if over && ui.mouse_clicked(0) { return 100 + index as i32; }
+            }
+            let over = (250. .. 340.).contains(&mx) && (510. .. 535.).contains(&my);
+            c.fill([250., 510., 340., 535.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+            c.text(265., 513., 15., [1., 1., 1., 1.], "Sell");
+            if over && ui.mouse_clicked(0) { return 200; }
+        }
         -1
     }
 
@@ -150,6 +174,10 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         c.fill([200., 470., 290., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
         c.text(215., 473., 18., [1., 1., 1., 1.], "Sell");
         if over && ui.mouse_clicked(0) { return 201; }
+        let over = (300. .. 420.).contains(&x) && (470. .. 496.).contains(&y);
+        c.fill([300., 470., 420., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+        c.text(315., 473., 18., [1., 1., 1., 1.], "Inventory");
+        if over && ui.mouse_clicked(0) { return 202; }
         -1
     }
 

@@ -94,13 +94,15 @@ fn deal_native_flag_uses_original_rectangle() {
     assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 100);
     native.recorder.mouse_pos.replace((230., 480.));
     assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 201);
+    native.recorder.mouse_pos.replace((350., 480.));
+    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 202);
 }
 
 #[test]
 fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    native.renderer.render_hockshop(native.ui.clone(), 0x11, 0);
+    native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
         if *texture_com_id == sprite_id("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga")
@@ -110,10 +112,16 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Buy")));
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0), 4);
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
-    native.renderer.render_hockshop(native.ui.clone(), 0x11, 1);
-    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Investment")));
+    native.renderer.render_hockshop(native.ui.clone(), 0x11, 1, 0, "", 0, 0, 0);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s.starts_with("Investment"))));
+    native.recorder.mouse_pos.replace((260., 340.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 1, 0, "", 0, 0, 0), 300);
+    native.recorder.mouse_pos.replace((300., 330.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 1, "item", 0, 0, 0), 100);
 }
 
 #[test]
@@ -805,6 +813,9 @@ fn pal3_sword_skill_page_progression_advances_only_after_native_click() {
     let mut menu = Menu { tab: 5, ..Menu::default() };
     let mut keys = BrowserKeys::default();
     keys.right = true;
+    assert!(!menu.panel_keys(&native.game, keys));
+    keys.right = false;
+    keys.tab = true;
     assert!(!menu.panel_keys(&native.game, keys));
     menu.sword_skill_hidden = true;
     menu.exit_confirmation = true;

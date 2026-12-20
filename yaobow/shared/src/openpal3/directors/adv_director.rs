@@ -756,6 +756,7 @@ impl IDirectorImpl for AdventureDirector {
                     100..=104 => { props.sce_vm.state_mut().bargain_deal(kind - 100); }
                     200 => { props.sce_vm.state_mut().buy_selected_deal_item(-1); }
                     201 => { props.sce_vm.state_mut().sell_selected_deal_item(); }
+                    202 => { props.sce_vm.state_mut().enter_deal_sale(); }
                     _ => {}
                 }
             }
@@ -764,8 +765,16 @@ impl IDirectorImpl for AdventureDirector {
             }
         }
         if props.sce_vm.state().hockshop() {
-            if props.sce_vm.state().render_hockshop() == 4 {
-                props.sce_vm.state_mut().enter_hockshop_investment();
+            let action = props.sce_vm.state().render_hockshop();
+            match action {
+                0 => props.sce_vm.state_mut().enter_hockshop_sale(),
+                4 => { props.sce_vm.state_mut().enter_hockshop_investment(); }
+                100..=107 => props.sce_vm.state_mut().select_hockshop_sale(action - 100),
+                200 => { props.sce_vm.state_mut().sell_hockshop_item(); }
+                300..=302 | 305 => props.sce_vm.state_mut().select_hockshop_investment(action),
+                303 => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
+                304 => props.sce_vm.state_mut().cancel_hockshop_investment(),
+                _ => {}
             }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
                 props.sce_vm.state_mut().set_hockshop(false);

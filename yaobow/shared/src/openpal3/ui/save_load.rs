@@ -18,6 +18,7 @@ pub(super) struct BrowserKeys {
     pub page_up: bool,
     pub page_down: bool,
     pub cancel: bool,
+    pub tab: bool,
 }
 
 impl BrowserKeys {
@@ -32,6 +33,7 @@ impl BrowserKeys {
             page_up: input.key_pressed(Key::PageUp as i32),
             page_down: input.key_pressed(Key::PageDown as i32),
             cancel: input.key_pressed(Key::Escape as i32),
+            tab: input.key_pressed(Key::Tab as i32),
         }
     }
 }
