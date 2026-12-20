@@ -126,10 +126,12 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x13, 0, 2, "item", 0, 0, 0), 400);
     native.recorder.mouse_pos.replace((300., 330.));
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "strategy", 0, 0, 0), 500);
+    native.recorder.mouse_pos.replace((300., 418.));
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "a\nb\nc\nd\nPeriod", 0, 0, 0), 504);
     native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 4, "Dividend: 20", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
-    native.renderer.render_hockshop(native.ui.clone(), 0x6f, 0, 6, "", 0, 0, 0);
-    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Rest")));
+    native.recorder.mouse_pos.replace((400., 235.));
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x6f, 0, 0, "", 0, 0, 0), 5);
 }
 
 #[test]

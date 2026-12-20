@@ -707,26 +707,29 @@ PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
 `[250,200,550,300]` using `DlgBackground.tga`; it does not enter Appraisal.
 The parent now loads native `HockShopLevel.hsl`, including per-level feature
 flags, purchase discounts, inventory counts, category weights and dividend
-modifiers; level E gates its visible Sale and Invest options. Gameplay beyond
-that parent data remains open. Invest now checks native positive-money/level
+modifiers; level E gates its visible Sale and Invest options. Invest checks native positive-money/level
 gating, accepts and caps funding at 500000, deducts money, persists principal,
 and derives the native E/D/C/B/A grade thresholds. The dividend formula is
 also implemented. Buy now unlocks at D and above, samples unique native item
 categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
-DealIn now selects the four shipped HSL strategies and regenerates Buy stock
-when changed; MelonCutting previews the native dividend formula and profit
-without claiming an unverified payout cadence. Exhibit displays a native
-per-grade random subset of the Buy stock; Rest has its B/A gate and child
-entry, but no native rest effect is asserted.
-The parent children and dedicated opcode 103 operand/gameplay are not wired.
+DealIn now selects the four shipped HSL strategies, regenerates Buy stock
+when changed, and invokes opcode 103's continuation on confirmation;
+MelonCutting previews the native dividend formula and profit
+and pays on parent activation when `HockShop_Gut` (SCS global 49) is positive.
+The native payout truncates `principal * BaseDividend` before applying
+`(1 + modifiers)`, clears
+the cadence global only on positive payout, and adds that total to money.
+Exhibit displays a native per-grade random subset of the Buy stock; Rest
+is B/A gated and exits the shop without invoking the opcode continuation.
+The parent children and dedicated opcode 103 continuation are wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
 until Escape. PAL3A opcode 100 also uses the native string path and waits on
 mode 2. Deal opcode 100 uses a native string path (parameter type 3);
 its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
-GBK. Remaining Deal dialogue/graphics and HockShop non-sale/investment
-children remain open.
+GBK. Remaining Deal dialogue/graphics and exact HockShop child artwork
+remain open.
 Deal now also exposes configured Equip/Prop rows and purchases at base price
 or a native 50–90% discount when invoked through the purchase helper.
 The host Deal and HockShop lists expose native half-price selling from
@@ -802,8 +805,8 @@ recovery. Row now applies native 83–116 collision damage, 2-second cooldown,
 1000 HP, and retry at the entry stage; the host HUD shows the native `hp/1000`
 format. Row obstacle roles now trigger native ordinary encounters from their
 shipped palettes and captured role ownership. Remaining local screen work is
-bounded: HockShop MelonCutting payout cadence and Rest effect, PAL3A handbook
-record data, and Encampment's exact wheel/confirmation geometry. The combat
+bounded: PAL3A handbook record data and Encampment's exact wheel/confirmation
+geometry. The combat
 ledger also retains the unverified scripted phase-4 handoff and unsupported
 synthetic resource/status profiles; the shipped action audit has no failures.
 Original Windows GPU/audio and extended story playthrough checks are separate

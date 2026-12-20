@@ -1,6 +1,10 @@
 use common::store_ext::StoreExt2;
 use fileformats::pal3::gdb::ItemDefinition;
 use rand::Rng;
+use crate::openpal3::states::persistent_state::PersistentState;
+
+// init.scs record 49; native 0x523bc1 checks it on parent activation.
+pub(crate) const HOCKSHOP_GUT: i16 = -32719;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HockShopLevel {
@@ -92,8 +96,27 @@ impl HockShopLevels {
         let level = self.0.get(level)?;
         let weights = level.dividend.get(strategy)?;
         if period > 2 || interest > 2 || redemption > 2 { return None; }
-        let factor = level.base_dividend + weights[period] + weights[3 + interest] + weights[6 + redemption];
-        Some((principal as f32 * (1. + factor)) as i32)
+        let factor = weights[period] + weights[3 + interest] + weights[6 + redemption];
+        let base = (principal as f32 * level.base_dividend) as i32;
+        Some((base as f32 * (1. + factor)) as i32)
+    }
+
+    pub fn payout_notice(vfs: &mini_fs::MiniFs) -> anyhow::Result<String> {
+        let text = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        text.lines().find_map(|line| line.trim().strip_prefix("Lang075").and_then(|line| line.trim().strip_prefix('$')).map(|value| value.split('&').next().unwrap_or("").trim().to_owned()))
+            .ok_or_else(|| anyhow::anyhow!("missing HockShop payout notice"))
+    }
+
+    pub fn claim_payout(&self, state: &mut PersistentState, strategy: usize, period: usize, interest: usize, redemption: usize) -> Option<i32> {
+        if state.get_global(HOCKSHOP_GUT).unwrap_or(0) <= 0 { return None; }
+        let principal = state.hockshop_investment();
+        if principal <= 0 { return None; }
+        let amount = self.dividend(Self::investment_grade(principal), strategy, period, interest, redemption, principal)?;
+        if amount <= 0 { return None; }
+        state.add_money(amount);
+        state.set_global(HOCKSHOP_GUT, 0);
+        Some(amount)
     }
 
     pub fn parse(text: &str) -> Self {
@@ -204,6 +227,20 @@ mod tests {
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
         assert!(levels.buy_items(1, 0, &items, &mut rng).is_empty());
     }
+
+    #[test]
+    fn native_hockshop_payout_consumes_gut_once_and_keeps_principal() {
+        let levels = HockShopLevels::parse("HL_D\nBaseDividend $0.2&\nDIVIDEND_CATHOLICON\nlo_PeriodPlus $0.1&\nmi_PeriodPlus $0.05&\nlo_UnHockPlus $0.1&\n*\n#");
+        let mut state = PersistentState::new("test".to_owned());
+        state.add_money(10_000);
+        assert!(state.invest_hockshop(6_667));
+        state.set_global(HOCKSHOP_GUT, 1);
+        assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), Some(1399));
+        assert_eq!(state.money(), 4_732);
+        assert_eq!(state.hockshop_investment(), 6_667);
+        assert_eq!(state.get_global(HOCKSHOP_GUT), Some(0));
+        assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), None);
+    }
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_hockshop_levels() {
@@ -220,10 +257,13 @@ mod tests {
         assert_eq!(levels.0[4].dividend[0][8], -0.25);
         assert_eq!(levels.display_count(1, &mut rand::rngs::mock::StepRng::new(0, 1)), 2);
         assert_eq!(levels.display_count(4, &mut rand::rngs::mock::StepRng::new(0, 1)), 6);
-        assert_eq!(levels.dividend(1, 0, 0, 0, 0, 100), Some(140));
-        assert_eq!(levels.dividend(1, 0, 0, 0, 2, 100), Some(120));
-        assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(175));
+        assert_eq!(levels.dividend(1, 0, 0, 0, 0, 100), Some(24));
+        assert_eq!(levels.dividend(1, 0, 0, 0, 2, 100), Some(20));
+        assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(37));
         assert_eq!(levels.dividend(1, 0, 3, 0, 0, 100), None);
+        assert_eq!(HockShopLevels::payout_notice(&vfs).unwrap(), "您巳得到当铺的分红");
+        let scs = vfs.read_to_end("/basedata/basedata/init.scs").unwrap();
+        assert!(scs[7 + 23 * 49..].starts_with(b"HockShop_Gut"));
         let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
         let data = assets.stats_data();
         let items = data.items().collect::<Vec<_>>();

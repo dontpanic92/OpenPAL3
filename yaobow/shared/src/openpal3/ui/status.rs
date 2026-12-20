@@ -151,7 +151,6 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             }
         }
         if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }
-        if sale == 6 { c.text(265., 320., 15., [1., 1., 1., 1.], "Rest"); }
         -1
     }
 
