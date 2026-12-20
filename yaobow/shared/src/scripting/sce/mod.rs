@@ -32,6 +32,7 @@ mod caption;
 mod emote;
 mod screen_effect;
 mod weather;
+mod world_map;
 mod xj_pic;
 pub mod fade;
 pub mod vm;
@@ -148,6 +149,7 @@ pub struct SceState {
     weather: weather::WeatherOverlay,
     screen_frame: screen_effect::ScreenFrame,
     chat_rest: Option<commands::ChatRestState>,
+    world_map: Option<world_map::WorldMapState>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -288,6 +290,7 @@ impl SceState {
             weather: weather::WeatherOverlay::default(),
             screen_frame: screen_effect::ScreenFrame::default(),
             chat_rest: None,
+            world_map: None,
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -303,6 +306,69 @@ impl SceState {
 
     pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {
         self.chat_rest = Some(rest);
+    }
+
+    pub(crate) fn open_world_map(&mut self) {
+        if self.world_map.is_some() {
+            return;
+        }
+        match self.asset_mgr.load_big_map_sce() {
+            Ok(sce) => {
+                self.world_map = Some(world_map::WorldMapState::new(sce));
+                if self.status_renderer.is_menu_open() {
+                    self.status_renderer.set_menu_open(false);
+                }
+                self.global_state.set_adv_input_enabled(false);
+            }
+            Err(error) => log::warn!("Cannot load PAL3-family world map: {error:#}"),
+        }
+    }
+
+    pub fn world_map_open(&self) -> bool {
+        self.world_map.is_some()
+    }
+
+    pub(crate) fn close_world_map(&mut self) {
+        self.world_map = None;
+    }
+
+    pub fn choose_world_map(&mut self, selection: &str) -> Result<(), String> {
+        let Some(map) = self.world_map.as_mut() else {
+            return Err("PAL3 world map is not open".into());
+        };
+        let flags = (0..38)
+            .map(|id| self.global_state.persistent_state().big_map_flag(id))
+            .collect::<Vec<_>>();
+        map.choose(selection, |id| {
+            flags.get(id as usize).copied().unwrap_or(false)
+        })
+    }
+
+    pub(crate) fn update_world_map(&mut self) {
+        let Some(map) = self.world_map.as_mut() else {
+            return;
+        };
+        let flags = (0..38)
+            .map(|id| self.global_state.persistent_state().big_map_flag(id))
+            .collect::<Vec<_>>();
+        let Some(choice) = map.advance(self.ui.ui(), |id| {
+            flags.get(id as usize).copied().unwrap_or(false)
+        }) else {
+            return;
+        };
+        match choice {
+            world_map::WorldMapChoice::Cancel => self.world_map = None,
+            world_map::WorldMapChoice::Destination(proc) => {
+                let sce = self.world_map.take().unwrap().sce.clone();
+                if self
+                    .context
+                    .spawn_instance_from_sce(sce, proc, true, &mut self.global_state)
+                    .is_none()
+                {
+                    log::warn!("PAL3 world-map destination procedure {proc} unavailable");
+                }
+            }
+        }
     }
 
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {

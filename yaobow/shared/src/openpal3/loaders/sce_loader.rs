@@ -36,6 +36,10 @@ pub struct SceFile {
 
 pub fn sce_load_from_file<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> SceFile {
     let mut reader = BufReader::new(vfs.open(path).unwrap());
+    sce_load_from_reader(&mut reader)
+}
+
+pub fn sce_load_from_reader(reader: &mut dyn Read) -> SceFile {
     let mut magic = [0u8; 4];
     reader.read_exact(&mut magic).unwrap();
 
@@ -52,13 +56,13 @@ pub fn sce_load_from_file<P: AsRef<Path>>(vfs: &MiniFs, path: P) -> SceFile {
     let proc_num = reader.read_u16::<LittleEndian>().unwrap();
     let mut proc_headers = vec![];
     for _ in 0..proc_num {
-        let header = read_sce_proc_header(&mut reader);
+        let header = read_sce_proc_header(reader);
         proc_headers.push(header);
     }
 
     let mut procs = HashMap::new();
     for _ in 0..proc_num {
-        let proc = read_sce_proc(&mut reader);
+        let proc = read_sce_proc(reader);
         procs.insert(proc.id, proc);
     }
 

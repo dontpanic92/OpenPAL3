@@ -125,6 +125,19 @@ pub fn dispatch_pal3_command(ctx: &Pal3DispatchCtx, command: AgentCommand) -> Ag
         C::SaveSlot(p) => handle_save_slot(ctx, p),
         C::GetScriptGlobals(p) => handle_get_globals(ctx, p),
         C::SetStatusMenu(p) => handle_set_status_menu(ctx, p),
+        C::ChooseWorldMap(p) => {
+            let Some(director) = ctx.director else {
+                return AgentResponse::err(AgentError::conflict("no active adventure director"));
+            };
+            let mut vm = director.sce_vm_mut();
+            if !vm.state().world_map_open() {
+                return AgentResponse::err(AgentError::conflict("PAL3 world map is not open"));
+            }
+            match vm.state_mut().choose_world_map(&p.scene) {
+                Ok(()) => AgentResponse::Ok,
+                Err(error) => AgentResponse::err(AgentError::bad_request(error)),
+            }
+        }
 
         // --- mode control: routed through the dispatcher in service.rs ----
         // `LoadSlot` (`/v1/load`) is unified with `EnterLoadGame`: PAL3 has
@@ -143,9 +156,6 @@ pub fn dispatch_pal3_command(ctx: &Pal3DispatchCtx, command: AgentCommand) -> Ag
         C::ChooseDialog(_) => AgentResponse::err(AgentError::not_implemented(
             "PAL3 dialog choice buffering not yet implemented; the SCE dialog system reads the \
              current selection via SceProcContext::set_dlgsel directly",
-        )),
-        C::ChooseWorldMap(_) => AgentResponse::err(AgentError::not_implemented(
-            "PAL3 has no world-map prompt analog to PAL4's giShowWorldMap",
         )),
         C::GetSceneTriggers => AgentResponse::err(AgentError::not_implemented(
             "PAL3 scene triggers are SCE proc entry points; enumeration deferred",
@@ -219,6 +229,7 @@ pub fn build_snapshot(ctx: &Pal3DispatchCtx) -> StateSnapshot {
     let script_running = director.is_loading() || sce_vm.is_busy();
     snap.script_running = script_running;
     snap.current_script_fn = sce_vm.state().context().current_proc_name();
+    snap.world_map_open = sce_vm.state().world_map_open();
 
     // PAL3 dialog/movie surfaces aren't readable from outside the
     // SceVm today; leave them at defaults rather than fabricate data.

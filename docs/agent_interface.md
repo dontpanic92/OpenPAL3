@@ -485,7 +485,7 @@ game-agnostic bridge, boot helpers and generic command handlers live in
 
 The PAL3 binary (`yaobow --pal3 --agent-port N`) speaks the same wire
 protocol, but PAL3 has a smaller modeled gameplay surface than PAL4
-(no combat-command endpoints, no world-map prompt, no GOB
+(no combat-command endpoints, no GOB
 `Examine` callback, and SCE bytecode instead of AngelScript). The
 unsupported endpoints return `{"type":"error","data":{"kind":
 "not_implemented","message":…}}` so external drivers can probe and
@@ -653,11 +653,15 @@ helper is a no-op. The button's downstream skill action is not implemented.
 `SetBigMapElement` (125) now stores each world-map option and sets its runtime
 flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
 Native saves retain only each option's low byte; the runtime flags are not
-serialized. The world-map UI itself remains unimplemented.
+serialized. `SwitchRS` mode 13 now opens a destination list from the shipped
+`ui/bigmap/bigmap.sce`; enabled entries call their native `100 + id` procedure.
+The list uses native procedure labels and a host UI, not native map artwork.
+The agent endpoint accepts a zero-based element ID, native procedure ID, label,
+or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0
 returns to adventure by closing the status menu; mode 4 opens that menu in
-PAL3, while mode 3 opens it in PAL3A. Other native modes are still unsupported
-and reported explicitly, including world-map mode 13.
+PAL3, while mode 3 opens it in PAL3A. Mode 13 opens the world map in both
+titles. Other native modes are still unsupported and reported explicitly.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.
@@ -7215,7 +7219,7 @@ Differences from PAL4:
 | `quest_percentage`   | Always `0` (not modeled)                                    |
 | `inventory`          | Always `[]` (not modeled)                                   |
 | `dialog`             | Always default — PAL3's SCE dialog state is not yet exposed |
-| `world_map_open`     | Always `false` (PAL3/PAL3A world-map UI is unimplemented) |
+| `world_map_open`     | `true` while the PAL3/PAL3A world-map destination list is open |
 | `script_running`     | `true` when `!adv_input_enabled` or the SCE proc stack is non-empty |
 | `current_script_fn`  | Name of the proc on top of the SCE call stack, when running |
 | `movie_playing`      | Always `false` for now (no SceVm hook yet)                  |
@@ -7245,7 +7249,7 @@ Differences from PAL4:
 | `GET  /v1/scene/triggers` / `objects` | **not_implemented**| Deferred — PAL3 enumerates triggers as SCE proc entries, not EVF |
 | `POST /v1/scene/fire_trigger`         | **not_implemented**| Deferred — will route to `SceVm::call_proc_by_name` |
 | `POST /v1/object/interact`            | **not_implemented**| PAL3 has no GOB `research_function` analog |
-| `POST /v1/world_map/choose`           | **not_implemented**| PAL3 has no world-map prompt |
+| `POST /v1/world_map/choose`           | **Supported**      | `scene` accepts a zero-based element ID, native procedure ID, label, or `cancel`; `block` is ignored. Requires an open world map. |
 | `GET  /v1/perf`                       | **Supported**      | Shared with PAL4 (`radiance::perf` snapshot) |
 
 ### Differences from PAL4 you should know about

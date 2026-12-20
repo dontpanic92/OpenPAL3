@@ -410,6 +410,12 @@ impl AssetManager {
         sce_load_from_file(&self.vfs, init_sce)
     }
 
+    pub fn load_big_map_sce(&self) -> anyhow::Result<SceFile> {
+        let path = self.basedata_path.join("ui/bigmap/bigmap.sce");
+        let mut reader = self.vfs.open(path)?;
+        Ok(super::loaders::sce_loader::sce_load_from_reader(&mut reader))
+    }
+
     /// PAL3 stores each scene's `.scn` next to its cpk
     /// (`/scene/<cpk>/<scn>.scn`); PAL3A collects every `.scn` in
     /// `scn.cpk` as `/scene/scn/Scn/<cpk>/<cpk>_<scn>.scn`.

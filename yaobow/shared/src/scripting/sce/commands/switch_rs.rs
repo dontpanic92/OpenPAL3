@@ -16,6 +16,7 @@ pub(crate) struct SceCommandSwitchRs(pub(crate) ScalarOperand);
 enum SwitchAction {
     Adventure,
     Menu,
+    WorldMap,
     Unsupported,
 }
 
@@ -24,6 +25,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Adventure
     } else if (game == GameType::PAL3 && mode == 4) || (game == GameType::PAL3A && mode == 3) {
         SwitchAction::Menu
+    } else if game.is_pal3_family() && mode == 13 {
+        SwitchAction::WorldMap
     } else {
         SwitchAction::Unsupported
     }
@@ -42,7 +45,7 @@ impl SceCommandSwitchRs {
                 SceCommandSwitch2Menu::open(renderer);
                 true
             }
-            SwitchAction::Unsupported => false,
+            SwitchAction::WorldMap | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -62,6 +65,16 @@ impl SceCommand for SceCommandSwitchRs {
                 .unwrap_or(0),
             ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
         };
+        if action(game, mode) == SwitchAction::WorldMap {
+            state.open_world_map();
+            return true;
+        }
+        if action(game, mode) == SwitchAction::Adventure {
+            state.close_world_map();
+        }
+        if action(game, mode) == SwitchAction::Menu {
+            state.close_world_map();
+        }
         if !Self::apply(&state.status_renderer(), game, mode) {
             log::warn!("SwitchRS: unsupported PAL3-family mode {mode}");
         }
@@ -78,7 +91,7 @@ mod tests {
         for game in [GameType::PAL3, GameType::PAL3A] {
             assert_eq!(action(game, 0), SwitchAction::Adventure);
             assert_eq!(action(game, -1), SwitchAction::Unsupported);
-            assert_eq!(action(game, 13), SwitchAction::Unsupported);
+            assert_eq!(action(game, 13), SwitchAction::WorldMap);
         }
         assert_eq!(action(GameType::PAL3, 4), SwitchAction::Menu);
         assert_eq!(action(GameType::PAL3A, 3), SwitchAction::Menu);

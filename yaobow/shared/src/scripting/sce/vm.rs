@@ -129,6 +129,7 @@ impl SceVm {
             return None;
         }
         self.state.update_chat_rest(delta_sec);
+        self.state.update_world_map();
         if !self.state.asset_mgr().game().is_pal3_family() {
             self.draw_curtain();
         }
@@ -148,9 +149,13 @@ impl SceVm {
         }
         if !self.state.context().is_running() {
             if self.active_commands.is_empty() {
-                self.state.global_state_mut().set_adv_input_enabled(true);
-                self.state
-                    .render_status(delta_sec, self.scene_manager.clone());
+                if self.state.world_map_open() {
+                    self.state.global_state_mut().set_adv_input_enabled(false);
+                } else {
+                    self.state.global_state_mut().set_adv_input_enabled(true);
+                    self.state
+                        .render_status(delta_sec, self.scene_manager.clone());
+                }
             } else {
                 self.state.render_script_overlays(delta_sec);
             }
@@ -3717,6 +3722,7 @@ struct SceInstance {
     context: SceProcContext,
     tasks: Vec<Box<dyn SceCommand>>,
     tracked: bool,
+    source_override: Option<Rc<SceFile>>,
 }
 
 pub struct SceExecutionContext {
@@ -3765,6 +3771,7 @@ impl SceExecutionContext {
             context,
             tasks: vec![],
             tracked: true,
+            source_override: None,
         });
         id
     }
@@ -3777,6 +3784,14 @@ impl SceExecutionContext {
     /// Native PAL3 `0x4321b2`: procedures `< 100` (`0x64`) resolve against global `init.sce`
     /// (`0xd8c2e8`) when not defined in the active scene SCE (`0xd8c2c8`).
     fn sce_for_proc(&self, proc_id: u32) -> Rc<SceFile> {
+        if let Some(source) = self
+            .active_instance
+            .and_then(|id| self.instances.iter().find(|inst| inst.id == id))
+            .and_then(|inst| inst.source_override.as_ref())
+            && sce_has_proc(source, proc_id)
+        {
+            return source.clone();
+        }
         if proc_id < 100 && !sce_has_proc(&self.sce, proc_id) && sce_has_proc(&self.init_sce, proc_id) {
             self.init_sce.clone()
         } else {
@@ -3785,7 +3800,12 @@ impl SceExecutionContext {
     }
 
     pub(crate) fn has_proc(&self, proc_id: u32) -> bool {
-        sce_has_proc(&self.sce, proc_id) || (proc_id < 100 && sce_has_proc(&self.init_sce, proc_id))
+        self.active_instance
+            .and_then(|id| self.instances.iter().find(|inst| inst.id == id))
+            .and_then(|inst| inst.source_override.as_ref())
+            .is_some_and(|source| sce_has_proc(source, proc_id))
+            || sce_has_proc(&self.sce, proc_id)
+            || (proc_id < 100 && sce_has_proc(&self.init_sce, proc_id))
     }
 
     pub(crate) fn proc_id_by_name(&self, name: &str) -> Option<u32> {
@@ -3808,6 +3828,35 @@ impl SceExecutionContext {
             return None;
         }
         let sce = self.sce_for_proc(proc_id);
+        let source_override = self
+            .active_instance
+            .and_then(|id| self.instances.iter().find(|inst| inst.id == id))
+            .and_then(|inst| inst.source_override.clone())
+            .filter(|source| sce_has_proc(source, proc_id));
+        self.spawn_instance_source(sce, proc_id, tracked, global_state, source_override)
+    }
+
+    pub(crate) fn spawn_instance_from_sce(
+        &mut self,
+        sce: Rc<SceFile>,
+        proc_id: u32,
+        tracked: bool,
+        global_state: &mut GlobalState,
+    ) -> Option<ScriptInstanceId> {
+        self.spawn_instance_source(sce.clone(), proc_id, tracked, global_state, Some(sce))
+    }
+
+    fn spawn_instance_source(
+        &mut self,
+        sce: Rc<SceFile>,
+        proc_id: u32,
+        tracked: bool,
+        global_state: &mut GlobalState,
+        source_override: Option<Rc<SceFile>>,
+    ) -> Option<ScriptInstanceId> {
+        if !sce_has_proc(&sce, proc_id) {
+            return None;
+        }
         let context = SceProcContext::new_from_id(sce, proc_id);
         let id = ScriptInstanceId(self.next_instance_id);
         self.next_instance_id += 1;
@@ -3816,6 +3865,7 @@ impl SceExecutionContext {
             context,
             tasks: vec![],
             tracked,
+            source_override,
         });
         self.proc_begin(proc_id, global_state);
         Some(id)

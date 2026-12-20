@@ -25,6 +25,7 @@ impl SceCommand for SceCommandSwitch2Menu {
         state: &mut SceState,
         _delta: f32,
     ) -> bool {
+        state.close_world_map();
         Self::open(&state.status_renderer());
         true
     }
