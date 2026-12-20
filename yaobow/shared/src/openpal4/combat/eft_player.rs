@@ -2188,6 +2188,14 @@ impl EftCombatPlayer {
             });
         }
 
+        if effect.missing_task_parameters != 0 {
+            log::warn!(
+                "PAL4 EFT is missing {} authored task parameter records",
+                effect.missing_task_parameters
+            );
+            self.release_objects(runtimes);
+            return None;
+        }
         for task in &effect.tasks {
             match &task.kind {
                 EftTaskKind::MissingClass => log::warn!(
@@ -13533,6 +13541,7 @@ mod tests {
         for (script, marker) in [
             ("no_objects.eft", b"ObjectList".as_slice()),
             ("no_tasks.eft", b"TaskList".as_slice()),
+            ("no_task_params.eft", b"TaskParamList".as_slice()),
             ("no_task_class.eft", b"Attr_Class_Name".as_slice()),
         ] {
             let mut modified = bytes.clone();
@@ -13568,6 +13577,7 @@ mod tests {
         for name in [
             "no_objects",
             "no_tasks",
+            "no_task_params",
             "no_task_class",
             "unknown_task_class",
             "unknown_object_class",

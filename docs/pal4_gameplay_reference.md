@@ -11508,6 +11508,10 @@ The native parser enumerates only `Object` children of `ObjectList` and
 only `TASK` children of `TaskList` (first match at `0x005f5060`, subsequent
 same-tag sibling at `0x005f5110`). Other nodes do not allocate object
 slots or consume a position in the parallel task parameter list.
+Native task compilation walks the authored task IDs and reads one
+corresponding parameter node per ID (`0x00628f1e..0x00628f36`,
+`0x006290ef..0x006290fb`). Yaobow rejects a shorter parameter list
+during task preparation rather than publishing a truncated action.
 Cold preparation refuses an empty authored `ObjectList` or `TaskList`
 (`0x0062947f..0x006294c1`), after the camera-permission sample at
 `0x00629814..0x0062985e`, but before constructing objects. The runtime

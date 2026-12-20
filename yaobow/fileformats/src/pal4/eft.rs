@@ -20,6 +20,9 @@ pub struct EftEffect {
     /// Cold preparation checks authored rows before omitting dummy tasks.
     #[serde(skip)]
     pub missing_authored_list: Option<&'static str>,
+    /// Authored task rows without a parallel parameter record.
+    #[serde(skip)]
+    pub missing_task_parameters: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1165,24 +1168,30 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
     };
 
     let task_list = root.get_child_by_name("TaskList");
+    let task_count = task_list.map_or(0, |list| {
+        list.children
+            .iter()
+            .filter(|entry| entry.name == "TASK")
+            .count()
+    });
+    let task_params = root
+        .get_child_by_name("TaskParamList")
+        .map_or(&[][..], |list| list.children.as_slice());
     let missing_authored_list = if object_list.is_none() || objects.is_empty() {
         Some("ObjectList")
-    } else if !task_list.is_some_and(|list| list.children.iter().any(|entry| entry.name == "TASK"))
-    {
+    } else if task_count == 0 {
         Some("TaskList")
     } else {
         None
     };
     let mut tasks = Vec::new();
-    if let (Some(task_list), Some(param_list)) =
-        (task_list, root.get_child_by_name("TaskParamList"))
-    {
+    if let Some(task_list) = task_list {
         let mut previous_timing = None;
         let task_entries = task_list
             .children
             .iter()
             .filter(|entry| entry.name == "TASK");
-        for (t_node, p_node) in task_entries.zip(&param_list.children) {
+        for (t_node, p_node) in task_entries.zip(task_params) {
             let Ok(obj_idx) = usize::try_from(prop_native_i32(t_node, "TaskId", 0)) else {
                 continue;
             };
@@ -1241,6 +1250,7 @@ fn decode_effect_node(root: &Pal4Node) -> EftEffect {
         tasks,
         targets,
         missing_authored_list,
+        missing_task_parameters: task_count.saturating_sub(task_params.len()),
     }
 }
 
