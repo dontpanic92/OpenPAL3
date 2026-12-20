@@ -2410,7 +2410,31 @@ impl EftCombatPlayer {
         previous_camera: Option<EftCameraPose>,
         wobble_ticks: fn() -> u32,
     ) {
-        self.update_frame(dt, cam_right, cam_up, previous_camera, wobble_ticks, None);
+        self.update_frame(
+            dt,
+            (cam_right, cam_up),
+            previous_camera,
+            wobble_ticks,
+            None,
+            None,
+        );
+    }
+
+    pub(in crate::openpal4) fn update_field_frame(
+        &mut self,
+        dt: f32,
+        axes: (Vec3, Vec3),
+        previous_camera: EftCameraPose,
+        advance_bounded_objects: &mut dyn FnMut(),
+    ) {
+        self.update_frame(
+            dt,
+            axes,
+            Some(previous_camera),
+            wobble_ticks,
+            None,
+            Some(advance_bounded_objects),
+        );
     }
 
     pub(super) fn update_with_camera_notifier(
@@ -2423,11 +2447,11 @@ impl EftCombatPlayer {
     ) {
         self.update_frame(
             dt,
-            cam_right,
-            cam_up,
+            (cam_right, cam_up),
             previous_camera,
             wobble_ticks,
             Some(notify),
+            None,
         );
     }
 
@@ -2462,11 +2486,11 @@ impl EftCombatPlayer {
     fn update_frame(
         &mut self,
         dt: f32,
-        cam_right: Vec3,
-        cam_up: Vec3,
+        (cam_right, cam_up): (Vec3, Vec3),
         previous_camera: Option<EftCameraPose>,
         wobble_ticks: fn() -> u32,
         mut notify: Option<&mut EftNotifier<'_>>,
+        advance_bounded_objects: Option<&mut dyn FnMut()>,
     ) {
         // The battle frame samples the scale before either EFT group starts its tasks.
         let dt = dt * self.time_scale;
@@ -2659,6 +2683,15 @@ impl EftCombatPlayer {
         } else {
             (cam_right, cam_up)
         };
+
+        // The bounded hosts share the CRT stream but borrow it independently.
+        drop(shared_state);
+        if let Some(advance) = advance_bounded_objects {
+            advance();
+        }
+        let mut shared_state = shared_random.as_ref().map(|rng| rng.state());
+        let (active, _, out) =
+            self.frame_outputs(previous_camera, wobble_ticks, shared_state.as_deref_mut());
 
         // Standard particles tick in manager registration order, even without draw resources.
         let mut particles = Vec::new();
@@ -12742,6 +12775,36 @@ mod tests {
             let gap = player.active[0].objects[0].particle_emission.next_gap();
             assert!((gap - (1.75 + 0.5 * (18467.0 / 32767.0))).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn field_eft_tasks_precede_the_bounded_emitters_on_the_shared_crt_stream() {
+        let mut player = particle_color_task_player(false);
+        let emitter = &mut player.active[0];
+        emitter.particle_preroll_pending = false;
+        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut emitter.effect).objects[0].kind
+        else {
+            unreachable!();
+        };
+        spec.max_prt = 0;
+        spec.emit_gap = 2.0;
+        spec.emit_gap_bias = 0.25;
+        let mut scale = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
+        player.active.push(scale.active.remove(0));
+        let random = Rc::new(crate::openpal4::random::Pal4CrtRandom::new());
+        player.shared_random = Some(random.clone());
+        let camera = EftCameraPose {
+            eye: Vec3::new(0.0, 0.0, 10.0),
+            look_at: Vec3::new_zeros(),
+            up: Some(Vec3::UP),
+        };
+        player.update_field_frame(0.0, (Vec3::EAST, Vec3::UP), camera, &mut || {
+            assert_eq!(random.script_integer(0, 32768), 18467);
+        });
+        let duration = player.active[1].task_clocks[0].vector.unwrap().duration;
+        assert!((duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6);
+        let gap = player.active[0].objects[0].particle_emission.next_gap();
+        assert!((gap - (1.75 + 0.5 * (6334.0 / 32767.0))).abs() < 1e-6);
     }
 
     #[test]

@@ -1417,22 +1417,20 @@ pub(crate) struct ObjectEffect {
 pub(crate) fn advance_scene_effects<'a>(
     effects: impl Iterator<Item = (&'a ComRc<IEntity>, RefMut<'a, ObjectEffect>)>,
     delta: f32,
-    publish_camera: impl FnOnce() -> (Vec3, Vec3),
+    tick_shared: impl FnOnce(&mut dyn FnMut()) -> (Vec3, Vec3),
 ) {
     let mut effects: Vec<_> = effects
         .filter(|(_, effect)| !matches!(effect.kind, EffectKind::Generic(_)))
         .collect();
-    // The manager services all roots before visiting the particle class in append order.
     for (entity, effect) in &mut effects {
         effect.advance_tasks(delta, entity);
     }
     effects.sort_unstable_by_key(|(_, effect)| effect.playback_order);
-    for (entity, effect) in &mut effects {
-        effect.advance_objects(delta, entity);
-    }
-
-    // Publishing the GOB billboards against the final camera is independent of birth RNG.
-    let (camera_right, camera_up) = publish_camera();
+    let (camera_right, camera_up) = tick_shared(&mut || {
+        for (entity, effect) in &mut effects {
+            effect.advance_objects(delta, entity);
+        }
+    });
     if delta.is_finite() && delta >= 0. {
         for (_, effect) in effects {
             effect.publish_particle_meshes(camera_right, camera_up);
@@ -2714,7 +2712,10 @@ pub(super) mod tests {
                 advance_scene_effects(
                     [(&owner, a.borrow_mut()), (&other_owner, b.borrow_mut())].into_iter(),
                     0.05,
-                    || (Vec3::EAST, Vec3::UP),
+                    |advance_objects| {
+                        advance_objects();
+                        (Vec3::EAST, Vec3::UP)
+                    },
                 );
             }
             (snapshot(&a), snapshot(&b), random.script_integer(0, 100))
@@ -2871,7 +2872,8 @@ pub(super) mod tests {
         advance_scene_effects(
             std::iter::once((&owner, effect_cell.borrow_mut())),
             0.05,
-            || {
+            |advance_objects| {
+                advance_objects();
                 rng_after_birth.set(*random.state());
                 assert_ne!(rng_after_birth.get(), rng_before_birth);
                 assert!(

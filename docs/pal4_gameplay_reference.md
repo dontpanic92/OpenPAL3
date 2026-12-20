@@ -11801,7 +11801,11 @@ append order, using synthetic callbacks and the real CRT. Yaobow now
 separates scene root task updates from object updates across all supported
 scene effects, rather than running both for each host in turn. The
 `H_077` asset verifies that root updates alone do not consume its particle
-birth draws.
+birth draws. The shared field player finishes its root and nested task
+passes and evaluates the camera before bounded GOB particle updates
+consume the shared CRT stream. Bounded emitters still tick as a group
+before general emitters; the combined native append order across the
+two hosts is not yet reproduced.
 
 The EFFECT GOB's active-state virtual (`0x0059bc00`, vtable `0x00849c14`
 slot `+0x9c`) is called during initial object setup (`0x005998d6`) and

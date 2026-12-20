@@ -1756,7 +1756,11 @@ impl Pal4Scene {
         }
     }
 
-    pub(crate) fn tick_script_effects(&self, dt: f32) -> (Vec3, Vec3) {
+    pub(crate) fn tick_field_effects(
+        &self,
+        dt: f32,
+        advance_bounded_objects: &mut dyn FnMut(),
+    ) -> (Vec3, Vec3) {
         let camera_axes = |matrix: &Mat44| {
             (
                 Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]),
@@ -1767,11 +1771,17 @@ impl Pal4Scene {
         let effects = self.field_effects.borrow();
         let (right, up) = camera_axes(view.matrix());
         let Some(effects) = effects.as_ref() else {
+            advance_bounded_objects();
             return (right, up);
         };
         let mut player = effects.player.borrow_mut();
         player.set_clip_distance(self.applied_clip_distance.get());
-        player.update_with_camera(dt, right, up, Some(EftCameraPose::from_view(&view)));
+        player.update_field_frame(
+            dt,
+            (right, up),
+            EftCameraPose::from_view(&view),
+            advance_bounded_objects,
+        );
         if let Some(pose) = player.active_camera {
             pose.apply_to_view(self.scene.camera_mut().transform_mut());
         }
@@ -3780,7 +3790,7 @@ mod tests {
         let loader = field_script_effect_fixture("H_190");
         let scene = Pal4Scene::new_empty();
         scene.play_script_effect(&loader, "H_190", -1, Vec3::new_zeros());
-        scene.tick_script_effects(1.0);
+        scene.tick_field_effects(1.0, &mut || {});
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
@@ -3937,7 +3947,7 @@ mod tests {
             .set_position(&Vec3::from(entry.position));
         let mut visible = false;
         for _ in 0..120 {
-            scene.tick_script_effects(1. / 30.);
+            scene.tick_field_effects(1. / 30., &mut || {});
             visible |= group.player.borrow().has_visible_tag_geometry(&tag);
         }
         assert!(
@@ -3975,7 +3985,7 @@ mod tests {
             last_frame,
         );
         for _ in 0..600 {
-            scene.tick_script_effects(1. / 30.);
+            scene.tick_field_effects(1. / 30., &mut || {});
         }
         assert!(group.player.borrow().effect_root_frame("H_075").is_none());
         assert!(loader.released_effect_roots.borrow_mut().take("H_075"));
@@ -4006,7 +4016,7 @@ mod tests {
         let expected = initial.matrix().floats();
         let mut saw_camera_motion = false;
         for _ in 0..1800 {
-            scene.tick_script_effects(1. / 30.);
+            scene.tick_field_effects(1. / 30., &mut || {});
             let view = *scene.scene.camera().transform().matrix();
             let actual = view.floats();
             assert!(actual.iter().flatten().all(|v| v.is_finite()));

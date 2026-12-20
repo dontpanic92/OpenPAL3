@@ -487,7 +487,7 @@ impl Pal4VmContext {
                     .map(|effect| (entity, effect))
             }),
             delta_sec,
-            || {
+            |advance_objects| {
                 let requests = scene.game_context.as_ref().map_or_else(Vec::new, |game| {
                     game.inner::<super::game_context::Pal4GameContext>()
                         .foot_visuals
@@ -531,7 +531,7 @@ impl Pal4VmContext {
                         }),
                     );
                 }
-                scene.tick_script_effects(delta_sec)
+                scene.tick_field_effects(delta_sec, advance_objects)
             },
         );
     }
