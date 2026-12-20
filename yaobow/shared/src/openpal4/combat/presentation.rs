@@ -45,6 +45,7 @@ use crate::{
         asset_loader::{Animation, AssetLoader, CombatPickAtomic},
         comdef::IPal4ActorAnimationController,
         gameplay::EquipmentType,
+        object_blend::Model as ClumpColorModel,
         random::{Pal4CrtRandom, next_effect_rand},
     },
 };
@@ -498,10 +499,14 @@ struct ActorVisual {
     /// `.hef` weapon blade-trail ribbons played on melee attack swings.
     dead: bool,
     fled: bool,
-    /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
     final_hit: Option<String>,
+    /// Countdown before hiding a defeated or fled enemy.
     death_hide_timer: f32,
+    death_fade_model: Option<ClumpColorModel>,
 }
+
+const DEATH_FADE_DURATION: f32 = 1.0;
+const DEATH_FADE_DELAY: f32 = 1.5;
 
 struct WeaponEffect {
     tag: &'static str,
@@ -578,6 +583,37 @@ impl ActorVisual {
             return (model, controller.as_ref());
         }
         (&self.entity, self.anim.as_ref())
+    }
+
+    fn advance_death_hide(&mut self, dt: f32) -> bool {
+        if self.death_hide_timer <= 0.0 {
+            return false;
+        }
+        self.death_hide_timer = (self.death_hide_timer - dt).max(0.0);
+        if self.dead
+            && self.death_hide_timer < DEATH_FADE_DURATION
+            && let Some(model) = &self.death_fade_model
+        {
+            // FadeOffTask subtracts 510 alpha units per second, clamped to zero.
+            let alpha =
+                (255.0 - 510.0 * (DEATH_FADE_DURATION - self.death_hide_timer)).max(0.0) as u8;
+            model.set_color(Some([255, 255, 255, alpha]));
+        }
+        let hide = self.death_hide_timer == 0.0
+            && (self.dead || self.fled)
+            && self.side == CombatSide::Enemy;
+        if hide {
+            self.active_model().0.set_visible(false);
+            self.entity.set_visible(false);
+            self.clear_death_fade();
+        }
+        hide
+    }
+
+    fn clear_death_fade(&mut self) {
+        if let Some(model) = self.death_fade_model.take() {
+            model.set_color(None);
+        }
     }
 
     fn amf_animation_playing(&self) -> bool {
@@ -1186,6 +1222,7 @@ impl CombatPresentation {
                     fled: c.fled,
                     final_hit: None,
                     death_hide_timer: 0.0,
+                    death_fade_model: None,
                 },
             );
 
@@ -2408,17 +2445,7 @@ impl CombatPresentation {
                 }
             }
 
-            if actor.death_hide_timer > 0.0 {
-                actor.death_hide_timer -= dt;
-                if actor.death_hide_timer <= 0.0
-                    && (actor.dead || actor.fled)
-                    && actor.side == CombatSide::Enemy
-                {
-                    actor.active_model().0.set_visible(false);
-                    actor.entity.set_visible(false);
-                    finished_death |= actor.dead;
-                }
-            }
+            finished_death |= actor.advance_death_hide(dt) && actor.dead;
         }
         // Native `cbActor::updateIdlePose` (`pal4_dump.exe` `0x539045..0x5390dc`):
         // once a turned-back actor returns to idle, restore facing for idle allies on that side.
@@ -3539,6 +3566,7 @@ impl CombatPresentation {
                     self.eft_player.stop_tag(&tag);
                 }
                 actor.death_hide_timer = 0.0;
+                actor.clear_death_fade();
                 actor.entity.set_visible(true);
                 self.play_actor_clip(
                     cue.target_id,
@@ -3674,7 +3702,8 @@ impl CombatPresentation {
     fn start_dead_effect(&mut self, id: CombatantId) {
         if let Some(actor) = self.actors.get_mut(&id) {
             // Native FadeOffTask (`0x56a91a`): 1.5s delay, then 1.0s fade.
-            actor.death_hide_timer = 2.5;
+            actor.death_hide_timer = DEATH_FADE_DELAY + DEATH_FADE_DURATION;
+            actor.death_fade_model = ClumpColorModel::new_clump(actor.active_model().0);
             let anchor = actor.active_model().0.transform().borrow().position();
             self.eft_player
                 .play("EFF6", anchor, anchor, &self.scene, &self.loader);
@@ -7537,6 +7566,20 @@ mod tests {
                 assert!(!pres.eft_player.has_tag(&tag));
                 assert!(pres.eft_player.has_tag("unrelated_final_hit"));
                 assert_eq!(pres.actors[&1].death_hide_timer, 2.5);
+                let model = ClumpColorModel::new_clump(pres.actors[&1].active_model().0).unwrap();
+                let same_model_ally = ClumpColorModel::new_clump(&pres.actors[&0].entity).unwrap();
+                let enemy = pres.actors.get_mut(&1).unwrap();
+                assert!(!enemy.advance_death_hide(1.5));
+                assert!(model.has_color(None));
+                assert!(!enemy.advance_death_hide(0.25));
+                assert!(model.has_color(Some([255, 255, 255, 127])));
+                assert!(same_model_ally.has_color(None));
+                assert!(!enemy.advance_death_hide(0.25));
+                assert!(model.has_color(Some([255, 255, 255, 0])));
+                assert!(enemy.entity.visible());
+                assert!(enemy.advance_death_hide(0.5));
+                assert!(!enemy.entity.visible());
+                assert!(model.has_color(None));
             }
         }
     }

@@ -8561,9 +8561,12 @@ not whether the monster was the last enemy. `cbFinalHitTask` starts
 the effect and waits for that effect's completion (`0x0055ac83`,
 `0x0055acd0`); the callback compares both words of the handle. Yaobow
 waits for the exact registered root before starting EFF6 and the
-2.5-second hide timer. A missing effect starts that phase immediately.
-The defeated model stays available through the timer even after a
-reserve enters. This is still a timed hide, not the native alpha fade.
+2.5-second FadeOff sequence. A missing effect starts that phase immediately.
+The defeated model stays available even after a reserve enters. FadeOff
+waits 1.5 seconds, then writes white with alpha starting at 255 and
+falling by 510 units per second (clamped at zero, truncated to a byte;
+`0x0055a560..0x0055a617`). The model is fully transparent for the second
+half of the one-second task before its visual is hidden or removed.
 The task does not set a separate time scale. CA43–CA45 contain
 camera tasks, while `EFF6` does not. Yaobow no longer overlays a
 generic last-knockout close-up, shake, flash, or slow-motion timer.

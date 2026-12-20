@@ -120,6 +120,13 @@ impl Model {
         }
         true
     }
+
+    #[cfg(test)]
+    pub(super) fn has_color(&self, color: Option<[u8; 4]>) -> bool {
+        self.meshes
+            .iter()
+            .all(|mesh| mesh.color_override() == color)
+    }
 }
 
 struct Clock {
