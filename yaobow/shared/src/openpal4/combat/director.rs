@@ -1059,7 +1059,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                         self.phase.set(BattleDirectorPhase::Done);
                     } else {
                         if let Some(ref mut pres) = *self.presentation.borrow_mut() {
-                            pres.on_battle_ending(outcome, &self.sim.borrow());
+                            pres.on_battle_ending(outcome, &mut self.sim.borrow_mut());
                         }
                         self.play_ending_music(outcome);
                         self.ending_timer.set(0.0);

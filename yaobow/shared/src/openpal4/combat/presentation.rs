@@ -2418,10 +2418,10 @@ impl CombatPresentation {
 
     /// Triggers post-combat victory/defeat presentation once the final action and
     /// `cbFinalHitTask` have completed and the director enters `BattleDirectorPhase::Ending`.
-    pub fn on_battle_ending(
+    pub(super) fn on_battle_ending(
         &mut self,
         outcome: super::state::BattleOutcome,
-        sim: &BattleSimulation,
+        sim: &mut BattleSimulation,
     ) {
         self.sync_ui_control_camera(None);
         if outcome == super::state::BattleOutcome::Victory {
@@ -2435,18 +2435,15 @@ impl CombatPresentation {
                 &self.scene,
                 &self.loader,
             );
-            let survivors: Vec<CombatantId> = sim
+            for actor in sim
                 .combatants
                 .iter()
                 .filter(|c| c.side == CombatSide::Player && c.alive())
-                .map(|c| c.id)
-                .collect();
-            // Original PAL4 `WinAction::build` (`0x5655e0..0x565850`) rolls 50/50
-            // between `Z14` and `Z15` for each surviving party member.
-            for (idx, cid) in survivors.into_iter().enumerate() {
-                if let Some(v) = self.actors.get_mut(&cid) {
+            {
+                // WinAction::build draws from combat MT even before clip lookup.
+                let prefer_z15 = sim.rng.next_probability_wide() > 0.5;
+                if let Some(v) = self.actors.get_mut(&actor.id) {
                     if let Some(ref ctrl) = v.anim {
-                        let prefer_z15 = ((self.elapsed * 1000.0) as usize + idx) % 2 == 1;
                         let (primary, fallback) = if prefer_z15 {
                             ("Z15", "Z14")
                         } else {
@@ -12113,6 +12110,59 @@ mod tests {
             );
             assert_eq!(*random.state(), state);
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_victory_presentation_consumes_survivor_rolls_and_keeps_camera() {
+        use super::super::{catalog::MonsterDefinition, rng::CombatRng, state::BattleOutcome};
+
+        let data = std::path::PathBuf::from(std::env::var("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let make_actor = |id, side, hp, fled| {
+            let mut actor =
+                Combatant::from_monster(id, id as usize, &MonsterDefinition::default(), 0.0);
+            actor.side = side;
+            actor.hp = hp;
+            actor.fled = fled;
+            actor
+        };
+        let mut sim = BattleSimulation::from_combatants(
+            Default::default(),
+            Default::default(),
+            vec![
+                make_actor(0, CombatSide::Player, 1, false),
+                make_actor(1, CombatSide::Player, 0, false),
+                make_actor(2, CombatSide::Player, 1, true),
+                make_actor(3, CombatSide::Player, 1, false),
+                make_actor(4, CombatSide::Enemy, 1, false),
+            ],
+            Default::default(),
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.eft_player.release_group();
+        sim.rng = CombatRng::new(1);
+        pres.on_battle_ending(BattleOutcome::Defeat, &mut sim);
+        assert_eq!(sim.rng.clone().next_u32(), 3_796_174_982);
+        pres.on_battle_ending(BattleOutcome::Victory, &mut sim);
+        assert_eq!(sim.rng.next_u32(), 2_180_050_607);
+
+        let player = &mut pres.eft_player;
+        player.update(0.25);
+        let initial_eye = player.active_camera.unwrap().eye;
+        assert!(!player.has_blocking_effect());
+
+        for _ in 0..88 {
+            player.update(0.25);
+            assert!(player.has_tag("victory"));
+            assert!(player.active_camera.is_some());
+        }
+        assert!(Vec3::sub(&player.active_camera.unwrap().eye, &initial_eye).norm() > 1.0);
+
+        player.release_group();
+        assert!(!player.has_tag("victory"));
+        player.update(0.25);
+        assert!(player.active_camera.is_none());
     }
 
     #[test]

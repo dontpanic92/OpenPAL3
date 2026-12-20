@@ -11352,6 +11352,18 @@ camera-start and show tasks after their 11–15-second motion. Yaobow
 keeps the camera registered until the command owner switches or closes,
 without pausing ATB or falling back to the ground after 12 seconds.
 
+For ordinary victory, `combat_over` result 1 registers CA47 once
+(`0x0053cdbf..0x0053cddd`). CA47's indefinite Track task loops on a
+20-second clock; its nonblocking camera stays registered through settlement
+until battle-group release. Separately, the `combat_prize` subscriber
+(`0x005423cd..0x005423e5` → `0x005450c0` → `0x00546850`) queues
+`WinAction` for eligible joined roles (`0x00546fc0..0x00547026`).
+After prize calculation, each admitted action uses one combat MT draw
+(`0x005656dd` → `0x00407400`): the wide comparison of
+`(draw % 1000) * 0.001f32` against 0.5 selects Z15 when greater, Z14
+otherwise. Yaobow consumes the roll before looking up the actor's clip,
+including when the host is missing that clip.
+
 The `summon` subscriber (`0x0057a360`) requests a monster insertion
 for each requested reinforcement; it does not operate the camera.
 When a monster enters the stage, `me_join_stage` (`0x0053d3a0`)
