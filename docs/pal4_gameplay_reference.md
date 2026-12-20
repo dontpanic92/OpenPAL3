@@ -11366,7 +11366,10 @@ manager returns an empty handle when the named template lookup fails
 and skips inserting it on failure (`0x0052e4a1..0x0052e4a8` in both
 builds). Yaobow records the attempt without a live binding so snapshot
 synchronization does not retry it; explicit reapplication can try again.
-Do not substitute either file.
+Do not substitute either file. When a named status template does resolve,
+it uses the direct cast's socket frame, including the live orientation,
+local offset and X rotation. The socket test assigns an available template
+only in its synthetic catalog, leaving the shipped definition unchanged.
 
 The original weapon owner also passes repeat 1 for `Equip.EA_EF3`
 (`0x00529d55`), and hard-stops its previous handle when rebuilding or
