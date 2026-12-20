@@ -1161,6 +1161,28 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(super) fn play_group_managed_placed(
+        &mut self,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        placement: EftRootPlacement,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            None,
+            effect_name,
+            anchor_pos,
+            target_pos,
+            true,
+            EftLifetime::Owned,
+            placement,
+            scene,
+            loader,
+        )
+    }
+
     pub(in crate::openpal4) fn update_field_obstacle_effect(
         &mut self,
         tag: &str,

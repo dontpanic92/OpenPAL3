@@ -10532,6 +10532,13 @@ slot `+0x180` (`0x005803c0..0x005803db`, target argument pushed at
 the skill function executes, at the authored target bind, without
 adding it to the item's completion gates. Property `3000`, for example,
 recovers HP and then plays `17062`'s `TX2` at `hook_ef_pos`.
+The shared actor binder registers one repeat in the combat context's
+effect group (`0x0052e041..0x0052e05d`). Finite cues such as `TX2` retire
+on task completion; the shipped `9132` rows `17101` and `17102` instead
+name indefinite roots (`H_113`, `H_193`). Combat keeps those registrations
+until group teardown rather than estimating an end from their finite
+tracks. The asset regression injects those two cue events directly; it
+does not establish which stock actions can reach those rows.
 
 Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
 `atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only

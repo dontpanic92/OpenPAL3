@@ -1902,7 +1902,7 @@ impl CombatPresentation {
                         && let Some((anchor, facing, placement)) =
                             cast_root_placement(actor, &vfx.bind1)
                     {
-                        self.eft_player.play_non_blocking_placed(
+                        self.eft_player.play_group_managed_placed(
                             &vfx.ef1,
                             anchor,
                             facing,
@@ -1960,8 +1960,7 @@ impl CombatPresentation {
                         // Native `ae_use_property` (`pal4_dump.exe` `0x53f970..0x53f9c9`):
                         // hides `CombathintWindow` and shows `Combathint2Window` for `2.0s`.
                         self.show_action_banner(p.name.clone(), COMBAT_HINT_DURATION);
-                        // Native `UsePropertyTask::exec` (`0x55c5a0`): plays the item's attached
-                        // `Skill.EF` authored `.eft` on targets.
+                        // Preserve the generic EF fallback; native 9132 cues use EF1 at execution.
                         if p.skill_id > 0 {
                             if let Some(vfx) = catalog.skill_vfx.get(&p.skill_id) {
                                 if !vfx.ef.is_empty() {
@@ -8830,6 +8829,25 @@ mod tests {
             [target_pos.x, 2.0, target_pos.z]
         );
         assert!(!pres.eft_player.has_blocking_effect());
+
+        for skill_id in [17101, 17102] {
+            pres.on_events(
+                &[CombatEvent::SkillTargetEffect {
+                    target: 1,
+                    skill_id,
+                }],
+                &sim,
+                &sim.catalog,
+            );
+        }
+        for _ in 0..200 {
+            pres.eft_player.update(0.1);
+        }
+        assert!(pres.eft_player.effect_root_frame("TX2").is_none());
+        assert!(pres.eft_player.effect_root_frame("H_113").is_some());
+        assert!(pres.eft_player.effect_root_frame("H_193").is_some());
+        pres.eft_player.release_group();
+        assert_eq!(pres.eft_player.active_count(), 0);
     }
 
     #[test]
