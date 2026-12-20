@@ -75,6 +75,7 @@ mod role_stop;
 mod role_turn_face;
 mod script_run_mode;
 mod scene_effect;
+mod screen_effect;
 mod set_bigmap_element;
 mod show_chat_rest;
 mod skee_entry;
@@ -103,6 +104,7 @@ pub(crate) use object_move::SceCommandObjectMove;
 pub(crate) use world_rotation::SceCommandWorldRotation;
 pub(crate) use weather::SceCommandWeather;
 pub(crate) use water_magic::SceCommandWaterMagic;
+pub(crate) use screen_effect::SceCommandScreenEffect;
 pub(crate) use xj_pic::SceCommandXjPic;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {

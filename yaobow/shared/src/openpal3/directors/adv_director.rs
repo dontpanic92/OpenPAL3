@@ -534,6 +534,10 @@ impl AdventureDirector {
             .sce_vm
             .state_mut()
             .set_weather_uploader(uploader.clone());
+        props
+            .sce_vm
+            .state_mut()
+            .set_screen_frame_uploader(uploader.clone());
         if !props.sce_vm.global_state().story_battle().trial_enabled() {
             return;
         }

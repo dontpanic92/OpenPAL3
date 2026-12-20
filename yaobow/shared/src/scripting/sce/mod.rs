@@ -30,6 +30,7 @@ use self::vm::{SceExecutionContext, SceExecutionOptions};
 pub mod commands;
 mod caption;
 mod emote;
+mod screen_effect;
 mod weather;
 mod xj_pic;
 pub mod fade;
@@ -146,6 +147,7 @@ pub struct SceState {
     caption: Option<caption::CaptionState>,
     xj_pic: Option<xj_pic::XjPicState>,
     weather: weather::WeatherOverlay,
+    screen_frame: screen_effect::ScreenFrame,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -286,6 +288,7 @@ impl SceState {
             caption: None,
             xj_pic: None,
             weather: weather::WeatherOverlay::default(),
+            screen_frame: screen_effect::ScreenFrame::default(),
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -319,6 +322,18 @@ impl SceState {
         uploader: radiance_scripting::services::sprite::SpriteUploader,
     ) {
         self.weather.set_uploader(uploader);
+    }
+
+    pub(crate) fn set_screen_frame_uploader(
+        &mut self,
+        uploader: radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        self.screen_frame.set_uploader(uploader);
+    }
+
+    fn render_screen_frame(&mut self) {
+        let enabled = self.global_state.persistent_state().screen_effects().frame;
+        self.screen_frame.render(&self.ui, &self.asset_mgr, enabled);
     }
 
     fn render_weather(&mut self, delta: f32) {
@@ -609,6 +624,7 @@ impl SceState {
     pub fn render_status(&mut self, delta_sec: f32, scene_manager: ComRc<ISceneManager>) {
         if self.asset_mgr.game().is_pal3_family() {
             self.render_weather(delta_sec);
+            self.render_screen_frame();
         }
         let renderer = self.status_renderer.clone();
         let menu = self.menu_state.clone();
@@ -762,6 +778,7 @@ impl SceState {
     pub(super) fn render_script_overlays(&mut self, delta: f32) {
         if self.asset_mgr.game().is_pal3_family() {
             self.render_weather(delta);
+            self.render_screen_frame();
         }
         if let Some(caption) = &mut self.caption
             && !caption.advance(delta, self.fast_forward)

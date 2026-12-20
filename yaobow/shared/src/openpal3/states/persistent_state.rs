@@ -27,6 +27,14 @@ pub struct Weather {
     pub rain: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenEffects {
+    #[serde(default)]
+    pub effect: bool,
+    #[serde(default)]
+    pub frame: bool,
+}
+
 /// Native PAL3 `0x410580` / `0x40c541..0x40c57c` exploration helper flags
 /// (`6402..=6406`) and their shared 60-second timer (`0xc10cd0`, limit `0x56a6e0`).
 /// PAL3A `0x40f1b9` / `0x40bf9a..0x40bfd9` uses the same flags and timer.
@@ -207,6 +215,8 @@ pub struct PersistentState {
     hy_mode: Option<i32>,
     #[serde(skip)]
     hy_work: bool,
+    #[serde(default)]
+    screen_effects: ScreenEffects,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -284,6 +294,7 @@ impl PersistentState {
             water_magic: false,
             hy_mode: None,
             hy_work: false,
+            screen_effects: ScreenEffects::default(),
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -509,6 +520,14 @@ impl PersistentState {
 
     pub fn hy_work(&self) -> bool {
         self.hy_work
+    }
+
+    pub fn screen_effects(&self) -> ScreenEffects {
+        self.screen_effects
+    }
+
+    pub fn set_screen_effects(&mut self, effects: ScreenEffects) {
+        self.screen_effects = effects;
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1161,6 +1180,31 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn screen_effect_flags_persist_independently_and_default_off_in_both_titles() {
+        for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+            let mut state = PersistentState::new(game.app_name().into());
+            assert_eq!(state.screen_effects(), ScreenEffects::default());
+            let mut old = serde_json::to_value(&state).unwrap();
+            old.as_object_mut().unwrap().remove("screen_effects");
+            assert_eq!(
+                serde_json::from_value::<PersistentState>(old).unwrap().screen_effects(),
+                ScreenEffects::default()
+            );
+            for effects in [
+                ScreenEffects { effect: true, frame: false },
+                ScreenEffects { effect: false, frame: true },
+                ScreenEffects { effect: true, frame: true },
+                ScreenEffects::default(),
+            ] {
+                state.set_screen_effects(effects);
+                let restored: PersistentState =
+                    serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+                assert_eq!(restored.screen_effects(), effects);
+            }
+        }
+    }
 
     #[test]
     fn hy_mode_keeps_the_raw_value_and_defaults_unset_in_both_titles() {

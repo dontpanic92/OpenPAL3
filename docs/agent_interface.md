@@ -624,6 +624,12 @@ sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),
 and mode 2 sets presence 1, movement 0 and the work flag. Modes outside 0–2
 change only the raw value. The mode-10/11 special movement update is not yet
 implemented; this does not claim that behavior.
+`ScrEft` (141) now clears both native screen-effect flags, then selects effect
+0 or frame 1; other values leave both off. The flags persist independently
+across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
+resource (shipped as `frame.dds` in PAL3); PAL3A's archive lacks it, so its
+flag persists without drawing. The separate effect-0 postprocess is not yet
+implemented.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
