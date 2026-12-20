@@ -698,7 +698,8 @@ and Appraisal screens; mode 9 uses `SubGame/KillFlyer`. These do not yet
 have standalone Rust screen routing.
 PAL3 mode 14 is the native loading screen: it now keeps the shipped loading
 artwork visible at zero progress, alternates its fairy every 0.3 seconds, and
-clears when another `SwitchRS` mode is requested.
+clears when another `SwitchRS` mode is requested. PAL3 mode 1 is the native
+null screen: it clears a prior loading screen without opening another UI.
 PAL3 SwordSkill now advances its downstream pages after the native click;
 the optional pages 5 and 6 follow their native SCE feature flags and are
 skipped when disabled. The exact native downstream action key is still unverified.

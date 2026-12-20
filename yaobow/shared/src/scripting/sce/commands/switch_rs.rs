@@ -24,6 +24,7 @@ enum SwitchAction {
     GameOver,
     WorldMap,
     Loading,
+    NoScreen,
     Unsupported,
 }
 
@@ -48,6 +49,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::WorldMap
     } else if game == GameType::PAL3 && mode == 14 {
         SwitchAction::Loading
+    } else if game == GameType::PAL3 && mode == 1 {
+        SwitchAction::NoScreen
     } else {
         SwitchAction::Unsupported
     }
@@ -82,6 +85,7 @@ impl SceCommandSwitchRs {
                 renderer.set_game_over(true);
                 true
             }
+            SwitchAction::NoScreen => true,
             SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::Unsupported => false,
         }
     }
@@ -163,6 +167,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3A, 10), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 14), SwitchAction::Loading);
         assert_eq!(action(GameType::PAL3A, 14), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3, 1), SwitchAction::NoScreen);
+        assert_eq!(action(GameType::PAL3A, 1), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
