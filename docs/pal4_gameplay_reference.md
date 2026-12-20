@@ -8820,6 +8820,11 @@ in the attached pass. The native base-action destructor (`0x00556030`)
 and task Stop virtual (`0x005566a0`) instead hard-stop all five handles.
 The task runner calls Stop after the completion predicate succeeds
 (`0x005ec114..0x005ec129`); changing the clip alone is not destruction.
+Magic and stunt Stop also unregister their effect event listeners
+(`0x005589a0`, `0x0055b540` → `0x00558790`). A primary root can still
+render after the shared latch releases the action, but its late `ATK`
+no longer drives that action. Yaobow retains the separate presentation
+timeout for simulation events it has already resolved.
 AttackActionTask uses the base five-slot completion predicate
 (`0x00846a0c` → `0x005566d0`). Yaobow retains the action owner through
 the melee hold so run-back also waits for those registrations. A

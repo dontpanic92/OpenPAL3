@@ -2496,6 +2496,10 @@ impl CombatPresentation {
             if let Some(playback) = &actor.amf_efts
                 && !actor.dead
                 && !actor.fled
+                && playback
+                    .owner
+                    .cast
+                    .is_none_or(|id| self.active_casts.iter().any(|cast| cast.id == id))
             {
                 ready_amf_efts.extend(playback.drain(id));
                 if actor.amf_animation_playing() {
@@ -2555,7 +2559,9 @@ impl CombatPresentation {
             };
             if what.eq_ignore_ascii_case("ATK") {
                 match owner {
-                    Some(EftActionOwner::Cast(action, target)) => {
+                    Some(EftActionOwner::Cast(action, target))
+                        if self.active_casts.iter().any(|cast| cast.id == action) =>
+                    {
                         let ready: Vec<_> = self
                             .pending_hit_cues
                             .extract_if(.., |cue| {
@@ -2572,7 +2578,7 @@ impl CombatPresentation {
                     Some(EftActionOwner::Attachment(action)) => {
                         revived |= self.launch_cast(action, sim);
                     }
-                    None => {}
+                    _ => {}
                 }
             } else if what.eq_ignore_ascii_case("ENDACT")
                 && let Some(EftActionOwner::Cast(action, _)) = owner
@@ -6547,8 +6553,9 @@ mod tests {
         );
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         pres.scene.load();
-        let action = pres.allocate_eft_action_id();
-        let owner = Some(pres.amf_eft_owner(Some(action)));
+        let owner = pres.amf_eft_owner(None);
+        let action = owner.slots;
+        let owner = Some(owner);
         pres.play_actor_clip_with_efts(0, "J01", Pal4ActorAnimationConfig::OneTime, owner);
         pres.update(0.1, false, &sim);
         assert_eq!(pres.eft_player.active_count(), 0);
@@ -6844,6 +6851,25 @@ mod tests {
             .publish_animation_before_scene(10.0);
         pres.poll_cast_completion();
         assert!(!pres.is_action_busy());
+
+        // A primary root can outlive its task after another root sets the shared latch.
+        pres.pending_hit_cues.push(PendingHitCue {
+            delay_sec: 1.0,
+            cast_impact: Some((action, 0)),
+            target_id: 0,
+            popup: Some(("late".into(), PopupKind::Miss)),
+            ..Default::default()
+        });
+        pres.eft_player
+            .pending_notifications
+            .push(EftNotification::Message(
+                "ATK".into(),
+                Some(EftActionOwner::Cast(action, Some(0))),
+            ));
+        pres.update(0.0, false, &sim);
+        assert!(pres.popups.is_empty());
+        assert_eq!(pres.pending_hit_cues.len(), 1);
+        pres.pending_hit_cues.clear();
 
         for index in 0..5 {
             let action = pres.allocate_eft_action_id();
