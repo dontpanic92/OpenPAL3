@@ -52,6 +52,7 @@ pub struct Pal4ActorAnimationController {
     weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
     weapons_visible: Cell<bool>,
     weapon_visibility_revision: Rc<Cell<u64>>,
+    combat_events: RefCell<Option<Rc<RefCell<Vec<String>>>>>,
 }
 
 ComObject_Pal4ActorAnimationController!(super::Pal4ActorAnimationController);
@@ -73,6 +74,7 @@ impl Pal4ActorAnimationController {
             weapon_entities: RefCell::new(Vec::new()),
             weapons_visible: Cell::new(true),
             weapon_visibility_revision: Rc::new(Cell::new(0)),
+            combat_events: RefCell::new(None),
         });
 
         armature.add_animation_event_observer(
@@ -156,6 +158,10 @@ impl Pal4ActorAnimationController {
         events: Vec<AnimationEvent>,
         config: Pal4ActorAnimationConfig,
     ) {
+        if self.combat_events.take().is_some() {
+            self.armature.set_hold_end(false);
+            self.armature.stop();
+        }
         self.animation_config.replace(config);
         self.armature.set_animation(keyframes, events);
 
@@ -172,6 +178,27 @@ impl Pal4ActorAnimationController {
         }
 
         self.current.replace(Pal4ActorAnimation::Unknown);
+    }
+
+    pub(super) fn play_combat_animation(
+        &self,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        mut events: Vec<AnimationEvent>,
+        markers: Rc<RefCell<Vec<String>>>,
+    ) {
+        // Start with a fresh marker clock and publish the final pose even
+        // when a single update crosses the end of this one-shot clip.
+        self.armature.stop();
+        events.retain(|event| event.tick.is_finite());
+        events.sort_by(|left, right| left.tick.total_cmp(&right.tick));
+        self.play_animation(keyframes, events, Pal4ActorAnimationConfig::OneTime);
+        self.armature.set_hold_end(true);
+        self.combat_events.replace(Some(markers));
+    }
+
+    pub(super) fn combat_animation_playing(&self) -> bool {
+        self.combat_events.borrow().is_some()
+            && self.armature.animation_state() == AnimationState::Playing
     }
 
     /// Completion check for a synchronous `giPlayerDoAction` / `giNpcDoAction`
@@ -342,6 +369,11 @@ impl IPal4ActorAnimationControllerExt for ComRc<IPal4ActorAnimationController> {
 impl IAnimationEventObserverImpl for Pal4ActorAnimationController {
     fn on_animation_event(&self, event_name: &str) {
         let lower = event_name.to_ascii_lowercase();
+        if lower.starts_with("ef")
+            && let Some(markers) = self.combat_events.borrow().as_ref()
+        {
+            markers.borrow_mut().push(event_name.to_owned());
+        }
         if *self.animation_config.borrow() == Pal4ActorAnimationConfig::PauseOnHold
             && lower == "hold"
         {

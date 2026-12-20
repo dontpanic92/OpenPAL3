@@ -8651,8 +8651,13 @@ independent slots 1–3 on `104/T02`, and two zero-time starts on `104/T04`.
 Failed replacement preserves the prior attachment; successful
 replacement or `efsN` detaches only its slot and allows the visual
 tail to drain without blocking the action. An attachment's `ENDACT`
-cannot stand in for cast completion. The host still uses authored
-timestamps rather than live animation callbacks.
+cannot stand in for cast completion. Numbered effects now use live
+markers from the selected clip's controller, not a separate countdown.
+The clip owns its marker queue and releases it on replacement. Attack
+and stunt approaches do not start that queue until the action model
+actually begins playback. Zero-time markers are delivered during the
+first pose publication, including when an approach consumes the
+entire frame.
 
 The numbered attachment handler has two placement branches.
 `hook_ef_pos` copies the actor's current position and rotation
@@ -8668,8 +8673,9 @@ the root stays at `(0, 1, 1)` in world space, not on the caster.
 Yaobow uses the visible action model and follows resolved sockets.
 The smooth-stop path copies the full root world matrix before drain
 (`0x00639bc0..0x00639bf0`); the detached tail keeps that position and
-basis when the socket moves. Live event/pose phase ordering remains
-unverified.
+basis when the socket moves. Yaobow dispatches numbered markers after
+publishing the visible model's skeletal pose and world transforms.
+Live Windows comparison of the original event/pose order remains open.
 
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)
