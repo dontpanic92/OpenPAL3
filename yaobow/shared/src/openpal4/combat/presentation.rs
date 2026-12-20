@@ -632,7 +632,7 @@ fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame>
         let transform = model.transform();
         Some(eft_ground_frame(&transform.borrow(), 1.0))
     } else if !bind.is_empty() {
-        let socket = find_named_child(actor.active_model().0, bind);
+        let socket = find_eft_socket(actor.active_model().0, bind);
         let anchor = socket.as_ref().map_or_else(Vec3::new_zeros, |socket| {
             socket.world_transform().position()
         });
@@ -3914,7 +3914,7 @@ impl CombatPresentation {
                     }
                 } else {
                     EftRootPlacement::Socket {
-                        entity: find_named_child(model, &bind),
+                        entity: find_eft_socket(model, &bind),
                         scale: 1.0,
                     }
                 };
@@ -5677,15 +5677,29 @@ fn attach_weapon_to_actor(
 }
 
 fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEntity>> {
-    if entity.name().eq_ignore_ascii_case(target) {
-        return Some(entity.clone());
+    find_model_node(entity, &|name| name.eq_ignore_ascii_case(target))
+}
+
+fn find_eft_socket(model: &ComRc<IEntity>, bind: &str) -> Option<ComRc<IEntity>> {
+    if bind.is_empty() {
+        return None;
     }
-    for child in entity.children() {
-        if let Some(found) = find_named_child(&child, target) {
-            return Some(found);
-        }
+    // The native EFT binder clips each candidate name to the requested byte length.
+    find_model_node(model, &|name| name.starts_with(bind))
+}
+
+fn find_model_node(
+    entity: &ComRc<IEntity>,
+    matches: &impl Fn(&str) -> bool,
+) -> Option<ComRc<IEntity>> {
+    if matches(&entity.name()) {
+        Some(entity.clone())
+    } else {
+        entity
+            .children()
+            .into_iter()
+            .find_map(|child| find_model_node(&child, matches))
     }
-    None
 }
 
 fn weapon_blade_pairs(weapons: &[ComRc<IEntity>]) -> Vec<WeaponBladeSockets> {
@@ -10766,13 +10780,25 @@ mod tests {
             assert!((root[row][3] - (s[3] + s[1] + s[2])).abs() < 1e-5);
         }
 
-        catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = " hook_ef_bottom".into();
-        pres.on_events(&[applied], &sim, &catalog);
-        let unbound = pres.eft_player.tag_root_frame(&tag).unwrap();
+        let name = socket.name();
+        let prefix = name.strip_suffix("tom").unwrap();
+        catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = prefix.into();
+        pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
         assert_eq!(
-            [unbound[0][3], unbound[1][3], unbound[2][3]],
-            [0.0, 1.0, 1.0]
+            pres.eft_player.tag_root_frame(&tag).unwrap().floats(),
+            root.floats(),
+            "a native named bind accepts a frame-name prefix"
         );
+        for bind in [format!(" {name}"), name.to_ascii_uppercase()] {
+            assert_ne!(bind, name);
+            catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = bind;
+            pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
+            let unbound = pres.eft_player.tag_root_frame(&tag).unwrap();
+            assert_eq!(
+                [unbound[0][3], unbound[1][3], unbound[2][3]],
+                [0.0, 1.0, 1.0]
+            );
+        }
     }
 
     #[test]

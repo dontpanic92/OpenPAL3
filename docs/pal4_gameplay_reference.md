@@ -10911,6 +10911,12 @@ Executing the reset and the rotation setter (`0x00627f90`) confirmed
 that rotation preserves this translation. With no matching frame
 the lookup returns without parenting (`0x00662e36..0x00662f00`), so
 the root stays at `(0, 1, 1)` in world space, not on the caster.
+For nonempty named binds, the native visitor truncates each candidate
+to the bind's byte length and then compares bytes
+(`0x00662cca..0x00662ce4`, `0x00662d52..0x00662e08`, `0x00406260`).
+Both builds accept an exact name or prefix, but reject different case
+and trailing spaces. Yaobow uses that rule for named EFT sockets without
+changing the case-insensitive special-hook or weapon-model lookups.
 Yaobow uses the visible action model and follows resolved sockets.
 The smooth-stop path copies the full root world matrix before drain
 (`0x00639bc0..0x00639bf0`); the detached tail keeps that position and
