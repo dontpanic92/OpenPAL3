@@ -11565,7 +11565,10 @@ selecting the next task. If the actor in `+0x2c` is Dying (state 3,
 `0x005844c0`), it returns `QuickDead` with `EndAction` as its
 successor (`0x005646b3..0x005646da`). Otherwise it can consume one
 unit of actor field 3 and construct another `QuickAttack`
-(`0x005646f2..0x005647d0`), or create `cbQuickEnd`
+(`0x005646f2..0x005647d0`). The successor copies the original target
+pointer unchanged (`0x0056472b`, `0x005647bf`). A single-target combo
+does not redirect to a reserve that replaces its defeated recipient.
+Without a repeat, the continuation creates `cbQuickEnd`
 (`0x005647d5..0x005648a5`). `cbQuickEnd` notifies the actor through
 `+0x1e0` and returns no successor; it does not dispatch the stage-wide
 `quick_end` event below.

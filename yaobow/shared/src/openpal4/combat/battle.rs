@@ -1734,12 +1734,10 @@ impl BattleSimulation {
         let target = if targeting == 1 {
             AutomaticAttackTarget::Group(raw_target)
         } else {
-            let Some(target) = self.select_physical_target(actor.side, raw_target) else {
-                return;
-            };
-            let (_, protected_by) = self.check_protect(actor.side, targeting, target);
+            // QuickAttack carries its original recipient into every repeat (0x005647bf).
+            let (_, protected_by) = self.check_protect(actor.side, targeting, raw_target);
             AutomaticAttackTarget::Single {
-                target,
+                target: raw_target,
                 protected_by,
             }
         };
@@ -1834,6 +1832,9 @@ impl BattleSimulation {
         protected_by: Option<CombatantId>,
         events: &mut Vec<CombatEvent>,
     ) -> Result<()> {
+        if !self.combatant(target).is_some_and(Combatant::alive) {
+            return Ok(());
+        }
         if protected_by.is_some() && target == attacker.id {
             // QuickAttack substitutes the protector as source; Block skips a self-hit.
             return Ok(());
@@ -5244,6 +5245,31 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn automatic_single_target_combo_does_not_redirect_to_a_reserve() {
+        let mut sim = automatic_knockout_fixture(true);
+        sim.combatant_mut(0).unwrap().pending_extra_attacks = 1;
+        sim.tick(16.0); // Lethal strike.
+        sim.tick(16.0);
+        sim.tick(16.0);
+        let death = sim.tick(16.0);
+        let (reserve, hp) = death
+            .iter()
+            .find_map(|event| match event {
+                CombatEvent::ReserveEnemyEntered { spawned_id, .. } => {
+                    Some((*spawned_id, sim.combatant(*spawned_id).unwrap().hp))
+                }
+                _ => None,
+            })
+            .expect("the original target's knockout should promote its reserve");
+        assert!(sim.has_pending_action());
+        assert_eq!(sim.combatant(0).unwrap().pending_extra_attacks, 0);
+
+        assert!(sim.tick(16.0).is_empty()); // The repeat still owns the original recipient.
+        assert!(sim.has_pending_action());
+        assert_eq!(sim.combatant(reserve).unwrap().hp, hp);
     }
 
     #[test]
