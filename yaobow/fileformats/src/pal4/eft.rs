@@ -743,7 +743,16 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
             rotate: prop_native_vec3_lowercase(node, "Attr_EffectObject_Rotate", 0.0),
             scale: prop_native_vec3_lowercase(node, "Attr_EffectObject_Scale", 1.0),
             effect: node
-                .get_child_by_name("Effect")
+                .children
+                .first()
+                .filter(|child| {
+                    child
+                        .name
+                        .data()
+                        .split(|&byte| byte == 0)
+                        .next()
+                        .is_some_and(|tag| tag.eq_ignore_ascii_case(b"Effect"))
+                })
                 .map(|child| Box::new(decode_effect_node(child))),
         }),
         "StripObject" => EftObjectKind::Strip(EftStrip {
@@ -1470,7 +1479,7 @@ mod tests {
     #[test]
     fn decode_follows_embedded_effect_objects_and_nested_cameras() {
         let camera_effect = node(
-            "Effect",
+            "eFfEcT",
             vec![],
             vec![node(
                 "OxnList",
@@ -1505,9 +1514,17 @@ mod tests {
                             integer("Attr_EffectObject_Rotate_x", -30),
                             float_prop("Attr_EffectObject_Rotate_y", 5.5),
                         ],
-                        vec![inner_effect],
+                        vec![inner_effect, node("Effect", vec![], vec![])],
                     ),
                     node("EffectObject", vec![], vec![]),
+                    node(
+                        "EffectObject",
+                        vec![],
+                        vec![
+                            node("Unexpected", vec![], vec![]),
+                            node("Effect", vec![], vec![]),
+                        ],
+                    ),
                 ],
             )],
         )]);
@@ -1531,6 +1548,10 @@ mod tests {
             panic!("expected empty effect object");
         };
         assert!(empty.effect.is_none());
+        let EftObjectKind::SubEffect(wrong_first_child) = &decoded.objects[2].kind else {
+            panic!("expected effect object with invalid first child");
+        };
+        assert!(wrong_first_child.effect.is_none());
     }
 
     #[test]

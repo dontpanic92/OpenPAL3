@@ -12272,7 +12272,10 @@ clump slots at each level.
 The same reader also rejects a wrapper with no child node: the
 index-zero lookup returns null (`0x005f5040`, called at `0x0060f858`),
 and `0x0060f86b` branches to the same teardown. A wrapper with no
-decoded child likewise cannot register in combat.
+decoded child likewise cannot register in combat. The child parser
+checks that first node's tag against `Effect` case-insensitively
+(`0x006288d4..0x006288f1`); it does not search for a sibling with the
+right tag. The decoder uses the same admission rule.
 
 Validation passes 142 combat/object-blend tests, 13 EFT decoder/corpus
 tests covering all 499 files, five combat E2E tests, the game build and
