@@ -1822,6 +1822,17 @@ impl Pal4Scene {
         actor.set_enabled(visible);
     }
 
+    pub(super) fn set_blended_actor_visible(&mut self, actor: &ComRc<IEntity>, visible: bool) {
+        self.set_script_actor_visible(actor, visible);
+        if let Some(monster) = self
+            .field_monsters
+            .iter_mut()
+            .find(|monster| monster.entity.ptr_value() == actor.ptr_value())
+        {
+            monster.ai_state = FieldMonsterAiState::Idle;
+        }
+    }
+
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
         // Standalone save draws the field group without advancing it; Property draws its own.
         if session.menu_tab().is_some() {

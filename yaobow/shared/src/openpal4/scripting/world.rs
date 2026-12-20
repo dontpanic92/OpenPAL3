@@ -656,51 +656,18 @@ fn obj_blend(vm: &mut ScriptVm<Pal4VmContext>, out: bool) -> Pal4FunctionState {
 }
 
 pub(super) fn mst_blend_out(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, mst_file_str: i32, blend_out_time: f32, sync: i32);
-    let name = get_str(vm, mst_file_str as usize).unwrap_or_default();
-    if sync != 0 {
-        let mut time = blend_out_time;
-        Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-            if time <= 0.0 || vm.vm_context().fast_forward() {
-                vm.vm_context
-                    .scene
-                    .borrow_mut()
-                    .set_monster_visible(&name, false);
-                ContinuationState::Completed
-            } else {
-                time -= delta_sec;
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        vm.vm_context
-            .scene
-            .borrow_mut()
-            .set_monster_visible(&name, false);
-        Pal4FunctionState::Completed
-    }
+    mst_blend(vm, false)
 }
 
 pub(super) fn mst_blend_in(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, mst_file_str: i32, blend_in_time: f32, sync: i32);
-    let name = get_str(vm, mst_file_str as usize).unwrap_or_default();
-    vm.vm_context
-        .scene
-        .borrow_mut()
-        .set_monster_visible(&name, true);
-    if sync != 0 {
-        let mut time = blend_in_time;
-        Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-            if time <= 0.0 || vm.vm_context().fast_forward() {
-                ContinuationState::Completed
-            } else {
-                time -= delta_sec;
-                ContinuationState::Loop
-            }
-        }))
-    } else {
-        Pal4FunctionState::Completed
-    }
+    mst_blend(vm, true)
+}
+
+fn mst_blend(vm: &mut ScriptVm<Pal4VmContext>, visible: bool) -> Pal4FunctionState {
+    as_params!(vm, mst_file_str: i32, duration: f32, sync: i32);
+    let completed = get_str(vm, mst_file_str as usize)
+        .and_then(|name| vm.vm_context.blend_monster(&name, duration, visible));
+    super::actor::wait_actor_blend(completed, sync)
 }
 
 pub(super) fn gob_movment(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

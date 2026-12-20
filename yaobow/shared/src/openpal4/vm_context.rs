@@ -221,7 +221,7 @@ struct ActorBlend {
 impl ActorBlend {
     fn schedule(
         pending: &mut Vec<Self>,
-        scene: &Pal4Scene,
+        scene: &mut Pal4Scene,
         entity: ComRc<IEntity>,
         duration: f32,
         visible: bool,
@@ -258,22 +258,22 @@ impl ActorBlend {
         }
     }
 
-    fn start(&mut self, scene: &Pal4Scene) {
+    fn start(&mut self, scene: &mut Pal4Scene) {
         if self.visible {
-            scene.set_script_actor_visible(&self.entity, true);
+            scene.set_blended_actor_visible(&self.entity, true);
         }
         self.publish_alpha(if self.visible { 0 } else { 255 });
     }
 
-    fn finish(&mut self, scene: &Pal4Scene) {
+    fn finish(&mut self, scene: &mut Pal4Scene) {
         self.publish_alpha(255);
         if !self.visible {
-            scene.set_script_actor_visible(&self.entity, false);
+            scene.set_blended_actor_visible(&self.entity, false);
         }
         self.completed.set(true);
     }
 
-    fn advance(&mut self, scene: &Pal4Scene, delta_sec: f32) -> bool {
+    fn advance(&mut self, scene: &mut Pal4Scene, delta_sec: f32) -> bool {
         if !delta_sec.is_finite() || delta_sec < 0. {
             return false;
         }
@@ -475,9 +475,9 @@ impl Pal4VmContext {
             return None;
         }
         self.tick_object_blends(notice_dt);
-        let scene = self.scene.borrow();
+        let mut scene = self.scene.borrow_mut();
         self.actor_blends
-            .retain_mut(|blend| !blend.advance(&scene, notice_dt));
+            .retain_mut(|blend| !blend.advance(&mut scene, notice_dt));
         drop(scene);
         let leader = self.session.borrow().state().leader();
         self.scene.borrow().prepare_platform_rider(leader);
@@ -800,6 +800,16 @@ impl Pal4VmContext {
         Some(self.blend_actor(entity, duration, visible))
     }
 
+    pub(super) fn blend_monster(
+        &mut self,
+        name: &str,
+        duration: f32,
+        visible: bool,
+    ) -> Option<Rc<Cell<bool>>> {
+        let entity = self.scene.borrow().get_monster(name)?;
+        Some(self.blend_actor(entity, duration, visible))
+    }
+
     fn blend_actor(
         &mut self,
         entity: ComRc<IEntity>,
@@ -809,7 +819,7 @@ impl Pal4VmContext {
         let fast_forward = self.fast_forward();
         ActorBlend::schedule(
             &mut self.actor_blends,
-            &self.scene.borrow(),
+            &mut self.scene.borrow_mut(),
             entity,
             duration,
             visible,
@@ -5634,31 +5644,79 @@ mod tests {
     fn actor_blend_out_hides_at_completion_but_blend_in_does_not_reinsert() {
         use super::{ActorBlend, Pal4Scene};
         use radiance::scene::CoreEntity;
-        let scene = Pal4Scene::new_empty();
+        let mut scene = Pal4Scene::new_empty();
         let entity = CoreEntity::create("player".into(), true);
         let mut blend = ActorBlend::new(entity.clone(), 0.5, false);
         let completed = blend.completed.clone();
-        assert!(!blend.advance(&scene, 0.25));
+        assert!(!blend.advance(&mut scene, 0.25));
         assert!(entity.visible());
         assert!(entity.enabled());
         assert!(!completed.get());
-        assert!(!blend.advance(&scene, 0.));
-        assert!(blend.advance(&scene, 0.25));
+        assert!(!blend.advance(&mut scene, 0.));
+        assert!(blend.advance(&mut scene, 0.25));
         assert!(!entity.visible());
         assert!(!entity.enabled());
         assert!(completed.get());
         let blend_in = || ActorBlend::new(entity.clone(), 0.5, true);
         let mut blend = blend_in();
         let cancelled = blend.completed.clone();
-        assert!(!blend.advance(&scene, 0.25));
+        assert!(!blend.advance(&mut scene, 0.25));
         drop(blend);
         assert!(cancelled.get());
         assert!(
             !entity.visible(),
             "cancellation must not reinsert the actor"
         );
-        assert!(blend_in().advance(&scene, 0.5));
+        assert!(blend_in().advance(&mut scene, 0.5));
         assert!(!entity.visible(), "completion must not reinsert the actor");
+    }
+
+    #[test]
+    fn monster_blend_out_keeps_the_monster_active_until_the_deadline() {
+        use super::{ActorBlend, Pal4Scene};
+        use crate::openpal4::scene::{FieldMonster, FieldMonsterAiState};
+        use radiance::{math::Vec3, scene::CoreEntity};
+
+        let mut scene = Pal4Scene::new_empty();
+        let name = "m14-08-01";
+        let entity = CoreEntity::create(name.into(), true);
+        scene.field_monsters.push(FieldMonster {
+            name: name.into(),
+            entity: entity.clone(),
+            home_position: Vec3::new(0., 0., 0.),
+            alert_radius: 0.,
+            patrol_radius: 0.,
+            chain_radius: 0.,
+            has_script_func: true,
+            max_pursuit_speed: 0.,
+            monster_ids: vec![],
+            monster_slots: vec![],
+            facing_rad: 0.,
+            patrol_target: None,
+            patrol_pause_sec: 0.,
+            patrol_rng: 0,
+            ai_state: FieldMonsterAiState::Chasing,
+            pursuit_suppressed: false,
+            defeated: false,
+            flee_cooldown_sec: 0.,
+        });
+
+        let mut blends = Vec::new();
+        let monster = scene.get_monster(name).unwrap();
+        ActorBlend::schedule(&mut blends, &mut scene, monster, 1., false, false);
+        blends.retain_mut(|blend| !blend.advance(&mut scene, 0.5));
+        assert!(entity.visible() && entity.enabled());
+        assert!(matches!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        ));
+        blends.retain_mut(|blend| !blend.advance(&mut scene, 0.5));
+        assert!(!entity.visible() && !entity.enabled());
+        assert!(matches!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Idle
+        ));
+        assert!(blends.is_empty());
     }
 
     #[test]
@@ -5672,7 +5730,7 @@ mod tests {
         let loader = eft_fixture_loader(
             mini_fs::MiniFs::new(false).mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors)),
         );
-        let scene = Pal4Scene::new_empty();
+        let mut scene = Pal4Scene::new_empty();
         for id in ["101", "103", "105", "106"] {
             let actor = loader.load_actor("fading", id, None).unwrap();
             let other = loader.load_actor("other", id, None).unwrap();
@@ -5682,31 +5740,32 @@ mod tests {
 
             for (visible, start, sample) in [(false, 255, 178), (true, 0, 76)] {
                 let mut blend = ActorBlend::new(actor.clone(), 1., visible);
-                blend.start(&scene);
+                blend.start(&mut scene);
                 assert!(has_alpha(start), "{id}: start");
-                assert!(!blend.advance(&scene, 0.3));
+                assert!(!blend.advance(&mut scene, 0.3));
                 assert!(has_alpha(sample), "{id}: running");
                 assert!(other.has_color(None), "{id}: shared material changed");
-                assert!(blend.advance(&scene, 0.75));
+                assert!(blend.advance(&mut scene, 0.75));
                 assert!(has_alpha(255), "{id}: completion");
                 assert_eq!(actor.visible(), visible);
             }
 
             let mut blends = Vec::new();
-            let out = ActorBlend::schedule(&mut blends, &scene, actor.clone(), 0.5, false, false);
+            let out =
+                ActorBlend::schedule(&mut blends, &mut scene, actor.clone(), 0.5, false, false);
             let blend_in =
-                ActorBlend::schedule(&mut blends, &scene, actor.clone(), 1., true, false);
+                ActorBlend::schedule(&mut blends, &mut scene, actor.clone(), 1., true, false);
             assert!(!out.get());
-            blends.retain_mut(|blend| !blend.advance(&scene, 0.25));
+            blends.retain_mut(|blend| !blend.advance(&mut scene, 0.25));
             assert!(has_alpha(63), "{id}: later task writes last");
-            blends.retain_mut(|blend| !blend.advance(&scene, 0.25));
+            blends.retain_mut(|blend| !blend.advance(&mut scene, 0.25));
             assert!(out.get());
             assert!(!blend_in.get());
             assert!(
                 !actor.visible(),
                 "{id}: earlier task still removes the actor"
             );
-            blends.retain_mut(|blend| !blend.advance(&scene, 0.5));
+            blends.retain_mut(|blend| !blend.advance(&mut scene, 0.5));
             assert!(blend_in.get());
             assert!(
                 !actor.visible(),

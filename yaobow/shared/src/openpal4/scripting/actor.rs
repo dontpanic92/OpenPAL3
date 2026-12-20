@@ -552,7 +552,7 @@ fn player_blend(
     wait_actor_blend(Some(completed), sync)
 }
 
-fn wait_actor_blend(completed: Option<Rc<Cell<bool>>>, sync: i32) -> Pal4FunctionState {
+pub(super) fn wait_actor_blend(completed: Option<Rc<Cell<bool>>>, sync: i32) -> Pal4FunctionState {
     if sync as u8 != 0
         && let Some(completed) = completed
         && !completed.get()

@@ -14877,6 +14877,19 @@ that a later blend can write the same material without cancelling
 the earlier blend-out's removal. Windows rendered acceptance remains
 separate.
 
+The shipped `giMSTBlendIn`/`giMSTBlendOut` commands (14 and four sites
+across M12–M14) also schedule unkeyed clump fades. The fade-out callback
+restores opaque white and removes the monster when elapsed time reaches
+the duration (`0x005e6a10`); fade-in removes and reinserts at registration
+before publishing zero alpha (`0x005e6b10`). Monster removal drains
+both hand slots via `0x0051c710` → `0x004430b0`. Yaobow runs these
+visibility, alpha and ownership transitions in the scene even if the
+script doesn't wait. The original additionally requests a startup
+animation on fade-in (`C01`, then `Z01` on lookup failure); that
+animation selection is separate from the fade implementation.
+The generic monster attach/detach commands have no calls in the
+37 shipped CSB modules inspected.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
