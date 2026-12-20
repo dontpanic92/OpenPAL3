@@ -1,0 +1,114 @@
+use common::store_ext::StoreExt2;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct HockShopLevel {
+    pub flags: u8,
+    pub buy_discount: f32,
+    pub prop_num: i32,
+    pub display_min: i32,
+    pub display_max: i32,
+    pub item_weights: [[f32; 3]; 4],
+    pub base_dividend: f32,
+    pub dividend: [[f32; 9]; 4],
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HockShopLevels(pub [HockShopLevel; 5]);
+
+impl HockShopLevels {
+    pub fn parse(text: &str) -> Self {
+        let mut levels = Self::default();
+        let mut level = None;
+        let mut category = None;
+        let mut dividend = None;
+        for raw in text.lines() {
+            let line = raw.split(';').next().unwrap_or("").trim();
+            if line.is_empty() { continue; }
+            let (key, value) = line.split_once('$').map(|(key, value)| (key.trim(), value.split('&').next().unwrap_or("").trim())).unwrap_or((line, ""));
+            match key.to_ascii_lowercase().as_str() {
+                "hl_e" => { level = Some(0); category = None; dividend = None; }
+                "hl_d" => { level = Some(1); category = None; dividend = None; }
+                "hl_c" => { level = Some(2); category = None; dividend = None; }
+                "hl_b" => { level = Some(3); category = None; dividend = None; }
+                "hl_a" => { level = Some(4); category = None; dividend = None; }
+                "catholicon" => { category = Some(0); }
+                "chandlery" => { category = Some(1); }
+                "jewellery" => { category = Some(2); }
+                "any" => { category = Some(3); }
+                "dividend_catholicon" => { dividend = Some(0); }
+                "dividend_chandlery" => { dividend = Some(1); }
+                "dividend_jewellery" => { dividend = Some(2); }
+                "dividend_any" => { dividend = Some(3); }
+                "#" => { level = None; category = None; dividend = None; }
+                "&" => { category = None; }
+                "*" => { dividend = None; }
+                _ => {
+                    let Some(index) = level else { continue };
+                    let level = &mut levels.0[index];
+                    let key = key.to_ascii_lowercase();
+                    let flag = match key.as_str() { "sale" => Some(0), "buy" => Some(1), "meloncutting" => Some(2), "dealin" => Some(3), "invest" => Some(4), "rest" => Some(5), "exhibit" => Some(6), _ => None };
+                    if let Some(flag) = flag {
+                        if value.parse::<i32>().unwrap_or(0) != 0 { level.flags |= 1 << flag; }
+                    } else if let Some(index) = category {
+                        let slot = match key.as_str() { "resume" => Some(0), "attack" => Some(1), "ancient" => Some(2), _ => None };
+                        if let Some(slot) = slot { level.item_weights[index][slot] = value.parse().unwrap_or(0.); }
+                    } else if let Some(index) = dividend {
+                        let slot = match key.as_str() {
+                            "lo_periodplus" => Some(0), "mi_periodplus" => Some(1), "hi_periodplus" => Some(2),
+                            "lo_accrualplus" => Some(3), "mi_accrualplus" => Some(4), "hi_accrualplus" => Some(5),
+                            "lo_unhockplus" => Some(6), "mi_unhockplus" => Some(7), "hi_unhockplus" => Some(8), _ => None
+                        };
+                        if let Some(slot) = slot { level.dividend[index][slot] = value.parse().unwrap_or(0.); }
+                    } else {
+                        match key.as_str() {
+                            "buydiscount" => level.buy_discount = value.parse().unwrap_or(0.),
+                            "propnum" => level.prop_num = value.parse().unwrap_or(0),
+                            "disminnum" => level.display_min = value.parse().unwrap_or(0),
+                            "dismaxnum" => level.display_max = value.parse().unwrap_or(0),
+                            "basedividend" => level.base_dividend = value.parse().unwrap_or(0.),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        levels
+    }
+
+    pub fn load(vfs: &mini_fs::MiniFs) -> anyhow::Result<Self> {
+        let text = vfs.read_to_end_from_gbk("/basedata/basedata/SubGame/HockShop/Data/HockShopLevel.hsl")
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        anyhow::ensure!(text.contains("HL_E") && text.contains("HL_A"), "missing HockShop levels");
+        Ok(Self::parse(&text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_hockshop_level_flags_and_nested_values() {
+        let levels = HockShopLevels::parse("Begin,sec1\nHL_E\nSale $1&\nInvest $1&\nBuyDiscount $1&\nCATHOLICON\nRESUME $0.88&\n&\nDIVIDEND_CATHOLICON\nhi_UnHockPlus $-0.1&\n*\n#\nHL_A\nSale $1&\nBuyDiscount $0.7&\nEnd");
+        assert_eq!(levels.0[0].flags, 0x11);
+        assert_eq!(levels.0[0].buy_discount, 1.);
+        assert_eq!(levels.0[0].item_weights[0][0], 0.88);
+        assert_eq!(levels.0[0].dividend[0][8], -0.1);
+        assert_eq!(levels.0[4].flags, 1);
+        assert_eq!(levels.0[4].buy_discount, 0.7);
+    }
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_hockshop_levels() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let levels = HockShopLevels::load(&vfs).unwrap();
+        assert_eq!(levels.0[0].flags, 0x11);
+        assert_eq!(levels.0[1].flags, 0x57);
+        assert_eq!(levels.0[2].flags, 0x5f);
+        assert_eq!(levels.0[4].flags, 0x6f);
+        assert_eq!(levels.0[4].buy_discount, 0.7);
+        assert_eq!(levels.0[4].prop_num, 40);
+        assert_eq!(levels.0[4].display_max, 10);
+        assert_eq!(levels.0[4].item_weights[0][0], 0.92);
+        assert_eq!(levels.0[4].dividend[0][8], -0.25);
+    }
+}

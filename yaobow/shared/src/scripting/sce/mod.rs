@@ -199,6 +199,7 @@ pub struct SceState {
     smelting: bool,
     deal: bool,
     hockshop: bool,
+    hockshop_levels: Option<commands::HockShopLevels>,
     assistant_operand: Option<(i32, i32)>,
     deal_path: Option<String>,
     deal_config: Option<commands::DealConfig>,
@@ -323,6 +324,7 @@ impl SceState {
             smelting: false,
             deal: false,
             hockshop: false,
+            hockshop_levels: None,
             assistant_operand: None,
             deal_path: None,
             deal_config: None,
@@ -339,7 +341,15 @@ impl SceState {
     pub(crate) fn smelting(&self) -> bool { self.smelting }
     pub(crate) fn set_deal(&mut self, active: bool) { self.deal = active; }
     pub(crate) fn deal(&self) -> bool { self.deal }
-    pub(crate) fn set_hockshop(&mut self, active: bool) { self.hockshop = active; }
+    pub(crate) fn set_hockshop(&mut self, active: bool) {
+        if active && self.hockshop_levels.is_none() {
+            match commands::HockShopLevels::load(self.asset_mgr.vfs()) {
+                Ok(levels) => self.hockshop_levels = Some(levels),
+                Err(error) => log::warn!("Cannot load PAL3 HockShop levels: {error:#}"),
+            }
+        }
+        self.hockshop = active;
+    }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
 
     pub(crate) fn set_assistant_entry(&mut self, mode: i32, operand: i32) {
@@ -362,7 +372,8 @@ impl SceState {
         match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
     }
     pub(crate) fn render_hockshop(&self) {
-        self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone()));
+        let flags = self.hockshop_levels.as_ref().map(|levels| levels.0[0].flags).unwrap_or(0);
+        self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags)));
     }
     pub(crate) fn render_deal(&self) -> Option<(i32, i32)> {
         let data = self.asset_mgr.stats_data();

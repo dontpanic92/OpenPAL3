@@ -703,6 +703,10 @@ operand at `0xdba244`, switches to parent mode 7 and waits; standalone
 Appraisal remains opcode 104/mode 8.
 PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
 `[250,200,550,300]` using `DlgBackground.tga`; it does not enter Appraisal.
+The parent now loads native `HockShopLevel.hsl`, including per-level feature
+flags, purchase discounts, inventory counts, category weights and dividend
+modifiers; level E gates its visible Sale and Invest options. Gameplay beyond
+that parent data remains open.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry

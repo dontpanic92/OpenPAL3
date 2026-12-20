@@ -94,7 +94,7 @@ impl Pal3StatusRenderer {
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
 
-    fn render_hockshop(&self, ui: ComRc<IUiHost>) {
+    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32) {
         let Some(c) = Canvas::fitted(&ui, None) else { return };
         let mut cache = self.hockshop.borrow_mut();
         if cache.is_none() {
@@ -103,6 +103,11 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         let Some(background) = cache.as_ref() else { return };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         c.sprite(Some(background), [250., 200., 550., 300.]);
+        for (index, name) in ["Sale", "Buy", "MelonCutting", "DealIn", "Invest", "Rest", "Exhibit"].iter().enumerate() {
+            if flags & (1 << index) != 0 {
+                c.text(265. + (index as f64 / 4.).floor() * 130., 212. + (index % 4) as f64 * 18., 15., [1., 1., 1., 1.], name);
+            }
+        }
     }
 
     fn render_deal(&self, ui: ComRc<IUiHost>, items: &str) -> i32 {
