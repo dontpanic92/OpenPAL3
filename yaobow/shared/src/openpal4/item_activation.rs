@@ -651,11 +651,11 @@ mod tests {
         let mut program = controller();
         program.waits[0] = 0.25;
         assert_eq!(program.begin(&mut state), Ok(true));
-        for delta in [0., f32::NAN, -1., 0.25] {
+        for delta in [0., f32::NAN, -1., 0.125] {
             assert!(program.advance(delta).is_empty());
         }
-        for expected in 0..3 {
-            let actions = program.advance(0.25);
+        for (expected, delta) in [0.125, 0.25, 0.25].into_iter().enumerate() {
+            let actions = program.advance(delta);
             assert!(matches!(actions.as_slice(), [Action::Activate(index)] if *index == expected));
         }
         assert!(matches!(program.advance(0.25).as_slice(), [Action::Script]));

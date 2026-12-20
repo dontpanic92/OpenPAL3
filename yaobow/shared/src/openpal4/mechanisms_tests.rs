@@ -1735,9 +1735,9 @@ fn motion() -> ObjectMotion {
 }
 
 #[test]
-fn compound_task_clock_uses_strict_delays_and_separate_start_update_finish_ticks() {
+fn compound_task_clock_uses_native_delays_and_separate_start_update_finish_ticks() {
     let mut group = MotionTaskGroup::new([0.5, 0., 0.5], 1);
-    assert!(!group.advance(0.5, 1.).1);
+    assert!(!group.advance(0.375, 1.).1);
     assert_eq!(group.tasks[0].phase, TaskPhase::Waiting);
     group.advance(0.125, 1.);
     assert_eq!(group.tasks[0].phase, TaskPhase::Running);
@@ -1760,6 +1760,40 @@ fn compound_task_clock_uses_strict_delays_and_separate_start_update_finish_ticks
 }
 
 #[test]
+fn mechanism_wait_mode_one_uses_native_clock_comparison() {
+    let mut first = MotionTaskClock::new();
+    assert!(matches!(
+        first.advance(0, None, 0.5, 0.5, None),
+        Some(MotionTaskEvent::Started(0))
+    ));
+
+    let mut successor = MotionTaskClock::new();
+    let mut predecessor = MotionTaskClock {
+        phase: TaskPhase::Running,
+        finished_at: 0.5,
+        ..MotionTaskClock::new()
+    };
+    assert!(
+        successor
+            .advance(1, Some(predecessor), 1., 0.5, None)
+            .is_none()
+    );
+    predecessor.phase = TaskPhase::Finished;
+    assert!(
+        successor
+            .advance(1, Some(predecessor), 0., 0.5, None)
+            .is_none()
+    );
+
+    // The true difference is greater than the wait, but rounds down to equality.
+    predecessor.finished_at = 0.75 * (1. - 1.0_f32.next_down());
+    assert!(matches!(
+        successor.advance(1, Some(predecessor), 0., 1.0_f32.next_down(), None),
+        Some(MotionTaskEvent::Started(1))
+    ));
+}
+
+#[test]
 fn linear_platform_waits_captures_actual_start_and_preserves_scale_and_lifetime() {
     let entity = CoreEntity::create("platform".into(), true);
     entity
@@ -1778,7 +1812,7 @@ fn linear_platform_waits_captures_actual_start_and_preserves_scale_and_lifetime(
     });
     assert!(motion.start(&entity));
     assert!(!motion.start(&entity));
-    motion.advance(&entity, 0.5);
+    motion.advance(&entity, 0.375);
     assert_eq!(entity.transform().borrow().position().x, 0.);
     motion.advance(&entity, 0.125);
     assert_eq!(entity.transform().borrow().position().x, 30.);
@@ -2220,7 +2254,7 @@ fn linear_platform_sound_begins_at_movement_and_survives_until_group_cleanup() {
     let entity = CoreEntity::create("platform".into(), true);
     let mut motion = stored_linear_motion();
     motion.start(&entity);
-    for _ in 0..6 {
+    for _ in 0..5 {
         motion.advance(&entity, 0.25);
         assert!(!motion.sound_ready());
     }

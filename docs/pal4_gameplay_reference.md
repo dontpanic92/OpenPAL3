@@ -6409,8 +6409,10 @@ the closing leg is explicitly authored, with its own group-relative delay.
 Original readiness `0x005ebea0-0x005ebeee` distinguishes wait modes:
 
 - Mode1 with a predecessor requires predecessor state4 and a delay strictly
-  greater than the authored value (`0x005ebed4`). Existing mode1 scheduling
-  is unchanged.
+  greater than the authored value (`0x005ebed4`). Retail compares the
+  unrounded difference of the two stored clocks (`0x005ebeda`–`0x005ebee0`).
+  Without a predecessor, mode1 takes the same inclusive branch as mode2
+  (`0x005ebeb5`–`0x005ebed0`).
 - Mode2 instead compares the waiting clock at task+`0x1c` against its authored
   delay at `0x10`, accepting equality (`0x005ebebc-0x005ebed0`). It neither
   waits for nor subtracts the predecessor's completion time.

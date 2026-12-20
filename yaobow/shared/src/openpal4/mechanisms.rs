@@ -181,9 +181,13 @@ impl MotionTaskClock {
         duration: Option<f32>,
     ) -> Option<MotionTaskEvent> {
         self.clock += delta;
-        let ready = predecessor.is_none_or(|previous| {
-            previous.phase == TaskPhase::Finished && self.clock - previous.finished_at > wait
-        }) && (predecessor.is_some() || self.clock > wait);
+        let ready = match predecessor {
+            None => self.clock >= wait,
+            Some(previous) => {
+                previous.phase == TaskPhase::Finished
+                    && f64::from(self.clock) - f64::from(previous.finished_at) > f64::from(wait)
+            }
+        };
         self.update(index, delta, duration, ready)
     }
 
