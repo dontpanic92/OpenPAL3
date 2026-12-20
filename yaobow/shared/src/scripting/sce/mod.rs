@@ -263,6 +263,7 @@ pub struct SceState {
     deal_config: Option<commands::DealConfig>,
     deal_rng: commands::DealRng,
     deal_refusals: i32,
+    deal_harsh: bool,
     deal_selected: Option<i32>,
     deal_sale: bool,
 }
@@ -410,6 +411,7 @@ impl SceState {
             deal_config: None,
             deal_rng: commands::DealRng::default(),
             deal_refusals: 0,
+            deal_harsh: false,
             deal_selected: None,
             deal_sale: false,
         }
@@ -453,7 +455,16 @@ impl SceState {
         advance_smelting(&mut self.smelting_pending, dt, state.inventory_mut());
     }
     pub(crate) fn set_deal(&mut self, active: bool) {
-        if !active { self.deal_sale = false; self.deal_selected = None; }
+        if active && !self.deal {
+            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("begintalk")).map(str::to_owned) {
+                self.show_mechanism_notice(text);
+            }
+        } else if !active && self.deal {
+            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("leave")).map(str::to_owned) {
+                self.show_mechanism_notice(text);
+            }
+        }
+        if !active { self.deal_sale = false; self.deal_selected = None; self.deal_harsh = false; }
         self.deal = active;
     }
     pub(crate) fn deal(&self) -> bool { self.deal }
@@ -679,11 +690,33 @@ impl SceState {
     pub(crate) fn set_deal_entry(&mut self, path: String) {
         self.deal_path = Some(path);
         self.deal_refusals = 0;
+        self.deal_harsh = false;
         self.deal_selected = None;
         self.deal_sale = false;
         self.set_deal(true);
     }
-    pub(crate) fn enter_deal_sale(&mut self) { self.deal_sale = true; self.deal_selected = None; }
+    pub(crate) fn enter_deal_sale(&mut self) {
+        if !self.deal_sale {
+            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("entrysale")).map(str::to_owned) {
+                self.show_mechanism_notice(text);
+            }
+        }
+        self.deal_sale = true; self.deal_selected = None;
+    }
+    pub(crate) fn enter_deal_buy(&mut self) {
+        if self.deal_sale {
+            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("entrybuy")).map(str::to_owned) {
+                self.show_mechanism_notice(text);
+            }
+        }
+        self.deal_sale = false; self.deal_selected = None;
+    }
+    pub(crate) fn cancel_deal(&mut self) {
+        if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("normalcnsltalk")).map(str::to_owned) {
+            self.show_mechanism_notice(text);
+        }
+        self.deal_selected = None;
+    }
     pub(crate) fn set_deal_config(&mut self, config: commands::DealConfig) { self.deal_config = Some(config); }
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
         match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
@@ -717,7 +750,7 @@ impl SceState {
         };
         let lines = items.iter().filter_map(|&id| data.item(id as u32).map(|item| format!("{}  {}", item.name, if self.deal_sale { item.price / 2 } else { item.price }))).collect::<Vec<_>>().join("\n");
         let index = self.ui.with_ui_host(|ui| self.status_renderer.render_deal(ui.clone(), &lines)).unwrap_or(-1);
-        if (100..105).contains(&index) || (200..=202).contains(&index) { return Some((index, 0)); }
+        if (100..105).contains(&index) || (200..=204).contains(&index) { return Some((index, 0)); }
         items.get(usize::try_from(index).ok()?).copied().map(|item| (0, item))
     }
     pub(crate) fn select_deal_item(&mut self, item: i32) { self.deal_selected = Some(item); }
@@ -736,8 +769,10 @@ impl SceState {
         let notice = |key: &str| config.fields.get(key).cloned();
         let success = notice("normalacpttalk");
         let failure = notice("noenoughmoney");
+        let harsh = self.deal_harsh.then(|| notice("harshtalkbuy")).flatten();
         let price = config.buy(&mut self.global_state.persistent_state_mut(), &data, item, discount);
-        if let Some(text) = if price.is_some() { success } else { failure } { self.show_mechanism_notice(text); }
+        if let Some(text) = harsh.or_else(|| if price.is_some() { success } else { failure }) { self.show_mechanism_notice(text); }
+        if price.is_some() { self.deal_harsh = false; }
         price
     }
 
@@ -748,6 +783,7 @@ impl SceState {
         if outcome == commands::BargainOutcome::Refused || outcome == commands::BargainOutcome::Forced {
             self.deal_refusals += 1;
         }
+        if outcome == commands::BargainOutcome::Harsh { self.deal_harsh = true; }
         let variant = (self.global_state.next_chest_rng() % 2) as usize;
         let text = config.harsh.get(discount as usize).and_then(|harsh| match outcome {
             commands::BargainOutcome::Accepted => Some(harsh.accept_talk[variant].clone()),

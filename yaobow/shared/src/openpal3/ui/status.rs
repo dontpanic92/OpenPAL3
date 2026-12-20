@@ -41,6 +41,8 @@ pub struct Pal3StatusRenderer {
     smelting: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     deal: RefCell<Option<ComRc<ISprite>>>,
     hockshop: RefCell<Option<ComRc<ISprite>>>,
+    hockshop_dialog: [Option<ComRc<ISprite>>; 9],
+    hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -89,6 +91,8 @@ impl Pal3StatusRenderer {
             smelting: RefCell::new(None),
             deal: RefCell::new(None),
             hockshop: RefCell::new(None),
+            hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
+            hockshop_invest: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -108,9 +112,30 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if cache.is_none() {
             *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
         }
-        let Some(background) = cache.as_ref() else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        c.sprite(Some(background), [250., 200., 550., 300.]);
+        if invest != 0 {
+            let mut art = self.hockshop_invest.borrow_mut();
+            if art.is_none() {
+                let frame = self.sprites.load_sprite("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga");
+                let bar = self.sprites.load_sprite("/basedata/basedata/SubGame/HockShop/Invest/DragBar_bk.tga");
+                if let (Some(frame), Some(bar)) = (frame, bar) { *art = Some((frame, bar)); }
+            }
+            if let Some((frame, bar)) = art.as_ref() {
+                c.sprite(Some(frame), [112., 84., 655., 318.]);
+                c.sprite(Some(bar), [186., 216., 589., 254.]);
+            } else if let Some(background) = cache.as_ref() {
+                c.sprite(Some(background), [250., 200., 550., 300.]);
+            }
+        } else if let Some(background) = cache.as_ref() {
+            c.sprite(Some(background), [250., 200., 550., 300.]);
+        } else {
+            if self.hockshop_dialog.iter().any(Option::is_none) { return -1; }
+            for (i, rect) in [[250.,200.,282.,232.], [250.,268.,282.,300.], [518.,268.,550.,300.],
+                [518.,200.,550.,232.], [250.,232.,282.,268.], [282.,268.,518.,300.],
+                [518.,232.,550.,268.], [282.,200.,518.,232.], [282.,232.,518.,268.]].iter().enumerate() {
+                c.sprite(self.hockshop_dialog[i].as_ref(), *rect);
+            }
+        }
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         for (index, name) in ["Sale", "Buy", "MelonCutting", "DealIn", "Invest", "Rest", "Exhibit"].iter().enumerate() {
@@ -190,6 +215,14 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         c.fill([300., 470., 420., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
         c.text(315., 473., 18., [1., 1., 1., 1.], "Inventory");
         if over && ui.mouse_clicked(0) { return 202; }
+        let over = (430. .. 520.).contains(&x) && (470. .. 496.).contains(&y);
+        c.fill([430., 470., 520., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+        c.text(445., 473., 18., [1., 1., 1., 1.], "Shop");
+        if over && ui.mouse_clicked(0) { return 203; }
+        let over = (530. .. 620.).contains(&x) && (470. .. 496.).contains(&y);
+        c.fill([530., 470., 620., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+        c.text(545., 473., 18., [1., 1., 1., 1.], "Cancel");
+        if over && ui.mouse_clicked(0) { return 204; }
         -1
     }
 

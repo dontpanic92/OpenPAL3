@@ -50,6 +50,10 @@ pub(crate) struct DealConfig {
 }
 
 impl DealConfig {
+    pub fn dialogue(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).map(String::as_str).filter(|text| !text.is_empty())
+    }
+
     pub fn bargain(&self, discount: i32, refusals: i32, rng: &mut DealRng, fallback: &mut impl FnMut() -> i32) -> Option<BargainOutcome> {
         if self.dk == 0 { return None; }
         let harsh = self.harsh.get(usize::try_from(discount).ok()?)?;
@@ -208,6 +212,8 @@ mod tests {
         assert_eq!(config.mc, 3);
         assert_eq!(config.patience, 7);
         assert_eq!(config.fields["begintalk"], "hello; world");
+        assert_eq!(config.dialogue("begintalk"), Some("hello; world"));
+        assert_eq!(config.dialogue("leave"), None);
     }
 
     #[test]
@@ -288,6 +294,7 @@ mod tests {
         assert_eq!(config.harsh[4].accept_quantum, 0.95);
         assert!(config.equip.contains(&80001));
         assert!(config.equip.contains(&84104));
+        for key in ["begintalk", "entrybuy", "entrysale", "leave", "normalcnsltalk", "harshtalkbuy"] { assert!(config.dialogue(key).is_some(), "{key}"); }
         assert!(found.len() >= 36);
     }
 

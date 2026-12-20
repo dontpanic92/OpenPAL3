@@ -96,6 +96,10 @@ fn deal_native_flag_uses_original_rectangle() {
     assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 201);
     native.recorder.mouse_pos.replace((350., 480.));
     assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 202);
+    native.recorder.mouse_pos.replace((470., 480.));
+    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 203);
+    native.recorder.mouse_pos.replace((570., 480.));
+    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 204);
 }
 
 #[test]
@@ -116,6 +120,13 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
     native.renderer.render_hockshop(native.ui.clone(), 0x11, 1, 0, "", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s.starts_with("Investment"))));
+    for (name, rect) in [
+        ("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga", [112., 84., 655., 318.]),
+        ("/basedata/basedata/SubGame/HockShop/Invest/DragBar_bk.tga", [186., 216., 589., 254.]),
+    ] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
+    }
     native.recorder.mouse_pos.replace((260., 340.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 1, 0, "", 0, 0, 0), 300);
@@ -132,6 +143,17 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
     native.recorder.mouse_pos.replace((400., 235.));
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x6f, 0, 0, "", 0, 0, 0), 5);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_hockshop_investment_artwork_exists() {
+    use mini_fs::StoreExt;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    for name in ["Invest_Frame", "DragBar_bk"] {
+        let path = format!("/basedata/basedata/SubGame/HockShop/Invest/{name}.tga");
+        assert!(vfs.open(&path).is_ok(), "{path}");
+    }
 }
 
 #[test]

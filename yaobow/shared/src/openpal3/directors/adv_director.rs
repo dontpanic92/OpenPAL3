@@ -759,6 +759,8 @@ impl IDirectorImpl for AdventureDirector {
                     200 => { props.sce_vm.state_mut().buy_selected_deal_item(-1); }
                     201 => { props.sce_vm.state_mut().sell_selected_deal_item(); }
                     202 => { props.sce_vm.state_mut().enter_deal_sale(); }
+                    203 => { props.sce_vm.state_mut().enter_deal_buy(); }
+                    204 => { props.sce_vm.state_mut().cancel_deal(); }
                     _ => {}
                 }
             }

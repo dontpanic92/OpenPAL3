@@ -728,8 +728,13 @@ preserve their native operand and wait on their corresponding visual entry
 until Escape. PAL3A opcode 100 also uses the native string path and waits on
 mode 2. Deal opcode 100 uses a native string path (parameter type 3);
 its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
-GBK. Remaining Deal dialogue/graphics and exact HockShop child artwork
-remain open.
+GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
+dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
+shop. HockShop investment uses shipped
+`Invest_Frame.tga` / `DragBar_bk.tga` at native rectangles; remaining Deal
+graphics and other exact HockShop child artwork remain open. The direct PAL3
+Deal `FlagT/M/B.tga` paths are absent from the shipped basedata CPK; the host
+retains the verified flag rectangle and list fallback.
 Deal now also exposes configured Equip/Prop rows and purchases at base price
 or a native 50–90% discount when invoked through the purchase helper.
 The host Deal and HockShop lists expose native half-price selling from
