@@ -356,8 +356,23 @@ impl SceState {
     pub(crate) fn render_hockshop(&self) {
         self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone()));
     }
-    pub(crate) fn render_deal(&self) {
-        self.ui.with_ui_host(|ui| self.status_renderer.render_deal(ui.clone()));
+    pub(crate) fn render_deal(&self) -> Option<i32> {
+        let data = self.asset_mgr.stats_data();
+        let items = self.deal_config.as_ref().map(|config| config.equip.iter().chain(&config.prop)
+            .copied().filter(|&id| data.item(id as u32).is_some()).take(8).collect::<Vec<_>>()).unwrap_or_default();
+        let lines = items.iter().filter_map(|&id| data.item(id as u32).map(|item| format!("{}  {}", item.name, item.price))).collect::<Vec<_>>().join("\n");
+        let index = self.ui.with_ui_host(|ui| self.status_renderer.render_deal(ui.clone(), &lines)).unwrap_or(-1);
+        items.get(usize::try_from(index).ok()?).copied()
+    }
+    pub(crate) fn buy_deal_item(&mut self, item: i32, discount: i32) -> Option<i32> {
+        let config = self.deal_config.as_ref()?;
+        let data = self.asset_mgr.stats_data();
+        let notice = |key: &str| config.fields.get(key).cloned();
+        let success = notice("normalacpttalk");
+        let failure = notice("noenoughmoney");
+        let price = config.buy(&mut self.global_state.persistent_state_mut(), &data, item, discount);
+        if let Some(text) = if price.is_some() { success } else { failure } { self.show_mechanism_notice(text); }
+        price
     }
     pub(crate) fn render_smelting(&self) {
         self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone()));

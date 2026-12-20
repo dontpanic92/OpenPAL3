@@ -1,8 +1,21 @@
 use std::collections::HashMap;
 
 use common::store_ext::StoreExt2;
+use crate::openpal3::{loaders::stats::StatsData, states::persistent_state::PersistentState};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct DealHarsh {
+    pub accept_quantum: f32,
+    pub accept_talk: [String; 2],
+    pub refuse_quantum: f32,
+    pub refuse_talk: [String; 2],
+    pub harsh_quantum: f32,
+    pub harsh_talk: [String; 2],
+    pub force_accept_to: [String; 2],
+    pub force_accept_back: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct DealConfig {
     pub st: i32,
     pub dk: i32,
@@ -11,11 +24,35 @@ pub(crate) struct DealConfig {
     pub mc: u8,
     pub patience: i32,
     pub fields: HashMap<String, String>,
+    pub harsh: [DealHarsh; 5],
+    pub equip: Vec<i32>,
+    pub prop: Vec<i32>,
 }
 
 impl DealConfig {
+    pub fn discounted_price(price: i32, discount: i32) -> Option<i32> {
+        if price < 0 { return None; }
+        if discount == -1 { return Some(price); }
+        if !(0..5).contains(&discount) { return None; }
+        Some((i64::from(price) * i64::from(discount + 5) / 10) as i32)
+    }
+
+    pub fn buy(&self, state: &mut PersistentState, data: &StatsData, item: i32, discount: i32) -> Option<i32> {
+        if !self.equip.contains(&item) && !self.prop.contains(&item) { return None; }
+        let id = u32::try_from(item).ok()?;
+        let price = Self::discounted_price(data.item(id)?.price, discount)?;
+        if state.money() < price { return None; }
+        state.add_money(-price);
+        state.inventory_mut().add_stack(id, 1);
+        Some(price)
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut fields = HashMap::new();
+        let mut harsh = std::array::from_fn(|_| DealHarsh::default());
+        let mut equip = vec![];
+        let mut prop = vec![];
+        let mut group = None;
         let mut section = false;
         let mut begin = false;
         let mut chars = text.chars().peekable();
@@ -42,6 +79,14 @@ impl DealConfig {
             }
             if key.eq_ignore_ascii_case("end") { if section { break; } continue; }
             if !section { continue; }
+            if key == "#" { group = None; continue; }
+            if let Some(index) = ["five", "six", "seven", "eight", "nine"].iter()
+                .position(|name| key.eq_ignore_ascii_case(name)) {
+                group = Some(index);
+                continue;
+            }
+            if key.eq_ignore_ascii_case("equip") { group = Some(5); continue; }
+            if key.eq_ignore_ascii_case("prop") { group = Some(6); continue; }
             let mut value = String::new();
             while let Some(&next) = chars.peek() {
                 if next == '$' {
@@ -52,7 +97,35 @@ impl DealConfig {
                 if next == ';' || next == '\n' { break; }
                 chars.next();
             }
-            fields.insert(key.to_ascii_lowercase(), value);
+            let key = key.to_ascii_lowercase();
+            if key == "item_id" {
+                if let Ok(item) = value.parse::<i32>() {
+                    match group {
+                        Some(5) if equip.len() < 200 => equip.push(item),
+                        Some(6) if prop.len() < 200 => prop.push(item),
+                        _ => {}
+                    }
+                }
+            } else if let Some(index @ 0..=4) = group {
+                let harsh = &mut harsh[index];
+                match key.as_str() {
+                    "acptquantum" => harsh.accept_quantum = value.parse().unwrap_or(0.),
+                    "acpttalk1" => harsh.accept_talk[0] = value,
+                    "acpttalk2" => harsh.accept_talk[1] = value,
+                    "rfusquantum" => harsh.refuse_quantum = value.parse().unwrap_or(0.),
+                    "rfustalk1" => harsh.refuse_talk[0] = value,
+                    "rfustalk2" => harsh.refuse_talk[1] = value,
+                    "harshquantum" => harsh.harsh_quantum = value.parse().unwrap_or(0.),
+                    "harshtalk1" => harsh.harsh_talk[0] = value,
+                    "harshtalk2" => harsh.harsh_talk[1] = value,
+                    "forceacpttalkto1" => harsh.force_accept_to[0] = value,
+                    "forceacpttalkto2" => harsh.force_accept_to[1] = value,
+                    "forceacpttalkback" => harsh.force_accept_back = value,
+                    _ => {}
+                }
+            } else {
+                fields.insert(key, value);
+            }
         }
         let value = |key: &str| fields.get(key).map(String::as_str).unwrap_or("");
         Self {
@@ -63,6 +136,9 @@ impl DealConfig {
             mc: value("mc").parse().unwrap_or(0),
             patience: value("patience").parse().unwrap_or(0),
             fields,
+            harsh,
+            equip,
+            prop,
         }
     }
 
@@ -92,6 +168,37 @@ mod tests {
     }
 
     #[test]
+    fn native_deal_nested_harsh_and_item_lists() {
+        let config = DealConfig::parse("Begin,sec1\nFIVE\nAcptQuantum $0.1&\nAcptTalk1 $yes&\nRfusQuantum $0.7&\nHarshTalk2 $no&\n#\nNINE\nAcptQuantum $0.95&\n#\nEquip\nItem_ID $80001&\nItem_ID $80002&\n#\nProp\nItem_ID $42&\n#\nEnd");
+        assert_eq!(config.harsh[0].accept_quantum, 0.1);
+        assert_eq!(config.harsh[0].accept_talk[0], "yes");
+        assert_eq!(config.harsh[0].refuse_quantum, 0.7);
+        assert_eq!(config.harsh[0].harsh_talk[1], "no");
+        assert_eq!(config.harsh[4].accept_quantum, 0.95);
+        assert_eq!(config.equip, [80001, 80002]);
+        assert_eq!(config.prop, [42]);
+    }
+
+    #[test]
+    fn native_deal_discount_and_purchase_require_listed_item_and_money() {
+        assert_eq!(DealConfig::discounted_price(101, 0), Some(50));
+        assert_eq!(DealConfig::discounted_price(101, 4), Some(90));
+        assert_eq!(DealConfig::discounted_price(101, -1), Some(101));
+        assert_eq!(DealConfig::discounted_price(101, 5), None);
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+            fileformats::pal3::gdb::ItemDefinition { id: 42, price: 100, ..Default::default() }
+        ]);
+        let mut state = PersistentState::new("deal-test".into());
+        let config = DealConfig { prop: vec![42], ..Default::default() };
+        assert_eq!(config.buy(&mut state, &data, 43, -1), None);
+        assert_eq!(config.buy(&mut state, &data, 42, -1), None);
+        state.add_money(100);
+        assert_eq!(config.buy(&mut state, &data, 42, 0), Some(50));
+        assert_eq!(state.money(), 50);
+        assert_eq!(state.inventory().quantity(42), 1);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_deal_sec1_configs_parse() {
         use mini_fs::{EntryKind, Store};
@@ -117,6 +224,10 @@ mod tests {
         assert!(!found.is_empty(), "shipped DealScript must contain a sec1 merchant config");
         let config = DealConfig::load(&vfs, "DealScript/AnyShop/q01any.txt").unwrap();
         assert!(!config.merchant_name.is_empty());
-        eprintln!("Deal configs: {found:?}");
+        assert_eq!(config.harsh[0].accept_quantum, 0.1);
+        assert_eq!(config.harsh[4].accept_quantum, 0.95);
+        assert!(config.equip.contains(&80001));
+        assert!(config.equip.contains(&84104));
+        assert!(found.len() >= 36);
     }
 }

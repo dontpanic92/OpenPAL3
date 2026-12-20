@@ -746,7 +746,9 @@ impl IDirectorImpl for AdventureDirector {
             }
         }
         if props.sce_vm.state().deal() {
-            props.sce_vm.state().render_deal();
+            if let Some(item) = props.sce_vm.state().render_deal() {
+                props.sce_vm.state_mut().buy_deal_item(item, -1);
+            }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
                 props.sce_vm.state_mut().set_deal(false);
             }

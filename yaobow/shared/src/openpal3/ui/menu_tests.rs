@@ -77,11 +77,14 @@ fn smelting_native_flag_and_word_use_original_rectangles() {
 fn deal_native_flag_uses_original_rectangle() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    native.renderer.render_deal(native.ui.clone());
+    native.renderer.render_deal(native.ui.clone(), "");
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
         if *texture_com_id == sprite_id("/basedata/basedata/UI/Assistant/Deal/FlagT.tga")
         && [*x0, *y0, *x1, *y1] == [360., 136., 428., 168.])));
+    native.recorder.mouse_pos.replace((200., 225.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 1);
 }
 
 #[test]

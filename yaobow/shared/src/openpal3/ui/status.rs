@@ -105,15 +105,25 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         c.sprite(Some(background), [250., 200., 550., 300.]);
     }
 
-    fn render_deal(&self, ui: ComRc<IUiHost>) {
-        let Some(c) = Canvas::fitted(&ui, None) else { return };
+    fn render_deal(&self, ui: ComRc<IUiHost>, items: &str) -> i32 {
+        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
         let mut cache = self.deal.borrow_mut();
         if cache.is_none() {
             *cache = self.sprites.load_sprite("/basedata/basedata/UI/Assistant/Deal/FlagT.tga");
         }
-        let Some(flag) = cache.as_ref() else { return };
+        let Some(flag) = cache.as_ref() else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         c.sprite(Some(flag), [360., 136., 428., 168.]);
+        let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
+        let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
+        for (index, item) in items.lines().take(8).enumerate() {
+            let top = 190. + index as f64 * 28.;
+            let over = (100. .. 700.).contains(&x) && (top .. top + 26.).contains(&y);
+            c.fill([100., top, 700., top + 26.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+            c.text(110., top + 3., 18., [1., 1., 1., 1.], item);
+            if over && ui.mouse_clicked(0) { return index as i32; }
+        }
+        -1
     }
 
     fn render_smelting(&self, ui: ComRc<IUiHost>) {

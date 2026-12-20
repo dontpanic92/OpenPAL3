@@ -709,6 +709,8 @@ preserve their native operand and wait on their corresponding visual entry
 until Escape. Deal opcode 100 uses a native string path (parameter type 3);
 its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
 GBK. Full Deal data and gameplay, and smelting/HockShop gameplay, remain open.
+Deal now also exposes configured Equip/Prop rows and purchases at base price
+or a native 50–90% discount when invoked through the purchase helper.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Full smelting
 gameplay and opcode 146 operand handling are not implemented.
