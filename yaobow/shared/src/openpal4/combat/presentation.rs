@@ -656,6 +656,17 @@ fn cast_area_anchor(side: CombatSide) -> Vec3 {
     }
 }
 
+fn offensive_item_yaw_degrees(offset: Vec3) -> Option<f32> {
+    if offset.x.abs() < 0.0001 && offset.y.abs() < 0.0001 && offset.z.abs() < 0.0001 {
+        return None;
+    }
+    let direction = normalize_eft_direction(offset);
+    let forward = normalize_eft_direction(Vec3::new(0.0, 0.0, 1.0));
+    let dot = f64::from(direction.z.clamp(-1.0, 1.0)) * f64::from(forward.z.clamp(-1.0, 1.0));
+    let angle = dot.acos().to_degrees() as f32;
+    Some(if direction.x < 0.0 { -angle } else { angle })
+}
+
 impl ActorVisual {
     fn restore_base_model(&mut self) {
         if let Some((_, ref alt_ent, _)) = self.alt_model {
@@ -3351,15 +3362,11 @@ impl CombatPresentation {
         let transform = actor.entity.transform();
         let mut transform = transform.borrow_mut();
         let offset = Vec3::sub(&aim, &transform.position());
-        if offset.x.abs() < 0.0001 && offset.y.abs() < 0.0001 && offset.z.abs() < 0.0001 {
-            return;
+        if let Some(yaw) = offensive_item_yaw_degrees(offset) {
+            transform
+                .clear_rotation()
+                .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians());
         }
-        // The native face task measures against +Z in 3D, then writes only yaw.
-        let angle = (offset.z / offset.norm()).clamp(-1.0, 1.0).acos();
-        let yaw = if offset.x > 0.0 { angle } else { -angle };
-        transform
-            .clear_rotation()
-            .rotate_axis_angle_local(&Vec3::UP, yaw);
     }
 
     fn play_item_caster_effect(&mut self, effect: &str, bind: &str, caster: CombatantId) {
@@ -9146,7 +9153,10 @@ mod tests {
             let transform = pres.actors[&0].entity.transform();
             let aimed_frame = *transform.borrow().matrix();
             let expected = if group { MONSTER_SLOTS[1] } else { destination };
-            let expected = Vec3::normalized(&Vec3::sub(&expected, &source));
+            let yaw = offensive_item_yaw_degrees(Vec3::sub(&expected, &source))
+                .unwrap()
+                .to_radians();
+            let expected = Vec3::new(yaw.sin(), 0.0, yaw.cos());
             let forward = Vec3::new(aimed_frame[0][2], aimed_frame[1][2], aimed_frame[2][2]);
             assert!(Vec3::sub(&forward, &expected).norm() < 1e-5);
             assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
@@ -11541,6 +11551,29 @@ mod tests {
         assert_eq!(native_idle_clip_for(&c), "Z10");
         c.hp = 100;
         assert_eq!(native_idle_clip_for(&c), "Z10");
+    }
+
+    #[test]
+    fn offensive_item_yaw_matches_native_face_task() {
+        for (offset, expected) in [
+            (Vec3::new(0.0, 0.0, 150.0), 0.7638705_f32),
+            (Vec3::new(0.0, 0.0, -150.0), 179.23613),
+            (Vec3::new(37.125, 14.75, -119.5), 161.5161),
+            (Vec3::new(-37.125, 14.75, -119.5), -161.5161),
+            (Vec3::new(1.0, 2.0, 3.0), 36.69923),
+            (Vec3::new(0.0, 8.0, 0.0), 90.0),
+            (Vec3::new(0.0001, 0.0, 0.0), 90.0),
+        ] {
+            assert_eq!(
+                offensive_item_yaw_degrees(offset),
+                Some(expected),
+                "{offset:?}"
+            );
+        }
+        assert_eq!(
+            offensive_item_yaw_degrees(Vec3::new(-0.00005, 0.00005, 0.00005)),
+            None
+        );
     }
 
     #[test]

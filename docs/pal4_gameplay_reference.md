@@ -10580,8 +10580,12 @@ The offensive item command adds a separate face task before `Z09`
 when the caster and stored target differ (`0x00569c27..0x00569c78`).
 It snapshots the target's live position for `TARGET=2`, or the
 target-side center for `TARGET=4` (`0x00569b29..0x00569b6d`).
-The face task writes yaw at once (`0x00559fd0..0x0055a279`); facing the
-group center does not change the projectile or callback target.
+The face task writes yaw at once (`0x00559fd0..0x0055a279`), unless all
+three offset components are below `0.0001` in magnitude. It normalizes
+both the 3D offset and +Z through the RenderWare lookup before taking
+their angle. Both originals' model setter receives 179.23613 degrees for
+a straight 150-unit turn toward -Z, not 180 degrees. Facing the group
+center does not change the projectile or callback target.
 The native AI item builder would pass its selected candidate as the
 anchor (`0x0056185e`, `0x00561897`), but stock role and monster AI both
 use a null-returning property selector (`0x00562120`, vtable slot
