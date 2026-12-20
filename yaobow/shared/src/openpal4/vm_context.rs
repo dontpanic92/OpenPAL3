@@ -1104,9 +1104,11 @@ impl Pal4VmContext {
     }
 
     pub fn set_camera_mode(&mut self, mode: i32, auto_seek: bool) {
-        if !self.session.borrow_mut().select_camera_mode(mode) {
-            return;
-        }
+        let mode = {
+            let mut session = self.session.borrow_mut();
+            session.select_camera_mode(mode);
+            session.state().camera_mode().unwrap_or(0)
+        };
         if matches!(mode, 0 | 5) && self.scene_manager.scene().is_some() {
             let leader = self.persistent_state().leader();
             let player = self.scene.borrow().get_player(leader);
@@ -3547,6 +3549,49 @@ mod tests {
         let end_target = Vec3::from(current_target(&vm.vm_context).unwrap());
         let authored_target = Vec3::new(-166.8115, 192.6831, -592.2522);
         assert!(Vec3::sub(&end_target, &authored_target).norm() < 0.03);
+
+        let set_mode = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giCameraSetMode")
+            .unwrap();
+        let leader_pos = Vec3::new(12., 34., 56.);
+        vm.vm_context
+            .scene
+            .borrow()
+            .get_player(0)
+            .transform()
+            .borrow_mut()
+            .set_position(&leader_pos);
+        for (prior_mode, requested_mode, auto_seek, expected_target) in [
+            (2, 6, 0x100_i32, [0.; 3]),
+            (2, -1, 0x101, [12., 34., 56.]),
+            (5, 6, 0x100, [12., 34., 56.]),
+        ] {
+            vm.vm_context.set_camera_mode(prior_mode, auto_seek & 1 == 0);
+            vm.vm_context
+                .persistent_state_mut()
+                .set_camera_orbit(0.25, 30., 80.);
+            vm.vm_context
+                .session_handle()
+                .borrow()
+                .set_camera_collide_enabled(prior_mode == 2);
+            vm.stack_push(auto_seek);
+            vm.stack_push(requested_mode);
+            (set_mode.func)("giCameraSetMode", &mut vm);
+            let state = vm.vm_context.persistent_state();
+            assert_eq!(state.camera_mode(), Some(prior_mode));
+            assert_eq!(state.camera_follows_player(0), auto_seek & 1 != 0);
+            assert_eq!(state.camera_orbit()[1..], [30., 80.]);
+            assert_eq!(current_target(&vm.vm_context), Some(expected_target));
+            assert_eq!(
+                vm.vm_context
+                    .session_handle()
+                    .borrow()
+                    .camera_collide_enabled(),
+                prior_mode == 2
+            );
+        }
     }
 
     #[test]

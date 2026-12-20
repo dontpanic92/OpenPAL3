@@ -5765,9 +5765,8 @@ flag. Switching leaders does not transfer that flag. This is separate from
 movement locking and from immediately seeking the camera to a player.
 
 `giCameraSetMode` (`0x005d2f80`) also invokes the same setter with its second
-argument. The shared follow-mask side effect is now honored for valid modes
-0-5; preset transforms and the remaining mode-specific behavior are not
-implemented. Omitting this side effect after implementing autoseek would
+argument. The wrapper runs that setter even when preset selection fails.
+Omitting this side effect after implementing autoseek would
 leave some original scripts with following disabled after their cutscenes.
 Task11's authored autoseek field is a different operation: its completion
 reselects the camera preset and seeks to the leader, not the party follow-mask
@@ -5860,6 +5859,10 @@ for modes0/5, even when its second argument disables subsequent following.
 Modes1-4 start from a zero look-at, then seek to the player only when that
 argument is true. The follow-mask setter runs afterward. Preset geometry,
 this target selection and follow-mask sequencing are now implemented.
+The selector rejects out-of-range modes at `0x005eab37`–`0x005eab45`
+without replacing the preset or its collision flag. The wrapper ignores
+the selector's return value and uses the retained mode for target selection
+before applying the follow mask (`0x005d2f92`–`0x005d300f`).
 Selecting a preset does not cancel an in-flight camera-data task.
 
 For collision-enabled follow, the original keeps current and desired
