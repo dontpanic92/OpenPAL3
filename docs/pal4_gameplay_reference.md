@@ -6043,8 +6043,13 @@ catalog; the mechanism loader (`0x0059320b`–`0x00593212`) and script
 lookup (`0x005e39c9`–`0x005e39d0`) both use the same singleton
 (`0x00524a00`). The catalog is not restored when Task 11 completes.
 
-The task starts on the first positive simulation tick and interpolates on
-subsequent ticks. A weak, transient session input lease blocks manual movement,
+The task starts on the first simulation scan, even at zero delta: its
+predecessor-free wait mode 1 compares the clock and zero wait inclusively
+(`0x005ebeb5`–`0x005ebed3`). The startup scan does not advance interpolation.
+Reaching the endpoint leaves the playback queue busy until a distinct scan
+recognizes the finished shot (`0x005ec0f2`, `0x005ec175`); Task 11 then
+observes completion on the following GOB scan, including at zero delta.
+A weak, transient session input lease blocks manual movement,
 camera adjustments, gameplay menus, save/load hotkeys and new interactions,
 without changing durable script locks or the follow mask. Completion reselects
 the current preset (native default0 if none has been selected), discards

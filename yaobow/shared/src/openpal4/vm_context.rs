@@ -2341,7 +2341,7 @@ impl Pal4VmContext {
     }
 
     fn tick_object_camera(&mut self, delta_sec: f32) -> bool {
-        if !delta_sec.is_finite() || delta_sec <= 0. {
+        if !delta_sec.is_finite() || delta_sec < 0. {
             return false;
         }
         let Some(mut task) = self.object_camera.take() else {
@@ -2356,6 +2356,7 @@ impl Pal4VmContext {
         if !task.active.get() || !active || !task.owner.enabled() {
             if task.generation == Some(self.camera_run_generation) {
                 self.camera_run = None;
+                self.camera_queue = None;
             }
             self.restore_object_camera_collision(&task);
             return false;
@@ -2381,6 +2382,11 @@ impl Pal4VmContext {
             self.camera_data = Some(catalog);
         }
         self.replace_camera_run(Some(run));
+        self.camera_queue = Some(CameraQueue {
+            pending: Default::default(),
+            elapsed: 0.,
+            phase: CameraQueuePhase::Playing,
+        });
         task.generation = Some(self.camera_run_generation);
         task.input.set(true);
         {
@@ -2389,7 +2395,7 @@ impl Pal4VmContext {
             session.set_camera_collide_enabled(false);
         }
         self.object_camera = Some(task);
-        // Wait-mode 1 starts strictly after zero; interpolation starts next tick.
+        // The root starts at zero wait; only the next camera scan advances it.
         true
     }
 
@@ -3886,10 +3892,11 @@ mod tests {
                     .get_camera_data(&name)
                     .is_some()
             );
-            assert!(ctx.tick_object_camera(0.125));
+            ctx.finish_world_update(0., false);
             assert!(ctx.object_camera.as_ref().unwrap().auto_seek);
             assert!(ctx.session.borrow().camera_input_blocked());
             assert!(!ctx.session.borrow().camera_collide_enabled());
+            assert_eq!(ctx.camera_run.as_ref().unwrap().elapsed, 0.);
             assert!(!ctx.start_camera_run(&name));
             assert!(if circle {
                 ctx.start_camera_circle()
@@ -3910,7 +3917,7 @@ mod tests {
             }
             assert!(!ctx.camera_running());
             assert!(ctx.session.borrow().camera_input_blocked());
-            ctx.finish_world_update(0.125, false);
+            ctx.finish_world_update(0., false);
             assert!(!ctx.object_camera_running());
             assert!(!ctx.session.borrow().camera_input_blocked());
             assert_eq!(ctx.persistent_state().camera_mode(), Some(preset));
@@ -3935,7 +3942,13 @@ mod tests {
                 .borrow()
                 .set_camera_collide_enabled(!saved_collision);
             ctx.finish_world_update(10., false);
-            ctx.finish_world_update(0.125, false);
+            assert!(ctx.camera_run.is_none());
+            assert!(ctx.camera_running() && ctx.object_camera_running());
+            ctx.finish_world_update(0., false);
+            assert!(!ctx.camera_running());
+            assert!(ctx.object_camera_running());
+            assert!(ctx.session.borrow().camera_input_blocked());
+            ctx.finish_world_update(0., false);
             assert!(!ctx.object_camera_running());
             assert_eq!(
                 ctx.session.borrow().camera_collide_enabled(),
