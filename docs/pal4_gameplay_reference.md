@@ -4100,8 +4100,7 @@ Off-mesh actors and actors above/below the height tolerance are not carried.
 The original p7 controller can walk on the moving mesh and continue riding.
 `trans02` carries the leader from Y `286.368`, Z `-1494.8983` to
 Y `227.16798`, Z `-1704.6395`, matching the platform delta in all axes.
-Live camera-follow telemetry was not validated: PAL4 currently leaves the
-agent camera fields at their default zero values.
+This replay predates PAL4 camera telemetry in `/v1/state`.
 
 ### Manual linear puzzle platforms
 
@@ -5384,6 +5383,20 @@ Modes1-4 start from a zero look-at, then seek to the player only when that
 argument is true. The follow-mask setter runs afterward. Preset geometry,
 this target selection and follow-mask sequencing are now implemented.
 Selecting a preset does not cancel an in-flight camera-data task.
+
+For collision-enabled follow, the original keeps current and desired
+radii separately (`0x005e86a0`). While recovering, it advances the trial
+radius toward the desired radius by a rate times delta, rebuilds the
+probe geometry (`0x005e9640`), and checks four world-space segments
+(`0x005e9930`) before trying the secondary constraint (`0x005e9c20`).
+In a controlled native update, a current radius of 60 and a desired
+radius of 100 recover to approximately 70.69 in 0.1 seconds without a
+hit; a primary hit can reduce the radius to 45, and a secondary
+constraint can cap recovery at 55. The recovery path has a radius floor
+of 5. Yaobow's follow controller still uses a single ray and immediate
+clamping; its agent now exposes the live eye and target for comparing
+replays, but neither native recovery nor the four-segment geometry is
+implemented here.
 
 The Rust VM and p7 controller now share session-owned orbit settings rather
 than independent guessed offsets. Conversion to the controller's existing

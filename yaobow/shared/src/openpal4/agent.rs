@@ -904,6 +904,19 @@ impl OpenPAL4Director {
         };
 
         let leader_pos = app.leader_pos();
+        let (camera_eye, camera_target) = app.camera_transform().map_or_else(
+            || ([0.; 3], [0.; 3]),
+            |transform| {
+                let eye = transform.position();
+                let target = app.persistent_state().camera_target().unwrap_or_else(|| {
+                    // A restored transform need not have an authored aim point.
+                    let basis = transform.matrix();
+                    let back = Vec3::new(basis[0][2], basis[1][2], basis[2][2]);
+                    Vec3::sub(&eye, &Vec3::normalized(&back))
+                });
+                ([eye.x, eye.y, eye.z], [target.x, target.y, target.z])
+            },
+        );
         let party = app
             .party_snapshot()
             .into_iter()
@@ -962,6 +975,8 @@ impl OpenPAL4Director {
             inventory,
             world_map_open: app.session().world_map_open(),
             menu_tab: app.session().menu_tab(),
+            camera_eye,
+            camera_target,
             ..Default::default()
         }
     }
