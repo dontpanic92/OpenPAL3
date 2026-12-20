@@ -1432,7 +1432,22 @@ fn switch(wait_target: bool) -> ObjectSwitch {
         wait_target,
         remaining: 1,
         phase: SwitchPhase::Idle,
+        handle_clip: None,
     }
+}
+
+#[test]
+fn linked_switch_starts_handle_after_script_retires_and_clock_advances() {
+    let mut switch = switch(true);
+    assert!(switch.start().is_some());
+    assert_eq!(switch.advance(0.125, false, false), None);
+    assert_eq!(switch.advance(0.125, false, false), None);
+    assert_eq!(switch.advance(0., false, false), None);
+    assert_eq!(
+        switch.advance(0.125, false, false),
+        Some(SwitchEvent::PlayHandle)
+    );
+    assert_eq!(switch.advance(0., true, false), None);
 }
 
 #[test]
@@ -1442,15 +1457,19 @@ fn linked_switch_orders_animation_delay_and_optional_target_wait() {
         switch.delay = 0.25;
         assert_eq!(switch.start().as_deref(), Some("callback"));
         assert!(switch.start().is_none());
-        assert!(!switch.advance(10., true, false));
-        assert!(!switch.advance(0.1, false, false));
-        assert!(!switch.advance(f32::NAN, false, false));
-        assert!(!switch.advance(-1., false, false));
-        assert!(!switch.advance(0.25, false, false));
-        assert!(!switch.advance(0.01, false, false));
+        switch.phase = SwitchPhase::Animation(0.);
+        assert_eq!(switch.advance(10., true, false), None);
+        assert_eq!(switch.advance(0.1, false, false), None);
+        assert_eq!(switch.advance(f32::NAN, false, false), None);
+        assert_eq!(switch.advance(-1., false, false), None);
+        assert_eq!(switch.advance(0.25, false, false), None);
+        assert_eq!(switch.advance(0.01, false, false), None);
         assert_eq!(switch.phase, SwitchPhase::LinkReady);
-        assert!(switch.advance(0., false, false));
-        assert!(!switch.advance(1., false, true));
+        assert_eq!(
+            switch.advance(0., false, false),
+            Some(SwitchEvent::TouchTarget)
+        );
+        assert_eq!(switch.advance(1., false, true), None);
         assert_eq!(
             switch.phase,
             if wait {
@@ -1459,7 +1478,7 @@ fn linked_switch_orders_animation_delay_and_optional_target_wait() {
                 SwitchPhase::Idle
             }
         );
-        assert!(!switch.advance(0.1, false, false));
+        assert_eq!(switch.advance(0.1, false, false), None);
         assert_eq!(switch.phase, SwitchPhase::Idle);
         assert!(switch.start().is_none());
     }
@@ -1468,24 +1487,28 @@ fn linked_switch_orders_animation_delay_and_optional_target_wait() {
 #[test]
 fn linked_switch_measures_authored_delay_from_group_clock() {
     let mut switch = switch(false);
-    assert!(switch.start().is_some());
-    assert!(!switch.advance(3.75, true, false));
-    assert!(!switch.advance(0.25, false, false));
+    switch.phase = SwitchPhase::Animation(0.);
+    assert_eq!(switch.advance(3.75, true, false), None);
+    assert_eq!(switch.advance(0.25, false, false), None);
     // At group time 4.3, the stored clock minus 4.0 exceeds the authored float.
-    assert!(!switch.advance(0.3, false, false));
-    assert!(switch.advance(0., false, false));
-    assert!(!switch.advance(0.3, false, false));
+    assert_eq!(switch.advance(0.3, false, false), None);
+    assert_eq!(
+        switch.advance(0., false, false),
+        Some(SwitchEvent::TouchTarget)
+    );
+    assert_eq!(switch.advance(0.3, false, false), None);
 }
 
 #[test]
 fn resetting_linked_switch_cancels_pending_activation_without_recharging_it() {
     let mut switch = switch(true);
-    assert!(switch.start().is_some());
+    switch.remaining = 0;
+    switch.phase = SwitchPhase::Animation(0.);
     switch.advance(0.1, false, false);
-    assert!(!switch.advance(1., false, false));
+    assert_eq!(switch.advance(1., false, false), None);
     assert_eq!(switch.phase, SwitchPhase::LinkReady);
     switch.cancel();
-    assert!(!switch.advance(1., false, false));
+    assert_eq!(switch.advance(1., false, false), None);
     assert!(!switch.available());
 }
 
@@ -1550,11 +1573,20 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
 
             let mut cursor = switch.borrow_mut();
             assert!(cursor.start().is_some());
-            assert!(!cursor.advance(4., false, false));
+            assert_eq!(cursor.advance(0., false, false), None);
+            assert_eq!(cursor.advance(0., false, false), None);
+            assert_eq!(
+                cursor.advance(1., false, false),
+                Some(SwitchEvent::PlayHandle)
+            );
+            assert_eq!(cursor.advance(3., false, false), None);
             let authored_delay = cursor.delay;
-            assert!(!cursor.advance(authored_delay, false, false));
-            assert!(cursor.advance(0., false, false));
-            assert!(!cursor.advance(0., false, true));
+            assert_eq!(cursor.advance(authored_delay, false, false), None);
+            assert_eq!(
+                cursor.advance(0., false, false),
+                Some(SwitchEvent::TouchTarget)
+            );
+            assert_eq!(cursor.advance(0., false, true), None);
 
             let entity = CoreEntity::create(entry.name.to_string().unwrap(), true);
             let component =
@@ -1600,12 +1632,13 @@ fn original_m07_switches_resolve_complete_motion_targets_and_physical_interactio
             assert!(scene.reset_object(&entity.name()));
             for _ in 0..2 {
                 assert!(
-                    !component
+                    component
                         .switch
                         .as_ref()
                         .unwrap()
                         .borrow_mut()
                         .advance(1., false, false)
+                        .is_none()
                 );
             }
         }

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::scripting::angelscript::{ScriptModule, ScriptVm};
 
 use super::{
+    asset_loader::Animation,
     flat_motion::{FlatMotion, FlatMotionProgress},
     object_component::Pal4ObjectComponent,
     platform_motion::{SequentialMotion, SequentialProgress},
@@ -1311,10 +1312,19 @@ impl Drop for ObjectMotion {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SwitchPhase {
     Idle,
+    ScriptStart,
+    ScriptRetire(f32),
+    ActionPending { clock: f32, finished_at: f32 },
     Animation(f32),
     Delay { clock: f32, finished_at: f32 },
     LinkReady,
     Target,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SwitchEvent {
+    PlayHandle,
+    TouchTarget,
 }
 
 pub(crate) struct ObjectLinks {
@@ -1486,6 +1496,7 @@ pub(crate) struct ObjectSwitch {
     wait_target: bool,
     remaining: i32,
     phase: SwitchPhase,
+    handle_clip: Option<Animation>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2031,6 +2042,7 @@ impl ObjectSwitch {
             wait_target,
             remaining: 1,
             phase: SwitchPhase::Idle,
+            handle_clip: None,
         }))
     }
 
@@ -2043,15 +2055,35 @@ impl ObjectSwitch {
             return None;
         }
         self.remaining -= 1;
-        self.phase = SwitchPhase::Animation(0.);
+        self.phase = SwitchPhase::ScriptStart;
         Some(self.script.clone())
     }
 
-    fn advance(&mut self, delta_sec: f32, animation_running: bool, target_running: bool) -> bool {
+    fn advance(
+        &mut self,
+        delta_sec: f32,
+        animation_running: bool,
+        target_running: bool,
+    ) -> Option<SwitchEvent> {
         if !delta_sec.is_finite() || delta_sec < 0. {
-            return false;
+            return None;
         }
         match &mut self.phase {
+            SwitchPhase::ScriptStart => self.phase = SwitchPhase::ScriptRetire(delta_sec),
+            SwitchPhase::ScriptRetire(clock) => {
+                let finished_at = *clock + delta_sec;
+                self.phase = SwitchPhase::ActionPending {
+                    clock: finished_at,
+                    finished_at,
+                };
+            }
+            SwitchPhase::ActionPending { clock, finished_at } => {
+                *clock += delta_sec;
+                if predecessor_delay_ready(*clock, *finished_at, 0.) {
+                    self.phase = SwitchPhase::Animation(*clock);
+                    return Some(SwitchEvent::PlayHandle);
+                }
+            }
             SwitchPhase::Animation(clock) => {
                 *clock += delta_sec;
                 if !animation_running {
@@ -2073,16 +2105,17 @@ impl ObjectSwitch {
                 } else {
                     SwitchPhase::Idle
                 };
-                return true;
+                return Some(SwitchEvent::TouchTarget);
             }
             SwitchPhase::Target if !target_running => self.phase = SwitchPhase::Idle,
             _ => {}
         }
-        false
+        None
     }
 
     pub(crate) fn cancel(&mut self) {
         self.phase = SwitchPhase::Idle;
+        self.handle_clip = None;
     }
 }
 
@@ -2308,15 +2341,18 @@ impl Pal4VmContext {
                 return None;
             }
         };
-        if !play_object_animation(entity, animation.keyframes, animation.events, false, true) {
+        if object_armature(entity).is_none() {
+            log::warn!("PAL4 switch '{}' has no armature", entity.name());
             return None;
         }
+        let callback = switch.start()?;
+        switch.handle_clip = Some(animation);
         log::debug!(
             "PAL4 switch started: {} -> {}",
             entity.name(),
             switch.target
         );
-        switch.start()
+        Some(callback)
     }
 
     pub(crate) fn tick_object_switches(&mut self, delta_sec: f32) {
@@ -2350,11 +2386,24 @@ impl Pal4VmContext {
                     });
             let animation_running = object_armature(&entity)
                 .is_some_and(|armature| armature.animation_state() == AnimationState::Playing);
-            if switch.advance(delta_sec, animation_running, target_running) {
-                let target = switch.target.clone();
-                drop(switch);
-                self.touch_object_motion(&target);
-                log::debug!("PAL4 switch activated: {} -> {}", entity.name(), target);
+            match switch.advance(delta_sec, animation_running, target_running) {
+                Some(SwitchEvent::PlayHandle) => {
+                    let Some(clip) = switch.handle_clip.take() else {
+                        log::warn!("PAL4 switch '{}' lost its handle clip", entity.name());
+                        switch.cancel();
+                        continue;
+                    };
+                    if !play_object_animation(&entity, clip.keyframes, clip.events, false, true) {
+                        switch.cancel();
+                    }
+                }
+                Some(SwitchEvent::TouchTarget) => {
+                    let target = switch.target.clone();
+                    drop(switch);
+                    self.touch_object_motion(&target);
+                    log::debug!("PAL4 switch activated: {} -> {}", entity.name(), target);
+                }
+                None => {}
             }
         }
     }
