@@ -9490,9 +9490,24 @@ interleaved sequence. Until it can be matched against the port, both
   handle release (`0x006392d0` → `0x00639a00`) only clears the handle
   fields; it does not stop the instance. Neither ordinary visibility
   removal (`0x0051c4f0`) nor the property reread slot `+0x74` is this
-  cleanup boundary. Yaobow replaces the entire scene-owned effect group
-  on map replacement; whether a native detached launcher tail survives
-  the rest of the map transition has not been verified.
+  cleanup boundary. On map load the native field effect singleton is
+  reinitialized at `0x00518d60`–`0x00518d67`, before GOB replacement at
+  `0x00518f90`. Initialization calls `0x0062f210` → `0x0062f260` →
+  `0x00630920` to release the initialized group's attached roots and
+  detached tails. The subsequent GOB cleanup cannot smooth-stop a handle
+  already cleared by this step. Yaobow likewise releases the scene-owned
+  roots on replacement rather than carrying launcher tails to the new map.
+- **Task 22 projectile EFT (not implemented):** The M17/1 and M17/3
+  cookie projectiles author 11 and 9 `H_168` movement effects respectively,
+  all with `CSTR_GOMTask_moveAndSelfRot_effect_time = -1`. This is separate
+  from the launcher-owned `H_167` gate and from stored GOB `H_168` hosts.
+  The task Start callback (`0x00595b10`) smooth-stops its prior handle if
+  live, passes the effect repeat field to the field group, and attaches
+  the new handle at local `(0,1,1)` to the moving projectile frame
+  (`0x00595cb8`–`0x00595d3b`). The running callback stops it on reaching
+  the duration **before** publishing the final transform
+  (`0x00595d8d`–`0x00595dde`). Task destruction also smooth-stops it
+  (`0x00595a4c`–`0x00595a6b`). Both builds have the same callbacks.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored

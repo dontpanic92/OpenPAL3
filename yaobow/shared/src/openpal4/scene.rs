@@ -4068,6 +4068,13 @@ mod tests {
             (launched_at.x, launched_at.y, launched_at.z),
             (position.x, position.y, position.z)
         );
+
+        assert!(group.player.borrow().has_tag(&other_tag));
+        drop(group);
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_167"));
+        drop(scene);
+        assert!(loader.released_effect_roots.borrow_mut().take("H_167"));
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_167"));
     }
 
     #[test]
