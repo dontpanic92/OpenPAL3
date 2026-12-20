@@ -4,6 +4,7 @@ use radiance::math::Vec3;
 
 pub(super) enum ReleasedEffectObject {
     ClumpColor([u8; 4]),
+    StraightAtlasElapsed(f32),
     Thunder { elapsed: f32, rows: Vec<[Vec3; 2]> },
 }
 

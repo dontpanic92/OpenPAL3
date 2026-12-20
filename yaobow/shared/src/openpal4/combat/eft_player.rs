@@ -2411,6 +2411,9 @@ impl EftCombatPlayer {
                     ReusableObject::Clump => ReleasedEffectObject::ClumpColor(
                         obj.cur_color.map(|channel| (channel * 255.0).round() as u8),
                     ),
+                    ReusableObject::StraightAtlas => {
+                        ReleasedEffectObject::StraightAtlasElapsed(obj.sequence.elapsed)
+                    }
                     ReusableObject::Thunder => ReleasedEffectObject::Thunder {
                         elapsed: obj.thunder_timer,
                         rows: std::mem::take(&mut obj.thunder_points),
@@ -2459,6 +2462,7 @@ impl EftCombatPlayer {
 
 enum ReusableObject {
     Clump,
+    StraightAtlas,
     Thunder,
 }
 
@@ -2469,6 +2473,9 @@ fn visit_reusable_objects(
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         match &def.kind {
             EftObjectKind::Clump(clump) if !clump.dummy => visit(obj, ReusableObject::Clump),
+            EftObjectKind::Strip(strip) if strip.straight_atlas.is_some() => {
+                visit(obj, ReusableObject::StraightAtlas);
+            }
             EftObjectKind::Thunder(_) => visit(obj, ReusableObject::Thunder),
             _ => {}
         }
@@ -2491,6 +2498,9 @@ fn restore_released_objects(inst: &mut ActiveEftInstance, root: ReleasedEffectRo
                 ReusableObject::Clump,
                 Some(ReleasedEffectObject::ClumpColor(_))
             ) | (
+                ReusableObject::StraightAtlas,
+                Some(ReleasedEffectObject::StraightAtlasElapsed(_))
+            ) | (
                 ReusableObject::Thunder,
                 Some(ReleasedEffectObject::Thunder { .. })
             )
@@ -2507,6 +2517,7 @@ fn restore_released_objects(inst: &mut ActiveEftInstance, root: ReleasedEffectRo
         .expect("cached object shape was checked")
     {
         ReleasedEffectObject::ClumpColor(color) => obj.cur_color = rgba_u8_to_f32(color),
+        ReleasedEffectObject::StraightAtlasElapsed(elapsed) => obj.sequence.elapsed = elapsed,
         ReleasedEffectObject::Thunder { elapsed, rows } => {
             obj.thunder_timer = elapsed;
             obj.thunder_points = rows;
@@ -14168,6 +14179,57 @@ mod tests {
         let tl = vertices.tex_coord(0).unwrap();
         let br = vertices.tex_coord(3).unwrap();
         assert_eq!([tl.x, tl.y, br.x, br.y], second);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original EFT and DDS assets; set PAL4_ASSET_ROOT"]
+    fn eft_released_straight_atlas_rewinds_its_cell_but_keeps_partial_time() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&directory)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let start = |player: &mut EftCombatPlayer, tag| {
+            assert!(player.play_looping_tagged(
+                tag,
+                "H_B06_X02.1",
+                origin,
+                origin,
+                &scene,
+                &loader
+            ));
+            let instance = player.active.last_mut().unwrap();
+            Rc::make_mut(&mut instance.effect).tasks.clear();
+            instance.task_clocks.clear();
+            instance
+                .effect
+                .objects
+                .iter()
+                .position(|def| matches!(&def.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()))
+                .unwrap()
+        };
+        let strip = start(&mut player, "atlas");
+        player.active[0].objects[strip].visible = true;
+        player.update(0.125);
+        player.update(0.0625);
+        let first = [0.0, 0.75, 0.25, 1.0];
+        let second = [0.25, 0.75, 0.5, 1.0];
+        assert_eq!(player.active[0].objects[strip].sequence.uv_rect(), second);
+        player.stop_tag("atlas");
+
+        let strip = start(&mut player, "reused");
+        let instance = &mut player.active[0];
+        assert_eq!(instance.objects[strip].sequence.uv_rect(), first);
+        instance.objects[strip].visible = true;
+        player.update(0.0625);
+        assert_eq!(player.active[0].objects[strip].sequence.uv_rect(), second);
     }
 
     #[test]

@@ -12347,7 +12347,11 @@ wrapping from right to left and upward through the rows. Unlike
 SequenceAnim, reset (`0x00618a60`) restores the first cell but retains
 partial elapsed time. An offline native update/reset probe and a
 combat mesh regression using the shipped EFT and DDS confirmed these
-behaviors. Live visual comparison remains open.
+behaviors. Like same-instance restart, named released-root reuse
+rewinds the cell but preserves the partial clock. The shipped
+`H_B06_X02.1` advances to cell one after a 62.5 ms update when the
+released root already had 62.5 ms accumulated. Live visual comparison
+remains open.
 
 Combat `RumpShahdowTask` now loads the original defaults (0.5 seconds,
 24 FPS, five copies) and preserves authored positive values without the
