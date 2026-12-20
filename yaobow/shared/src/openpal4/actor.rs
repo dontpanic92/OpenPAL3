@@ -349,6 +349,34 @@ impl Pal4ActorAnimationController {
         }
     }
 
+    pub(super) fn initialize_field_monster_animation(&self) {
+        let (clip, animation) = match self
+            .asset_loader
+            .load_field_monster_start_animation(&self.actor_name)
+        {
+            Ok(animation) => animation,
+            Err(error) => {
+                log::warn!(
+                    "Could not load initial PAL4 field monster animation for '{}': {error:#}",
+                    self.actor_name
+                );
+                return;
+            }
+        };
+        self.play_animation(
+            animation.keyframes,
+            animation.events,
+            Pal4ActorAnimationConfig::Looping,
+        );
+        self.field_idle_clip.set(field_idle_clip(&clip));
+        if self.field_idle_clip.get().is_some() {
+            self.current.replace(Pal4ActorAnimation::Idle);
+        }
+        self.armature
+            .inner::<ArmatureComponent>()
+            .publish_start_pose();
+    }
+
     /// Play a custom action by name (e.g. "C03"). Mirrors `play()` but
     /// loads the keyframes and AMF events for `act_name` instead of a
     /// hard-coded animation enum. Used by NPC scripts (`giNpcDoAction`
@@ -360,11 +388,7 @@ impl Pal4ActorAnimationController {
             Ok(anim) => {
                 self.play_animation(anim.keyframes, anim.events, config);
                 self.current.replace(Pal4ActorAnimation::Unknown);
-                self.field_idle_clip.set(
-                    ["C01", "Z01"]
-                        .into_iter()
-                        .find(|clip| clip.eq_ignore_ascii_case(act_name)),
-                );
+                self.field_idle_clip.set(field_idle_clip(act_name));
             }
             Err(e) => {
                 log::error!(
@@ -377,6 +401,12 @@ impl Pal4ActorAnimationController {
             }
         }
     }
+}
+
+fn field_idle_clip(name: &str) -> Option<&'static str> {
+    ["C01", "Z01"]
+        .into_iter()
+        .find(|clip| clip.eq_ignore_ascii_case(name))
 }
 
 /// Extension trait exposing `Pal4ActorAnimationController`'s formerly-IDL

@@ -764,6 +764,34 @@ impl AssetLoader {
         Ok(Animation { keyframes, events })
     }
 
+    pub(super) fn load_field_monster_start_animation(
+        &self,
+        actor_name: &str,
+    ) -> anyhow::Result<(String, Animation)> {
+        let folder = format!("/gamedata/PALActor/{actor_name}");
+        let table_path = format!("{folder}/{actor_name}.tab");
+        let table = self
+            .vfs
+            .read_to_end(&table_path)
+            .with_context(|| format!("opening actor animation table {table_path}"))?;
+        let table = String::from_utf8_lossy(&table);
+        let (alias, file) = table
+            .lines()
+            .find_map(|line| line.trim().strip_prefix('{'))
+            .and_then(|line| line.split_once('}'))
+            .and_then(|(entry, _)| entry.split_once('$'))
+            .context("missing initial actor animation table entry")?;
+        let (alias, file) = (alias.trim(), file.trim());
+        anyhow::ensure!(
+            !alias.is_empty() && !file.is_empty(),
+            "empty actor animation table entry"
+        );
+        let keyframes = load_anm(&self.vfs, &format!("{folder}/{file}"))?;
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let events = self.load_amf(actor_name, stem);
+        Ok((alias.to_owned(), Animation { keyframes, events }))
+    }
+
     /// Load a game-object animation (`<folder>/<act>.anm`).
     ///
     /// Unlike [`Self::load_animation`], which resolves against the

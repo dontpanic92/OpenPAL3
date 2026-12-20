@@ -15001,6 +15001,13 @@ missing `C01` lookup leaves the animator untouched, and the `Z01` fallback
 preserves its clock if already selected. The field-monster factory calls
 the `0x00430ab0` constructor (`0x004378bd`), which installs the `0x00843c84`
 animator table.
+The native animator loader selects the first entry in the model's `.tab`
+and publishes that clip at time zero (`0x006688b9`–`0x006688d8`).
+Of the 95 distinct models in extracted field-monster placements,
+80 list `Z01` first and 15 list `C01` first. Yaobow initializes this
+authored clip when loading a field monster so its attached effects follow
+the animated hook from initial map insertion, without waiting for a script
+show command.
 Yaobow preserves the selected idle on repeat fade-in. In both original builds,
 `0x00668ab0` initializes separate interpolation buffers for the old and
 new clips at time zero (`0x007b4670`) and sets the duration and remaining

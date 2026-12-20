@@ -244,6 +244,14 @@ impl ArmatureComponent {
         }
     }
 
+    /// Publish a newly installed detached clip at time zero without dispatching events.
+    pub fn publish_start_pose(&self) {
+        if !self.frame_driven && self.animation_tick() == 0. {
+            self.root_bone.update(0.);
+            self.publish_detached_pose();
+        }
+    }
+
     /// Set how many complete cycles a non-looping clip plays before
     /// stopping or holding at the end. Values `< 1` clamp to `1`.
     pub fn set_repeat_count(&self, count: u32) {

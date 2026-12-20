@@ -5725,7 +5725,10 @@ mod tests {
     fn stock_monster_fade_in_preserves_idle_and_blends_from_other_clips() {
         use super::{ActorBlend, Pal4Scene, object_armature};
         use crate::openpal4::{
-            actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
+            actor::{
+                IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig,
+                Pal4ActorAnimationController,
+            },
             comdef::IPal4ActorAnimationController,
             object_blend::tests::eft_fixture_loader,
             scene::TAG_MONSTER,
@@ -5750,11 +5753,13 @@ mod tests {
         let mut blends = Vec::new();
         let armature_handle = object_armature(&monster).unwrap();
         let armature = armature_handle.inner::<ArmatureComponent>();
-        assert_eq!(armature.animation_length(), 0.0);
-        let completion =
-            ActorBlend::schedule(&mut blends, &mut scene, monster.clone(), 1., true, false);
-        assert!(monster.visible());
-        assert!(!completion.get());
+        let controller = monster
+            .get_component(IPal4ActorAnimationController::uuid())
+            .and_then(|component| component.query_interface::<IPal4ActorAnimationController>())
+            .unwrap();
+        controller
+            .inner::<Pal4ActorAnimationController>()
+            .initialize_field_monster_animation();
         assert!(armature.animation_looping());
         let expected_length = idle
             .keyframes
@@ -5779,10 +5784,6 @@ mod tests {
         assert_eq!(armature.animation_length(), expected_length);
         assert_eq!(armature.animation_tick(), tick);
 
-        let controller = monster
-            .get_component(IPal4ActorAnimationController::uuid())
-            .and_then(|component| component.query_interface::<IPal4ActorAnimationController>())
-            .unwrap();
         let component = armature_handle.query_interface::<IComponent>().unwrap();
         let walking = loader.load_animation("466", "C02").unwrap();
         let bones = armature.bones();

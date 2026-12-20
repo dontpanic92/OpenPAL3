@@ -1313,6 +1313,11 @@ impl Pal4SceneLoader {
                 entity.set_visible(visible);
                 entity.set_enabled(visible);
                 entity.add_tag(TAG_MONSTER);
+                if let Some(controller) = actor_animation_controller(&entity) {
+                    controller
+                        .inner::<Pal4ActorAnimationController>()
+                        .initialize_field_monster_animation();
+                }
                 let home = Vec3::from(mst.position);
                 entity
                     .transform()
@@ -4348,6 +4353,7 @@ mod tests {
     #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
     fn stock_field_monster_bottom_effect_starts_on_insert_and_retires_per_owner() {
         use super::super::combat::presentation::find_eft_socket;
+        use radiance::components::mesh::skinned_mesh::ArmatureComponent;
 
         let mut scene = stage_stock_field_actors("M09", "1");
         let first = scene.get_monster("cloud01").unwrap();
@@ -4356,6 +4362,19 @@ mod tests {
         let first_tag = actor_bottom_effect_tag(&first);
         let second_tag = actor_bottom_effect_tag(&second);
         let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let armature = object_armature(&first).unwrap();
+        let armature = armature.inner::<ArmatureComponent>();
+        let length = group
+            .loader
+            .load_animation("491", "Z01")
+            .unwrap()
+            .keyframes
+            .iter()
+            .filter_map(|track| track.last().map(|frame| frame.timestamp))
+            .fold(0., f32::max);
+        assert!(length > 0.);
+        assert_eq!(armature.animation_length(), length);
+        assert_eq!(armature.animation_tick(), 0.);
         let frame = |tag: &str| *group.player.borrow().tag_root_frame(tag).unwrap().floats();
         let expected = || {
             *hook
@@ -4368,6 +4387,15 @@ mod tests {
         let initial = frame(&first_tag);
         assert_eq!(initial, expected());
         assert_ne!(initial, frame(&second_tag));
+        object_armature(&first)
+            .unwrap()
+            .query_interface::<IComponent>()
+            .unwrap()
+            .on_updating(0.125);
+        first.update_world_transform(&Transform::new());
+        assert_eq!(armature.animation_tick(), 0.125);
+        assert_eq!(frame(&first_tag), expected());
+        assert_ne!(frame(&first_tag), initial);
         for _ in 0..180 {
             scene.tick_field_effects(1. / 30., &mut |_| {});
         }
