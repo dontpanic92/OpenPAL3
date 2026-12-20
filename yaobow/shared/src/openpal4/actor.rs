@@ -47,7 +47,7 @@ pub struct Pal4ActorAnimationController {
     animation_config: RefCell<Pal4ActorAnimationConfig>,
 
     current: RefCell<Pal4ActorAnimation>,
-    field_idle_clip: Cell<Option<&'static str>>,
+    field_monster_clip: Cell<Option<&'static str>>,
     default_keyframes: RefCell<Vec<Vec<AnimKeyFrame>>>,
     default_events: RefCell<Vec<AnimationEvent>>,
     weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
@@ -71,7 +71,7 @@ impl Pal4ActorAnimationController {
             armature: armature.clone(),
             animation_config: RefCell::new(Pal4ActorAnimationConfig::OneTime),
             current: RefCell::new(Pal4ActorAnimation::Unknown),
-            field_idle_clip: Cell::new(None),
+            field_monster_clip: Cell::new(None),
             default_keyframes: RefCell::new(Vec::new()),
             default_events: RefCell::new(Vec::new()),
             weapon_entities: RefCell::new(Vec::new()),
@@ -184,7 +184,7 @@ impl Pal4ActorAnimationController {
             self.armature.set_hold_end(false);
             self.armature.stop();
         }
-        self.field_idle_clip.set(None);
+        self.field_monster_clip.set(None);
         self.animation_config.replace(config);
         if blend {
             self.armature
@@ -320,11 +320,24 @@ impl Pal4ActorAnimationController {
     }
 
     pub(super) fn start_field_monster_idle(&self, blend: bool) {
-        let current = self.field_idle_clip.get();
-        if !blend && current.is_some() {
+        self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, blend);
+    }
+
+    pub(super) fn start_field_monster_run(&self) {
+        self.select_field_monster_clip(["Z02", "C03"], Pal4ActorAnimation::Run, false);
+    }
+
+    fn select_field_monster_clip(
+        &self,
+        clips: [&'static str; 2],
+        action: Pal4ActorAnimation,
+        blend: bool,
+    ) {
+        let current = self.field_monster_clip.get();
+        if !blend && current.is_some_and(|clip| clips.contains(&clip)) {
             return;
         }
-        for clip in ["C01", "Z01"] {
+        for clip in clips {
             if current == Some(clip) {
                 return;
             }
@@ -336,12 +349,18 @@ impl Pal4ActorAnimationController {
                         Pal4ActorAnimationConfig::Looping,
                         blend,
                     );
-                    self.current.replace(Pal4ActorAnimation::Idle);
-                    self.field_idle_clip.set(Some(clip));
+                    self.current.replace(action);
+                    self.field_monster_clip.set(Some(clip));
+                    if !blend {
+                        self.armature
+                            .inner::<ArmatureComponent>()
+                            .publish_start_pose();
+                    }
                     return;
                 }
-                Err(error) if clip == "Z01" => log::warn!(
-                    "Could not start field monster idle (C01 or Z01) for '{}': {error:#}",
+                Err(error) if clip == clips[1] => log::warn!(
+                    "Could not start field monster animation ({:?}) for '{}': {error:#}",
+                    clips,
                     self.actor_name
                 ),
                 Err(_) => {}
@@ -368,9 +387,12 @@ impl Pal4ActorAnimationController {
             animation.events,
             Pal4ActorAnimationConfig::Looping,
         );
-        self.field_idle_clip.set(field_idle_clip(&clip));
-        if self.field_idle_clip.get().is_some() {
+        let clip = field_monster_clip(&clip);
+        self.field_monster_clip.set(clip);
+        if matches!(clip, Some("C01" | "Z01")) {
             self.current.replace(Pal4ActorAnimation::Idle);
+        } else if clip.is_some() {
+            self.current.replace(Pal4ActorAnimation::Run);
         }
         self.armature
             .inner::<ArmatureComponent>()
@@ -388,7 +410,7 @@ impl Pal4ActorAnimationController {
             Ok(anim) => {
                 self.play_animation(anim.keyframes, anim.events, config);
                 self.current.replace(Pal4ActorAnimation::Unknown);
-                self.field_idle_clip.set(field_idle_clip(act_name));
+                self.field_monster_clip.set(field_monster_clip(act_name));
             }
             Err(e) => {
                 log::error!(
@@ -403,8 +425,8 @@ impl Pal4ActorAnimationController {
     }
 }
 
-fn field_idle_clip(name: &str) -> Option<&'static str> {
-    ["C01", "Z01"]
+fn field_monster_clip(name: &str) -> Option<&'static str> {
+    ["C01", "Z01", "Z02", "C03"]
         .into_iter()
         .find(|clip| clip.eq_ignore_ascii_case(name))
 }

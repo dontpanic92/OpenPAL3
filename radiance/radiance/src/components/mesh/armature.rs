@@ -247,6 +247,7 @@ impl ArmatureComponent {
     /// Publish a newly installed detached clip at time zero without dispatching events.
     pub fn publish_start_pose(&self) {
         if !self.frame_driven && self.animation_tick() == 0. {
+            self.event_manager.borrow_mut().reset();
             self.root_bone.update(0.);
             self.publish_detached_pose();
         }

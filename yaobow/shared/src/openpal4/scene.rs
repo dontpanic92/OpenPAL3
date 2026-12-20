@@ -2045,6 +2045,14 @@ impl Pal4Scene {
         }
     }
 
+    fn start_monster_run(actor: &ComRc<IEntity>) {
+        if let Some(controller) = actor_animation_controller(actor) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .start_field_monster_run();
+        }
+    }
+
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
         // Standalone save draws the field group without advancing it; Property draws its own.
         if session.menu_tab().is_some() {
@@ -2221,6 +2229,9 @@ impl Pal4Scene {
 
     pub fn stop_monster_pursuit(&mut self) {
         for m in &mut self.field_monsters {
+            if m.ai_state != FieldMonsterAiState::Idle {
+                Self::start_monster_idle(&m.entity, false);
+            }
             m.ai_state = FieldMonsterAiState::Idle;
             m.pursuit_suppressed = true;
         }
@@ -2248,6 +2259,7 @@ impl Pal4Scene {
                 self.stop_actor_bottom_effect(&entity);
             }
             super::combat::BattleOutcome::Fled => {
+                Self::start_monster_idle(&m.entity, false);
                 m.flee_cooldown_sec = 3.0;
             }
             _ => {}
@@ -2331,6 +2343,7 @@ impl Pal4Scene {
             {
                 if m.ai_state == FieldMonsterAiState::Idle {
                     newly_alerted.push((idx, cur_pos, m.alert_radius));
+                    Self::start_monster_run(&m.entity);
                 }
                 m.ai_state = FieldMonsterAiState::Chasing;
                 m.patrol_target = None;
@@ -2365,6 +2378,7 @@ impl Pal4Scene {
                         .borrow_mut()
                         .set_position(&m.home_position);
                     m.ai_state = FieldMonsterAiState::Idle;
+                    Self::start_monster_idle(&m.entity, false);
                 } else {
                     let step = (m.max_pursuit_speed * 0.7 * delta_sec).min(rdist);
                     let nx = rdx / rdist;
@@ -2449,6 +2463,7 @@ impl Pal4Scene {
                     ) {
                         other.ai_state = FieldMonsterAiState::Chasing;
                         other.patrol_target = None;
+                        Self::start_monster_run(&other.entity);
                     }
                 }
             }
@@ -4432,6 +4447,83 @@ mod tests {
         scene.apply_encounter_result("cloud01", super::super::combat::BattleOutcome::Victory);
         assert!(!group.player.borrow().has_tag(&first_tag));
         assert!(group.player.borrow().has_tag(&second_tag));
+    }
+
+    #[test]
+    #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
+    fn stock_field_monster_bottom_effect_follows_pursuit_and_return_without_restarting() {
+        use super::super::actor::Pal4ActorAnimation;
+        use super::super::combat::presentation::find_eft_socket;
+        use radiance::components::mesh::skinned_mesh::ArmatureComponent;
+
+        let mut scene = stage_stock_field_actors("M09", "1");
+        scene.set_script_monster_visible("cloud02", false, false);
+        let monster = scene.get_monster("cloud01").unwrap();
+        let home = monster.transform().borrow().position();
+        let state = scene
+            .field_monsters
+            .iter_mut()
+            .find(|m| m.name == "cloud01")
+            .unwrap();
+        state.alert_radius = 160.;
+        state.max_pursuit_speed = 80.;
+        let hook = find_eft_socket(&monster, "hook_ef_bottom").unwrap();
+        let tag = actor_bottom_effect_tag(&monster);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let controller = actor_animation_controller(&monster).unwrap();
+        let controller = controller.inner::<Pal4ActorAnimationController>();
+        let handle = object_armature(&monster).unwrap();
+        let armature = handle.inner::<ArmatureComponent>();
+        let component = handle.query_interface::<IComponent>().unwrap();
+        let sequence = scene.effect_playback_seq.get();
+        let assert_hook_frame = || {
+            monster.update_world_transform(&Transform::new());
+            let expected = *hook
+                .world_transform()
+                .translate_local(&Vec3::new(0., 1., 1.))
+                .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2)
+                .matrix();
+            let frames = group.player.borrow().tag_root_frames(&tag);
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].floats(), expected.floats());
+        };
+        let idle_length = armature.animation_length();
+        let running_length = group
+            .loader
+            .load_animation("491", "Z02")
+            .unwrap()
+            .keyframes
+            .iter()
+            .filter_map(|track| track.last().map(|frame| frame.timestamp))
+            .fold(0., f32::max);
+
+        let nearby = Vec3::add(&home, &Vec3::new(60., 0., 0.));
+        assert!(
+            scene
+                .update_field_monsters(0.125, nearby, None, true, None)
+                .is_none()
+        );
+        assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+        assert_eq!(armature.animation_length(), running_length);
+        component.on_updating(0.125);
+        assert_hook_frame();
+        assert!(
+            scene
+                .update_field_monsters(0.125, nearby, None, true, None)
+                .is_none()
+        );
+        assert_eq!(armature.animation_tick(), 0.125);
+
+        scene.update_field_monsters(1., nearby, None, false, None);
+        assert_eq!(controller.current(), Pal4ActorAnimation::Run);
+        assert_eq!(armature.animation_tick(), 0.125);
+        assert_hook_frame();
+        scene.update_field_monsters(0.125, nearby, None, false, None);
+        assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
+        assert_eq!(armature.animation_length(), idle_length);
+        assert_eq!(armature.animation_tick(), 0.);
+        assert_eq!(scene.effect_playback_seq.get(), sequence);
+        assert_hook_frame();
     }
 
     #[test]

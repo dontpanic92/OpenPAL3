@@ -15008,6 +15008,17 @@ Of the 95 distinct models in extracted field-monster placements,
 authored clip when loading a field monster so its attached effects follow
 the animated hook from initial map insertion, without waiting for a script
 show command.
+
+The native pursuit/return updates keep `Z02` or `C03` if either is
+already selected; otherwise they try `Z02`, then `C03`
+(`0x004330b7`–`0x00433108`, `0x004331fd`–`0x00433254`). Return
+settlement keeps either idle, or tries `C01`, then `Z01`
+(`0x00433182`–`0x004331eb`, `0x00433d75`–`0x00433dc6`). The direct
+selection publishes the new pose at time zero (`0x00668a4b`–`0x00668a82`).
+Yaobow applies those clip choices to its pursuit and return transitions
+without restarting the bottom EFT; this does not change field AI movement
+or reproduce native scheduling frame-for-frame.
+
 Yaobow preserves the selected idle on repeat fade-in. In both original builds,
 `0x00668ab0` initializes separate interpolation buffers for the old and
 new clips at time zero (`0x007b4670`) and sets the duration and remaining
