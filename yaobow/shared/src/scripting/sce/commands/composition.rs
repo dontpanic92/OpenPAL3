@@ -118,6 +118,24 @@ mod tests {
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_encampment_scene_and_ui_assets_exist() {
+        use mini_fs::StoreExt;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        for path in [
+            "SubGame/Encampment/Encamp_scene/Encamp_scene.lgt",
+            "SubGame/Encampment/Encamp_scene/Encamp_scene.pol",
+            "SubGame/Encampment/Encamp.rmk",
+            "SubGame/Encampment/Remark.tga",
+            "SubGame/Encampment/TurnTable.tga",
+            "SubGame/Encampment/Pointer.tga",
+            "SubGame/Encampment/EncampFlag/WZ07/WZ07.pol",
+        ] {
+            assert!(vfs.open(format!("/basedata/basedata/{path}")).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_composition_operands_resolve_to_native_items() {
         use common::store_ext::StoreExt2;
         use crate::openpal3::loaders::stats::StatsData;
