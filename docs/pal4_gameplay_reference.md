@@ -5730,7 +5730,11 @@ shot `003` covers the midpoint and endpoint. Mechanism camera admission
 remains restricted to the already verified mode-1 family.
 Unsupported formats, poles, rolled views and unknown targets retain the
 existing legacy fallback; that fallback is not claimed as native parity.
-Zero/invalid simulation deltas cannot advance a camera run, and completion
+At `0x005920e2`–`0x00592101`, retail stores the rounded float elapsed time
+but compares the still-unrounded x87 sum to the duration. Thus a shot can
+publish its endpoint without finishing in that scan. The next scan can
+finish it even with zero delta, using the stored elapsed; zero delta does
+not otherwise advance playback. Invalid deltas are ignored and completion
 clamps at the authored duration. No extra input lock is introduced here.
 
 Five focused regressions pass: named-property decoding and malformed/unsupported

@@ -2549,7 +2549,7 @@ impl Pal4VmContext {
         let Some(run) = self.camera_run.as_mut() else {
             return;
         };
-        let Some((position, look_at)) = run.advance(delta_sec) else {
+        let Some(((position, look_at), finished)) = run.advance(delta_sec) else {
             return;
         };
 
@@ -2565,7 +2565,7 @@ impl Pal4VmContext {
             .state_mut()
             .set_camera_target(Some(look_at));
 
-        if run.elapsed >= run.duration {
+        if finished {
             self.camera_run = None;
         }
     }
@@ -2730,13 +2730,26 @@ struct CameraRun {
 }
 
 impl CameraRun {
-    fn advance(&mut self, delta_sec: f32) -> Option<(Vec3, Vec3)> {
-        if !delta_sec.is_finite() || delta_sec <= 0. {
+    fn advance(&mut self, delta_sec: f32) -> Option<((Vec3, Vec3), bool)> {
+        if !delta_sec.is_finite() || delta_sec < 0. {
             return None;
         }
-        self.elapsed = (self.elapsed + delta_sec).min(self.duration);
+        // Retail compares the x87 sum before rounding it into the elapsed field.
+        let elapsed = f64::from(self.elapsed) + f64::from(delta_sec);
+        let finished = elapsed >= f64::from(self.duration);
+        if delta_sec == 0. && !finished {
+            return None;
+        }
+        self.elapsed = if finished {
+            self.duration
+        } else {
+            elapsed as f32
+        };
         if let Some(orbit) = &self.orbit {
-            return Some(orbit.pose((self.elapsed / self.duration).clamp(0., 1.)));
+            return Some((
+                orbit.pose((self.elapsed / self.duration).clamp(0., 1.)),
+                finished,
+            ));
         }
         let last = *self.waypoints.last()?;
         let position = if self.elapsed >= self.duration || self.total_length <= 0.0 {
@@ -2765,7 +2778,7 @@ impl CameraRun {
             }
             pos
         };
-        Some((position, self.look_at))
+        Some(((position, self.look_at), finished))
     }
 }
 
@@ -3979,13 +3992,50 @@ mod tests {
             duration: 4.,
             orbit: None,
         };
-        let (eye, target) = run.advance(2.).unwrap();
+        let ((eye, target), finished) = run.advance(2.).unwrap();
+        assert!(!finished);
         assert!(Vec3::sub(&eye, &Vec3::new(10., 0., 10.)).norm() < 0.0001);
         assert!(Vec3::sub(&target, &look_at).norm() < 0.0001);
         assert!(run.advance(0.).is_none());
         assert_eq!(run.elapsed, 2.);
-        assert!(Vec3::sub(&run.advance(2.).unwrap().0, &Vec3::new(10., 0., 30.)).norm() < 0.0001);
+        let ((eye, _), finished) = run.advance(2.).unwrap();
+        assert!(finished);
+        assert!(Vec3::sub(&eye, &Vec3::new(10., 0., 30.)).norm() < 0.0001);
         assert_eq!(run.elapsed, run.duration);
+    }
+
+    #[test]
+    fn camera_shot_completion_compares_elapsed_before_rounding() {
+        use super::{CameraOrbit, CameraRun, Vec3};
+        let look_at = Vec3::new(0., 0., 0.);
+        let mut run = CameraRun {
+            waypoints: Vec::new(),
+            segment_lengths: Vec::new(),
+            total_length: 0.,
+            look_at,
+            elapsed: 0.,
+            duration: 1.,
+            orbit: Some(
+                CameraOrbit::with_anchor(
+                    Vec3::new(0., 0., -10.),
+                    look_at,
+                    fileformats::pal4::cam::CameraOrbitTarget {
+                        look_at: [0.; 3],
+                        cached_eye: [0., 0., -20.],
+                        cached_look_at: [0.; 3],
+                        distance: 20.,
+                    },
+                    false,
+                )
+                .unwrap(),
+            ),
+        };
+        assert!(!run.advance(1.0_f32.next_down()).unwrap().1);
+        let ((eye, _), finished) = run.advance((1. - run.elapsed) * 0.75).unwrap();
+        assert_eq!(run.elapsed, run.duration);
+        assert!((eye.z + 20.).abs() < 0.0001);
+        assert!(!finished);
+        assert!(run.advance(0.).unwrap().1);
     }
 
     #[test]
@@ -4075,13 +4125,16 @@ mod tests {
                 assert!(run.advance(0.).is_none());
                 assert!(run.advance(f32::NAN).is_none());
                 assert_eq!(run.elapsed, 0.);
-                let halfway = run.advance(data.duration() / 2.).unwrap();
+                let (halfway, finished) = run.advance(data.duration() / 2.).unwrap();
+                assert!(!finished);
                 assert!(Vec3::sub(&halfway.0, &eye).norm() < 0.001);
                 assert!(run.elapsed < run.duration);
-                let endpoint = run.advance(data.duration() / 2.).unwrap();
+                let (endpoint, finished) = run.advance(data.duration() / 2.).unwrap();
+                assert!(finished);
                 assert_eq!(run.elapsed, run.duration);
                 assert!(Vec3::sub(&endpoint.1, &look_at).norm() < 0.001);
-                assert!(Vec3::sub(&run.advance(10.).unwrap().0, &endpoint.0).norm() < 0.001);
+                let ((eye, _), _) = run.advance(10.).unwrap();
+                assert!(Vec3::sub(&eye, &endpoint.0).norm() < 0.001);
             }
         }
     }
