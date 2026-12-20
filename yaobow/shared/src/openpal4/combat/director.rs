@@ -22,13 +22,18 @@ use radiance::{
     audio::{AudioEngine, AudioMemorySource, Codec},
     comdef::{IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::{InputEngine, Key},
+    radiance::UiManager,
 };
 
-use crate::openpal4::{
-    asset_loader::AssetLoader,
-    comdef::IPal4BattleDirectorImpl,
-    scene::Pal4Scene,
-    session::{Pal4Session, PendingBattleRequest},
+use crate::{
+    openpal4::{
+        asset_loader::AssetLoader,
+        comdef::IPal4BattleDirectorImpl,
+        native_dialog::{DialogKind, NativeDialogPresenter},
+        scene::Pal4Scene,
+        session::{Pal4Session, PendingBattleRequest},
+    },
+    ui::dialog_box::DialogBox,
 };
 
 use super::{
@@ -64,6 +69,47 @@ impl BattleEntry {
     }
 }
 
+struct AutomaticEntryPrompt {
+    ui: Rc<UiManager>,
+    dialog: DialogBox,
+    presenter: NativeDialogPresenter,
+    primed: bool,
+}
+
+impl AutomaticEntryPrompt {
+    fn new(loader: &AssetLoader, ui: Rc<UiManager>, text: &str) -> Option<Self> {
+        loader.dialog_artwork()?;
+        let presenter = NativeDialogPresenter::new(
+            loader,
+            DialogKind::Confirmation,
+            vec!["是".into(), "否".into()],
+            [0.4, 0.4],
+            0,
+        );
+        let mut dialog = DialogBox::new(ui.clone());
+        dialog.set_text_with_color(text, presenter.text_color(), false);
+        Some(Self {
+            ui,
+            dialog,
+            presenter,
+            primed: false,
+        })
+    }
+
+    fn render(&mut self, input: &dyn InputEngine, delta_sec: f32) -> Option<bool> {
+        let ui = self.ui.ui();
+        if !self.primed {
+            self.presenter.prime_input(ui, input);
+            self.primed = true;
+        }
+        match self.presenter.update(&self.dialog, ui, input, delta_sec) {
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => None,
+        }
+    }
+}
+
 impl BattleDirectorPhase {
     fn runs_battle_presentation(self) -> bool {
         matches!(self, Self::Fighting | Self::Ending)
@@ -85,6 +131,7 @@ pub struct Pal4BattleDirector {
     bgm_name: Option<String>,
     field_scene: Option<Rc<RefCell<Pal4Scene>>>,
     entry: Cell<BattleEntry>,
+    entry_prompt: RefCell<Option<AutomaticEntryPrompt>>,
     automatic_elapsed: Cell<f32>,
 
     sim: RefCell<BattleSimulation>,
@@ -183,6 +230,7 @@ impl Pal4BattleDirector {
             bgm_name,
             field_scene: None,
             entry: Cell::new(BattleEntry::Manual),
+            entry_prompt: RefCell::new(None),
             automatic_elapsed: Cell::new(0.0),
             sim: RefCell::new(sim),
             settlement: RefCell::new(None),
@@ -201,13 +249,33 @@ impl Pal4BattleDirector {
         }
     }
 
-    pub(crate) fn with_field_entry(mut self, field: Rc<RefCell<Pal4Scene>>) -> Self {
+    pub(crate) fn with_field_entry(
+        mut self,
+        field: Rc<RefCell<Pal4Scene>>,
+        ui: Option<Rc<UiManager>>,
+    ) -> Self {
         self.entry.set(BattleEntry::from_option(
             self.session.borrow().state().gameplay_setting(0),
             self.sim.borrow().config.force_manual_entry,
         ));
+        if self.entry.get() == BattleEntry::Ask
+            && let Some(ui) = ui
+        {
+            *self.entry_prompt.get_mut() = AutomaticEntryPrompt::new(
+                &self.loader,
+                ui,
+                Self::entry_prompt_text(self.sim.get_mut()),
+            );
+        }
         self.field_scene = Some(field);
         self
+    }
+
+    fn entry_prompt_text(sim: &BattleSimulation) -> &str {
+        sim.gameplay
+            .game_strings
+            .get(&110)
+            .map_or("是否自动战斗？", String::as_str)
     }
 
     pub fn sim(&self) -> std::cell::Ref<'_, BattleSimulation> {
@@ -769,6 +837,7 @@ impl Pal4BattleDirector {
     }
 
     fn enter_battle(&self) {
+        self.entry_prompt.borrow_mut().take();
         self.phase.set(BattleDirectorPhase::Fighting);
         if self.entry.get() == BattleEntry::Automatic {
             self.sim.borrow_mut().config.automatic_entry = true;
@@ -817,8 +886,9 @@ impl IDirectorImpl for Pal4BattleDirector {
                 let input = self.input.borrow();
                 if input.get_key_state(Key::Escape).pressed() {
                     self.entry.set(BattleEntry::Manual);
-                } else if input.get_key_state(Key::Enter).pressed()
-                    || input.get_key_state(Key::Space).pressed()
+                } else if self.entry_prompt.borrow().is_none()
+                    && (input.get_key_state(Key::Enter).pressed()
+                        || input.get_key_state(Key::Space).pressed())
                 {
                     self.entry.set(BattleEntry::Automatic);
                 }
@@ -1020,15 +1090,17 @@ impl IDirectorImpl for Pal4BattleDirector {
 }
 
 impl IUiLayerImpl for Pal4BattleDirector {
-    fn render(&self, ui: ComRc<IUiHost>, _dt: f32) {
+    fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
         if self.phase.get() == BattleDirectorPhase::AwaitingEntryChoice {
-            let sim = self.sim.borrow();
-            let text = sim
-                .gameplay
-                .game_strings
-                .get(&110)
-                .map_or("是否自动战斗？", String::as_str);
-            if let Some(automatic) = super::ui::render_automatic_entry_prompt(&ui, text) {
+            let choice = if let Some(prompt) = self.entry_prompt.borrow_mut().as_mut() {
+                prompt.render(&*self.input.borrow(), dt)
+            } else {
+                super::ui::render_automatic_entry_prompt(
+                    &ui,
+                    Self::entry_prompt_text(&self.sim.borrow()),
+                )
+            };
+            if let Some(automatic) = choice {
                 self.entry.set(if automatic {
                     BattleEntry::Automatic
                 } else {
@@ -1315,7 +1387,7 @@ mod tests {
                 ComRc::from_object(ReturnDirector),
                 request,
             )
-            .with_field_entry(field.clone());
+            .with_field_entry(field.clone(), None);
 
             let random = loader.crt_random();
             let thunder_seed = 0x18d70e33;

@@ -11507,7 +11507,8 @@ setting, not autosave or the Quick Combat toggle. `BtnAuto1..3`
 (`0x00481680`) feed the choice at `0x00589f82..0x0058a04d`: On calls
 mode 1, Off calls mode 2, and Ask leaves the battle phase at zero and
 opens `GameString[110]` (the Automatic Battle confirmation) with
-`0x0058a370` as its callback. The message-box constructor assigns
+`0x0058a370` as its callback and the authored position `(0.4, 0.4)`
+(`0x00589fd1..0x00589fd9`). The message-box constructor assigns
 `BtYes = 1` (`0x004a9e01`) and `BtNo = 2` (`0x004a9f2a`);
 `0x004aa6e0` forwards that button ID to the callback. A separate startup
 override at battle `+0x1f5` selects mode 2 before consulting the setting.
@@ -11573,9 +11574,11 @@ field scene active before either choice starts combat; an explicit
 Ask and Automatic Battle run the frozen field draw path, while only
 ordinary entry pushes an arena and starts timed presentation actions.
 Automatic Battle uses the combat MT timeout and Fourth grade without
-changing the manual Quick Combat or in-battle auto switches. Its prompt
-and HUD use Yaobow UI drawing, and the automatic action and settlement
-paths still need comparison against the native pipelines and layout.
+changing the manual Quick Combat or in-battle auto switches. Ask uses
+the native `CommonDialog.xml` presenter when artwork is available and
+a text-and-button fallback otherwise. The automatic action and
+settlement paths still need comparison against the native pipelines
+and layout.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap

@@ -1177,7 +1177,7 @@ impl IDirectorImpl for OpenPAL4Director {
             // Pause pre-combat adventure BGM so it never overlaps combat music
             // and can resume cleanly on battle exit (`pal4_dump.exe` `0x0050f792`).
             self.vm.borrow_mut().vm_context_mut().pause_bgm();
-            let (loader, scene_manager, input, audio, session) = {
+            let (loader, scene_manager, input, audio, session, ui) = {
                 let vm = self.vm.borrow();
                 let ctx = &vm.vm_context;
                 (
@@ -1186,6 +1186,7 @@ impl IDirectorImpl for OpenPAL4Director {
                     ctx.input.clone(),
                     ctx.audio_engine.clone(),
                     ctx.session_handle(),
+                    ctx.ui.clone(),
                 )
             };
             let return_director = ComRc::<radiance::comdef::IDirector>::from_self(self);
@@ -1198,7 +1199,7 @@ impl IDirectorImpl for OpenPAL4Director {
                 return_director,
                 request,
             )
-            .with_field_entry(self.scene.clone());
+            .with_field_entry(self.scene.clone(), Some(ui));
             return Some(ComRc::<radiance::comdef::IDirector>::from_object(battle));
         }
 
