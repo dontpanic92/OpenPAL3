@@ -4189,7 +4189,17 @@ does not write a snapped actor position. The attribute processor
 from the active support atomic's selected triangle. It updates the RGB-derived
 attribute only when two vertices agree on a value different from the current
 one. Separately, the majority of the original vertex alpha bytes selects
-another attribute; three distinct alpha values select the configured default.
+the field encounter's arena key; three distinct alpha values reset it to zero
+(`0x00420897`–`0x004208dd`, initialized at `0x0040bd80`). A support without
+prelight leaves both cached attributes unchanged. The ordinary and alternate
+field encounter paths pass the world name and cached alpha to the same arena
+resolver (`0x004346df`–`0x004346e6`, `0x005a874e`–`0x005a8755`). It tries
+raw alpha, alpha + 1, alpha - 1, then zero, truncating each probe to
+`100 * alpha / 255` before querying `Pal4db.CombatScene.FLOOR`
+(`0x0041f590`, `0x0041f700`). For example, M17 keys 20, 30 and 40 select
+M17B, M17C and M17D; the block name never participates. An empty lookup
+supplies `x`; OpenPAL4's existing arena loader falls back to M01 when the
+requested pack is absent. Scripted battles keep their explicit arena.
 The floor processor forces alpha to `255` for the RGB lookup
 (`0x00420829`–`0x00420862`, format `0x500`), then resolves the sound path at
 `0x00420960`. A missing key selects the empty path, not a generic step
@@ -4237,8 +4247,7 @@ both the actor and cached support color unchanged. The minimap consumes
 each accepted position in order, preserving intermediate exploration
 before drawing the crop at the final position. Advancing the timer
 once per frame would miss cases such as suction and thrust both
-submitting in the same update. The consumers of the separate alpha
-attribute remain unverified.
+submitting in the same update.
 
 The visual dispatch initializes a one-repeat root (`0x00424e1e`–`0x00424ec1`,
 `0x0062fcf0`). It copies the `hook_ef_bottom` world translation into the
@@ -4256,9 +4265,23 @@ Both block transition paths (`0x00519374`–`0x00519386`,
 for other values, and leave it alone when no row matches. For example,
 Q01/N01 disables it; Q01/Q01 and M17/2 enable it.
 
+Native climb ownership is installed by GOB type 4, not EVF class 4.
+Registration `0x005b64eb`–`0x005b64ff` binds the type to factory
+`0x0059a920`. Activation reads `PAL4_GameObject-climb-posXA/YA/ZA` and
+`posXB/YB/ZB` (`0x0059ab39`–`0x0059ac44`) and installs the embedded
+controller via `0x004260b0` (`0x0059ad73`). It waits for entry alignment,
+faces the segment and selects `C04` or `C05` (`0x00421e20`–`0x00421e90`),
+then snaps at the endpoint and releases ownership through `0x004260e0`
+(`0x00421f3e`–`0x00421fa0`). While it owns movement, the foot visual
+dispatcher is suppressed, independently of the obstacle timer reset.
+The 271 GOB files in the original `scenedata.cpk` contain no type-4
+record, also confirmed against the loose copies. There is no authored
+replay fixture for this controller in that corpus; Q01's scripted ladder
+exceptions do not establish native climb ownership.
+
 OpenPAL4 carries raw prelight with the winning support hit. It refreshes
-the cached RGB after ordinary movement accepts that support, without
-changing the floor height, ties, or platform handoff. The active leader's
+the cached RGB and arena alpha after ordinary movement accepts that support,
+without changing the floor height, ties, or platform handoff. The active leader's
 `FL` and `FR` markers play the cached sample through the Sound channel at
 the actor position, with reference and maximum distances of 300 and 600
 respectively. The two scripted position bindings also refresh the cached
@@ -4269,13 +4292,13 @@ position and actor rotation; only the markers play audio. The standalone effects
 their temporary scene geometry on completion. OpenPAL4 applies the authored
 scene switch to both visual dispatch paths, without affecting marker WAVs
 or the obstacle clock. The retail `setControlMode` command and the remaining
-native controller/climb guards are not wired. The alpha attribute is still
-unverified. Retail carry publishes the rider's new minimap position and calls
+native controller/climb guards are not wired. Retail carry publishes the
+rider's new minimap position and calls
 the same floor processor (`0x0059c682`–`0x0059c6c2`). The translation path
 does not reselect support before that call. The floor processor reuses the
 active movement selector (`+0x08`), not the separate rider latch (`+0x7c`)
 or a fresh ray at the carried position. OpenPAL4 publishes the transported
-position to the minimap and preserves the cached sound until the next
+position to the minimap and preserves the cached sound and alpha until the next
 accepted floor selection.
 
 The Q01/Q01 crossing fixture uses adjacent triangles with world centroids

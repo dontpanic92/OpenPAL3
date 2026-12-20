@@ -409,15 +409,17 @@ impl CombatCatalog {
         Ok(catalog)
     }
 
-    /// Resolves `(WORLD, FLOOR)` combat scene matching `pal4_dump.exe`
-    /// `0x41f590`: tries `floor`, then `floor + 1`, then `floor - 1`, then `0`.
-    pub fn resolve_combat_scene(&self, world: &str, floor: i32) -> Option<&str> {
+    /// Retail probes the winning triangle's raw alpha, alpha + 1, alpha - 1,
+    /// then zero. Each probe is converted to a truncated percentage first.
+    pub fn resolve_combat_scene(&self, world: &str, alpha: u8) -> Option<&str> {
         let key = world.to_ascii_uppercase();
-        self.combat_scenes
-            .get(&(key.clone(), floor))
-            .or_else(|| self.combat_scenes.get(&(key.clone(), floor + 1)))
-            .or_else(|| self.combat_scenes.get(&(key.clone(), floor - 1)))
-            .or_else(|| self.combat_scenes.get(&(key, 0)))
+        let alpha = i32::from(alpha);
+        [alpha, alpha + 1, alpha - 1, 0]
+            .into_iter()
+            .find_map(|probe| {
+                let floor = probe * 100 / 255;
+                self.combat_scenes.get(&(key.clone(), floor))
+            })
             .map(String::as_str)
     }
 
@@ -907,9 +909,31 @@ mod tests {
     }
 
     #[test]
+    fn field_arena_probes_neighbor_alpha_before_defaulting_to_zero() {
+        let mut catalog = CombatCatalog::default();
+        for (floor, scene) in [(0, "default"), (20, "upper")] {
+            catalog
+                .combat_scenes
+                .insert(("M17".into(), floor), scene.into());
+        }
+        assert_eq!(catalog.resolve_combat_scene("m17", 51), Some("upper"));
+        assert_eq!(catalog.resolve_combat_scene("M17", 50), Some("upper"));
+        assert_eq!(catalog.resolve_combat_scene("M17", 54), Some("upper"));
+        assert_eq!(catalog.resolve_combat_scene("M17", 55), Some("default"));
+        catalog
+            .combat_scenes
+            .insert(("M17".into(), 19), "lower".into());
+        assert_eq!(catalog.resolve_combat_scene("M17", 50), Some("lower"));
+        assert_eq!(catalog.resolve_combat_scene("missing", 51), None);
+    }
+
+    #[test]
     fn loads_real_pal4_combat_catalog_when_present() {
         let home = std::env::var("HOME").unwrap_or_default();
-        let cpk_path = PathBuf::from(home).join("data/PAL4/gamedata/database.cpk");
+        let root = std::env::var_os("PAL4_ASSET_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(home).join("data").join("PAL4"));
+        let cpk_path = root.join("gamedata").join("database.cpk");
         if !cpk_path.is_file() {
             return;
         }
@@ -968,6 +992,9 @@ mod tests {
             Some(m2500.wounded_sounds[0].as_str())
         );
         assert_eq!(catalog.resolve_combat_scene("M01", 0), Some("M01"));
+        assert_eq!(catalog.resolve_combat_scene("M17", 50), Some("M17B"));
+        assert_eq!(catalog.resolve_combat_scene("M17", 77), Some("M17C"));
+        assert_eq!(catalog.resolve_combat_scene("M17", 102), Some("M17D"));
         assert!(!catalog.translate("EASI_NONE").is_empty());
     }
 }

@@ -2068,11 +2068,17 @@ impl Pal4Scene {
         }
 
         let primary = &self.field_monsters[primary_idx];
-        let floor = self.block_name.trim().parse::<i32>().unwrap_or(0);
+        let alpha = self.game_context.as_ref().map_or(0, |context| {
+            context
+                .inner::<Pal4GameContext>()
+                .floor_surface
+                .borrow()
+                .arena_alpha()
+        });
         let combat_scene = combat_catalog
-            .and_then(|c| c.resolve_combat_scene(&self.scene_name, floor))
-            .map(str::to_string)
-            .unwrap_or_else(|| self.scene_name.clone());
+            .and_then(|c| c.resolve_combat_scene(&self.scene_name, alpha))
+            .unwrap_or("x")
+            .to_string();
         let mut monsters =
             assign_monster_formation_slots(&primary.monster_ids, &primary.monster_slots);
         monsters.extend(chained_monsters);

@@ -628,7 +628,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
     game.set_player_diameters([40.; 4]);
     game.floor_surface
         .borrow_mut()
-        .refresh(Some([u32::from_le_bytes([255, 204, 153, 255]); 3]));
+        .refresh(Some([u32::from_le_bytes([255, 204, 153, 51]); 3]));
     let floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
     floor
         .transform()
@@ -641,7 +641,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
         .unwrap();
     let mesh = mesh.inner::<StaticMeshComponent>();
     let vertices = mesh.get_geometries()[0].vertices.to_position_vec().len();
-    mesh.set_collision_prelight(&vec![u32::from_le_bytes([153, 51, 0, 255]); vertices]);
+    mesh.set_collision_prelight(&vec![u32::from_le_bytes([153, 51, 0, 102]); vertices]);
     scene
         .scene
         .collision_world()
@@ -685,8 +685,10 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
         }],
     );
     assert_eq!(game.floor_surface.borrow().sound(), Some("WF011"));
+    assert_eq!(game.floor_surface.borrow().arena_alpha(), 51);
     assert_eq!(game.movement_ground(0, position), Some(8.));
     assert_eq!(game.floor_surface.borrow().sound(), Some("WF013"));
+    assert_eq!(game.floor_surface.borrow().arena_alpha(), 102);
     for player in &scene.players[1..] {
         assert_eq!(
             player.transform().borrow().matrix().floats(),

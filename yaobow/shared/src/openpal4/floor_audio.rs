@@ -15,6 +15,7 @@ use super::{asset_loader::AssetLoader, combat::eft_player::effect_rotation_snaps
 #[derive(Default)]
 pub(super) struct FloorSurface {
     rgb: Option<[u8; 3]>,
+    arena_alpha: u8,
 }
 
 impl FloorSurface {
@@ -31,6 +32,19 @@ impl FloorSurface {
         } else if b == c {
             self.rgb = Some(b);
         }
+
+        let [a, b, c] = prelight.map(|color| color.to_le_bytes()[3]);
+        self.arena_alpha = if a == b || a == c {
+            a
+        } else if b == c {
+            b
+        } else {
+            0
+        };
+    }
+
+    pub(super) fn arena_alpha(&self) -> u8 {
+        self.arena_alpha
     }
 
     pub(super) fn sound(&self) -> Option<&'static str> {
@@ -268,6 +282,23 @@ mod tests {
         assert_eq!(surface.sound(), Some("WF013"));
         surface.refresh(Some([near_a, near_a, a(255)]));
         assert_eq!(surface.sound(), None);
+    }
+
+    #[test]
+    fn arena_alpha_majority_is_independent_of_rgb_and_survives_missing_prelight() {
+        let mut surface = FloorSurface::default();
+        let a = u32::from_le_bytes([255, 204, 153, 0]);
+        let b = u32::from_le_bytes([153, 51, 0, 51]);
+        let c = u32::from_le_bytes([255, 255, 255, 51]);
+        assert_eq!(surface.arena_alpha(), 0);
+        surface.refresh(Some([a, b, c]));
+        assert_eq!(surface.arena_alpha(), 51);
+        assert_eq!(surface.sound(), None);
+        surface.refresh(None);
+        assert_eq!(surface.arena_alpha(), 51);
+        surface.refresh(Some([a, b, a | 102 << 24]));
+        assert_eq!(surface.arena_alpha(), 0);
+        assert_eq!(surface.sound(), Some("WF011"));
     }
 
     #[test]
