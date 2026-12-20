@@ -4771,10 +4771,14 @@ The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
   previous-contact flag, attempts to start the scene script only on entry,
   and sets the scan-stop flag on successful startup. Leaving clears the
   contact bit; it does not dispatch another script.
-- **Class 2** toggles actor state through a separate contact/exit pair
-  (`0x005a85a0`, `0x005a85c0`). Shipped examples include M03/1's
-  `leaping_area0`. It is not a script trigger; the affected actor state
-  and its gameplay consumers are not yet modeled.
+- **Class 2** uses a separate contact/exit pair (`0x005a85a0`, `0x005a85c0`).
+  Both call the player controller's `0x00422e30`: contact writes 0 to
+  the leap-controller field at `+0x80`; exit writes 1. When the
+  controller's `+0x70` field is clear, contact also projects an
+  actor-relative point through the active camera and sends
+  `show_jump_hint(true, point)` to the UI frame manager. Exit hides the
+  hint. Shipped examples include M03/1's `leaping_area0`. It is not a
+  script trigger; the leap controller and its hint are not yet modeled.
 
 OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1
 instead of a vertex-count filter and a segment at a fixed height. They scan
@@ -5416,6 +5420,19 @@ User-save hashes are unchanged; owned test slots are removed.
 The standalone M08 task11 lifecycle and native preset work is described in
 the following sections. Camera distance optimization and M14 task11-14
 compounds remain incomplete; floating motion/surface census is unchanged.
+
+Q05's `ev_Q05_Q05_6` and `ev_Q05_Q05_7` run `func1021` and `func1023`.
+Both load N06, reposition/turn the player, and call
+`giCameraSetMode(2, true)` (CSB system ordinal 80 at `0x0158` and `0x015c`,
+respectively). The N06 exits `func1022` and `func1024` select mode 0
+with following enabled for both the Q05 and Q05P branches. The native
+wrapper seeks to the player and enables their follow bit for the
+mode-2 call. N06 selects an authored indoor angle, not a world-space
+fixed camera; entering a block is not by itself a reason to suspend
+following. In a live OpenPAL4 replay, the Q05P entrance selected a 249.6-unit
+orbit whose target moved with the leader inside N06. The N06 exit returned
+to Q05P with a mode-0 orbit still following the leader. This checks
+ownership, not the native mode-0 player-frame yaw adjustment.
 
 ### Native preset geometry and durable gameplay orbits
 
