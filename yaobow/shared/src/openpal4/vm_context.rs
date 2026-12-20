@@ -261,7 +261,7 @@ impl ActorBlend {
     fn start(&mut self, scene: &mut Pal4Scene) {
         if self.visible {
             scene.set_actor_visible_with_removal(&self.entity, true);
-            Pal4Scene::start_monster_idle(&self.entity);
+            Pal4Scene::start_monster_idle(&self.entity, true);
         }
         self.publish_alpha(if self.visible { 0 } else { 255 });
     }
@@ -5722,12 +5722,18 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 actor model 466; set PAL4_ASSET_ROOT"]
-    fn stock_monster_show_and_fade_in_preserve_selected_idle() {
+    fn stock_monster_fade_in_preserves_idle_and_blends_from_other_clips() {
         use super::{ActorBlend, Pal4Scene, object_armature};
-        use crate::openpal4::{object_blend::tests::eft_fixture_loader, scene::TAG_MONSTER};
+        use crate::openpal4::{
+            actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
+            comdef::IPal4ActorAnimationController,
+            object_blend::tests::eft_fixture_loader,
+            scene::TAG_MONSTER,
+        };
         use radiance::{
             comdef::{IComponent, IEntityExt},
             components::mesh::skinned_mesh::ArmatureComponent,
+            math::Vec3,
         };
 
         let actors = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
@@ -5772,6 +5778,39 @@ mod tests {
         assert!(!completion.get());
         assert_eq!(armature.animation_length(), expected_length);
         assert_eq!(armature.animation_tick(), tick);
+
+        let controller = monster
+            .get_component(IPal4ActorAnimationController::uuid())
+            .and_then(|component| component.query_interface::<IPal4ActorAnimationController>())
+            .unwrap();
+        let component = armature_handle.query_interface::<IComponent>().unwrap();
+        let walking = loader.load_animation("466", "C02").unwrap();
+        let bones = armature.bones();
+        let (bone, from, to) = walking
+            .keyframes
+            .iter()
+            .zip(&idle.keyframes)
+            .zip(&bones)
+            .find_map(|((from, to), bone)| {
+                let (from, to) = (from.first()?.position, to.first()?.position);
+                (Vec3::sub(&to, &from).norm() > 0.01).then_some((bone, from, to))
+            })
+            .expect("stock walk and idle have different start poses");
+
+        for final_delta in [0.25, 0.375] {
+            controller.play_action("C02", Pal4ActorAnimationConfig::Looping);
+            component.on_updating(0.125);
+            ActorBlend::schedule(&mut blends, &mut scene, monster.clone(), 1., true, false);
+
+            for (delta, progress) in [(0.125, 0.), (0.125, 0.25), (final_delta, 1.)] {
+                component.on_updating(delta);
+                let expected = Vec3::lerp(&from, &to, progress);
+                assert!(Vec3::sub(&bone.transform().borrow().position(), &expected).norm() < 0.001);
+                assert_eq!(armature.animation_tick(), 0.);
+            }
+            component.on_updating(0.125);
+            assert_eq!(armature.animation_tick(), 0.125);
+        }
     }
 
     #[test]

@@ -60,6 +60,32 @@ pub(super) fn sample_frames(frames: &[AnimKeyFrame], time: f32) -> (usize, usize
     (from_index, next_index, pct)
 }
 
+pub(super) fn sample_pose(frames: &[AnimKeyFrame], time: f32) -> Option<AnimKeyFrame> {
+    let (from, to, weight) = sample_frames(frames, time);
+    frames
+        .get(from)
+        .map(|from| blend_pose(from, &frames[to], weight))
+}
+
+fn blend_pose(from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) -> AnimKeyFrame {
+    AnimKeyFrame {
+        rotation: Quaternion::slerp(&from.rotation, &to.rotation, weight),
+        position: Vec3::lerp(&from.position, &to.position, weight),
+        timestamp: from.timestamp,
+    }
+}
+
+fn publish_pose(entity: &ComRc<IEntity>, pose: &AnimKeyFrame, offset: Option<&Mat44>) {
+    let mut mat = pose.rotation.to_rotate_matrix();
+    if let Some(offset) = offset {
+        mat.multiply(offset);
+    }
+    mat[0][3] = pose.position.x;
+    mat[1][3] = pose.position.y;
+    mat[2][3] = pose.position.z;
+    entity.transform().borrow_mut().set_matrix(mat);
+}
+
 impl HAnimBoneProps {
     pub fn update(&mut self, entity: ComRc<IEntity>, delta_sec: f32) {
         // `clear_animation` installs an empty track, and some shipped
@@ -82,34 +108,25 @@ impl HAnimBoneProps {
             self.last_time = self.max_time;
         }
 
-        let (from_index, next_frame_index, pct) = sample_frames(&self.frames, self.last_time);
-
-        let rotation = Quaternion::slerp(
-            &self.frames[from_index].rotation,
-            &self.frames[next_frame_index].rotation,
-            pct,
-        );
-
-        let position = Vec3::lerp(
-            &self.frames[from_index].position,
-            &self.frames[next_frame_index].position,
-            pct,
-        );
-
-        let mut frame_mat = rotation.to_rotate_matrix();
-        if let Some(offset) = &self.local_rotation_offset {
-            frame_mat.multiply(offset);
+        if let Some(pose) = sample_pose(&self.frames, self.last_time) {
+            publish_pose(&entity, &pose, self.local_rotation_offset.as_ref());
         }
-        frame_mat[0][3] = position.x;
-        frame_mat[1][3] = position.y;
-        frame_mat[2][3] = position.z;
-
-        let b = entity.transform();
-        b.borrow_mut().set_matrix(frame_mat);
     }
 }
 
 impl HAnimBoneComponent {
+    pub(super) fn start_pose(&self) -> Option<AnimKeyFrame> {
+        sample_pose(&self.props.borrow().frames, 0.)
+    }
+
+    pub(super) fn publish_blended_pose(&self, from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) {
+        publish_pose(
+            &self.entity,
+            &blend_pose(from, to, weight),
+            self.props.borrow().local_rotation_offset.as_ref(),
+        );
+    }
+
     pub fn new(entity: ComRc<IEntity>, id: u32) -> Self {
         Self {
             entity,

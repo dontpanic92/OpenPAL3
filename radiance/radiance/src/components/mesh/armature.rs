@@ -15,9 +15,15 @@ use crate::{
 
 use super::{
     event::{AnimationEvent, AnimationEventManager},
-    hanim_bone::IHAnimBoneComponentExt,
+    hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt, sample_pose},
     skinned_mesh::{AnimKeyFrame, AnimationState},
 };
+
+struct StartPoseBlend {
+    duration: f32,
+    remaining: f32,
+    poses: Vec<(ComRc<IHAnimBoneComponent>, AnimKeyFrame, AnimKeyFrame)>,
+}
 
 pub struct ArmatureComponent {
     // Held so the armature owns a refcount on the entity it's attached to;
@@ -61,6 +67,7 @@ pub struct ArmatureComponent {
     skip_scene_pose: Cell<bool>,
     animation_tick: RefCell<f32>,
     event_manager: RefCell<AnimationEventManager>,
+    start_pose_blend: RefCell<Option<StartPoseBlend>>,
 }
 
 ComObject_ArmatureComponent!(super::ArmatureComponent);
@@ -87,6 +94,7 @@ impl ArmatureComponent {
             skip_scene_pose: Cell::new(false),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
+            start_pose_blend: RefCell::new(None),
         }
     }
 
@@ -112,6 +120,7 @@ impl ArmatureComponent {
             skip_scene_pose: Cell::new(false),
             animation_tick: RefCell::new(0.),
             event_manager: RefCell::new(AnimationEventManager::new()),
+            start_pose_blend: RefCell::new(None),
         }
     }
 
@@ -132,6 +141,7 @@ impl ArmatureComponent {
 
 impl IArmatureComponentImpl for ArmatureComponent {
     fn clear_animation(&self) {
+        self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::NoAnimation);
         for b in &self.bones {
             b.get_component(IHAnimBoneComponent::uuid())
@@ -159,6 +169,7 @@ impl IArmatureComponentImpl for ArmatureComponent {
     }
 
     fn stop(&self) {
+        self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::Stopped);
         self.reset_animation_state();
     }
@@ -167,6 +178,7 @@ impl IArmatureComponentImpl for ArmatureComponent {
 impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `set_animation`.
     pub fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
+        self.start_pose_blend.take();
         if keyframes.len() != self.bones.len() {
             log::debug!(
                 "ArmatureComponent::set_animation: track/bone count mismatch (tracks={}, bones={}); \
@@ -196,6 +208,40 @@ impl ArmatureComponent {
         self.animation_length.replace(animation_length);
         self.animation_repeat_count.replace(1);
         self.event_manager.borrow_mut().set_events(events);
+    }
+
+    /// Blend the two clips' start poses before advancing the destination clock.
+    /// Only detached skeletons with a prior pose can blend.
+    pub fn set_animation_with_start_pose_blend(
+        &self,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        events: Vec<AnimationEvent>,
+        duration: f32,
+    ) {
+        let poses = if !self.frame_driven && duration.is_finite() && duration > 0. {
+            self.bones
+                .iter()
+                .zip(&keyframes)
+                .filter_map(|(bone, track)| {
+                    let component = bone
+                        .get_component(IHAnimBoneComponent::uuid())?
+                        .query_interface::<IHAnimBoneComponent>()?;
+                    let from = component.inner::<HAnimBoneComponent>().start_pose()?;
+                    let to = sample_pose(track, 0.)?;
+                    Some((component, from, to))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        self.set_animation(keyframes, events);
+        if !poses.is_empty() {
+            self.start_pose_blend.replace(Some(StartPoseBlend {
+                duration,
+                remaining: duration,
+                poses,
+            }));
+        }
     }
 
     /// Set how many complete cycles a non-looping clip plays before
@@ -311,6 +357,34 @@ impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
 }
 
 impl ArmatureComponent {
+    fn publish_detached_pose(&self) {
+        self.root_bone.update_world_transform(&Transform::new());
+        for (bone, frame) in self.frame_mirrors.borrow().iter() {
+            let mat = bone.transform().borrow().matrix().clone();
+            frame.transform().borrow_mut().set_matrix(mat);
+        }
+    }
+
+    fn advance_start_pose_blend(&self, delta_sec: f32) -> bool {
+        let mut active = self.start_pose_blend.borrow_mut();
+        let Some(blend) = active.as_mut() else {
+            return false;
+        };
+        let weight = 1. - blend.remaining / blend.duration;
+        blend.remaining -= delta_sec;
+        if blend.remaining <= 0. {
+            *active = None;
+            self.root_bone.update(0.);
+        } else {
+            for (bone, from, to) in &blend.poses {
+                bone.inner::<HAnimBoneComponent>()
+                    .publish_blended_pose(from, to, weight);
+            }
+        }
+        self.publish_detached_pose();
+        true
+    }
+
     pub(crate) fn is_frame_driven(&self) -> bool {
         self.frame_driven
     }
@@ -335,6 +409,9 @@ impl ArmatureComponent {
                     .borrow()
                     .as_ref()
                     .map_or(1.0, |r| r.get());
+            if self.advance_start_pose_blend(delta_sec) {
+                return None;
+            }
             let new_tick = *self.animation_tick.borrow() + delta_sec;
             if new_tick > *self.animation_length.borrow() {
                 if *self.animation_looping.borrow() {
@@ -388,11 +465,7 @@ impl ArmatureComponent {
             // origin.
             if !self.frame_driven {
                 self.root_bone.update(delta_sec);
-                self.root_bone.update_world_transform(&Transform::new());
-                for (bone, frame) in self.frame_mirrors.borrow().iter() {
-                    let mat = bone.transform().borrow().matrix().clone();
-                    frame.transform().borrow_mut().set_matrix(mat);
-                }
+                self.publish_detached_pose();
                 return Some(delta_sec);
             }
         }

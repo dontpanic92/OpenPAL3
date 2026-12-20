@@ -11,7 +11,7 @@ use radiance::{
     },
     components::mesh::{
         event::AnimationEvent,
-        skinned_mesh::{AnimKeyFrame, AnimationState},
+        skinned_mesh::{AnimKeyFrame, AnimationState, ArmatureComponent},
     },
 };
 
@@ -47,6 +47,7 @@ pub struct Pal4ActorAnimationController {
     animation_config: RefCell<Pal4ActorAnimationConfig>,
 
     current: RefCell<Pal4ActorAnimation>,
+    field_idle_clip: Cell<Option<&'static str>>,
     default_keyframes: RefCell<Vec<Vec<AnimKeyFrame>>>,
     default_events: RefCell<Vec<AnimationEvent>>,
     weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
@@ -70,6 +71,7 @@ impl Pal4ActorAnimationController {
             armature: armature.clone(),
             animation_config: RefCell::new(Pal4ActorAnimationConfig::OneTime),
             current: RefCell::new(Pal4ActorAnimation::Unknown),
+            field_idle_clip: Cell::new(None),
             default_keyframes: RefCell::new(Vec::new()),
             default_events: RefCell::new(Vec::new()),
             weapon_entities: RefCell::new(Vec::new()),
@@ -164,12 +166,29 @@ impl Pal4ActorAnimationController {
         events: Vec<AnimationEvent>,
         config: Pal4ActorAnimationConfig,
     ) {
+        self.play_animation_with_blend(keyframes, events, config, false);
+    }
+
+    fn play_animation_with_blend(
+        &self,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        events: Vec<AnimationEvent>,
+        config: Pal4ActorAnimationConfig,
+        blend: bool,
+    ) {
         if self.combat_events.take().is_some() {
             self.armature.set_hold_end(false);
             self.armature.stop();
         }
+        self.field_idle_clip.set(None);
         self.animation_config.replace(config);
-        self.armature.set_animation(keyframes, events);
+        if blend {
+            self.armature
+                .inner::<ArmatureComponent>()
+                .set_animation_with_start_pose_blend(keyframes, events, 0.5);
+        } else {
+            self.armature.set_animation(keyframes, events);
+        }
 
         match config {
             Pal4ActorAnimationConfig::OneTime | Pal4ActorAnimationConfig::PauseOnHold => {
@@ -296,27 +315,33 @@ impl Pal4ActorAnimationController {
         self.current.borrow().clone()
     }
 
-    pub(super) fn start_field_monster_idle(&self) {
-        if self.current() == Pal4ActorAnimation::Idle {
+    pub(super) fn start_field_monster_idle(&self, blend: bool) {
+        let current = self.field_idle_clip.get();
+        if !blend && current.is_some() {
             return;
         }
-        let animation = self
-            .asset_loader
-            .load_animation(&self.actor_name, "C01")
-            .or_else(|_| self.asset_loader.load_animation(&self.actor_name, "Z01"));
-        match animation {
-            Ok(animation) => {
-                self.play_animation(
-                    animation.keyframes,
-                    animation.events,
-                    Pal4ActorAnimationConfig::Looping,
-                );
-                self.current.replace(Pal4ActorAnimation::Idle);
+        for clip in ["C01", "Z01"] {
+            if current == Some(clip) {
+                return;
             }
-            Err(error) => log::warn!(
-                "Could not start field monster idle (C01 or Z01) for '{}': {error:#}",
-                self.actor_name
-            ),
+            match self.asset_loader.load_animation(&self.actor_name, clip) {
+                Ok(animation) => {
+                    self.play_animation_with_blend(
+                        animation.keyframes,
+                        animation.events,
+                        Pal4ActorAnimationConfig::Looping,
+                        blend,
+                    );
+                    self.current.replace(Pal4ActorAnimation::Idle);
+                    self.field_idle_clip.set(Some(clip));
+                    return;
+                }
+                Err(error) if clip == "Z01" => log::warn!(
+                    "Could not start field monster idle (C01 or Z01) for '{}': {error:#}",
+                    self.actor_name
+                ),
+                Err(_) => {}
+            }
         }
     }
 
@@ -331,6 +356,11 @@ impl Pal4ActorAnimationController {
             Ok(anim) => {
                 self.play_animation(anim.keyframes, anim.events, config);
                 self.current.replace(Pal4ActorAnimation::Unknown);
+                self.field_idle_clip.set(
+                    ["C01", "Z01"]
+                        .into_iter()
+                        .find(|clip| clip.eq_ignore_ascii_case(act_name)),
+                );
             }
             Err(e) => {
                 log::error!(

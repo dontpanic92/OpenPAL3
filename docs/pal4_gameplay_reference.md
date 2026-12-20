@@ -15000,8 +15000,7 @@ the current clip. For model `466`, the missing `C01` lookup leaves the
 animator untouched, and the `Z01` fallback preserves its clock if already
 selected. The field-monster factory calls the `0x00438840` constructor
 (`0x0043c1df`), which installs the `0x00843da8` animator table.
-Yaobow preserves the selected idle on repeat fade-in but still switches
-directly when selecting a different clip. In both original builds,
+Yaobow preserves the selected idle on repeat fade-in. In both original builds,
 `0x00668ab0` initializes separate interpolation buffers for the old and
 new clips at time zero (`0x007b4670`) and sets the duration and remaining
 time to `0.5`. This is not a crossfade between two advancing clips:
@@ -15011,7 +15010,9 @@ The update blends the two fixed samples with destination weight
 (`0x006683ae`–`0x006683d3`). If the remainder is zero or negative, that
 same update publishes the destination at time zero and clears the
 transition (`0x006683e3`–`0x00668405`); it does not carry overshoot into
-the new clip.
+the new clip. Yaobow applies that transition to field monster fade-ins
+when a different animation is already loaded. Explicit show still
+selects the idle without a blend.
 
 The same actor table has a separate bottom-hook effect slot at actor
 `+0x53c`. On insertion, `0x0051c612` passes actor `+0x0c` and repeat `-1`
