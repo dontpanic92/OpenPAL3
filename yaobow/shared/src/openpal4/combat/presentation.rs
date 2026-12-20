@@ -5496,7 +5496,7 @@ fn bind_actor_playback_rate(entity: &ComRc<IEntity>, rate: &Rc<Cell<f32>>) {
 
 fn resolve_overview_camera(loader: &AssetLoader, ground_eft: &str, has_boss: bool) -> (Vec3, Vec3) {
     // Seed the scene view before the ground EFT's first camera update.
-    if let Some(effect) = loader.load_effect_script(ground_eft) {
+    if let Some((_, effect)) = loader.acquire_effect_script(ground_eft) {
         for obj in &effect.objects {
             if let fileformats::pal4::eft::EftObjectKind::Camera(cam) = &obj.kind {
                 let p = cam.position;

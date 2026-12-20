@@ -934,7 +934,6 @@ fn sample_weapon_trail(
 
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
 pub struct EftCombatPlayer {
-    cache: HashMap<String, Rc<EftEffect>>,
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
@@ -965,7 +964,6 @@ pub struct EftCombatPlayer {
 impl Default for EftCombatPlayer {
     fn default() -> Self {
         Self {
-            cache: HashMap::new(),
             hef_cache: HashMap::new(),
             clump_pool: HashMap::new(),
             rump_clump_pool: HashMap::new(),
@@ -1624,15 +1622,8 @@ impl EftCombatPlayer {
     ) -> bool {
         self.shared_random = Some(loader.crt_random());
         self.bias_random = Some(loader.eft_bias_random.clone());
-        let key = effect_name.to_ascii_uppercase();
-        let effect = match self.cache.entry(key.clone()) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let Some(effect) = loader.load_effect_script(effect_name) else {
-                    return false;
-                };
-                entry.insert(Rc::new(effect)).clone()
-            }
+        let Some((key, effect)) = loader.acquire_effect_script(effect_name) else {
+            return false;
         };
 
         let dx = target_pos.x - anchor_pos.x;
@@ -7662,7 +7653,7 @@ mod tests {
             ("LATER", &[("later", 0.0)]),
             ("BORN", &[("born", delta)]),
         ] {
-            player.cache.insert(name.into(), effect(messages));
+            loader.insert_effect_script_fixture(name, effect(messages));
         }
         let spawn = |player: &mut EftCombatPlayer, name, id| {
             assert!(player.play_amf_attachment(
@@ -10848,7 +10839,7 @@ mod tests {
                     .map(|_| (CoreEntity::create("cached clump".into(), true), false))
                     .collect(),
             );
-            player.cache.insert("INCOMPLETE".into(), Rc::new(effect));
+            loader.insert_effect_script_fixture("INCOMPLETE", Rc::new(effect));
             assert!(!player.play_amf_attachment(
                 slot,
                 Some(action),
@@ -10885,8 +10876,8 @@ mod tests {
                 objects: vec![cylinder()],
                 ..Default::default()
             };
-            player.cache.insert(
-                "COMPLETE".into(),
+            loader.insert_effect_script_fixture(
+                "COMPLETE",
                 Rc::new(EftEffect {
                     objects: vec![cylinder(), wrapper(Some(Box::new(child)))],
                     ..Default::default()
@@ -10922,7 +10913,7 @@ mod tests {
             .effect;
         Rc::make_mut(&mut effect).objects[0].kind = EftObjectKind::Thunder(Default::default());
         let mut player = EftCombatPlayer::new();
-        player.cache.insert("SAME".into(), effect);
+        loader.insert_effect_script_fixture("SAME", effect);
         let origin = Vec3::new_zeros();
         let slot = |action, index| AmfEftSlot {
             action: EftActionId(action),
@@ -13444,6 +13435,10 @@ mod tests {
         state.set(ScriptState::Missing);
         assert!(player.play_non_blocking("TX2", origin, origin, &scene, &loader));
         assert_eq!(player.active_count(), 2);
+        let next_battle = CoreScene::create();
+        let mut next_player = EftCombatPlayer::new();
+        assert!(next_player.play_non_blocking("TX2", origin, origin, &next_battle, &loader));
+        assert_eq!(next_player.active_count(), 1);
     }
 
     #[test]
@@ -13514,8 +13509,8 @@ mod tests {
         let key = "HY\\SJ\\SJ";
         assert!(loader.load_effect_clump_rel("HY\\missing\\SJ").is_none());
         assert!(loader.load_effect_clump_rel("HY\\SJ\\SJ.dff").is_none());
-        player.cache.insert(
-            "CLUMP".into(),
+        loader.insert_effect_script_fixture(
+            "CLUMP",
             Rc::new(EftEffect {
                 camera_start: 1.0,
                 objects: vec![EftObject {
@@ -16182,7 +16177,7 @@ mod tests {
             max_prt: 1,
             ..Default::default()
         });
-        player.cache.insert("FIXTURE".into(), effect);
+        loader.insert_effect_script_fixture("FIXTURE", effect);
         let socket = CoreEntity::create("fixture-socket".into(), true);
         socket
             .transform()

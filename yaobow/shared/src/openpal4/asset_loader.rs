@@ -12,7 +12,14 @@ use crosscom::ComRc;
 use fileformats::{
     binrw::BinRead,
     npc::NpcInfoFile,
-    pal4::{amf::AmdFile, cam::CameraDataFile, evf::EvfFile, gob::GobFile, ltmap::LtMapCfg},
+    pal4::{
+        amf::AmdFile,
+        cam::CameraDataFile,
+        eft::{EftEffect, EftFile},
+        evf::EvfFile,
+        gob::GobFile,
+        ltmap::LtMapCfg,
+    },
     rwbs::{clump::Clump, read_dff, uva::UvAnimDict},
 };
 use mini_fs::{MiniFs, StoreExt};
@@ -112,6 +119,7 @@ const ZJM_TRANS_UVA: &str = "/gamedata/ui/uiWorld/zjm/ZJM_trans.uva";
 pub struct AssetLoader {
     crt_random: Rc<super::random::Pal4CrtRandom>,
     pub(super) eft_bias_random: Rc<super::random::EftBiasRandom>,
+    effect_definitions: RefCell<HashMap<String, Rc<EftEffect>>>,
     pub(super) released_effect_roots: Rc<RefCell<super::effect_cache::ReleasedEffectRoots>>,
     combat_random: super::combat::rng::LiveCombatRandom,
     audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
@@ -169,6 +177,7 @@ impl AssetLoader {
         Rc::new(Self {
             crt_random: Rc::new(super::random::Pal4CrtRandom::new()),
             eft_bias_random: Rc::new(super::random::EftBiasRandom::new()),
+            effect_definitions: Default::default(),
             released_effect_roots: Default::default(),
             combat_random: super::combat::rng::LiveCombatRandom::new(),
             audio_mix: std::sync::Arc::new(crate::audio_mix::AudioMix::load()),
@@ -1160,10 +1169,29 @@ impl AssetLoader {
 
     /// Loads and decodes a PAL4 `.eft` effect script from
     /// `/gamedata/effect/Effect/script/<name>.eft`.
-    pub fn load_effect_script(
+    pub(super) fn acquire_effect_script(
         &self,
         effect_name: &str,
-    ) -> Option<fileformats::pal4::eft::EftEffect> {
+    ) -> Option<(String, Rc<EftEffect>)> {
+        let key = effect_name.to_ascii_uppercase();
+        if let Some(effect) = self.effect_definitions.borrow().get(&key).cloned() {
+            return Some((key, effect));
+        }
+        let effect = Rc::new(self.load_effect_script(effect_name)?);
+        self.effect_definitions
+            .borrow_mut()
+            .insert(key.clone(), effect.clone());
+        Some((key, effect))
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_effect_script_fixture(&self, key: &str, effect: Rc<EftEffect>) {
+        self.effect_definitions
+            .borrow_mut()
+            .insert(key.to_ascii_uppercase(), effect);
+    }
+
+    pub fn load_effect_script(&self, effect_name: &str) -> Option<EftEffect> {
         let name = eft_script_name(effect_name)?;
         let candidates = [
             format!("/gamedata/effect/Effect/script/{name}.eft"),
@@ -1183,7 +1211,7 @@ impl AssetLoader {
             log::warn!("Failed to read PAL4 effect {effect_name:?}: {err}");
             return None;
         }
-        match fileformats::pal4::eft::EftFile::read(&bytes) {
+        match EftFile::read(&bytes) {
             Ok(eft) => Some(eft.decode()),
             Err(err) => {
                 log::warn!("Failed to parse PAL4 effect {effect_name:?}: {err}");

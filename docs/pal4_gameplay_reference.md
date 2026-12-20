@@ -11481,7 +11481,11 @@ attached roots (`0x006309f8`) and then outstanding detach tails
 (`0x00630a70`) to the manager cache. Component unload and combat
 deactivation now retire both kinds immediately, without waiting for
 another object tick or returning already-idle roots twice. The native
-manager shutdown (`0x005b5549` → `0x006359b0`) separately clears the
+manager also owns the parsed definition tree at `+0x44` (`0x0062c147` →
+`0x0062e420`), so subsequent battles can use a successfully parsed
+definition without reopening its file. Yaobow scopes that tree to the
+shared asset loader rather than a single combat player.
+The native manager shutdown (`0x005b5549` → `0x006359b0`) separately clears the
 cache. The original's special cache reset entry (`0x00635880`) and its
 normal group exit are distinct. A native dispatch probe with two
 synthetic registered groups (cleanup leaves substituted) confirmed
