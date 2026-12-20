@@ -11574,9 +11574,12 @@ delay on the `QuickDead` child group. `ShowWoundedTask` invokes actor
 `cbAttackEffect` (`0x00564ce0` → `0x00556ef0`), whose child start hook
 applies damage (`0x00556f10` → `0x00556f20`). Yaobow now chooses the
 protector at action start, then runs the strike on the next action
-scan without starting arena presentation. Follow-ups, death handling
-and turn completion still resolve together with the strike rather than
-at their native task boundaries.
+scan without starting arena presentation. For a strike that knocks
+no one out and leaves combat ongoing, the child retires on the following
+scan and the actor's turn completes on the next one, when the rail can
+choose again (`0x005ec0ef..0x005ec129`, `0x00562d55..0x00562dc4`).
+Follow-up strikes and knockout handling still use the eager resolver
+rather than their native task boundaries.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw

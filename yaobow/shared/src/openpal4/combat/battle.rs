@@ -127,6 +127,21 @@ enum AutomaticAttackTarget {
     },
 }
 
+enum AutomaticAttack {
+    Strike {
+        actor: CombatantId,
+        target: AutomaticAttackTarget,
+    },
+    Retiring {
+        actor: CombatantId,
+        side: CombatSide,
+    },
+    EndAction {
+        actor: CombatantId,
+        side: CombatSide,
+    },
+}
+
 /// Deterministic PAL4 ATB battle simulation core.
 pub struct BattleSimulation {
     pub gameplay: Rc<GameplayCatalog>,
@@ -165,7 +180,7 @@ pub struct BattleSimulation {
     timed_actions: bool,
     pending_cast: Option<CastImpact>,
     pending_physical: Option<PendingPhysical>,
-    pending_automatic_attack: Option<(CombatantId, AutomaticAttackTarget)>,
+    pending_automatic_attack: Option<AutomaticAttack>,
     pending_item: Option<ItemImpact>,
 }
 
@@ -680,9 +695,23 @@ impl BattleSimulation {
         if !matches!(self.phase, BattlePhase::AtbRunning) {
             return events;
         }
-        if let Some((actor, target)) = self.pending_automatic_attack.take() {
-            self.resolve_automatic_attack(actor, target, &mut events);
-            return events;
+        match self.pending_automatic_attack.take() {
+            Some(AutomaticAttack::Strike { actor, target }) => {
+                self.resolve_automatic_attack(actor, target, &mut events);
+                return events;
+            }
+            Some(AutomaticAttack::Retiring { actor, side }) => {
+                // The child marks itself finished one scan before its parent continues.
+                self.pending_automatic_attack = Some(AutomaticAttack::EndAction { actor, side });
+                return events;
+            }
+            Some(AutomaticAttack::EndAction { actor, side }) => {
+                self.finish_turn(actor, side, &mut events);
+                if self.phase != BattlePhase::AtbRunning {
+                    return events;
+                }
+            }
+            None => {}
         }
         let automatic_rail = self.config.automatic_entry && !self.config.quick_combat;
         if self.has_pending_action() || (!automatic_rail && delta_ms <= 0.0) {
@@ -1531,7 +1560,10 @@ impl BattleSimulation {
             }
         };
         // QuickAttack starts inline; cbAttackEffect runs in the next child scan.
-        self.pending_automatic_attack = Some((attacker, target));
+        self.pending_automatic_attack = Some(AutomaticAttack::Strike {
+            actor: attacker,
+            target,
+        });
     }
 
     fn resolve_automatic_attack(
@@ -1568,7 +1600,18 @@ impl BattleSimulation {
                 log::warn!("PAL4 Automatic Battle strike failed: {err:#}");
             }
         }
-        self.finish_turn(actor, attacker.side, events);
+        if self.outcome() == BattleOutcome::Ongoing
+            && !events
+                .iter()
+                .any(|event| matches!(event, CombatEvent::CombatantDefeated { .. }))
+        {
+            self.pending_automatic_attack = Some(AutomaticAttack::Retiring {
+                actor,
+                side: attacker.side,
+            });
+        } else {
+            self.finish_turn(actor, attacker.side, events);
+        }
     }
 
     fn start_timed_physical(
@@ -4641,7 +4684,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_attack_checks_protect_before_the_next_child_scan() {
+    fn automatic_attack_checks_protect_at_start_and_holds_the_rail_until_completion() {
         let mut hero = make_combatant(0, CombatSide::Player, 30, 500, 20);
         hero.hp = 50;
         let guard = make_combatant(1, CombatSide::Player, 30, 500, 20);
@@ -4656,6 +4699,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        sim.combatant_mut(2).unwrap().atb_progress = 1.0;
         let events = sim
             .execute_command(2, CombatCommand::Attack { target: 0 })
             .unwrap();
@@ -4678,7 +4722,18 @@ mod tests {
         )));
         assert_eq!(sim.combatant(0).unwrap().hp, 50);
         assert_eq!(sim.combatant(1).unwrap().hp, 499);
-        assert!(!sim.has_pending_action());
+        sim.combatant_mut(0).unwrap().atb_progress = 1.0;
+        assert_eq!(sim.combatant(2).unwrap().atb_progress, 1.0);
+        assert!(sim.tick(0.0).is_empty());
+        assert_eq!(sim.combatant(2).unwrap().atb_progress, 1.0);
+        let events = sim.tick(0.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CombatEvent::TurnReady { actor: 0 }))
+        );
+        assert!(sim.combatant(2).unwrap().atb_progress < 0.1);
+        assert_eq!(sim.combatant(1).unwrap().hp, 499);
     }
 
     #[test]
