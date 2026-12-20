@@ -4911,6 +4911,8 @@ diameter (`0x004228b5`–`0x00422960`). Controlled execution with center
 `(100, 200, 300)` and local radius 40 produced lower and upper probe heights
 186 and 210. The initial static and class-0 segments still start at the lower
 probe. Collision correction does not change the integrated vertical step.
+OpenPAL4 uses the actor's current root transform for these probes, so a
+placement earlier in the same tick is visible before transform publication.
 
 Takeoff initializes `C06_1` and a trajectory with gravity 588. A controlled
 retail launch with range 100, height parameter 15 and a level endpoint

@@ -206,21 +206,22 @@ impl IComponentImpl for Pal4PartyController {
         let cy = entity.position_y();
         let cz = entity.position_z();
         let from = Vec3::new(cx, cy, cz);
-        let facing = {
-            let transform = entity.transform();
-            let transform = transform.borrow();
-            let matrix = transform.matrix();
-            Vec3::normalized(&Vec3::new(matrix[0][2], 0., matrix[2][2]))
-        };
         let field_dt = game.field_tick_delta(dt);
         let (leap, preview) = {
             let mut leap = game.leaps[leader].borrow_mut();
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            let matrix = transform.matrix();
+            let facing = Vec3::normalized(&Vec3::new(matrix[0][2], 0., matrix[2][2]));
+            // PartyRoot is identity; the live actor matrix includes placements
+            // made before the scene publishes its cached world transforms.
             let flight_center = if leap.in_flight() {
                 game.player_local_center(leader)
-                    .map(|center| Vec3::crossed_mat(&center, entity.world_transform().matrix()))
+                    .map(|center| Vec3::crossed_mat(&center, matrix))
             } else {
                 None
             };
+            drop(transform);
             let step = leap.step(
                 game,
                 leader,
@@ -485,6 +486,57 @@ mod tests {
             None,
         );
         (controller, animations, entities, game)
+    }
+
+    #[test]
+    fn airborne_probe_uses_a_same_tick_actor_placement() {
+        use super::super::{game_context::MovementEvfKind, leap::LeapInput};
+
+        let (controller, _, entities, game) = setup(0.);
+        let game = game.inner::<Pal4GameContext>();
+        game.set_player_local_centers([Some(Vec3::new(0., 100., 0.)); 4]);
+        game.attach_movement_evf(
+            0,
+            MovementEvfKind::Barrier,
+            vec![
+                Vec3::new(0., 94., -10.),
+                Vec3::new(0., 110., -10.),
+                Vec3::new(0., 110., 10.),
+                Vec3::new(0., 94., 10.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let actor = &entities[0];
+        actor.set_position(-100., 0., 0.);
+        actor.update_world_transform(&radiance::math::Transform::new());
+        let start = Vec3::new(-4., 0., 0.);
+        actor.set_position(start.x, start.y, start.z);
+        {
+            let mut leap = game.leaps[0].borrow_mut();
+            leap.override_enabled = true;
+            let facing = Vec3::new(1., 0., 0.);
+            leap.step(game, 0, start, facing, None, 0.05, LeapInput::Held, || {
+                false
+            });
+            assert!(matches!(
+                leap.step(
+                    game,
+                    0,
+                    start,
+                    facing,
+                    None,
+                    0.05,
+                    LeapInput::Release,
+                    || false
+                ),
+                LeapStep::Takeoff
+            ));
+        }
+
+        controller.lock_control(false);
+        controller.inner::<Pal4PartyController>().on_updating(0.05);
+        assert_eq!(actor.position_x(), start.x);
+        assert!((actor.position_y() - 13.28157).abs() < 0.0001);
     }
 
     #[test]
