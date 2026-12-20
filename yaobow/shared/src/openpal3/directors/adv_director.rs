@@ -352,6 +352,7 @@ impl AdventureDirector {
                 ghost_hunt: None,
                 encampment: None,
                 encampment_uploader: None,
+                row: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -483,6 +484,7 @@ impl AdventureDirector {
                 ghost_hunt: None,
                 encampment: None,
                 encampment_uploader: None,
+                row: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
             }),
@@ -804,6 +806,7 @@ impl IDirectorImpl for AdventureDirector {
         let mut props = self.props_mut();
         props.leave_ghost_hunt();
         props.leave_encampment();
+        props.leave_row();
         props.sce_vm.global_state_mut().stop_combat_travel_sounds();
     }
 }
@@ -828,6 +831,7 @@ struct AdventureDirectorProps {
     ghost_hunt: Option<GhostHuntArena>,
     encampment: Option<crate::openpal3::encampment::Encampment>,
     encampment_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
+    row: Option<crate::openpal3::row::RowArena>,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
     /// synthetic-input overlay backing `/v1/input/*`.
@@ -848,6 +852,25 @@ impl AdventureDirectorProps {
             arena.leave(&self.scene_manager);
         }
         self.sce_vm.state_mut().set_encampment_active(false);
+    }
+
+    fn leave_row(&mut self) {
+        if let Some(arena) = self.row.take() { arena.leave(&self.scene_manager); }
+        self.sce_vm.state_mut().set_row_active(false, 0);
+    }
+
+    fn update_row(&mut self) -> bool {
+        let Some(arena) = &self.row else { return false };
+        if !arena.owns_current_scene(&self.scene_manager) {
+            self.leave_row();
+            return false;
+        }
+        if self.input_engine.borrow().get_key_state(Key::Escape).pressed() {
+            let proc = self.sce_vm.state().row_proc().unwrap_or(0);
+            self.leave_row();
+            if proc > 0 { self.sce_vm.call_proc(proc as u32); }
+        }
+        true
     }
 
     fn update_encampment(&mut self, dt: f32) -> bool {
@@ -1907,6 +1930,10 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if self.update_row() {
+            self.sce_vm.update(delta_sec);
+            return None;
+        }
         if self.update_encampment(delta_sec) {
             return None;
         }
@@ -1921,6 +1948,15 @@ impl AdventureDirectorProps {
         }
         let was_loading = self.sce_vm.is_loading();
         self.sce_vm.update(delta_sec);
+        if let Some((id, proc)) = self.sce_vm.state_mut().take_row() {
+            match crate::openpal3::row::RowArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager, id) {
+                Ok(arena) => {
+                    self.row = Some(arena);
+                    self.sce_vm.state_mut().set_row_active(true, proc);
+                }
+                Err(error) => log::warn!("Cannot enter PAL3 Row: {error:#}"),
+            }
+        }
         if let Some(operand) = self.sce_vm.state_mut().take_encampment() {
             match crate::openpal3::encampment::Encampment::enter(
                 self.sce_vm.state().asset_mgr(), &self.scene_manager, operand,

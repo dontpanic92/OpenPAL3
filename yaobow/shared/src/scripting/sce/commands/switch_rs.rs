@@ -76,13 +76,15 @@ enum SwitchAction {
     Smelting,
     Deal,
     HockShop,
+    Row,
+    GhostHunt,
     Unsupported,
 }
 
 fn action(game: GameType, mode: i32) -> SwitchAction {
     if mode == 0 {
         SwitchAction::Adventure
-    } else if (game == GameType::PAL3 && mode == 4) || (game == GameType::PAL3A && mode == 3) {
+    } else if (game == GameType::PAL3 && mode == 4) || (game == GameType::PAL3A && matches!(mode, 3 | 4)) {
         SwitchAction::Menu
     } else if game == GameType::PAL3 && mode == 5 {
         SwitchAction::Sword
@@ -98,20 +100,24 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::GameOver
     } else if game.is_pal3_family() && mode == 13 {
         SwitchAction::WorldMap
-    } else if game == GameType::PAL3 && mode == 14 {
+    } else if game.is_pal3_family() && mode == 14 {
         SwitchAction::Loading
-    } else if game == GameType::PAL3 && mode == 1 {
+    } else if (game == GameType::PAL3 && mode == 1) || (game == GameType::PAL3A && (mode == 1 || (7..=12).contains(&mode) || mode == 16)) {
         SwitchAction::NoScreen
-    } else if game == GameType::PAL3 && mode == 6 {
+    } else if (game == GameType::PAL3 && mode == 6) || (game == GameType::PAL3A && mode == 5) {
         SwitchAction::Combat
+    } else if game == GameType::PAL3A && mode == 6 {
+        SwitchAction::GhostHunt
     } else if game == GameType::PAL3 && mode == 9 {
         SwitchAction::KillFlyer
     } else if game == GameType::PAL3 && mode == 3 {
         SwitchAction::Smelting
-    } else if game == GameType::PAL3 && mode == 2 {
+    } else if game.is_pal3_family() && mode == 2 {
         SwitchAction::Deal
     } else if game == GameType::PAL3 && mode == 7 {
         SwitchAction::HockShop
+    } else if game == GameType::PAL3 && mode == 12 {
+        SwitchAction::Row
     } else {
         SwitchAction::Unsupported
     }
@@ -147,7 +153,7 @@ impl SceCommandSwitchRs {
                 true
             }
             SwitchAction::NoScreen | SwitchAction::Combat => true,
-            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::KillFlyer | SwitchAction::Smelting | SwitchAction::Deal | SwitchAction::HockShop | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::KillFlyer | SwitchAction::Smelting | SwitchAction::Deal | SwitchAction::HockShop | SwitchAction::Row | SwitchAction::GhostHunt | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -182,6 +188,14 @@ impl SceCommand for SceCommandSwitchRs {
         if action(game, mode) == SwitchAction::Smelting { return true; }
         if action(game, mode) == SwitchAction::Deal { return true; }
         if action(game, mode) == SwitchAction::HockShop { return true; }
+        if action(game, mode) == SwitchAction::Row {
+            if !state.row_active() { state.request_row_screen(); }
+            return true;
+        }
+        if action(game, mode) == SwitchAction::GhostHunt {
+            state.request_ghost_hunt_entry();
+            return true;
+        }
         if action(game, mode) == SwitchAction::KillFlyer {
             if state.kill_flyer().is_none() { state.set_kill_flyer(true); }
             return true;
@@ -240,25 +254,28 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 8), SwitchAction::Appraisal);
         assert_eq!(action(GameType::PAL3, 11), SwitchAction::Skiing);
         assert_eq!(action(GameType::PAL3, 10), SwitchAction::Encampment);
-        assert_eq!(action(GameType::PAL3A, 10), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 10), SwitchAction::NoScreen);
         assert_eq!(action(GameType::PAL3, 14), SwitchAction::Loading);
-        assert_eq!(action(GameType::PAL3A, 14), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 14), SwitchAction::Loading);
         assert_eq!(action(GameType::PAL3, 1), SwitchAction::NoScreen);
-        assert_eq!(action(GameType::PAL3A, 1), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 1), SwitchAction::NoScreen);
         assert_eq!(action(GameType::PAL3, 6), SwitchAction::Combat);
-        assert_eq!(action(GameType::PAL3A, 6), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 6), SwitchAction::GhostHunt);
         assert_eq!(action(GameType::PAL3, 9), SwitchAction::KillFlyer);
-        assert_eq!(action(GameType::PAL3A, 9), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 9), SwitchAction::NoScreen);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Smelting);
         assert_eq!(action(GameType::PAL3, 2), SwitchAction::Deal);
-        assert_eq!(action(GameType::PAL3A, 2), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 2), SwitchAction::Deal);
         assert_eq!(action(GameType::PAL3, 7), SwitchAction::HockShop);
-        assert_eq!(action(GameType::PAL3A, 7), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3, 12), SwitchAction::Row);
+        assert_eq!(action(GameType::PAL3A, 12), SwitchAction::NoScreen);
+        assert_eq!(action(GameType::PAL3A, 7), SwitchAction::NoScreen);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
-        assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
-        assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Unsupported);
-        assert_eq!(action(GameType::PAL3A, 8), SwitchAction::Unsupported);
-        assert_eq!(action(GameType::PAL3A, 11), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Menu);
+        assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Combat);
+        assert_eq!(action(GameType::PAL3A, 8), SwitchAction::NoScreen);
+        assert_eq!(action(GameType::PAL3A, 11), SwitchAction::NoScreen);
+        assert_eq!(action(GameType::PAL3A, 16), SwitchAction::NoScreen);
         assert_eq!(action(GameType::PAL3A, 17), SwitchAction::Handbook);
         assert_eq!(action(GameType::PAL3, 17), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 15), SwitchAction::GameOver);

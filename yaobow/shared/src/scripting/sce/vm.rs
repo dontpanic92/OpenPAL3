@@ -1134,7 +1134,8 @@ impl SceProcContext {
                 // FadeInWhite
                 command!(self, SceCommandFadeInWhite)
             }
-            100 if !pal3a => Some(Box::new(SceCommandAssistantEntry::deal(data_read::string(self)))),
+            100 => Some(Box::new(SceCommandAssistantEntry::deal(data_read::string(self)))),
+            101 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
             102 => {
                 let operand = if access_local_var & 1 != 0 {
                     ScalarOperand::Variable(data_read::i16(self))
@@ -1143,12 +1144,15 @@ impl SceProcContext {
                 };
                 Some(Box::new(SceCommandSwitchRs(operand)))
             }
+            104 if pal3a => Some(Box::new(SceCommandNop::new())),
             104 => {
                 // APPR Entry (`0x437080`)
                 command!(self, SceCommandApprEntry)
             }
             105 if !pal3a => Some(Box::new(SceCommandKillFlyer::new())),
+            105 if pal3a => Some(Box::new(SceCommandNop::new())),
             103 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(7, data_read::i32(self)))),
+            103 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
             106 if pal3a => {
                 let _ = data_read::i32(self);
                 Some(Box::new(SceCommandNop::new()))
@@ -1157,10 +1161,12 @@ impl SceProcContext {
                 // ENCAMP_Entry
                 Some(Box::new(SceCommandEncampEntry::new(data_read::i32(self))))
             }
+            107 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
             107 => {
                 // SKEE_Entry (`0x436f40`)
                 command!(self, SceCommandSkeeEntry, after_proc_id: i32)
             }
+            108 if pal3a => { let _ = data_read::i16(self); Some(Box::new(SceCommandNop::new())) }
             108 => {
                 // Get Appr
                 command!(self, SceCommandGetAppr, var: i16)
@@ -1283,6 +1289,7 @@ impl SceProcContext {
                     x as f32, y as f32, z as f32,
                 ))))
             }
+            129 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
             129 => {
                 // SKEE_Entry alias (`0x436f40` registered at both 107 and 129)
                 command!(self, SceCommandSkeeEntry, after_proc_id: i32)
@@ -1372,6 +1379,7 @@ impl SceProcContext {
                 Some(Box::new(SceCommandSceneEffect::role(data_read::i32(self))))
             }
             146 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(3, data_read::i32(self)))),
+            146 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
             145 => {
                 // AverageLv
                 if pal3a {
@@ -1646,12 +1654,13 @@ mod assignment_tests {
     #[test]
     fn pal3a_native_stubs_consume_operands_without_blocking_or_loading() {
         let mut inst = vec![];
-        for (opcode, operands) in [(106, vec![7i32]), (111, vec![-1]), (127, vec![99, 1234])] {
+        for (opcode, operands) in [(101, vec![1i32]), (103, vec![23]), (104, vec![]), (105, vec![]), (106, vec![7]), (107, vec![9]), (108, vec![]), (111, vec![-1]), (127, vec![99, 1234]), (129, vec![8]), (146, vec![31])] {
             inst.extend_from_slice(&(opcode as u16).to_le_bytes());
             inst.extend_from_slice(&0u16.to_le_bytes());
             for operand in operands {
                 inst.extend_from_slice(&operand.to_le_bytes());
             }
+            if opcode == 108 { inst.extend_from_slice(&(-1i16).to_le_bytes()); }
         }
         inst.extend_from_slice(&156u16.to_le_bytes());
         inst.extend_from_slice(&0u16.to_le_bytes());
@@ -1666,7 +1675,7 @@ mod assignment_tests {
             )]),
         });
         let mut context = SceProcContext::new_from_id(sce, 1);
-        for _ in 0..3 {
+        for _ in 0..11 {
             let command = context.decode_next_cmd(true).unwrap();
             assert_eq!(command.debug(), "SceCommandNop");
             assert!(!command.blocks_script());
@@ -1772,7 +1781,7 @@ mod assignment_tests {
             proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "assistant".into() }],
             procs: HashMap::from([(1, SceProc { id: 1, name: "assistant".into(), local_vars: vec![], inst })]),
         });
-        let mut context = SceProcContext::new_from_id(sce, 1);
+        let mut context = SceProcContext::new_from_id(sce.clone(), 1);
         for expected in [
             "SceCommandAssistantEntry { mode: 2, operand: 0, path: Some(\"deal!\"), requested: false }",
             "SceCommandAssistantEntry { mode: 7, operand: 23, path: None, requested: false }",
@@ -1784,6 +1793,10 @@ mod assignment_tests {
         }
         assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandXjPic");
         assert!(context.proc_completed());
+        let mut pal3a = SceProcContext::new_from_id(sce, 1);
+        let command = pal3a.decode_next_cmd(true).unwrap();
+        assert_eq!(command.debug(), "SceCommandAssistantEntry { mode: 2, operand: 0, path: Some(\"deal!\"), requested: false }");
+        assert!(command.blocks_script());
     }
 
     #[test]
@@ -3592,13 +3605,12 @@ mod gameplay_tests {
         );
         assert!(boss.blocks_script());
         assert!(!boss.loads_scene());
-        for loader in [
-            Box::new(SceCommandLoadScene::new("q01".into(), "x".into())) as Box<dyn SceCommand>,
-            Box::new(SceCommandEntryRow::new(0, 1000)),
-        ] {
-            assert!(loader.blocks_script());
-            assert!(loader.loads_scene());
-        }
+        let loader = Box::new(SceCommandLoadScene::new("q01".into(), "x".into())) as Box<dyn SceCommand>;
+        assert!(loader.blocks_script());
+        assert!(loader.loads_scene());
+        let row = SceCommandEntryRow::new(0, 1000);
+        assert!(!row.blocks_script());
+        assert!(!row.loads_scene());
         assert_eq!(
             context.get_next_cmd().unwrap().debug(),
             "SceCommandAddMoney { amount: 25 }"

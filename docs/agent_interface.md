@@ -666,7 +666,7 @@ helper is a no-op. PAL3's button now handles the native scene/status gate and
 selects the native hidden Sword subpage when allowed. Native `wa002` plays on
 rejection and `wa001` on acceptance. The native notices are `Lang373`
 (`迷宫中不可使用`) in scene mode 2 and `Lang108` (`不可使用`) in Q14;
-downstream progression after that transition remains unimplemented.
+downstream progression is Tab; the native action index 11 maps to `0x09`.
 `SetBigMapElement` (125) now stores each world-map option and sets its runtime
 flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
 Native saves retain only each option's low byte; the runtime flags are not
@@ -690,9 +690,11 @@ existing handbook page; its native `UI/SubGame/JusticeBook` artwork is used,
 without exposing a PAL3A toolbar tab. PAL3 modes 8 and 11 route to the existing
 Appraisal and Skiing minigames (without queuing a script wait). Mode 13 opens
 the world map in both titles. PAL3 mode 10 opens Encampment without adding an
-opcode 106 script wait. Other native modes are still unsupported and
-reported explicitly.
-Native PAL3 mode 2 uses `UI/Assistant/Deal`; mode 3 uses
+opcode 106 script wait. PAL3 mode 12 is the Row minigame; PAL3A mode 12
+is a native null screen. PAL3A mode 2 is Deal, 4 returns to the menu root,
+5 is the combat-system screen, 6 requests Ghost Hunt, and 14 is the shipped
+loading screen. PAL3A modes 1, 7–12 and 16 return null in the native factory.
+Native PAL3/PAL3A mode 2 uses `UI/Assistant/Deal`; PAL3 mode 3 uses
 `UI/GameMainUI/Communal/Smelt_word.tga`; mode 7 owns the HockShop/Invest
 and Appraisal screens; mode 9 uses `SubGame/KillFlyer`. These do not yet
 all have standalone Rust screen routing. Native opcode 100 (`0x436c00`)
@@ -713,9 +715,11 @@ also implemented.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry
-until Escape. Deal opcode 100 uses a native string path (parameter type 3);
+until Escape. PAL3A opcode 100 also uses the native string path and waits on
+mode 2. Deal opcode 100 uses a native string path (parameter type 3);
 its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
-GBK. Full Deal data and gameplay, and smelting/HockShop gameplay, remain open.
+GBK. Remaining Deal dialogue/graphics and HockShop non-sale/investment
+children remain open.
 Deal now also exposes configured Equip/Prop rows and purchases at base price
 or a native 50–90% discount when invoked through the purchase helper.
 The host Deal and HockShop lists expose native half-price selling from
@@ -726,8 +730,8 @@ at their original rectangles; Escape closes this visual entry. Native recipe
 category 12 and item fields `0x308`/`0x30c` now enumerate owned input pairs;
 confirming consumes one of each and grants the output after 5 seconds.
 PAL3 `SwitchRS` mode 2 now shows the native Deal flag at
-`[360,136,428,168]`; Escape closes this visual entry. The dedicated opcode
-100 data setup and full Deal gameplay remain unimplemented.
+`[360,136,428,168]`; Escape closes this visual entry. PAL3A uses the same
+host Deal list when its direct flag asset is unavailable.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit
@@ -749,9 +753,13 @@ native `0xde5ce4`). Its downstream action is Tab: native action index 11
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.
-PAL3A's native `ENCAMP_Entry` (106), `Specify_Compos` (111), and `EntryRow`
-(127) handlers are stubs. Their operands are consumed for alignment, but they
-do not warn, block, load a scene, or call a procedure. PAL3 is different:
+PAL3A's native 101, HockShop 103, Appraisal 104/108, KillFlyer 105,
+`ENCAMP_Entry` 106, Skiing 107/129, `Specify_Compos` 111, `EntryRow` 127 and
+smelting 146 handlers are stubs. Their operands are consumed for alignment,
+but they do not warn, block, load a scene, or call a procedure. PAL3 is different:
+`EntryRow` selects native Row stage 1 or 3, stores its continuation procedure,
+and switches to mode 12 without blocking the script. The Rust path now enters
+the shipped Q17 Row model and invokes the continuation on explicit exit.
 `ENCAMP_Entry` stores operand `0xdba248`, switches to native screen 10, and
 queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
 (`Encamp_scene.lgt`, `Encamp.rmk` and flag POLs). Opcode 106 now loads the
@@ -773,6 +781,21 @@ rest and leave choices. Chat starts the configured script; rest checks the
 price, starts the enough/not-enough script, and after a native one-second wait
 restores party HP/MP (not Qi), subtracts the price and starts the after-rest script.
 This uses the host dialog UI rather than claiming native artwork parity.
+
+### Current PAL3 / PAL3A parity disposition
+
+The current Rust paths cover ordinary encounters and full-pose restoration,
+PAL3A combat artwork and shipped action/effect catalogs, PAL3/PAL3A Deal,
+PAL3 Row entry/exit and continuation, and the title-specific `SwitchRS`
+factory modes above. Remaining local screen work is bounded: PAL3 Row's
+full gameplay, HockShop Buy/MelonCutting/DealIn/Rest/Exhibit, PAL3A handbook
+record data, and Encampment's exact wheel/confirmation geometry. The combat
+ledger also retains the unverified scripted phase-4 handoff and unsupported
+synthetic resource/status profiles; the shipped action audit has no failures.
+Original Windows GPU/audio and extended story playthrough checks are separate
+in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
+`XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
+no-ops/fallbacks, not missing implementations.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

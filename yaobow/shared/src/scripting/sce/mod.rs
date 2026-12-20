@@ -229,6 +229,10 @@ pub struct SceState {
     composition_prompt: Option<String>,
     pending_encampment: Option<i32>,
     encampment_active: bool,
+    pending_row: Option<(i32, i32)>,
+    row_proc: Option<i32>,
+    row_active: bool,
+    row_stage: i32,
     switch_loading: bool,
     kill_flyer: Option<bool>,
     kill_flyer_cost: i32,
@@ -361,6 +365,10 @@ impl SceState {
             composition_prompt: None,
             pending_encampment: None,
             encampment_active: false,
+            pending_row: None,
+            row_proc: None,
+            row_active: false,
+            row_stage: 0,
             switch_loading: false,
             kill_flyer: None,
             kill_flyer_cost: 0,
@@ -631,6 +639,15 @@ impl SceState {
     pub(crate) fn encampment_pending(&self) -> bool { self.pending_encampment.is_some() }
     pub(crate) fn set_encampment_active(&mut self, active: bool) { self.encampment_active = active; }
     pub(crate) fn encampment_active(&self) -> bool { self.encampment_active }
+    pub(crate) fn request_row(&mut self, id: i32, proc: i32) {
+        if matches!(id, 0 | 1) { self.row_stage = id; }
+        self.pending_row = Some((self.row_stage, proc));
+    }
+    pub(crate) fn request_row_screen(&mut self) { self.pending_row = Some((self.row_stage, 0)); }
+    pub(crate) fn take_row(&mut self) -> Option<(i32, i32)> { self.pending_row.take() }
+    pub(crate) fn set_row_active(&mut self, active: bool, proc: i32) { self.row_active = active; self.row_proc = active.then_some(proc); }
+    pub(crate) fn row_active(&self) -> bool { self.row_active }
+    pub(crate) fn row_proc(&self) -> Option<i32> { self.row_proc }
 
     pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {
         self.chat_rest = Some(rest);

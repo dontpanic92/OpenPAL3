@@ -290,4 +290,13 @@ mod tests {
         assert!(config.equip.contains(&84104));
         assert!(found.len() >= 36);
     }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_deal_sec1_config_parses() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let config = DealConfig::load(&vfs, "DealScript/AnyShop/q01any.txt").unwrap();
+        assert!(!config.merchant_name.is_empty());
+        assert!(!config.equip.is_empty() || !config.prop.is_empty());
+    }
 }

@@ -147,9 +147,8 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if cache.is_none() {
             *cache = self.sprites.load_sprite("/basedata/basedata/UI/Assistant/Deal/FlagT.tga");
         }
-        let Some(flag) = cache.as_ref() else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        c.sprite(Some(flag), [360., 136., 428., 168.]);
+        if let Some(flag) = cache.as_ref() { c.sprite(Some(flag), [360., 136., 428., 168.]); }
         let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         for (index, item) in items.lines().take(8).enumerate() {

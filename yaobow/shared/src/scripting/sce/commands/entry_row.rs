@@ -3,50 +3,35 @@ use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
 
-use super::SceCommandLoadScene;
-
 #[derive(Debug, Clone)]
 pub struct SceCommandEntryRow {
-    loader: super::SceCommandLoadScene,
+    id: i32,
     proc_id: i32,
 }
 
 impl SceCommand for SceCommandEntryRow {
     fn blocks_script(&self) -> bool {
-        true
+        false
     }
 
     fn loads_scene(&self) -> bool {
-        true
+        false
     }
 
     fn update(
         &mut self,
-        scene_manager: ComRc<ISceneManager>,
-        ui: &Ui,
+        _: ComRc<ISceneManager>,
+        _: &Ui,
         state: &mut SceState,
-        delta_sec: f32,
+        _: f32,
     ) -> bool {
-        if !self.loader.update(scene_manager, ui, state, delta_sec) {
-            return false;
-        }
-        state.call_proc(self.proc_id as u32);
+        state.request_row(self.id, self.proc_id);
         true
     }
 }
 
 impl SceCommandEntryRow {
     pub fn new(id: i32, proc_id: i32) -> Self {
-        let loader = SceCommandLoadScene::new(
-            match id {
-                0 => "m04",
-                1 => "m05",
-                _ => panic!("explicit panic: unknown EntryRow id: {}", id),
-            }
-            .to_string(),
-            "1".to_string(),
-        );
-
-        Self { loader, proc_id }
+        Self { id, proc_id }
     }
 }
