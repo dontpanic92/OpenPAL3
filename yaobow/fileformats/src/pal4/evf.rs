@@ -45,7 +45,7 @@ impl EvfEvent {
     }
 
     pub fn is_script_segment_trigger(&self) -> bool {
-        !matches!(self.event_class, 3 | 4) && matches!(self.vertex_count, 4 | 8)
+        matches!(self.event_class, 0..=2) && matches!(self.vertex_count, 4 | 8)
     }
 
     pub fn camera_occluder(&self) -> anyhow::Result<Option<EvfCameraOccluder>> {
@@ -216,10 +216,15 @@ mod tests {
     }
 
     #[test]
-    fn camera_and_wall_bypass_volumes_do_not_qualify_as_script_triggers() {
-        for (event_class, vertex_count, expected) in
-            [(0u32, 4, true), (3, 4, false), (4, 4, false), (4, 8, false)]
-        {
+    fn movement_script_triggers_exclude_non_script_collision_classes() {
+        for (event_class, vertex_count, expected) in [
+            (0u32, 4, true),
+            (1, 8, true),
+            (2, 4, true),
+            (3, 4, false),
+            (4, 8, false),
+            (5, 8, false),
+        ] {
             let mut record = vec![0; 40 + vertex_count * 80 + 20];
             record[8..12].copy_from_slice(&event_class.to_le_bytes());
             record[36..40].copy_from_slice(&(vertex_count as u32).to_le_bytes());

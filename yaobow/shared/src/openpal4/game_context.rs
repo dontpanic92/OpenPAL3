@@ -401,6 +401,22 @@ impl IPal4GameContextImpl for Pal4GameContext {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_class_five_volumes_do_not_fire_on_movement() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::evf::EvfFile};
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let bytes = vfs.read_to_end("/gamedata/scenedata/M08/2/2.evf").unwrap();
+        let evf = EvfFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let mut skipped = Vec::new();
+        for event in evf.events.iter().filter(|event| event.event_class == 5) {
+            assert!(!event.is_script_segment_trigger());
+            skipped.push(event.name.to_string().unwrap());
+        }
+        assert_eq!(skipped, ["ctrl01", "ctrl02"]);
+    }
+
     use super::*;
     use crate::openpal4::platforms::tests::UnrenderedFactory;
     use crate::openpal4::session::Pal4Session;

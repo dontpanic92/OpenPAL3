@@ -879,7 +879,7 @@ impl Pal4SceneLoader {
         };
 
         // Script triggers carry the original EVF index. Wall bypass and
-        // camera-only volumes must not enter the scripted trigger registry.
+        // Camera-only and class-5 volumes do not enter the movement trigger registry.
         let world_com = scene.collision_world();
         let world = world_com.inner::<CollisionWorldComponent>();
         let game_context = Pal4GameContext::create(scene.clone());

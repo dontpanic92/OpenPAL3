@@ -4747,8 +4747,15 @@ the later `0x005fe8f0` stage, which can dispatch a callback
 (`0x005fea74`, `0x005feaee`) before grounding. The dispatcher
 (`0x00428e10`) only reaches that stage if neither earlier stage responded.
 Yaobow likewise skips EVF evaluation for a static wall response, including
-a glancing response that still allows movement. The other atomic lists and
-the behavior of ordinary scripted EVFs remain separate.
+a glancing response that still allows movement. The first list registers
+`*_intri.dff` atomics (`0x00518ac5`–`0x00518b20`); no such members were found
+in the surveyed retail PALWorld and scene packages, so OpenPAL4 does not
+add a speculative collision stage for them. The original EVF registration
+(`0x0051b43b`–`0x0051b47d`) skips class 5 entirely for movement collision.
+OpenPAL4 now also excludes it from passive movement triggers: crossing
+M08/2's `ctrl01` and `ctrl02` volumes must not invoke their callbacks
+through this path. This does not change GOB interaction or explicit script
+dispatch. Ordinary class 0–2 contact and callback lifecycle remain separate.
 With planar geometry results supplied to the original x86 routine, direct
 crossing and the follow-up hit both cancel the step, while a glancing
 `(12, 0, 20)` step resolves to `(6, 0, 20)` from 24 units off the wall.
