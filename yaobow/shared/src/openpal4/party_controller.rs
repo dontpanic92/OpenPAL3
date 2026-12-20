@@ -193,8 +193,9 @@ impl IComponentImpl for Pal4PartyController {
             return;
         };
         let game = self.game.inner::<Pal4GameContext>();
-        let slowed = game.scan_obstacle_slow(dt);
-        if self.locked.get()
+        let locked = self.locked.get();
+        let slowed = !locked && game.scan_obstacle_slow(dt);
+        if locked
             || self.game.menu_input_blocked()
             || self.input.key_pressed(38)
             || self.input.key_pressed(43)
@@ -513,12 +514,17 @@ mod tests {
 
         game.apply_obstacle_slow(10.);
         controller.lock_control(true);
-        controller.on_updating(0.3);
+        controller.on_updating(1.);
         assert_eq!((actor.position_x(), actor.position_z()), (slowed.x, slowed.z));
         controller.lock_control(false);
         controller.on_updating(0.2);
+        let resumed = actor.transform().borrow().position();
+        assert!(((resumed.x - slowed.x).hypot(resumed.z - slowed.z) - 13.592).abs() < 1e-4);
+        assert_eq!(animations[0].current_id(), ANIM_WALK);
+
+        controller.on_updating(0.2);
         let normal = actor.transform().borrow().position();
-        assert!(((normal.x - slowed.x).hypot(normal.z - slowed.z) - 40.).abs() < 1e-4);
+        assert!(((normal.x - resumed.x).hypot(normal.z - resumed.z) - 40.).abs() < 1e-4);
         assert_eq!(animations[0].current_id(), ANIM_RUN);
     }
 

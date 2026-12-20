@@ -8790,7 +8790,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   `169.9 * 0.4` (`0x00427dd0`, `0x00427ae6`, `0x00427bd5`), rather than
   locking movement. OpenPAL4 applies that speed to voluntary ground
   movement only, retaining the existing steering and acceleration. Its
-  status clock advances in the controller before voluntary movement gates.
+  status clock advances in the active controller before its later movement
+  gates. `giPlayerLock` clears the active flag (`0x004236bb`), so both
+  obstacle contact (`0x005a3fe7`) and the status clock (`0x00424369`) pause
+  without clearing the status.
   The retail field update dispatches GOBs at `0x00519930`, then the party
   update at `0x00519941` reaches the controller status scan (`0x00424423`).
   No type-3 entries were found in the 237 shipped obstacles; isolated
