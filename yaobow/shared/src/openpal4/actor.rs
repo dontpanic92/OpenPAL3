@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use radiance::{
@@ -35,6 +38,7 @@ pub struct Pal4ActorAnimationController {
     default_keyframes: RefCell<Vec<Vec<AnimKeyFrame>>>,
     default_events: RefCell<Vec<AnimationEvent>>,
     weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
+    weapon_visibility_revision: Rc<Cell<u64>>,
 }
 
 ComObject_Pal4ActorAnimationController!(super::Pal4ActorAnimationController);
@@ -54,6 +58,7 @@ impl Pal4ActorAnimationController {
             default_keyframes: RefCell::new(Vec::new()),
             default_events: RefCell::new(Vec::new()),
             weapon_entities: RefCell::new(Vec::new()),
+            weapon_visibility_revision: Rc::new(Cell::new(0)),
         });
 
         armature.add_animation_event_observer(
@@ -184,9 +189,21 @@ impl Pal4ActorAnimationController {
     }
 
     pub fn set_weapons_visible(&self, visible: bool) {
+        let mut changed = false;
         for weapon in self.weapon_entities.borrow().iter() {
-            weapon.set_visible(visible);
+            if weapon.visible() != visible {
+                weapon.set_visible(visible);
+                changed = true;
+            }
         }
+        if changed {
+            let revision = &self.weapon_visibility_revision;
+            revision.set(revision.get().wrapping_add(1));
+        }
+    }
+
+    pub(crate) fn weapon_visibility_revision(&self) -> Rc<Cell<u64>> {
+        self.weapon_visibility_revision.clone()
     }
 
     /// Inherent counterpart to the formerly-IDL `play`.

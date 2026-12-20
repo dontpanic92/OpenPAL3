@@ -11590,9 +11590,14 @@ authored alpha scaled by remaining sample life.
 
 The original weapon visibility toggle (`0x529fe0`) releases the equipped
 handles on hide and rebuilds them on show; it does not preserve stale
-history across the change. Yaobow resets history when the weapon is
-hidden at the presentation tick. Same-tick visibility transitions and
-live-original render comparison are not verified.
+history across the change. Emulation of the toggle with equipment
+operations substituted verified that repeated show/hide commands are
+no-ops, but hide followed immediately by show releases and rebuilds.
+Combat tracks real visibility transitions from animation events, so
+even a `wphide`/`wpshow` pair between two ribbon updates restarts the
+motion baseline. A shipped dual-ribbon weapon regression verifies both
+the same-tick reset and preservation on redundant `wpshow`.
+Live-original render comparison remains open.
 
 ### Combat particle drawing and alpha publication
 

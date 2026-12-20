@@ -38,7 +38,10 @@ use crate::{
         dff::{DffLoaderConfig, create_entity_from_dff_chunks},
     },
     openpal4::{
-        actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig},
+        actor::{
+            IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig,
+            Pal4ActorAnimationController,
+        },
         asset_loader::{AssetLoader, CombatPickAtomic},
         comdef::IPal4ActorAnimationController,
         gameplay::EquipmentType,
@@ -810,6 +813,9 @@ impl CombatPresentation {
             // `ArmatureComponent` in `loaders/dff.rs`).
             let mut ranged_weapon =
                 model_name == "106" || model_name == "107" || c.physical_atk_range == 1;
+            let anim = entity
+                .get_component(IPal4ActorAnimationController::uuid())
+                .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
             let mut weapon_entities = Vec::new();
             let mut weapon_effect_eft: Option<(&'static str, String)> = None;
             if let Some(weapon_id) = c.equipped_weapon {
@@ -852,6 +858,10 @@ impl CombatPresentation {
                         &equip.texture,
                     );
                     let pairs = weapon_blade_pairs(&weapon_entities);
+                    let visibility_revision = anim.as_ref().map(|ctrl| {
+                        ctrl.inner::<Pal4ActorAnimationController>()
+                            .weapon_visibility_revision()
+                    });
                     for hef in [
                         sim.gameplay.equipment_trail_ef1.get(&weapon_id),
                         sim.gameplay.equipment_trail_ef2.get(&weapon_id),
@@ -863,6 +873,7 @@ impl CombatPresentation {
                             hef,
                             &entity,
                             &pairs,
+                            visibility_revision.clone(),
                             &self.scene,
                             &self.loader,
                         );
@@ -899,9 +910,6 @@ impl CombatPresentation {
             bind_actor_playback_rate(&entity, &self.actor_playback_rate);
             self.scene.add_entity(entity.clone());
 
-            let anim = entity
-                .get_component(IPal4ActorAnimationController::uuid())
-                .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
             if let Some(ref ctrl) = anim {
                 if !weapon_entities.is_empty() {
                     ctrl.set_weapon_entities(weapon_entities);
@@ -4453,6 +4461,7 @@ mod tests {
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_equipped_weapon_trails_follow_published_blade_sockets() {
         use crate::openpal4::{gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader};
+        use radiance::comdef::IAnimationEventObserver;
 
         let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let vfs = packfs::init_virtual_fs(&data, None);
@@ -4494,9 +4503,20 @@ mod tests {
             );
             assert!(!weapons.is_empty(), "{id} {}", equip.model);
             let pairs = weapon_blade_pairs(&weapons);
+            let armature = ComRc::from_object(ArmatureComponent::new(
+                actor.clone(),
+                actor.clone(),
+                Vec::new(),
+            ));
+            let controller =
+                Pal4ActorAnimationController::create(id.to_string(), loader.clone(), armature);
+            controller.set_weapon_entities(weapons);
+            let revision = controller
+                .inner::<Pal4ActorAnimationController>()
+                .weapon_visibility_revision();
             scene.add_entity(actor.clone());
             assert_eq!(
-                player.attach_weapon_trails(hef, &actor, &pairs, &scene, &loader),
+                player.attach_weapon_trails(hef, &actor, &pairs, Some(revision), &scene, &loader),
                 !pairs.is_empty(),
                 "{id} {} {hef}",
                 equip.model
@@ -4504,13 +4524,16 @@ mod tests {
             attached += usize::from(!pairs.is_empty());
             paired += usize::from(pairs.len() == 2);
             if pairs.len() == 2 && visible_fixture.is_none() {
-                visible_fixture = Some((actor, pairs));
+                visible_fixture = Some((actor, pairs, controller));
             }
         }
         assert_eq!((attached, paired), (27, 8));
 
         scene.load();
-        let (actor, pairs) = visible_fixture.unwrap();
+        let (actor, pairs, controller) = visible_fixture.unwrap();
+        let events = controller
+            .query_interface::<IAnimationEventObserver>()
+            .unwrap();
         actor
             .inner::<CoreEntity>()
             .publish_animation_before_scene(0.0);
@@ -4539,12 +4562,10 @@ mod tests {
             2,
             "both pairs should produce ribbons from the newly published motion"
         );
-        player.update(1.0);
-        assert_eq!(visible_trails(), 0, "stationary history should expire");
-        for pair in &pairs {
-            pair.weapon.set_visible(false);
-        }
-        player.update(0.01);
+        events.on_animation_event("wpshow");
+        player.update(0.0);
+        assert_eq!(visible_trails(), 2, "redundant show preserves live history");
+        events.on_animation_event("wphide");
         actor
             .transform()
             .borrow_mut()
@@ -4552,15 +4573,24 @@ mod tests {
         actor
             .inner::<CoreEntity>()
             .publish_animation_before_scene(0.0);
-        for pair in &pairs {
-            pair.weapon.set_visible(true);
-        }
+        events.on_animation_event("wpshow");
         player.update(0.01);
         assert_eq!(
             visible_trails(),
             0,
-            "a re-shown weapon must not bridge its hidden poses"
+            "a same-tick hide/show must not bridge hidden poses"
         );
+        actor
+            .transform()
+            .borrow_mut()
+            .translate(&Vec3::new(10.0, 0.0, 0.0));
+        actor
+            .inner::<CoreEntity>()
+            .publish_animation_before_scene(0.0);
+        player.update(0.01);
+        assert_eq!(visible_trails(), 2, "new motion forms a fresh ribbon");
+        player.update(1.0);
+        assert_eq!(visible_trails(), 0, "stationary history should expire");
     }
 
     #[test]

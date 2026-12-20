@@ -4,7 +4,12 @@
 //! `BillBordObject` particle emitters, `Sound3DObject` SFX cues, and
 //! `CameraObject` cinematic camera tracks along the `.eft` `TaskList` timeline.
 
-use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::Path,
+    rc::Rc,
+};
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
@@ -815,6 +820,7 @@ struct ActiveWeaponTrail {
     entity: ComRc<IEntity>,
     owner: ComRc<IEntity>,
     blade: WeaponBladeSockets,
+    visibility_revision: Option<(Rc<Cell<u64>>, u64)>,
     history: EftDynamicStripTrail,
     capacity: usize,
     color: [u8; 4],
@@ -1104,6 +1110,7 @@ impl EftCombatPlayer {
         hef_name: &str,
         owner: &ComRc<IEntity>,
         pairs: &[WeaponBladeSockets],
+        visibility_revision: Option<Rc<Cell<u64>>>,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
@@ -1157,6 +1164,9 @@ impl EftCombatPlayer {
                     entity,
                     owner: owner.clone(),
                     blade: blade.clone(),
+                    visibility_revision: visibility_revision
+                        .as_ref()
+                        .map(|revision| (revision.clone(), revision.get())),
                     history,
                     capacity,
                     color: cfg.color,
@@ -1167,7 +1177,7 @@ impl EftCombatPlayer {
         }
         #[cfg(vita)]
         {
-            let _ = (owner, scene, cfg);
+            let _ = (owner, visibility_revision, scene, cfg);
             false
         }
     }
@@ -1964,9 +1974,20 @@ impl EftCombatPlayer {
 
         // Update active `.hef` weapon blade-trail ribbons (`Equip.EA_EF1` / `EA_EF2`).
         for trail in &mut self.active_trails {
-            if !trail.owner.visible() || !trail.blade.weapon.visible() {
+            let visibility_changed =
+                trail
+                    .visibility_revision
+                    .as_mut()
+                    .is_some_and(|(revision, last)| {
+                        let revision = revision.get();
+                        std::mem::replace(last, revision) != revision
+                    });
+            let visible = trail.owner.visible() && trail.blade.weapon.visible();
+            if visibility_changed || !visible {
                 trail.history.samples.clear();
                 trail.history.last_endpoints = None;
+            }
+            if !visible {
                 trail.entity.set_visible(false);
                 continue;
             }
