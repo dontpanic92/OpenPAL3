@@ -8579,13 +8579,23 @@ area-cast dispatch, and no dispatch on owner mismatch. The callbacks
 route to authored effects and actor impact; there is no generic camera
 shake on the `ATK` beat. Combat no longer layers an XY shake over the
 authored camera when it delivers that cue. Yaobow gives each cast a
-distinct cue ID and carries it through its primary, delayed `EF1`, and
-embedded effects. Only matching `ATK` messages can release the cast's
-pending hits early; cues without a matching message retain their timer
+distinct cue ID for its registered primary and delayed `EF1` roots.
+Native `MessageTask::Start` (`0x0061d920`) reads `ID` from the task's
+own group definition. The root manager writes it at registration
+(`0x0063044a`), while an embedded group inherits the manager pointer
+(`0x0060f87a`) but not the root definition's ID. A probe through
+`0x00610280` delivered a valid root ID and `-1` for the embedded
+definition, both to the same manager. The 499 shipped EFTs have no
+authored effect `ID`; their embedded groups contain 20 `ATK` messages
+and one `ENDACT`. Embedded cues therefore cannot
+release the root's hit or unlock the owner's action. Only matching `ATK`
+messages can release pending hits early; other cues retain their timer
 fallback. The `H_401_X01_1` regression checks the 0.2s impact, unchanged
 view, and separation between two casts from the same actor using the
-same effect. This is cast-level isolation, not yet a reproduction of
-the native per-target callback or end-of-action lifecycle.
+same effect. Native `ENDACT` receivers also check ownership before
+setting the action's completion byte (for example `0x00559576` →
+`0x005595df` for magic). The remaining per-target callback and owner
+completion phases are not modeled by this cue filter.
 
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)

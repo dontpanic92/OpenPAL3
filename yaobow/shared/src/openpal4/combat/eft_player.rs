@@ -708,7 +708,6 @@ struct EftUpdateOutputs<'a> {
     pending_sounds: &'a mut Vec<String>,
     load_sound: Option<&'a EftSoundLoader>,
     pending_messages: &'a mut Vec<(String, Option<EftActionId>)>,
-    action: Option<EftActionId>,
     task_random_seed: &'a mut u32,
     bias_random: Option<&'a crate::openpal4::random::EftBiasRandom>,
 }
@@ -1886,7 +1885,6 @@ impl EftCombatPlayer {
             pending_sounds: &mut self.pending_sounds,
             load_sound: self.load_sound.as_deref(),
             pending_messages: &mut self.pending_messages,
-            action: None,
             task_random_seed: match shared_state.as_mut() {
                 Some(seed) => &mut **seed,
                 None => &mut self.task_random_seed,
@@ -1895,7 +1893,6 @@ impl EftCombatPlayer {
         };
 
         for (inst_idx, inst) in self.active.iter_mut().enumerate() {
-            out.action = inst.action;
             if let Some(drain) = inst.drain.as_mut() {
                 // Native manager polls the stored countdown before the object pass.
                 if drain.duration <= 0.0 {
@@ -3302,7 +3299,7 @@ fn update_instance(
                     if what.eq_ignore_ascii_case("ENDACT") {
                         inst.end_act_fired = true;
                     }
-                    out.pending_messages.push((what.clone(), out.action));
+                    out.pending_messages.push((what.clone(), inst.action));
                 }
             }
             EftTaskKind::Track {
@@ -8985,23 +8982,29 @@ mod tests {
     }
 
     #[test]
-    fn embedded_atk_keeps_its_root_action() {
+    fn embedded_messages_cannot_trigger_the_root_action_or_unlock_it() {
         let mut player = nested_sub_effect_player();
-        let action = EftActionId(42);
         let root = &mut player.active[0];
-        root.action = Some(action);
+        root.action = Some(EftActionId(42));
+        root.non_blocking = false;
         let child = root.objects[0].sub_instance.as_deref_mut().unwrap();
-        Rc::make_mut(&mut child.effect).tasks.push(EftTask {
-            object_index: 0,
-            wait_mode: 2,
-            wait_time: 0.0,
-            expect_time: 0.0,
-            kind: EftTaskKind::Message { what: "ATK".into() },
-        });
-        child.task_clocks.push(EftTaskClock::default());
+        for what in ["ATK", "ENDACT"] {
+            Rc::make_mut(&mut child.effect).tasks.push(EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 0.0,
+                kind: EftTaskKind::Message { what: what.into() },
+            });
+            child.task_clocks.push(EftTaskClock::default());
+        }
 
         player.update(0.1);
-        assert_eq!(player.pending_messages, [("ATK".into(), Some(action))]);
+        assert_eq!(
+            player.pending_messages,
+            [("ATK".into(), None), ("ENDACT".into(), None)]
+        );
+        assert!(player.has_blocking_effect());
     }
 
     #[test]
