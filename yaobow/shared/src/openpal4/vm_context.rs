@@ -422,7 +422,18 @@ impl Pal4VmContext {
     fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool) {
         if advance_world {
             self.tick_traversal_controller(delta_sec);
-            self.scene.borrow().carry_platform_rider();
+            let scene = self.scene.borrow();
+            let ordered_float = scene.platform_rider.borrow().as_ref().is_some_and(|ride| {
+                super::scene::object_component(ride.platform()).is_some_and(|component| {
+                    component
+                        .inner::<super::object_component::Pal4ObjectComponent>()
+                        .ordered_float_motion()
+                        .is_some()
+                })
+            });
+            if !ordered_float {
+                scene.carry_platform_rider();
+            }
         }
         if let Some(source) = self.bgm_source.as_mut() {
             source.update();

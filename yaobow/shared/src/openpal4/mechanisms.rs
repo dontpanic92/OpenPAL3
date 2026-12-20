@@ -2171,6 +2171,22 @@ impl ScriptVm<Pal4VmContext> {
                 return;
             };
             let component = component.inner::<Pal4ObjectComponent>();
+            if valid_world_delta
+                && component.platform.get()
+                && let Some(motion) = component.ordered_float_motion()
+            {
+                let app = self.vm_context_mut();
+                app.tick_authored_object_motion(&entity, motion, delta_sec);
+                let scene = app.scene.borrow();
+                if scene
+                    .platform_rider
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|ride| ride.platform().ptr_value() == entity.ptr_value())
+                {
+                    scene.carry_platform_rider();
+                }
+            }
             if entity.enabled() {
                 if valid_world_delta && let Some(camera) = &component.camera {
                     camera.advance_settlement();
@@ -2687,44 +2703,10 @@ impl Pal4VmContext {
                 continue;
             };
             let component = component.inner::<Pal4ObjectComponent>();
-            if component.object_type() != GobObjectType::FLOAT || component.platform.get() {
-                if let Some(motion) = component.motion.as_ref() {
-                    let (start_sound, flat_sound, quake_action, activations, deactivations) = {
-                        let mut motion = motion.borrow_mut();
-                        let was_ready = motion.sound_ready();
-                        motion.advance(&entity, delta_sec);
-                        (
-                            !was_ready && motion.sound_ready(),
-                            motion.flat.as_mut().and_then(FlatMotion::take_sound),
-                            motion.quake.as_mut().and_then(QuakeMotion::take_action),
-                            motion
-                                .quake
-                                .as_mut()
-                                .map(QuakeMotion::take_activations)
-                                .unwrap_or_default(),
-                            motion
-                                .flat
-                                .as_mut()
-                                .map(FlatMotion::take_deactivations)
-                                .unwrap_or_default(),
-                        )
-                    };
-                    if let Some(action) = quake_action {
-                        self.apply_quake_action(action);
-                    }
-                    for target in activations {
-                        self.scene.borrow().enable_object(&target, true);
-                    }
-                    for target in deactivations {
-                        self.activate_object(&target, false);
-                    }
-                    if let Some(sound) = flat_sound {
-                        self.start_flat_motion_sound(&entity, &sound);
-                    } else if start_sound {
-                        self.start_object_motion_sound(&entity);
-                    }
-                    self.persist_object_motion(&entity);
-                }
+            if component.ordered_float_motion().is_none()
+                && let Some(motion) = component.motion.as_ref()
+            {
+                self.tick_authored_object_motion(&entity, motion, delta_sec);
             }
             let mut script_motion = component.script_motion.borrow_mut();
             if let Some(motion) = script_motion.as_mut() {
@@ -2736,6 +2718,49 @@ impl Pal4VmContext {
             drop(script_motion);
             self.persist_fixed_platform(&entity);
         }
+    }
+
+    fn tick_authored_object_motion(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        motion: &RefCell<ObjectMotion>,
+        delta_sec: f32,
+    ) {
+        let (start_sound, flat_sound, quake_action, activations, deactivations) = {
+            let mut motion = motion.borrow_mut();
+            let was_ready = motion.sound_ready();
+            motion.advance(entity, delta_sec);
+            (
+                !was_ready && motion.sound_ready(),
+                motion.flat.as_mut().and_then(FlatMotion::take_sound),
+                motion.quake.as_mut().and_then(QuakeMotion::take_action),
+                motion
+                    .quake
+                    .as_mut()
+                    .map(QuakeMotion::take_activations)
+                    .unwrap_or_default(),
+                motion
+                    .flat
+                    .as_mut()
+                    .map(FlatMotion::take_deactivations)
+                    .unwrap_or_default(),
+            )
+        };
+        if let Some(action) = quake_action {
+            self.apply_quake_action(action);
+        }
+        for target in activations {
+            self.scene.borrow().enable_object(&target, true);
+        }
+        for target in deactivations {
+            self.activate_object(&target, false);
+        }
+        if let Some(sound) = flat_sound {
+            self.start_flat_motion_sound(entity, &sound);
+        } else if start_sound {
+            self.start_object_motion_sound(entity);
+        }
+        self.persist_object_motion(entity);
     }
 
     pub(crate) fn restore_object_motions(&mut self) {

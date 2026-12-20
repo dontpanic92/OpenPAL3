@@ -1446,6 +1446,7 @@ impl Pal4SceneLoader {
                         || object.item_activation.is_some()
                         || object.switch.is_some()
                         || object.camera.is_some()
+                        || object.ordered_float_motion().is_some()
                     {
                         self.world_gobs.insert(
                             (gob_name_key(&entry.name), i),
@@ -2755,6 +2756,118 @@ mod tests {
     use super::*;
     use radiance::components::collision::TriggerShape;
     use radiance::math::Transform;
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_platform_and_rider_move_at_the_same_gob_slot() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm, session::Pal4Session,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let mut scene = Pal4Scene::load(&loader, input.clone(), "M17", "2", "2", None).unwrap();
+        let deck = scene.get_object("trans01").unwrap();
+        scene.world_gobs.retain(|_, gob| {
+            matches!(gob, WorldGob::Object(entity) if entity.ptr_value() == deck.ptr_value())
+        });
+        assert_eq!(scene.world_gobs.len(), 1);
+        let leader = scene.get_player(0);
+        let home = deck.transform().borrow().position();
+        let world = scene.scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let origin = Vec3::new(home.x, home.y + 100., home.z);
+        let (_, depth) = world
+            .dynamic_floor_hit_filtered(&origin, |entity| entity.ptr_value() == deck.ptr_value())
+            .unwrap();
+        leader.set_position(home.x, origin.y - depth, home.z);
+        scene.prepare_platform_rider(0);
+        assert_eq!(
+            scene
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform()
+                .ptr_value(),
+            deck.ptr_value()
+        );
+
+        let observe = |name: &str, scene: &mut Pal4Scene| {
+            let sample = Rc::new(Cell::new(None));
+            let output = sample.clone();
+            let entity = CoreEntity::create(name.into(), true);
+            let (leader, deck) = (leader.clone(), deck.clone());
+            let sound = AudioSourceComponent::create_scheduled(
+                entity.clone(),
+                audio.clone(),
+                None,
+                Codec::Wav,
+                AudioNodeConfig::default(),
+                move |_, _, _| {
+                    output.set(Some((
+                        deck.transform().borrow().position(),
+                        leader.transform().borrow().position(),
+                    )));
+                    None
+                },
+            );
+            scene
+                .world_gobs
+                .insert((name.as_bytes().to_vec(), 0), WorldGob::Sound(entity, sound));
+            sample
+        };
+        let before = observe("a-probe", &mut scene);
+        let after = observe("z-probe", &mut scene);
+        let ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        let mut vm = create_script_vm(ctx);
+        for _ in 0..100 {
+            let prior = (
+                deck.transform().borrow().position(),
+                leader.transform().borrow().position(),
+            );
+            vm.update_world(0.1, 0.1, false);
+            let (earlier_deck, earlier_rider) = before.get().unwrap();
+            let (later_deck, later_rider) = after.get().unwrap();
+            assert!(Vec3::sub(&earlier_deck, &prior.0).norm() < 0.001);
+            assert!(Vec3::sub(&earlier_rider, &prior.1).norm() < 0.001);
+            let delta = Vec3::sub(&later_deck, &earlier_deck);
+            if delta.norm() > 0.01 {
+                let carry = Vec3::sub(&later_rider, &earlier_rider);
+                assert!(Vec3::sub(&carry, &delta).norm() < 0.001);
+                let final_position = leader.transform().borrow().position();
+                assert!(Vec3::sub(&final_position, &later_rider).norm() < 0.001);
+                return;
+            }
+        }
+        panic!("M17/2/trans01 did not move");
+    }
 
     #[test]
     #[cfg(target_os = "windows")]

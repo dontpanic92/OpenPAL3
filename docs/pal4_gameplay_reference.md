@@ -4103,6 +4103,12 @@ Clean-room native evidence from the original local executable:
   around the platform pivot. Yaw-only changes do not carry the rider.
   Its final service calls refresh `palColorMiniMapManager` and
   `palFloorAttributeProcessor`; they are not camera-follow calls.
+  The floating update calls the machine update (`0x0059c46b`) and
+  carries the rider before returning to the name-ordered GOB registry.
+  OpenPAL4 runs supported authored floating motion and carry together at
+  the platform's GOB slot, rather than on opposite sides of the world pass.
+  A loaded M17/2 `trans01` fixture observes both poses immediately before
+  and after that slot and verifies the rider is not carried again afterward.
 
 The engine now shares live dynamic mesh colliders with existing script floor
 queries, including script ray casters created before GOB loading. Root-pose

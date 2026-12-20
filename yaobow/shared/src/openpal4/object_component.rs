@@ -129,6 +129,14 @@ impl Pal4ObjectComponent {
         self.object_type
     }
 
+    pub(crate) fn ordered_float_motion(
+        &self,
+    ) -> Option<&std::cell::RefCell<super::mechanisms::ObjectMotion>> {
+        self.motion
+            .as_ref()
+            .filter(|_| self.object_type == fileformats::pal4::gob::GobObjectType::FLOAT)
+    }
+
     /// The raw GOB `folder` (e.g. `gamedata\PALObject\OM01\`) that
     /// authored this object, used to locate its sibling `.anm`/`.dff`.
     /// Empty string if the field fails to decode.
