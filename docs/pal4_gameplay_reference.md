@@ -8750,8 +8750,11 @@ that actor (`0x0055902c`, `0x0055bac2`; knockout replacement
 reserve entry synchronously, the first launch can use the selected
 actor's pre-removal bind frame if the model is gone. It keeps the
 original target ID, never binds to the reserve, and uses live frames
-for actors still present. Repeat cues cannot reuse retired snapshots
-or release a pending impact ahead of its first root's cue.
+for actors still present. Repeat position cues cannot reuse retired snapshots or release a
+pending impact ahead of its first root's cue. Area repeats use the
+original target side's fixed formation center even if that actor has
+since left; the native area branch runs before per-target eligibility
+(`0x00558bc4..0x00558bf1`).
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared

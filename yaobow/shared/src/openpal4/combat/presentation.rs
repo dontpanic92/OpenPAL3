@@ -427,6 +427,7 @@ struct CastLaunch {
     targets: Vec<CombatantId>,
     repeat_target: Option<(CombatTarget, i32)>,
     fallback: Vec<(String, String)>,
+    area_side: Option<CombatSide>,
     first_launch_frames: BTreeMap<CombatantId, CastRootFrame>,
     launched: bool,
 }
@@ -524,11 +525,7 @@ fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
 
 fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame> {
     if bind.eq_ignore_ascii_case("hook_area") {
-        // Native monster/role vtable +0x1c0 returns the middle formation position.
-        let anchor = match actor.side {
-            CombatSide::Enemy => MONSTER_SLOTS[1],
-            CombatSide::Player => PARTY_SLOTS[1],
-        };
+        let anchor = cast_area_anchor(actor.side);
         Some((anchor, anchor, EftRootPlacement::Facing))
     } else if bind.eq_ignore_ascii_case("hook_ef_pos") {
         let (model, _) = actor.active_model();
@@ -545,6 +542,14 @@ fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame>
         ))
     } else {
         None
+    }
+}
+
+fn cast_area_anchor(side: CombatSide) -> Vec3 {
+    // Native monster/role vtable +0x1c0 returns the middle formation position.
+    match side {
+        CombatSide::Enemy => MONSTER_SLOTS[1],
+        CombatSide::Player => PARTY_SLOTS[1],
     }
 }
 
@@ -2699,11 +2704,18 @@ impl CombatPresentation {
         mut launch: CastLaunch,
     ) {
         if let Some((_, bind)) = &launch.authored {
-            launch.first_launch_frames = launch
-                .targets
-                .iter()
-                .filter_map(|id| Some((*id, cast_root_placement(self.actors.get(id)?, bind)?)))
-                .collect();
+            if bind.eq_ignore_ascii_case("hook_area") {
+                launch.area_side = self
+                    .actors
+                    .get(launch.targets.first().unwrap_or(&caster))
+                    .map(|actor| actor.side);
+            } else {
+                launch.first_launch_frames = launch
+                    .targets
+                    .iter()
+                    .filter_map(|id| Some((*id, cast_root_placement(self.actors.get(id)?, bind)?)))
+                    .collect();
+            }
         }
         self.active_casts.push(ActiveCast {
             id,
@@ -2729,14 +2741,23 @@ impl CombatPresentation {
         let mut live_targets = Vec::new();
         let area_live = if let Some((effect, bind)) = &launch.authored {
             let area_live = if bind.eq_ignore_ascii_case("hook_area") {
-                self.play_authored_cast_root(
-                    effect,
-                    bind,
-                    caster,
-                    launch.targets.first().copied(),
-                    EftActionOwner::Cast(id, None),
-                    &mut first_launch_frames,
-                )
+                launch.area_side = launch.area_side.or_else(|| {
+                    self.actors
+                        .get(launch.targets.first().unwrap_or(&caster))
+                        .map(|actor| actor.side)
+                });
+                launch.area_side.is_some_and(|side| {
+                    let anchor = cast_area_anchor(side);
+                    self.eft_player.play_for_action(
+                        EftActionOwner::Cast(id, None),
+                        effect,
+                        anchor,
+                        anchor,
+                        EftRootPlacement::Facing,
+                        &self.scene,
+                        &self.loader,
+                    )
+                })
             } else {
                 let current_targets;
                 let targets = if first_launch {
@@ -7173,6 +7194,15 @@ mod tests {
                 ["-13", "-11", "-12"]
             );
             assert!(pres.pending_hit_cues.is_empty());
+            if bind == "hook_area" {
+                pres.actors.remove(&1).unwrap().entity.set_visible(false);
+                let prior = pres.eft_player.cast_root_frames(id);
+                pres.launch_cast(id, &sim);
+                let fresh = pres.eft_player.cast_root_frames(id);
+                assert_eq!(fresh.len(), prior.len() + 1);
+                assert_eq!(fresh.last().unwrap().floats(), first_frames[0].floats());
+                assert!(!pres.active_casts[0].latched);
+            }
         }
     }
 
