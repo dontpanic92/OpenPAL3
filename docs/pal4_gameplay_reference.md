@@ -5575,11 +5575,23 @@ The controller no longer clamps an authored height/distance on idle frames.
 In particular, mode5's approximately35.7-unit height is below the existing
 manual pitch clamp and must survive an unlocked update. The existing manual
 limits apply only when the corresponding input actually changes a value.
-The fixed-pivot keyboard section below adds bounded yaw controls.
-Native temporary mouse peeking and
-the additional mode0/5 environmental adjustment (`0x00423be0`) remain
-unimplemented; this is unobstructed preset geometry, not complete camera
-controller parity.
+The fixed-pivot keyboard section below adds bounded yaw controls. Native
+temporary mouse peeking remains unimplemented.
+
+Explicit mode-0/5 selection also corrects the preset yaw against the selected
+leader's frame (`0x00423be0`, `0x00423d40`). The correction takes the rotation
+angle of the yaw-only preset relative to the inverse, normalized player frame.
+It subtracts that angle for a positive axis Y, adds it for a negative axis Y,
+and leaves yaw unchanged when the axis has no Y component. The half-turn case
+recovers the axis from the diagonal instead of using the vanishing skew
+vector. Controlled native axis extraction and yaw application produced a
+151.28-degree yaw for a player frame with 180 degrees yaw and 60 degrees local
+pitch, versus 180 degrees for the upright frame. OpenPAL4 applies the
+correction once on the script mode call regardless of subsequent following,
+without changing preset pitch, distance, or camera-task ownership.
+In the M07 ladder replay the authored shot stayed fixed through traversal.
+The following mode-5 view restored at 161.00 degrees, matching the leader's
+161-degree frame instead of the uncorrected 225-degree preset.
 
 Two new focused regressions exercise all six profile conversions, adjusted
 orbit JSON persistence, invalid input rejection and shared bridge state across

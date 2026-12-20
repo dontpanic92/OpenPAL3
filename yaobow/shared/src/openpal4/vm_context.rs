@@ -10,7 +10,7 @@ use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState},
     comdef::{IArmatureComponentExt, IEntity, IEntityExt, ISceneExt, ISceneManager},
     input::InputEngine,
-    math::{Transform, Vec3},
+    math::{Mat44, Transform, Vec3},
     radiance::UiManager,
     rendering::{ComponentFactory, VideoPlayer},
     utils::{act_drop::ActDrop, interp_value::InterpValue},
@@ -1025,6 +1025,15 @@ impl Pal4VmContext {
     pub fn set_camera_mode(&mut self, mode: i32, auto_seek: bool) {
         if !self.session.borrow_mut().select_camera_mode(mode) {
             return;
+        }
+        if matches!(mode, 0 | 5) && self.scene_manager.scene().is_some() {
+            let leader = self.persistent_state().leader();
+            let player = self.scene.borrow().get_player(leader);
+            let frame = player.transform();
+            let mut state = self.persistent_state_mut();
+            let [rotation, height, distance] = state.camera_orbit();
+            let correction = camera_player_yaw_correction(rotation, &frame.borrow());
+            state.set_camera_orbit(rotation + correction, height, distance);
         }
         let target = if mode == 0 || mode == 5 || auto_seek {
             self.leader_pos()
@@ -2692,6 +2701,69 @@ fn normalize_camera_angle_deg(deg: f32) -> f32 {
     }
 }
 
+fn camera_player_yaw_correction(orbit_rotation: f32, player_frame: &Transform) -> f32 {
+    let m = player_frame.matrix();
+    let [right, up, at] = [0, 1, 2].map(|i| Vec3::new(m[0][i], m[1][i], m[2][i]));
+    let inverse_rows = [
+        Vec3::cross(&up, &at),
+        Vec3::cross(&at, &right),
+        Vec3::cross(&right, &up),
+    ];
+    let det = Vec3::dot(&right, &inverse_rows[0]);
+    if !det.is_finite() || det == 0. {
+        return 0.;
+    }
+
+    // Retail inverts the player frame, normalizes its basis, then combines it
+    // with the preset's yaw-only matrix (no camera pitch or roll).
+    let mut inverse = Mat44::new_identity();
+    let [x, y, z] = inverse_rows;
+    for (i, col) in [
+        Vec3::new(x.x, y.x, z.x),
+        Vec3::new(x.y, y.y, z.y),
+        Vec3::new(x.z, y.z, z.z),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let col = Vec3::normalized(&col);
+        inverse[0][i] = col.x * det.signum();
+        inverse[1][i] = col.y * det.signum();
+        inverse[2][i] = col.z * det.signum();
+    }
+    let mut yaw = Transform::new();
+    yaw.rotate_axis_angle_local(&Vec3::UP, 225_f32.to_radians() + orbit_rotation);
+    let relative = Mat44::multiplied(&inverse, yaw.matrix());
+    let skew = Vec3::new(
+        relative[2][1] - relative[1][2],
+        relative[0][2] - relative[2][0],
+        relative[1][0] - relative[0][1],
+    );
+    let sin_twice = skew.norm();
+    let cos_twice = relative[0][0] + relative[1][1] + relative[2][2] - 1.;
+    let angle = sin_twice.atan2(cos_twice);
+    let axis_y = if sin_twice <= 0.01 && cos_twice <= 0. {
+        // The skew vector loses its sign at a half turn. Retail reconstructs
+        // the axis from the largest diagonal and uses its Y sign instead.
+        if relative[0][0] > relative[1][1] && relative[0][0] > relative[2][2] {
+            relative[0][1] + relative[1][0]
+        } else if relative[1][1] > relative[2][2] {
+            1.
+        } else {
+            relative[1][2] + relative[2][1]
+        }
+    } else {
+        skew.y
+    };
+    if axis_y > 0. {
+        -angle
+    } else if axis_y < 0. {
+        angle
+    } else {
+        0.
+    }
+}
+
 /// Decompose a Radiance camera transform into native PAL4 `(yaw, pitch, roll)` in `[0, 360)` degrees.
 /// Native `0x5e93b0` builds the RenderWare camera basis via `RwMatrixRotate(X, pitch)` followed by
 /// post-concatenated `(Y, yaw)` and `(Z, roll)`, which transposes to `R(Z, roll) * R(Y, yaw) * R(X, pitch)`
@@ -3055,6 +3127,37 @@ mod tests {
             true
         ));
         assert_eq!(serde_json::to_string(&state).unwrap(), before);
+    }
+
+    #[test]
+    fn camera_mode_player_yaw_matches_native_axis_angle_sign() {
+        use super::{Transform, Vec3, camera_player_yaw_correction};
+
+        for (facing, pitch, expected_yaw) in [
+            (0., 0., 0.),
+            (30., 0., 30.),
+            (45., 0., 45.),
+            (90., 0., 90.),
+            (225., 0., 225.),
+            (270., 0., 270.),
+            (359., 0., 359.),
+            (180., 60., 151.2799),
+            (300., 60., 318.2037),
+        ] {
+            let mut player = Transform::new();
+            player
+                .rotate_axis_angle_local(&Vec3::UP, f32::to_radians(facing))
+                .rotate_axis_angle_local(&Vec3::EAST, f32::to_radians(pitch))
+                .scale_local(&Vec3::new(1.2, 1.2, 1.2))
+                .set_position(&Vec3::new(70., 300., -9.));
+            let correction = camera_player_yaw_correction(0., &player);
+            let error =
+                (225. + correction.to_degrees() - expected_yaw + 180.).rem_euclid(360.) - 180.;
+            assert!(error.abs() < 0.01, "facing={facing}: error={error}");
+            if facing == 45. {
+                assert!(correction < 0., "retail subtracts for an upward axis");
+            }
+        }
     }
 
     #[test]
