@@ -34,7 +34,7 @@ use super::{
         IPal4ActorAnimationController, IPal4ActorController, IPal4GameContext,
         IPal4ObjectComponent, IPal4ScriptFactory,
     },
-    game_context::Pal4GameContext,
+    game_context::{MovementEvfKind, Pal4GameContext},
     object_component::Pal4ObjectComponent,
     party_controller::Pal4PartyController,
     random::Pal4CrtRandom,
@@ -571,6 +571,49 @@ fn evf_vertices(event: &EvfEvent) -> Vec<Vec3> {
         .collect()
 }
 
+fn register_movement_evf(game: &Pal4GameContext, id: usize, event: &EvfEvent) {
+    if event.ignores_static_walls() {
+        game.attach_wall_bypass(id, evf_vertices(event));
+        return;
+    }
+
+    let result = event.movement_mesh().and_then(|mesh| {
+        let Some(mesh) = mesh else {
+            return Ok(());
+        };
+        let vertices = CameraCollision::evf_world_vertices(&mesh)?;
+        let indices: Vec<_> = mesh
+            .geometry
+            .triangles
+            .iter()
+            .flat_map(|triangle| triangle.index.map(u32::from))
+            .collect();
+        anyhow::ensure!(
+            !indices.is_empty()
+                && indices
+                    .iter()
+                    .all(|&index| (index as usize) < vertices.len()),
+            "invalid EVF triangle indices"
+        );
+        anyhow::ensure!(
+            vertices
+                .iter()
+                .all(|v| [v.x, v.y, v.z].into_iter().all(f32::is_finite)),
+            "invalid EVF vertex"
+        );
+        let kind = if event.is_script_trigger() {
+            MovementEvfKind::Script
+        } else {
+            MovementEvfKind::Barrier
+        };
+        game.attach_movement_evf(id, kind, vertices, indices);
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::warn!("PAL4 movement EVF {:?} (#{id}): {error:#}", event.name);
+    }
+}
+
 impl Pal4SceneLoader {
     pub fn new(
         asset_loader: Rc<asset_loader::AssetLoader>,
@@ -889,10 +932,6 @@ impl Pal4SceneLoader {
             }
         };
 
-        // Script triggers carry the original EVF index. Wall bypass and
-        // Camera-only and class-5 volumes do not enter the movement trigger registry.
-        let world_com = scene.collision_world();
-        let world = world_com.inner::<CollisionWorldComponent>();
         let game_context = Pal4GameContext::create(scene.clone());
         let game = game_context.inner::<Pal4GameContext>();
         for (i, event) in events.events.iter().enumerate() {
@@ -909,22 +948,16 @@ impl Pal4SceneLoader {
                     );
                 }
             }
-            let trigger = evf_vertices(event);
-
             if SHOW_TRIGGER_POINT {
-                for point in &trigger {
+                for point in evf_vertices(event) {
                     let entity =
                         radiance::debug::create_box_entity(self.asset_loader.component_factory());
-                    entity.transform().borrow_mut().set_position(point);
+                    entity.transform().borrow_mut().set_position(&point);
                     scene.add_entity(entity);
                 }
             }
 
-            if event.ignores_static_walls() {
-                game.attach_wall_bypass(i, trigger);
-            } else if event.is_script_segment_trigger() {
-                world.attach_segment_trigger(trigger, i as i64, String::new());
-            }
+            register_movement_evf(game, i, event);
         }
 
         let diameters = ["101", "103", "106", "105"]
@@ -2053,10 +2086,10 @@ impl Pal4Scene {
 
     pub fn test_event_triggers(&self) -> Option<&EvfEvent> {
         let event_index = self
-            .scene
-            .collision_world()
-            .inner::<CollisionWorldComponent>()
-            .fired_segment_trigger()? as usize;
+            .game_context
+            .as_ref()?
+            .inner::<Pal4GameContext>()
+            .take_pending_event()?;
         self.events.get(event_index)
     }
 
@@ -2077,19 +2110,11 @@ impl Pal4Scene {
         {
             if event.event_class == 4 {
                 game.set_camera_occluder_enabled(id, visible);
-            } else if event.ignores_static_walls() {
-                game.detach_wall_bypass(id);
+            } else {
+                game.detach_movement_evf(id);
                 if visible {
-                    game.attach_wall_bypass(id, evf_vertices(event));
+                    register_movement_evf(game, id, event);
                 }
-            }
-        }
-        if event.is_script_segment_trigger() {
-            let world = self.scene.collision_world();
-            let world = world.inner::<CollisionWorldComponent>();
-            world.detach_segment_trigger(id as i64);
-            if visible {
-                world.attach_segment_trigger(evf_vertices(event), id as i64, String::new());
             }
         }
     }
@@ -3151,7 +3176,38 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn named_event_visibility_removes_pending_hit_and_reorders_registration() {
+    fn original_q05_wall_blocks_without_a_script_callback() {
+        use common::store_ext::StoreExt2;
+        use fileformats::binrw::BinRead;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let bytes = packfs::init_virtual_fs(&root, None)
+            .read_to_end("/gamedata/scenedata/Q05/Q05/Q05.evf")
+            .unwrap();
+        let events = EvfFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let wall = events
+            .events
+            .iter()
+            .find(|event| event.name.to_string().unwrap() == "wall01")
+            .unwrap();
+        assert_eq!(wall.vertex_count, 16);
+        assert!(wall.function.function.to_string().unwrap().is_empty());
+
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        register_movement_evf(game, 0, wall);
+        let from = Vec3::new(0., 160., 2715.);
+        let step = Vec3::new(45., 0., 0.);
+        assert_eq!(game.resolve_movement_step(0, from, step).norm2(), 0.);
+        assert_eq!(game.take_pending_event(), None);
+        game.detach_movement_evf(0);
+        assert_eq!(game.resolve_movement_step(0, from, step).x, step.x);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_n06_script_trigger_fires_once_per_contact_and_resets_on_visibility() {
         use common::store_ext::StoreExt2;
         use fileformats::binrw::BinRead;
 
@@ -3163,38 +3219,41 @@ mod tests {
         scene.events = EvfFile::read(&mut std::io::Cursor::new(bytes))
             .unwrap()
             .events;
-        let world = scene.scene.collision_world();
-        let world = world.inner::<CollisionWorldComponent>();
-        let corners = [
-            Vec3::new(0., -5., -5.),
-            Vec3::new(0., 5., -5.),
-            Vec3::new(0., 5., 5.),
-            Vec3::new(0., -5., 5.),
-        ];
-        for event in &mut scene.events {
-            for (vertex, corner) in event.vertices.iter_mut().zip(corners) {
-                vertex.center.x = corner.x;
-                vertex.center.y = corner.y;
-                vertex.center.z = corner.z;
-            }
-        }
+        let context = Pal4GameContext::create(scene.scene.clone());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        scene.game_context = Some(context.clone());
         for event in &scene.events {
             scene.set_event_volume_visible(&event.name.to_string().unwrap(), true);
         }
-        let cross = || {
-            world.evaluate_segment_triggers(&Vec3::new(-1., 0., 0.), &Vec3::new(1., 0., 0.));
-            world.fired_segment_trigger()
+        let contact = || {
+            let step = Vec3::new(0., 0., 12.);
+            assert_eq!(
+                game.resolve_movement_step(0, Vec3::new(0., 0., 82.), step)
+                    .z,
+                step.z
+            );
+        };
+        let fired = || {
+            scene
+                .test_event_triggers()
+                .map(|event| event.function.function.to_string().unwrap())
         };
         let first = scene.events[0].name.to_string().unwrap();
-        assert_eq!(cross(), Some(0));
+        contact();
         scene.set_event_volume_visible(&first.to_ascii_uppercase(), false);
-        assert_eq!(cross(), Some(0));
+        assert_eq!(fired().as_deref(), Some("func1022"));
+        contact();
+        assert_eq!(fired(), None);
+        game.resolve_movement_step(0, Vec3::new(0., 0., 70.), Vec3::new(0., 0., 1.));
+        contact();
         scene.set_event_volume_visible(&first, true);
-        assert_eq!(world.fired_segment_trigger(), None);
-        assert_eq!(cross(), Some(1));
+        assert_eq!(fired(), None);
+        contact();
+        assert_eq!(fired().as_deref(), Some("func1022"));
         scene.set_event_volume_visible(&first, false);
-        scene.set_event_volume_visible(&scene.events[1].name.to_string().unwrap(), false);
-        assert_eq!(cross(), None);
+        contact();
+        assert_eq!(fired(), None);
     }
 
     #[test]

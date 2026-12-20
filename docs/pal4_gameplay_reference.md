@@ -4755,7 +4755,34 @@ add a speculative collision stage for them. The original EVF registration
 OpenPAL4 now also excludes it from passive movement triggers: crossing
 M08/2's `ctrl01` and `ctrl02` volumes must not invoke their callbacks
 through this path. This does not change GOB interaction or explicit script
-dispatch. Ordinary class 0–2 contact and callback lifecycle remain separate.
+dispatch.
+
+The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
+
+- **Class 0** registers a solid atomic (`0x005a84a0`, vtable `0x0084a338`).
+  Its contact callback is a no-op, even when the record has a function name.
+  An original proposed segment hit cancels movement and stops the scan
+  (`0x005fe9df`–`0x005fea01`, `0x005feb47`); otherwise the two proposed
+  body spheres can separate the step. The class also enters a second
+  native registry whose other callers are not modeled here.
+- **Class 1** registers a non-blocking script atomic (`0x005a8fa0`).
+  Contact is a proposed body sphere or the downward segment from the
+  pre-step lower sphere. The callback (`0x005a8dd0`) receives the
+  previous-contact flag, attempts to start the scene script only on entry,
+  and sets the scan-stop flag on successful startup. Leaving clears the
+  contact bit; it does not dispatch another script.
+- **Class 2** toggles actor state through a separate contact/exit pair
+  (`0x005a85a0`, `0x005a85c0`). Shipped examples include M03/1's
+  `leaping_area0`. It is not a script trigger; the affected actor state
+  and its gameplay consumers are not yet modeled.
+
+OpenPAL4 uses the atomic's transformed triangles for classes 0 and 1
+instead of a vertex-count filter and a segment at a fixed height. They scan
+in registration order with class 3. Class 1 queues its entry for the field
+director and stops the scan at that entry; retail attempts script startup
+inside the callback, so VM startup failure and timing aren't exact yet.
+The Q05/N06 fixture checks contact before crossing the authored plane, no
+repeat while touching it, re-entry, and visibility reset.
 
 EVF clump boundaries are now computed from the nested RenderWare chunk
 headers. Atomic plugin headers are serialized, but their declared payloads

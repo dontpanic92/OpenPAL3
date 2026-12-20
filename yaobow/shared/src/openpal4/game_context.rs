@@ -24,21 +24,27 @@ const MOVEMENT_PROBE_RADIUS: f32 = 18.;
 pub struct Pal4GameContext {
     current_leader: Rc<Cell<usize>>,
     session: RefCell<Weak<RefCell<super::session::Pal4Session>>>,
-    /// The scene whose collision world owns the EVF segment triggers.
-    /// `check_event_triggers` drives the world's evaluation; the result
-    /// is read back via `Pal4Scene::test_event_triggers`.
     scene: ComRc<IScene>,
     player_diameters: Cell<[f32; 4]>,
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
-    wall_bypass: RefCell<Vec<WallBypass>>,
+    movement_evfs: RefCell<Vec<MovementEvf>>,
+    pending_event: Cell<Option<usize>>,
     ignore_static_walls: Cell<bool>,
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
 }
 
-struct WallBypass {
+#[derive(Clone, Copy)]
+pub(super) enum MovementEvfKind {
+    Barrier,
+    Script,
+    WallBypass,
+}
+
+struct MovementEvf {
     id: usize,
+    kind: MovementEvfKind,
     geometry: RayCaster,
     contacting: bool,
 }
@@ -53,7 +59,8 @@ impl Pal4GameContext {
             scene,
             player_diameters: Cell::new([0.; 4]),
             platform_rider: Rc::new(RefCell::new(None)),
-            wall_bypass: RefCell::new(Vec::new()),
+            movement_evfs: RefCell::new(Vec::new()),
+            pending_event: Cell::new(None),
             ignore_static_walls: Cell::new(false),
             camera_collision: RefCell::new(CameraCollision::default()),
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
@@ -112,10 +119,17 @@ impl Pal4GameContext {
         self.platform_rider.clone()
     }
 
-    pub(super) fn detach_wall_bypass(&self, id: usize) {
-        self.wall_bypass
+    pub(super) fn take_pending_event(&self) -> Option<usize> {
+        self.pending_event.take()
+    }
+
+    pub(super) fn detach_movement_evf(&self, id: usize) {
+        self.movement_evfs
             .borrow_mut()
             .retain(|region| region.id != id);
+        if self.pending_event.get() == Some(id) {
+            self.pending_event.set(None);
+        }
     }
 
     pub(super) fn attach_wall_bypass(&self, id: usize, vertices: Vec<Vec3>) {
@@ -134,39 +148,71 @@ impl Pal4GameContext {
                 high -= 1;
             }
         }
+        self.attach_movement_evf(id, MovementEvfKind::WallBypass, vertices, indices);
+    }
+
+    pub(super) fn attach_movement_evf(
+        &self,
+        id: usize,
+        kind: MovementEvfKind,
+        vertices: Vec<Vec3>,
+        indices: Vec<u32>,
+    ) {
         let mut geometry = RayCaster::new();
         geometry.add_mesh(vertices, indices);
-        self.wall_bypass.borrow_mut().push(WallBypass {
+        self.movement_evfs.borrow_mut().push(MovementEvf {
             id,
+            kind,
             geometry,
             contacting: false,
         });
     }
 
-    fn update_wall_bypass(&self, from: Vec3, step: Vec3, diameter: f32) {
+    fn resolve_movement_evfs(&self, from: Vec3, step: Vec3, diameter: f32) -> Vec3 {
         let centers = movement_probe_centers(from, diameter);
         let feet_ray = Vec3::new(0., -2.5 * MOVEMENT_PROBE_RADIUS, 0.);
-        let ends = centers.map(|center| Vec3::add(&center, &step));
-        for region in self.wall_bypass.borrow_mut().iter_mut() {
-            let contacting = ends.iter().any(|end| {
+        let mut resolved = step;
+        let mut separation = [Vec3::new(0., 0., 0.); 2];
+        for region in self.movement_evfs.borrow_mut().iter_mut() {
+            if matches!(region.kind, MovementEvfKind::Barrier) {
+                if region
+                    .geometry
+                    .cast_ray(&from, &step)
+                    .is_some_and(|t| t <= 1.)
+                {
+                    return Vec3::new(0., 0., 0.);
+                }
+                for (center, accumulated) in centers.iter().zip(&mut separation) {
+                    separate_movement_probe(&region.geometry, center, &mut resolved, accumulated);
+                }
+                continue;
+            }
+            let contacting = centers.iter().any(|center| {
+                let end = Vec3::add(center, &resolved);
                 region
                     .geometry
                     .meshes()
-                    .any(|mesh| mesh.sphere_contact(end, MOVEMENT_PROBE_RADIUS).is_some())
+                    .any(|mesh| mesh.sphere_contact(&end, MOVEMENT_PROBE_RADIUS).is_some())
             }) || region
                 .geometry
                 .cast_ray(&centers[0], &feet_ray)
                 .is_some_and(|t| t <= 1.);
-            // All class-3 callbacks write the same flag, in registration order.
-            if contacting || region.contacting {
-                self.ignore_static_walls.set(contacting);
+            let was_contacting = std::mem::replace(&mut region.contacting, contacting);
+            match region.kind {
+                MovementEvfKind::Script if contacting && !was_contacting => {
+                    self.pending_event.set(Some(region.id));
+                    break;
+                }
+                MovementEvfKind::WallBypass if contacting || was_contacting => {
+                    self.ignore_static_walls.set(contacting);
+                }
+                _ => {}
             }
-            region.contacting = contacting;
         }
+        resolved
     }
 
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
-        const TRIGGER_HEIGHT: f32 = 10.;
         let diameter = self.player_diameters.get()[leader];
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
@@ -178,16 +224,10 @@ impl Pal4GameContext {
         };
         // Native navigation enters the EVF stage only if the wall stage did
         // not respond, including when a wall response still allows sliding.
-        if wall_responded {
-            world.clear_fired_segment_trigger();
-        } else {
-            if valid_diameter {
-                self.update_wall_bypass(from, resolved, diameter);
-            }
-            let origin = Vec3::add(&from, &Vec3::new(0., TRIGGER_HEIGHT, 0.));
-            world.evaluate_segment_triggers(&origin, &Vec3::add(&origin, &resolved));
+        if wall_responded || !valid_diameter {
+            return resolved;
         }
-        resolved
+        self.resolve_movement_evfs(from, resolved, diameter)
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
@@ -244,6 +284,29 @@ impl Pal4GameContext {
 
 fn movement_probe_centers(from: Vec3, diameter: f32) -> [Vec3; 2] {
     [0.375, 0.625].map(|height| Vec3::add(&from, &Vec3::new(0., height * diameter, 0.)))
+}
+
+fn separate_movement_probe(
+    geometry: &RayCaster,
+    center: &Vec3,
+    step: &mut Vec3,
+    accumulated: &mut Vec3,
+) {
+    let end = Vec3::add(center, step);
+    if let Some(point) = geometry
+        .meshes()
+        .find_map(|mesh| mesh.sphere_contact(&end, MOVEMENT_PROBE_RADIUS))
+    {
+        let offset = Vec3::sub(&end, &point);
+        let distance = offset.norm();
+        if distance > 0. {
+            *accumulated = Vec3::add(accumulated, &Vec3::scalar_mul(1. / distance, &offset));
+            *step = Vec3::add(
+                step,
+                &Vec3::scalar_mul(MOVEMENT_PROBE_RADIUS - distance, accumulated),
+            );
+        }
+    }
 }
 
 fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f32) -> (Vec3, bool) {
@@ -410,11 +473,10 @@ impl IPal4GameContextImpl for Pal4GameContext {
 
     fn check_event_triggers(&self, ox: f32, oy: f32, oz: f32, mx: f32, my: f32, mz: f32) {
         let origin = Vec3::new(ox, oy, oz);
-        let end = Vec3::new(ox + mx, oy + my, oz + mz);
-        self.scene
-            .collision_world()
-            .inner::<CollisionWorldComponent>()
-            .evaluate_segment_triggers(&origin, &end);
+        let diameter = self.player_diameters.get()[self.current_leader.get()];
+        if diameter.is_finite() && diameter > 0. {
+            self.resolve_movement_evfs(origin, Vec3::new(mx, my, mz), diameter);
+        }
     }
 }
 
@@ -430,7 +492,7 @@ mod tests {
         let evf = EvfFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
         let mut skipped = Vec::new();
         for event in evf.events.iter().filter(|event| event.event_class == 5) {
-            assert!(!event.is_script_segment_trigger());
+            assert!(!event.is_script_trigger());
             skipped.push(event.name.to_string().unwrap());
         }
         assert_eq!(skipped, ["ctrl01", "ctrl02"]);
@@ -487,36 +549,69 @@ mod tests {
     }
 
     #[test]
-    fn static_wall_response_skips_evf_before_grounding_and_clears_the_previous_hit() {
+    fn static_wall_response_skips_evf_before_grounding() {
         let scene = CoreScene::create();
         let context = Pal4GameContext::create(scene.clone());
         let game = context.inner::<Pal4GameContext>();
         game.set_player_diameters([4.; 4]);
         let world = scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
-        world.attach_segment_trigger(
+        game.attach_movement_evf(
+            7,
+            MovementEvfKind::Script,
             vec![
                 Vec3::new(4., 0., -40.),
                 Vec3::new(4., 20., -40.),
                 Vec3::new(4., 20., 40.),
                 Vec3::new(4., 0., 40.),
             ],
-            7,
-            String::new(),
+            vec![0, 1, 2, 0, 2, 3],
         );
         let from = Vec3::new(-24., 0., 0.);
         let step = Vec3::new(30., 0., 0.);
-        game.resolve_movement_step(0, from, step);
-        assert_eq!(world.fired_segment_trigger(), Some(7));
-
         world.attach_collider(&radiance::debug::create_box_entity(Rc::new(
             UnrenderedFactory(false),
         )));
         assert_eq!(game.resolve_movement_step(0, from, step).norm2(), 0.);
-        assert_eq!(world.fired_segment_trigger(), None);
+        assert_eq!(game.take_pending_event(), None);
 
         game.resolve_movement_step(0, Vec3::new(-24., 0., 30.), step);
-        assert_eq!(world.fired_segment_trigger(), Some(7));
+        assert_eq!(game.take_pending_event(), Some(7));
+    }
+
+    #[test]
+    fn barrier_and_script_evfs_run_in_registration_order() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        let attach = |id, kind| {
+            game.attach_movement_evf(
+                id,
+                kind,
+                vec![
+                    Vec3::new(0., -10., -100.),
+                    Vec3::new(0., 100., -100.),
+                    Vec3::new(0., 100., 100.),
+                    Vec3::new(0., -10., 100.),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            );
+        };
+        attach(0, MovementEvfKind::Barrier);
+        attach(1, MovementEvfKind::Script);
+        let from = Vec3::new(-24., 0., 0.);
+        let crossing = Vec3::new(28., 0., 0.);
+        assert_eq!(game.resolve_movement_step(0, from, crossing).norm2(), 0.);
+        assert_eq!(game.take_pending_event(), None);
+        let slide = game.resolve_movement_step(0, from, Vec3::new(12., 0., 20.));
+        assert!((slide.x - 6.).abs() < 0.001 && slide.z == 20.);
+
+        game.detach_movement_evf(0);
+        attach(0, MovementEvfKind::Barrier);
+        assert_eq!(game.resolve_movement_step(0, from, crossing).x, crossing.x);
+        assert_eq!(game.take_pending_event(), Some(1));
+        assert_eq!(game.resolve_movement_step(0, from, crossing).norm2(), 0.);
+        assert_eq!(game.take_pending_event(), None);
     }
 
     #[test]
@@ -558,7 +653,7 @@ mod tests {
 
         game.resolve_movement_step(0, from, leave);
         assert!(game.ignore_static_walls.get());
-        game.detach_wall_bypass(0);
+        game.detach_movement_evf(0);
         game.resolve_movement_step(0, outside, leave);
         assert!(game.ignore_static_walls.get());
     }

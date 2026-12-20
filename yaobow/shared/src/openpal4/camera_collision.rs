@@ -1,5 +1,5 @@
 use anyhow::{Context, ensure};
-use fileformats::{pal4::evf::EvfCameraOccluder, rwbs::sector::Sector};
+use fileformats::{pal4::evf::EvfAtomicMesh, rwbs::sector::Sector};
 use radiance::math::{Mat44, Vec3};
 
 const PROBE_OFFSET: f32 = 14.96;
@@ -47,7 +47,17 @@ impl CameraCollision {
         }
     }
 
-    pub fn add_occluder(&mut self, id: usize, mesh: EvfCameraOccluder) -> anyhow::Result<()> {
+    pub fn add_occluder(&mut self, id: usize, mesh: EvfAtomicMesh) -> anyhow::Result<()> {
+        let vertices = Self::evf_world_vertices(&mesh)?;
+        self.add_mesh(
+            vertices,
+            mesh.geometry.triangles.iter().map(|t| t.index).collect(),
+            false,
+            Some((id, true)),
+        )
+    }
+
+    pub(super) fn evf_world_vertices(mesh: &EvfAtomicMesh) -> anyhow::Result<Vec<Vec3>> {
         let mut matrix = Mat44::new_identity();
         let mut frame_index = mesh.frame;
         for _ in 0..mesh.frames.len() {
@@ -62,16 +72,11 @@ impl CameraCollision {
                     .morph_targets
                     .first()
                     .and_then(|target| target.vertices.as_ref())
-                    .context("missing EVF camera vertices")?;
-                return self.add_mesh(
-                    vertices
-                        .iter()
-                        .map(|v| Vec3::crossed_mat(&Vec3::new(v.x, v.y, v.z), &matrix))
-                        .collect(),
-                    mesh.geometry.triangles.iter().map(|t| t.index).collect(),
-                    false,
-                    Some((id, true)),
-                );
+                    .context("missing EVF vertices")?;
+                return Ok(vertices
+                    .iter()
+                    .map(|v| Vec3::crossed_mat(&Vec3::new(v.x, v.y, v.z), &matrix))
+                    .collect());
             }
             frame_index = usize::try_from(frame.parent).context("invalid EVF frame parent")?;
         }

@@ -35,7 +35,7 @@ pub struct EvfEvent {
 
     pub unknown4: u32,
     pub unknown5: u32,
-    #[br(args(event_class == 4))]
+    #[br(args(matches!(event_class, 0 | 1 | 4)))]
     pub chunk: EvfClump,
 }
 
@@ -44,16 +44,27 @@ impl EvfEvent {
         self.event_class == 3
     }
 
-    pub fn is_script_segment_trigger(&self) -> bool {
-        matches!(self.event_class, 0..=2) && matches!(self.vertex_count, 4 | 8)
+    pub fn is_script_trigger(&self) -> bool {
+        self.event_class == 1
     }
 
-    pub fn camera_occluder(&self) -> anyhow::Result<Option<EvfCameraOccluder>> {
-        if self.event_class != 4 {
+    pub fn camera_occluder(&self) -> anyhow::Result<Option<EvfAtomicMesh>> {
+        if self.event_class == 4 {
+            self.atomic_mesh().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn movement_mesh(&self) -> anyhow::Result<Option<EvfAtomicMesh>> {
+        if !matches!(self.event_class, 0 | 1) {
             return Ok(None);
         }
+        self.atomic_mesh().map(Some)
+    }
 
-        let mut reader = Cursor::new(self.chunk.camera_payload.as_slice());
+    fn atomic_mesh(&self) -> anyhow::Result<EvfAtomicMesh> {
+        let mut reader = Cursor::new(self.chunk.mesh_payload.as_slice());
         ensure!(
             self.chunk.header.ty == ChunkType::CLUMP,
             "expected EVF clump"
@@ -96,15 +107,15 @@ impl EvfEvent {
             .into_iter()
             .nth(geometry)
             .ok_or_else(|| anyhow::anyhow!("invalid EVF atomic geometry"))?;
-        Ok(Some(EvfCameraOccluder {
+        Ok(EvfAtomicMesh {
             frames,
             frame,
             geometry,
-        }))
+        })
     }
 }
 
-pub struct EvfCameraOccluder {
+pub struct EvfAtomicMesh {
     pub frames: Vec<Frame>,
     pub frame: usize,
     pub geometry: Geometry,
@@ -137,7 +148,7 @@ pub struct EvfTrigger {
 pub struct EvfClump {
     pub header: ChunkHeader,
     #[serde(skip)]
-    camera_payload: Vec<u8>,
+    mesh_payload: Vec<u8>,
 }
 
 impl BinRead for EvfClump {
@@ -146,7 +157,7 @@ impl BinRead for EvfClump {
     fn read_options<R: Read + Seek>(
         reader: &mut R,
         endian: binrw::Endian,
-        (keep_camera_payload,): Self::Args<'_>,
+        (keep_mesh_payload,): Self::Args<'_>,
     ) -> binrw::prelude::BinResult<Self> {
         let header = ChunkHeader::read_options(reader, endian, ())?;
 
@@ -154,7 +165,7 @@ impl BinRead for EvfClump {
         let payload_len = evf_clump_payload_len(reader, &header).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{error:#}"))
         })?;
-        let camera_payload = if keep_camera_payload {
+        let mesh_payload = if keep_mesh_payload {
             reader.seek(SeekFrom::Start(payload_start))?;
             let mut payload = Vec::new();
             Read::take(reader, payload_len).read_to_end(&mut payload)?;
@@ -168,7 +179,7 @@ impl BinRead for EvfClump {
 
         Ok(Self {
             header,
-            camera_payload,
+            mesh_payload,
         })
     }
 }
@@ -258,12 +269,7 @@ mod tests {
             let events = EvfFile::read(&mut reader).unwrap();
             assert_eq!(events.events.len(), count, "{scene}/{block}");
             assert_eq!(reader.position() as usize, bytes.len(), "{scene}/{block}");
-            assert!(
-                events
-                    .events
-                    .iter()
-                    .all(EvfEvent::is_script_segment_trigger)
-            );
+            assert!(events.events.iter().all(EvfEvent::is_script_trigger));
         }
     }
 
@@ -304,9 +310,9 @@ mod tests {
     #[test]
     fn movement_script_triggers_exclude_non_script_collision_classes() {
         for (event_class, vertex_count, expected) in [
-            (0u32, 4, true),
-            (1, 8, true),
-            (2, 4, true),
+            (0u32, 4, false),
+            (1, 6, true),
+            (2, 4, false),
             (3, 4, false),
             (4, 8, false),
             (5, 8, false),
@@ -335,7 +341,7 @@ mod tests {
             let mut reader = Cursor::new(record.as_slice());
             let event = EvfEvent::read(&mut reader).unwrap();
             assert_eq!(reader.position() as usize, record.len());
-            assert_eq!(event.is_script_segment_trigger(), expected);
+            assert_eq!(event.is_script_trigger(), expected);
             if event_class == 4 {
                 assert!(event.camera_occluder().is_err());
             } else {
