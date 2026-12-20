@@ -1141,8 +1141,14 @@ fn execute_single_skill(
             }
         }
 
-        // 9132: VFX/animation marker no-op (chains via `ATTACHED_SKILL`).
-        9132 => {}
+        // 0x5803c0 calls the target's attachment adapter with EF1/BIND1 and discards the handle.
+        9132 => {
+            for &target in targets {
+                if sim.combatant(target).is_some() {
+                    events.push(CombatEvent::SkillTargetEffect { target, skill_id });
+                }
+            }
+        }
 
         // 9133: Probabilistic random child skill (`pal4_dump.exe` `0x005803f0`).
         // Rolls `p[0]` probability, then picks uniformly among all non-zero IDs in `p[1..=8]`.

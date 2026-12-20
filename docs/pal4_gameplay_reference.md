@@ -10521,6 +10521,18 @@ when a Z08 item registers a selected-target `EFF14`; it neither treats
 `ENDACT` as PlayEnd nor adds the offensive nested handle gate. This does
 not establish cross-side EFF14 reachability for a stock support item
 or change the item's authored skill visuals.
+The stock item visuals come from an attached skill, not the item's
+top-level `Skill.EF`. Across the `Property.PA_ATTACHED_SKILL` chains in
+the inspected database, the visual-bearing rows use `EF1`/`BIND1` with
+function `9132`; no row in those chains has a nonempty `EF`. Function
+`9132` passes `Skill+0x64` and `+0x74` to the target actor's attachment
+slot `+0x180` (`0x005803c0..0x005803db`, target argument pushed at
+`0x0058972c`). It then invalidates only the temporary handle
+(`0x005803e5` → `0x006392d0` → `0x00639a00`). Combat plays this cue when
+the skill function executes, at the authored target bind, without
+adding it to the item's completion gates. Property `3000`, for example,
+recovers HP and then plays `17062`'s `TX2` at `hook_ef_pos`.
+
 Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
 `atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only
 after arming and applies the item once at elapsed `> PA_ATK_DELAY`.

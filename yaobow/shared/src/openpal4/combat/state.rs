@@ -916,6 +916,11 @@ pub enum CombatEvent {
         target: CombatantId,
         skill_id: i32,
     },
+    /// Function 9132 plays this skill's EF1 on the target without retaining a handle.
+    SkillTargetEffect {
+        target: CombatantId,
+        skill_id: i32,
+    },
     /// Cross-side EFF14 registration after this target's item skill returns.
     ItemTargetEffect {
         actor: CombatantId,

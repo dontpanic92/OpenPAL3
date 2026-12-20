@@ -1895,6 +1895,23 @@ impl CombatPresentation {
                 CombatEvent::ItemTargetEffect { actor, target } => {
                     self.play_item_target_effect(*actor, *target);
                 }
+                CombatEvent::SkillTargetEffect { target, skill_id } => {
+                    if let Some(vfx) = catalog.skill_vfx.get(skill_id)
+                        && !vfx.ef1.is_empty()
+                        && let Some(actor) = self.actors.get(target)
+                        && let Some((anchor, facing, placement)) =
+                            cast_root_placement(actor, &vfx.bind1)
+                    {
+                        self.eft_player.play_non_blocking_placed(
+                            &vfx.ef1,
+                            anchor,
+                            facing,
+                            placement,
+                            &self.scene,
+                            &self.loader,
+                        );
+                    }
+                }
                 CombatEvent::ItemUsed { actor, item_id } => {
                     if self
                         .timed_cast
@@ -8722,6 +8739,97 @@ mod tests {
             );
             assert_eq!(sim.live_item_count(2, 1), if interrupted { 2 } else { 1 });
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_recovery_item_plays_the_chained_ef1_on_its_target() {
+        use super::super::{
+            catalog::MonsterDefinition,
+            state::{BattlePhase, CombatCommand},
+        };
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let vfs = MiniFs::new(false).mount(
+            "/gamedata/database",
+            packfs::cpk::CpkFs::new(data.join("gamedata/database.cpk")).unwrap(),
+        );
+        let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut caster = Combatant::from_monster(0, 0, &def, 0.0);
+        caster.side = CombatSide::Player;
+        caster.atb_progress = 1.0;
+        let mut target = Combatant::from_monster(1, 1, &def, 0.0);
+        target.side = CombatSide::Player;
+        target.stats.max_hp = 100;
+        target.hp = 50;
+        let enemy = Combatant::from_monster(2, 0, &def, 0.0);
+        let mut sim = BattleSimulation::from_combatants(
+            gameplay,
+            catalog,
+            vec![caster, target, enemy],
+            Default::default(),
+        );
+        sim.enable_timed_actions();
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        pres.eft_player.release_group();
+        let started = sim
+            .submit_command(
+                0,
+                CombatCommand::Item {
+                    item_id: 3000,
+                    target: CombatTarget::Single(1),
+                },
+            )
+            .unwrap();
+        pres.on_events(&started, &sim, &sim.catalog);
+        pres.update_live(0.25, false, &mut sim);
+        assert!(pres.eft_player.effect_root_frame("TX2").is_none());
+        assert_eq!(sim.combatant(1).unwrap().hp, 50);
+
+        let impact = (0..20)
+            .find_map(|_| {
+                let (_, events) = pres.update_live(0.05, false, &mut sim);
+                events
+                    .iter()
+                    .any(|event| matches!(event, CombatEvent::ItemUsed { item_id: 3000, .. }))
+                    .then_some(events)
+            })
+            .expect("Z08 impact");
+        let recovery = impact
+            .iter()
+            .position(|event| matches!(event, CombatEvent::HpChanged { target: 1, delta, .. } if *delta > 0))
+            .expect("stock item HP recovery");
+        let effect = impact
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    CombatEvent::SkillTargetEffect {
+                        target: 1,
+                        skill_id: 17062
+                    }
+                )
+            })
+            .expect("attached skill visual");
+        assert!(recovery < effect);
+        let frame = pres.eft_player.effect_root_frame("TX2").unwrap();
+        let target_pos = pres.actors[&1].entity.transform().borrow().position();
+        let caster_pos = pres.actors[&0].entity.transform().borrow().position();
+        assert_ne!([target_pos.x, target_pos.z], [caster_pos.x, caster_pos.z]);
+        assert_eq!(
+            [frame[0][3], frame[1][3], frame[2][3]],
+            [target_pos.x, 2.0, target_pos.z]
+        );
+        assert!(!pres.eft_player.has_blocking_effect());
     }
 
     #[test]
