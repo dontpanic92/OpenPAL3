@@ -2332,6 +2332,19 @@ impl EftCombatPlayer {
             index = self.active.partition_point(|inst| inst.poll_order <= order);
         }
 
+        // Expired detached roots return to the cache before wrapper tasks run.
+        // A positive countdown still gets this frame's object update.
+        for index in (0..self.active.len()).rev() {
+            if self.active[index]
+                .drain
+                .as_ref()
+                .is_some_and(|drain| drain.duration <= 0.0)
+            {
+                let inst = self.active.remove(index);
+                self.release_instance(inst);
+            }
+        }
+
         let mut finished_indices = Vec::new();
         let mut object_ticks = Vec::new();
         let mut attached_ticks = attached_ticks.into_iter().peekable();
@@ -2339,13 +2352,8 @@ impl EftCombatPlayer {
         let (active, live_amf_stop_tags, mut out) =
             self.frame_outputs(previous_camera, wobble_ticks, shared_state.as_deref_mut());
         for (inst_idx, inst) in active.iter().enumerate() {
-            if let Some(drain) = inst.drain.as_ref() {
-                // Native manager polls the stored countdown before the object pass.
-                if drain.duration <= 0.0 {
-                    finished_indices.push(inst_idx);
-                } else {
-                    object_ticks.push((inst_idx, false));
-                }
+            if inst.drain.is_some() {
+                object_ticks.push((inst_idx, false));
             } else {
                 while attached_ticks
                     .peek()
@@ -2449,13 +2457,12 @@ impl EftCombatPlayer {
         }
 
         finished_indices.sort_unstable();
-        let (detached, attached): (Vec<_>, Vec<_>) = finished_indices
+        let finished: Vec<_> = finished_indices
             .into_iter()
             .rev()
             .map(|idx| self.active.remove(idx))
-            .partition(|inst| inst.drain.is_some());
-        // Native returns attached roots in ID order, before visiting the detached tree.
-        for inst in attached.into_iter().rev().chain(detached) {
+            .collect();
+        for inst in finished.into_iter().rev() {
             self.release_instance(inst);
         }
 
@@ -10669,6 +10676,40 @@ mod tests {
                 [ReleasedEffectObject::ClumpColor(color)] if *color == expected
             ));
         }
+    }
+
+    #[test]
+    fn expired_detached_root_returns_before_embedded_tasks_run() {
+        use fileformats::pal4::eft::EftSound3D;
+
+        let cache = Rc::new(RefCell::new(ReleasedEffectRoots::default()));
+        let mut player = nested_sub_effect_player();
+        let child = player.active[0].objects[0]
+            .sub_instance
+            .as_deref_mut()
+            .unwrap();
+        let effect = Rc::make_mut(&mut child.effect);
+        effect.objects[0].kind = EftObjectKind::Sound3D(EftSound3D {
+            sound_file: "nested.wav".into(),
+            ..Default::default()
+        });
+        effect.tasks[0].kind = EftTaskKind::PlaySound3D { looping: false };
+
+        let mut tail = nested_sub_effect_player().active.pop().unwrap();
+        tail.tag = Some("tail".into());
+        tail.cached_root = Some((cache.clone(), "tail".into()));
+        player.active.push(tail);
+        player.drain_tag("tail");
+        player.active[1].drain.as_mut().unwrap().duration = 0.0;
+
+        player.set_sound_loader(move |path| {
+            assert_eq!(path, "nested.wav");
+            assert!(cache.borrow_mut().take_root("tail").is_some());
+            None
+        });
+        player.update(0.125);
+        assert_eq!(player.pending_sounds, ["nested.wav"]);
+        assert_eq!(player.active_count(), 1);
     }
 
     #[test]

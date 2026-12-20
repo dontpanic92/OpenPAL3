@@ -11250,7 +11250,10 @@ attached tree in ascending root ID (assigned at registration), then
 processes detached expiry (`0x0062f451`, `0x0062f462`). Yaobow returns
 the attached roots to the shared cache in that order, so concurrent
 same-name completions do not swap their retained state on the next
-acquisition. Within the detached phase the original keys its tree by
+acquisition. Expired detached roots are returned before embedded task
+groups (`0x0062f473`) and the remaining object pass (`0x0062f484`).
+The regression observes the returned tail from an embedded sound task
+in the same frame. Within the detached phase the original keys its tree by
 root pointer (`0x00639c58..0x00639c61`); no allocator-order parity is
 claimed.
 The same group update ticks all attached root task groups
