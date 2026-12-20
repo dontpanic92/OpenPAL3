@@ -14871,8 +14871,11 @@ and verifies the other instance keeps its own colors.
 Actor blend constructors leave the task's replacement key at `-1`
 (`0x007dbc50`). The manager (`0x007dd110`) doesn't replace unkeyed
 tasks: both original builds appended three same-actor task records
-in submission order. Yaobow likewise retains concurrent blends
-and their independent completion tokens. A stock model test checks
+in submission order. Both builds' update walk (`0x007dcae0`)
+visits the vector from the beginning and, after retiring a task,
+shifts later tasks down and visits the successor in the same pass.
+Yaobow likewise retains concurrent blends and their independent
+completion tokens. A stock model test checks
 that a later blend can write the same material without cancelling
 the earlier blend-out's removal. Windows rendered acceptance remains
 separate.
@@ -14896,6 +14899,13 @@ path does not drain hands. `giMonsterSetVisible` removes in both
 branches and reinserts only on nonzero (`0x005d5209`, `0x005d5281`,
 `0x005d5291`), so both branches drain hands. Both commands resolve
 field monsters, not NPCs.
+
+`giPetShow` writes the requested visibility on the dedicated pet and
+removes it through `0x0051c270`, which drains its hand slots at
+`0x0051c2af` before any reinsertion. Its two shipped calls are
+`M09::func3001` and `Q06::func3004`. This does not establish a pet
+hand-effect attachment path in shipped scripts; the pet visibility
+command itself remains unimplemented in Yaobow.
 
 ### Authored field GOB effect coverage
 
