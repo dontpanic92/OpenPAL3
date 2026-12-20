@@ -10537,8 +10537,12 @@ effect group (`0x0052e041..0x0052e05d`). Finite cues such as `TX2` retire
 on task completion; the shipped `9132` rows `17101` and `17102` instead
 name indefinite roots (`H_113`, `H_193`). Combat keeps those registrations
 until group teardown rather than estimating an end from their finite
-tracks. The asset regression injects those two cue events directly; it
-does not establish which stock actions can reach those rows.
+tracks. `Pal4db.db` links `17101` and `17102` from passive stunts `15098`
+and `15099`, respectively. Their skill triggers are `ESTT_EVER_LASTING`
+and `ESTT_BOUT`, not `ESTT_USE`. The three shipped database members have
+no other direct references to those skill or stunt IDs. The asset
+regression injects the cue events directly; neither that test nor the
+database links establish that a stock encounter grants either stunt.
 
 Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
 `atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only
