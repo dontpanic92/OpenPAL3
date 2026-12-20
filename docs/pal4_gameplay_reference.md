@@ -11487,6 +11487,14 @@ Field (`0x005199a8` → `0x005228a0`) and battle
 routine for their respective groups. The battle sites are mutually
 exclusive branches and both pass the same group at battle `+0x1a8`.
 Both skip that update when `0x005746d0` reads a nonzero byte at `+0x204`.
+Ordinary settlement (phase 6) still ticks the battle group. On close,
+phase 7 dispatches through `0x005752d7` to cleanup and `close_system`;
+it never enters the EFT updater, and `0x00575490` does not draw the
+battle group for phase 7. Yaobow likewise skips its presentation tick
+when settlement has already been dismissed. The `H_190` fixture checks
+that a due root can retire during settlement but remains group-owned
+on the close frame and is released at teardown.
+
 The battle startup callback (`0x0058a370`) selects `MainCamera` and
 sets that byte when called with mode 1; the ordinary `CombatCamera`
 branch clears it (`0x00574998..0x005749a5`). This is the Automatic Battle
