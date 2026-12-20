@@ -196,6 +196,7 @@ pub struct SceState {
     switch_loading: bool,
     kill_flyer: Option<bool>,
     smelting: bool,
+    deal: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -311,6 +312,7 @@ impl SceState {
             switch_loading: false,
             kill_flyer: None,
             smelting: false,
+            deal: false,
         }
     }
 
@@ -319,6 +321,11 @@ impl SceState {
 
     pub(crate) fn set_smelting(&mut self, active: bool) { self.smelting = active; }
     pub(crate) fn smelting(&self) -> bool { self.smelting }
+    pub(crate) fn set_deal(&mut self, active: bool) { self.deal = active; }
+    pub(crate) fn deal(&self) -> bool { self.deal }
+    pub(crate) fn render_deal(&self) {
+        self.ui.with_ui_host(|ui| self.status_renderer.render_deal(ui.clone()));
+    }
     pub(crate) fn render_smelting(&self) {
         self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone()));
     }

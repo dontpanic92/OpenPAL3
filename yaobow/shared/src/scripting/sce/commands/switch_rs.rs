@@ -47,6 +47,7 @@ enum SwitchAction {
     Combat,
     KillFlyer,
     Smelting,
+    Deal,
     Unsupported,
 }
 
@@ -79,6 +80,8 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::KillFlyer
     } else if game == GameType::PAL3 && mode == 3 {
         SwitchAction::Smelting
+    } else if game == GameType::PAL3 && mode == 2 {
+        SwitchAction::Deal
     } else {
         SwitchAction::Unsupported
     }
@@ -114,7 +117,7 @@ impl SceCommandSwitchRs {
                 true
             }
             SwitchAction::NoScreen | SwitchAction::Combat => true,
-            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::KillFlyer | SwitchAction::Smelting | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::KillFlyer | SwitchAction::Smelting | SwitchAction::Deal | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -134,6 +137,9 @@ impl SceCommand for SceCommandSwitchRs {
                 .unwrap_or(0),
             ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
         };
+        state.set_smelting(action(game, mode) == SwitchAction::Smelting);
+        state.set_deal(action(game, mode) == SwitchAction::Deal);
+        if action(game, mode) != SwitchAction::KillFlyer { state.set_kill_flyer(false); }
         if action(game, mode) == SwitchAction::Loading {
             if !state.switch_loading() {
                 state.render_loading(0., 0.);
@@ -142,13 +148,12 @@ impl SceCommand for SceCommandSwitchRs {
             return true;
         }
         state.set_switch_loading(false);
-        state.set_smelting(action(game, mode) == SwitchAction::Smelting);
         if action(game, mode) == SwitchAction::Smelting { return true; }
+        if action(game, mode) == SwitchAction::Deal { return true; }
         if action(game, mode) == SwitchAction::KillFlyer {
             if state.kill_flyer().is_none() { state.set_kill_flyer(true); }
             return true;
         }
-        state.set_kill_flyer(false);
         if action(game, mode) == SwitchAction::Combat {
             state.close_world_map();
             return true;
@@ -213,6 +218,8 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 9), SwitchAction::KillFlyer);
         assert_eq!(action(GameType::PAL3A, 9), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Smelting);
+        assert_eq!(action(GameType::PAL3, 2), SwitchAction::Deal);
+        assert_eq!(action(GameType::PAL3A, 2), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3, 15), SwitchAction::GameOver);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Unsupported);

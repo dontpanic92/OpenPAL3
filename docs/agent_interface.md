@@ -704,6 +704,9 @@ Appraisal remains opcode 104/mode 8.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Full smelting
 gameplay and opcode 146 operand handling are not implemented.
+PAL3 `SwitchRS` mode 2 now shows the native Deal flag at
+`[360,136,428,168]`; Escape closes this visual entry. The dedicated opcode
+100 data setup and full Deal gameplay remain unimplemented.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit
