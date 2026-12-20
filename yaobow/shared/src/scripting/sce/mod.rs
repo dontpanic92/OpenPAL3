@@ -150,6 +150,7 @@ pub struct SceState {
     screen_frame: screen_effect::ScreenFrame,
     chat_rest: Option<commands::ChatRestState>,
     world_map: Option<world_map::WorldMapState>,
+    world_map_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -291,6 +292,7 @@ impl SceState {
             screen_frame: screen_effect::ScreenFrame::default(),
             chat_rest: None,
             world_map: None,
+            world_map_uploader: None,
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -314,7 +316,11 @@ impl SceState {
         }
         match self.asset_mgr.load_big_map_sce() {
             Ok(sce) => {
-                self.world_map = Some(world_map::WorldMapState::new(sce));
+                let mut map = world_map::WorldMapState::new(sce);
+                if let Some(uploader) = &self.world_map_uploader {
+                    map.set_uploader(uploader.clone());
+                }
+                self.world_map = Some(map);
                 if self.status_renderer.is_menu_open() {
                     self.status_renderer.set_menu_open(false);
                 }
@@ -326,6 +332,16 @@ impl SceState {
 
     pub fn world_map_open(&self) -> bool {
         self.world_map.is_some()
+    }
+
+    pub(crate) fn set_world_map_uploader(
+        &mut self,
+        uploader: radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        if let Some(map) = &mut self.world_map {
+            map.set_uploader(uploader.clone());
+        }
+        self.world_map_uploader = Some(uploader);
     }
 
     pub(crate) fn close_world_map(&mut self) {
@@ -348,6 +364,7 @@ impl SceState {
         let Some(map) = self.world_map.as_mut() else {
             return;
         };
+        map.render_artwork(&self.ui, &self.asset_mgr);
         let flags = (0..38)
             .map(|id| self.global_state.persistent_state().big_map_flag(id))
             .collect::<Vec<_>>();

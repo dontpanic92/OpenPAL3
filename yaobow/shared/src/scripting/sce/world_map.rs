@@ -1,8 +1,17 @@
 use std::rc::Rc;
 
+use common::store_ext::StoreExt2;
+use crosscom::ComRc;
 use imgui::Ui;
+use radiance::radiance::UiManager;
+use radiance_scripting::{
+    UiManagerImmediateExt, comdef::services::ISprite, services::sprite::SpriteUploader,
+};
 
-use crate::openpal3::loaders::sce_loader::SceFile;
+use crate::{
+    GameType,
+    openpal3::{asset_manager::AssetManager, loaders::sce_loader::SceFile},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Destination {
@@ -21,6 +30,9 @@ pub(super) struct WorldMapState {
     pub(super) sce: Rc<SceFile>,
     destinations: Vec<Destination>,
     pending: Option<WorldMapChoice>,
+    uploader: Option<SpriteUploader>,
+    artwork: Option<ComRc<ISprite>>,
+    checked: bool,
 }
 
 impl WorldMapState {
@@ -52,7 +64,52 @@ impl WorldMapState {
             sce: Rc::new(sce),
             destinations,
             pending: None,
+            uploader: None,
+            artwork: None,
+            checked: false,
         }
+    }
+
+    pub(super) fn set_uploader(&mut self, uploader: SpriteUploader) {
+        self.uploader = Some(uploader);
+        self.artwork = None;
+        self.checked = false;
+    }
+
+    pub(super) fn render_artwork(&mut self, ui: &UiManager, assets: &AssetManager) {
+        if !self.checked
+            && let Some(uploader) = &self.uploader
+        {
+            self.checked = true;
+            self.artwork = load_artwork(assets.vfs(), assets.game()).and_then(|image| {
+                let (width, height) = image.dimensions();
+                uploader.upload(image.into_raw(), width, height)
+            });
+        }
+        let Some(sprite) = &self.artwork else { return };
+        ui.with_ui_host(|host| {
+            let (w, h) = (host.display_size_x() as f32, host.display_size_y() as f32);
+            if w <= 0. || h <= 0. {
+                return;
+            }
+            let area = if w >= 760. { w - 360. } else { w };
+            let scale = (area / sprite.width() as f32).min(h / sprite.height() as f32);
+            let width = sprite.width() as f32 * scale;
+            let height = sprite.height() as f32 * scale;
+            let x = (area - width) * 0.5;
+            let y = (h - height) * 0.5;
+            host.image_rect(
+                sprite.com_id(),
+                x,
+                y,
+                x + width,
+                y + height,
+                sprite.u0(),
+                sprite.v0(),
+                sprite.u1(),
+                sprite.v1(),
+            );
+        });
     }
 
     pub(super) fn choose(
@@ -91,12 +148,14 @@ impl WorldMapState {
         }
         let mut choice = None;
         let size = ui.io().display_size;
+        let x = if size[0] >= 760. {
+            size[0] - 370.
+        } else {
+            ((size[0] - 360.).max(0.)) * 0.5
+        };
         ui.window("大地图")
             .position(
-                [
-                    ((size[0] - 360.).max(0.)) * 0.5,
-                    ((size[1] - 420.).max(0.)) * 0.5,
-                ],
+                [x, ((size[1] - 420.).max(0.)) * 0.5],
                 imgui::Condition::Always,
             )
             .size([360., 420.], imgui::Condition::Always)
@@ -121,6 +180,41 @@ impl WorldMapState {
                 }
             });
         choice
+    }
+}
+
+fn load_image(vfs: &mini_fs::MiniFs, path: &str) -> anyhow::Result<image::RgbaImage> {
+    let bytes = vfs.read_to_end(path)?;
+    let image = image::load_from_memory(&bytes)
+        .or_else(|_| image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga))?;
+    Ok(image.to_rgba8())
+}
+
+fn load_artwork(vfs: &mini_fs::MiniFs, game: GameType) -> Option<image::RgbaImage> {
+    let result = match game {
+        GameType::PAL3 => (|| -> anyhow::Result<image::RgbaImage> {
+            let mut image = image::RgbaImage::new(1536, 1024);
+            for index in 0..24 {
+                let path = format!("/basedata/basedata/ui/bigmap/map/bigmap{index}.tga");
+                let tile = load_image(vfs, &path)?;
+                anyhow::ensure!(
+                    tile.width() == 256 && tile.height() == 256,
+                    "invalid world-map tile {index}"
+                );
+                image::imageops::replace(&mut image, &tile, (index % 6) * 256, (index / 6) * 256);
+            }
+            Ok(image)
+        })(),
+        GameType::PAL3A => load_image(vfs, "/basedata/basedata/ui/bigmap/map/dadituditu-d.tga")
+            .or_else(|_| load_image(vfs, "/basedata/basedata/ui/bigmap/map/dadituditu-x.tga")),
+        _ => return None,
+    };
+    match result {
+        Ok(image) => Some(image),
+        Err(error) => {
+            log::warn!("Cannot load PAL3-family world-map artwork: {error:#}");
+            None
+        }
     }
 }
 
@@ -178,9 +272,23 @@ mod tests {
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_world_map_scripts_supply_native_destination_procedures() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
-        for (variable, count, id, name) in [
-            ("PAL3_ASSET_PATH", 38, 131, "唐家堡"),
-            ("PAL3A_ASSET_PATH", 11, 100, "唐家堡"),
+        for (variable, game, count, id, name, dimensions) in [
+            (
+                "PAL3_ASSET_PATH",
+                GameType::PAL3,
+                38,
+                131,
+                "唐家堡",
+                (1536, 1024),
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                GameType::PAL3A,
+                11,
+                100,
+                "唐家堡",
+                (1024, 1024),
+            ),
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = sce_load_from_file(&vfs, "/basedata/basedata/ui/bigmap/bigmap.sce");
@@ -188,6 +296,7 @@ mod tests {
             assert_eq!(map.destinations.len(), count);
             assert!(map.choose(name, |_| true).is_ok());
             assert_eq!(map.pending, Some(WorldMapChoice::Destination(id)));
+            assert_eq!(load_artwork(&vfs, game).unwrap().dimensions(), dimensions);
         }
     }
 }
