@@ -140,16 +140,7 @@ pub(super) fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
     vm.set_ret_value(1);
 
     if sync & 0xff != 0 && running {
-        let generation = vm.vm_context.camera_run_generation();
-        Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context.camera_generation_running(generation)
-                && !vm.vm_context().fast_forward()
-            {
-                ContinuationState::Loop
-            } else {
-                ContinuationState::Completed
-            }
-        }))
+        wait_for_camera_playback(vm.vm_context())
     } else {
         Pal4FunctionState::Completed
     }
@@ -159,29 +150,21 @@ pub(super) fn camera_run_circle(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
     as_params!(vm, sync: i32);
     let started = vm.vm_context.start_camera_circle();
     vm.set_ret_value(if started { 1 } else { 0 });
-    if sync & 0xff != 0 && started && vm.vm_context.camera_running() {
-        let generation = vm.vm_context.camera_run_generation();
-        Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context.camera_generation_running(generation)
-                && !vm.vm_context().fast_forward()
-            {
-                ContinuationState::Loop
-            } else {
-                ContinuationState::Completed
-            }
-        }))
+    if sync & 0xff != 0 && started {
+        wait_for_camera_playback(vm.vm_context())
     } else {
         Pal4FunctionState::Completed
     }
 }
 
 pub(super) fn camera_wait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    if vm.vm_context.camera_running() {
-        let generation = vm.vm_context.camera_run_generation();
-        Pal4FunctionState::Yield(Box::new(move |vm, _| {
-            if vm.vm_context.camera_generation_running(generation)
-                && !vm.vm_context().fast_forward()
-            {
+    wait_for_camera_playback(vm.vm_context())
+}
+
+fn wait_for_camera_playback(context: &Pal4VmContext) -> Pal4FunctionState {
+    if context.camera_running() {
+        Pal4FunctionState::Yield(Box::new(|vm, _| {
+            if vm.vm_context().camera_running() && !vm.vm_context().fast_forward() {
                 ContinuationState::Loop
             } else {
                 ContinuationState::Completed

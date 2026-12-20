@@ -6026,16 +6026,19 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
 - **`giCameraRunCircle(bool)` (`0x005e3bc0..0x005e3d37`):** returns `0` if no
   prepared `.cam` entry exists; otherwise clears the camera queue, enqueues
   every `CameraData` entry in file order, starts playback, returns `1`, and
-  yields until the entire sequence completes when `sync != 0`. In `vm_context`,
-  `start_camera_circle` bumps `camera_run_generation` once and drains
-  `camera_run_queue` sequentially without bumping the generation between
-  tracks, keeping sync waits stable across all entries.
+  yields until the shared playback queue completes when the low byte of
+  `sync` is nonzero.
 - **`giCameraRunSingle(string, bool)` (`0x005e39a0`):** a missing named
   record returns `0` before changing the playback queue (`0x005e39d0`–
   `0x005e39db`, `0x005e3afa`). A found record returns `1`
   (`0x005e3ae5`), even if it completes immediately. The continuation
   uses the sync argument's low byte (`0x007dbc50`–`0x007dbc58`)
   and waits when that byte is nonzero (`0x007dbd00`–`0x007dbd12`).
+- **Camera waits:** the single, circle, and explicit `giCameraWait`
+  continuations all poll the same queue-complete byte at `cam + 0x1c`
+  (`0x005e3b26`, `0x005e3d56`, `0x005e3e8f`). Replacing a shot while
+  any of these scripts is waiting keeps it suspended until playback
+  is idle, rather than releasing it when the original shot is removed.
 - **`giCameraPrepare(string)` (`0x005e3950`):** clears active and queued
   playback before opening the requested file (`0x005e3952`–`0x005e3961`),
   without seeking or applying a new pose. An open failure returns `0`

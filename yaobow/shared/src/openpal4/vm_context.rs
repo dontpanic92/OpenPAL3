@@ -2373,14 +2373,6 @@ impl Pal4VmContext {
         }
     }
 
-    pub(crate) fn camera_run_generation(&self) -> u64 {
-        self.camera_run_generation
-    }
-
-    pub(crate) fn camera_generation_running(&self, generation: u64) -> bool {
-        self.camera_run_generation == generation && self.camera_running()
-    }
-
     /// Begin a named camera run. `None` means the name was not found;
     /// a found record reports whether playback continues over later frames.
     pub fn start_camera_run(&mut self, name: &str) -> Option<bool> {
@@ -3234,25 +3226,54 @@ mod tests {
             .name()
             .unwrap();
         assert_eq!(ctx.start_camera_run(&name), Some(true));
-        let generation = ctx.camera_run_generation();
+        let generation = ctx.camera_run_generation;
         assert_eq!(ctx.start_camera_run("missing"), None);
-        assert!(ctx.camera_generation_running(generation));
+        assert_eq!(ctx.camera_run_generation, generation);
+        assert!(ctx.camera_running());
 
         assert!(ctx.prepare_camera("missing").is_err());
-        assert!(!ctx.camera_generation_running(generation));
+        assert!(!ctx.camera_running());
         assert_eq!(ctx.start_camera_run(&name), Some(true));
 
-        let generation = ctx.camera_run_generation();
         ctx.camera_run_queue.push_back(name.clone());
         let pose = *ctx.camera_transform().unwrap().matrix();
         ctx.prepare_camera("restoreMode5").unwrap();
-        assert!(!ctx.camera_generation_running(generation));
+        assert!(!ctx.camera_running());
         assert!(ctx.camera_run_queue.is_empty());
         assert_eq!(
             ctx.camera_transform().unwrap().matrix().floats(),
             pose.floats()
         );
         assert_eq!(ctx.start_camera_run(&name), None);
+
+        use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
+        let bindings = super::super::scripting::create_context();
+        let mut vm = super::super::scripting::create_script_vm(ctx);
+        for syscall in ["giCameraWait", "giCameraRunSingle", "giCameraRunCircle"] {
+            vm.vm_context.prepare_camera("viewfloor").unwrap();
+            if syscall == "giCameraWait" {
+                assert_eq!(vm.vm_context.start_camera_run(&name), Some(true));
+            } else {
+                vm.stack_push(2_i32);
+                if syscall == "giCameraRunSingle" {
+                    let name_index = vm.push_object(name.clone()) as u32;
+                    vm.stack_push(name_index);
+                }
+            }
+            let binding = bindings
+                .functions()
+                .iter()
+                .find(|f| f.name == syscall)
+                .unwrap();
+            let GlobalFunctionState::Yield(mut wait) = (binding.func)(syscall, &mut vm) else {
+                panic!("{syscall} did not yield for active camera playback");
+            };
+            assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
+            assert_eq!(vm.vm_context.start_camera_run(&name), Some(true));
+            assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
+            vm.vm_context.tick_camera_run(100.);
+            assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Completed));
+        }
     }
 
     #[test]
