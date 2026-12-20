@@ -605,6 +605,25 @@ fn switch_rs_pal3_game_over_fades_and_returns_to_status_after_native_delay() {
 }
 
 #[test]
+fn switch_rs_pal3a_game_over_centers_native_height() {
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    let data = Rc::new(menu_data().with_game_for_test(crate::GameType::PAL3A));
+    let native = StatusHarness::new(Some(data), &[]);
+    native.recorder.set_display_size(800, 800);
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 15));
+    native.renderer.render_status(native.ui.clone(), 1., native.game.clone(), 0xffffff);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TintedImageRect { texture_com_id, rect, color, .. }
+            if *texture_com_id == sprite_id("/basedata/basedata/ui/GameOver/di.tga")
+                && *rect == [272., 100., 528., 700.]
+                && color[3] == 0.2)));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    native.renderer.render_status(native.ui.clone(), 3.5, native.game.clone(), 0xffffff);
+    assert!(!native.renderer.is_game_over());
+    assert!(native.renderer.is_menu_open());
+}
+
+#[test]
 fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
     let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
     native.recorder.set_display_size(800, 600);
@@ -628,13 +647,16 @@ fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::TextAt { s, .. } if s == "当前状态无法使用")));
     assert!(!menu.sword_skill_hidden);
+    assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa002"]);
     native.state.borrow_mut().set_scene_name("M22".into(), "".into());
     native.game.inner::<Pal3MenuState>().set_earth_pearl_context(2, "M22", false);
     click(&mut menu);
     assert!(!menu.sword_skill_hidden);
+    assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa002"]);
     native.game.inner::<Pal3MenuState>().set_earth_pearl_context(1, "M22", false);
     click(&mut menu);
     assert!(menu.sword_skill_hidden);
+    assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa001"]);
     native.recorder.calls.borrow_mut().clear();
     menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
     assert!(!art("ui/GameMainUI/Sword/SwordFrame.tga"));
@@ -646,11 +668,13 @@ fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
 }
 
 #[test]
-#[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_game_over_artwork_exists() {
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_pal3_family_game_over_artwork_exists() {
     use mini_fs::StoreExt;
-    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-    assert!(vfs.open("/basedata/basedata/ui/GameOver/di.tga").is_ok());
+    for var in ["PAL3_ASSET_PATH", "PAL3A_ASSET_PATH"] {
+        let vfs = packfs::init_virtual_fs(std::env::var(var).unwrap(), None);
+        assert!(vfs.open("/basedata/basedata/ui/GameOver/di.tga").is_ok(), "{var}");
+    }
 }
 
 #[test]

@@ -100,8 +100,10 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             );
             if let Some(sprite) = self.game_over.borrow().as_ref() {
                 let x = ((lw - 256.) * 0.5) as f32;
+                let y = if game.is_pal3a() { ((lh - 600.) * 0.5) as f32 } else { 0. };
+                let h = if game.is_pal3a() { 600. } else { lh as f32 };
                 ui.image_rect_tinted(
-                    sprite.com_id(), x, 0., x + 256., lh as f32,
+                    sprite.com_id(), x, y, x + 256., y + h,
                     sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1(),
                     1., 1., 1., alpha,
                 );

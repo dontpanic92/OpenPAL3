@@ -29,7 +29,7 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::Menu
     } else if game == GameType::PAL3 && mode == 5 {
         SwitchAction::Sword
-    } else if game == GameType::PAL3 && mode == 15 {
+    } else if game.is_pal3_family() && mode == 15 {
         SwitchAction::GameOver
     } else if game.is_pal3_family() && mode == 13 {
         SwitchAction::WorldMap
@@ -117,6 +117,6 @@ mod tests {
         assert_eq!(action(GameType::PAL3, 3), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 4), SwitchAction::Unsupported);
         assert_eq!(action(GameType::PAL3A, 5), SwitchAction::Unsupported);
-        assert_eq!(action(GameType::PAL3A, 15), SwitchAction::Unsupported);
+        assert_eq!(action(GameType::PAL3A, 15), SwitchAction::GameOver);
     }
 }

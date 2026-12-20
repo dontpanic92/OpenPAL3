@@ -662,8 +662,9 @@ for disabled tabs.
 `Enable_SwordSkill` (138) now decodes literals and variables in both titles.
 PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
 helper is a no-op. PAL3's button now handles the native scene/status gate and
-selects the native hidden Sword subpage when allowed; downstream progression
-after that transition remains unimplemented.
+selects the native hidden Sword subpage when allowed. Native `wa002` plays on
+rejection and `wa001` on acceptance; downstream progression after that
+transition remains unimplemented.
 `SetBigMapElement` (125) now stores each world-map option and sets its runtime
 flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
 Native saves retain only each option's low byte; the runtime flags are not
@@ -679,17 +680,25 @@ or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0
 returns to adventure by closing the status menu; mode 4 opens that menu in
 PAL3, while mode 3 opens it in PAL3A. PAL3 mode 5 selects the Sword tab when
-its native menu feature is enabled. PAL3 mode 15 shows the native Game Over
-artwork with a five-second fade; input after 4.5 seconds returns to the status
-menu. Mode 13 opens the world map in both titles. Other native modes are still
-unsupported and reported explicitly.
+its native menu feature is enabled. Mode 15 shows the native Game Over artwork
+in both titles with a five-second fade; input after 4.5 seconds returns to the
+status menu. PAL3 stretches the artwork vertically; PAL3A centers its native
+600-pixel height. Mode 13 opens the world map in both titles. Other native modes
+are still unsupported and reported explicitly.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.
 PAL3A's native `ENCAMP_Entry` (106), `Specify_Compos` (111), and `EntryRow`
 (127) handlers are stubs. Their operands are consumed for alignment, but they
-do not warn, block, load a scene, or call a procedure. PAL3's existing handlers
-are unchanged.
+do not warn, block, load a scene, or call a procedure. PAL3 is different:
+`ENCAMP_Entry` stores operand `0xdba248`, switches to native screen 10, and
+queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
+(`Encamp_scene.lgt`, `Encamp.rmk` and flag POLs); it is not implemented here.
+`Specify_Compos` calls `0x47e030` with its operand, queues the UI wait object
+at `0xdc0de8+0x48`, and on selection sets a skill bit and calls `AddSkill`
+with the selected role name and localized skill text. The Rust PAL3 handlers
+still decode/consume their operands and warn; they do not implement these
+screens or script waits.
 `ShowChatRest` (119) now loads the shared rest configuration and presents chat,
 rest and leave choices. Chat starts the configured script; rest checks the
 price, starts the enough/not-enough script, and after a native one-second wait
