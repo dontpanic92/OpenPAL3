@@ -762,7 +762,7 @@ impl IDirectorImpl for AdventureDirector {
                 props.sce_vm.state_mut().start_kill_flyer();
             }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
-                props.sce_vm.state_mut().set_kill_flyer(false);
+                props.sce_vm.state_mut().settle_kill_flyer();
             }
         }
         if props.ghost_hunt.is_none() && !was_loading && !props.sce_vm.is_loading() {

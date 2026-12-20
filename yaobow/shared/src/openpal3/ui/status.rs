@@ -92,6 +92,8 @@ impl Pal3StatusRenderer {
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
+
     fn render_hockshop(&self, ui: ComRc<IUiHost>) {
         let Some(c) = Canvas::fitted(&ui, None) else { return };
         let mut cache = self.hockshop.borrow_mut();

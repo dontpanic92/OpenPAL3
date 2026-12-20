@@ -195,6 +195,7 @@ pub struct SceState {
     encampment_active: bool,
     switch_loading: bool,
     kill_flyer: Option<bool>,
+    kill_flyer_cost: i32,
     smelting: bool,
     deal: bool,
     hockshop: bool,
@@ -312,6 +313,7 @@ impl SceState {
             encampment_active: false,
             switch_loading: false,
             kill_flyer: None,
+            kill_flyer_cost: 0,
             smelting: false,
             deal: false,
             hockshop: false,
@@ -338,6 +340,11 @@ impl SceState {
     }
 
     pub(crate) fn set_kill_flyer(&mut self, active: bool) {
+        if active && self.kill_flyer.is_none() {
+            let hp = self.global_state.persistent_state().stats().character(0)
+                .map(|character| character.current().hp).unwrap_or(0);
+            self.kill_flyer_cost = crate::openpal3::states::stats::kill_flyer_cost(hp);
+        }
         self.kill_flyer = active.then_some(false);
     }
     pub(crate) fn kill_flyer(&self) -> Option<bool> { self.kill_flyer }
@@ -347,6 +354,19 @@ impl SceState {
     pub(crate) fn render_kill_flyer(&self, started: bool) -> bool {
         self.ui.with_ui_host(|ui| self.status_renderer.render_kill_flyer(ui.clone(), started))
             .unwrap_or(false)
+    }
+
+    pub(crate) fn settle_kill_flyer(&mut self) {
+        if self.kill_flyer.is_none() { return; }
+        let score = self.status_renderer.kill_flyer_score();
+        let data = self.asset_mgr.stats_data();
+        let mut persistent = self.global_state.persistent_state_mut();
+        persistent.add_money(score);
+        if let Some(character) = persistent.stats().character(0) {
+            let hp = crate::openpal3::states::stats::kill_flyer_remaining_hp(character.current().hp, self.kill_flyer_cost);
+            persistent.stats_mut().set_resource(0, crate::openpal3::states::stats::Resource::Hp, hp, &data);
+        }
+        self.kill_flyer = None;
     }
 
     pub fn request_hide_and_seek_entry(&mut self) {

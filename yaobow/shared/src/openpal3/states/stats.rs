@@ -758,10 +758,31 @@ fn native_round(value: f64) -> i32 {
     }
 }
 
+pub(crate) fn kill_flyer_cost(hp: i32) -> i32 {
+    if hp <= 0 { 0 } else { native_round(f64::from(hp) * 0.01).max(1) }
+}
+
+pub(crate) fn kill_flyer_remaining_hp(hp: i32, cost: i32) -> i32 {
+    hp.saturating_sub(cost).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::openpal3::loaders::stats::test_data;
+
+    #[test]
+    fn kill_flyer_native_cost_uses_one_percent_with_positive_minimum() {
+        assert_eq!(kill_flyer_cost(0), 0);
+        assert_eq!(kill_flyer_cost(1), 1);
+        assert_eq!(kill_flyer_cost(149), 1);
+        assert_eq!(kill_flyer_cost(150), 2);
+        assert_eq!(kill_flyer_cost(250), 2);
+        assert_eq!(kill_flyer_cost(350), 4);
+        assert_eq!(kill_flyer_remaining_hp(1, 1), 1);
+        assert_eq!(kill_flyer_remaining_hp(0, 0), 1);
+        assert_eq!(kill_flyer_remaining_hp(120, 1), 119);
+    }
 
     #[test]
     fn encampment_rewards_only_native_role_resource_and_clamps() {
