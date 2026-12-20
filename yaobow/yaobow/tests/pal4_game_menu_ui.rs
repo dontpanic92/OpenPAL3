@@ -8244,7 +8244,7 @@ fn system_settings_renders_gameplay_toggles_and_statistics() {
     let ui = h.host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
     h.host.root(ui.clone());
 
-    // Verify native 0x005cc200 defaults: auto_save=0 (BtnAuto2), battle_seq=2 (BtnSeq3),
+    // Verify native 0x005cc200 defaults: auto_battle=0 (BtnAuto2), battle_seq=2 (BtnSeq3),
     // show_intro=1 (BtnIntro1), clip_distance=1 (BtnClip2).
     assert_eq!(h.bridge.gameplay_setting(0), 0);
     assert_eq!(h.bridge.gameplay_setting(1), 2);
@@ -8343,7 +8343,7 @@ fn system_settings_keyboard_focus_traverses_setting_window1_graph() {
     h.key(44);
     assert_eq!(h.bridge.gameplay_setting(2), 0);
 
-    // Native 0x0047f402: Up from BtnIntro2 links to BtnAuto3 -> Enter (auto_save = 2).
+    // Native 0x0047f402: Up from BtnIntro2 links to BtnAuto3 -> Enter (auto_battle = 2).
     h.key(40);
     h.key(44);
     assert_eq!(h.bridge.gameplay_setting(0), 2);

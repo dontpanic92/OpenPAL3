@@ -8983,7 +8983,7 @@ establish the remaining two Settings sections (`mode == 2`):
 
 - **`SettingWindow1` (gameplay radio toggles):** 4 radio groups persisted in
   `Pal4PersistentState` with native `0x005cc200` defaults:
-  - `auto_save` (`kind=0`, default `0`): `1`=`BtnAuto1` (开), `0`=`BtnAuto2` (关), `2`=`BtnAuto3` (询问).
+  - `auto_battle` (`kind=0`, default `0`; `GameString[33]`): `1`=`BtnAuto1` (开), `0`=`BtnAuto2` (关), `2`=`BtnAuto3` (询问).
   - `battle_seq` (`kind=1`, default `2`): `0`=`BtnSeq1` (显示我方), `1`=`BtnSeq2` (显示敌方), `2`=`BtnSeq3` (显示全部).
   - `show_intro` (`kind=2`, default `1`): `1`=`BtnIntro1` (开), `0`=`BtnIntro2` (关).
   - `clip_distance` (`kind=3`, default `1`): `0`=`BtnClip1` (远), `1`=`BtnClip2` (近).
@@ -11489,12 +11489,22 @@ exclusive branches and both pass the same group at battle `+0x1a8`.
 Both skip that update when `0x005746d0` reads a nonzero byte at `+0x204`.
 The battle startup callback (`0x0058a370`) selects `MainCamera` and
 sets that byte when called with mode 1; the ordinary `CombatCamera`
-branch clears it (`0x00574998..0x005749a5`). The autosave control
-(`BtnAuto1..3`, `0x00481680`) feeds this entry choice through
-`0x00589f82..0x0058a04d`; it is not the Quick Combat toggle. The
-prompt-driven entry and its presentation are not implemented by this
-trace. Within-group ordering does not establish the order in a live
-frame that updates both adventure and battle groups.
+branch clears it (`0x00574998..0x005749a5`). This is the Automatic Battle
+setting, not autosave or the Quick Combat toggle. `BtnAuto1..3`
+(`0x00481680`) feed the choice at `0x00589f82..0x0058a04d`: On calls
+mode 1, Off calls mode 2, and Ask leaves the battle phase at zero and
+opens `GameString[110]` (the Automatic Battle confirmation) with
+`0x0058a370` as its callback. The message-box constructor assigns
+`BtYes = 1` (`0x004a9e01`) and `BtNo = 2` (`0x004a9f2a`);
+`0x004aa6e0` forwards that button ID to the callback. A separate startup
+override at battle `+0x1f5` selects mode 2 before consulting the setting.
+
+Automatic entry renders the adventure scene (`0x0058a067..0x0058a0b4`),
+but still calls the battle UI update. The same suppression flag selects
+alternate action construction (e.g. `0x00565c0b`); skipping the EFT tick
+alone would not reproduce this mode. Yaobow stores the setting but does
+not yet use it at battle entry. Within-group ordering does not establish
+which owners advance on a frame rendered from the adventure scene.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap

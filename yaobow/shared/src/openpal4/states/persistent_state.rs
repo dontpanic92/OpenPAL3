@@ -216,10 +216,10 @@ pub struct Pal4PersistentState {
     #[serde(default)]
     read_help_tips: Vec<i32>,
     /// Native `SystemSetting` `SettingWindow1` gameplay toggles (`0x005cc200` defaults):
-    /// `auto_save` (0=off, 1=on, 2=ask), `battle_seq` (0=party, 1=enemy, 2=all),
+    /// `auto_battle` (0=off, 1=on, 2=ask), `battle_seq` (0=party, 1=enemy, 2=all),
     /// `show_intro` (1=on, 0=off), `clip_distance` (0=far, 1=near).
     #[serde(default)]
-    auto_save: i32,
+    auto_battle: i32,
     #[serde(default = "default_battle_seq")]
     battle_seq: i32,
     #[serde(default = "default_show_intro")]
@@ -335,7 +335,7 @@ impl Pal4PersistentState {
             prescriptions: Vec::new(),
             forged_instances: HashMap::new(),
             read_help_tips: Vec::new(),
-            auto_save: 0,
+            auto_battle: 0,
             battle_seq: default_battle_seq(),
             show_intro: default_show_intro(),
             clip_distance: default_clip_distance(),
@@ -717,10 +717,10 @@ impl Pal4PersistentState {
     }
 
     /// Native `SystemSetting` `SettingWindow1` getter (`0x0048073f..0x004807d0`):
-    /// `0` = auto_save, `1` = battle_seq, `2` = show_intro, `3` = clip_distance.
+    /// `0` = auto_battle, `1` = battle_seq, `2` = show_intro, `3` = clip_distance.
     pub fn gameplay_setting(&self, kind: i32) -> i32 {
         match kind {
-            0 => self.auto_save,
+            0 => self.auto_battle,
             1 => self.battle_seq,
             2 => self.show_intro,
             3 => self.clip_distance,
@@ -741,7 +741,7 @@ impl Pal4PersistentState {
     /// Native `SystemSetting` `SettingWindow1` setter (`0x004815e0..0x00481718`).
     pub fn set_gameplay_setting(&mut self, kind: i32, value: i32) {
         match kind {
-            0 => self.auto_save = value.clamp(0, 2),
+            0 => self.auto_battle = value.clamp(0, 2),
             1 => self.battle_seq = value.clamp(0, 2),
             2 => self.show_intro = if value != 0 { 1 } else { 0 },
             3 => self.clip_distance = if value != 0 { 1 } else { 0 },
