@@ -218,6 +218,10 @@ impl Pal4BattleDirector {
             let sim = self.sim.borrow();
             pres.on_events(&events, &sim, &sim.catalog);
         }
+        self.log_events(events);
+    }
+
+    fn log_events(&self, events: Vec<CombatEvent>) {
         let mut log = self.event_log.borrow_mut();
         log.extend(events);
         if log.len() > 64 {
@@ -227,6 +231,9 @@ impl Pal4BattleDirector {
     }
 
     pub fn run_quick_combat(&self) {
+        if self.sim.borrow().pending_cast_caster().is_some() {
+            return;
+        }
         if !self.sim.borrow().can_quick_combat() {
             if let Some(ref mut pres) = *self.presentation.borrow_mut() {
                 pres.hint_toast = Some(("首领战无法使用速战".to_string(), 2.0));
@@ -715,6 +722,7 @@ impl IDirectorImpl for Pal4BattleDirector {
             CombatPresentation::build(&sim, self.loader.clone(), self.audio.clone())
         };
         let scene = pres.scene();
+        self.sim.borrow_mut().enable_timed_casts();
         *self.presentation.borrow_mut() = Some(pres);
         self.scene_manager.push_scene(scene);
         self.pushed_scene.set(true);
@@ -726,30 +734,34 @@ impl IDirectorImpl for Pal4BattleDirector {
         self.handle_keyboard();
 
         let ending = self.phase.get() == BattleDirectorPhase::Ending;
-        let time_scale = if let Some(ref mut pres) = *self.presentation.borrow_mut() {
-            let in_target_select = matches!(
-                self.hud.borrow().submenu,
-                super::ui::CommandSubmenu::SelectTarget(_)
-            );
-            let waiting_ui_actor = if ending || pres.is_action_busy() || in_target_select {
-                None
+        let (time_scale, impact_events) =
+            if let Some(ref mut pres) = *self.presentation.borrow_mut() {
+                let in_target_select = matches!(
+                    self.hud.borrow().submenu,
+                    super::ui::CommandSubmenu::SelectTarget(_)
+                );
+                let waiting_ui_actor = if ending || pres.is_action_busy() || in_target_select {
+                    None
+                } else {
+                    let sim = self.sim.borrow();
+                    match sim.phase {
+                        BattlePhase::AwaitingPlayerCommand(id) => sim
+                            .combatant(id)
+                            .and_then(|c| c.role_slot)
+                            .map(|slot| (id, slot)),
+                        _ => None,
+                    }
+                };
+                pres.sync_ui_control_camera(waiting_ui_actor);
+                pres.eft_player
+                    .set_clip_distance(self.session.borrow().state().camera_clip_distance());
+                pres.update_live(delta_sec, ending, &mut self.sim.borrow_mut())
             } else {
-                let sim = self.sim.borrow();
-                match sim.phase {
-                    BattlePhase::AwaitingPlayerCommand(id) => sim
-                        .combatant(id)
-                        .and_then(|c| c.role_slot)
-                        .map(|slot| (id, slot)),
-                    _ => None,
-                }
+                (1.0, Vec::new())
             };
-            pres.sync_ui_control_camera(waiting_ui_actor);
-            pres.eft_player
-                .set_clip_distance(self.session.borrow().state().camera_clip_distance());
-            pres.update(delta_sec, ending, &self.sim.borrow())
-        } else {
-            1.0
-        };
+        if !impact_events.is_empty() {
+            self.log_events(impact_events);
+        }
 
         let next = match self.phase.get() {
             BattleDirectorPhase::Fighting => {

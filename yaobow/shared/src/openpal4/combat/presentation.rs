@@ -435,6 +435,33 @@ struct ActiveCast {
     launch: Option<CastLaunch>,
 }
 
+struct TimedCastPlayback {
+    action: EftActionId,
+    caster: CombatantId,
+    launched: bool,
+    has_amf_launch: bool,
+}
+
+enum SimulationAccess<'a> {
+    Snapshot(&'a BattleSimulation),
+    Live(&'a mut BattleSimulation),
+}
+
+impl SimulationAccess<'_> {
+    fn read(&self) -> &BattleSimulation {
+        match self {
+            Self::Snapshot(sim) => sim,
+            Self::Live(sim) => sim,
+        }
+    }
+}
+
+#[derive(Default)]
+struct CastLaunchResult {
+    revived: bool,
+    missing_impacts: Vec<Option<CombatantId>>,
+}
+
 #[derive(Default)]
 struct CastLaunch {
     authored: Option<(String, String)>,
@@ -863,6 +890,7 @@ pub struct CombatPresentation {
     active_physical_strikes: BTreeMap<CombatantId, (AmfEftOwner, CombatantId)>,
     queued_physical_strikes: Vec<PhysicalStrike>,
     active_casts: Vec<ActiveCast>,
+    timed_cast: Option<TimedCastPlayback>,
     target_ring: Option<ComRc<IEntity>>,
     highlighted_target: Option<CombatantId>,
     /// Combatant currently owning the `pick.eft` + `OM03.eft` target markers.
@@ -948,6 +976,7 @@ impl CombatPresentation {
             active_physical_strikes: BTreeMap::new(),
             queued_physical_strikes: Vec::new(),
             active_casts: Vec::new(),
+            timed_cast: None,
             target_ring: None,
             highlighted_target: None,
             highlighted_eft_target: None,
@@ -1273,10 +1302,20 @@ impl CombatPresentation {
         sim: &BattleSimulation,
         catalog: &CombatCatalog,
     ) {
+        self.present_events(events, sim, catalog, None);
+    }
+
+    fn present_events(
+        &mut self,
+        events: &[CombatEvent],
+        sim: &BattleSimulation,
+        catalog: &CombatCatalog,
+        resolved_cast: Option<EftActionId>,
+    ) {
         let mut last_spell_caster: Option<CombatantId> = None;
         let mut last_spell_target_ef: Option<(String, String)> = None;
         let mut last_action_hit_delay: f32 = 0.0;
-        let mut last_eft_action = None;
+        let mut last_eft_action = resolved_cast;
         let mut last_offensive_item_caster: Option<CombatantId> = None;
         let mut last_offensive_item_target_ef: Option<(&'static str, &'static str)> = None;
         let mut last_offensive_item_hit_targets: Vec<CombatantId> = Vec::new();
@@ -1592,10 +1631,11 @@ impl CombatPresentation {
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.15);
                     }
                     self.register_cast(id, *caster, clip, launch);
+                    let launch_tick = self.amf_atk_tick(*caster, clip);
+                    self.bind_timed_cast(id, *caster, launch_tick.is_some(), sim);
                     last_spell_caster = Some(*caster);
-                    last_action_hit_delay = self
-                        .amf_atk_tick(*caster, clip)
-                        .unwrap_or(if has_root { 0.55 } else { 0.28 });
+                    last_action_hit_delay =
+                        launch_tick.unwrap_or(if has_root { 0.55 } else { 0.28 });
                     last_eft_action = action;
                     if let Some(m) = sim.gameplay.magics.get(magic_id) {
                         // Native `ae_cast_magic` (`pal4_dump.exe` `0x53f900..0x53f959`):
@@ -1712,13 +1752,11 @@ impl CombatPresentation {
                         self.spawn_3d_effect(Effect3DKind::MagicCircle, *caster, 2.0, 1.25);
                     }
                     self.register_cast(id, *caster, clip, launch);
+                    let launch_tick = self.amf_atk_tick(*caster, clip);
+                    self.bind_timed_cast(id, *caster, launch_tick.is_some(), sim);
                     last_spell_caster = Some(*caster);
-                    last_action_hit_delay = stunt_run_out
-                        + self.amf_atk_tick(*caster, clip).unwrap_or(if has_root {
-                            0.55
-                        } else {
-                            0.30
-                        });
+                    last_action_hit_delay =
+                        stunt_run_out + launch_tick.unwrap_or(if has_root { 0.55 } else { 0.30 });
                     last_eft_action = action;
                     if let Some(s) = sim.gameplay.stunts.get(stunt_id) {
                         // Native `ae_stunt` (`pal4_dump.exe` `0x53f9e0..0x53fa39`):
@@ -2275,6 +2313,7 @@ impl CombatPresentation {
             || !self.pending_hit_cues.is_empty()
             || !self.queued_physical_strikes.is_empty()
             || !self.active_casts.is_empty()
+            || self.timed_cast.is_some()
             || self.eft_player.has_blocking_effect()
         {
             return true;
@@ -2290,6 +2329,38 @@ impl CombatPresentation {
     }
 
     pub fn update(&mut self, delta_sec: f32, ending: bool, sim: &BattleSimulation) -> f32 {
+        self.update_inner(
+            delta_sec,
+            ending,
+            &mut SimulationAccess::Snapshot(sim),
+            &mut Vec::new(),
+        )
+    }
+
+    pub(super) fn update_live(
+        &mut self,
+        delta_sec: f32,
+        ending: bool,
+        sim: &mut BattleSimulation,
+    ) -> (f32, Vec<CombatEvent>) {
+        let mut events = Vec::new();
+        let scale = self.update_inner(
+            delta_sec,
+            ending,
+            &mut SimulationAccess::Live(sim),
+            &mut events,
+        );
+        (scale, events)
+    }
+
+    fn update_inner(
+        &mut self,
+        delta_sec: f32,
+        ending: bool,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) -> f32 {
+        let sim = access.read();
         let raw_dt = delta_sec.clamp(0.0, 0.1);
         let time_scale = self.eft_player.time_scale;
         // The scene ticks after the director. Keep this frame's sample even if an EFT writes a new scale.
@@ -2562,14 +2633,16 @@ impl CombatPresentation {
                 AmfEftEvent::Slot(slot, cue) => {
                     self.dispatch_amf_eft(slot, cue);
                 }
-                AmfEftEvent::Launch(action) => revived |= self.launch_cast(action, sim),
+                AmfEftEvent::Launch(action) => {
+                    revived |= self.deliver_cast_launch(action, access, events);
+                }
                 AmfEftEvent::Attack(action) => {
                     let ready: Vec<_> = self
                         .pending_hit_cues
                         .extract_if(.., |cue| cue.attack_impact == Some(action))
                         .collect();
                     for cue in ready {
-                        revived |= self.fire_hit_cue(cue, sim);
+                        revived |= self.fire_hit_cue(cue, access.read());
                     }
                 }
             }
@@ -2606,21 +2679,10 @@ impl CombatPresentation {
                     Some(EftActionOwner::Cast(action, target))
                         if self.active_casts.iter().any(|cast| cast.id == action) =>
                     {
-                        let ready: Vec<_> = self
-                            .pending_hit_cues
-                            .extract_if(.., |cue| {
-                                cue.cast_impact.is_some_and(|(id, impact_target)| {
-                                    id == action
-                                        && target.is_none_or(|target| target == impact_target)
-                                })
-                            })
-                            .collect();
-                        for cue in ready {
-                            revived |= self.fire_hit_cue(cue, sim);
-                        }
+                        revived |= self.deliver_cast_impact(action, target, access, events);
                     }
                     Some(EftActionOwner::Attachment(action)) => {
-                        revived |= self.launch_cast(action, sim);
+                        revived |= self.deliver_cast_launch(action, access, events);
                     }
                     _ => {}
                 }
@@ -2638,13 +2700,15 @@ impl CombatPresentation {
             })
             .collect();
         for cue in timed_out {
-            revived |= self.fire_hit_cue(cue, sim);
+            revived |= self.fire_hit_cue(cue, access.read());
         }
+        self.poll_cast_completion();
+        revived |= self.finish_timed_cast(access, events);
+        let sim = access.read();
         self.advance_physical_strikes(sim);
         if revived {
             self.sync_status_effects(sim, &sim.catalog);
         }
-        self.poll_cast_completion();
         self.poll_final_hits();
         if finished_death {
             self.prune_departed_actors(sim);
@@ -2921,15 +2985,120 @@ impl CombatPresentation {
         });
     }
 
-    fn launch_cast(&mut self, id: EftActionId, sim: &BattleSimulation) -> bool {
-        let Some(index) = self.active_casts.iter().position(|cast| cast.id == id) else {
+    fn bind_timed_cast(
+        &mut self,
+        action: EftActionId,
+        caster: CombatantId,
+        has_amf_launch: bool,
+        sim: &BattleSimulation,
+    ) {
+        if sim.pending_cast_caster() == Some(caster) {
+            self.timed_cast = Some(TimedCastPlayback {
+                action,
+                caster,
+                launched: false,
+                has_amf_launch,
+            });
+        }
+    }
+
+    fn deliver_cast_launch(
+        &mut self,
+        action: EftActionId,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        let result = self.launch_cast(action, access.read());
+        let mut revived = result.revived;
+        for target in result.missing_impacts {
+            revived |= self.deliver_cast_impact(action, target, access, events);
+        }
+        revived
+    }
+
+    fn deliver_cast_impact(
+        &mut self,
+        action: EftActionId,
+        target: Option<CombatantId>,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        if let Some(cast) = self
+            .timed_cast
+            .as_ref()
+            .filter(|cast| cast.action == action)
+            && let SimulationAccess::Live(sim) = access
+        {
+            let impact_events = sim.apply_timed_cast_impact(cast.caster, target);
+            if !impact_events.is_empty() {
+                self.present_events(&impact_events, sim, &sim.catalog, Some(action));
+                events.extend(impact_events);
+            }
+        }
+        let mut revived = false;
+        let ready: Vec<_> = self
+            .pending_hit_cues
+            .extract_if(.., |cue| {
+                cue.cast_impact.is_some_and(|(id, impact_target)| {
+                    id == action && target.is_none_or(|target| target == impact_target)
+                })
+            })
+            .collect();
+        for cue in ready {
+            revived |= self.fire_hit_cue(cue, access.read());
+        }
+        revived
+    }
+
+    fn finish_timed_cast(
+        &mut self,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) -> bool {
+        let Some(cast) = self.timed_cast.as_ref().filter(|cast| {
+            !self
+                .active_casts
+                .iter()
+                .any(|active| active.id == cast.action)
+        }) else {
             return false;
+        };
+        let (action, caster) = (cast.action, cast.caster);
+        let fallback = !cast.launched
+            && !cast.has_amf_launch
+            && access
+                .read()
+                .combatant(caster)
+                .is_some_and(|actor| actor.alive() && !actor.fled);
+        let revived = fallback && self.deliver_cast_impact(action, None, access, events);
+        if let SimulationAccess::Live(sim) = access {
+            self.timed_cast = None;
+            let final_events = sim.finish_timed_cast(caster);
+            if !final_events.is_empty() {
+                self.on_events(&final_events, sim, &sim.catalog);
+                events.extend(final_events);
+            }
+        }
+        revived
+    }
+
+    fn launch_cast(&mut self, id: EftActionId, sim: &BattleSimulation) -> CastLaunchResult {
+        let Some(index) = self.active_casts.iter().position(|cast| cast.id == id) else {
+            return CastLaunchResult::default();
         };
         let cast = &mut self.active_casts[index];
         let caster = cast.caster;
         let Some(mut launch) = cast.launch.take() else {
-            return false;
+            return CastLaunchResult::default();
         };
+        let timed = self.timed_cast.as_mut().filter(|cast| cast.action == id);
+        let timed = if let Some(cast) = timed {
+            cast.launched = true;
+            true
+        } else {
+            false
+        };
+        let mut result = CastLaunchResult::default();
         let first_launch = !std::mem::replace(&mut launch.launched, true);
         let mut first_launch_frames = std::mem::take(&mut launch.first_launch_frames);
         let mut failed = false;
@@ -2941,7 +3110,7 @@ impl CombatPresentation {
                         .get(launch.targets.first().unwrap_or(&caster))
                         .map(|actor| actor.side)
                 });
-                launch.area_side.is_some_and(|side| {
+                let started = launch.area_side.is_some_and(|side| {
                     let anchor = cast_area_anchor(side);
                     self.eft_player.play_for_action(
                         EftActionOwner::Cast(id, None),
@@ -2952,7 +3121,11 @@ impl CombatPresentation {
                         &self.scene,
                         &self.loader,
                     )
-                })
+                });
+                if timed && !started {
+                    result.missing_impacts.push(None);
+                }
+                started
             } else {
                 let current_targets;
                 let targets = if first_launch {
@@ -2969,6 +3142,9 @@ impl CombatPresentation {
                     if !self.actors.contains_key(&target)
                         && !first_launch_frames.contains_key(&target)
                     {
+                        if timed {
+                            result.missing_impacts.push(Some(target));
+                        }
                         continue;
                     }
                     if self.play_authored_cast_root(
@@ -2982,6 +3158,9 @@ impl CombatPresentation {
                         live_targets.push(target);
                     } else {
                         failed = true;
+                        if timed {
+                            result.missing_impacts.push(Some(target));
+                        }
                     }
                 }
                 false
@@ -2989,19 +3168,23 @@ impl CombatPresentation {
             self.active_casts[index].launch = Some(launch);
             area_live
         } else {
-            launch.fallback.into_iter().any(|(effect, bind)| {
+            let started = launch.fallback.into_iter().any(|(effect, bind)| {
                 self.play_bound_eft(
                     &effect,
                     &bind,
                     caster,
                     None,
-                    Some(EftActionOwner::Cast(id, None)),
+                    (!timed).then_some(EftActionOwner::Cast(id, None)),
                 )
-            })
+            });
+            if timed {
+                result.missing_impacts.push(None);
+            }
+            started && !timed
         };
         self.active_casts[index].latched = failed || (!area_live && live_targets.is_empty());
         if !first_launch {
-            return false;
+            return result;
         }
         let fallback: Vec<_> = self
             .pending_hit_cues
@@ -3019,11 +3202,10 @@ impl CombatPresentation {
                 true
             })
             .collect();
-        let mut revived = false;
         for cue in fallback {
-            revived |= self.fire_hit_cue(cue, sim);
+            result.revived |= self.fire_hit_cue(cue, sim);
         }
-        revived
+        result
     }
 
     fn latch_cast(&mut self, action: EftActionId) {
@@ -7283,6 +7465,233 @@ mod tests {
             "a detached tail or another action's slot cannot hold run-back"
         );
         assert!(pres.eft_player.has_tag(&unrelated.tag()));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn live_cast_resolves_each_authored_impact_and_charges_once() {
+        use super::super::{
+            catalog::{CombatMagicMeta, CombatStuntMeta, MonsterDefinition},
+            skills::ESTT_USE,
+            state::{BattleOutcome, BattlePhase, CombatCommand},
+        };
+        use crate::openpal4::gameplay::{
+            GameplayCatalog, MagicDefinition, SkillDefinition, StuntDefinition,
+        };
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            id: 101,
+            model: "101".into(),
+            eff_final_hit: "CA45".into(),
+            ..Default::default()
+        };
+        for (stunt, area, effect, clip, enemy_hp, interrupt, expected_hits) in [
+            (false, true, "H_XS005", "Z07", 100, false, 4),
+            (true, false, "H_XS005", "Z07", 100, false, 4),
+            (
+                false,
+                false,
+                "missing_timed_cast_effect",
+                "Z07",
+                100,
+                false,
+                1,
+            ),
+            (
+                true,
+                false,
+                "H_XS005",
+                "missing_timed_cast_clip",
+                100,
+                false,
+                1,
+            ),
+            (false, false, "H_XS005", "Z07", 100, true, 0),
+            (false, false, "H_XS005", "Z07", 10, false, 1),
+        ] {
+            let lethal = enemy_hp == 10;
+            let action_target = if area {
+                CombatTarget::AllEnemies
+            } else {
+                CombatTarget::Single(1)
+            };
+            let target_kind = if area { 4 } else { 2 };
+            let bind = if area { "hook_area" } else { "hook_ef_pos" };
+            let mut gameplay = GameplayCatalog::default();
+            gameplay.skills.insert(
+                1,
+                SkillDefinition {
+                    kind: 0,
+                    trigger: ESTT_USE,
+                    duration: 0,
+                    function: 9118,
+                    parameters: [1.0, 0.0, 0.0, 2.0, -10.0, 0.0, 0.0, 0.0, 0.0],
+                    attached: 0,
+                    mutex: 0,
+                    status: 0,
+                },
+            );
+            gameplay.magics.insert(
+                1,
+                MagicDefinition {
+                    id: 1,
+                    name: String::new(),
+                    description: String::new(),
+                    prop: String::new(),
+                    element: 1,
+                    need_total_used_point: 0,
+                    need_point: 0,
+                    parent_magic: 0,
+                    attached_skill: 1,
+                    consumed_mp: 5,
+                    target: target_kind,
+                    ai_cmd_type: 0,
+                },
+            );
+            gameplay.stunts.insert(
+                1,
+                StuntDefinition {
+                    id: 1,
+                    name: String::new(),
+                    description: String::new(),
+                    prop: String::new(),
+                    level_limits: [0; 4],
+                    consumed_rage: 6,
+                    ai_cmd_type: 0,
+                    target: target_kind,
+                },
+            );
+            let mut catalog = CombatCatalog::default();
+            catalog.monsters.insert(def.id, def.clone());
+            catalog.magic_meta.insert(
+                1,
+                CombatMagicMeta {
+                    hit_extra: 10.0,
+                    animation: clip.into(),
+                    target_ef: effect.into(),
+                    target_bind: bind.into(),
+                    ..Default::default()
+                },
+            );
+            catalog.stunt_meta.insert(
+                1,
+                CombatStuntMeta {
+                    attached_skill: 1,
+                    animation: clip.into(),
+                    target_ef: effect.into(),
+                    target_bind: bind.into(),
+                    ..Default::default()
+                },
+            );
+            let mut actors: Vec<_> = (0..=if lethal { 1 } else { 2 })
+                .map(|id| {
+                    let mut actor = Combatant::from_monster(id, id as usize, &def, 0.0);
+                    actor.hp = if id == 1 { enemy_hp } else { 100 };
+                    actor.stats.max_hp = 100;
+                    actor
+                })
+                .collect();
+            actors[0].side = CombatSide::Player;
+            actors[0].stats.max_mp = 20;
+            actors[0].mp = 20;
+            actors[0].rage = 20;
+            actors[0].atb_progress = 1.0;
+            let mut sim = BattleSimulation::from_combatants(
+                Rc::new(gameplay),
+                Rc::new(catalog),
+                actors,
+                Default::default(),
+            );
+            sim.enable_timed_casts();
+            sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            pres.scene.load();
+            let command = if stunt {
+                CombatCommand::Stunt {
+                    stunt_id: 1,
+                    target: action_target,
+                }
+            } else {
+                CombatCommand::Magic {
+                    magic_id: 1,
+                    target: action_target,
+                }
+            };
+            let started = sim.submit_command(0, command).unwrap();
+            pres.on_events(&started, &sim, &sim.catalog);
+            assert_eq!(sim.combatant(1).unwrap().hp, enemy_hp);
+            assert_eq!(sim.pending_cast_caster(), Some(0));
+            assert!(sim.tick(500.0).is_empty());
+            let (mp, rage) = if stunt { (20, 14) } else { (15, 20) };
+            let caster = sim.combatant(0).unwrap();
+            assert_eq!((caster.mp, caster.rage), (mp, rage));
+            assert_eq!(caster.atb_progress, 1.0);
+            let action = pres.timed_cast.as_ref().unwrap().action;
+            if interrupt {
+                pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+            }
+            let mut hits = Vec::new();
+            let mut outcomes = Vec::new();
+            for _ in 0..200 {
+                let (_, events) = pres.update_live(0.05, false, &mut sim);
+                for event in events {
+                    match event {
+                        CombatEvent::HpChanged {
+                            target: 1,
+                            delta: -10,
+                            new_hp,
+                            ..
+                        } => {
+                            hits.push(new_hp);
+                            if lethal {
+                                assert!(pres.actors[&1].final_hit.is_some());
+                            }
+                        }
+                        CombatEvent::BattleEnded { outcome } => outcomes.push(outcome),
+                        _ => {}
+                    }
+                }
+                if sim.pending_cast_caster().is_none() {
+                    break;
+                }
+            }
+            assert_eq!(
+                hits,
+                (1..=expected_hits)
+                    .map(|n| enemy_hp - 10 * n)
+                    .collect::<Vec<_>>(),
+                "stunt={stunt} {effect} {clip}"
+            );
+            if lethal {
+                assert_eq!(outcomes, vec![BattleOutcome::Victory]);
+                assert!(matches!(
+                    sim.phase,
+                    BattlePhase::Ended(BattleOutcome::Victory)
+                ));
+            } else {
+                assert!(outcomes.is_empty());
+                assert_eq!(
+                    sim.combatant(2).unwrap().hp,
+                    if area { 100 - 10 * expected_hits } else { 100 }
+                );
+                assert_eq!(sim.bout_count, 2);
+            }
+            assert_eq!(sim.pending_cast_caster(), None);
+            let caster = sim.combatant(0).unwrap();
+            assert_eq!((caster.mp, caster.rage), (mp, rage));
+            assert_eq!(caster.atb_progress, 0.0);
+            let hp = sim.combatant(1).unwrap().hp;
+            pres.eft_player
+                .pending_notifications
+                .push(EftNotification::Message(
+                    "ATK".into(),
+                    Some(EftActionOwner::Cast(action, Some(1))),
+                ));
+            assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
+            assert_eq!(sim.combatant(1).unwrap().hp, hp);
+        }
     }
 
     #[test]

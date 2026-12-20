@@ -8715,9 +8715,12 @@ latch before registering fresh roots. The area path uses a local
 handle, not a numbered slot, so the new roots don't replace the
 previous ones (`0x00558ba6..0x00558ca7`, `0x0055b636..0x0055b73b`).
 Yaobow retains the authored launch for repeated cues on the same
-live action. Its unauthored fallback is still one-shot. If no root
-starts, matching pending hits are released at that cue; the host keeps
-its timeout for missing impact cues.
+live action. Its unauthored fallback is still one-shot. In live combat,
+if an impact root cannot start, the matching gameplay impact resolves
+at the launch cue. A cast without an AMF launch cue falls back at
+retirement if the caster is still present and alive. An interrupted
+authored launch does not synthesize a hit, and a loaded root without
+an `ATK` does not get a gameplay impact from a presentation timeout.
 
 The shipped primary cast inputs are `TARGET_EF` and `TARGET_BIND`,
 not `EFFECT`: the native magic launch reads the pair at `+0x78/+0x88`
@@ -8727,17 +8730,18 @@ The local database has 126 populated magic pairs (31 `hook_area`,
 `hook_ef_pos`). `EFFECT` is empty in all 143 magic and 218 stunt rows.
 Yaobow carries the selected roster independently of HP changes and
 registers one area root or a separate root per selected actor. An
-area root's `ATK` releases that cast's queued impacts; a per-target
-root releases only its target's. A magic miss no longer starts a
-physical lunge that would interrupt the cast. The simulation still
-resolves gameplay synchronously; the first launch keeps the pre-impact
-roster snapshot. Repeated per-target launches reevaluate the selected
+area root's `ATK` resolves against the live target scope; a per-target
+root resolves only for its bound target. Every accepted notification
+runs the impact, without charging again. The cast holds turn settlement
+and ATB until it retires; headless and Quick Combat still resolve
+synchronously. A magic miss does not start a physical lunge that would
+interrupt the cast. Repeated per-target launches reevaluate the selected
 scope against the active roster, so a group repeat can include an
 entered reserve but a single-target repeat does not retarget it.
 Native admission uses `0x0052df90`, with the target-kind-5 exception
 (`0x00558d8f`, `0x00558ff7`, `0x0055ba8b`). Conceal is a separate
-impact check; it does not suppress root registration. This reevaluation
-does not replay gameplay or model mutations during the native iteration.
+impact check; it does not suppress root registration. Launching a
+root does not itself repeat gameplay when playback starts normally.
 Native single-target impact applies the attached skill through actor
 vtable slot `+0x108` (magic `0x005585d1`, stunt `0x0055b1d0`);
 the resulting resource notifications drive both recovery numbers through
@@ -8764,8 +8768,10 @@ impact through the `EAST_E` attribute (`0x0057f081`, `0x0057f0af`,
 `0x0057c130`), before attached HP recovery. Yaobow likewise keeps the
 visual actor fallen until its cast recovery cue. The cue restores the
 idle model before the next queued status attachment; non-cast revival
-stays immediate. Gameplay HP, repeat gameplay resolution, and the
-native live target iterator are not driven by these presentation cues.
+stays immediate. In live combat the owning root notification now runs
+the gameplay callback before presenting its resulting events; each
+subsequent callback sees the state left by the previous one. Physical
+AMF markers do not yet repeat gameplay within a single strike.
 
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
@@ -8778,9 +8784,9 @@ writes Y=2 (`0x0052e116`), and copies the target's Euler rotation
 snapshots the full rotation for `hook_ef_pos`.
 The original creates the target root before its impact can retire
 that actor (`0x0055902c`, `0x0055bac2`; knockout replacement
-`0x0057a490..0x0057a75a`). Since Yaobow resolves the knockout and
-reserve entry synchronously, the first launch can use the selected
-actor's pre-removal bind frame if the model is gone. It keeps the
+`0x0057a490..0x0057a75a`). For synchronous simulation fed into
+presentation, the first launch can use the selected actor's
+pre-removal bind frame if the model is gone. It keeps the
 original target ID, never binds to the reserve, and uses live frames
 for actors still present. Repeat position cues cannot reuse retired snapshots or release a
 pending impact ahead of its first root's cue. Area repeats use the

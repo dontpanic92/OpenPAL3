@@ -55,6 +55,17 @@ impl ActionTargets {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CastImpact {
+    caster: CombatantId,
+    side: CombatSide,
+    target: CombatTarget,
+    target_kind: i32,
+    skill: i32,
+    element: Option<usize>,
+    hit_extra: f32,
+}
+
 /// Deterministic PAL4 ATB battle simulation core.
 pub struct BattleSimulation {
     pub gameplay: Rc<GameplayCatalog>,
@@ -90,6 +101,8 @@ pub struct BattleSimulation {
     /// used by `cbRole::equipWeapon` (`0x539beb`) for Yun Tianhe's `120300` sword split.
     pub story_plot: i32,
     pub rng: CombatRng,
+    timed_casts: bool,
+    pending_cast: Option<CastImpact>,
 }
 
 impl BattleSimulation {
@@ -370,6 +383,8 @@ impl BattleSimulation {
             last_commands: HashMap::new(),
             story_plot: state.script_globals().first().copied().unwrap_or(0) as i32,
             rng,
+            timed_casts: false,
+            pending_cast: None,
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
@@ -495,6 +510,8 @@ impl BattleSimulation {
             last_commands: HashMap::new(),
             story_plot: 0,
             rng,
+            timed_casts: false,
+            pending_cast: None,
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
@@ -590,7 +607,10 @@ impl BattleSimulation {
     /// enemy / auto-controlled turns automatically.
     pub fn tick(&mut self, delta_ms: f32) -> Vec<CombatEvent> {
         let mut events = Vec::new();
-        if !matches!(self.phase, BattlePhase::AtbRunning) || delta_ms <= 0.0 {
+        if !matches!(self.phase, BattlePhase::AtbRunning)
+            || self.pending_cast.is_some()
+            || delta_ms <= 0.0
+        {
             return events;
         }
 
@@ -611,7 +631,7 @@ impl BattleSimulation {
 
         // Find the ready combatant with the highest ATB (tie-break: higher speed, lower id),
         // matching `cbActionSequence::takeActionForMaxSpeed` (`0x00527cb0`).
-        while matches!(self.phase, BattlePhase::AtbRunning) {
+        while matches!(self.phase, BattlePhase::AtbRunning) && self.pending_cast.is_none() {
             let next_ready = self
                 .combatants
                 .iter()
@@ -906,7 +926,7 @@ impl BattleSimulation {
     /// finishes off any remaining monsters cleanly (`HP -= HP`) so Quick Combat
     /// never stalls.
     pub fn run_quick_combat(&mut self, max_steps: usize) -> Vec<CombatEvent> {
-        if !self.can_quick_combat() {
+        if self.pending_cast.is_some() || !self.can_quick_combat() {
             return Vec::new();
         }
         self.config.quick_combat = true;
@@ -1033,6 +1053,20 @@ impl BattleSimulation {
             }
         }
 
+        if self.pending_cast.is_some() {
+            self.phase = BattlePhase::AtbRunning;
+        } else {
+            self.finish_turn(actor_id, actor_side, &mut events);
+        }
+        Ok(events)
+    }
+
+    fn finish_turn(
+        &mut self,
+        actor_id: CombatantId,
+        actor_side: CombatSide,
+        events: &mut Vec<CombatEvent>,
+    ) {
         // End of turn: reset ATB (`pal4_dump.exe` `0x0057a8e9..0x0057a909`:
         // Defend sets ATB to `32.0 / 64.0 = 0.50` instead of `0.0`). Statuses & `ESTT_BOUT`
         // already ticked at turn start (`onRoundStart`, `0x0052b5e0..0x0052b627`).
@@ -1040,11 +1074,11 @@ impl BattleSimulation {
             c.atb_progress = if c.defending { 0.5 } else { 0.0 };
         }
 
-        self.process_reserve_replacements(&mut events);
+        self.process_reserve_replacements(events);
 
         let outcome = self.outcome();
         if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
-            self.advance_chain_wave(&mut events);
+            self.advance_chain_wave(events);
             self.phase = BattlePhase::AtbRunning;
             if actor_side == CombatSide::Player {
                 self.bout_count += 1;
@@ -1058,8 +1092,6 @@ impl BattleSimulation {
                 self.bout_count += 1;
             }
         }
-
-        Ok(events)
     }
 
     /// Original `pal4_dump.exe` (`0x0057b5e0..0x0057b665`): on enemy readiness, before action selection,
@@ -2081,63 +2113,24 @@ impl BattleSimulation {
             targets: self.cast_root_targets(caster_id, target, magic.target),
         });
 
-        let mut targets = self.action_targets(caster_id, target);
         let hit_extra = self
             .catalog
             .magic_meta
             .get(&magic_id)
             .map(|m| m.hit_extra)
             .unwrap_or(0.0);
-        // `pal4_dump.exe` `cbMagicAction` (`0x558540..0x5586a4`):
-        // per-target flow checks `canBeTargeted` (`Conceal`), skips self for offensive magics
-        // (`target == 2 || 4`), performs cross-team `roll_hit` (`0x57cc00`) before `attached_skill`
-        // (and skips `attached_skill` + triggers on miss), executes `attached_skill`, then fires
-        // `ESTT_HITTED_BY_MAGIC` + `ESTT_HITTED_BY_<ELEMENT>` (`0x558620`) and (when offensive)
-        // `ESTT_HITTED_AND_REACT` (`12`). Does NOT skip dead targets here so revive magics work.
-        let offensive = matches!(magic.target, 2 | 4);
-        while let Some(tid) = targets.next(self) {
-            let Some(tgt) = self.combatant(tid).cloned() else {
-                continue;
-            };
-            if tgt.fled || tgt.has_status(StatusKind::Conceal) {
-                continue;
-            }
-            if offensive && tid == caster_id {
-                continue;
-            }
-            if caster.side != tgt.side
-                && !roll_hit(
-                    &self.catalog.formulas,
-                    caster.stats.level,
-                    caster.effective_speed(),
-                    caster.effective_additional_hitting(),
-                    tgt.stats.level,
-                    tgt.effective_speed(),
-                    hit_extra,
-                    &mut self.rng,
-                )
-            {
-                events.push(CombatEvent::MagicMissed {
-                    caster: caster_id,
-                    target: tid,
-                });
-                continue;
-            }
-            let impact_start = events.len();
-            self.wake_sleep_if_enemy(caster_id, tid, events);
-            self.apply_skill_chain(
-                caster_id,
-                magic.attached_skill,
-                Some(magic.element),
+        self.start_cast(
+            CastImpact {
+                caster: caster_id,
+                side: caster.side,
+                target,
+                target_kind: magic.target,
+                skill: magic.attached_skill,
+                element: Some(magic.element),
                 hit_extra,
-                &[tid],
-                events,
-            );
-            if self.combatant(tid).map(|c| c.alive()).unwrap_or(false) {
-                self.fire_magic_hit_triggers(caster_id, tid, magic.element, offensive, events);
-            }
-            Self::mark_cast_impact(events, impact_start, tid);
-        }
+            },
+            events,
+        );
         Ok(())
     }
 
@@ -2193,46 +2186,135 @@ impl BattleSimulation {
             targets: self.cast_root_targets(caster_id, target, stunt.target),
         });
 
-        let mut targets = self.action_targets(caster_id, target);
-        // `pal4_dump.exe` `cbStuntAction` (`0x55b180..0x55b210`):
-        // per-target flow checks `canBeTargeted` (`Conceal`) and `alive()` (`0x52df90`),
-        // skips self for offensive stunts (`target == 2 || 4`), executes `attached_skill` with
-        // no `roll_hit` miss check, and fires `ESTT_HITTED_AND_REACT` (`12`) when offensive.
-        let offensive = matches!(stunt.target, 2 | 4);
         if let Some(meta) = meta {
-            while let Some(tid) = targets.next(self) {
-                let Some(tgt) = self.combatant(tid).cloned() else {
-                    continue;
-                };
-                if !tgt.alive() || tgt.has_status(StatusKind::Conceal) {
-                    continue;
-                }
-                if offensive && tid == caster_id {
-                    continue;
-                }
-                let impact_start = events.len();
-                self.wake_sleep_if_enemy(caster_id, tid, events);
-                self.trigger_thunder_poison_on_hit(caster_id, tid, events);
-                self.apply_skill_chain(
-                    caster_id,
-                    meta.attached_skill,
-                    None,
-                    meta.hit_extra,
-                    &[tid],
-                    events,
-                );
-                if offensive && self.combatant(tid).map(|c| c.alive()).unwrap_or(false) {
+            self.start_cast(
+                CastImpact {
+                    caster: caster_id,
+                    side: caster.side,
+                    target,
+                    target_kind: stunt.target,
+                    skill: meta.attached_skill,
+                    element: None,
+                    hit_extra: meta.hit_extra,
+                },
+                events,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn enable_timed_casts(&mut self) {
+        self.timed_casts = true;
+    }
+
+    pub(super) fn pending_cast_caster(&self) -> Option<CombatantId> {
+        self.pending_cast.map(|cast| cast.caster)
+    }
+
+    fn start_cast(&mut self, cast: CastImpact, events: &mut Vec<CombatEvent>) {
+        if self.timed_casts && !self.config.quick_combat {
+            self.pending_cast = Some(cast);
+        } else {
+            self.apply_cast_impacts(cast, None, false, events);
+        }
+    }
+
+    pub(super) fn apply_timed_cast_impact(
+        &mut self,
+        caster: CombatantId,
+        target: Option<CombatantId>,
+    ) -> Vec<CombatEvent> {
+        let mut events = Vec::new();
+        if let Some(cast) = self.pending_cast.filter(|cast| cast.caster == caster) {
+            self.apply_cast_impacts(cast, target, true, &mut events);
+        }
+        events
+    }
+
+    pub(super) fn finish_timed_cast(&mut self, caster: CombatantId) -> Vec<CombatEvent> {
+        let mut events = Vec::new();
+        if let Some(cast) = self.pending_cast.filter(|cast| cast.caster == caster) {
+            self.pending_cast = None;
+            self.finish_turn(cast.caster, cast.side, &mut events);
+        }
+        events
+    }
+
+    fn apply_cast_impacts(
+        &mut self,
+        cast: CastImpact,
+        target: Option<CombatantId>,
+        timed: bool,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        let Some(caster) = self.combatant(cast.caster).cloned() else {
+            return;
+        };
+        let mut targets = if let Some(target) = target {
+            ActionTargets::Single(Some(target))
+        } else {
+            self.action_targets(cast.caster, cast.target)
+        };
+        let offensive = matches!(cast.target_kind, 2 | 4);
+        // Magic rolls cross-side accuracy and can revive; stunt impacts
+        // require a living target and run the physical react trigger.
+        while let Some(tid) = targets.next(self) {
+            let Some(tgt) = self.combatant(tid) else {
+                continue;
+            };
+            if tgt.fled
+                || tgt.has_status(StatusKind::Conceal)
+                || (!tgt.alive() && (cast.element.is_none() || (timed && cast.target_kind != 5)))
+                || (offensive && tid == cast.caster)
+            {
+                continue;
+            }
+            if cast.element.is_some()
+                && caster.side != tgt.side
+                && !roll_hit(
+                    &self.catalog.formulas,
+                    caster.stats.level,
+                    caster.effective_speed(),
+                    caster.effective_additional_hitting(),
+                    tgt.stats.level,
+                    tgt.effective_speed(),
+                    cast.hit_extra,
+                    &mut self.rng,
+                )
+            {
+                events.push(CombatEvent::MagicMissed {
+                    caster: cast.caster,
+                    target: tid,
+                });
+                continue;
+            }
+            let impact_start = events.len();
+            self.wake_sleep_if_enemy(cast.caster, tid, events);
+            if cast.element.is_none() {
+                self.trigger_thunder_poison_on_hit(cast.caster, tid, events);
+            }
+            self.apply_skill_chain(
+                cast.caster,
+                cast.skill,
+                cast.element,
+                cast.hit_extra,
+                &[tid],
+                events,
+            );
+            if self.combatant(tid).is_some_and(Combatant::alive) {
+                if let Some(element) = cast.element {
+                    self.fire_magic_hit_triggers(cast.caster, tid, element, offensive, events);
+                } else if offensive {
                     self.fire_triggers_for(
                         tid,
                         super::skills::ESTT_HITTED_AND_REACT,
-                        caster_id,
+                        cast.caster,
                         events,
                     );
                 }
-                Self::mark_cast_impact(events, impact_start, tid);
             }
+            Self::mark_cast_impact(events, impact_start, tid);
         }
-        Ok(())
     }
 
     fn mark_cast_impact(events: &mut Vec<CombatEvent>, start: usize, target: CombatantId) {
