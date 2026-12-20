@@ -40,6 +40,7 @@ pub(super) struct Menu {
     magic_category: i32,
     magic_index: i32,
     sword_element: usize,
+    sword_skill_hidden: bool,
     book_category: usize,
     list_cursor: i32,
     magic_first: i32,
@@ -77,6 +78,7 @@ impl Default for Menu {
             magic_category: 0,
             magic_index: 0,
             sword_element: 0,
+            sword_skill_hidden: false,
             book_category: 0,
             list_cursor: -1,
             magic_first: 0,
@@ -161,6 +163,7 @@ impl Menu {
         self.list_cursor = -1;
         self.magic_index = 0;
         self.magic_first = 0;
+        self.sword_skill_hidden = false;
         self.cancel_item();
     }
 
@@ -1395,6 +1398,17 @@ impl Menu {
     }
 
     fn paint_sword(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+        if self.sword_skill_hidden {
+            return;
+        }
+        if game.sword_skill_enabled() && self.button(450, p.over(506., 28., 113., 100.), p) {
+            if game.sword_skill_click() {
+                self.sword_skill_hidden = true;
+                return;
+            } else {
+                self.feedback = "当前状态无法使用".into();
+            }
+        }
         for (name, x, y, w, h) in [
             ("SwordRemark", 264., 2., 218., 356.),
             ("SwordFrame", 260., 2., 256., 534.),
@@ -1445,6 +1459,9 @@ impl Menu {
         );
         c.menu_text(280., 456., "净化与五灵养成", false);
         c.menu_text(280., 480., "尚未接入", false);
+        if !self.feedback.is_empty() {
+            c.menu_text(269., 524., &self.feedback, true);
+        }
     }
 
     fn paint_handbook(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {

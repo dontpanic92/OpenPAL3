@@ -683,6 +683,13 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             && self.state.borrow().sword_skill()
     }
 
+    fn sword_skill_click(&self) -> bool {
+        if !self.sword_skill_enabled() || self.adventure_scene.get() {
+            return false;
+        }
+        !self.state.borrow().scene_name().is_some_and(|name| name.eq_ignore_ascii_case("Q14"))
+    }
+
     fn controlled_role(&self) -> i32 {
         self.state.borrow().role_controlled()
     }

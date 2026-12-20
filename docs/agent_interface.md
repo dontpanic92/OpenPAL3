@@ -661,7 +661,9 @@ or menu consumers. PAL3 uses the native `NoSword` / `NoJusticeBook` artwork
 for disabled tabs.
 `Enable_SwordSkill` (138) now decodes literals and variables in both titles.
 PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
-helper is a no-op. The button's downstream skill action is not implemented.
+helper is a no-op. PAL3's button now handles the native scene/status gate and
+selects the native hidden Sword subpage when allowed; downstream progression
+after that transition remains unimplemented.
 `SetBigMapElement` (125) now stores each world-map option and sets its runtime
 flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
 Native saves retain only each option's low byte; the runtime flags are not

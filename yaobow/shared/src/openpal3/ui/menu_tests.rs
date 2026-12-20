@@ -605,6 +605,47 @@ fn switch_rs_pal3_game_over_fades_and_returns_to_status_after_native_delay() {
 }
 
 #[test]
+fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
+    let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
+    native.recorder.set_display_size(800, 600);
+    native.state.borrow_mut().set_sword_skill(true);
+    native.state.borrow_mut().set_menu_features(
+        crate::openpal3::states::persistent_state::MenuFeatures { sword: true, handbook: false },
+    );
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 5, ..Menu::default() };
+    let click = |menu: &mut Menu| {
+        for (press, release, down) in [(true, false, true), (false, true, false)] {
+            menu.paint(&c, &native.game, Pointer { x: 560., y: 75., press, release, down });
+        }
+    };
+    let art = |name: &str| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id(name)));
+    native.state.borrow_mut().set_scene_name("Q14".into(), "".into());
+    click(&mut menu);
+    assert!(art("ui/GameMainUI/Sword/SwordFrame.tga"));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "当前状态无法使用")));
+    assert!(!menu.sword_skill_hidden);
+    native.state.borrow_mut().set_scene_name("M22".into(), "".into());
+    native.game.inner::<Pal3MenuState>().set_earth_pearl_context(2, "M22", false);
+    click(&mut menu);
+    assert!(!menu.sword_skill_hidden);
+    native.game.inner::<Pal3MenuState>().set_earth_pearl_context(1, "M22", false);
+    click(&mut menu);
+    assert!(menu.sword_skill_hidden);
+    native.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(!art("ui/GameMainUI/Sword/SwordFrame.tga"));
+    menu.select_page(&native.game, 0);
+    menu.select_page(&native.game, 5);
+    native.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(art("ui/GameMainUI/Sword/SwordFrame.tga"));
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_game_over_artwork_exists() {
     use mini_fs::StoreExt;
