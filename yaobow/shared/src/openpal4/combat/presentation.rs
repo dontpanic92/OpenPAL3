@@ -25,7 +25,7 @@ use radiance::{
 
 use super::{
     battle::BattleSimulation,
-    catalog::CombatCatalog,
+    catalog::{CombatCatalog, CombatSkillVfx},
     eft_player::{
         EftActionId, EftCameraPose, EftCombatPlayer, EftParticleSprite, EftRootPlacement,
         WeaponBladeSockets,
@@ -1275,8 +1275,8 @@ impl CombatPresentation {
                             }
                             if !vfx.ef1.is_empty() {
                                 // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
-                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster, action);
-                                has_secondary_eft = true;
+                                has_secondary_eft =
+                                    self.schedule_amf_ef1(vfx, *caster, clip, 0.0, action);
                             }
                         }
                     }
@@ -1386,8 +1386,13 @@ impl CombatPresentation {
                             }
                             if !vfx.ef1.is_empty() {
                                 // Secondary attached cast effect (`cbProcMsgTask` `0x55625e` / `cbAttachCast`).
-                                self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *caster, action);
-                                has_secondary_eft = true;
+                                has_secondary_eft = self.schedule_amf_ef1(
+                                    vfx,
+                                    *caster,
+                                    clip,
+                                    stunt_run_out,
+                                    action,
+                                );
                             }
                         }
                     }
@@ -1454,7 +1459,7 @@ impl CombatPresentation {
                                     last_spell_target_ef = Some((vfx.ef.clone(), vfx.bind.clone()));
                                 }
                                 if !vfx.ef1.is_empty() {
-                                    self.schedule_amf_ef1(&vfx.ef1, &vfx.bind1, *actor, None);
+                                    self.schedule_amf_ef1(vfx, *actor, pres.clip, 0.0, None);
                                 }
                             }
                         }
@@ -2344,38 +2349,41 @@ impl CombatPresentation {
         time_scale
     }
 
-    /// Schedules a secondary `EF1` effect at the caster's active animation `.amf`
-    /// `ef1` event timestamp (`cbProcMsgTask` `0x55625e`), or plays it immediately
-    /// when the clip's `.amf` has no positive `ef1` tick.
+    /// `cbProcMsgTask` (`0x55625e`) starts `EF1` only on the animation's `ef1` cue.
     fn schedule_amf_ef1(
         &mut self,
-        effect_name: &str,
-        bind: &str,
+        vfx: &CombatSkillVfx,
         caster: CombatantId,
+        clip: &str,
+        clip_delay: f32,
         action: Option<EftActionId>,
-    ) {
-        let delay = self
-            .actors
-            .get(&caster)
-            .filter(|a| !a.last_clip.is_empty())
-            .and_then(|a| {
-                let events = self.loader.load_amf(&a.model_name, &a.last_clip);
-                events
-                    .into_iter()
-                    .find(|ev| ev.name.eq_ignore_ascii_case("ef1"))
-                    .map(|ev| ev.tick)
-            })
-            .unwrap_or(0.0);
+    ) -> bool {
+        let Some(tick) = self.actors.get(&caster).and_then(|a| {
+            let model = a
+                .alt_model
+                .as_ref()
+                .filter(|(_, entity, _)| a.last_clip == clip && entity.visible())
+                .map_or(a.model_name.as_str(), |(name, _, _)| name.as_str());
+            self.loader
+                .load_amf(model, clip)
+                .into_iter()
+                .find(|ev| ev.name.eq_ignore_ascii_case("ef1"))
+                .map(|ev| ev.tick)
+        }) else {
+            return false;
+        };
+        let delay = clip_delay + tick.max(0.0);
         if delay > 0.0 {
             self.pending_amf_efts.push(PendingAmfEft {
                 delay_sec: delay,
-                effect_name: effect_name.to_string(),
-                bind: bind.to_string(),
+                effect_name: vfx.ef1.clone(),
+                bind: vfx.bind1.clone(),
                 caster,
                 action,
             });
+            true
         } else {
-            let _ = self.play_bound_eft(effect_name, bind, caster, None, action);
+            self.play_bound_eft(&vfx.ef1, &vfx.bind1, caster, None, action)
         }
     }
 
@@ -5484,6 +5492,52 @@ mod tests {
             alternate.inner::<ArmatureComponent>().animation_state(),
             AnimationState::Paused
         );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn secondary_eft_requires_its_authored_action_clip_cue() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "104".into(),
+            ..Default::default()
+        };
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![Combatant::from_monster(0, 0, &def, 0.0)],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let vfx = CombatSkillVfx {
+            ef1: "H_401_X01_1".into(),
+            ..Default::default()
+        };
+        let action = Some(pres.allocate_eft_action_id());
+
+        assert!(!pres.schedule_amf_ef1(&vfx, 0, "J01", 0.0, action));
+        assert!(pres.pending_amf_efts.is_empty());
+        assert_eq!(pres.eft_player.active_count(), 0);
+
+        pres.actors.get_mut(&0).unwrap().last_clip = RUN_TASK_CLIP.into();
+        assert!(pres.schedule_amf_ef1(&vfx, 0, "T02", 0.5, action));
+        assert_eq!(pres.pending_amf_efts.len(), 1);
+        let queued = &pres.pending_amf_efts[0];
+        assert!((queued.delay_sec - 0.706897).abs() < 1e-6);
+        assert_eq!(queued.action, action);
+        assert_eq!(pres.eft_player.active_count(), 0);
+
+        assert!(pres.schedule_amf_ef1(&vfx, 0, "T04", 0.0, action));
+        assert_eq!(pres.pending_amf_efts.len(), 1);
+        assert_eq!(pres.eft_player.active_count(), 1);
     }
 
     #[test]

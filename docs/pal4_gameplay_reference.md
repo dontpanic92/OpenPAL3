@@ -8632,6 +8632,22 @@ predicate fixtures covered both latch and base-action values, each
 occupied slot, and an empty handle list. The remaining handle lifetime
 and per-target callbacks are not modeled by this cue filter.
 
+The stunt vtable also uses `0x00558a40` for completion. Magic, stunt,
+and item animation callbacks pass non-`ATK` messages to the shared
+handler at `0x00556170`. `efN` starts an attachment from the event
+data and installs it in slot `N` (`action + 0x60 + N * 0x18`); a
+successful replacement stops the previous live handle. `efsN` stops
+the currently registered handle in that same slot (`0x00556222`).
+The temporary `cbCast` handles registered by the cast callback are
+distinct from these numbered animation-attachment slots. Combat now
+gates the table-backed secondary `EF1` on a real `ef1` event, retaining an
+authored zero tick and measuring a running stunt's cue from the action
+clip, not the approach clip. The asset regression distinguishes
+`104/J01` (no cue), `104/T02` (positive tick), and `104/T04` (zero).
+The host still schedules one `EF1` from the authored timestamp; native
+multi-slot replacement, `efsN` dispatch and live animation delivery
+remain open.
+
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)
 confirmed both input types with property lookup substituted. The task
