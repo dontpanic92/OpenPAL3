@@ -789,9 +789,10 @@ fn eft_initial_color(kind: &EftObjectKind) -> [f32; 4] {
         EftObjectKind::Thunder(th) => th.color_rgba,
         _ => [255; 4],
     };
-    if matches!(kind, EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_))
-        || matches!(kind, EftObjectKind::Strip(s) if s.cylinder_creator)
-    {
+    if matches!(
+        kind,
+        EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_) | EftObjectKind::Strip(_)
+    ) {
         color[3] = color[3].min(254);
     }
     rgba_u8_to_f32(color)
@@ -4338,7 +4339,9 @@ fn update_instance_tasks(
                             obj_rt.particle_color.ramp_disabled = true;
                             if matches!(
                                 def.kind,
-                                EftObjectKind::Clump(_) | EftObjectKind::Cylinder(_)
+                                EftObjectKind::Clump(_)
+                                    | EftObjectKind::Cylinder(_)
+                                    | EftObjectKind::Strip(_)
                             ) {
                                 obj_rt.cur_color[3] = obj_rt.cur_color[3].min(254.0 / 255.0);
                             }
@@ -14145,6 +14148,41 @@ mod tests {
         }
         restart_instance(&mut player.active[0]);
         assert_task_color(&player, [169, 185, 248, 254]);
+    }
+
+    #[test]
+    fn eft_strip_color_caps_initial_and_task_alpha_for_both_creators() {
+        for cylinder_creator in [true, false] {
+            let mut player = color_task_player(true, false, 0.5, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.objects[0].kind = EftObjectKind::Strip(EftStrip {
+                color_rgba: [20, 40, 80, 255],
+                straight_creator: !cylinder_creator,
+                cylinder_creator,
+                ..Default::default()
+            });
+            let initial = eft_initial_color(&effect.objects[0].kind);
+            instance.objects[0].base_color = initial;
+            instance.objects[0].cur_color = initial;
+
+            let mut fade = effect.tasks[0].clone();
+            fade.wait_time = 0.5;
+            fade.expect_time = 1.0;
+            let EftTaskKind::ChangeColor { end_rgba, .. } = &mut effect.tasks[0].kind else {
+                unreachable!()
+            };
+            *end_rgba = [0, 0, 0, 255];
+            effect.tasks.push(fade);
+            instance.task_clocks.resize(2, EftTaskClock::default());
+
+            for (dt, alpha) in [(0.0, 254), (0.5, 254), (0.5, 127)] {
+                player.update(dt);
+                assert_task_color(&player, [20, 40, 80, alpha]);
+            }
+            restart_instance(&mut player.active[0]);
+            assert_task_color(&player, [20, 40, 80, 254]);
+        }
     }
 
     #[test]

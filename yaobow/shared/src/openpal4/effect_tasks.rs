@@ -110,6 +110,7 @@ impl EffectTaskPlan {
                 )?)
                 .ok()?;
             }
+            initial_color[3] = initial_color[3].min(254);
             objects.push(EffectObjectBinding {
                 label: label.into(),
                 definition_index,

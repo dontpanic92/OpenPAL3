@@ -422,7 +422,8 @@ impl EffectTaskObjects for StripObjects {
     fn color(&self, object: usize) -> [u8; 4] {
         self.sources[object].color
     }
-    fn set_color(&mut self, object: usize, color: [u8; 4]) {
+    fn set_color(&mut self, object: usize, mut color: [u8; 4]) {
+        color[3] = color[3].min(254);
         self.sources[object].color(color);
     }
     fn world_frame(&self, object: usize) -> Mat44 {

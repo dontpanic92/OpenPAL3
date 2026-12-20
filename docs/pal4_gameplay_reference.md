@@ -13155,8 +13155,12 @@ current Y. The mesh writer (`0x00647ee0`) puts a pair of vertices at
 `Y +/- width/2` on each point and connects adjacent pairs only, with no
 extra endpoint or closing segment. UVs progress from 0 to 1 across the
 entire centerline and are transposed by `FlipUV`. The straight creator's
-center and cull controls do not apply. The cylindrical constructor caps
-the initial alpha byte at 254 (`0x00618805..0x0061881c`).
+center and cull controls do not apply. Both constructors cap initial alpha
+at 254 (cylindrical `0x00618805..0x0061881c`, straight
+`0x006188cb..0x006188db`) before saving the color restored on replay
+(`0x00618965..0x0061896e`, `0x00618a6e..0x00618a83`). The common
+Strip color setter (`0x00619340`) independently caps alpha at 254 on
+task writes. RGB and lower alpha bytes are unchanged.
 
 Offline native execution with the graphics allocation substituted
 captured positions, UVs, and winding for a two-turn tapered ribbon.
