@@ -1134,6 +1134,7 @@ impl SceProcContext {
                 // FadeInWhite
                 command!(self, SceCommandFadeInWhite)
             }
+            100 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(2, data_read::i32(self)))),
             102 => {
                 let operand = if access_local_var & 1 != 0 {
                     ScalarOperand::Variable(data_read::i16(self))
@@ -1147,6 +1148,7 @@ impl SceProcContext {
                 command!(self, SceCommandApprEntry)
             }
             105 if !pal3a => Some(Box::new(SceCommandKillFlyer::new())),
+            103 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(7, data_read::i32(self)))),
             106 if pal3a => {
                 let _ = data_read::i32(self);
                 Some(Box::new(SceCommandNop::new()))
@@ -1369,6 +1371,7 @@ impl SceProcContext {
                 // CEft_Role
                 Some(Box::new(SceCommandSceneEffect::role(data_read::i32(self))))
             }
+            146 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(3, data_read::i32(self)))),
             145 => {
                 // AverageLv
                 if pal3a {
@@ -1751,6 +1754,35 @@ mod assignment_tests {
             );
             assert!(context.proc_completed());
         }
+    }
+
+    #[test]
+    fn assistant_entry_opcodes_preserve_native_operands_and_wait() {
+        let mut inst = vec![];
+        for (opcode, operand) in [(100u16, 17i32), (103, 23), (146, 31)] {
+            inst.extend_from_slice(&opcode.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            inst.extend_from_slice(&operand.to_le_bytes());
+        }
+        inst.extend_from_slice(&156u16.to_le_bytes());
+        inst.extend_from_slice(&0u16.to_le_bytes());
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "assistant".into() }],
+            procs: HashMap::from([(1, SceProc { id: 1, name: "assistant".into(), local_vars: vec![], inst })]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1);
+        for expected in [
+            "SceCommandAssistantEntry { mode: 2, operand: 17, requested: false }",
+            "SceCommandAssistantEntry { mode: 7, operand: 23, requested: false }",
+            "SceCommandAssistantEntry { mode: 3, operand: 31, requested: false }",
+        ] {
+            let command = context.decode_next_cmd(false).unwrap();
+            assert_eq!(command.debug(), expected);
+            assert!(command.blocks_script());
+        }
+        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandXjPic");
+        assert!(context.proc_completed());
     }
 
     #[test]

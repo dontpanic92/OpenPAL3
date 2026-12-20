@@ -188,7 +188,7 @@ pub use skee_entry::SceCommandSkeeEntry;
 pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
 pub(crate) use switch_menu::SceCommandSwitch2Menu;
-pub(crate) use switch_rs::{SceCommandKillFlyer, SceCommandSwitchRs};
+pub(crate) use switch_rs::{SceCommandAssistantEntry, SceCommandKillFlyer, SceCommandSwitchRs};
 pub(crate) use sword_skill::SceCommandSwordSkill;
 pub use team::SceCommandTeam;
 pub use testgoto::SceCommandTestGoto;

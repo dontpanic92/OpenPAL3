@@ -704,6 +704,9 @@ Appraisal remains opcode 104/mode 8.
 PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
 `[250,200,550,300]` using `DlgBackground.tga`; it does not enter Appraisal.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
+PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
+preserve their native operand and wait on their corresponding visual entry
+until Escape. Their data parsing and gameplay remain unimplemented.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Full smelting
 gameplay and opcode 146 operand handling are not implemented.

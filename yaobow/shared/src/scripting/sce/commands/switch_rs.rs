@@ -15,6 +15,25 @@ pub(crate) struct SceCommandSwitchRs(pub(crate) ScalarOperand);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceCommandKillFlyer { requested: bool }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceCommandAssistantEntry { mode: i32, operand: i32, requested: bool }
+
+impl SceCommandAssistantEntry {
+    pub(crate) fn new(mode: i32, operand: i32) -> Self { Self { mode, operand, requested: false } }
+}
+
+impl SceCommand for SceCommandAssistantEntry {
+    fn blocks_script(&self) -> bool { true }
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        if !self.requested {
+            self.requested = true;
+            state.set_assistant_entry(self.mode, self.operand);
+            return false;
+        }
+        !state.assistant_active(self.mode)
+    }
+}
+
 impl SceCommandKillFlyer {
     pub(crate) fn new() -> Self { Self { requested: false } }
 }

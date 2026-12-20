@@ -199,6 +199,7 @@ pub struct SceState {
     smelting: bool,
     deal: bool,
     hockshop: bool,
+    assistant_operand: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -317,6 +318,7 @@ impl SceState {
             smelting: false,
             deal: false,
             hockshop: false,
+            assistant_operand: None,
         }
     }
 
@@ -329,6 +331,19 @@ impl SceState {
     pub(crate) fn deal(&self) -> bool { self.deal }
     pub(crate) fn set_hockshop(&mut self, active: bool) { self.hockshop = active; }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
+
+    pub(crate) fn set_assistant_entry(&mut self, mode: i32, operand: i32) {
+        self.assistant_operand = Some((mode, operand));
+        match mode {
+            2 => self.set_deal(true),
+            3 => self.set_smelting(true),
+            7 => self.set_hockshop(true),
+            _ => {}
+        }
+    }
+    pub(crate) fn assistant_active(&self, mode: i32) -> bool {
+        match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
+    }
     pub(crate) fn render_hockshop(&self) {
         self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone()));
     }
