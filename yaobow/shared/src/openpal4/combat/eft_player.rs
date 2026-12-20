@@ -3500,7 +3500,10 @@ fn poll_attached_root(
             };
         }
     }
-    let use_task_completion = inst.script_repeats.is_some() || has_finite_task_group(inst);
+    // An empty prepared group never reports completion. Only authored
+    // indefinite tasks are candidates for the estimated combat fallback.
+    let use_task_completion =
+        inst.script_repeats.is_some() || inst.task_clocks.is_empty() || has_finite_task_group(inst);
     if use_task_completion && first_task == 0 {
         if !inst.prepared {
             let replay = match inst.script_repeats.as_mut() {
@@ -10007,6 +10010,7 @@ mod tests {
         let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
         let instance = &mut player.active[0];
         let effect = Rc::make_mut(&mut instance.effect);
+        effect.camera_start = 1.0;
         effect.tasks.clear();
         instance.task_clocks.clear();
         effect.objects[0].kind = EftObjectKind::Thunder(EftThunder {
@@ -10047,6 +10051,7 @@ mod tests {
         complete_task_group(instance, &mut None);
         assert!(!entity.visible());
         restart_instance(instance);
+        prepare_playback(instance, &mut player.task_random_seed, None);
         instance.objects[0].visible = true;
         player.update(0.005);
         player.prepare_effect_draws(Vec3::new_zeros());
@@ -12986,24 +12991,29 @@ mod tests {
     }
 
     #[test]
-    fn field_empty_task_group_only_retires_on_explicit_stop_or_zero_repeats() {
+    fn empty_task_group_only_retires_on_explicit_stop_or_zero_repeats() {
         let camera = EftCameraPose::from_view(&Transform::new());
-        for repeats in [0, 1, -1] {
+        for repeats in [None, Some(0), Some(1), Some(-1)] {
             let mut player = scale_task_player(true, true, 1.0, 0.25, 0.0, 0.0);
             let root = &mut player.active[0];
             root.tag = Some("empty".into());
-            root.script_repeats = Some(repeats);
+            root.script_repeats = repeats;
+            root.duration = 0.25;
             Rc::make_mut(&mut root.effect).tasks.clear();
             root.task_clocks.clear();
 
             for _ in 0..4 {
-                player.update_field_frame(1.0, (Vec3::EAST, Vec3::UP), camera, &mut |_| {});
-                if repeats == 0 {
+                if repeats.is_some() {
+                    player.update_field_frame(1.0, (Vec3::EAST, Vec3::UP), camera, &mut |_| {});
+                } else {
+                    player.update(1.0);
+                }
+                if repeats == Some(0) {
                     assert!(!player.has_tag("empty"));
                 } else {
                     assert!(player.has_tag("empty"));
                     assert!(player.active[0].prepared);
-                    assert_eq!(player.active[0].script_repeats, Some(repeats));
+                    assert_eq!(player.active[0].script_repeats, repeats);
                 }
             }
             player.stop_tag("empty");
