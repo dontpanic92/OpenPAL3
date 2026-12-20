@@ -59,6 +59,23 @@ pub(crate) fn sample_particle_ramp<const N: usize>(
     (start, rate)
 }
 
+pub(crate) fn particle_ramp_color(start: [f32; 4], rate: [f32; 4], age: f32) -> [f32; 4] {
+    std::array::from_fn(|i| {
+        let product = f64::from(rate[i]) * f64::from(age);
+        // The native color update spills only the blue and alpha products to f32.
+        let product = if i >= 2 {
+            f64::from(product as f32)
+        } else {
+            product
+        };
+        (f64::from(start[i]) + product) as f32
+    })
+}
+
+pub(crate) fn particle_ramp_size(start: [f32; 2], rate: [f32; 2], age: f32) -> [f32; 2] {
+    std::array::from_fn(|i| (f64::from(start[i]) + f64::from(rate[i]) * f64::from(age)) as f32)
+}
+
 pub(crate) fn sample_particle_rotation(
     start: f32,
     end: f32,
@@ -897,14 +914,10 @@ impl ParticleRuntime {
             }
             particle.rot2d =
                 (particle.rot2d as f64 + particle.rot2d_rate as f64 * dt as f64) as f32;
-            for channel in 0..4 {
-                particle.color[channel] =
-                    particle.start_color[channel] + particle.color_rate[channel] * particle.age;
-            }
-            for axis in 0..2 {
-                particle.size[axis] =
-                    particle.start_size[axis] + particle.size_rate[axis] * particle.age;
-            }
+            particle.color =
+                particle_ramp_color(particle.start_color, particle.color_rate, particle.age);
+            particle.size =
+                particle_ramp_size(particle.start_size, particle.size_rate, particle.age);
             true
         });
     }
@@ -1880,6 +1893,31 @@ mod tests {
         let p3 = vb.position(3).unwrap();
         assert!((p0.x + 2.).abs() < 1e-5 && (p0.y - 3.).abs() < 1e-5);
         assert!((p3.x - 2.).abs() < 1e-5 && (p3.y + 3.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bounded_particle_ramps_keep_native_color_and_size_rounding() {
+        let definition = ParticleDefinition::from_node(&fixture()).unwrap();
+        let mut runtime = ParticleRuntime::new(definition, 42);
+        let frame = Mat44::new_identity();
+        runtime.show();
+        runtime.update(0., &frame);
+        runtime.stop_emitting();
+
+        let epsilon = f32::EPSILON;
+        let particle = &mut runtime.particles[0];
+        particle.life = 2.;
+        particle.start_color = [1.; 4];
+        particle.color_rate = [-1. - epsilon; 4];
+        particle.start_size = [1.; 2];
+        particle.size_rate = [-1. - epsilon; 2];
+
+        runtime.update(1. - epsilon, &frame);
+
+        let particle = &runtime.particles()[0];
+        let residual = epsilon * epsilon;
+        assert_eq!(particle.color, [residual, residual, 0., 0.]);
+        assert_eq!(particle.size, [residual; 2]);
     }
 
     #[test]

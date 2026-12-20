@@ -14377,6 +14377,10 @@ deriving f32 per-channel rates from sampled life. Update
 blue/alpha products have an additional f32 storage boundary. Combat
 now preserves these paths instead of interpolating fixed endpoints.
 Total/disabled ramp modes skip these random draws.
+The bounded field emitters share the same color and size ramp arithmetic
+with combat. Native size, red and green retain the product through the
+addition; only blue and alpha round the product first. The cancellation
+regression distinguishes the two paths without changing emission or RNG.
 
 Angle initialization `0x64716f..0x647210` draws start/end only when
 `2DRotateGradual > 0`, retaining end wider until writing its rate.

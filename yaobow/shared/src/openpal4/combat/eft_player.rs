@@ -33,10 +33,10 @@ use crate::openpal4::{
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
-        normalize_eft_direction, particle_emitter_matrix, sample_particle_burst,
-        sample_particle_position, sample_particle_ramp, sample_particle_rotation,
-        sample_particle_scalar, transform_point as transform_particle_point,
-        transform_vector as transform_particle_vector,
+        normalize_eft_direction, particle_emitter_matrix, particle_ramp_color, particle_ramp_size,
+        sample_particle_burst, sample_particle_position, sample_particle_ramp,
+        sample_particle_rotation, sample_particle_scalar,
+        transform_point as transform_particle_point, transform_vector as transform_particle_vector,
     },
     object_blend::Model as ClumpColorModel,
     world_effect::{FieldEffectPass, GOB_EFFECT_LOCAL_OFFSET, gob_effect_frame},
@@ -7065,15 +7065,7 @@ fn step_emitter(
         if rt.particle_color.total {
             p.cur_rgba = Some(rt.cur_color);
         } else if spec.color_gradual && !rt.particle_color.ramp_disabled {
-            p.cur_rgba = Some(std::array::from_fn(|i| {
-                let product = p.color_rate[i] as f64 * p.age as f64;
-                let product = if i >= 2 {
-                    product as f32 as f64
-                } else {
-                    product
-                };
-                (p.start_rgba[i] as f64 + product) as f32
-            }));
+            p.cur_rgba = Some(particle_ramp_color(p.start_rgba, p.color_rate, p.age));
         }
         p.rot2d = (p.rot2d as f64 + p.rot2d_rate as f64 * dt) as f32;
         let step = Vec3::new(
@@ -7104,7 +7096,7 @@ fn particle_world_position(p: &LiveParticle, frame: Option<&Mat44>) -> Vec3 {
 }
 
 fn particle_size(p: &LiveParticle) -> [f32; 2] {
-    std::array::from_fn(|i| (p.start_size[i] as f64 + p.size_rate[i] as f64 * p.age as f64) as f32)
+    particle_ramp_size(p.start_size, p.size_rate, p.age)
 }
 
 fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
