@@ -4111,6 +4111,8 @@ Clean-room native evidence from the original local executable:
   `giGOBMovment` updates through the script task manager (`0x007dcb03`)
   before the GOB pass and uses the FLOAT position setter (`0x00665800`),
   so that translation is already in the baseline and does not carry the rider.
+  An empty FLOAT machine, such as M08/2 `floor02`, likewise does not carry
+  the rider when only that scripted translation occurs.
   A loaded M17/2 `trans01` fixture observes both poses immediately before
   and after that slot and verifies the rider is not carried again afterward.
 

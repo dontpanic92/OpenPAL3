@@ -420,18 +420,22 @@ impl Pal4VmContext {
     }
 
     fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool) {
+        use super::{object_component::Pal4ObjectComponent, scene::object_component};
+        use fileformats::pal4::gob::GobObjectType;
+
         if advance_world {
             self.tick_traversal_controller(delta_sec);
             let scene = self.scene.borrow();
-            let ordered_float = scene.platform_rider.borrow().as_ref().is_some_and(|ride| {
-                super::scene::object_component(ride.platform()).is_some_and(|component| {
-                    component
-                        .inner::<super::object_component::Pal4ObjectComponent>()
-                        .ordered_float_motion()
-                        .is_some()
+            let skip_late_carry = scene.platform_rider.borrow().as_ref().is_some_and(|ride| {
+                object_component(ride.platform()).is_some_and(|component| {
+                    let object = component.inner::<Pal4ObjectComponent>();
+                    // An empty FLOAT machine cannot carry a pre-GOB script movement.
+                    object.ordered_float_motion().is_some()
+                        || (object.object_type() == GobObjectType::FLOAT
+                            && object.traversal.is_none())
                 })
             });
-            if !ordered_float {
+            if !skip_late_carry {
                 scene.carry_platform_rider();
             }
         }

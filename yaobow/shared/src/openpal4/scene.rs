@@ -2889,6 +2889,77 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m08_empty_float_does_not_carry_scripted_translation() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm, session::Pal4Session,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = Pal4Scene::load(&loader, input.clone(), "M08", "2", "2", None).unwrap();
+        let deck = scene.get_object("floor02").unwrap();
+        let player = scene.get_player(0);
+        let home = deck.transform().borrow().position();
+        let origin = Vec3::new(home.x, home.y + 100., home.z);
+        let world = scene.scene.collision_world();
+        let (_, depth) = world
+            .inner::<CollisionWorldComponent>()
+            .dynamic_floor_hit_filtered(&origin, |entity| entity.ptr_value() == deck.ptr_value())
+            .unwrap();
+        let mounted = Vec3::new(home.x, origin.y - depth, home.z);
+        player.set_position(mounted.x, mounted.y, mounted.z);
+        let scene = Rc::new(RefCell::new(scene));
+        let mut vm = create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            scene.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let target = Vec3::add(&home, &Vec3::new(5., 0., 0.));
+        let done = vm
+            .vm_context()
+            .move_script_object("floor02", 0.1, target)
+            .unwrap();
+        vm.update_world(0.1, 0.1, false);
+        assert!(done.get());
+        assert!(Vec3::sub(&deck.transform().borrow().position(), &target).norm() < 0.001);
+        assert_eq!(
+            scene
+                .borrow()
+                .platform_rider
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .platform()
+                .ptr_value(),
+            deck.ptr_value()
+        );
+        assert!(Vec3::sub(&player.transform().borrow().position(), &mounted).norm() < 0.001);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m08_loaded_object_cameras_start_in_world_updates() {
         use super::super::{
             platforms::tests::UnrenderedFactory, scripting::create_script_vm, session::Pal4Session,
