@@ -9517,6 +9517,22 @@ interleaved sequence. Until it can be matched against the port, both
   stop the other launcher's `H_167` when the projectile is hidden.
   This does not verify native initial rendered-frame timing or reproduce
   the full GOM task scheduler.
+- **Task 0 lava EFT (not implemented):** M14/1 `lava01` and `lava02`
+  each have two 2-second `Move` tasks that author `H_187` with repeat
+  `-1`. Unlike task 22, Move Start registers at the owner's position
+  (`0x00595280`–`0x005952bf`) and holds a translation-only binding via
+  `0x00639790` → `0x006280d0`. The effect's task pass reads that
+  frame's position at `0x00629c87`–`0x00629cb0`; it does not parent the
+  entire effect frame or use the `(0,1,1)` offset. Move completion
+  stops the task sound but leaves the EFT handle live
+  (`0x0059532d`–`0x00595366`); its destructor smooth-stops it
+  (`0x00595074`–`0x0059507f`). The task group destroys its list when
+  settled (`0x005ec16a`–`0x005ec179`). Rollback constructs a new Move
+  task with the original effect name and repeat (`0x00595437`–`0x00595471`).
+  Two successive moves can therefore own two distinct roots at once,
+  before either is retired by group cleanup. It would be incorrect to
+  reuse task 22's single current-effect slot or its stop-at-motion-end
+  behavior for these lava moves.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored
