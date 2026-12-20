@@ -915,18 +915,20 @@ impl AdventureDirectorProps {
     }
 
     fn update_encampment(&mut self, dt: f32) -> bool {
+        use crate::openpal3::encampment::IntroPhase;
         let Some(arena) = &self.encampment else { return false };
         if !arena.owns_current_scene(&self.scene_manager) {
             self.leave_encampment();
             return false;
         }
         let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
-        if escape {
+        if escape && arena.phase() != IntroPhase::Prompt {
             self.leave_encampment();
             return false;
         }
         let reset = self.input_engine.borrow().get_key_state(Key::R).pressed();
         if reset { self.encampment.as_mut().unwrap().reset(); }
+        self.encampment.as_mut().unwrap().update_prompt(dt);
         let assets = self.sce_vm.state().asset_mgr().clone();
         if let Some(uploader) = &self.encampment_uploader {
             self.encampment.as_mut().unwrap().load_ui(&assets, uploader);
@@ -936,8 +938,12 @@ impl AdventureDirectorProps {
                 log::warn!("Cannot draw PAL3 Encampment: {error:#}");
             }
         }
-        let click = self.input_engine.borrow().get_key_state(Key::Enter).pressed()
-            || self.input_engine.borrow().get_key_state(Key::Space).pressed();
+        let click = escape || self.input_engine.borrow().get_key_state(Key::Enter).pressed()
+            || self.input_engine.borrow().get_key_state(Key::Space).pressed()
+            || self.input_engine.borrow().get_key_state(Key::Tab).pressed()
+            || (self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left)
+                && (self.encampment.as_ref().unwrap().phase() != IntroPhase::Remark
+                    || self.encampment.as_ref().unwrap().remark_hit(self.ui.ui().io().mouse_pos)));
         if click { self.encampment.as_mut().unwrap().click_wheel(); }
         self.encampment.as_mut().unwrap().wheel().update(dt);
         if self.encampment.as_mut().unwrap().wheel().completed && self.encampment.as_ref().unwrap().selected_roles()[0] < 0 {

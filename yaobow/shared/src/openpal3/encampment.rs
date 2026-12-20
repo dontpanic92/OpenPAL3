@@ -25,6 +25,8 @@ pub(crate) struct Encampment {
     adventure_active: bool,
     wheel: Wheel,
     sprites: Option<WheelSprites>,
+    phase: IntroPhase,
+    prompt_age: f32,
 }
 
 pub(crate) struct WheelSprites {
@@ -32,12 +34,55 @@ pub(crate) struct WheelSprites {
     pointer: ComRc<ISprite>,
     remark: ComRc<ISprite>,
     heads: [ComRc<ISprite>; 5],
+    notes: [ComRc<ISprite>; 9],
+    prompt: String,
+    reward: RewardLabels,
 }
+
+struct RewardLabels {
+    roles: [String; 5],
+    essence: String,
+    full: String,
+    affection: String,
+    recover: String,
+    all: String,
+}
+
+impl RewardLabels {
+    fn parse(language: &str) -> anyhow::Result<Self> {
+        let label = |key: &str| -> anyhow::Result<String> {
+            language_entry(language, key).map(str::to_owned)
+                .ok_or_else(|| anyhow::anyhow!("Missing PAL3 Encampment {key}"))
+        };
+        Ok(Self { roles: [label("Lang064")?, label("Lang065")?, label("Lang066")?, label("Lang067")?, label("Lang068")?],
+            essence: label("Lang014")?, full: label("Lang154")?, affection: label("Lang155")?,
+            recover: label("Lang156")?, all: label("Lang185")? })
+    }
+
+    fn text(&self, role: Option<i32>, reward: f32) -> String {
+        let mut text = String::from("\n");
+        if let Some(role) = role.and_then(|role| usize::try_from(role).ok()).filter(|&role| role < self.roles.len()) {
+            if role == 0 || role == 4 {
+                text.push_str(&format!("          {}{}\n", self.roles[role], self.full));
+            } else {
+                text.push_str(&format!("            {}{}+10\n", self.roles[role], self.affection));
+            }
+        }
+        text.push_str(&format!("          {}{}{}{}%", self.all, self.recover, self.essence, reward as i32));
+        text
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntroPhase { Remark, Prompt, Wheel }
 
 struct WheelLayout;
 
 impl WheelLayout {
     const REMARK: [f32; 4] = [125., 172., 675., 428.];
+    const PROMPT: [f32; 4] = [250., 200., 550., 328.];
+    const PROMPT_TEXT: [f32; 4] = [256., 228., 544., 290.];
+    const PROMPT_COLOR: [f32; 4] = [31. / 255., 251. / 255., 1., 1.];
     const TABLE: [f32; 4] = [200., 160., 618., 578.];
     const POINTER: [f32; 4] = [383., 272., 431., 464.];
     const HEADS: [[f32; 4]; 4] = [
@@ -51,20 +96,52 @@ impl WheelLayout {
     fn center(rect: [f32; 4]) -> [f32; 2] {
         [(rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5]
     }
+
+    fn remark_hit([x, y]: [f32; 2]) -> bool {
+        let [left, top, right, bottom] = Self::REMARK;
+        x >= left && x < right && y >= top && y < bottom
+    }
+
+    fn note_rects() -> [[f32; 4]; 9] {
+        let [left, top, right, bottom] = Self::PROMPT;
+        let [x, y] = [left + 32., top + 32.];
+        let [end_x, end_y] = [right - 32., bottom - 32.];
+        [[left, top, x, y], [left, end_y, x, bottom], [end_x, end_y, right, bottom],
+         [end_x, top, right, y], [left, y, x, end_y], [x, end_y, end_x, bottom],
+         [end_x, y, right, end_y], [x, top, end_x, y], [x, y, end_x, end_y]]
+    }
 }
 
 impl WheelSprites {
     fn load(assets: &AssetManager, uploader: &SpriteUploader) -> anyhow::Result<Self> {
-        let load = |name| -> anyhow::Result<ComRc<ISprite>> {
-            let path = format!("/basedata/basedata/SubGame/Encampment/{name}.tga");
+        let load = |path: &str| -> anyhow::Result<ComRc<ISprite>> {
+            let path = format!("/basedata/basedata/{path}");
             let bytes = assets.vfs().read_to_end(&path)?;
             let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)?.to_rgba8();
             uploader.upload(rgba.to_vec(), rgba.width(), rgba.height())
-                .ok_or_else(|| anyhow::anyhow!("Cannot upload Encampment {name}"))
+                .ok_or_else(|| anyhow::anyhow!("Cannot upload Encampment {path}"))
         };
-        Ok(Self { table: load("TurnTable")?, pointer: load("Pointer")?, remark: load("Remark")?,
-            heads: [load("head0")?, load("head1")?, load("head2")?, load("head3")?, load("head4")?] })
+        let notes = [load("UI/Flex/Note0.tga")?, load("UI/Flex/Note1.tga")?, load("UI/Flex/Note2.tga")?,
+            load("UI/Flex/Note3.tga")?, load("UI/Flex/Note4.tga")?, load("UI/Flex/Note5.tga")?,
+            load("UI/Flex/Note6.tga")?, load("UI/Flex/Note7.tga")?, load("UI/Flex/Note8.tga")?];
+        let language = assets.vfs().read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+            .map_err(|error| anyhow::anyhow!("Cannot read PAL3 Encampment language: {error}"))?;
+        let prompt = language_entry(&language, "Lang380").ok_or_else(|| anyhow::anyhow!("Missing PAL3 Encampment Lang380"))?.to_owned();
+        let reward = RewardLabels::parse(&language)?;
+        Ok(Self { table: load("SubGame/Encampment/TurnTable.tga")?, pointer: load("SubGame/Encampment/Pointer.tga")?,
+            remark: load("SubGame/Encampment/Remark.tga")?,
+            heads: [load("SubGame/Encampment/head0.tga")?, load("SubGame/Encampment/head1.tga")?,
+                load("SubGame/Encampment/head2.tga")?, load("SubGame/Encampment/head3.tga")?,
+                load("SubGame/Encampment/head4.tga")?], notes, prompt, reward })
     }
+}
+
+fn language_entry<'a>(language: &'a str, key: &str) -> Option<&'a str> {
+    language.lines().find_map(|line| {
+        let (label, value) = line.trim_start().split_once('$')?;
+        if label.trim() != key { return None; }
+        value.split_once('&').map(|(text, _)| text)
+    })
 }
 
 pub(crate) struct Wheel {
@@ -118,11 +195,25 @@ impl Wheel {
 }
 
 impl Encampment {
+    pub(crate) fn phase(&self) -> IntroPhase { self.phase }
+
+    pub(crate) fn remark_hit(&self, pos: [f32; 2]) -> bool { WheelLayout::remark_hit(pos) }
+
+    pub(crate) fn update_prompt(&mut self, dt: f32) {
+        if self.phase == IntroPhase::Prompt { self.prompt_age += dt.max(0.); }
+    }
+
     pub(crate) fn click_wheel(&mut self) {
-        if !self.wheel.running && !self.wheel.completed {
-            self.wheel.start();
-        } else if self.wheel.running {
-            self.wheel.direction = false;
+        match self.phase {
+            IntroPhase::Remark => self.phase = IntroPhase::Prompt,
+            IntroPhase::Prompt if self.prompt_age > 0.6 => {
+                self.phase = IntroPhase::Wheel;
+                self.wheel.start();
+            }
+            IntroPhase::Prompt => {}
+            IntroPhase::Wheel if !self.wheel.running && !self.wheel.completed => self.wheel.start(),
+            IntroPhase::Wheel if self.wheel.running => self.wheel.direction = false,
+            IntroPhase::Wheel => {}
         }
     }
 
@@ -132,7 +223,7 @@ impl Encampment {
 
     pub(crate) fn selected_roles(&self) -> [i32; 4] { self.wheel.roles }
 
-    pub(crate) fn reset(&mut self) { self.wheel.reset(); }
+    pub(crate) fn reset(&mut self) { self.wheel.reset(); self.phase = IntroPhase::Remark; self.prompt_age = 0.; }
 }
 
 impl Encampment {
@@ -163,7 +254,8 @@ impl Encampment {
         scene.camera_mut().transform_mut().set_position(&Vec3::new(86., 0., -200.))
             .look_at(&Vec3::new(0., 20., -703.));
         scenes.push_scene(scene.clone());
-        Ok(Self { scene, adventure, adventure_active, wheel: Wheel::default(), sprites: None })
+        Ok(Self { scene, adventure, adventure_active, wheel: Wheel::default(), sprites: None,
+            phase: IntroPhase::Remark, prompt_age: 0. })
     }
 
     pub(crate) fn load_ui(&mut self, assets: &AssetManager, uploader: &SpriteUploader) {
@@ -185,7 +277,25 @@ impl Encampment {
             ui.get_background_draw_list().add_image(texture, [rect[0], rect[1]], [rect[2], rect[3]]).build();
             Ok(())
         };
-        draw(&sprites.remark, WheelLayout::REMARK)?;
+        if self.phase == IntroPhase::Remark {
+            return draw(&sprites.remark, WheelLayout::REMARK);
+        }
+        if self.phase == IntroPhase::Prompt {
+            for (sprite, rect) in sprites.notes.iter().zip(WheelLayout::note_rects()) { draw(sprite, rect)?; }
+            let [left, top, right, _] = WheelLayout::PROMPT_TEXT;
+            let mut y = top;
+            let mut line = String::new();
+            for ch in sprites.prompt.chars() {
+                if ch == '\n' || (!line.is_empty() && ui.calc_text_size(format!("{line}{ch}"))[0] > right - left) {
+                    ui.get_background_draw_list().add_text([left, y], WheelLayout::PROMPT_COLOR, &line);
+                    y += ui.text_line_height();
+                    line.clear();
+                }
+                if ch != '\n' { line.push(ch); }
+            }
+            if !line.is_empty() { ui.get_background_draw_list().add_text([left, y], WheelLayout::PROMPT_COLOR, &line); }
+            return Ok(());
+        }
         draw(&sprites.table, WheelLayout::TABLE)?;
         for (index, role) in self.wheel.roles.iter().enumerate() {
             if let Ok(role) = usize::try_from(*role) && let Some(head) = sprites.heads.get(role) {
@@ -203,10 +313,10 @@ impl Encampment {
             .uv([sprites.pointer.u0(), sprites.pointer.v0()], [sprites.pointer.u1(), sprites.pointer.v0()],
                 [sprites.pointer.u1(), sprites.pointer.v1()], [sprites.pointer.u0(), sprites.pointer.v1()]).build();
         if self.wheel.completed {
-            let text = format!("{}", self.wheel.reward());
+            let text = sprites.reward.text(self.wheel.reward_role(), self.wheel.reward());
             let [x, y] = WheelLayout::center(WheelLayout::CONFIRMATION);
             let size = ui.calc_text_size(&text);
-            ui.get_background_draw_list().add_text([x - size[0] * 0.5, y - size[1] * 0.5], [1., 1., 1., 1.], text);
+            ui.get_background_draw_list().add_text([x - size[0] * 0.5, y - size[1] * 0.5], WheelLayout::PROMPT_COLOR, text);
         }
         Ok(())
     }
@@ -229,6 +339,15 @@ mod tests {
     #[test]
     fn encampment_native_wheel_head_pointer_and_confirmation_geometry() {
         assert_eq!(WheelLayout::REMARK, [125., 172., 675., 428.]);
+        assert_eq!(WheelLayout::PROMPT, [250., 200., 550., 328.]);
+        assert_eq!(WheelLayout::PROMPT_TEXT, [256., 228., 544., 290.]);
+        assert!(WheelLayout::remark_hit([125., 172.]));
+        assert!(!WheelLayout::remark_hit([675., 172.]));
+        assert_eq!(WheelLayout::note_rects(), [
+            [250., 200., 282., 232.], [250., 296., 282., 328.], [518., 296., 550., 328.],
+            [518., 200., 550., 232.], [250., 232., 282., 296.], [282., 296., 518., 328.],
+            [518., 232., 550., 296.], [282., 200., 518., 232.], [282., 232., 518., 296.],
+        ]);
         assert_eq!(WheelLayout::TABLE, [200., 160., 618., 578.]);
         assert_eq!(WheelLayout::POINTER, [383., 272., 431., 464.]);
         assert_eq!(WheelLayout::center(WheelLayout::POINTER), [407., 368.]);
@@ -237,6 +356,21 @@ mod tests {
             [370., 496., 448., 574.], [538., 336., 616., 414.],
         ]);
         assert_eq!(WheelLayout::center(WheelLayout::CONFIRMATION), [346., 295.]);
+    }
+
+    #[test]
+    fn encampment_prompt_text_is_native_lang380() {
+        assert_eq!(language_entry("Lang379 $other&\nLang380 $轮盘旋转开始后点击左键令其停止。指针停止的区域决定恢复量多少。&\nLang381 $after&", "Lang380"),
+            Some("轮盘旋转开始后点击左键令其停止。指针停止的区域决定恢复量多少。"));
+        assert_eq!(language_entry("Lang379 $other&", "Lang380"), None);
+    }
+
+    #[test]
+    fn encampment_native_reward_notice_includes_role_and_all_party_recovery() {
+        let labels = RewardLabels::parse("Lang064 $景天&\nLang065 $雪见&\nLang066 $龙葵&\nLang067 $紫萱&\nLang068 $长卿&\nLang014 $精&\nLang154 $精气神全满&\nLang155 $好感&\nLang156 $恢复&\nLang185 $全体&").unwrap();
+        assert_eq!(labels.text(None, 50.), "\n          全体恢复精50%");
+        assert_eq!(labels.text(Some(0), 75.), "\n          景天精气神全满\n          全体恢复精75%");
+        assert_eq!(labels.text(Some(3), 100.), "\n            紫萱好感+10\n          全体恢复精100%");
     }
 
     #[test]
@@ -289,9 +423,29 @@ mod tests {
         let field = CoreScene::create();
         scenes.push_scene(field.clone());
         let arena = Encampment::enter(&assets, &scenes, 0).unwrap();
+        let mut arena = arena;
         assert!(arena.owns_current_scene(&scenes));
         assert!(!field.is_active());
         assert!(!scenes.scene().unwrap().entities().is_empty());
+        assert_eq!(arena.phase(), IntroPhase::Remark);
+        arena.click_wheel();
+        assert_eq!(arena.phase(), IntroPhase::Prompt);
+        arena.update_prompt(0.6);
+        arena.click_wheel();
+        assert_eq!(arena.phase(), IntroPhase::Prompt);
+        arena.update_prompt(0.01);
+        arena.click_wheel();
+        assert_eq!(arena.phase(), IntroPhase::Wheel);
+        assert!(arena.wheel().running);
+        let cache = radiance_scripting::services::texture_cache::ImguiTextureCache::new(super::super::scene::alpha_test_factory());
+        let uploader = SpriteUploader::new(&cache);
+        arena.load_ui(&assets, &uploader);
+        let sprites = arena.sprites.as_ref().unwrap();
+        assert_eq!(sprites.notes.len(), 9);
+        assert_eq!(sprites.prompt, "轮盘旋转开始后点击左键令其停止。指针停止的区域决定恢复量多少。");
+        assert_eq!(sprites.reward.text(None, 50.), "\n          全体恢复精50%");
+        arena.reset();
+        assert_eq!(arena.phase(), IntroPhase::Remark);
         arena.leave(&scenes);
         assert!(field.is_active());
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));
