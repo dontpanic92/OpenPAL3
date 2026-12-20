@@ -14998,10 +14998,29 @@ and returns success on a match without changing playback. Insertion
 enables animation updates (`0x0051c5f6` → `0x00668e00`) without changing
 the current clip. For model `466`, the missing `C01` lookup leaves the
 animator untouched, and the `Z01` fallback preserves its clock if already
-selected. Yaobow preserves the selected idle on repeat fade-in. It
-still switches directly when selecting a different clip, whereas native
-`0x00668ab0` records the old and new animation and sets transition timers
-to the requested `0.5`.
+selected. The field-monster factory calls the `0x00438840` constructor
+(`0x0043c1df`), which installs the `0x00843da8` animator table.
+Yaobow preserves the selected idle on repeat fade-in but still switches
+directly when selecting a different clip. In both original builds,
+`0x00668ab0` initializes separate interpolation buffers for the old and
+new clips at time zero (`0x007b4670`) and sets the duration and remaining
+time to `0.5`. This is not a crossfade between two advancing clips:
+`0x006682e4` bypasses normal clip advancement during the transition.
+The update blends the two fixed samples with destination weight
+`1 - remaining / duration`, then subtracts the speed-scaled frame delta
+(`0x006683ae`–`0x006683d3`). If the remainder is zero or negative, that
+same update publishes the destination at time zero and clears the
+transition (`0x006683e3`–`0x00668405`); it does not carry overshoot into
+the new clip.
+
+The same actor table has a separate bottom-hook effect slot at actor
+`+0x53c`. On insertion, `0x0051c612` passes actor `+0x0c` and repeat `-1`
+to `0x00443200`, which requires the `hook_ef_bottom` frame cached
+at `+0x530` and replaces any prior handle before attaching. Removal via
+`0x0051c746` stops this slot through `0x004432d0`, separately from the
+two hand slots. This identifies the ownership path, not a confirmed
+stock effect name or a reason to synthesize an effect for every monster.
+
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.
 
