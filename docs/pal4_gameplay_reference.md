@@ -8830,6 +8830,9 @@ AMF prefix (`0x005574ec..0x00557518`). Its presentation cue uses the
 matching animation owner, not another attack's marker. A timer remains
 as a fallback for missing or interrupted playback; simulation damage
 is still resolved before the presentation cue.
+`EndAttack` schedules the counter through the physical attack pipeline
+(`0x005643e6..0x00564591`). The counter summary adds the counter label;
+it does not restart that attack's animation or queue a second impact.
 AttackActionTask uses the base five-slot completion predicate
 (`0x00846a0c` → `0x005566d0`). Yaobow retains the action owner through
 the melee hold so run-back also waits for those registrations. A

@@ -1494,38 +1494,9 @@ impl CombatPresentation {
                         ..Default::default()
                     });
                 }
-                CombatEvent::CounterAttack {
-                    attacker, target, ..
-                } => {
-                    let is_ranged = self.actors.get(attacker).is_some_and(|a| a.ranged_weapon);
-                    let run_out = if is_ranged {
-                        self.play_actor_clip(*attacker, "Z03", Pal4ActorAnimationConfig::OneTime);
-                        0.0
-                    } else {
-                        self.trigger_lunge(*attacker, *target, "Z03", None)
-                    };
-                    let hit_delay = run_out + self.amf_atk_tick(*attacker, "Z03").unwrap_or(0.26);
-                    // `ae_react_attack` adds only `zi0/fangji`; the hit owns the damage number.
+                CombatEvent::CounterAttack { attacker, .. } => {
+                    // `AttackPerformed` already owns the counter's clip and impact.
                     self.push_popup(*attacker, "反击".to_string(), PopupKind::Counter, sim);
-                    let mut sfx = Vec::new();
-                    if let Some(s) = self.resolve_attack_impact_sfx(*attacker, sim, catalog) {
-                        sfx.push(s);
-                    }
-                    if let Some(w) = self.resolve_wounded_sfx(*target, sim, catalog) {
-                        sfx.push(w);
-                    }
-                    self.pending_hit_cues.push(PendingHitCue {
-                        delay_sec: hit_delay,
-                        cast_impact: None,
-                        target_id: *target,
-                        react_clip: Some(native_reaction_clip(true, false)),
-                        popup: None,
-                        effect_3d: None,
-                        authored_eft: None,
-                        screen_flash: None,
-                        sfx_candidates: sfx,
-                        ..Default::default()
-                    });
                 }
                 CombatEvent::MagicCast {
                     caster,
@@ -6498,6 +6469,18 @@ mod tests {
                 .publish_animation_before_scene(dt)
         };
         publish(marker * 0.5);
+        pres.on_events(
+            &[CombatEvent::CounterAttack {
+                attacker: 0,
+                target: 1,
+                damage: 0,
+            }],
+            &sim,
+            &sim.catalog,
+        );
+        assert_eq!(pres.pending_hit_cues.len(), 2);
+        assert_eq!(pres.popups.len(), 1);
+        pres.popups.clear();
         pres.update(0.0, false, &sim);
         assert!(pres.popups.is_empty());
         publish(marker * 0.6);
