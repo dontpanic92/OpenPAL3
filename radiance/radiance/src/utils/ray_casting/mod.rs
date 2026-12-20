@@ -24,6 +24,10 @@ impl RayCaster {
         self.colliders.is_empty()
     }
 
+    pub fn meshes(&self) -> impl Iterator<Item = &mesh::Mesh> {
+        self.colliders.iter()
+    }
+
     pub fn cast_aaray(&self, ray_origin: &Vec3, ray_direction: AARayDirection) -> Option<f32> {
         let mut min_distance = f32::MAX;
         let mut hit = false;

@@ -22,7 +22,7 @@
 //! Trigger payloads (`id` + `tag`) stay opaque — the engine never
 //! interprets them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
 
 use crosscom::ComRc;
@@ -39,7 +39,7 @@ use crate::scene::CoreEntity;
 use crate::utils::ray_casting::{AARayDirection, RayCaster};
 
 pub struct CollisionWorldComponent {
-    /// Aggregated world-space collider geometry (floor / wall / ...),
+    /// World-space static collider geometry other than authored floors,
     /// shared (`Rc`) so [`WorldRayCaster`] can read it live.
     caster: Rc<RefCell<RayCaster>>,
     static_floor: Rc<RefCell<RayCaster>>,
@@ -71,6 +71,11 @@ impl CollisionWorldComponent {
     pub fn attach_collider(&self, entity: &ComRc<IEntity>) {
         entity.update_world_transform(&Transform::new());
         bake_entity_collider(&mut self.caster.borrow_mut(), entity);
+    }
+
+    /// Static colliders registered separately from navigation floors.
+    pub fn static_colliders(&self) -> Ref<'_, RayCaster> {
+        self.caster.borrow()
     }
 
     /// Register authored floor geometry that can also be queried without walls.
@@ -236,6 +241,10 @@ impl CollisionWorldComponent {
     /// [`evaluate_segment_triggers`](Self::evaluate_segment_triggers).
     pub fn fired_segment_trigger(&self) -> Option<i64> {
         self.fired_segment.get()
+    }
+
+    pub fn clear_fired_segment_trigger(&self) {
+        self.fired_segment.set(None);
     }
 
     /// The proximity trigger closest to `point` (XZ) within its own

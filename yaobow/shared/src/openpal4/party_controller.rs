@@ -21,7 +21,6 @@ const AXIS_LY: i32 = 1;
 const AXIS_RX: i32 = 2;
 const MOUSE_RIGHT: i32 = 1;
 const SPEED: f32 = 200.;
-const TRIGGER_HEIGHT: f32 = 10.;
 const CAMERA_ROTATE_SPEED: f32 = 1.5;
 const FIXED_CAMERA_YAW_SPEED: f32 = 200.;
 const DEADZONE: f32 = 0.1;
@@ -265,18 +264,15 @@ impl IComponentImpl for Pal4PartyController {
         self.speed.set(speed);
         let moving = speed > MOVE_EPSILON;
         let step = speed * dt;
-        let tx = cx + step * fx;
-        let ty = cy;
-        let tz = cz + step * fz;
-        self.game
-            .check_event_triggers(cx, cy + TRIGGER_HEIGHT, cz, tx - cx, ty - cy, tz - cz);
+        let game = self.game.inner::<Pal4GameContext>();
+        let from = Vec3::new(cx, cy, cz);
+        let resolved =
+            game.resolve_movement_step(leader, from, Vec3::new(step * fx, 0., step * fz));
         let mut accepted = [cx, cy, cz];
         if moving {
-            if let Some(new_y) = self
-                .game
-                .inner::<Pal4GameContext>()
-                .movement_ground(leader, Vec3::new(tx, ty, tz))
-            {
+            let target = Vec3::add(&from, &resolved);
+            if let Some(new_y) = game.movement_ground(leader, target) {
+                let (tx, tz) = (target.x, target.z);
                 entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
                 accepted = [tx, new_y, tz];
                 if anim.current_id() != ANIM_RUN {

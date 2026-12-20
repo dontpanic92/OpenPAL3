@@ -13,6 +13,7 @@ use radiance::comdef::IScene;
 use radiance::components::collision::CollisionWorldComponent;
 use radiance::math::Vec3;
 use radiance::scene::ISceneExt;
+use radiance::utils::ray_casting::RayCaster;
 
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
 use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, ground_hit};
@@ -53,11 +54,33 @@ impl Pal4GameContext {
         self.platform_rider.clone()
     }
 
+    pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
+        const TRIGGER_HEIGHT: f32 = 10.;
+        let diameter = self.player_diameters.get()[leader];
+        let world = self.scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        let (resolved, wall_responded) = if diameter.is_finite() && diameter > 0. {
+            resolve_static_walls(&world.static_colliders(), from, step, diameter)
+        } else {
+            (step, false)
+        };
+        // Native navigation enters the EVF stage only if the wall stage did
+        // not respond, including when a wall response still allows sliding.
+        if wall_responded {
+            world.clear_fired_segment_trigger();
+        } else {
+            let origin = Vec3::add(&from, &Vec3::new(0., TRIGGER_HEIGHT, 0.));
+            world.evaluate_segment_triggers(&origin, &Vec3::add(&origin, &resolved));
+        }
+        resolved
+    }
+
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
         let diameter = self.player_diameters.get()[leader];
         if !diameter.is_finite() || diameter <= 0. {
             return None;
         }
+
         let world = self.scene.collision_world();
         // The movement path at 0x427553 uses separate rise and drop ranges
         // derived from the actor diameter, not the floating boarding window.
@@ -102,6 +125,49 @@ impl Pal4GameContext {
             .map(|session| session.borrow().state().camera_orbit())
             .unwrap_or_else(super::states::persistent_state::default_camera_orbit)
     }
+}
+
+fn resolve_static_walls(walls: &RayCaster, from: Vec3, delta: Vec3, diameter: f32) -> (Vec3, bool) {
+    const RADIUS: f32 = 18.;
+    if delta.norm2() == 0. {
+        return (delta, false);
+    }
+    let mut resolved = delta;
+    let mut separation = [Vec3::new(0., 0., 0.); 2];
+    let centers =
+        [0.375, 0.625].map(|height| Vec3::add(&from, &Vec3::new(0., height * diameter, 0.)));
+    let mut contacted = false;
+    for wall in walls.meshes() {
+        // The direct test retains the original segment even if a prior atomic pushed it.
+        if wall.cast_ray(&centers[0], &delta).is_some_and(|t| t <= 1.) {
+            return (Vec3::new(0., 0., 0.), true);
+        }
+        for (center, accumulated) in centers.iter().zip(&mut separation) {
+            let end = Vec3::add(center, &resolved);
+            if let Some(point) = wall.sphere_contact(&end, RADIUS) {
+                let offset = Vec3::sub(&end, &point);
+                let distance = offset.norm();
+                if distance > 0. {
+                    *accumulated =
+                        Vec3::add(accumulated, &Vec3::scalar_mul(1. / distance, &offset));
+                    resolved =
+                        Vec3::add(&resolved, &Vec3::scalar_mul(RADIUS - distance, accumulated));
+                    contacted = true;
+                }
+            }
+        }
+    }
+    let length = resolved.norm();
+    if contacted && length > 0. {
+        let follow_up = Vec3::scalar_mul(1.5 * RADIUS / length, &resolved);
+        if walls
+            .cast_ray(&centers[0], &follow_up)
+            .is_some_and(|t| t <= 1.)
+        {
+            return (Vec3::new(0., 0., 0.), true);
+        }
+    }
+    (resolved, contacted)
 }
 
 impl IPal4GameContextImpl for Pal4GameContext {
@@ -237,9 +303,86 @@ impl IPal4GameContextImpl for Pal4GameContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal4::platforms::tests::UnrenderedFactory;
     use crate::openpal4::session::Pal4Session;
     use radiance::scene::CoreScene;
     use std::rc::Rc;
+
+    fn static_wall(y_min: f32, y_max: f32) -> RayCaster {
+        let mut walls = RayCaster::new();
+        walls.add_mesh(
+            vec![
+                Vec3::new(0., y_min, -100.),
+                Vec3::new(0., y_max, -100.),
+                Vec3::new(0., y_max, 100.),
+                Vec3::new(0., y_min, 100.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        walls
+    }
+
+    #[test]
+    fn static_wall_cancels_direct_crossing_but_preserves_glancing_motion() {
+        let walls = static_wall(0., 100.);
+        let from = Vec3::new(-24., 0., 0.);
+        let (crossed, blocked) = resolve_static_walls(&walls, from, Vec3::new(30., 0., 10.), 80.);
+        assert!(blocked && crossed.norm2() == 0.);
+        let (glancing, contacted) =
+            resolve_static_walls(&walls, from, Vec3::new(12., 0., 20.), 80.);
+        assert!(contacted && Vec3::sub(&glancing, &Vec3::new(6., 0., 20.)).norm() < 0.001);
+        let (grazing, blocked) = resolve_static_walls(&walls, from, Vec3::new(12., 0., 0.), 80.);
+        assert!(blocked);
+        assert_eq!(grazing.norm2(), 0., "the follow-up ray still hits the wall");
+    }
+
+    #[test]
+    fn static_wall_upper_probe_resolves_edge_only_contact_at_actor_scaled_height() {
+        let walls = static_wall(56., 80.);
+        let from = Vec3::new(-24., 0., 0.);
+        let step = Vec3::new(12., 0., 20.);
+        let (small_actor, contacted) = resolve_static_walls(&walls, from, step, 40.);
+        assert!(!contacted && Vec3::sub(&small_actor, &step).norm2() == 0.);
+
+        let (graze, contacted) = resolve_static_walls(&walls, from, step, 80.);
+        assert!(contacted && graze.x < step.x && graze.y < 0.);
+        assert!((graze.z - step.z).abs() < 0.001);
+        let end = Vec3::add(&from, &graze);
+        assert!((Vec3::new(end.x, end.y + 50. - 56., 0.).norm() - 18.).abs() < 0.001);
+    }
+
+    #[test]
+    fn static_wall_response_skips_evf_before_grounding_and_clears_the_previous_hit() {
+        let scene = CoreScene::create();
+        let context = Pal4GameContext::create(scene.clone());
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([4.; 4]);
+        let world = scene.collision_world();
+        let world = world.inner::<CollisionWorldComponent>();
+        world.attach_segment_trigger(
+            vec![
+                Vec3::new(4., 0., -40.),
+                Vec3::new(4., 20., -40.),
+                Vec3::new(4., 20., 40.),
+                Vec3::new(4., 0., 40.),
+            ],
+            7,
+            String::new(),
+        );
+        let from = Vec3::new(-24., 0., 0.);
+        let step = Vec3::new(30., 0., 0.);
+        game.resolve_movement_step(0, from, step);
+        assert_eq!(world.fired_segment_trigger(), Some(7));
+
+        world.attach_collider(&radiance::debug::create_box_entity(Rc::new(
+            UnrenderedFactory(false),
+        )));
+        assert_eq!(game.resolve_movement_step(0, from, step).norm2(), 0.);
+        assert_eq!(world.fired_segment_trigger(), None);
+
+        game.resolve_movement_step(0, Vec3::new(-24., 0., 30.), step);
+        assert_eq!(world.fired_segment_trigger(), Some(7));
+    }
 
     #[test]
     fn camera_orbit_bridge_shares_preset_and_controller_adjustments() {

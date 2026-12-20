@@ -4723,8 +4723,36 @@ clump diameter. Static floor (`0x005ff200`) and floating floor (`0x00428ea0`)
 both query a finite vertical segment. Yaobow now uses these limits and shares
 floor-versus-deck selection between movement and platform carry. General
 script and camera rays still see walls, floor, and dynamic colliders. Camera
-follow uses the accepted position rather than the attempted step. Horizontal
-barrier response and native event-dispatch ordering are separate follow-ups.
+follow uses the accepted position rather than the attempted step.
+
+### Static wall response during manual movement
+
+The original registers `_wall` atomics separately from `_floor`
+(`0x005fe3f0`, callback `0x005fed00`). Manual movement resolves displacement
+before querying support (`0x00427553`–`0x00427602`). In the `_wall` stage
+(`0x005fe640`), the lower probe's original movement segment can cancel the
+entire step. Otherwise the routine tests two spheres at the proposed body
+positions. At default settings their radius is 18 and their centers are
+0.375 and 0.625 times the actor's clump diameter above its origin
+(`0x004273bf`–`0x00427439`, default at `0x00423338`). The triangle callback
+uses the nearest plane projection inside the face, or the nearest edge point
+otherwise; the response pushes along the separating vector by the overlap
+depth (`0x005fee90`, `0x005ff090`). After overlap response, a remaining hit
+on the lower probe along the corrected direction for 1.5 radii cancels the
+step instead of letting it push through a barrier.
+
+Yaobow applies this stage to authored static walls, before bounded grounding,
+without changing input or the shared script/camera caster. Original EVF
+collision registration (`0x0051b410`, `0x005fe430`) places event atomics in
+the later `0x005fe8f0` stage, which can dispatch a callback
+(`0x005fea74`, `0x005feaee`) before grounding. The dispatcher
+(`0x00428e10`) only reaches that stage if neither earlier stage responded.
+Yaobow likewise skips EVF evaluation for a static wall response, including
+a glancing response that still allows movement. Other atomic lists and
+the native EVF hit shapes and callback lifecycle remain separate.
+With planar geometry results supplied to the original x86 routine, direct
+crossing and the follow-up hit both cancel the step, while a glancing
+`(12, 0, 20)` step resolves to `(6, 0, 20)` from 24 units off the wall.
 
 ### Mixed-yaw and longer sequential paths
 

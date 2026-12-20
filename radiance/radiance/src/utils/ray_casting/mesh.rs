@@ -119,14 +119,72 @@ impl Triangle {
             None
         }
     }
+
+    fn sphere_contact(&self, center: &Vec3, radius: f32, vertices: &[Vec3]) -> Option<Vec3> {
+        let min = self.aabb_min;
+        let max = self.aabb_max;
+        if center.x < min.x - radius
+            || center.x > max.x + radius
+            || center.y < min.y - radius
+            || center.y > max.y + radius
+            || center.z < min.z - radius
+            || center.z > max.z + radius
+        {
+            return None;
+        }
+
+        let [a, b, c] = self.indices.map(|index| vertices[index as usize]);
+        let n = Vec3::cross(&Vec3::sub(&b, &a), &Vec3::sub(&c, &a));
+        let n2 = n.norm2();
+        if n2 > 0. {
+            let plane_offset = Vec3::dot(&Vec3::sub(center, &a), &n) / n2;
+            let projected = Vec3::sub(center, &Vec3::scalar_mul(plane_offset, &n));
+            if [(a, b), (b, c), (c, a)].into_iter().all(|(start, end)| {
+                let edge = Vec3::sub(&end, &start);
+                let to_point = Vec3::sub(&projected, &start);
+                Vec3::dot(&Vec3::cross(&edge, &to_point), &n) >= 0.
+            }) {
+                return (plane_offset * plane_offset * n2 < radius * radius).then_some(projected);
+            }
+        }
+
+        [(a, b), (b, c), (c, a)]
+            .into_iter()
+            .map(|(start, end)| {
+                let edge = Vec3::sub(&end, &start);
+                let len2 = edge.norm2();
+                let fraction = if len2 > 0. {
+                    (Vec3::dot(&Vec3::sub(center, &start), &edge) / len2).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                let point = Vec3::add(&start, &Vec3::scalar_mul(fraction, &edge));
+                (Vec3::sub(center, &point).norm2(), point)
+            })
+            .filter(|(distance2, _)| *distance2 < radius * radius)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, point)| point)
+    }
 }
 
-pub(crate) struct Mesh {
+pub struct Mesh {
     vertices: Vec<Vec3>,
     triangles: Vec<Triangle>,
 }
 
 impl Mesh {
+    /// Closest triangle contact inside the sphere, including edges and vertices.
+    pub fn sphere_contact(&self, center: &Vec3, radius: f32) -> Option<Vec3> {
+        self.triangles
+            .iter()
+            .filter_map(|triangle| triangle.sphere_contact(center, radius, &self.vertices))
+            .min_by(|a, b| {
+                Vec3::sub(center, a)
+                    .norm2()
+                    .total_cmp(&Vec3::sub(center, b).norm2())
+            })
+    }
+
     pub fn new(vertices: Vec<Vec3>, indices: Vec<u32>) -> Self {
         let mut triangles = Vec::new();
         for i in (0..indices.len()).step_by(3) {
