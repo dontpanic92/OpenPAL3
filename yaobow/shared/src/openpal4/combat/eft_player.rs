@@ -150,7 +150,7 @@ struct ActiveEftInstance {
     effect: Rc<EftEffect>,
     anchor_pos: Vec3,
     target_pos: Vec3,
-    attachment_socket: Option<ComRc<IEntity>>,
+    attachment_socket: Option<(ComRc<IEntity>, Vec3)>,
     camera_target: Option<ComRc<IEntity>>,
     camera_allowed: bool,
     prepared: bool,
@@ -219,7 +219,7 @@ pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
     Scaled(f32),
-    Socket(ComRc<IEntity>),
+    Socket(ComRc<IEntity>, Vec3),
 }
 
 #[derive(Clone, Default)]
@@ -1034,7 +1034,7 @@ impl EftCombatPlayer {
     }
 
     /// Plays a non-blocking, looping tagged `.eft` script (replacing any existing
-    /// instance with the same `tag`). Used for persistent effects such as weapon auras.
+    /// instance with the same `tag`).
     pub fn play_looping_tagged(
         &mut self,
         tag: &str,
@@ -1318,8 +1318,8 @@ impl EftCombatPlayer {
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
-        if let EftRootPlacement::Socket(socket) = placement {
-            instance.attachment_socket = Some(socket);
+        if let EftRootPlacement::Socket(socket, offset) = placement {
+            instance.attachment_socket = Some((socket, offset));
         }
         let frame = root_effect_frame(&instance);
         preroll_particles(&mut instance, &frame, &mut loader.crt_random().state());
@@ -2464,9 +2464,11 @@ fn collect_instance_sprites(
                         obj_rt.cur_pos.z * inst.parent_scale.z,
                     ),
                 );
-                let world_pos = inst.attachment_socket.as_ref().map_or(world_pos, |socket| {
-                    transform_particle_point(&attachment_world_frame(socket), obj_rt.cur_pos)
-                });
+                let world_pos = if inst.attachment_socket.is_some() {
+                    transform_particle_point(&root_effect_frame(inst), obj_rt.cur_pos)
+                } else {
+                    world_pos
+                };
                 let eff_sx = obj_rt.cur_scale.x * inst.parent_scale.x;
                 let eff_sy = obj_rt.cur_scale.y * inst.parent_scale.y;
                 let sz = (b.width * eff_sx).max(b.height * eff_sy).clamp(6.0, 120.0);
@@ -2488,12 +2490,6 @@ fn collect_instance_sprites(
     }
 }
 
-fn attachment_world_frame(socket: &ComRc<IEntity>) -> Mat44 {
-    let mut frame = socket.world_transform();
-    frame.rotate_axis_angle_local(&Vec3::new(1.0, 0.0, 0.0), std::f32::consts::FRAC_PI_2);
-    *frame.matrix()
-}
-
 fn has_persistent_position(kind: &EftObjectKind) -> bool {
     matches!(
         kind,
@@ -2511,8 +2507,12 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
 }
 
 fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
-    if let Some(socket) = &inst.attachment_socket {
-        return attachment_world_frame(socket);
+    if let Some((socket, offset)) = &inst.attachment_socket {
+        let mut frame = socket.world_transform();
+        frame
+            .translate_local(offset)
+            .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
+        return *frame.matrix();
     }
     let mut frame = Transform::new();
     frame
@@ -14170,6 +14170,7 @@ mod tests {
             .transform()
             .borrow_mut()
             .translate(&Vec3::new(20.0, 0.0, 0.0))
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2)
             .scale_local(&Vec3::new(2.0, 1.0, 1.0));
         socket
             .inner::<CoreEntity>()
@@ -14180,7 +14181,7 @@ mod tests {
             "fixture",
             origin,
             origin,
-            EftRootPlacement::Socket(socket.clone()),
+            EftRootPlacement::Socket(socket.clone(), Vec3::new(0.0, 1.0, 1.0)),
             &scene,
             &loader,
         ));
@@ -14191,7 +14192,8 @@ mod tests {
         assert_eq!(*random.state(), expected);
         assert!(player.active[0].task_clocks[0].elapsed.is_none());
         assert!(player.collect_sprites().is_empty());
-        assert_eq!(player.active[0].objects[0].particles[0].pos.x, 24.0);
+        let pos = player.active[0].objects[0].particles[0].pos;
+        assert!(Vec3::sub(&pos, &Vec3::new(21.0, 1.0, -4.0)).norm() < 1e-5);
 
         socket.transform().borrow_mut().translate(&Vec3::EAST);
         socket
@@ -14199,7 +14201,7 @@ mod tests {
             .update_world_transform(&Transform::new());
         player.update(0.0);
         assert_eq!(*random.state(), expected);
-        assert_eq!(player.collect_sprites()[0].world_pos.x, 24.0);
+        assert!(Vec3::sub(&player.collect_sprites()[0].world_pos, &pos).norm() < 1e-5);
     }
 
     #[test]

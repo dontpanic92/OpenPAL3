@@ -431,13 +431,19 @@ struct ActorVisual {
     ranged_weapon: bool,
     /// Native `Equip.EA_EF3` (`pal4_dump.exe` `0x529d44..0x529d70`): optional looping
     /// weapon `.eft` aura (`(static_tag, script_name)`) played while alive in combat.
-    weapon_effect_eft: Option<(&'static str, String)>,
+    weapon_effect_eft: Option<WeaponEffect>,
     /// Native `Equip.EA_EF1` / `EA_EF2` (`pal4_dump.exe` `0x529cc2..0x529d2c`):
     /// `.hef` weapon blade-trail ribbons played on melee attack swings.
     dead: bool,
     fled: bool,
     /// Countdown (seconds) before hiding a defeated or fled enemy after its exit clip/EFT.
     death_hide_timer: f32,
+}
+
+struct WeaponEffect {
+    tag: &'static str,
+    name: String,
+    started_revision: Option<u64>,
 }
 
 impl ActorVisual {
@@ -817,7 +823,7 @@ impl CombatPresentation {
                 .get_component(IPal4ActorAnimationController::uuid())
                 .and_then(|c| c.query_interface::<IPal4ActorAnimationController>());
             let mut weapon_entities = Vec::new();
-            let mut weapon_effect_eft: Option<(&'static str, String)> = None;
+            let mut weapon_effect_eft = None;
             if let Some(weapon_id) = c.equipped_weapon {
                 if let Some(equip) = sim.gameplay.equipment.get(&weapon_id) {
                     if equip.kind == EquipmentType::Zither {
@@ -845,7 +851,11 @@ impl CombatPresentation {
                             "weapon_ef3_3",
                         ];
                         if let Some(&tag) = WEAPON_EF3_TAGS.get(role_slot) {
-                            weapon_effect_eft = Some((tag, ef3.clone()));
+                            weapon_effect_eft = Some(WeaponEffect {
+                                tag,
+                                name: ef3.clone(),
+                                started_revision: None,
+                            });
                         }
                     }
                     weapon_entities = attach_weapon_to_actor(
@@ -1844,6 +1854,9 @@ impl CombatPresentation {
             let active = sim.combatant(*id).is_some();
             if !active {
                 actor.entity.set_visible(false);
+                if let Some(effect) = &actor.weapon_effect_eft {
+                    self.eft_player.stop_tag(effect.tag);
+                }
             }
             active
         });
@@ -2182,6 +2195,7 @@ impl CombatPresentation {
             let _ = self.play_bound_eft(&effect_name, &bind, caster, None, action);
         }
         self.update_boss_aura_anchors();
+        self.update_weapon_effects();
 
         let current_view = {
             let mut camera = self.scene.camera_mut();
@@ -2304,7 +2318,6 @@ impl CombatPresentation {
 
         self.update_3d_effects(dt);
         self.update_target_ring();
-        self.update_weapon_effects();
         self.update_status_effect_anchors();
 
         if let Some((_, ref mut rem)) = self.action_banner {
@@ -2679,35 +2692,34 @@ impl CombatPresentation {
         }
     }
 
-    /// Keeps each live actor's native `Equip.EA_EF3` looping weapon `.eft`
-    /// (`cbActor::updateWeaponEffects`, `pal4_dump.exe` `0x529d44..0x529d70`)
-    /// anchored to the actor and stops it cleanly when the actor dies or flees.
     fn update_weapon_effects(&mut self) {
-        let updates: Vec<(&'static str, String, bool, Vec3, Vec3)> = self
-            .actors
-            .values()
-            .filter_map(|actor| {
-                let (tag, ef3) = actor.weapon_effect_eft.as_ref()?;
-                let active = !actor.dead && !actor.fled && actor.entity.visible();
-                let pos = actor.entity.transform().borrow().position();
-                let anchor = Vec3::new(pos.x, pos.y + 90.0, pos.z);
-                Some((*tag, ef3.clone(), active, anchor, actor.facing_target))
-            })
-            .collect();
-
-        for (tag, ef3, active, anchor, facing_target) in updates {
-            if !active {
-                self.eft_player.stop_tag(tag);
+        for actor in self.actors.values_mut() {
+            let Some(effect) = &mut actor.weapon_effect_eft else {
+                continue;
+            };
+            let revision = if actor.dead || actor.fled || !actor.entity.visible() {
+                None
+            } else {
+                actor.anim.as_ref().map_or(Some(0), |ctrl| {
+                    ctrl.inner::<Pal4ActorAnimationController>()
+                        .visible_weapon_revision()
+                })
+            };
+            if revision == effect.started_revision {
                 continue;
             }
-            if self.eft_player.has_tag(tag) {
-                self.eft_player.update_tag_anchor(tag, anchor);
+            // Record the transition even if the template failed to load or later finishes.
+            effect.started_revision = revision;
+            if revision.is_none() {
+                self.eft_player.stop_tag(effect.tag);
             } else {
-                let _ = self.eft_player.play_looping_tagged(
-                    tag,
-                    &ef3,
+                let anchor = actor.entity.transform().borrow().position();
+                self.eft_player.play_owner_managed_placed(
+                    effect.tag,
+                    &effect.name,
                     anchor,
-                    facing_target,
+                    anchor,
+                    EftRootPlacement::Socket(actor.entity.clone(), Vec3::new(0.0, 1.0, 1.0)),
                     &self.scene,
                     &self.loader,
                 );
@@ -2842,7 +2854,7 @@ impl CombatPresentation {
             actor
                 .inner::<CoreEntity>()
                 .update_world_transform(&Transform::new());
-            EftRootPlacement::Socket(socket)
+            EftRootPlacement::Socket(socket, Vec3::new(0.0, 0.0, 0.0))
         });
         let _ = self.eft_player.play_owner_managed_placed(
             &tag,
@@ -4633,6 +4645,94 @@ mod tests {
             .collect();
         assert!(!effect_orders.is_empty());
         assert!(effect_orders.iter().all(|&order| order > new_orders[1]));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_weapon_eft_runs_once_per_visibility_transition() {
+        use super::super::state::BattleConfig;
+        use crate::openpal4::gameplay::GameplayCatalog;
+        use radiance::comdef::IAnimationEventObserver;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut gameplay = GameplayCatalog::load(&packfs::init_virtual_fs(&data, None)).unwrap();
+        let weapon = *gameplay.equipment_trail_ef1.keys().next().unwrap();
+        gameplay.equipment_effects.insert(weapon, "CA1".into());
+
+        let mut actor = Combatant::from_monster(1, 0, &Default::default(), 0.0);
+        actor.side = CombatSide::Player;
+        actor.role_slot = Some(0);
+        actor.model = "101".into();
+        actor.hp = 1;
+        actor.equipped_weapon = Some(weapon);
+        let catalog = Rc::new(CombatCatalog::default());
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gameplay),
+            catalog.clone(),
+            vec![actor],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        let actor = pres.actors.get_mut(&1).unwrap();
+        let events = actor
+            .anim
+            .as_ref()
+            .unwrap()
+            .query_interface::<IAnimationEventObserver>()
+            .unwrap();
+        let tag = actor.weapon_effect_eft.as_ref().unwrap().tag;
+
+        pres.update_weapon_effects();
+        assert_eq!(pres.eft_player.tag_age(tag), Some(0.0));
+        for _ in 0..64 {
+            pres.eft_player.update(0.25);
+            pres.update_weapon_effects();
+        }
+        assert!(!pres.eft_player.has_tag(tag));
+        events.on_animation_event("wpshow");
+        pres.update_weapon_effects();
+        assert!(!pres.eft_player.has_tag(tag));
+
+        events.on_animation_event("wphide");
+        events.on_animation_event("wpshow");
+        pres.update_weapon_effects();
+        assert_eq!(pres.eft_player.tag_age(tag), Some(0.0));
+        events.on_animation_event("wphide");
+        pres.update_weapon_effects();
+        assert!(!pres.eft_player.has_tag(tag));
+
+        pres.actors
+            .get_mut(&1)
+            .unwrap()
+            .weapon_effect_eft
+            .as_mut()
+            .unwrap()
+            .name = "missing_weapon_test_effect".into();
+        events.on_animation_event("wpshow");
+        pres.update_weapon_effects();
+        assert!(!pres.eft_player.has_tag(tag));
+        pres.actors
+            .get_mut(&1)
+            .unwrap()
+            .weapon_effect_eft
+            .as_mut()
+            .unwrap()
+            .name = "H_TM05.3".into();
+        pres.update_weapon_effects();
+        assert!(!pres.eft_player.has_tag(tag));
+        events.on_animation_event("wphide");
+        events.on_animation_event("wpshow");
+        pres.update_weapon_effects();
+        assert_eq!(pres.eft_player.tag_age(tag), Some(0.0));
+
+        sim.combatants.clear();
+        pres.on_events(&[], &sim, &catalog);
+        assert!(!pres.eft_player.has_tag(tag));
     }
 
     #[test]

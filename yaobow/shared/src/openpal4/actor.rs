@@ -50,6 +50,7 @@ pub struct Pal4ActorAnimationController {
     default_keyframes: RefCell<Vec<Vec<AnimKeyFrame>>>,
     default_events: RefCell<Vec<AnimationEvent>>,
     weapon_entities: RefCell<Vec<ComRc<IEntity>>>,
+    weapons_visible: Cell<bool>,
     weapon_visibility_revision: Rc<Cell<u64>>,
 }
 
@@ -70,6 +71,7 @@ impl Pal4ActorAnimationController {
             default_keyframes: RefCell::new(Vec::new()),
             default_events: RefCell::new(Vec::new()),
             weapon_entities: RefCell::new(Vec::new()),
+            weapons_visible: Cell::new(true),
             weapon_visibility_revision: Rc::new(Cell::new(0)),
         });
 
@@ -201,7 +203,7 @@ impl Pal4ActorAnimationController {
     }
 
     pub fn set_weapons_visible(&self, visible: bool) {
-        let mut changed = false;
+        let mut changed = self.weapons_visible.replace(visible) != visible;
         for weapon in self.weapon_entities.borrow().iter() {
             if weapon.visible() != visible {
                 weapon.set_visible(visible);
@@ -216,6 +218,12 @@ impl Pal4ActorAnimationController {
 
     pub(crate) fn weapon_visibility_revision(&self) -> Rc<Cell<u64>> {
         self.weapon_visibility_revision.clone()
+    }
+
+    pub(crate) fn visible_weapon_revision(&self) -> Option<u64> {
+        self.weapons_visible
+            .get()
+            .then(|| self.weapon_visibility_revision.get())
     }
 
     /// Inherent counterpart to the formerly-IDL `play`.

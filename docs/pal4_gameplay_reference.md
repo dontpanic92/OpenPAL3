@@ -9142,9 +9142,14 @@ manager returns an empty handle when the named template lookup fails
 
 The original weapon owner also passes repeat 1 for `Equip.EA_EF3`
 (`0x00529d55`), and hard-stops its previous handle when rebuilding or
-disabling (`0x00529cbd`, `0x0052a029`). The owned database has the
+disabling (`0x00529cbd`, `0x0052a029`). Redundant show requests do not
+rebuild it (`0x00529fe8`). Setup passes local translation `(0, 1, 1)`
+and adds 90 degrees of X rotation (`0x00529d94` → `0x00627f90`) before
+parenting the frame to the actor model (`0x00529dce`). Combat makes
+one registration attempt per attach/show transition: natural completion
+and missing templates do not trigger retries. The owned database has the
 `EA_EF3` column but no populated entries among 188 equipment rows, so
-this does not provide a shipped weapon attachment for validation.
+the regression assigns shipped EFTs to a synthetic equipment entry.
 
 The seven innate boss auras (`EFF20`–`EFF24`, `H_B20`, `H_B21`) use
 the same one-repeat registration even though their root tasks run
