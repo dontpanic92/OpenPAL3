@@ -10646,6 +10646,10 @@ transformed AABB (`0x005f8e20`, `0x006a5230`), not the interaction
 radius. Both local builds read the same upper-Y field as the `OM03`
 cursor (`0x0052b940`). Yaobow samples the visible caster model's
 transformed upper Y at launch, including pitch and vertical translation.
+Both launch endpoints use the current action model's position
+(`0x0052b8b0`, called at `0x0055d566`, `0x0055d5a0`, `0x0055d5bc`).
+The role's alternate-model switch replaces that position owner at
+`0x005393bd`. A hidden base model is not a projectile endpoint.
 The launch uses RenderWare's table-based direction and length
 (`0x00694260`, `0x00694370`) for the difference between the actor
 positions. It multiplies the normalized direction by 600 and the length

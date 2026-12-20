@@ -3386,10 +3386,11 @@ impl CombatPresentation {
         let actor = self.actors.get(&caster);
         let target = target.and_then(|target| self.actors.get(&target));
         let source = actor.map_or_else(Vec3::new_zeros, |actor| {
-            actor.entity.transform().borrow().position()
+            actor.active_model().0.transform().borrow().position()
         });
-        let destination =
-            target.map_or(source, |actor| actor.entity.transform().borrow().position());
+        let destination = target.map_or(source, |actor| {
+            actor.active_model().0.transform().borrow().position()
+        });
         let path = Vec3::sub(&destination, &source);
         let distance = eft_direction_length(path);
         let velocity = Vec3::scalar_mul(600.0, &normalize_eft_direction(path));
@@ -9176,6 +9177,25 @@ mod tests {
             } else {
                 aimed_frame
             };
+            if thrown && group {
+                let target = pres.actors.get_mut(&1).unwrap();
+                let alternate = CoreEntity::create("throw-target alternate".into(), true);
+                alternate
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&destination);
+                target.entity.set_visible(false);
+                target
+                    .entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(
+                        destination.x + 120.0,
+                        destination.y + 21.0,
+                        destination.z,
+                    ));
+                target.alt_model = Some(("alternate".into(), alternate, None));
+            }
             let marker = pres.amf_atk_tick(0, "Z09").unwrap();
             pres.actors[&0]
                 .active_model()
@@ -9230,6 +9250,15 @@ mod tests {
                 None
             };
             if group {
+                if thrown {
+                    let target = pres.actors.get_mut(&1).unwrap();
+                    target
+                        .entity
+                        .transform()
+                        .borrow_mut()
+                        .set_position(&destination);
+                    target.restore_base_model();
+                }
                 let slot = AmfEftSlot { action, index: 0 };
                 assert!(pres.dispatch_amf_eft(
                     slot,
