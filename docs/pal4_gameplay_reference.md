@@ -9771,10 +9771,20 @@ other tasks keep its group alive.
 
 The DynamicStrip Track adapter (`0x0060e7f0`) replaces the emitter
 translation and rebuilds its modeling frame (`0x00649450`). Combat uses
-the new stepping in effect-local coordinates for unsampled type-1
-DynamicStrip tracks with nonpositive minimum time, no Result and no
-Autoface. The asset regression exercises both nested strip bindings in
-`H_B12_X01_2.1`, including restart.
+native stepping in effect-local coordinates for unsampled type-1
+DynamicStrip tracks without Autoface. The asset regression exercises
+both nested strip bindings in `H_B12_X01_2.1`, including restart.
+
+Positive minimum time selects an acceleration at Start
+(`0x00624b78..0x00624be0`). Initial speed is the same rounded
+length-over-duration value; Result changes which acceleration is solved
+for, not whether the receiver's authored translation is added to the
+path. Update subtracts the old distance from the new one using
+`(initial_speed + acceleration * elapsed / 2) * elapsed`
+(`0x00624d11..0x00624d6a`). Both original builds matched the runtime
+regression's sampled positions for both Result values, including an
+internal snap. All 32 local shipped Track definitions use nonpositive
+minimum time and no Result, so the accelerated cases are synthetic.
 
 The Effect creates its modeling frame at `+0xac` (`0x006294e0`),
 rebuilds it from its own placement (`0x00629cc0`), and parents the

@@ -4434,8 +4434,7 @@ fn update_instance_tasks(
                     .then_some(points.as_slice())
                 });
                 let position = if let Some(points) = native_points
-                    && *min_time <= 0.0
-                    && !result_relative
+                    && min_time.is_finite()
                     && !autoface
                     && track_time.is_finite()
                     && *track_time > 0.0
@@ -4452,7 +4451,12 @@ fn update_instance_tasks(
                                 .collect()
                         });
                         let points = clock.modeled_track_points.as_deref().unwrap_or(points);
-                        clock.linear_track = Some(EftLinearTrack::new(points, *track_time));
+                        clock.linear_track = Some(EftLinearTrack::new(
+                            points,
+                            *track_time,
+                            *min_time,
+                            *result_relative,
+                        ));
                         Some(vec3_from(points[0]))
                     } else {
                         let points = clock.modeled_track_points.as_deref().unwrap_or(points);
@@ -7139,13 +7143,14 @@ fn lerp_vec3(a: Vec3, b: Vec3, k: f32) -> Vec3 {
 struct EftLinearTrack {
     next_point: usize,
     speed: f32,
+    acceleration: f32,
     segment_elapsed: f32,
     position: Vec3,
     direction: Vec3,
 }
 
 impl EftLinearTrack {
-    fn new(points: &[[f32; 3]], duration: f32) -> Self {
+    fn new(points: &[[f32; 3]], duration: f32, min_time: f32, result: bool) -> Self {
         let length: f64 = points
             .windows(2)
             .map(|pair| {
@@ -7157,10 +7162,25 @@ impl EftLinearTrack {
                     .sqrt()
             })
             .sum();
+        let speed = (length / f64::from(duration)) as f32;
+        let acceleration = if min_time <= 0.0 {
+            0.0
+        } else {
+            let v0 = f64::from(speed);
+            let t = f64::from(min_time);
+            if result {
+                let final_speed = length / t;
+                let travel_time = length / ((final_speed + v0) * 0.5);
+                ((final_speed - v0) / travel_time) as f32
+            } else {
+                (2.0 * (length - v0 * t) / (t * t)) as f32
+            }
+        };
         let position = vec3_from(points[0]);
         Self {
             next_point: 1,
-            speed: (length / f64::from(duration)) as f32,
+            speed,
+            acceleration,
             segment_elapsed: 0.0,
             direction: normalize_eft_direction(Vec3::sub(&vec3_from(points[1]), &position)),
             position,
@@ -7172,8 +7192,8 @@ impl EftLinearTrack {
         let elapsed = f64::from(self.segment_elapsed);
         let next_elapsed = elapsed + f64::from(dt);
         self.segment_elapsed = next_elapsed as f32;
-        let speed = f64::from(self.speed);
-        let step = speed * next_elapsed - speed * elapsed;
+        let distance = |t| (f64::from(self.speed) + f64::from(self.acceleration) * t * 0.5) * t;
+        let step = distance(next_elapsed) - distance(elapsed);
         // Native Update spills Y/Z displacement to f32, but retains X in x87.
         let x = f64::from(self.position.x) + f64::from(self.direction.x) * step;
         let y = f64::from(self.position.y) + f64::from((f64::from(self.direction.y) * step) as f32);
@@ -8465,9 +8485,45 @@ mod tests {
     }
 
     #[test]
+    fn eft_track_minimum_time_uses_native_acceleration_and_absolute_points() {
+        for (result, expected) in [
+            (false, [5.0, 15.0, 35.0, 65.0, 105.0, 105.0, 105.0]),
+            (true, [5.0, 11.5, 21.0, 33.5, 35.0, 53.5, 75.0]),
+        ] {
+            let mut player = nested_sub_effect_player();
+            let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+            effect.tasks[0] = EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time: 10.0,
+                kind: EftTaskKind::Track {
+                    points: vec![[5.0, 0.0, 0.0], [35.0, 0.0, 0.0], [105.0, 0.0, 0.0]],
+                    track_time: 10.0,
+                    looping: false,
+                    result_relative: result,
+                    track_type: 1,
+                    autoface: false,
+                    sampled: false,
+                    sampled_points: None,
+                    min_time: 2.0,
+                },
+            };
+            root.objects[0].base_pos = Vec3::new(200.0, 0.0, 0.0);
+            player.active[0] = root;
+            for (index, x) in expected.into_iter().enumerate() {
+                player.update(if index == 0 { 0.0 } else { 0.5 });
+                assert_eq!(player.active[0].objects[0].cur_pos.x, x, "Result={result}");
+            }
+        }
+    }
+
+    #[test]
     fn eft_track_non_axis_motion_matches_native_position_writes() {
         let points = [[0.0; 3], [1.1, 2.3, 4.9], [12.865, 1.88, 9.156]];
-        let mut track = EftLinearTrack::new(&points, 3.0);
+        let mut track = EftLinearTrack::new(&points, 3.0, 0.0, false);
         for (dt, expected) in [
             (0.15, [0x3e37f72e, 0x3ec053df, 0x3f4cdee8]),
             (0.125, [0x3ea8a295, 0x3f304ce2, 0x3fbbcc54]),
@@ -8484,7 +8540,7 @@ mod tests {
     #[test]
     fn eft_track_arrival_uses_a_coordinate_tolerance_before_crossing_the_vertex() {
         let points = [[0.0; 3], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0]];
-        let mut track = EftLinearTrack::new(&points, 3.0);
+        let mut track = EftLinearTrack::new(&points, 3.0, 0.0, false);
         let before = track.advance(&points, false, 0.998).unwrap();
         assert!((before.x - 9.98).abs() < 0.000_01);
         let vertex = track.advance(&points, false, 0.0015).unwrap();
