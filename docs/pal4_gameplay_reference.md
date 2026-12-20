@@ -5932,7 +5932,8 @@ Selecting a preset does not cancel an in-flight camera-data task.
 
 For collision-enabled follow, the original keeps current and desired
 radii separately (`0x005e86a0`). While recovering, it advances the trial
-radius toward the desired radius by a rate times delta, rebuilds the
+radius toward the desired radius by `106.9f32 * delta`, rounding only
+after adding to the old radius (`0x005e86e0`–`0x005e8700`), then rebuilds the
 probe geometry (`0x005e9640`), and checks four world-space segments
 (`0x005e9930`) before trying the secondary constraint (`0x005e9c20`).
 In a controlled native update, a current radius of 60 and a desired

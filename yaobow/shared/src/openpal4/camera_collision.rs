@@ -252,7 +252,8 @@ impl FollowCameraCollision {
         }
         let recovering = old_radius < desired;
         let trial = if recovering {
-            (old_radius + RECOVERY_RATE * dt).min(desired)
+            // Retail stores the radius once, after the x87 multiply and add.
+            dt.mul_add(RECOVERY_RATE, old_radius).min(desired)
         } else {
             desired
         };
@@ -430,5 +431,22 @@ mod tests {
             PRIMARY_MIN
         );
         assert_eq!(state.update(&obstacles, &axes, (1, 100.), false, 0.1), 100.);
+    }
+
+    #[test]
+    fn unobstructed_recovery_matches_retail_single_rounding_and_radius_cap() {
+        let geometry = CameraCollision::default();
+        let axes = axes();
+        for (dt, expected) in [(1. / 60., 0x41a6_40db), (0.05, 0x41c2_c28f), (0.8, 0x42c8_0000)] {
+            let mut state = FollowCameraCollision {
+                orbit: Some((0, 100.)),
+                radius: PRIMARY_MIN,
+                hit: None,
+            };
+            assert_eq!(
+                state.update(&geometry, &axes, (0, 100.), true, dt).to_bits(),
+                expected
+            );
+        }
     }
 }
