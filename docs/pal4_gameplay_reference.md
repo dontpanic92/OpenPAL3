@@ -8726,7 +8726,16 @@ entire frame.
 The numbered attachment handler has two placement branches.
 `hook_ef_pos` copies the actor's current position and rotation
 (`0x005564a1..0x005564d3`); it does not apply the fixed Y=2 rule
-from the separate direct bind API. For a resolved named hook, the
+from the separate direct bind API. Both position hooks snapshot all
+three model angles (`0x0052b920`) with replace mode, without copying
+model scale or parenting to the model. The model and EFT frame
+builders apply the same X, Y, Z post-concatenations
+(`0x00665875..0x006658b1`, `0x00629cec..0x00629d3a`).
+A mixed-axis native probe with nonuniform model scale, substituting
+the RenderWare multiply dispatch and unit-axis normalization, matched
+the root basis after removing model scale. Yaobow snapshots the
+normalized basis of the visible model for both position hooks.
+For a resolved named hook, the
 handler applies local X+90 and parents the effect frame to the model
 socket (`0x005564da..0x0055652c`, `0x00662e6e..0x00662e8d`).
 The root reset (`0x0062882e`) sets local translation `(0, 1, 1)`.

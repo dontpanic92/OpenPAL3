@@ -492,14 +492,30 @@ struct WeaponEffect {
     started_revision: Option<u64>,
 }
 
-fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<(Vec3, Vec3)> {
+fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
+    // The native bind copies the model's rotation, not its scale.
+    let mut rotation = Mat44::new_identity();
+    for column in 0..3 {
+        let axis = Vec3::new(matrix[0][column], matrix[1][column], matrix[2][column]);
+        if axis.norm() <= f32::EPSILON {
+            return Mat44::new_identity();
+        }
+        let axis = Vec3::normalized(&axis);
+        rotation[0][column] = axis.x;
+        rotation[1][column] = axis.y;
+        rotation[2][column] = axis.z;
+    }
+    rotation
+}
+
+fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<(Vec3, Vec3, EftRootPlacement)> {
     if bind.eq_ignore_ascii_case("hook_area") {
         // Native monster/role vtable +0x1c0 returns the middle formation position.
         let anchor = match actor.side {
             CombatSide::Enemy => MONSTER_SLOTS[1],
             CombatSide::Player => PARTY_SLOTS[1],
         };
-        Some((anchor, anchor))
+        Some((anchor, anchor, EftRootPlacement::Facing))
     } else if bind.eq_ignore_ascii_case("hook_ef_pos") {
         let (model, _) = actor.active_model();
         let transform = model.transform();
@@ -508,7 +524,11 @@ fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<(Vec3, Vec3)> 
         anchor.y = 2.0;
         let frame = transform.matrix();
         let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0.0, frame[2][2]));
-        Some((anchor, facing))
+        Some((
+            anchor,
+            facing,
+            EftRootPlacement::Orientation(effect_rotation_snapshot(frame)),
+        ))
     } else {
         None
     }
@@ -2689,7 +2709,7 @@ impl CombatPresentation {
                 let frame = transform.matrix();
                 let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0.0, frame[2][2]));
                 let placement = if bind.eq_ignore_ascii_case("hook_ef_pos") {
-                    EftRootPlacement::Facing
+                    EftRootPlacement::Orientation(effect_rotation_snapshot(frame))
                 } else {
                     EftRootPlacement::Socket(
                         find_named_child(model, &bind),
@@ -2773,20 +2793,20 @@ impl CombatPresentation {
         } else {
             None
         };
-        let (anchor_pos, target_pos) = if let Some(placement) = cast_bind {
+        let (anchor_pos, target_pos, placement) = if let Some(placement) = cast_bind {
             placement
         } else if let Some(t) = target {
             if !bind.trim().is_empty() {
                 let Some(bind_pos) = self.resolve_bind_pos(t, bind) else {
                     return false;
                 };
-                (bind_pos, bind_pos)
+                (bind_pos, bind_pos, EftRootPlacement::Facing)
             } else {
                 let Some(c_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
                     return false;
                 };
                 let t_pos = self.actors.get(&t).map(|a| a.home_pos).unwrap_or(c_pos);
-                (c_pos, t_pos)
+                (c_pos, t_pos, EftRootPlacement::Facing)
             }
         } else {
             let Some(c_pos) = self.resolve_bind_pos(caster, bind) else {
@@ -2797,7 +2817,7 @@ impl CombatPresentation {
                 .get(&caster)
                 .map(|a| a.facing_target)
                 .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-            (c_pos, facing)
+            (c_pos, facing, EftRootPlacement::Facing)
         };
         if let Some(action) = action {
             self.eft_player.play_for_action(
@@ -2805,6 +2825,7 @@ impl CombatPresentation {
                 effect_name,
                 anchor_pos,
                 target_pos,
+                placement,
                 &self.scene,
                 &self.loader,
             )
@@ -6074,6 +6095,83 @@ mod tests {
             }
         }
         assert!(pres.eft_player.has_tag(&alternate_tag));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn position_hooks_snapshot_full_rotation_without_model_scale() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![Combatant::from_monster(
+                0,
+                0,
+                &MonsterDefinition {
+                    model: "104".into(),
+                    ..Default::default()
+                },
+                0.0,
+            )],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        let model_transform = pres.actors[&0].entity.transform();
+        let mut rotation = Transform::new();
+        rotation
+            .rotate_axis_angle(&Vec3::EAST, 0.31)
+            .rotate_axis_angle(&Vec3::UP, 0.62)
+            .rotate_axis_angle(&Vec3::new(0.0, 0.0, 1.0), -0.27);
+        let mut scaled = Transform::from_matrix(*rotation.matrix());
+        scaled
+            .scale_local(&Vec3::new(2.0, 3.0, 4.0))
+            .set_position(&Vec3::new(10.0, 20.0, 30.0));
+        model_transform.borrow_mut().set_matrix(*scaled.matrix());
+
+        let action = pres.allocate_eft_action_id();
+        let slot = AmfEftSlot {
+            action: pres.amf_eft_owner(Some(action)).slots,
+            index: 1,
+        };
+        assert!(pres.dispatch_amf_eft(
+            slot,
+            AmfEftCue::Play {
+                effect_name: "H_TH04.2".into(),
+                bind: "hook_ef_pos".into(),
+                caster: 0,
+                action: Some(action),
+            }
+        ));
+        assert!(pres.play_bound_eft(
+            "H_401_X01_1",
+            "hook_ef_pos",
+            0,
+            Some(0),
+            Some(EftActionOwner::Cast(action, Some(0))),
+        ));
+
+        model_transform
+            .borrow_mut()
+            .set_matrix(Mat44::new_identity());
+        let numbered = pres.eft_player.tag_root_frame(&slot.tag()).unwrap();
+        let direct = pres.eft_player.cast_root_frames(action)[0];
+        for (frame, y) in [(numbered, 20.0), (direct, 2.0)] {
+            assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [10.0, y, 30.0]);
+            for row in 0..3 {
+                for column in 0..3 {
+                    assert!((frame[row][column] - rotation.matrix()[row][column]).abs() < 1e-5);
+                }
+            }
+        }
     }
 
     #[test]

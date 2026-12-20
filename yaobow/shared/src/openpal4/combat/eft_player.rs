@@ -162,6 +162,7 @@ struct ActiveEftInstance {
     prepared: bool,
     particle_preroll_pending: bool,
     yaw_rad: f32,
+    root_orientation: Option<Mat44>,
     parent_scale: Vec3,
     age: f32,
     duration: f32,
@@ -221,6 +222,7 @@ enum EftLifetime {
 pub(super) enum EftRootPlacement {
     Facing,
     Yaw(f32),
+    Orientation(Mat44),
     Scaled(f32),
     Socket(Option<ComRc<IEntity>>, Vec3),
 }
@@ -948,10 +950,21 @@ impl EftCombatPlayer {
         effect_name: &str,
         anchor_pos: Vec3,
         target_pos: Vec3,
+        placement: EftRootPlacement,
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
-        if !self.play(effect_name, anchor_pos, target_pos, scene, loader) {
+        if !self.play_internal(
+            None,
+            effect_name,
+            anchor_pos,
+            target_pos,
+            false,
+            EftLifetime::Once,
+            placement,
+            scene,
+            loader,
+        ) {
             return false;
         }
         self.active.last_mut().unwrap().action = Some(owner);
@@ -1376,10 +1389,13 @@ impl EftCombatPlayer {
         if lifetime == EftLifetime::Owned {
             instance.duration = f32::INFINITY;
         }
-        instance.attachment_socket = match placement {
-            EftRootPlacement::Socket(socket, offset) => Some((socket, offset)),
-            _ => None,
-        };
+        match placement {
+            EftRootPlacement::Socket(socket, offset) => {
+                instance.attachment_socket = Some((socket, offset));
+            }
+            EftRootPlacement::Orientation(basis) => instance.root_orientation = Some(basis),
+            _ => {}
+        }
         let frame = root_effect_frame(&instance);
         preroll_particles(&mut instance, &frame, &mut loader.crt_random().state());
         self.active.push(instance);
@@ -1890,6 +1906,7 @@ impl EftCombatPlayer {
             prepared: true,
             particle_preroll_pending: true,
             yaw_rad,
+            root_orientation: None,
             parent_scale,
             age: 0.0,
             duration,
@@ -2543,10 +2560,16 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
             .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2);
         return *frame.matrix();
     }
-    let mut frame = Transform::new();
+    let mut frame = inst.root_orientation.map_or_else(
+        || {
+            let mut frame = Transform::new();
+            frame.rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad);
+            frame
+        },
+        Transform::from_matrix,
+    );
     frame
-        .translate(&inst.anchor_pos)
-        .rotate_axis_angle_local(&Vec3::UP, inst.yaw_rad)
+        .set_position(&inst.anchor_pos)
         .scale_local(&inst.parent_scale);
     *frame.matrix()
 }
@@ -6558,6 +6581,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             objects: runtimes,
@@ -6789,6 +6813,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -6891,6 +6916,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -7321,6 +7347,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -7442,6 +7469,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -8258,6 +8286,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -8380,6 +8409,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -9003,6 +9033,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
@@ -9065,6 +9096,7 @@ mod tests {
             prepared: true,
             particle_preroll_pending: false,
             yaw_rad: 0.0,
+            root_orientation: None,
             parent_scale: Vec3::new(1.0, 1.0, 1.0),
             age: 0.0,
             drain: None,
