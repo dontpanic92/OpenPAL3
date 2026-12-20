@@ -11633,7 +11633,14 @@ After periodic status effects, bout triggers and status expiration,
 their command notification in that case (`0x005379ef..0x00537a05`,
 `0x00530c6f..0x00530c83`). Yaobow defers the ready actor's knockout
 for this path as well, including Air Poison when HP equals its drain.
-Other triggered or scripted HP changes still use their existing resolver.
+The normal and critical physical hit branches run the post-hit skill
+triggers before checking the defender's final HP for `QuickWounded`
+(`0x00557234..0x00557289`, `0x00557384..0x005573d9`). If retaliation
+leaves the strike source Dying, `QuickAttack` takes its separate
+`QuickDead` continuation. Yaobow defers lethal HP changes from those
+post-hit triggers for either participant; the defender can publish
+first even if the source's HP reached zero first. Scripted HP changes
+outside the strike and other trigger routes keep their existing resolver.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw

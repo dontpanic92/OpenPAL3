@@ -197,6 +197,7 @@ pub struct BattleSimulation {
     pending_automatic_attack: Option<AutomaticAttack>,
     pending_automatic_knockouts: VecDeque<AutomaticKnockout>,
     automatic_round_start_actor: Option<CombatantId>,
+    automatic_hit_trigger_actors: Option<(CombatantId, CombatantId)>,
     pending_item: Option<ItemImpact>,
 }
 
@@ -484,6 +485,7 @@ impl BattleSimulation {
             pending_automatic_attack: None,
             pending_automatic_knockouts: VecDeque::new(),
             automatic_round_start_actor: None,
+            automatic_hit_trigger_actors: None,
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -616,6 +618,7 @@ impl BattleSimulation {
             pending_automatic_attack: None,
             pending_automatic_knockouts: VecDeque::new(),
             automatic_round_start_actor: None,
+            automatic_hit_trigger_actors: None,
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -731,10 +734,12 @@ impl BattleSimulation {
             }
         }
         let mut published_knockout = false;
-        while let Some(death) = self
+        while let Some(index) = self
             .pending_automatic_knockouts
-            .pop_front_if(|death| death.scans_remaining == Some(0))
+            .iter()
+            .position(|death| death.scans_remaining == Some(0))
         {
+            let death = self.pending_automatic_knockouts.remove(index).unwrap();
             self.finish_knockout(death.target, death.attacker, death.impact, &mut events);
             published_knockout = true;
         }
@@ -2447,6 +2452,9 @@ impl BattleSimulation {
 
         // Trigger equipped/innate `ESTT_HIT_TARGET` (4) on target and
         // `ESTT_HIT_TARGET_FOR_SELF` (13) on attacker (`pal4_dump.exe` `0x0050e8f0`).
+        self.automatic_hit_trigger_actors = (self.config.automatic_entry
+            && !self.config.quick_combat)
+            .then_some((attacker_id, effective_target_id));
         self.fire_triggers_for(
             attacker_id,
             super::skills::ESTT_HIT_TARGET,
@@ -2478,6 +2486,7 @@ impl BattleSimulation {
                 events,
             );
         }
+        self.automatic_hit_trigger_actors = None;
 
         Some(target_died)
     }
@@ -3483,6 +3492,18 @@ impl BattleSimulation {
                     attacker: attacker_id,
                     impact: attack_impact,
                     scans_remaining: Some(3),
+                });
+        } else if let Some((source, defender)) = self.automatic_hit_trigger_actors
+            && (target_id == source || target_id == defender)
+        {
+            // QuickWounded checks defender HP after the hit triggers; QuickAttack checks
+            // its own source for Dying when the strike retires.
+            self.pending_automatic_knockouts
+                .push_back(AutomaticKnockout {
+                    target: target_id,
+                    attacker: attacker_id,
+                    impact: attack_impact,
+                    scans_remaining: (target_id != source).then_some(3),
                 });
         } else if self.config.automatic_entry
             && !self.config.quick_combat
@@ -5342,6 +5363,79 @@ mod tests {
                 },
             ]
         ));
+    }
+
+    #[test]
+    fn automatic_hit_trigger_knockouts_wait_for_their_own_death_actions() {
+        use super::super::skills::{
+            ESTT_HIT_TARGET, ESTT_HIT_TARGET_FOR_SELF, ESTT_HITTED, ESTT_HITTED_AND_REACT,
+        };
+
+        for (triggers, deaths) in [
+            (vec![(ESTT_HIT_TARGET, 0)], vec![(3, 1)]),
+            (vec![(ESTT_HITTED_AND_REACT, 1)], vec![(5, 0)]),
+            (
+                vec![(ESTT_HIT_TARGET_FOR_SELF, 0), (ESTT_HITTED, 1)],
+                vec![(3, 1), (5, 0)],
+            ),
+        ] {
+            let mut sim = automatic_knockout_fixture(false);
+            let mut gameplay = GameplayCatalog::default();
+            for (trigger, owner) in triggers {
+                let skill_id = 7001 + trigger;
+                gameplay.skills.insert(
+                    skill_id,
+                    make_skill(
+                        trigger,
+                        9118,
+                        0,
+                        0,
+                        [1.0, 0.0, 0.0, 2.0, -200_000.0, 0.0, 0.0, 0.0, 0.0],
+                    ),
+                );
+                sim.combatant_mut(owner)
+                    .unwrap()
+                    .equip_skills
+                    .push(skill_id);
+            }
+            sim.gameplay = Rc::new(gameplay);
+            let enemy = sim.combatant_mut(1).unwrap();
+            enemy.hp = 100_000;
+            enemy.stats.max_hp = enemy.hp;
+
+            let strike = sim.tick(16.0);
+            for &(_, victim) in &deaths {
+                assert!(strike.iter().any(|e| matches!(
+                    e,
+                    CombatEvent::HpChanged { target, new_hp: 0, attack_impact: None, .. }
+                        if *target == victim
+                )));
+            }
+            assert!(
+                !strike
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::CombatantDefeated { .. }))
+            );
+            let last_scan = deaths.last().unwrap().0;
+            for scan in 1..=last_scan {
+                assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+                let events = sim.tick(16.0);
+                let defeated: Vec<_> = events
+                    .iter()
+                    .filter_map(|e| match e {
+                        CombatEvent::CombatantDefeated {
+                            id, attack_impact, ..
+                        } => {
+                            assert_eq!(*attack_impact, None);
+                            Some((scan, *id))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let expected: Vec<_> = deaths.iter().copied().filter(|d| d.0 == scan).collect();
+                assert_eq!(defeated, expected);
+            }
+        }
     }
 
     #[test]
