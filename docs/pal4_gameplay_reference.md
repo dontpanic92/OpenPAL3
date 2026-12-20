@@ -11528,15 +11528,33 @@ before the ordinary score thresholds (`0x00573800..0x00573819`).
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw
 (`0x00407400`, not EFT CRT). A sample below 0.5 after
-`(draw % 1000) * 0.001` emits `quick_end`; the other branch invokes an
-actor callback if a candidate exists and emits `quick_end` otherwise
-(`0x005751cc..0x005752be`). The event is wired to `0x0057aa30`
+`(draw % 1000) * 0.001` emits `quick_end`. For the other branch,
+`0x0053ac50` iterates the roster populated by `re_join_stage`
+(`0x0053ae30`) and pruned by `re_leave_stage` (`0x0053aff0`).
+The timeout tests the raw roster length and invokes slot `+0x214`
+on the first entry without a second random draw or an actor-state
+filter; an empty roster falls back to `quick_end`
+(`0x005751cc..0x005752be`). In both dumps the actor vtables at
+`0x00845d00` and `0x00846008` map that slot to `0x0052be30`.
+It sets actor state 6 (Fled), emits `ae_fleed` with the actor, and
+calls its controller. This bypasses the normal flee attempt and
+failure event. The stage listener (`0x00579887` → `0x0057a990`)
+handles that event: an actor with kind 1 emits `combat_over(2)`;
+for other kinds it checks the remaining teammates (`0x0057ab50`)
+and can emit `combat_over(1)`. It does not unconditionally finish
+the whole battle when the timer selects a fleeing actor.
+
+The `quick_end` event is wired to `0x0057aa30`
 (`0x005798e8..0x00579909`), which clears the action pipeline and defeats
 remaining enemies while in active phases. Thus automatic entry uses the
 native QuickEnd handler without being the same entry point as Yaobow's
-manual Quick Combat command. Skipping the battle EFT tick alone would
-not reproduce this mode. Yaobow stores the setting but does not yet use
-it at battle entry.
+manual Quick Combat command. The automatic `combat_over` listener
+enters phase 6 and takes a distinct result-1 settlement branch; other
+results schedule `0x005756b0` (`0x00579ddd..0x00579e4a`). That callback
+restores roster state, sets phase 7 and the result (`0x00574920`),
+runs cleanup, and emits `close_system`. Skipping the battle EFT tick
+alone would not reproduce this mode. Yaobow stores the setting but
+does not yet use it at battle entry.
 Yaobow shares the cache across top-level combat playback types and does
 not make a detached root available before its drain ends. The shipped
 `H_TM05.3` fixture verifies stopped loop → status reuse, cold overlap
