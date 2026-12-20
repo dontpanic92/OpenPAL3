@@ -12251,7 +12251,9 @@ backslash and prefixes its directory with `gamedata\effect\clump\`
 opens that path (`0x00665116`–`0x00665158`). On failure it returns
 null; the reader deletes the model wrapper, clears its pointer at
 `+0x48`, and returns false (`0x0060950a`–`0x006095c9`). There is no
-alternate model lookup on that path. The object factory propagates
+alternate model lookup on that path. Combat's EFT loader likewise
+does not substitute a model from a different directory with the same
+filename. The object factory propagates
 the failed reader (`0x0063daaa..0x0063dab8`); root preparation stops
 and clears objects created before the failure (`0x00628e36`,
 `0x0062953a..0x0062957f`). Registration returns an empty handle

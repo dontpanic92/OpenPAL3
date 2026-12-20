@@ -1151,8 +1151,7 @@ impl AssetLoader {
                 }
             }
         }
-        let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
-        self.load_named_effect_clump(leaf, true)
+        None
     }
 
     /// Loads and decodes a PAL4 `.eft` effect script from
