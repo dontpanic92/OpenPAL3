@@ -313,7 +313,10 @@ pub(super) enum EftRootPlacement {
         entity: ComRc<IEntity>,
         distance_clip: bool,
     },
-    ActorHook(ComRc<IEntity>),
+    ActorHook {
+        hook: ComRc<IEntity>,
+        bottom: bool,
+    },
 }
 
 pub(in crate::openpal4) fn effect_rotation_snapshot(matrix: &Mat44) -> Mat44 {
@@ -337,7 +340,7 @@ enum EftRootOrientation {
     Camera(Rc<Cell<Mat44>>),
     GobFrame(ComRc<IEntity>),
     GobPosition(ComRc<IEntity>),
-    ActorHook(ComRc<IEntity>),
+    ActorHook { hook: ComRc<IEntity>, bottom: bool },
 }
 
 #[derive(Clone, Default)]
@@ -1743,7 +1746,32 @@ impl EftCombatPlayer {
             GOB_EFFECT_LOCAL_OFFSET,
             true,
             EftLifetime::Script(1),
-            EftRootPlacement::ActorHook(hook),
+            EftRootPlacement::ActorHook {
+                hook,
+                bottom: false,
+            },
+            scene,
+            loader,
+        )
+    }
+
+    pub(in crate::openpal4) fn play_monster_bottom_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        hook: ComRc<IEntity>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.drain_tag(tag);
+        self.play_internal(
+            Some(tag),
+            name,
+            GOB_EFFECT_LOCAL_OFFSET,
+            GOB_EFFECT_LOCAL_OFFSET,
+            true,
+            EftLifetime::Script(-1),
+            EftRootPlacement::ActorHook { hook, bottom: true },
             scene,
             loader,
         )
@@ -1796,7 +1824,7 @@ impl EftCombatPlayer {
         let clip_override = match &placement {
             EftRootPlacement::GobFrame { distance_clip, .. }
             | EftRootPlacement::GobPosition { distance_clip, .. } => Some(*distance_clip),
-            EftRootPlacement::ActorHook(_) => Some(false),
+            EftRootPlacement::ActorHook { bottom, .. } => Some(*bottom),
             _ => None,
         };
         if let Some(distance_clip) = clip_override {
@@ -1864,8 +1892,8 @@ impl EftCombatPlayer {
             EftRootPlacement::GobPosition { entity, .. } => {
                 instance.root_orientation = Some(EftRootOrientation::GobPosition(entity));
             }
-            EftRootPlacement::ActorHook(hook) => {
-                instance.root_orientation = Some(EftRootOrientation::ActorHook(hook));
+            EftRootPlacement::ActorHook { hook, bottom } => {
+                instance.root_orientation = Some(EftRootOrientation::ActorHook { hook, bottom });
             }
             _ => {}
         }
@@ -3304,7 +3332,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
             Some(
                 EftRootOrientation::Camera(_)
                     | EftRootOrientation::GobFrame(_)
-                    | EftRootOrientation::ActorHook(_)
+                    | EftRootOrientation::ActorHook { .. }
             )
         ))
     .then(|| root_effect_frame(inst));
@@ -3314,7 +3342,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         Some(
             EftRootOrientation::GobFrame(_)
                 | EftRootOrientation::GobPosition(_)
-                | EftRootOrientation::ActorHook(_)
+                | EftRootOrientation::ActorHook { .. }
         )
     ) {
         inst.root_orientation = None;
@@ -3509,7 +3537,14 @@ fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
                 .matrix();
         }
         Some(EftRootOrientation::GobFrame(owner)) => return gob_effect_frame(owner),
-        Some(EftRootOrientation::ActorHook(hook)) => {
+        Some(EftRootOrientation::ActorHook { hook, bottom }) => {
+            if *bottom {
+                return place_socket_effect_frame(
+                    hook.world_transform(),
+                    &GOB_EFFECT_LOCAL_OFFSET,
+                    &inst.parent_scale,
+                );
+            }
             return *hook
                 .world_transform()
                 .translate_local(&GOB_EFFECT_LOCAL_OFFSET)
@@ -3793,7 +3828,7 @@ fn update_instance_tasks(
         _ if parent_frame.is_none()
             && matches!(
                 inst.root_orientation,
-                Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::ActorHook(_))
+                Some(EftRootOrientation::GobFrame(_) | EftRootOrientation::ActorHook { .. })
             ) =>
         {
             Some(*Transform::new().set_position(&inst.anchor_pos).matrix())

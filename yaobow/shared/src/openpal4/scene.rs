@@ -1315,6 +1315,14 @@ impl Pal4SceneLoader {
                     .rotate_axis_angle_local(&Vec3::EAST, mst.rotation[0].to_radians())
                     .set_position(&home);
                 scene.add_entity(entity.clone());
+                if visible {
+                    start_monster_bottom_effect(
+                        &mut self.field_effects,
+                        &self.effect_playback_seq,
+                        scene,
+                        &entity,
+                    );
+                }
                 let init_yaw = mst.rotation[1].to_radians();
                 let seed = mst_name.bytes().fold(0x9E37_79B9u32, |acc, b| {
                     acc.wrapping_mul(31).wrapping_add(b as u32)
@@ -1855,7 +1863,75 @@ fn script_hand_effect_tag(actor: &ComRc<IEntity>, left: bool) -> String {
     format!("hand:{:p}:{left}", actor.ptr_value())
 }
 
+fn monster_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
+    format!("monster-bottom:{:p}", actor.ptr_value())
+}
+
+fn monster_animation_controller(
+    actor: &ComRc<IEntity>,
+) -> Option<ComRc<IPal4ActorAnimationController>> {
+    if !actor.has_tag(TAG_MONSTER) {
+        return None;
+    }
+    actor
+        .get_component(IPal4ActorAnimationController::uuid())?
+        .query_interface::<IPal4ActorAnimationController>()
+}
+
+fn start_monster_bottom_effect(
+    effects: &mut Option<Rc<FieldEffects>>,
+    sequence: &Rc<Cell<u64>>,
+    scene: &ComRc<IScene>,
+    actor: &ComRc<IEntity>,
+) {
+    let Some(controller) = monster_animation_controller(actor) else {
+        return;
+    };
+    let (model, loader) = controller
+        .inner::<Pal4ActorAnimationController>()
+        .model_asset();
+    let Some(hook) = super::combat::presentation::find_eft_socket(actor, "hook_ef_bottom") else {
+        return;
+    };
+    // Missing model-named EFTs are normal; don't construct the group for a miss.
+    if loader.acquire_effect_script(model).is_none() {
+        return;
+    }
+    actor.update_world_transform(&Transform::new());
+    let effects = effects.get_or_insert_with(|| FieldEffects::new(loader, sequence.clone()));
+    if !effects.player.borrow_mut().play_monster_bottom_effect(
+        &monster_bottom_effect_tag(actor),
+        model,
+        hook,
+        scene,
+        loader,
+    ) {
+        log::warn!(
+            "Could not play PAL4 monster bottom EFT {model:?} on {}",
+            actor.name()
+        );
+    }
+}
+
 impl Pal4Scene {
+    fn start_monster_bottom_effect(&self, actor: &ComRc<IEntity>) {
+        start_monster_bottom_effect(
+            &mut self.field_effects.borrow_mut(),
+            &self.effect_playback_seq,
+            &self.scene,
+            actor,
+        );
+    }
+
+    fn stop_monster_bottom_effect(&self, actor: &ComRc<IEntity>) {
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            effects
+                .player
+                .borrow_mut()
+                .drain_tag(&monster_bottom_effect_tag(actor));
+        }
+    }
+
     pub(crate) fn play_script_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -1933,6 +2009,13 @@ impl Pal4Scene {
 
     pub(super) fn set_actor_visible_with_removal(&mut self, actor: &ComRc<IEntity>, visible: bool) {
         self.set_script_actor_visible(actor, visible);
+        if actor.has_tag(TAG_MONSTER) {
+            if visible {
+                self.start_monster_bottom_effect(actor);
+            } else {
+                self.stop_monster_bottom_effect(actor);
+            }
+        }
         if let Some(monster) = self
             .field_monsters
             .iter_mut()
@@ -1943,11 +2026,7 @@ impl Pal4Scene {
     }
 
     pub(super) fn start_monster_idle(actor: &ComRc<IEntity>, blend: bool) {
-        if actor.has_tag(TAG_MONSTER)
-            && let Some(controller) = actor
-                .get_component(IPal4ActorAnimationController::uuid())
-                .and_then(|component| component.query_interface::<IPal4ActorAnimationController>())
-        {
+        if let Some(controller) = monster_animation_controller(actor) {
             controller
                 .inner::<Pal4ActorAnimationController>()
                 .start_field_monster_idle(blend);
@@ -2121,6 +2200,7 @@ impl Pal4Scene {
         } else {
             actor.set_visible(true);
             actor.set_enabled(true);
+            self.start_monster_bottom_effect(&actor);
         }
         if visible {
             Self::start_monster_idle(&actor, false);
@@ -2152,6 +2232,8 @@ impl Pal4Scene {
                 m.defeated = true;
                 m.entity.set_visible(false);
                 m.entity.set_enabled(false);
+                let entity = m.entity.clone();
+                self.stop_monster_bottom_effect(&entity);
             }
             super::combat::BattleOutcome::Fled => {
                 m.flee_cooldown_sec = 3.0;
@@ -4182,6 +4264,109 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
+    fn stock_field_monster_bottom_effect_starts_on_insert_and_retires_per_owner() {
+        use super::super::{
+            combat::presentation::find_eft_socket, object_blend::tests::eft_fixture_loader,
+        };
+        use radiance::input::{Axis, AxisState, Key, KeyState};
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let mut vfs = mini_fs::MiniFs::new(false);
+        for (mount, local) in [
+            ("PALActor", "PALActor"),
+            ("scenedata", "scenedata/scenedata"),
+            ("effect/Effect", "effect/Effect"),
+        ] {
+            vfs = vfs.mount(
+                &format!("/gamedata/{mount}"),
+                mini_fs::LocalFs::new(&data.join(local)),
+            );
+        }
+        let loader = eft_fixture_loader(vfs);
+        let mut scene = Pal4Scene::new_empty();
+        let mut staging = Pal4SceneLoader::new(
+            loader,
+            Rc::new(RefCell::new(NoInput)),
+            "M09".into(),
+            "1".into(),
+            "1".into(),
+            None,
+        );
+        staging.scene = Some(scene.scene.clone());
+        staging.stage_npcs().unwrap();
+        scene.field_monsters = std::mem::take(&mut staging.field_monsters);
+        *scene.field_effects.get_mut() = staging.field_effects.take();
+        scene.effect_playback_seq = staging.effect_playback_seq;
+
+        let first = scene.get_monster("cloud01").unwrap();
+        let second = scene.get_monster("cloud02").unwrap();
+        let hook = find_eft_socket(&first, "hook_ef_bottom").unwrap();
+        let first_tag = monster_bottom_effect_tag(&first);
+        let second_tag = monster_bottom_effect_tag(&second);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let frame = |tag: &str| *group.player.borrow().tag_root_frame(tag).unwrap().floats();
+        let expected = || {
+            *hook
+                .world_transform()
+                .translate_local(&Vec3::new(0., 1., 1.))
+                .rotate_axis_angle_local(&Vec3::EAST, std::f32::consts::FRAC_PI_2)
+                .matrix()
+                .floats()
+        };
+        let initial = frame(&first_tag);
+        assert_eq!(initial, expected());
+        assert_ne!(initial, frame(&second_tag));
+        for _ in 0..180 {
+            scene.tick_field_effects(1. / 30., &mut |_| {});
+        }
+        assert!(group.player.borrow().has_tag(&first_tag));
+
+        first
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 0.6);
+        first.update_world_transform(&Transform::new());
+        let detached = frame(&first_tag);
+        assert_eq!(detached, expected());
+        assert_ne!(detached, initial);
+        scene.set_script_monster_visible("cloud01", false, false);
+        assert!(!group.player.borrow().has_tag(&first_tag));
+        first
+            .transform()
+            .borrow_mut()
+            .translate_local(&Vec3::new(15., 4., 7.));
+        first.update_world_transform(&Transform::new());
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("491")
+                .unwrap()
+                .floats(),
+            &detached
+        );
+        scene.set_script_monster_visible("cloud01", true, true);
+        assert_eq!(frame(&first_tag), expected());
+        assert_ne!(frame(&first_tag), initial);
+        assert_eq!(group.player.borrow().tag_root_frames(&first_tag).len(), 1);
+        scene.apply_encounter_result("cloud01", super::super::combat::BattleOutcome::Victory);
+        assert!(!group.player.borrow().has_tag(&first_tag));
+        assert!(group.player.borrow().has_tag(&second_tag));
     }
 
     #[test]

@@ -159,6 +159,10 @@ impl Pal4ActorAnimationController {
         *self.field_footsteps.borrow_mut() = Some(footsteps);
     }
 
+    pub(super) fn model_asset(&self) -> (&str, &Rc<AssetLoader>) {
+        (&self.actor_name, &self.asset_loader)
+    }
+
     /// Inherent counterpart to the formerly-IDL `play_animation`.
     pub fn play_animation(
         &self,

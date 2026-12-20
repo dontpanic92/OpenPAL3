@@ -15015,12 +15015,18 @@ when a different animation is already loaded. Explicit show still
 selects the idle without a blend.
 
 The same actor table has a separate bottom-hook effect slot at actor
-`+0x53c`. On insertion, `0x0051c612` passes actor `+0x0c` and repeat `-1`
-to `0x00443200`, which requires the `hook_ef_bottom` frame cached
-at `+0x530` and replaces any prior handle before attaching. Removal via
-`0x0051c746` stops this slot through `0x004432d0`, separately from the
-two hand slots. This identifies the ownership path, not a confirmed
-stock effect name or a reason to synthesize an effect for every monster.
+`+0x53c`. On insertion, `0x0051c612` passes the actor's model stem
+(`+0x0c`, populated by `0x006650a3`) and repeat `-1` to `0x00443200`.
+It requires the `hook_ef_bottom` frame cached at `+0x530`, replaces
+any prior handle, enables distance clipping, and binds at local
+`(0,1,1)` with a positive 90-degree X rotation before starting.
+Removal via `0x0051c746` smooth-stops this slot through `0x004432d0`,
+separately from the two hand slots. The 104 extracted `mstInfo.mst`
+files had 131 placements matching the 15 numeric EFT templates in
+`Effect.cpk`; for example, M09/1 `cloud01` and `cloud02` independently
+play `491.eft`. Yaobow starts the optional matching effect on field-monster
+insertion, including initial map spawn, and retires it on hide, defeat,
+or map replacement. An absent model-named EFT or hook starts nothing.
 
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.
