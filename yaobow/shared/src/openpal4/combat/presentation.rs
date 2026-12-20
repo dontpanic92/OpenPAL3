@@ -446,6 +446,7 @@ struct TimedCastPlayback {
     caster: CombatantId,
     launched: bool,
     has_amf_launch: bool,
+    support_item: bool,
 }
 
 enum SimulationAccess<'a> {
@@ -1649,7 +1650,9 @@ impl CombatPresentation {
                     }
                     self.register_cast(id, *caster, clip, launch);
                     let launch_tick = self.amf_atk_tick(*caster, clip);
-                    self.bind_timed_cast(id, *caster, launch_tick.is_some(), sim);
+                    if sim.pending_cast_caster() == Some(*caster) {
+                        self.bind_timed_cast(id, *caster, launch_tick.is_some(), false);
+                    }
                     last_spell_caster = Some(*caster);
                     last_action_hit_delay =
                         launch_tick.unwrap_or(if has_root { 0.55 } else { 0.28 });
@@ -1770,7 +1773,9 @@ impl CombatPresentation {
                     }
                     self.register_cast(id, *caster, clip, launch);
                     let launch_tick = self.amf_atk_tick(*caster, clip);
-                    self.bind_timed_cast(id, *caster, launch_tick.is_some(), sim);
+                    if sim.pending_cast_caster() == Some(*caster) {
+                        self.bind_timed_cast(id, *caster, launch_tick.is_some(), false);
+                    }
                     last_spell_caster = Some(*caster);
                     last_action_hit_delay =
                         stunt_run_out + launch_tick.unwrap_or(if has_root { 0.55 } else { 0.30 });
@@ -1782,7 +1787,43 @@ impl CombatPresentation {
                     }
                     self.screen_flash = Some(([1.0, 0.55, 0.2, 0.24], 0.26));
                 }
+                CombatEvent::ItemStarted { actor, item_id } => {
+                    let id = self.allocate_eft_action_id();
+                    let owner = self.amf_eft_owner(Some(id));
+                    let clip = "Z08";
+                    self.play_actor_clip_with_efts(
+                        *actor,
+                        clip,
+                        Pal4ActorAnimationConfig::OneTime,
+                        Some(owner),
+                    );
+                    self.register_cast(id, *actor, clip, Default::default());
+                    self.bind_timed_cast(
+                        id,
+                        *actor,
+                        self.amf_atk_tick(*actor, clip).is_some(),
+                        true,
+                    );
+                    self.play_sfx_first(&["WA09", "WA10"]);
+                    if let Some(item) = sim.gameplay.properties.get(item_id) {
+                        self.show_action_banner(item.name.clone(), COMBAT_HINT_DURATION);
+                    }
+                }
+                CombatEvent::ItemTargetImpact { target, skill_id } => {
+                    if let Some(vfx) = catalog.skill_vfx.get(skill_id)
+                        && !vfx.ef.is_empty()
+                    {
+                        self.play_authored_eft_at_bind(&vfx.ef, &vfx.bind, *target, Some(*target));
+                    }
+                }
                 CombatEvent::ItemUsed { actor, item_id } => {
+                    if self
+                        .timed_cast
+                        .as_ref()
+                        .is_some_and(|cast| cast.support_item && cast.caster == *actor)
+                    {
+                        continue;
+                    }
                     last_eft_action = None;
                     last_action_hit_delay = 0.0;
                     // Native `cbUsePropertyCommand::buildTasks` (`pal4_dump.exe` `0x569b20..0x569d78`):
@@ -3122,16 +3163,15 @@ impl CombatPresentation {
         action: EftActionId,
         caster: CombatantId,
         has_amf_launch: bool,
-        sim: &BattleSimulation,
+        support_item: bool,
     ) {
-        if sim.pending_cast_caster() == Some(caster) {
-            self.timed_cast = Some(TimedCastPlayback {
-                action,
-                caster,
-                launched: false,
-                has_amf_launch,
-            });
-        }
+        self.timed_cast = Some(TimedCastPlayback {
+            action,
+            caster,
+            launched: false,
+            has_amf_launch,
+            support_item,
+        });
     }
 
     fn deliver_cast_launch(
@@ -3140,12 +3180,39 @@ impl CombatPresentation {
         access: &mut SimulationAccess<'_>,
         events: &mut Vec<CombatEvent>,
     ) -> bool {
+        if self
+            .timed_cast
+            .as_ref()
+            .is_some_and(|cast| cast.support_item && cast.action == action)
+        {
+            self.deliver_item_impact(action, access, events);
+            return false;
+        }
         let result = self.launch_cast(action, access.read());
         let mut revived = result.revived;
         for target in result.missing_impacts {
             revived |= self.deliver_cast_impact(action, target, access, events);
         }
         revived
+    }
+
+    fn deliver_item_impact(
+        &mut self,
+        action: EftActionId,
+        access: &mut SimulationAccess<'_>,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        if let Some(cast) = self
+            .timed_cast
+            .as_mut()
+            .filter(|cast| cast.support_item && cast.action == action)
+            && let SimulationAccess::Live(sim) = access
+        {
+            cast.launched = true;
+            let impact = sim.apply_timed_item_impact(cast.caster);
+            self.on_events(&impact, sim, &sim.catalog);
+            events.extend(impact);
+        }
     }
 
     fn deliver_cast_impact(
@@ -3158,7 +3225,7 @@ impl CombatPresentation {
         if let Some(cast) = self
             .timed_cast
             .as_ref()
-            .filter(|cast| cast.action == action)
+            .filter(|cast| cast.action == action && !cast.support_item)
             && let SimulationAccess::Live(sim) = access
         {
             let impact_events = sim.apply_timed_cast_impact(cast.caster, target);
@@ -3195,17 +3262,27 @@ impl CombatPresentation {
         }) else {
             return false;
         };
-        let (action, caster) = (cast.action, cast.caster);
+        let (action, caster, support_item) = (cast.action, cast.caster, cast.support_item);
         let fallback = !cast.launched
             && !cast.has_amf_launch
             && access
                 .read()
                 .combatant(caster)
                 .is_some_and(|actor| actor.alive() && !actor.fled);
-        let revived = fallback && self.deliver_cast_impact(action, None, access, events);
+        let revived = fallback
+            && if support_item {
+                self.deliver_item_impact(action, access, events);
+                false
+            } else {
+                self.deliver_cast_impact(action, None, access, events)
+            };
         if let SimulationAccess::Live(sim) = access {
             self.timed_cast = None;
-            let final_events = sim.finish_timed_cast(caster);
+            let final_events = if support_item {
+                sim.finish_timed_item(caster)
+            } else {
+                sim.finish_timed_cast(caster)
+            };
             if !final_events.is_empty() {
                 self.on_events(&final_events, sim, &sim.catalog);
                 events.extend(final_events);
@@ -7939,6 +8016,136 @@ mod tests {
                 ));
             assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
             assert_eq!(sim.combatant(1).unwrap().hp, hp);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn support_item_consumption_and_healing_follow_its_owned_z08_marker() {
+        use super::super::{
+            catalog::MonsterDefinition,
+            skills::ESTT_USE,
+            state::{BattlePhase, CombatCommand},
+        };
+        use crate::openpal4::gameplay::{GameplayCatalog, PropertyDefinition, SkillDefinition};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "101".into(),
+            ..Default::default()
+        };
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.properties.insert(
+            1,
+            PropertyDefinition {
+                id: 1,
+                name: "Support item".into(),
+                description: String::new(),
+                detail: String::new(),
+                category: 0,
+                ai_cmd_type: 1,
+                target: 1,
+                model: String::new(),
+                texture: String::new(),
+                usable_by: [true; 4],
+                usable_in_menu: true,
+                droppable: true,
+                price: 0,
+                skill_id: 1,
+            },
+        );
+        gameplay.skills.insert(
+            1,
+            SkillDefinition {
+                kind: 0,
+                trigger: ESTT_USE,
+                duration: 0,
+                function: 9118,
+                parameters: [1.0, 0.0, 0.0, 2.0, 15.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        let gameplay = Rc::new(gameplay);
+        for (timed, interrupted) in [(false, false), (true, false), (true, true)] {
+            let mut player = Combatant::from_monster(0, 0, &def, 0.0);
+            player.side = CombatSide::Player;
+            player.hp = 50;
+            player.stats.max_hp = 100;
+            player.atb_progress = 1.0;
+            let enemy = Combatant::from_monster(1, 0, &def, 0.0);
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                Rc::new(Default::default()),
+                vec![player, enemy],
+                Default::default(),
+            );
+            if timed {
+                sim.enable_timed_actions();
+            }
+            sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let started = sim
+                .submit_command(
+                    0,
+                    CombatCommand::Item {
+                        item_id: 1,
+                        target: CombatTarget::SelfOnly,
+                    },
+                )
+                .unwrap();
+            if !timed {
+                assert_eq!(sim.combatant(0).unwrap().hp, 65);
+                assert_eq!(sim.live_item_count(2, 1), 1);
+                continue;
+            }
+            assert!(matches!(
+                started.as_slice(),
+                [CombatEvent::ItemStarted {
+                    actor: 0,
+                    item_id: 1
+                }]
+            ));
+            assert_eq!(sim.combatant(0).unwrap().hp, 50);
+            assert_eq!(sim.live_item_count(2, 1), 2);
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            pres.scene.load();
+            pres.on_events(&started, &sim, &sim.catalog);
+            assert!(
+                pres.amf_atk_tick(0, "Z08")
+                    .is_some_and(|marker| (marker - 0.551724).abs() < 1e-5)
+            );
+            assert!(pres.update_live(0.05, false, &mut sim).1.is_empty());
+            if interrupted {
+                pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+            }
+            let mut consumed = 0;
+            for _ in 0..80 {
+                let (_, events) = pres.update_live(0.05, false, &mut sim);
+                consumed += events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            CombatEvent::ItemUsed {
+                                actor: 0,
+                                item_id: 1
+                            }
+                        )
+                    })
+                    .count();
+                if !sim.has_pending_action() {
+                    break;
+                }
+            }
+            assert!(!sim.has_pending_action());
+            assert_eq!(consumed, usize::from(!interrupted));
+            assert_eq!(
+                sim.combatant(0).unwrap().hp,
+                if interrupted { 50 } else { 65 }
+            );
+            assert_eq!(sim.live_item_count(2, 1), if interrupted { 2 } else { 1 });
         }
     }
 

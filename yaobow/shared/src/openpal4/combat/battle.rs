@@ -67,6 +67,15 @@ struct CastImpact {
 }
 
 #[derive(Clone, Copy)]
+struct ItemImpact {
+    actor: CombatantId,
+    side: CombatSide,
+    item: i32,
+    target: CombatTarget,
+    skill: i32,
+}
+
+#[derive(Clone, Copy)]
 enum StrikeKind {
     Primary,
     Combo,
@@ -147,6 +156,7 @@ pub struct BattleSimulation {
     timed_actions: bool,
     pending_cast: Option<CastImpact>,
     pending_physical: Option<PendingPhysical>,
+    pending_item: Option<ItemImpact>,
 }
 
 impl BattleSimulation {
@@ -430,6 +440,7 @@ impl BattleSimulation {
             timed_actions: false,
             pending_cast: None,
             pending_physical: None,
+            pending_item: None,
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
@@ -558,6 +569,7 @@ impl BattleSimulation {
             timed_actions: false,
             pending_cast: None,
             pending_physical: None,
+            pending_item: None,
         };
         let mut init_events = Vec::new();
         sim.apply_everlasting_skills_for_all(&mut init_events);
@@ -2530,7 +2542,9 @@ impl BattleSimulation {
     }
 
     pub(super) fn has_pending_action(&self) -> bool {
-        self.pending_cast.is_some() || self.pending_physical.is_some()
+        self.pending_cast.is_some()
+            || self.pending_physical.is_some()
+            || self.pending_item.is_some()
     }
 
     pub(super) fn pending_cast_caster(&self) -> Option<CombatantId> {
@@ -2674,18 +2688,65 @@ impl BattleSimulation {
             .get(&item_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown item {item_id}"))?;
-        if let Some(c) = self.combatant(actor_id) {
-            if c.side == CombatSide::Player {
-                self.prize_tracker.record(PrizeCategory::UseProperty);
-            }
-        }
-        self.consumed_items.push((item_id, 1));
-        events.push(CombatEvent::ItemUsed {
+        let side = self
+            .combatant(actor_id)
+            .map_or(CombatSide::Enemy, |actor| actor.side);
+        let impact = ItemImpact {
             actor: actor_id,
-            item_id,
+            side,
+            item: item_id,
+            target,
+            skill: prop.skill_id,
+        };
+        if self.timed_actions && !self.config.quick_combat && !matches!(prop.target, 2 | 4) {
+            self.pending_item = Some(impact);
+            events.push(CombatEvent::ItemStarted {
+                actor: actor_id,
+                item_id,
+            });
+        } else {
+            self.apply_item_impact(impact, false, events);
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_timed_item_impact(&mut self, actor: CombatantId) -> Vec<CombatEvent> {
+        let mut events = Vec::new();
+        if let Some(item) = self.pending_item.filter(|item| item.actor == actor)
+            && self
+                .combatant(actor)
+                .is_some_and(|actor| actor.alive() && !actor.fled)
+        {
+            self.apply_item_impact(item, true, &mut events);
+        }
+        events
+    }
+
+    pub(super) fn finish_timed_item(&mut self, actor: CombatantId) -> Vec<CombatEvent> {
+        let mut events = Vec::new();
+        if let Some(item) = self.pending_item.filter(|item| item.actor == actor) {
+            self.pending_item = None;
+            self.finish_turn(actor, item.side, &mut events);
+        }
+        events
+    }
+
+    fn apply_item_impact(
+        &mut self,
+        impact: ItemImpact,
+        timed: bool,
+        events: &mut Vec<CombatEvent>,
+    ) {
+        if impact.side == CombatSide::Player {
+            self.prize_tracker.record(PrizeCategory::UseProperty);
+        }
+        self.consumed_items.push((impact.item, 1));
+        events.push(CombatEvent::ItemUsed {
+            actor: impact.actor,
+            item_id: impact.item,
         });
 
-        let mut targets = self.action_targets(actor_id, target);
+        let mut targets = self.action_targets(impact.actor, impact.target);
         // `pal4_dump.exe` `cbItemAction` (`0x55c602..0x55c656`): checks `canBeTargeted` (`Conceal`),
         // calls `vtable[+0x1f0]` -> `0x52bae0` (cross-team Sleep wake-up), then runs `skill_id`.
         while let Some(tid) = targets.next(self) {
@@ -2695,11 +2756,16 @@ impl BattleSimulation {
             if tgt.fled || tgt.has_status(StatusKind::Conceal) {
                 continue;
             }
-            self.wake_sleep_if_enemy(actor_id, tid, events);
-            self.trigger_thunder_poison_on_hit(actor_id, tid, events);
-            self.apply_skill_chain(actor_id, prop.skill_id, None, 0.0, &[tid], events);
+            if timed {
+                events.push(CombatEvent::ItemTargetImpact {
+                    target: tid,
+                    skill_id: impact.skill,
+                });
+            }
+            self.wake_sleep_if_enemy(impact.actor, tid, events);
+            self.trigger_thunder_poison_on_hit(impact.actor, tid, events);
+            self.apply_skill_chain(impact.actor, impact.skill, None, 0.0, &[tid], events);
         }
-        Ok(())
     }
 
     /// `pal4_dump.exe` `0x52bae0` (called by BasicAttack `0x52bb10`, Magic `0x52bb30`,

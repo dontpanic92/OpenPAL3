@@ -906,6 +906,14 @@ pub enum CombatEvent {
         target: CombatTarget,
         targets: Vec<CombatantId>,
     },
+    ItemStarted {
+        actor: CombatantId,
+        item_id: i32,
+    },
+    ItemTargetImpact {
+        target: CombatantId,
+        skill_id: i32,
+    },
     ItemUsed {
         actor: CombatantId,
         item_id: i32,

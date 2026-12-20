@@ -8786,6 +8786,17 @@ the gameplay callback before presenting its resulting events; each
 subsequent callback sees the state left by the previous one. Physical
 AMF markers similarly resolve within the same strike owner.
 
+Support items apply and consume inventory through `UsePropertyTask`
+on the owning `Z08` animation's `atk` prefix (`0x0055ccbc..0x0055cce3`,
+`0x0055c5ea..0x0055c650`). The shipped `101/Z08` fires at about
+0.551724 seconds. Live support items now wait for that marker; a
+replaced clip with an authored marker does not consume an item or
+apply its skill. Headless and Quick Combat still apply it immediately.
+The offensive throw and cast tasks use different gameplay clocks:
+the throw projectile callback calls the same use task at `0x0055daa0`,
+while the cast uses a one-shot `PA_ATK_DELAY` check at `0x0055e373..0x0055e3b1`.
+These offensive item clocks and their completion ownership remain open.
+
 The cast's direct bind follows the target actor's virtual
 `playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
 vtable slot `+0x1c0` (`0x0052e0b6`): monsters return the fixed
