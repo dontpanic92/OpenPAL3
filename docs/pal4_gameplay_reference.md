@@ -8779,6 +8779,17 @@ actually begins playback. Zero-time markers are delivered during the
 first pose publication, including when an approach consumes the
 entire frame.
 
+A local AMD/AMF and EFT audit found 28 resolved numbered uses with
+negative or rollback root tasks; 26 also have a matching stop marker.
+For example, `104/T01` starts indefinite `H_TH01` at 0.061s and
+stops it at about 1.828s. Yaobow suppresses the estimated cutoff only
+while the current clip can still deliver that slot's stop; finite
+groups can still retire naturally. The authored stop keeps its smooth
+tail. Clip interruption or a missing stop leaves the host fallback in
+place. The native base-action destructor (`0x00556030`) instead
+hard-stops all five handles (`0x00556063..0x0055607a`) when the action
+is destroyed, not simply when its clip is replaced.
+
 The numbered attachment handler has two placement branches.
 `hook_ef_pos` copies the actor's current position and rotation
 (`0x005564a1..0x005564d3`); it does not apply the fixed Y=2 rule

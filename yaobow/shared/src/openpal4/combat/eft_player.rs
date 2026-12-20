@@ -6,7 +6,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     rc::Rc,
 };
@@ -888,6 +888,8 @@ pub struct EftCombatPlayer {
     next_draw_order: u64,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
+    // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
+    pub(super) live_amf_stop_tags: HashSet<String>,
     active_trails: Vec<ActiveWeaponTrail>,
     task_random_seed: u32,
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
@@ -914,6 +916,7 @@ impl Default for EftCombatPlayer {
             next_draw_order: 0,
             clip_distance: 1200.0,
             active: Vec::new(),
+            live_amf_stop_tags: HashSet::new(),
             active_trails: Vec::new(),
             task_random_seed: 1,
             shared_random: None,
@@ -2024,6 +2027,10 @@ impl EftCombatPlayer {
             if !poll_group
                 && !inst.looping
                 && inst.age >= inst.duration
+                && !inst
+                    .tag
+                    .as_ref()
+                    .is_some_and(|tag| self.live_amf_stop_tags.contains(tag))
                 && !(inst.non_blocking
                     && (inst.duration <= 0.0
                         || inst.effect.tasks.iter().any(|task| {

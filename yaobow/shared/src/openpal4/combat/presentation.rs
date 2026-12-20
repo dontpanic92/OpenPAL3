@@ -601,6 +601,7 @@ struct AmfEftPlayback {
     owner: AmfEftOwner,
     descriptors: Option<AmdFile>,
     markers: Weak<RefCell<Vec<String>>>,
+    pending_stops: Cell<[usize; 5]>,
 }
 
 impl AmfEftPlayback {
@@ -628,6 +629,9 @@ impl AmfEftPlayback {
                 }
                 let (index, stop) = Self::marker(&name)?;
                 let cue = if stop {
+                    let mut pending = self.pending_stops.get();
+                    pending[index as usize] -= 1;
+                    self.pending_stops.set(pending);
                     AmfEftCue::Stop
                 } else {
                     let (effect_name, bind) = self.descriptors.as_ref()?.effect(&name)?;
@@ -2462,6 +2466,7 @@ impl CombatPresentation {
             self.play_actor_clip_with_efts(actor_id, &clip, cfg, owner);
         }
         let mut ready_amf_efts = Vec::new();
+        self.eft_player.live_amf_stop_tags.clear();
         for (&id, actor) in &self.actors {
             actor
                 .active_model()
@@ -2475,6 +2480,19 @@ impl CombatPresentation {
                 && !actor.fled
             {
                 ready_amf_efts.extend(playback.drain(id));
+                if actor.amf_animation_playing() {
+                    for (index, count) in playback.pending_stops.get().into_iter().enumerate() {
+                        if count != 0 {
+                            self.eft_player.live_amf_stop_tags.insert(
+                                AmfEftSlot {
+                                    action: playback.owner.slots,
+                                    index: index as u8,
+                                }
+                                .tag(),
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -3821,10 +3839,19 @@ impl CombatPresentation {
         {
             let descriptors = loader.load_amd(model, clip);
             let markers = Rc::new(RefCell::new(Vec::new()));
+            let mut pending_stops = [0; 5];
+            for event in &animation.events {
+                if event.tick.is_finite()
+                    && let Some((index, true)) = AmfEftPlayback::marker(&event.name)
+                {
+                    pending_stops[index as usize] += 1;
+                }
+            }
             let playback = AmfEftPlayback {
                 owner,
                 descriptors,
                 markers: Rc::downgrade(&markers),
+                pending_stops: Cell::new(pending_stops),
             };
             ctrl.inner::<Pal4ActorAnimationController>()
                 .play_combat_animation(animation.keyframes, animation.events, markers);
@@ -6223,6 +6250,70 @@ mod tests {
             alternate.inner::<ArmatureComponent>().animation_state(),
             AnimationState::Paused
         );
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn numbered_efts_live_until_their_pending_stop_marker() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let def = MonsterDefinition {
+            model: "104".into(),
+            ..Default::default()
+        };
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(Default::default()),
+            vec![Combatant::from_monster(0, 0, &def, 0.0)],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        for interrupted in [false, true] {
+            let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+            pres.scene.load();
+            let owner = pres.amf_eft_owner(None);
+            let tag = AmfEftSlot {
+                action: owner.slots,
+                index: 1,
+            }
+            .tag();
+            pres.play_actor_clip_with_efts(
+                0,
+                "T01",
+                Pal4ActorAnimationConfig::OneTime,
+                Some(owner),
+            );
+            for _ in 0..10 {
+                pres.update(0.1, false, &sim);
+            }
+            assert!(pres.eft_player.tag_age(&tag).unwrap() > 0.5);
+            if interrupted {
+                pres.play_actor_clip(0, "J01", Pal4ActorAnimationConfig::OneTime);
+                assert!(
+                    pres.eft_player.has_tag(&tag),
+                    "clip replacement is not a stop"
+                );
+                pres.update(0.0, false, &sim);
+            } else {
+                for _ in 0..8 {
+                    pres.update(0.1, false, &sim);
+                    assert!(pres.eft_player.has_tag(&tag));
+                }
+                let roots = pres.eft_player.active_count();
+                pres.update(0.1, false, &sim);
+                assert_eq!(
+                    pres.eft_player.active_count(),
+                    roots,
+                    "stop retains its drain"
+                );
+            }
+            assert!(!pres.eft_player.has_tag(&tag));
+        }
     }
 
     #[test]
