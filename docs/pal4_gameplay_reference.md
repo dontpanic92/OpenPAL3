@@ -5960,7 +5960,13 @@ cached together with its world-space point. The conversion calls the
 same lookup-based vector length as GOB interaction (`0x005e9a93` →
 `0x006677a0`). With an offset of 14.96 and a hit 40 units down the
 probe, the original radius is `0x422ad257`, not exact Euclidean
-distance. Native queries cover the
+distance. When recovery has no fresh hit, the native cached-point test
+(`0x005e9c20` → `0x005fa030`) compares face excess to 0.005 without
+rounding the expanded face to `f32`. In an identity-frame fixture with
+a side extent of 14.96, the cache holds at `0x416f70a3` and releases
+at the next float, `0x416f70a4`.
+
+Native queries cover the
 RenderWare world and a separate camera-only callback. Class-4 EVFs feed
 that callback, not the scripted movement trigger registry. OpenPAL4 now
 excludes them from script trigger registration. Its EVF decoder can recover

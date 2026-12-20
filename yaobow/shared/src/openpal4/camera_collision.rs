@@ -282,11 +282,15 @@ impl FollowCameraCollision {
                 .hit
                 .filter(|hit| {
                     let local = Vec3::sub(&hit.point, &axes.target);
-                    let axial = Vec3::dot(&local, &axes.away);
-                    Vec3::dot(&local, &axes.right).abs() <= PROBE_OFFSET + BOX_EPSILON
-                        && Vec3::dot(&local, &axes.up).abs() <= PROBE_OFFSET + BOX_EPSILON
-                        && axial >= -BOX_EPSILON
-                        && axial <= old_radius + BOX_EPSILON
+                    let axial = f64::from(Vec3::dot(&local, &axes.away));
+                    let side_excess = |axis| {
+                        f64::from(Vec3::dot(&local, axis).abs()) - f64::from(PROBE_OFFSET)
+                    };
+                    let tolerance = f64::from(BOX_EPSILON);
+                    side_excess(&axes.right) < tolerance
+                        && side_excess(&axes.up) < tolerance
+                        && -axial < tolerance
+                        && axial - f64::from(old_radius) < tolerance
                 })
                 .map_or(trial, |hit| hit.radius);
         }
@@ -467,5 +471,23 @@ mod tests {
 
         axes.target.x = 2.;
         assert!(state.update(&clear, &axes, (0, 100.), true, 0.1) > shortened);
+    }
+
+    #[test]
+    fn cached_hit_uses_unrounded_face_excess_for_recovery() {
+        let clear = CameraCollision::default();
+        let orbit = (0, 100.);
+        for (x_bits, holds) in [(0x416f_70a3, true), (0x416f_70a4, false)] {
+            let mut state = FollowCameraCollision {
+                orbit: Some(orbit),
+                radius: 40.,
+                hit: Some(Hit {
+                    point: Vec3::new(f32::from_bits(x_bits), 0., 10.),
+                    radius: 40.,
+                }),
+            };
+            let radius = state.update(&clear, &axes(), orbit, true, 0.1);
+            assert_eq!(radius, if holds { 40. } else { 50.69 });
+        }
     }
 }
