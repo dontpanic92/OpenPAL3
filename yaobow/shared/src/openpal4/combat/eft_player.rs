@@ -2097,8 +2097,12 @@ impl EftCombatPlayer {
 
             let sub_instance = if depth < MAX_SUBEFFECT_DEPTH
                 && let EftObjectKind::SubEffect(sub) = &obj.kind
-                && let Some(child) = sub.effect.as_deref()
             {
+                let Some(child) = sub.effect.as_deref() else {
+                    log::warn!("PAL4 EFT wrapper '{}' has no child Effect", obj.label);
+                    self.release_objects(runtimes);
+                    return None;
+                };
                 let sub_scale = Vec3::new(
                     parent_scale.x * base_scale.x,
                     parent_scale.y * base_scale.y,
@@ -10780,7 +10784,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_required_clump_recycles_partial_build_without_registering_slot() {
+    fn missing_required_resources_recycle_partial_build_without_registering_slot() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::eft::{EftClump, EftObject, EftSubEffect};
         use radiance::scene::CoreScene;
@@ -10797,23 +10801,25 @@ mod tests {
         let origin = Vec3::new_zeros();
         let action = EftActionId(1);
         let slot = AmfEftSlot { action, index: 0 };
-        for depth in [0, 2] {
+        let wrapper = |effect| EftObject {
+            label: String::new(),
+            kind: EftObjectKind::SubEffect(EftSubEffect {
+                effect,
+                ..Default::default()
+            }),
+        };
+        for (depth, broken_object) in [
+            (0, clump("MISSING")),
+            (2, clump("MISSING")),
+            (1, wrapper(None)),
+        ] {
             let mut effect = EftEffect {
-                objects: vec![clump("CACHED"), clump("MISSING")],
+                objects: vec![clump("CACHED"), broken_object],
                 ..Default::default()
             };
             for _ in 0..depth {
                 effect = EftEffect {
-                    objects: vec![
-                        clump("CACHED"),
-                        EftObject {
-                            label: String::new(),
-                            kind: EftObjectKind::SubEffect(EftSubEffect {
-                                effect: Some(Box::new(effect)),
-                                ..Default::default()
-                            }),
-                        },
-                    ],
+                    objects: vec![clump("CACHED"), wrapper(Some(Box::new(effect)))],
                     ..Default::default()
                 };
             }

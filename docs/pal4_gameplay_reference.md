@@ -12269,6 +12269,10 @@ path, so a missing required clump in a decoded child rejects the
 enclosing registration, not just the child's mesh. Combat propagates
 that failure through the enclosing wrappers and recycles acquired
 clump slots at each level.
+The same reader also rejects a wrapper with no child node: the
+index-zero lookup returns null (`0x005f5040`, called at `0x0060f858`),
+and `0x0060f86b` branches to the same teardown. A wrapper with no
+decoded child likewise cannot register in combat.
 
 Validation passes 142 combat/object-blend tests, 13 EFT decoder/corpus
 tests covering all 499 files, five combat E2E tests, the game build and
