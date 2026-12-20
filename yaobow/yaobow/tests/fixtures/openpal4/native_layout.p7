@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import scripting_services;
 import radiance;
 import radiance_scripting.ui as geometry;

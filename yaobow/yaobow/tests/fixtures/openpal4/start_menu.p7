@@ -1,4 +1,4 @@
-// PAL4 start-menu director. Renders `/gamedata/ui/layouts/MainWindow.xml`
+// Legacy PAL4 start-menu parity fixture. Renders `/gamedata/ui/layouts/MainWindow.xml`
 // from the per-launch vfs (the host's `Pal4Service::open_layout`
 // mounts it during `create_director`), plays the menu BGM, and
 // transitions to the story director on "New Game".

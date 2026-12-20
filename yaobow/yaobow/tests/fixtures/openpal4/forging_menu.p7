@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -19,11 +20,16 @@ pub struct ForgingMenu(
     held: int,
     pending: int,
     feedback: string,
+    backend: ?&openpal4.IPal4ForgingMenu,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
         dialog: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
         self.dialog = native.make(dialog);
+        if layout != null || dialog != null {
+            self.backend = self.game.create_forging_menu(self.input);
+            self.backend!.install(layout, dialog);
+        } else { self.backend = null; }
         self.layout.image("zuozi", 0, "zi0", "zhuzao");
         let images: array<string> = [
             "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
@@ -45,6 +51,7 @@ pub struct ForgingMenu(
     }
 
     pub fn preview_product_id(self: &Self) -> int {
+        if self.backend != null { return self.backend!.preview_product_id(); }
         if self.mode != 0 { return 0; }
         let count = self.game.prescription_count(0);
         if count <= 0 || self.selected < 0 || self.selected >= count { return 0; }
@@ -54,6 +61,7 @@ pub struct ForgingMenu(
     }
 
     pub fn reset(self: &Self) {
+        if self.backend != null { self.backend!.reset(); return; }
         self.mode = 0;
         self.selected = 0;
         self.equip_slot = 0;
@@ -65,9 +73,12 @@ pub struct ForgingMenu(
         self.feedback = "";
     }
 
-    pub fn captures_input(self: &Self) -> bool { self.pending != 0 || self.feedback != "" }
+    pub fn captures_input(self: &Self) -> bool {
+        if self.backend != null { self.backend!.captures_input() } else { self.pending != 0 || self.feedback != "" }
+    }
 
     pub fn cancel(self: &Self) -> bool {
+        if self.backend != null { return self.backend!.cancel(); }
         if !self.captures_input() { return false; }
         self.pending = 0;
         self.feedback = "";
@@ -164,6 +175,7 @@ pub struct ForgingMenu(
     }
 
     pub fn tick(self: &Self, role: int) {
+        if self.backend != null { self.backend!.tick(role); return; }
         let accept = self.input.key_pressed(51) || self.input.key_pressed(0);
         if self.captures_input() {
             if accept { self.confirm(role); }
@@ -309,6 +321,9 @@ pub struct ForgingMenu(
 
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
+        if self.backend != null {
+            return self.backend!.paint(ui, ox, oy, scale, x, y, down, press, release, role);
+        }
         if self.captures_input() {
             let held = self.held;
             self.paint_tab(ui, ox, oy, scale, -1.0, -1.0, false, false, false, role);
@@ -546,7 +561,7 @@ pub struct ForgingMenu(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ForgingMenu {
-    return &ForgingMenu(game, input, native.make(null), native.make(null), [], 0, 0, 0, 0.0, -1, -1, -1, 0, "");
+    return &ForgingMenu(game, input, native.make(null), native.make(null), [], 0, 0, 0, 0.0, -1, -1, -1, 0, "", null);
 }
 
 fn equipment_kind_label(kind: int) -> string {

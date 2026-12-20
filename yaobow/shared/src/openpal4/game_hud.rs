@@ -1,0 +1,448 @@
+use std::cell::RefCell;
+
+use crosscom::ComRc;
+use radiance::comdef::IUiHost;
+use radiance_scripting::comdef::services::IUiLayoutHandle;
+
+use super::{
+    comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
+    native_ui::{NativeLayout, Rect, Sprite},
+    ui_action::ui_action,
+};
+
+const PORTRAITS: [&str; 4] = [
+    "touxianganniu1",
+    "touxianganniua1",
+    "touxianganniuc1",
+    "touxianganniud1",
+];
+const PORTRAIT_HOVER: [&str; 4] = [
+    "touxianganniu2",
+    "touxianganniub2",
+    "touxianganniuc2",
+    "touxianganniud2",
+];
+const PORTRAIT_PRESS: [&str; 4] = [
+    "touxianganniu3",
+    "touxianganniub3",
+    "touxianganniuc3",
+    "touxianganniud3",
+];
+const MAP_NORMAL: [&str; 4] = [
+    "dituanniuxiangzi1",
+    "dituanniuxiangzi2",
+    "dituanniuxiangzi4",
+    "dituanniuxiangzi3",
+];
+const MAP_HOVER: [&str; 4] = [
+    "dituanniuxiangzi1_2",
+    "dituanniuxiangzi2_2",
+    "dituanniuxiangzi4_2",
+    "dituanniuxiangzi3_2",
+];
+
+struct State {
+    role: i32,
+    hp: i32,
+    rage: i32,
+    map_role: i32,
+    held: i32,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            role: -1,
+            hp: -1,
+            rage: -1,
+            map_role: -1,
+            held: -1,
+        }
+    }
+}
+
+pub(crate) struct Pal4GameHud {
+    game: ComRc<IPal4MenuState>,
+    portrait: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    minimap: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    frames: RefCell<Vec<Sprite>>,
+    state: RefCell<State>,
+}
+
+ComObject_Pal4GameHud!(super::Pal4GameHud);
+
+impl Pal4GameHud {
+    pub fn create(game: ComRc<IPal4MenuState>) -> ComRc<IPal4GameHud> {
+        ComRc::from_object(Self {
+            game,
+            portrait: RefCell::new(None),
+            minimap: RefCell::new(None),
+            frames: RefCell::new(Vec::new()),
+            state: RefCell::new(State::default()),
+        })
+    }
+
+    fn portrait(&self) -> NativeLayout {
+        NativeLayout(self.portrait.borrow().clone())
+    }
+    fn minimap(&self) -> NativeLayout {
+        NativeLayout(self.minimap.borrow().clone())
+    }
+
+    fn prepare_portrait(&self, state: &mut State) {
+        let role = self.game.leader();
+        let Ok(index) = usize::try_from(role) else {
+            return;
+        };
+        if index >= 4 {
+            return;
+        }
+        let art = self.portrait();
+        if state.role != role {
+            art.image("BtnSystem", 0, "zhujiemian0", PORTRAITS[index]);
+            art.image("BtnSystem", 1, "zhujiemian0", PORTRAIT_HOVER[index]);
+            art.image("BtnSystem", 2, "zhujiemian0", PORTRAIT_PRESS[index]);
+            state.role = role;
+        }
+        let hp = self.game.member_value(role, 1);
+        let max_hp = self.game.member_value(role, 2);
+        let step = if max_hp <= 0 {
+            0
+        } else {
+            (hp * 10 / max_hp).clamp(0, 9)
+        };
+        if state.hp != step {
+            art.image("ImgHpMask", 0, "zhujiemian0", &format!("hp{step}"));
+            state.hp = step;
+        }
+        let rage = (self.game.member_value(role, 16) / 10).clamp(0, 9);
+        if state.rage != rage {
+            art.image("ImgRageMask", 0, "zhujiemian0", &format!("mp{rage}"));
+            state.rage = rage;
+        }
+    }
+
+    fn prepare_minimap(&self, state: &mut State) {
+        let role = self.game.leader();
+        let Ok(index) = usize::try_from(role) else {
+            return;
+        };
+        if index >= 4 || state.map_role == role {
+            return;
+        }
+        let art = self.minimap();
+        art.image("BtnSkill", 0, "zhujiemian0", MAP_NORMAL[index]);
+        art.image("BtnSkill", 1, "zhujiemian0", MAP_HOVER[index]);
+        art.image("BtnSkill", 2, "zhujiemian0", MAP_NORMAL[index]);
+        state.map_role = role;
+    }
+
+    fn draw(
+        ui: &ComRc<IUiHost>,
+        art: &NativeLayout,
+        portrait: bool,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+    ) {
+        let Some(handle) = &art.0 else { return };
+        for i in 0..handle.draw_count() {
+            let id = handle.draw_window_id(i);
+            let name = handle.window_name(id);
+            if portrait {
+                if ![
+                    "youshang",
+                    "xuecao",
+                    "BtnSystem",
+                    "ImgHpMask",
+                    "ImgRageMask",
+                ]
+                .contains(&name)
+                {
+                    continue;
+                }
+            } else if ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name) {
+                continue;
+            }
+            let rect = art.window_rect(id);
+            let over = rect.contains(x, y) && handle.draw_is_interactive(i);
+            let image = if over { if down { 2 } else { 1 } } else { 0 };
+            art.draw_sprite(i, image).draw(ui, rect, ox, oy, scale);
+        }
+    }
+
+    fn hit(
+        state: &mut State,
+        key: i32,
+        rect: Rect,
+        x: f32,
+        y: f32,
+        press: bool,
+        release: bool,
+    ) -> bool {
+        if press && rect.contains(x, y) {
+            state.held = key;
+        }
+        release && rect.contains(x, y) && state.held == key
+    }
+
+    fn map(&self, ui: &ComRc<IUiHost>, art: &NativeLayout, ox: f32, oy: f32, scale: f32) {
+        let r = art.rect("ImgMinimap");
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        if let Some(image) = self.game.minimap_texture() {
+            let d = [
+                self.game.minimap_viewport(0),
+                self.game.minimap_viewport(1),
+                self.game.minimap_viewport(2),
+                self.game.minimap_viewport(3),
+            ];
+            let u = [
+                self.game.minimap_viewport(4),
+                self.game.minimap_viewport(5),
+                self.game.minimap_viewport(6),
+                self.game.minimap_viewport(7),
+            ];
+            if d[2] > d[0] && d[3] > d[1] {
+                ui.image_rect(
+                    image.com_id(),
+                    ox + (r.x + d[0] * r.w) * scale,
+                    oy + (r.y + d[1] * r.h) * scale,
+                    ox + (r.x + d[2] * r.w) * scale,
+                    oy + (r.y + d[3] * r.h) * scale,
+                    u[0],
+                    u[1],
+                    u[2],
+                    u[3],
+                );
+            }
+            if self.game.minimap_viewport(8) > 0.5 {
+                if let Some(arrow) = self.game.minimap_actor_icon() {
+                    let cx = r.x + r.w * 0.5;
+                    let cy = r.y + r.h * 0.5;
+                    ui.image_rect(
+                        arrow.com_id(),
+                        ox + (cx - 8.) * scale,
+                        oy + (cy - 8.) * scale,
+                        ox + (cx + 8.) * scale,
+                        oy + (cy + 8.) * scale,
+                        0.,
+                        0.,
+                        1.,
+                        1.,
+                    );
+                }
+            }
+        }
+        let frames = self.frames.borrow();
+        if frames.len() == 8 {
+            let (lw, rw, th, bh) = (13., 12., 11., 4.);
+            let rects = [
+                Rect {
+                    x: r.x,
+                    y: r.y,
+                    w: lw,
+                    h: th,
+                },
+                Rect {
+                    x: r.x + r.w - rw,
+                    y: r.y,
+                    w: rw,
+                    h: th,
+                },
+                Rect {
+                    x: r.x,
+                    y: r.y + r.h - bh,
+                    w: lw,
+                    h: bh,
+                },
+                Rect {
+                    x: r.x + r.w - rw,
+                    y: r.y + r.h - bh,
+                    w: rw,
+                    h: bh,
+                },
+                Rect {
+                    x: r.x + lw,
+                    y: r.y,
+                    w: (r.w - lw - rw).max(0.),
+                    h: th,
+                },
+                Rect {
+                    x: r.x + r.w - rw,
+                    y: r.y + th,
+                    w: rw,
+                    h: (r.h - th - bh).max(0.),
+                },
+                Rect {
+                    x: r.x + lw,
+                    y: r.y + r.h - bh,
+                    w: (r.w - lw - rw).max(0.),
+                    h: bh,
+                },
+                Rect {
+                    x: r.x,
+                    y: r.y + th,
+                    w: lw,
+                    h: (r.h - th - bh).max(0.),
+                },
+            ];
+            for (frame, rect) in frames.iter().zip(rects) {
+                frame.draw(ui, rect, ox, oy, scale);
+            }
+        }
+    }
+}
+
+impl IPal4GameHudImpl for Pal4GameHud {
+    fn install(&self, portrait: Option<ComRc<IUiLayoutHandle>>) {
+        *self.portrait.borrow_mut() = portrait;
+    }
+    fn install_minimap(&self, minimap: Option<ComRc<IUiLayoutHandle>>) {
+        let art = NativeLayout(minimap.clone());
+        let frames = (1..=8)
+            .map(|i| art.capture("zuoxia1", "zhujiemian0", &format!("zyixiakuang{i}")))
+            .collect();
+        art.image("zuoxia1", 0, "zhujiemian0", "dikuang");
+        *self.frames.borrow_mut() = frames;
+        *self.minimap.borrow_mut() = minimap;
+        self.state.borrow_mut().map_role = -1;
+    }
+
+    fn paint(
+        &self,
+        ui: ComRc<IUiHost>,
+        mouse_x: f32,
+        mouse_y: f32,
+        down: bool,
+        press: bool,
+        release: bool,
+        minimap_visible: bool,
+    ) -> i32 {
+        if !self.game.available() {
+            return 0;
+        }
+        let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+        if scale <= 0. {
+            return 0;
+        }
+        let x = (mouse_x - fitted.x) / scale;
+        let y = (mouse_y - fitted.y) / scale;
+        let mut state = self.state.borrow_mut();
+        self.prepare_portrait(&mut state);
+        let portrait = self.portrait();
+        Self::draw(&ui, &portrait, true, fitted.x, fitted.y, scale, x, y, down);
+        let mut event = 0;
+        if Self::hit(
+            &mut state,
+            2000,
+            portrait.rect("BtnSystem"),
+            x,
+            y,
+            press,
+            release,
+        ) {
+            event = 1;
+        }
+        if Self::hit(
+            &mut state,
+            2003,
+            portrait.rect("BtnHelp"),
+            x,
+            y,
+            press,
+            release,
+        ) {
+            event = 2;
+        }
+        let map = self.minimap();
+        if map.0.is_some() {
+            if minimap_visible {
+                self.map(&ui, &map, fitted.x, fitted.y, scale);
+            }
+            self.prepare_minimap(&mut state);
+            Self::draw(&ui, &map, false, fitted.x, fitted.y, scale, x, y, down);
+            let scene = map.rect("StaticScene");
+            if scene.w > 0. && scene.h > 0. {
+                let name = self.game.scene_display_name().to_owned();
+                if !name.is_empty() {
+                    let size = 12. * scale;
+                    let left = fitted.x + scene.x * scale;
+                    let top = fitted.y + scene.y * scale;
+                    let right = left + scene.w * scale;
+                    let bottom = top + scene.h * scale;
+                    let tx = ui.pixel_aligned_native(
+                        (left + right - ui.text_width_native(0, size, &name)) / 2.,
+                    );
+                    let ty = top
+                        + ui.pixel_aligned_native(
+                            (scene.h * scale - ui.text_line_height_native(0, size)) / 2.,
+                        );
+                    let colors = [
+                        map.color("StaticScene", 0),
+                        map.color("StaticScene", 1),
+                        map.color("StaticScene", 2),
+                        map.color("StaticScene", 3),
+                    ];
+                    let paint_ui = ui.clone();
+                    ui.clip_rect(
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        ui_action(move || {
+                            paint_ui.text_at_native(
+                                0, tx, ty, size, 0., 0., colors[0], colors[1], colors[2],
+                                colors[3], &name,
+                            )
+                        }),
+                    );
+                }
+            }
+            if Self::hit(
+                &mut state,
+                2002,
+                map.rect("BtnMinimap"),
+                x,
+                y,
+                press,
+                release,
+            ) {
+                event = 3;
+            }
+        }
+        if !down {
+            state.held = -1;
+        }
+        event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_game_hud_press_latch_requires_release_inside() {
+        let mut state = State::default();
+        let rect = Rect {
+            x: 10.,
+            y: 20.,
+            w: 30.,
+            h: 40.,
+        };
+        assert!(!Pal4GameHud::hit(
+            &mut state, 2000, rect, 15., 25., true, false
+        ));
+        assert_eq!(state.held, 2000);
+        assert!(!Pal4GameHud::hit(
+            &mut state, 2000, rect, 50., 25., false, true
+        ));
+        assert!(Pal4GameHud::hit(
+            &mut state, 2000, rect, 15., 25., false, true
+        ));
+    }
+}

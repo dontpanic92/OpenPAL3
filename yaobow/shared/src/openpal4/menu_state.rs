@@ -7,8 +7,16 @@ use std::{
 use crosscom::ComRc;
 
 use super::{
-    comdef::{IPal4MenuState, IPal4MenuStateImpl},
+    comdef::{IPal4ForgingMenu, IPal4GameHud, IPal4HelpWindow, IPal4ItemActions, IPal4MagicMenu, IPal4MenuShell, IPal4MenuState, IPal4MenuStateImpl, IPal4MissionMenu, IPal4SystemMenu},
+    forging_menu::Pal4ForgingMenu,
+    game_hud::Pal4GameHud,
     gameplay::{EquipmentType, GameplayCatalog},
+    help_window::Pal4HelpWindow,
+    item_actions::Pal4ItemActions,
+    magic_menu::Pal4MagicMenu,
+    menu_shell::Pal4MenuShell,
+    mission_menu::Pal4MissionMenu,
+    system_menu::Pal4SystemMenu,
     random::Pal4CrtRandom,
     session::Pal4Session,
 };
@@ -991,6 +999,55 @@ impl IPal4MenuStateImpl for Pal4MenuState {
 
     fn mark_help_tip_read(&self, id: i32) {
         self.session.borrow_mut().state_mut().mark_help_tip_read(id);
+    }
+    fn create_help_window(
+        &self,
+        input: ComRc<radiance_scripting::comdef::services::IInputService>,
+    ) -> ComRc<IPal4HelpWindow> {
+        Pal4HelpWindow::create(ComRc::from_self(self), input)
+    }
+
+    fn create_mission_menu(
+        &self,
+        input: ComRc<radiance_scripting::comdef::services::IInputService>,
+    ) -> ComRc<IPal4MissionMenu> {
+        Pal4MissionMenu::create(ComRc::from_self(self), input)
+    }
+
+    fn create_magic_menu(
+        &self,
+        input: ComRc<radiance_scripting::comdef::services::IInputService>,
+    ) -> ComRc<IPal4MagicMenu> {
+        Pal4MagicMenu::create(ComRc::from_self(self), input)
+    }
+
+    fn create_system_menu(
+        &self,
+        input: ComRc<radiance_scripting::comdef::services::IInputService>,
+    ) -> ComRc<IPal4SystemMenu> {
+        Pal4SystemMenu::create(ComRc::from_self(self), input)
+    }
+
+    fn create_item_actions(
+        &self,
+        input: ComRc<radiance_scripting::comdef::services::IInputService>,
+    ) -> ComRc<IPal4ItemActions> {
+        Pal4ItemActions::create(ComRc::from_self(self), input)
+    }
+
+    fn create_forging_menu(
+        &self,
+        input: ComRc<radiance_scripting::comdef::services::IInputService>,
+    ) -> ComRc<IPal4ForgingMenu> {
+        Pal4ForgingMenu::create(ComRc::from_self(self), input)
+    }
+
+    fn create_game_hud(&self) -> ComRc<IPal4GameHud> {
+        Pal4GameHud::create(ComRc::from_self(self))
+    }
+
+    fn create_menu_shell(&self) -> ComRc<IPal4MenuShell> {
+        Pal4MenuShell::create(ComRc::from_self(self))
     }
 
     fn gameplay_setting(&self, kind: i32) -> i32 {

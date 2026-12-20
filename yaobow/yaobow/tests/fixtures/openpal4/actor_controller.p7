@@ -1,4 +1,4 @@
-// Protosept implementation of `openpal4.IPal4ActorController`.
+// Legacy Protosept parity fixture for `openpal4.IPal4ActorController`.
 //
 // One controller drives the entire party: it is attached as a component
 // to a synthetic "party root" entity that parents the four player

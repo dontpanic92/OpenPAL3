@@ -1,21 +1,18 @@
 //! PAL4 launch service — phase-2 replacement for `Pal4LaunchContext`.
 //!
 //! App-lifetime singleton installed by `YaobowApplicationLoader` and
-//! injected directly into the PAL4 script factory. `create_director(path)`
+//! used by the native PAL4 factory. `create_director(path)`
 //! returns a fully-wired `IDirector` (= `OpenPAL4Director`) with:
 //!  * its AssetLoader bound to the per-launch vfs
 //!  * the agent bridge attached (if the loader pre-stocked one via
 //!    [`Pal4Service::set_agent_bridge`])
-//!  * the debug-overlay bundle attached (assembled here around the
-//!    script-built overlay from [`Pal4Service::set_script_factory`])
-//!  * the actor controller factory attached (the same script factory)
+//!  * the native debug overlay and loading overlay
+//!  * the native actor controller and in-game menu factory
 //!
 //! ## Ownership graph
 //!
-//! The independently wrapped `IPal4ScriptFactory` holds this service.
-//! Holding the factory forms a strong cycle (`Pal4Service` → script
-//! CCW → script box → `Pal4Service`); `on_unloading` calls
-//! [`Pal4Service::clear_script_factory`] to break it at teardown.
+//! The native factory retains a service handle for start-menu routing.
+//! `on_unloading` clears it to break that reference cycle at teardown.
 //!
 //! ## Agent server lifetime
 //!
@@ -38,8 +35,8 @@ use radiance::comdef::{IApplication, IApplicationExt, IDirector, IScene};
 #[cfg(feature = "agent")]
 use radiance::input::{InputEngine, SyntheticInputBridge};
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
-use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
 use radiance_scripting::services::ImguiTextureCache;
+use radiance_scripting::services::audio::AudioSource as ScriptAudioSource;
 
 use crate::loaders::cegui::layout as cegui_layout;
 use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
@@ -50,12 +47,14 @@ use crate::openpal4::comdef::{
     IOpenPAL4Director, IPal4LoadingOverlay, IPal4ScriptFactory, IPal4Service, IPal4ServiceImpl,
 };
 use crate::openpal4::director::{OpenPAL4Director, Pal4DebugBundle};
+use crate::openpal4::loading_overlay::{LAYOUT_PATH as LOADING_LAYOUT, Pal4LoadingOverlay};
 use crate::openpal4::modes::{
     self, Pal4ModeFactory, Pal4ModeIntent, Pal4ModeKind, Pal4ModeRegistry,
 };
-use crate::openpal4::pal4_debug::create_debug_session;
+use crate::openpal4::pal4_debug::{Pal4DebugOverlay, create_debug_session};
 use crate::openpal4::session::Pal4Session;
-use crate::openpal4::states::persistent_state::{Pal4PersistentState, PAL4_APP_NAME};
+use crate::openpal4::start_menu::Pal4StartMenuDirector;
+use crate::openpal4::states::persistent_state::{PAL4_APP_NAME, Pal4PersistentState};
 use common::store_ext::StoreExt2;
 
 /// PAL4 save namespace lives in
@@ -66,14 +65,8 @@ pub struct Pal4Service {
     app: ComRc<IApplication>,
     #[cfg(feature = "agent")]
     agent_bridge: RefCell<Option<Rc<Pal4AgentBridge>>>,
-    /// The script app's PAL4 factory (`make_actor_controller`,
-    /// `make_pal4_start_menu`, `make_pal4_debug_overlay`). Set after
-    /// construction by `YaobowApplicationLoader` (QI'd from the
-    /// reverse-wrapped app factory) because the script root itself
-    /// depends on the host context (which holds this service) existing
-    /// first. Cloned into each constructed story director for actor
-    /// controllers; called directly for the start menu + debug overlay.
-    script_factory: RefCell<Option<ComRc<IPal4ScriptFactory>>>,
+    /// Native PAL4 factory for the in-game menu and scene controller.
+    factory: RefCell<Option<ComRc<IPal4ScriptFactory>>>,
 
     /// App-lifetime `AssetLoader` for PAL4. Built lazily by
     /// `loader_for` on the first `create_director` (mounting the vfs and
@@ -122,12 +115,11 @@ pub struct Pal4Service {
     /// rebuild the story director without the agent supplying a path.
     launch_asset_path: RefCell<Option<String>>,
 
-    /// App-lifetime cache of the script-built loading overlay, shared
+    /// App-lifetime cache of the native loading overlay, shared
     /// across every `Pal4TransitionDirector` for the launch. Built
     /// (and **pre-warmed**) by [`prepare_loading_overlay`] the first
     /// time a story director or transition needs it. Pre-warming
-    /// matters because the overlay's `request` lazily calls
-    /// `open_layout("/gamedata/ui/layouts/loading.xml")` which uploads
+    /// matters because opening the layout uploads
     /// two imageset atlases (~3-4 s on first call); doing that
     /// up-front means the very first `Pal4TransitionDirector::activate`
     /// returns immediately and the loading layout paints on the next
@@ -151,7 +143,7 @@ impl Pal4Service {
             app,
             #[cfg(feature = "agent")]
             agent_bridge: RefCell::new(None),
-            script_factory: RefCell::new(None),
+            factory: RefCell::new(None),
             launch_loader: RefCell::new(None),
             texture_cache: RefCell::new(None),
             save_preview_uploader: RefCell::new(None),
@@ -208,35 +200,45 @@ impl Pal4Service {
         *slot = Some(bridge);
     }
 
-    /// Install the script app's PAL4 factory (QI'd from the
-    /// reverse-wrapped app root). Called by
-    /// `YaobowApplicationLoader::on_loading` after the script root is
-    /// installed. Used for the start menu, debug overlay, and actor
-    /// controllers.
-    pub fn set_script_factory(&self, factory: ComRc<IPal4ScriptFactory>) {
-        *self.script_factory.borrow_mut() = Some(factory);
+    /// Install the native factory for the in-game menu and scene controller.
+    pub fn set_factory(&self, factory: ComRc<IPal4ScriptFactory>) {
+        *self.factory.borrow_mut() = Some(factory);
     }
 
-    /// Drop the held script factory, breaking the
-    /// service↔host-context↔script-CCW reference cycle at teardown.
-    /// Called by `YaobowApplicationLoader::on_unloading`.
-    pub fn clear_script_factory(&self) {
-        *self.script_factory.borrow_mut() = None;
-        // Drop the cached overlay too — its script-side struct holds
-        // a `host_context` ComRc, which keeps the script CCW alive.
+    /// Drop the factory at teardown to release its service handle.
+    pub fn clear_factory(&self) {
+        *self.factory.borrow_mut() = None;
         *self.loading_overlay.borrow_mut() = None;
+    }
+
+    fn native_factory(&self) -> ComRc<IPal4ScriptFactory> {
+        let loader = self.launch_loader.borrow().clone();
+        let cache = self.texture_cache.borrow().clone();
+        let load = Rc::new(move |path: &str| {
+            let loader = loader.as_ref()?;
+            let cache = cache.as_ref()?.clone();
+            UiLayoutHandle::try_create(loader.vfs(), path, cache)
+        });
+        let service: ComRc<IPal4Service> = ComRc::from_self(self);
+        let app = self.app.clone();
+        let engine = app.engine();
+        let engine = engine.borrow();
+        let scenes = engine.scene_manager().clone();
+        let input = engine.input_engine();
+        drop(engine);
+        super::game_menu::Pal4NativeFactory::create(load, Rc::new(move |path| {
+            Pal4StartMenuDirector::create(service.clone(), app.clone(), scenes.clone(), input.clone(), path)
+        }))
     }
 
     /// App-lifetime, idempotent: build the loading overlay (one
     /// instance per launch) and pre-warm its layout so the first
     /// transition activates immediately. Returns the cached overlay
-    /// on every subsequent call. `None` when no script factory is
+    /// on every subsequent call. `None` when no texture cache is
     /// installed (e.g. headless test harness) — callers must then
     /// fall back to the synchronous `load_scene` path.
     ///
-    /// The pre-warm: `request("", "")` triggers the lazy
-    /// `open_layout("/gamedata/ui/layouts/loading.xml")` which
-    /// parses the layout and uploads two imageset atlases (~3-4 s
+    /// The pre-warm: `open_layout` parses the layout and uploads its atlases (~3-4 s
     /// of synchronous work on first call). Doing this once at
     /// menu-build time hides the cost behind the menu's own
     /// first-time asset loads (`MainWindow.xml`, `loadWindow.xml`),
@@ -248,10 +250,11 @@ impl Pal4Service {
         if let Some(overlay) = self.loading_overlay.borrow().clone() {
             return Some(overlay);
         }
-        let factory = self.script_factory.borrow().clone()?;
-        let overlay = factory.make_pal4_loading_overlay();
-        // Pre-warm: arm the state machine (triggers lazy
-        // `open_layout`), then cancel to leave it IDLE.
+        if self.texture_cache.borrow().is_none() {
+            return None;
+        }
+        let overlay = Pal4LoadingOverlay::create(self.open_layout(LOADING_LAYOUT));
+        // Leave the pre-warmed overlay IDLE.
         overlay.request("", "");
         overlay.cancel();
         *self.loading_overlay.borrow_mut() = Some(overlay.clone());
@@ -259,17 +262,15 @@ impl Pal4Service {
     }
 
     /// Assemble a fresh PAL4 debug bundle: a Rust-side debug session
-    /// (context + state) plus the script-built overlay against it.
-    /// Returns `None` when no script factory is installed.
-    fn build_debug_bundle(&self) -> Option<Pal4DebugBundle> {
-        let factory = self.script_factory.borrow().clone()?;
+    /// (context + state) plus the native overlay.
+    fn build_debug_bundle(&self) -> Pal4DebugBundle {
         let session = create_debug_session();
-        let overlay = factory.make_pal4_debug_overlay(session.context.clone());
-        Some(Pal4DebugBundle {
+        let overlay = Pal4DebugOverlay::create();
+        Pal4DebugBundle {
             overlay,
             overlay_ctx: session.context,
             debug_state: session.state,
-        })
+        }
     }
 
     /// Returns the app-lifetime PAL4 `AssetLoader`, mounting + caching
@@ -1131,50 +1132,24 @@ impl Pal4Service {
         }
     }
 
-    /// Build the scripted PAL4 start-menu director. Mounts the
-    /// per-launch asset loader first so the script-side menu can call
-    /// `host.pal4().open_layout("/gamedata/ui/...")`, then asks the
-    /// script project's `make_pal4_start_menu` hook to build it. Falls
-    /// back to a fresh story director when the scripted menu can't be
-    /// built (e.g. PAL4 assets missing at this path). Called by the
-    /// mode router for [`Pal4ModeIntent::StartMenu`].
+    /// Mount the per-launch loader and construct the native start menu.
+    /// Missing layouts are handled by the director itself.
     pub(crate) fn build_start_menu(&self, asset_path: &str) -> ComRc<IDirector> {
-        // Mount the per-launch asset loader now so the script-side
-        // menu can call `host.pal4().open_layout("/gamedata/ui/...")`.
         let _ = self.loader_for(asset_path);
 
-        let factory = self.script_factory.borrow().clone().expect(
-            "Pal4Service::build_start_menu called before the script factory was installed \
-             (or after it was cleared). YaobowApplicationLoader must call \
-             Pal4Service::set_script_factory after installing the script root.",
-        );
-
-        // Pre-warm the loading overlay alongside the menu's own
-        // first-time asset loads (MainWindow.xml / loadWindow.xml).
-        // Without this, the very first `Pal4TransitionDirector::activate`
-        // would block the game thread for ~3-4 s on the lazy
-        // `open_layout("/gamedata/ui/layouts/loading.xml")` and the
-        // user would see the menu frozen for that whole window
-        // before the loading layout finally appears.
         let _ = self.prepare_loading_overlay();
-
-        // The menu struct conforms to both `IUiLayer` and `IDirector`;
-        // the factory hands back the `IDirector` the scene manager
-        // expects (the engine auto-bridges its `IUiLayer` slot each
-        // frame). The CCW always backs `IDirector`, so QI is a
-        // formality kept for a defensive story-director fallback.
-        let menu = factory.make_pal4_start_menu(asset_path);
-        match menu.query_interface::<IDirector>() {
-            Some(director) => director,
-            None => {
-                log::warn!(
-                    "Pal4Service::build_start_menu: scripted start menu did not expose IDirector \
-                     for {}; falling back to story director",
-                    asset_path
-                );
-                ComRc::<IDirector>::from_object(self.build_story_director(asset_path))
-            }
-        }
+        let engine = self.app.engine();
+        let engine = engine.borrow();
+        let scenes = engine.scene_manager().clone();
+        let input = engine.input_engine();
+        drop(engine);
+        Pal4StartMenuDirector::create(
+            ComRc::from_self(self),
+            self.app.clone(),
+            scenes,
+            input,
+            asset_path,
+        )
     }
 
     /// Construct (but do not wrap) the full PAL4 story director: asset
@@ -1273,12 +1248,10 @@ impl Pal4Service {
             self.session_handle(),
         );
 
-        if let Some(bundle) = self.build_debug_bundle() {
-            director.set_debug_bundle(bundle);
-        }
-        if let Some(factory) = self.script_factory.borrow().clone() {
-            director.set_actor_controller_factory(factory.clone());
-        }
+        director.set_debug_bundle(self.build_debug_bundle());
+        let factory = self.native_factory();
+        self.set_factory(factory.clone());
+        director.set_actor_controller_factory(factory);
         let uploader = self.save_preview_uploader.borrow().clone();
         director.set_save_preview(rendering_engine.clone(), uploader);
         #[cfg(vulkan)]
@@ -1291,12 +1264,8 @@ impl Pal4Service {
                 catalog,
             ));
         }
-        // The loading overlay is built per-launch (it captures the
-        // host context for lazy `open_layout`) and pre-warmed once;
-        // every story director gets a clone of the same overlay.
-        // Silently degrade to the legacy synchronous `load_scene`
-        // flow when no script factory is installed (e.g. headless
-        // test harness).
+        // Every story director shares the pre-warmed overlay. Headless
+        // callers without a texture cache retain the synchronous fallback.
         if let Some(overlay) = self.prepare_loading_overlay() {
             director.set_loading_overlay(overlay);
         }

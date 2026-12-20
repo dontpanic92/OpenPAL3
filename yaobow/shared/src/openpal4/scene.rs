@@ -35,6 +35,7 @@ use super::{
     },
     game_context::Pal4GameContext,
     object_component::Pal4ObjectComponent,
+    party_controller::Pal4PartyController,
     random::Pal4CrtRandom,
     uv_anim::attach_uv_anim,
 };
@@ -907,7 +908,7 @@ impl Pal4SceneLoader {
 
         let game_context = Pal4GameContext::create(scene.clone());
 
-        let actor_controller = if let Some(factory) = self.actor_controller_factory.as_ref() {
+        let actor_controller = if self.actor_controller_factory.is_some() {
             let input_service = InputService::create(self.input.clone());
             let camera_ctrl = wrap_scene_camera(scene.clone());
             let ray_caster_wrapped = scene
@@ -920,25 +921,17 @@ impl Pal4SceneLoader {
                     .and_then(|c| c.query_interface::<IPal4ActorAnimationController>())
                     .expect("player must carry an IPal4ActorAnimationController component")
             });
-            let [e0, e1, e2, e3] = players.clone();
-            let [a0, a1, a2, a3] = anims;
-            let controller = factory.make_actor_controller(
+            let controller = Pal4PartyController::create(
                 game_context.clone(),
                 input_service.clone(),
-                e0,
-                e1,
-                e2,
-                e3,
-                a0,
-                a1,
-                a2,
-                a3,
+                players.clone(),
+                anims,
                 camera_ctrl.clone(),
                 ray_caster_wrapped.clone(),
             );
             let component = controller
                 .query_interface::<radiance::comdef::IComponent>()
-                .expect("scripted Pal4PartyController must QI to IComponent");
+                .expect("Pal4PartyController must QI to IComponent");
 
             // Party root entity owns the four players as children and
             // hosts the single controller component.

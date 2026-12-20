@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -19,10 +20,15 @@ pub struct SystemMenu(
     audio_focus: int, setting_focus: int, music_highlight: bool, sound_highlight: bool, audio_hover: int,
     audio_x: float, audio_y: float,
     waiting: bool, pub feedback: string,
+    backend: ?&openpal4.IPal4SystemMenu,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
         dialog: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout); self.dialog = native.make(dialog);
+        if layout != null {
+            self.backend = self.game.create_system_menu(self.input);
+            self.backend!.install(layout, dialog);
+        } else { self.backend = null; }
         let mut panels: array<&native.Sprite> = [];
         for part in Range(0, 2) {
             let prefix = if part == 0 { "wentikuang" } else { "wentikuangb" };
@@ -44,10 +50,15 @@ pub struct SystemMenu(
     }
     pub fn install_portable(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.portable = native.make(layout);
+        if layout != null {
+            if self.backend == null { self.backend = self.game.create_system_menu(self.input); }
+            self.backend!.install_portable(layout);
+        }
         self.portable_marker = native.capture(self.portable,"ImgSelectMask","jingquedianji0","huali");
         self.portable_rows.install(layout,"ImgSelectMask");
     }
     pub fn reset(self: &Self) {
+        if self.backend != null { self.backend!.reset(); return; }
         self.mode = 0; self.page = 0; self.selected = 0; self.first = 0; self.modal = -1;
         self.held = -1; self.dragging = -1; self.thumb_drag = false; self.drag_offset = 0.0;
         self.audio_focus = 0; self.setting_focus = -1; self.music_highlight = false; self.sound_highlight = false; self.audio_hover = -1;
@@ -73,6 +84,7 @@ pub struct SystemMenu(
         if index==0 { self.music_highlight=value; } else { self.sound_highlight=value; }
     }
     pub fn cancel(self: &Self) -> bool {
+        if self.backend != null { return self.backend!.cancel(); }
         if self.waiting { return true; }
         if self.dragging >= 0 {
             self.game.set_audio_volume(self.dragging == 0, self.drag_origin);
@@ -83,6 +95,7 @@ pub struct SystemMenu(
         false
     }
     pub fn captures_input(self: &Self) -> bool {
+        if self.backend != null { return self.backend!.captures_input(); }
         self.dragging >= 0 || self.modal >= 0 || self.waiting
     }
     fn change_page(self: &Self, direction: int) {
@@ -108,6 +121,7 @@ pub struct SystemMenu(
         self.held = -1;
     }
     pub fn tick(self: &Self) {
+        if self.backend != null { self.backend!.tick(); return; }
         if self.waiting {
             if !self.game.system_busy() {
                 self.waiting = false; self.feedback = self.game.system_message();
@@ -363,6 +377,10 @@ pub struct SystemMenu(
     }
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool) {
+        if self.backend != null {
+            self.backend!.paint(ui, ox, oy, scale, x, y, down, press, release);
+            return;
+        }
         let portable = self.game.portable_save_active();
         let art = if portable { self.portable } else { self.layout };
         let rows = if portable { self.portable_rows } else { self.rows };
@@ -545,7 +563,7 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
         [],[],&native.Sprite(0,0.0,0.0,0.0,0.0),&native.Sprite(0,0.0,0.0,0.0,0.0),
         &native.Sprite(0,0.0,0.0,0.0,0.0),
         &native.Sprite(0,0.0,0.0,0.0,0.0),
-        save_rows.make(),save_rows.make(),0,0,0,0,-1,-1,-1,0.0,false,0.0,0,-1,false,false,-1,0.0,0.0,false,"");
+        save_rows.make(),save_rows.make(),0,0,0,0,-1,-1,-1,0.0,false,0.0,0,-1,false,false,-1,0.0,0.0,false,"",null);
 }
 
 fn audio_thumb(slider: gui.Rect, value: float) -> gui.Rect {

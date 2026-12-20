@@ -13,6 +13,7 @@ use radiance::{
     utils::ray_casting::RayCaster,
 };
 use radiance_scripting::ScriptHost;
+#[path = "fixtures/mod.rs"] mod fixtures;
 use shared::openpal4::{
     comdef::{IPal4ActorAnimationController, IPal4ActorAnimationControllerImpl},
     game_context::Pal4GameContext,
@@ -70,7 +71,7 @@ fn actor_controller_p7_compiles() {
     let assets = radiance::asset::AssetManager::new();
     radiance_scripting::mount_engine_bindings(&assets);
     shared::mount_scripts(&assets);
-    yaobow_lib::script_source::mount_scripts(&assets);
+    assets.mount_local("/yaobow/openpal4", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/openpal4"));
 
     let host = ScriptHost::new();
     host.set_script_assets(assets);
@@ -81,7 +82,7 @@ fn actor_controller_p7_compiles() {
 #[test]
 fn control_lock_idles_only_current_leader_and_drops_residual_motion() {
     let host = ScriptHost::new();
-    host.set_script_assets(yaobow_lib::script_source::install_script_assets());
+    host.set_script_assets(fixtures::assets());
     host.load_source(
         r#"
         import radiance;

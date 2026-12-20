@@ -1,0 +1,456 @@
+use std::cell::Cell;
+
+use crosscom::ComRc;
+use radiance::comdef::{ICameraControl, IComponentImpl, IEntity, IRayCaster};
+use radiance_scripting::comdef::services::IInputService;
+
+use super::comdef::{
+    IPal4ActorAnimationController, IPal4ActorController, IPal4ActorControllerImpl, IPal4GameContext,
+};
+
+const KEY_A: i32 = 1;
+const KEY_D: i32 = 4;
+const KEY_E: i32 = 5;
+const KEY_Q: i32 = 17;
+const KEY_S: i32 = 19;
+const KEY_W: i32 = 23;
+const AXIS_LX: i32 = 0;
+const AXIS_LY: i32 = 1;
+const AXIS_RX: i32 = 2;
+const MOUSE_RIGHT: i32 = 1;
+const SPEED: f32 = 200.;
+const STEP_HEIGHT: f32 = 10.;
+const TRIGGER_HEIGHT: f32 = 10.;
+const CAMERA_ROTATE_SPEED: f32 = 1.5;
+const FIXED_CAMERA_YAW_SPEED: f32 = 200.;
+const DEADZONE: f32 = 0.1;
+const TURN_RATE: f32 = 14.;
+const ACCEL: f32 = 1200.;
+const DECEL: f32 = 1500.;
+const MOVE_EPSILON: f32 = 0.01;
+const TURN_PIVOT_DOT: f32 = 0.1;
+const MOUSE_YAW_SENS: f32 = 0.005;
+const MOUSE_PITCH_SENS: f32 = 1.;
+const WHEEL_DISTANCE_STEP: f32 = 30.;
+const MIN_DIST: f32 = 100.;
+const MAX_DIST: f32 = 800.;
+const MIN_HEIGHT: f32 = 50.;
+const MAX_HEIGHT: f32 = 600.;
+const ANIM_IDLE: i32 = 0;
+const ANIM_RUN: i32 = 2;
+const ANIM_CFG_LOOPING: i32 = 1;
+
+pub(crate) struct Pal4PartyController {
+    game: ComRc<IPal4GameContext>,
+    input: ComRc<IInputService>,
+    entities: [ComRc<IEntity>; 4],
+    animations: [ComRc<IPal4ActorAnimationController>; 4],
+    camera: ComRc<ICameraControl>,
+    ray: ComRc<IRayCaster>,
+    locked: Cell<bool>,
+    facing: Cell<[f32; 2]>,
+    facing_seeded: Cell<bool>,
+    speed: Cell<f32>,
+}
+
+ComObject_Pal4ActorController!(super::Pal4PartyController);
+
+impl Pal4PartyController {
+    pub fn create(
+        game: ComRc<IPal4GameContext>,
+        input: ComRc<IInputService>,
+        entities: [ComRc<IEntity>; 4],
+        animations: [ComRc<IPal4ActorAnimationController>; 4],
+        camera: ComRc<ICameraControl>,
+        ray: ComRc<IRayCaster>,
+    ) -> ComRc<IPal4ActorController> {
+        ComRc::from_object(Self {
+            game,
+            input,
+            entities,
+            animations,
+            camera,
+            ray,
+            locked: Cell::new(true),
+            facing: Cell::new([0., 1.]),
+            facing_seeded: Cell::new(false),
+            speed: Cell::new(0.),
+        })
+    }
+
+    fn leader(&self) -> Option<usize> {
+        let leader = self.game.current_leader();
+        (0..4).contains(&leader).then_some(leader as usize)
+    }
+
+    fn update_camera(&self, tx: f32, ty: f32, tz: f32, dt: f32) {
+        if !self.game.camera_follow_enabled() {
+            if self.input.key_down(KEY_Q) {
+                self.game
+                    .rotate_fixed_camera_yaw(FIXED_CAMERA_YAW_SPEED * dt);
+            } else if self.input.key_down(KEY_E) {
+                self.game
+                    .rotate_fixed_camera_yaw(-FIXED_CAMERA_YAW_SPEED * dt);
+            }
+            return;
+        }
+
+        let mut rotation = self.game.camera_orbit_rotation();
+        if self.input.key_down(KEY_Q) {
+            rotation += CAMERA_ROTATE_SPEED * dt;
+        }
+        if self.input.key_down(KEY_E) {
+            rotation -= CAMERA_ROTATE_SPEED * dt;
+        }
+        let raw_rx = self.input.axis(AXIS_RX);
+        if raw_rx > DEADZONE || raw_rx < -DEADZONE {
+            rotation -= CAMERA_ROTATE_SPEED * dt * raw_rx;
+        }
+        let dragging = self.input.mouse_button_down(MOUSE_RIGHT);
+        if dragging {
+            rotation -= self.input.mouse_delta_x() * MOUSE_YAW_SENS;
+        }
+        if rotation < 0. {
+            rotation += std::f32::consts::TAU;
+        }
+        if rotation > std::f32::consts::TAU {
+            rotation -= std::f32::consts::TAU;
+        }
+
+        let mut height = self.game.camera_orbit_height();
+        if dragging {
+            let dmy = self.input.mouse_delta_y();
+            if dmy != 0. {
+                height = (height + dmy * MOUSE_PITCH_SENS).clamp(MIN_HEIGHT, MAX_HEIGHT);
+            }
+        }
+        let mut distance = self.game.camera_orbit_distance();
+        let wheel = self.input.mouse_wheel();
+        if wheel != 0. {
+            distance = (distance - wheel * WHEEL_DISTANCE_STEP).clamp(MIN_DIST, MAX_DIST);
+        }
+        self.game.set_camera_orbit(rotation, height, distance);
+
+        let (sr, cr) = rotation.sin_cos();
+        let mut cam_x = distance * (cr + sr) + tx;
+        let mut cam_y = height + ty;
+        let mut cam_z = distance * (cr - sr) + tz;
+        if self.game.camera_collide_enabled() {
+            let oy = ty + 60.;
+            let rdx = cam_x - tx;
+            let rdy = cam_y - oy;
+            let rdz = cam_z - tz;
+            let ray_len = (rdx * rdx + rdy * rdy + rdz * rdz).sqrt();
+            if ray_len > 40. {
+                let inv_len = 1. / ray_len;
+                if let Some(hit) =
+                    self.ray
+                        .cast_ray(tx, oy, tz, rdx * inv_len, rdy * inv_len, rdz * inv_len)
+                {
+                    if hit > 0. && hit < ray_len {
+                        let clamped = (hit - 12.).max(40.);
+                        if clamped < ray_len {
+                            let scale = clamped * inv_len;
+                            cam_x = tx + rdx * scale;
+                            cam_y = oy + rdy * scale;
+                            cam_z = tz + rdz * scale;
+                        }
+                    }
+                }
+            }
+        }
+        self.camera.set_position(cam_x, cam_y, cam_z);
+        self.camera.look_at(tx, ty, tz);
+        self.game.set_camera_target(tx, ty, tz);
+    }
+}
+
+impl IComponentImpl for Pal4PartyController {
+    fn on_loading(&self) {}
+    fn on_unloading(&self) {}
+
+    fn on_updating(&self, dt: f32) {
+        if self.locked.get()
+            || self.game.menu_input_blocked()
+            || self.input.key_pressed(38)
+            || self.input.key_pressed(43)
+        {
+            return;
+        }
+        let Some(leader) = self.leader() else { return };
+        let entity = &self.entities[leader];
+        let anim = &self.animations[leader];
+        let cx = entity.position_x();
+        let cy = entity.position_y();
+        let cz = entity.position_z();
+
+        let mut lx = 0.;
+        let mut lz = 0.;
+        if self.input.key_down(KEY_W) {
+            lz -= 1.;
+        }
+        if self.input.key_down(KEY_S) {
+            lz += 1.;
+        }
+        if self.input.key_down(KEY_A) {
+            lx -= 1.;
+        }
+        if self.input.key_down(KEY_D) {
+            lx += 1.;
+        }
+        let raw_lx = self.input.axis(AXIS_LX);
+        if raw_lx > DEADZONE || raw_lx < -DEADZONE {
+            lx += raw_lx;
+        }
+        let raw_ly = self.input.axis(AXIS_LY);
+        if raw_ly > DEADZONE || raw_ly < -DEADZONE {
+            lz -= raw_ly;
+        }
+        let local_mag_sq = lx * lx + lz * lz;
+        if local_mag_sq > 0. {
+            let mag = local_mag_sq.sqrt();
+            lx /= mag;
+            lz /= mag;
+        }
+        let mut dx = self.camera.right_x() * lx + self.camera.forward_x() * lz;
+        let mut dz = self.camera.right_z() * lx + self.camera.forward_z() * lz;
+        let world_mag_sq = dx * dx + dz * dz;
+        if world_mag_sq > 0. {
+            let mag = world_mag_sq.sqrt();
+            dx /= mag;
+            dz /= mag;
+        }
+        let has_input = world_mag_sq > 0.;
+        let [mut fx, mut fz] = self.facing.get();
+        if has_input {
+            if !self.facing_seeded.get() {
+                fx = dx;
+                fz = dz;
+                self.facing_seeded.set(true);
+            } else {
+                let max_step = TURN_RATE * dt;
+                let (sin_step, cos_step) = max_step.sin_cos();
+                if fx * dx + fz * dz >= cos_step {
+                    fx = dx;
+                    fz = dz;
+                } else {
+                    let sign = if fx * dz - fz * dx >= 0. { 1. } else { -1. };
+                    let sa = sign * sin_step;
+                    let rfx = fx * cos_step - fz * sa;
+                    let rfz = fx * sa + fz * cos_step;
+                    let mag = (rfx * rfx + rfz * rfz).sqrt();
+                    if mag > 0. {
+                        fx = rfx / mag;
+                        fz = rfz / mag;
+                    }
+                }
+            }
+            self.facing.set([fx, fz]);
+        }
+        let mut forward_gate = 0.;
+        if has_input {
+            let align = fx * dx + fz * dz;
+            if align > TURN_PIVOT_DOT {
+                forward_gate = ((align - TURN_PIVOT_DOT) / (1. - TURN_PIVOT_DOT)).min(1.);
+            }
+        }
+        let mut speed = self.speed.get();
+        let target_speed = SPEED * forward_gate;
+        if speed < target_speed {
+            speed = (speed + ACCEL * dt).min(target_speed);
+        } else {
+            speed = (speed - DECEL * dt).max(target_speed);
+        }
+        self.speed.set(speed);
+        let moving = speed > MOVE_EPSILON;
+        let step = speed * dt;
+        let tx = cx + step * fx;
+        let ty = cy;
+        let tz = cz + step * fz;
+        self.game
+            .check_event_triggers(cx, cy + TRIGGER_HEIGHT, cz, tx - cx, ty - cy, tz - cz);
+        if moving {
+            if let Some(depth) = self.ray.cast_aa_ny(tx, ty + STEP_HEIGHT, tz) {
+                let new_y = ty + STEP_HEIGHT - depth;
+                entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
+                if anim.current_id() != ANIM_RUN {
+                    anim.play_by_id(ANIM_RUN, ANIM_CFG_LOOPING);
+                }
+            }
+        } else if anim.current_id() != ANIM_IDLE {
+            anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
+        }
+        self.update_camera(tx, ty, tz, dt);
+    }
+}
+
+impl IPal4ActorControllerImpl for Pal4PartyController {
+    fn lock_control(&self, lock: bool) {
+        self.locked.set(lock);
+        if lock {
+            self.speed.set(0.);
+            self.facing_seeded.set(false);
+            if let Some(leader) = self.leader() {
+                let anim = &self.animations[leader];
+                if anim.current_id() != ANIM_IDLE {
+                    anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+struct TestAnimation {
+    current: Cell<i32>,
+    plays: Cell<u32>,
+}
+
+#[cfg(test)]
+ComObject_Pal4ActorAnimationController!(super::TestAnimation);
+
+#[cfg(test)]
+impl IComponentImpl for TestAnimation {
+    fn on_loading(&self) {}
+    fn on_updating(&self, _: f32) {}
+    fn on_unloading(&self) {}
+}
+
+#[cfg(test)]
+impl radiance::comdef::IAnimationEventObserverImpl for TestAnimation {
+    fn on_animation_event(&self, _: &str) {}
+}
+
+#[cfg(test)]
+impl super::comdef::IPal4ActorAnimationControllerImpl for TestAnimation {
+    fn play_default(&self) {
+        self.current.set(0);
+    }
+    fn unhold(&self) {}
+    fn animation_completed(&self) -> bool {
+        true
+    }
+    fn play_by_id(&self, id: i32, _: i32) {
+        self.current.set(id);
+        self.plays.set(self.plays.get() + 1);
+    }
+    fn current_id(&self) -> i32 {
+        self.current.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use radiance::{
+        comdef::IComponent,
+        components::collision::WorldRayCaster,
+        input::{Axis, AxisState, InputEngine, Key, KeyState},
+        math::Vec3,
+        scene::{CoreEntity, CoreScene, wrap_scene_camera},
+        utils::ray_casting::RayCaster,
+    };
+    use radiance_scripting::services::InputService;
+
+    use super::super::game_context::Pal4GameContext;
+    use super::*;
+
+    struct Input;
+    impl InputEngine for Input {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    fn setup() -> (
+        ComRc<IPal4ActorController>,
+        [ComRc<IPal4ActorAnimationController>; 4],
+        [ComRc<IEntity>; 4],
+        ComRc<IPal4GameContext>,
+    ) {
+        let scene = CoreScene::create();
+        let game = Pal4GameContext::create(scene.clone());
+        let camera = wrap_scene_camera(scene);
+        let entities = std::array::from_fn(|_| CoreEntity::create("party".into(), true));
+        let animations: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|_| {
+            ComRc::from_object(TestAnimation {
+                current: Cell::new(2),
+                plays: Cell::new(0),
+            })
+        });
+        let mut floor = RayCaster::new();
+        floor.add_mesh(
+            vec![
+                Vec3::new(-100., 0., -100.),
+                Vec3::new(-100., 0., 100.),
+                Vec3::new(100., 0., 100.),
+                Vec3::new(100., 0., -100.),
+            ],
+            vec![0, 1, 2, 0, 2, 3],
+        );
+        let ray = WorldRayCaster::create(Rc::new(RefCell::new(floor)));
+        let input = radiance::input::SyntheticInputBridge::new(Rc::new(RefCell::new(Input)));
+        input.press_down(Key::W);
+        let controller = Pal4PartyController::create(
+            game.clone(),
+            InputService::create(Rc::new(RefCell::new(input))),
+            entities.clone(),
+            animations.clone(),
+            camera,
+            ray,
+        );
+        (controller, animations, entities, game)
+    }
+
+    #[test]
+    fn native_party_controller_lock_idles_only_the_leader() {
+        for leader in [0, 1, 2, 3, 4] {
+            let (controller, animations, entities, game) = setup();
+            game.inner::<Pal4GameContext>().set_current_leader(leader);
+            controller.inner::<Pal4PartyController>().speed.set(200.);
+            controller
+                .inner::<Pal4PartyController>()
+                .facing_seeded
+                .set(true);
+            controller.lock_control(true);
+            assert_eq!(controller.inner::<Pal4PartyController>().speed.get(), 0.);
+            assert!(
+                !controller
+                    .inner::<Pal4PartyController>()
+                    .facing_seeded
+                    .get()
+            );
+            for (index, animation) in animations.iter().enumerate() {
+                assert_eq!(
+                    animation.inner::<TestAnimation>().plays.get(),
+                    u32::from(index == leader)
+                );
+            }
+            controller
+                .query_interface::<IComponent>()
+                .unwrap()
+                .on_updating(0.1);
+            assert_eq!(entities[0].position_x(), 0.);
+        }
+    }
+
+    #[test]
+    fn native_party_controller_movement_ramps_for_the_active_leader() {
+        let (controller, animations, entities, game) = setup();
+        game.inner::<Pal4GameContext>().set_current_leader(1);
+        controller.lock_control(false);
+        let component = controller.query_interface::<IComponent>().unwrap();
+        component.on_updating(0.1);
+        assert_eq!(entities[0].position_z(), 0.);
+        assert!(entities[1].position_z() < 0.);
+        assert_eq!(animations[1].current_id(), ANIM_RUN);
+        assert_eq!(animations[0].current_id(), ANIM_RUN);
+        controller.lock_control(true);
+        assert_eq!(animations[1].current_id(), ANIM_IDLE);
+        assert_eq!(animations[0].current_id(), ANIM_RUN);
+    }
+}

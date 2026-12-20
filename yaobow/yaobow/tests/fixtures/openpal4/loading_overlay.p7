@@ -1,4 +1,4 @@
-// PAL4 loading overlay (protosept implementation of
+// Legacy PAL4 loading overlay parity fixture (protosept implementation of
 // `openpal4.IPal4LoadingOverlay`). Renders
 // `/gamedata/ui/layouts/loading.xml` while a scene transition is in
 // progress so the synchronous `Pal4Scene::load` is hidden behind a

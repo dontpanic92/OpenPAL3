@@ -1,0 +1,1772 @@
+use std::{cell::RefCell, rc::Rc};
+
+use crosscom::ComRc;
+use radiance::comdef::IUiHost;
+use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use super::{
+    comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
+    native_ui::{NativeLayout, Rect, Sprite},
+    ui_action::ui_action,
+};
+
+const TABS: [&str; 7] = [
+    "Role",
+    "Property",
+    "Equipment",
+    "Magic",
+    "Forging",
+    "Task",
+    "System",
+];
+const PROPERTY: [&str; 6] = [
+    "NewProp",
+    "PropCure",
+    "Attack",
+    "Auxiliary",
+    "PropMaterial",
+    "PropScenario",
+];
+const EQUIPMENT: [&str; 6] = [
+    "BtnEquipmentClass5",
+    "BtnEquipmentClass0",
+    "BtnEquipmentClass1",
+    "BtnEquipmentClass2",
+    "BtnEquipmentClass3",
+    "BtnEquipmentClass4",
+];
+const SLOTS: [&str; 6] = [
+    "ImageRoleEquip1",
+    "ImageRoleEquip4",
+    "ImageRoleEquip2",
+    "ImageRoleEquip3",
+    "ImageRoleEquip5",
+    "ImageRoleEquip6",
+];
+
+struct State {
+    role: i32,
+    category: i32,
+    selected: i32,
+    hovered: i32,
+    marked: i32,
+    detail: i32,
+    previous: i32,
+    held: i32,
+    mouse: bool,
+    guard: bool,
+    header: i32,
+    focus: i32,
+    highlight: i32,
+    portable: bool,
+    first: i32,
+    scroll: f32,
+    dragging: bool,
+    preview: i32,
+    clock: f32,
+    pointer: [f32; 2],
+    minimap: bool,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            role: 0,
+            category: -1,
+            selected: 0,
+            hovered: -1,
+            marked: 0,
+            detail: 0,
+            previous: -1,
+            held: -1,
+            mouse: false,
+            guard: true,
+            header: 0,
+            focus: -1,
+            highlight: -1,
+            portable: false,
+            first: 0,
+            scroll: 0.,
+            dragging: false,
+            preview: 0,
+            clock: 0.,
+            pointer: [-1., -1.],
+            minimap: true,
+        }
+    }
+}
+
+pub(crate) struct Pal4GameMenu {
+    game: ComRc<IPal4MenuState>,
+    input: ComRc<IInputService>,
+    layouts: [Option<ComRc<IUiLayoutHandle>>; 7],
+    hud: ComRc<super::comdef::IPal4GameHud>,
+    shell: ComRc<super::comdef::IPal4MenuShell>,
+    system: ComRc<super::comdef::IPal4SystemMenu>,
+    actions: ComRc<super::comdef::IPal4ItemActions>,
+    magic: ComRc<super::comdef::IPal4MagicMenu>,
+    forging: ComRc<super::comdef::IPal4ForgingMenu>,
+    mission: ComRc<super::comdef::IPal4MissionMenu>,
+    help: ComRc<super::comdef::IPal4HelpWindow>,
+    titles: Vec<Sprite>,
+    role_names: Vec<Sprite>,
+    state: RefCell<State>,
+}
+
+ComObject_Pal4GameMenu!(super::Pal4GameMenu);
+
+impl Pal4GameMenu {
+    pub fn create(
+        game: ComRc<IPal4MenuState>,
+        input: ComRc<IInputService>,
+        load: impl Fn(&str) -> Option<ComRc<IUiLayoutHandle>>,
+    ) -> ComRc<IPal4GameMenu> {
+        let layout = |name: &str| load(&format!("/gamedata/ui/layouts/{name}.xml"));
+        let layouts = [
+            layout("RoleStateWindow"),
+            layout("PropertyWindow"),
+            layout("EquipmentWindow"),
+            layout("portrait"),
+            layout("sysToolBar"),
+            layout("frameToolbar"),
+            layout("gameInfo"),
+        ];
+        let hud = game.create_game_hud();
+        hud.install(layouts[3].clone());
+        hud.install_minimap(layout("minimap"));
+        let shell = game.create_menu_shell();
+        shell.install(layouts[0].clone(), layouts[1].clone(), layouts[2].clone());
+        let system = game.create_system_menu(input.clone());
+        system.install(layout("SystemSetting"), layout("CommonDialog"));
+        system.install_portable(layout("savewindow"));
+        let actions = game.create_item_actions(input.clone());
+        actions.install(
+            layout("menuWindow"),
+            layout("RoleSelectorWindow"),
+            layout("CommonDialog"),
+        );
+        let magic = game.create_magic_menu(input.clone());
+        magic.install(layout("magicWindow"));
+        let forging = game.create_forging_menu(input.clone());
+        forging.install(layout("SmithWindow"), layout("CommonDialog"));
+        let mission = game.create_mission_menu(input.clone());
+        mission.install(layout("MissionWindow"));
+        let help = game.create_help_window(input.clone());
+        help.install(layout("HelpWindow"));
+        let properties = NativeLayout(layouts[1].clone());
+        let equipment = NativeLayout(layouts[2].clone());
+        let titles = [
+            "xinzenga",
+            "huifu",
+            "gongjiwupin",
+            "fuzhuwuping",
+            "cailiao",
+            "juqing",
+        ]
+        .iter()
+        .map(|image| properties.capture("PropertyText", "zi0", image))
+        .collect();
+        properties.image("PropertyClassImage", 0, "zi0", "wupin");
+        equipment.image("PropertyClassImage", 0, "zi0", "zhuangbei");
+        let role_names = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"]
+            .iter()
+            .map(|image| equipment.capture("StaticRoleName", "zi0", image))
+            .collect();
+        ComRc::from_object(Self {
+            game,
+            input,
+            layouts,
+            hud,
+            shell,
+            system,
+            actions,
+            magic,
+            forging,
+            mission,
+            help,
+            titles,
+            role_names,
+            state: RefCell::new(State::default()),
+        })
+    }
+
+    fn art(&self, index: usize) -> NativeLayout {
+        NativeLayout(self.layouts[index].clone())
+    }
+
+    fn hit(
+        &self,
+        state: &mut State,
+        key: i32,
+        rect: Rect,
+        enabled: bool,
+        x: f32,
+        y: f32,
+        press: bool,
+        release: bool,
+    ) -> bool {
+        let over = rect.contains(x, y);
+        if enabled && press && over {
+            state.held = key;
+        }
+        enabled && release && over && state.held == key
+    }
+
+    fn reset(&self, state: &mut State) {
+        self.actions.reset();
+        self.shell.reset_state(self.game.active_tab());
+        self.shell.clear_saved();
+        self.shell.clear_scroll();
+        if !self.game.member_present(state.role) {
+            self.next_role(state, 1);
+        }
+        state.category = -1;
+        state.selected = 0;
+        state.held = -1;
+        state.header = 0;
+        state.focus = -1;
+        state.highlight = -1;
+        state.hovered = if self.game.inventory_count(self.game.active_tab(), -1) > 0 {
+            0
+        } else {
+            -1
+        };
+        state.marked = 0;
+        state.detail = 0;
+        state.guard = true;
+        state.preview = 0;
+        state.first = 0;
+        state.scroll = 0.;
+        state.dragging = false;
+    }
+
+    fn sync(&self, state: &mut State) {
+        let tab = self.game.active_tab();
+        if tab == state.previous {
+            return;
+        }
+        let category = state.category;
+        let returning = state.portable && tab == 1;
+        let portable = tab == 6 && self.game.portable_save_active();
+        if portable {
+            self.actions.reset();
+            state.held = -1;
+            state.guard = true;
+            state.dragging = false;
+        } else {
+            self.reset(state);
+            if returning {
+                state.category = category;
+                state.hovered = if self.game.inventory_count(1, category) > 0 {
+                    0
+                } else {
+                    -1
+                };
+            }
+        }
+        state.portable = portable;
+        state.previous = tab;
+        match tab {
+            6 => self.system.reset(),
+            3 => self.magic.reset(),
+            4 => self.forging.reset(),
+            5 => self.mission.reset(),
+            _ => {}
+        }
+    }
+
+    fn next_role(&self, state: &mut State, direction: i32) {
+        let candidate = self.shell.next_role(state.role, direction);
+        if candidate == state.role {
+            return;
+        }
+        state.role = candidate;
+        state.hovered = -1;
+        state.header = 0;
+        state.focus = -1;
+        state.highlight = -1;
+        if self.game.active_tab() == 2 {
+            state.selected = 0;
+            state.hovered = if self.game.inventory_count(2, state.category) > 0 {
+                0
+            } else {
+                -1
+            };
+            state.marked = 0;
+            state.detail = 0;
+            state.first = 0;
+            state.scroll = 0.;
+            state.dragging = false;
+        }
+    }
+
+    fn ensure(&self, state: &mut State) {
+        if !self.game.member_present(state.role) {
+            self.next_role(state, 1);
+        }
+        let tab = self.game.active_tab();
+        let count = self.game.inventory_count(tab, state.category);
+        if self.actions.rebuild_list() {
+            self.actions.set_rebuild_list(false);
+            if self.actions.tab() == tab {
+                state.selected = 0;
+                state.hovered = if count > 0 { 0 } else { -1 };
+                state.marked = 0;
+                state.first = 0;
+                state.scroll = 0.;
+                state.dragging = false;
+                state.detail = self.actions.equipped_detail();
+                if state.detail > 0 {
+                    state.preview = 0;
+                }
+            }
+            self.actions.set_equipped_detail(0);
+        }
+        state.selected = self.shell.selection(state.selected, count);
+        state.hovered = self.shell.hover(state.hovered, count);
+        if state.marked > 0 && self.game.item_quantity(state.marked) <= 0 {
+            state.marked = 0;
+        }
+        state.scroll = state.scroll.clamp(0., self.shell.scroll_limit(tab, count));
+        state.first = self.shell.scroll_first(tab, count, state.scroll);
+    }
+
+    fn focus(&self, state: &mut State) {
+        state.focus = self.shell.equipment_focus(state.role);
+        state.highlight = state.focus;
+        if state.focus < 0 {
+            state.header = 0;
+        }
+    }
+
+    fn unequip(&self, state: &mut State, position: i32) {
+        if self.game.unequip(state.role, position) {
+            if state.hovered < 0 && self.game.inventory_count(2, state.category) > 0 {
+                state.hovered = 0;
+            }
+            state.selected = state.hovered.max(0);
+            state.marked = 0;
+            state.detail = 0;
+            state.preview = 0;
+            state.dragging = false;
+            self.ensure(state);
+        }
+    }
+
+    fn row(&self, state: &State, tab: i32, index: i32) -> i32 {
+        if tab == 2 {
+            return self.game.equipment_item(state.role, state.category, index);
+        }
+        if tab == 1 && self.game.portable_save_active() {
+            return self.shell.saved_item(index, state.first);
+        }
+        self.game.inventory_item(tab, state.category, index)
+    }
+
+    fn quantity(&self, id: i32) -> i32 {
+        if self.game.portable_save_active() {
+            self.shell.saved_quantity(id)
+        } else {
+            self.game.item_quantity(id)
+        }
+    }
+
+    fn capture(&self, state: &State) {
+        self.shell.capture_property_rows(
+            state.category,
+            state.first,
+            if state.hovered >= 0 {
+                state.hovered
+            } else {
+                state.selected
+            },
+        );
+    }
+
+    fn open_actions(&self, state: &State, tab: i32, id: i32, x: f32, y: f32) {
+        if tab == 1 {
+            self.capture(state);
+        }
+        self.actions.open(tab, state.role, id, x, y, state.category);
+    }
+
+    fn act(&self, state: &mut State) {
+        let tab = self.game.active_tab();
+        let id = self.row(state, tab, state.selected);
+        if tab == 1 {
+            self.capture(state);
+        }
+        let ok = if tab == 1 {
+            self.game
+                .use_item_in_category(state.role, id, state.category)
+        } else if tab == 2 {
+            self.game.equip(state.role, id)
+        } else {
+            false
+        };
+        if ok {
+            state.detail = 0;
+        }
+        if self.game.active_tab() == tab {
+            self.ensure(state);
+        }
+    }
+
+    fn label(&self, ui: &ComRc<IUiHost>, name: &str, text: &str, ox: f32, oy: f32, scale: f32) {
+        let art = self.art(6);
+        let r = art.rect(name);
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        let font = if art.property(name, "Font") == "systemBold" {
+            0
+        } else {
+            1
+        };
+        let alignment = art.property(name, "HorzFormatting");
+        let width = ui.text_width_native(font, 13., text);
+        let offset = if alignment == "RightAligned" {
+            (r.w - width).max(0.)
+        } else if alignment == "HorzCentred" {
+            ((r.w - width) / 2.).max(0.)
+        } else {
+            0.
+        };
+        let colors = [
+            art.color(name, 0),
+            art.color(name, 1),
+            art.color(name, 2),
+            art.color(name, 3),
+        ];
+        let paint_ui = ui.clone();
+        let text = text.to_owned();
+        ui.clip_rect(
+            ox + r.x * scale,
+            oy + r.y * scale,
+            ox + (r.x + r.w) * scale,
+            oy + (r.y + r.h) * scale,
+            ui_action(move || {
+                paint_ui.text_at_native(
+                    font,
+                    ox + (r.x + offset) * scale,
+                    oy + r.y * scale,
+                    13. * scale,
+                    0.,
+                    0.,
+                    colors[0],
+                    colors[1],
+                    colors[2],
+                    colors[3],
+                    &text,
+                )
+            }),
+        );
+    }
+
+    fn formatted(
+        &self,
+        ui: &ComRc<IUiHost>,
+        art: &NativeLayout,
+        name: &str,
+        text: &str,
+        spacing: f32,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        let r = art.rect(name);
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        let font = if art.property(name, "Font") == "systemBold" {
+            0
+        } else {
+            1
+        };
+        let paint_ui = ui.clone();
+        let text = text.to_owned();
+        ui.clip_rect(
+            ox + r.x * scale,
+            oy + r.y * scale,
+            ox + (r.x + r.w) * scale,
+            oy + (r.y + r.h) * scale,
+            ui_action(move || {
+                paint_ui.text_at_native_sc(
+                    font,
+                    ox + r.x * scale,
+                    oy + r.y * scale,
+                    13. * scale,
+                    r.w * scale,
+                    spacing * scale,
+                    0.,
+                    0.,
+                    0.,
+                    1.,
+                    &text,
+                )
+            }),
+        );
+    }
+
+    fn preview(
+        &self,
+        ui: &ComRc<IUiHost>,
+        state: &mut State,
+        art: &NativeLayout,
+        tab: i32,
+        id: i32,
+        x: f32,
+        y: f32,
+        press: bool,
+        down: bool,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        if id <= 0 {
+            state.preview = 0;
+            self.shell.reset_preview();
+            return;
+        }
+        let label = art.rect("PropertyClassImage");
+        let panel = art.rect(if tab == 1 {
+            "PropertyWindow"
+        } else {
+            "PanelList"
+        });
+        let bottom = if tab == 1 {
+            self.art(4).rect("Role").y
+        } else {
+            art.rect("touxiang").y
+        };
+        let area = Rect {
+            x: label.x + label.w,
+            y: 0.,
+            w: panel.x - label.x - label.w,
+            h: bottom,
+        };
+        if area.w <= 0. || area.h <= 0. {
+            return;
+        }
+        state.preview = id;
+        self.shell.preview(
+            ui.clone(),
+            id,
+            ox,
+            oy,
+            scale,
+            x,
+            y,
+            press,
+            down,
+            state.clock,
+            area.x,
+            area.y,
+            area.w,
+            area.h,
+        );
+    }
+
+    fn paint_items(
+        &self,
+        ui: &ComRc<IUiHost>,
+        state: &mut State,
+        tab: i32,
+        x: f32,
+        y: f32,
+        press: bool,
+        release: bool,
+        down: bool,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        let art = if tab == 1 { self.art(1) } else { self.art(2) };
+        if tab == 2 {
+            for (i, slot) in SLOTS.iter().enumerate() {
+                if self.game.equipped_item(state.role, i as i32) <= 0 {
+                    continue;
+                }
+                let r = art.rect(slot);
+                if i != 0 && r.contains(x, y) {
+                    if x != state.pointer[0] || y != state.pointer[1] {
+                        state.highlight = -1;
+                    }
+                    if release && state.focus >= 0 {
+                        for index in 0..6 {
+                            if self
+                                .shell
+                                .equipment_position(self.shell.equipment_control(index))
+                                == i as i32
+                            {
+                                state.focus = index;
+                            }
+                        }
+                    }
+                }
+                if self.hit(state, 2600 + i as i32, r, i != 0, x, y, press, release) {
+                    self.unequip(state, i as i32);
+                }
+            }
+        }
+        let categories = if tab == 1 { &PROPERTY } else { &EQUIPMENT };
+        for (i, name) in categories.iter().enumerate() {
+            if self.hit(
+                state,
+                2200 + i as i32,
+                art.rect(name),
+                true,
+                x,
+                y,
+                press,
+                release,
+            ) {
+                state.header = 0;
+                state.focus = -1;
+                state.highlight = -1;
+                state.category = i as i32 - 1;
+                state.selected = 0;
+                state.first = 0;
+                state.scroll = 0.;
+                state.hovered = if self.game.inventory_count(tab, state.category) > 0 {
+                    0
+                } else {
+                    -1
+                };
+                state.marked = 0;
+                state.detail = 0;
+                state.dragging = false;
+            }
+        }
+        if tab == 1 {
+            if let Some(sprite) = self.titles.get((state.category + 1) as usize) {
+                sprite.draw(ui, art.rect("PropertyText"), ox, oy, scale);
+            }
+        } else {
+            if self.hit(
+                state,
+                2300,
+                art.rect("BtnLeftArrow"),
+                true,
+                x,
+                y,
+                press,
+                release,
+            ) {
+                self.next_role(state, -1);
+            }
+            if self.hit(
+                state,
+                2301,
+                art.rect("BtnRightArrow"),
+                true,
+                x,
+                y,
+                press,
+                release,
+            ) {
+                self.next_role(state, 1);
+            }
+            if let Some(sprite) = self.role_names.get(state.role as usize) {
+                if sprite.texture() != 0 {
+                    sprite.draw(ui, art.rect("StaticRoleName"), ox, oy, scale);
+                } else {
+                    self.formatted(
+                        ui,
+                        &art,
+                        "StaticRoleName",
+                        self.game.member_name(state.role),
+                        0.,
+                        ox,
+                        oy,
+                        scale,
+                    );
+                }
+            }
+        }
+        let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
+        let hit = Rect {
+            x: list.x + 2.,
+            y: list.y + 28.,
+            w: (list.w - 34.).max(0.),
+            h: (list.h - 26.).max(0.),
+        };
+        let body = Rect {
+            h: (list.h - 30.).max(0.),
+            ..hit
+        };
+        let first_width =
+            ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
+        let second_width =
+            ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.4 } else { 0.35 }) / scale;
+        let portable = self.game.portable_save_active();
+        let count = if portable {
+            self.shell.saved_count()
+        } else {
+            self.game.inventory_count(tab, state.category)
+        };
+        let page = if tab == 2 { 4 } else { 6 };
+        state.scroll = self.shell.scroll_input(
+            tab,
+            count,
+            state.scroll,
+            x,
+            y,
+            down,
+            press,
+            release,
+            ui.mouse_wheel(),
+        );
+        state.dragging = self.shell.scroll_dragging();
+        if !portable {
+            state.scroll = state.scroll.clamp(0., self.shell.scroll_limit(tab, count));
+            state.first = self.shell.scroll_first(tab, count, state.scroll);
+        }
+        let over = !state.dragging
+            && Rect {
+                x: list.x,
+                y: hit.y,
+                w: list.w - 32.,
+                h: hit.h,
+            }
+            .contains(x, y);
+        if press && over {
+            state.marked = 0;
+        }
+        if over && (x != state.pointer[0] || y != state.pointer[1]) {
+            let hovered = self.shell.row_at(tab, state.first, state.scroll, x, y);
+            if hovered >= 0 && self.row(state, tab, hovered) > 0 {
+                if state.hovered != hovered {
+                    state.detail = 0;
+                }
+                state.hovered = hovered;
+            }
+        }
+        let mut marked = -1;
+        for row in 0..page + 2 {
+            let index = state.first + row;
+            let id = self.row(state, tab, index);
+            if id <= 0 {
+                continue;
+            }
+            let bounds = Rect {
+                x: list.x,
+                y: hit.y + index as f32 * 27. - state.scroll,
+                w: list.w - 32.,
+                h: 27.,
+            };
+            if over && bounds.contains(x, y) && press {
+                state.marked = id;
+            }
+            if state.marked == id {
+                marked = index;
+            }
+        }
+        self.shell.paint_list(
+            ui.clone(),
+            tab,
+            ox,
+            oy,
+            scale,
+            x,
+            y,
+            down,
+            state.first,
+            state.scroll,
+            count,
+            page,
+            marked,
+            state.hovered,
+            state.dragging,
+        );
+        for row in 0..page + 2 {
+            let index = state.first + row;
+            let id = self.row(state, tab, index);
+            if id <= 0 {
+                continue;
+            }
+            let paint = Rect {
+                x: body.x,
+                y: body.y + index as f32 * 27. - state.scroll + 2.,
+                w: body.w,
+                h: 27.,
+            };
+            let bounds = Rect {
+                x: hit.x,
+                y: hit.y + index as f32 * 27. - state.scroll,
+                w: hit.w,
+                h: 27.,
+            };
+            let paint_ui = ui.clone();
+            let shell = self.shell.clone();
+            let quantity = if tab == 1 { self.quantity(id) } else { 0 };
+            let role = state.role;
+            ui.clip_rect(
+                ox + body.x * scale,
+                oy + body.y * scale,
+                ox + (body.x + body.w) * scale,
+                oy + (body.y + body.h) * scale,
+                ui_action(move || {
+                    shell.item_text(
+                        paint_ui.clone(),
+                        tab,
+                        role,
+                        id,
+                        quantity,
+                        ox,
+                        oy,
+                        scale,
+                        paint.x,
+                        paint.y,
+                        first_width,
+                        second_width,
+                    )
+                }),
+            );
+            if self.hit(
+                state,
+                2400 + row,
+                bounds,
+                !state.dragging && hit.contains(x, y),
+                x,
+                y,
+                press,
+                release,
+            ) {
+                state.selected = index;
+                if state.hovered != index {
+                    state.detail = 0;
+                }
+                state.hovered = index;
+                self.open_actions(state, tab, id, x, y);
+            }
+        }
+        let id = if portable {
+            self.shell.saved_detail()
+        } else {
+            self.row(
+                state,
+                tab,
+                if state.hovered >= 0 {
+                    state.hovered
+                } else {
+                    state.selected
+                },
+            )
+        };
+        let detail = if tab == 2 && state.detail > 0 {
+            state.detail
+        } else {
+            id
+        };
+        if detail > 0 {
+            self.formatted(
+                ui,
+                &art,
+                if tab == 1 {
+                    "PropertyDescription"
+                } else {
+                    "StaticDescription"
+                },
+                self.game.item_description(detail),
+                if tab == 1 { 10. } else { 9. },
+                ox,
+                oy,
+                scale,
+            );
+            let mut effect = self.game.item_effect(detail).to_owned();
+            if tab == 2 && state.detail > 0 {
+                for slot in 0..6 {
+                    if self.game.equipped_item(state.role, slot) == state.detail {
+                        effect = self.game.equipped_item_effect(state.role, slot).to_owned();
+                        break;
+                    }
+                }
+            }
+            self.formatted(
+                ui,
+                &art,
+                if tab == 1 {
+                    "PropertyProp"
+                } else {
+                    "StaticProperty"
+                },
+                &effect,
+                if tab == 1 { 10. } else { 9. },
+                ox,
+                oy,
+                scale,
+            );
+        }
+        if tab == 2 {
+            self.shell.equipment_stats(
+                ui.clone(),
+                state.role,
+                detail,
+                state.detail > 0,
+                ox,
+                oy,
+                scale,
+            );
+        }
+        let preview = if id > 0 {
+            id
+        } else if tab == 2 {
+            self.game.equipped_item(state.role, 0)
+        } else {
+            0
+        };
+        if !portable {
+            self.preview(
+                ui, state, &art, tab, preview, x, y, press, down, ox, oy, scale,
+            );
+        }
+    }
+}
+
+impl IPal4GameMenuImpl for Pal4GameMenu {
+    fn tick(&self) {
+        let mut state = self.state.borrow_mut();
+        self.sync(&mut state);
+        let tab = self.game.active_tab();
+        let route = self.shell.route(
+            self.input.clone(),
+            tab,
+            self.help.active(),
+            self.actions.active(),
+            self.forging.captures_input(),
+        );
+        match route {
+            1 => {
+                self.help.tick();
+                return;
+            }
+            2 => {
+                if self.actions.cancel() {
+                    state.guard = true;
+                }
+                return;
+            }
+            3 => {
+                self.forging.cancel();
+                return;
+            }
+            4 => {
+                if self.system.cancel() {
+                    return;
+                }
+                self.game.close();
+                self.sync(&mut state);
+                return;
+            }
+            5 => {
+                if tab >= 0 {
+                    self.game.close();
+                } else {
+                    self.game.open(0);
+                }
+                self.sync(&mut state);
+                return;
+            }
+            6 => {
+                state.minimap = !state.minimap;
+                return;
+            }
+            7 => {
+                self.system.tick();
+                return;
+            }
+            8 => {
+                let d = self.shell.role_direction(self.input.clone(), tab);
+                if d != 0 {
+                    self.next_role(&mut state, d);
+                }
+                self.magic.tick(state.role);
+                return;
+            }
+            9 => {
+                if !self.forging.captures_input() {
+                    let d = self.shell.role_direction(self.input.clone(), tab);
+                    if d != 0 {
+                        self.next_role(&mut state, d);
+                    }
+                }
+                self.forging.tick(state.role);
+                return;
+            }
+            10 => {
+                self.mission.tick();
+                return;
+            }
+            11 => {
+                state.previous = -1;
+                return;
+            }
+            12 => {
+                let t = self.shell.route_tab(self.input.clone());
+                if t >= 0 && self.game.open(t) {
+                    self.reset(&mut state);
+                    state.previous = t;
+                }
+                return;
+            }
+            13 => {
+                self.actions.tick();
+                return;
+            }
+            _ => {}
+        }
+        self.ensure(&mut state);
+        if tab == 2 {
+            if self.input.key_pressed(52) {
+                if state.focus >= 0 {
+                    state.focus = -1;
+                    state.highlight = -1;
+                } else {
+                    let header = state.header;
+                    self.focus(&mut state);
+                    if state.focus < 0 {
+                        state.header = header;
+                    }
+                    if state.focus >= 0 && state.header != 0 {
+                        state.header = -1;
+                    }
+                }
+                return;
+            }
+            if state.focus >= 0 {
+                if self.input.key_pressed(40) {
+                    let target = self.shell.equipment_move(state.role, state.focus, -1);
+                    if target >= 0 {
+                        state.focus = target;
+                        state.highlight = self.shell.equipment_control(target);
+                    }
+                    return;
+                }
+                if self.input.key_pressed(42) {
+                    let target = self.shell.equipment_move(state.role, state.focus, 1);
+                    if target >= 0 {
+                        state.focus = target;
+                        state.highlight = self.shell.equipment_control(target);
+                    }
+                    return;
+                }
+                if self.input.key_pressed(39) || self.input.key_pressed(41) {
+                    let target = state.focus + if self.input.key_pressed(39) { -3 } else { 3 };
+                    if (0..6).contains(&target) {
+                        let control = self.shell.equipment_control(target);
+                        if control > 0
+                            && self
+                                .game
+                                .equipped_item(state.role, self.shell.equipment_position(control))
+                                > 0
+                        {
+                            state.focus = target;
+                            state.highlight = control;
+                        }
+                    }
+                    return;
+                }
+                if self.input.key_pressed(51) {
+                    let position = self.shell.equipment_position(state.focus);
+                    self.unequip(&mut state, position);
+                    self.focus(&mut state);
+                    return;
+                }
+            }
+        }
+        if tab == 2 && self.game.inventory_count(tab, state.category) > 0 {
+            if state.header != 0 && state.focus < 0 {
+                if self.input.key_pressed(39) {
+                    self.next_role(&mut state, -1);
+                    state.header = 1;
+                    return;
+                }
+                if self.input.key_pressed(41) {
+                    self.next_role(&mut state, 1);
+                    state.header = 2;
+                    return;
+                }
+                if self.input.key_pressed(42) {
+                    state.header = 0;
+                    state.selected = 0;
+                    state.hovered = 0;
+                    state.detail = 0;
+                    state.preview = 0;
+                    return;
+                }
+                if self.input.key_pressed(40) || self.input.key_pressed(51) {
+                    return;
+                }
+            } else if self.input.key_pressed(40) && state.hovered == 0 {
+                state.header = 2;
+                return;
+            }
+        }
+        if tab == 2 && (self.input.key_pressed(39) || self.input.key_pressed(41)) {
+            return;
+        }
+        if (tab == 1 || tab == 2) && self.input.key_pressed(51) {
+            if state.hovered >= 0 {
+                let id = self.row(&state, tab, state.hovered);
+                if id > 0 {
+                    self.open_actions(&state, tab, id, 400., 100.);
+                }
+            }
+            return;
+        }
+        let target = self.shell.route_tab(self.input.clone());
+        if target >= 0 && self.game.open(target) {
+            self.reset(&mut state);
+            state.previous = target;
+        }
+        let direction = self
+            .shell
+            .role_direction(self.input.clone(), self.game.active_tab());
+        if direction != 0 {
+            self.next_role(&mut state, direction);
+        }
+        let browsing = [39, 40, 41, 42, 0, 44]
+            .iter()
+            .any(|&key| self.input.key_pressed(key));
+        if browsing && state.hovered >= 0 {
+            state.selected = state.hovered;
+        }
+        for key in [40, 42, 39, 41] {
+            if self.input.key_pressed(key) {
+                state.selected = self
+                    .shell
+                    .browse(self.game.active_tab(), state.selected, key);
+            }
+        }
+        self.ensure(&mut state);
+        if browsing {
+            if state.hovered != state.selected {
+                state.detail = 0;
+            }
+            state.hovered = state.selected;
+        }
+        if [39, 40, 41, 42]
+            .iter()
+            .any(|&key| self.input.key_pressed(key))
+        {
+            state.scroll =
+                self.shell
+                    .show_selection(self.game.active_tab(), state.selected, state.scroll);
+            self.ensure(&mut state);
+        }
+        if self.game.active_tab() > 0 && (self.input.key_pressed(0) || self.input.key_pressed(44)) {
+            self.act(&mut state);
+        }
+    }
+
+    fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
+        let tab = self.game.active_tab();
+        let help = self.help.active();
+        if tab < 0 && !self.game.available() && !help {
+            return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            state.clock += dt.max(0.);
+            let down = ui.mouse_down(0);
+            let press = down && !state.mouse && !state.guard;
+            let release = !down && state.mouse && !state.guard;
+            state.guard = false;
+            if tab < 0 && !help {
+                let event = self.hud.paint(
+                    ui.clone(),
+                    ui.mouse_pos_x(),
+                    ui.mouse_pos_y(),
+                    down,
+                    press,
+                    release,
+                    state.minimap,
+                );
+                if event == 1 && self.game.open(0) {
+                    state.role = self.game.leader();
+                    self.reset(&mut state);
+                }
+                if event == 2 {
+                    self.help.open(0);
+                }
+                if event == 3 {
+                    state.minimap = !state.minimap;
+                }
+                state.mouse = down;
+                if !down {
+                    state.held = -1;
+                }
+                return;
+            }
+        }
+        let paint_ui = ui.clone();
+        let menu = ComRc::<IPal4GameMenu>::from_self(self);
+        ui.with_font(
+            1,
+            ui_action(move || {
+                let inner = paint_ui.clone();
+                let menu = menu.clone();
+                paint_ui.window_fullscreen(
+                    "##pal4_game_menu",
+                    128,
+                    ui_action(move || menu.inner::<Pal4GameMenu>().paint(&inner)),
+                );
+            }),
+        );
+    }
+}
+
+impl Pal4GameMenu {
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        let mut state = self.state.borrow_mut();
+        let tab = self.game.active_tab();
+        let portable = self.game.portable_save_active();
+        if self.actions.active() && self.actions.tab() != tab {
+            self.actions.reset();
+        }
+        let (fitted, scale) = Rect::viewport(ui).fit(800., 600.);
+        if scale <= 0. {
+            return;
+        }
+        let ox = fitted.x;
+        let oy = fitted.y;
+        let x = (ui.mouse_pos_x() - ox) / scale;
+        let y = (ui.mouse_pos_y() - oy) / scale;
+        let down = ui.mouse_down(0);
+        let press = down && !state.mouse && !state.guard;
+        let release = !down && state.mouse && !state.guard;
+        state.guard = false;
+        if tab < 0 {
+            if self.help.active() {
+                self.help
+                    .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+            }
+        } else {
+            if tab != 6 {
+                self.ensure(&mut state);
+            }
+            ui.fill_rect(
+                0.,
+                0.,
+                ui.display_size_x() as f32,
+                ui.display_size_y() as f32,
+                0.,
+                0.,
+                0.,
+                0.55,
+            );
+            let blocked = self.help.active()
+                || self.actions.active()
+                || (tab == 4 && self.forging.captures_input())
+                || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
+            let toolbar_blocked = blocked || portable;
+            let ix = if toolbar_blocked { -1. } else { x };
+            if tab != 6 || portable {
+                if let Some(layout) = &self.layouts[6] {
+                    self.shell.draw_layout(
+                        ui.clone(),
+                        layout.clone(),
+                        6,
+                        state.role,
+                        state.category,
+                        state.header,
+                        state.focus,
+                        state.highlight,
+                        ox,
+                        oy,
+                        scale,
+                        ix,
+                        y,
+                        down && !toolbar_blocked,
+                        state.clock,
+                    );
+                }
+                if self.hit(
+                    &mut state,
+                    2004,
+                    self.art(6).rect("btnHelp"),
+                    !toolbar_blocked,
+                    x,
+                    y,
+                    press,
+                    release,
+                ) {
+                    self.help.open(match tab {
+                        0 => 2,
+                        1 => 3,
+                        2 => 4,
+                        3 => 5,
+                        4 => 9,
+                        5 => 6,
+                        _ => 0,
+                    });
+                }
+            }
+            if let Some(layout) = &self.layouts[5] {
+                self.shell.draw_layout(
+                    ui.clone(),
+                    layout.clone(),
+                    5,
+                    state.role,
+                    state.category,
+                    state.header,
+                    state.focus,
+                    state.highlight,
+                    ox,
+                    oy,
+                    scale,
+                    ix,
+                    y,
+                    down && !toolbar_blocked,
+                    state.clock,
+                );
+            }
+            if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
+                let index = if tab == 0 {
+                    0
+                } else if tab == 1 || portable {
+                    1
+                } else {
+                    2
+                };
+                if let Some(layout) = &self.layouts[index] {
+                    self.shell.draw_layout(
+                        ui.clone(),
+                        layout.clone(),
+                        if portable { 1 } else { tab },
+                        state.role,
+                        state.category,
+                        state.header,
+                        state.focus,
+                        state.highlight,
+                        ox,
+                        oy,
+                        scale,
+                        ix,
+                        y,
+                        down && !toolbar_blocked,
+                        state.clock,
+                    );
+                }
+            }
+            if tab != 2 {
+                if let Some(layout) = &self.layouts[4] {
+                    self.shell.draw_layout(
+                        ui.clone(),
+                        layout.clone(),
+                        4,
+                        state.role,
+                        state.category,
+                        state.header,
+                        state.focus,
+                        state.highlight,
+                        ox,
+                        oy,
+                        scale,
+                        ix,
+                        y,
+                        down && !toolbar_blocked,
+                        state.clock,
+                    );
+                }
+            }
+            if tab != 6 || portable {
+                self.label(
+                    ui,
+                    "staticMoney",
+                    &self.game.money().to_string(),
+                    ox,
+                    oy,
+                    scale,
+                );
+                self.label(
+                    ui,
+                    "staticTimeInfo",
+                    &play_time(self.game.play_seconds(false)),
+                    ox,
+                    oy,
+                    scale,
+                );
+                self.label(
+                    ui,
+                    "staticGameTimeInfo",
+                    &play_time(self.game.play_seconds(true)),
+                    ox,
+                    oy,
+                    scale,
+                );
+            }
+            if self.hit(
+                &mut state,
+                2001,
+                self.art(5).rect("btnClose"),
+                !toolbar_blocked,
+                x,
+                y,
+                press,
+                release,
+            ) {
+                self.game.close();
+                self.sync(&mut state);
+            }
+            for (t, name) in TABS.iter().enumerate() {
+                if !toolbar_blocked
+                    && self.hit(
+                        &mut state,
+                        2100 + t as i32,
+                        self.art(4).rect(name),
+                        self.game.tab_enabled(t as i32),
+                        x,
+                        y,
+                        press,
+                        release,
+                    )
+                    && self.game.open(t as i32)
+                {
+                    self.reset(&mut state);
+                }
+            }
+            match tab {
+                6 => {
+                    if portable {
+                        self.paint_items(
+                            ui, &mut state, 1, -1., -1., false, false, false, ox, oy, scale,
+                        );
+                    }
+                    self.system
+                        .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+                    self.sync(&mut state);
+                }
+                3 => {
+                    let d = self.magic.paint(
+                        ui.clone(),
+                        ox,
+                        oy,
+                        scale,
+                        x,
+                        y,
+                        down,
+                        press,
+                        release,
+                        state.role,
+                    );
+                    if d != 0 {
+                        self.next_role(&mut state, d);
+                    }
+                }
+                4 => {
+                    let d = self.forging.paint(
+                        ui.clone(),
+                        ox,
+                        oy,
+                        scale,
+                        x,
+                        y,
+                        down,
+                        press,
+                        release,
+                        state.role,
+                    );
+                    if d != 0 {
+                        self.next_role(&mut state, d);
+                    }
+                    let id = self.forging.preview_product_id();
+                    if id > 0 {
+                        let art = NativeLayout(self.art(2).0.clone());
+                        let r = art.rect("ListEquipment");
+                        self.shell.preview(
+                            ui.clone(),
+                            id,
+                            ox,
+                            oy,
+                            scale,
+                            x,
+                            y,
+                            press,
+                            down,
+                            state.clock,
+                            r.x,
+                            r.y,
+                            r.w,
+                            r.h,
+                        );
+                    } else {
+                        state.preview = 0;
+                    }
+                }
+                5 => self
+                    .mission
+                    .paint(ui.clone(), ox, oy, scale, x, y, down, press, release),
+                0 => {
+                    if self.shell.paint_status(
+                        ui.clone(),
+                        ox,
+                        oy,
+                        scale,
+                        if blocked { -1. } else { x },
+                        y,
+                        press && !blocked,
+                        release && !blocked,
+                    ) {
+                        state.role = self.game.leader();
+                    }
+                }
+                _ => self.paint_items(
+                    ui,
+                    &mut state,
+                    tab,
+                    if blocked { -1. } else { x },
+                    y,
+                    press && !blocked,
+                    release && !blocked,
+                    down && !blocked,
+                    ox,
+                    oy,
+                    scale,
+                ),
+            }
+            if tab == 2 {
+                if let Some(layout) = &self.layouts[4] {
+                    self.shell.draw_layout(
+                        ui.clone(),
+                        layout.clone(),
+                        4,
+                        state.role,
+                        state.category,
+                        state.header,
+                        state.focus,
+                        state.highlight,
+                        ox,
+                        oy,
+                        scale,
+                        ix,
+                        y,
+                        down && !toolbar_blocked,
+                        state.clock,
+                    );
+                }
+            }
+            if self.actions.active() {
+                self.actions.paint(
+                    ui.clone(),
+                    ox,
+                    oy,
+                    scale,
+                    x,
+                    y,
+                    down,
+                    press && blocked && !self.help.active(),
+                    release && blocked && !self.help.active(),
+                );
+            }
+            if self.help.active() {
+                self.help
+                    .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+            }
+        }
+        state.mouse = down;
+        state.pointer = [x, y];
+        if !down {
+            state.held = -1;
+        }
+    }
+}
+
+fn play_time(seconds: i32) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+pub(crate) struct Pal4NativeFactory {
+    load: Rc<dyn Fn(&str) -> Option<ComRc<IUiLayoutHandle>>>,
+    start: Rc<dyn Fn(&str) -> ComRc<radiance::comdef::IDirector>>,
+}
+
+ComObject_Pal4ScriptFactory!(super::Pal4NativeFactory);
+
+impl Pal4NativeFactory {
+    pub fn create(
+        load: Rc<dyn Fn(&str) -> Option<ComRc<IUiLayoutHandle>>>,
+        start: Rc<dyn Fn(&str) -> ComRc<radiance::comdef::IDirector>>,
+    ) -> ComRc<super::comdef::IPal4ScriptFactory> {
+        ComRc::from_object(Self { load, start })
+    }
+}
+
+impl super::comdef::IPal4ScriptFactoryImpl for Pal4NativeFactory {
+    fn make_actor_controller(
+        &self,
+        game: ComRc<super::comdef::IPal4GameContext>,
+        input: ComRc<IInputService>,
+        e0: ComRc<radiance::comdef::IEntity>,
+        e1: ComRc<radiance::comdef::IEntity>,
+        e2: ComRc<radiance::comdef::IEntity>,
+        e3: ComRc<radiance::comdef::IEntity>,
+        a0: ComRc<super::comdef::IPal4ActorAnimationController>,
+        a1: ComRc<super::comdef::IPal4ActorAnimationController>,
+        a2: ComRc<super::comdef::IPal4ActorAnimationController>,
+        a3: ComRc<super::comdef::IPal4ActorAnimationController>,
+        camera: ComRc<radiance::comdef::ICameraControl>,
+        ray: ComRc<radiance::comdef::IRayCaster>,
+    ) -> ComRc<super::comdef::IPal4ActorController> {
+        super::party_controller::Pal4PartyController::create(
+            game,
+            input,
+            [e0, e1, e2, e3],
+            [a0, a1, a2, a3],
+            camera,
+            ray,
+        )
+    }
+
+    fn make_pal4_start_menu(&self, path: &str) -> ComRc<radiance::comdef::IDirector> {
+        (self.start)(path)
+    }
+    fn make_pal4_debug_overlay(
+        &self,
+        _: ComRc<super::comdef::pal4_debug::IPal4DebugContext>,
+    ) -> ComRc<super::comdef::pal4_debug::IPal4DebugOverlay> {
+        super::pal4_debug::Pal4DebugOverlay::create()
+    }
+    fn make_pal4_loading_overlay(&self) -> ComRc<super::comdef::IPal4LoadingOverlay> {
+        super::loading_overlay::Pal4LoadingOverlay::create((self.load)(
+            super::loading_overlay::LAYOUT_PATH,
+        ))
+    }
+    fn make_pal4_game_menu(
+        &self,
+        game: ComRc<IPal4MenuState>,
+        input: ComRc<IInputService>,
+    ) -> ComRc<IPal4GameMenu> {
+        Pal4GameMenu::create(game, input, |name| (self.load)(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        gameplay::{CharacterStats, GameplayCatalog, LevelDefinition, RoleDefinition},
+        menu_state::Pal4MenuState,
+        session::Pal4Session,
+    };
+    use super::*;
+    use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge};
+    use radiance_scripting::services::InputService;
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+    struct NoInput;
+    impl InputEngine for NoInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    #[test]
+    fn native_game_menu_routes_keyboard_and_preserves_selection() {
+        let mut catalog = GameplayCatalog::default();
+        let stats = CharacterStats {
+            integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
+            ..Default::default()
+        };
+        for role in 0..4 {
+            catalog.roles.insert(
+                role,
+                RoleDefinition {
+                    id: role as i32 + 1001,
+                    name: format!("Role {role}"),
+                    model: String::new(),
+                    physical_atk_target: 0,
+                    physical_atk_range: 0,
+                    stats: stats.clone(),
+                },
+            );
+            catalog.levels.insert(
+                (role, 1),
+                LevelDefinition {
+                    experience: 54,
+                    stats: stats.clone(),
+                },
+            );
+        }
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session
+            .borrow_mut()
+            .install_catalog(Rc::new(catalog))
+            .unwrap();
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(NoInput),
+        ))));
+        let game = Pal4MenuState::create(session.clone());
+        game.inner::<Pal4MenuState>().set_available(true);
+        session.borrow().set_menu_host_available(true);
+        let menu = Pal4GameMenu::create(game, InputService::create(input.clone()), |_| None);
+        let panel = menu.inner::<Pal4GameMenu>();
+        assert_eq!(panel.state.borrow().selected, 0);
+        input.borrow().tap(Key::Escape);
+        menu.tick();
+        assert_eq!(session.borrow().menu_tab(), Some(0));
+        input.borrow().end_frame();
+        input.borrow().tap(Key::Escape);
+        menu.tick();
+        assert_eq!(session.borrow().menu_tab(), None);
+        assert_eq!(panel.state.borrow().selected, 0);
+    }
+
+    #[test]
+    fn native_game_menu_render_does_not_retain_state_borrow() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+        let mut catalog = GameplayCatalog::default();
+        let stats = CharacterStats {
+            integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
+            ..Default::default()
+        };
+        for role in 0..4 {
+            catalog.roles.insert(
+                role,
+                RoleDefinition {
+                    id: role as i32 + 1001,
+                    name: format!("Role {role}"),
+                    model: String::new(),
+                    physical_atk_target: 0,
+                    physical_atk_range: 0,
+                    stats: stats.clone(),
+                },
+            );
+            catalog.levels.insert(
+                (role, 1),
+                LevelDefinition {
+                    experience: 54,
+                    stats: stats.clone(),
+                },
+            );
+        }
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session
+            .borrow_mut()
+            .install_catalog(Rc::new(catalog))
+            .unwrap();
+        session.borrow().set_menu_host_available(true);
+        let game = Pal4MenuState::create(session.clone());
+        game.inner::<Pal4MenuState>().set_available(true);
+        let input = Rc::new(RefCell::new(NoInput));
+        let menu = Pal4GameMenu::create(game, InputService::create(input), |_| None);
+        assert!(session.borrow().request_menu(0, false));
+        let (recorder, ui) = RecordingUiHost::create();
+        menu.render(ui, 0.016);
+        assert!(
+            recorder
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::WindowFullscreen { .. }))
+        );
+        assert_eq!(menu.inner::<Pal4GameMenu>().state.borrow().selected, 0);
+    }
+}

@@ -398,7 +398,7 @@ impl OpenPAL4Director {
         }
     }
 
-    /// Install the protosept-authored debug overlay. Idempotent —
+    /// Install the native debug overlay. Idempotent —
     /// passing a new bundle replaces the previous one. Safe to call
     /// after construction but before the engine starts pumping
     /// `render`.
@@ -406,9 +406,9 @@ impl OpenPAL4Director {
         *self.debug.borrow_mut() = Some(bundle);
     }
 
-    /// Install the scripted `IPal4ActorController` factory template.
+    /// Install the native `IPal4ActorController` factory template.
     /// Threaded into each subsequent scene swap so freshly loaded
-    /// scenes attach the same scripted controller. Idempotent; the
+    /// scenes attach the same native controller. Idempotent; the
     /// last call wins.
     pub fn set_actor_controller_factory(&self, factory: ComRc<super::comdef::IPal4ScriptFactory>) {
         let (session, input, random, audio_mix) = {

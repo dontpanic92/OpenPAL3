@@ -131,8 +131,7 @@ impl IComponentImpl for YaobowApplicationLoader {
     fn on_loading(&self) {
         self.app.set_title("妖弓 - Project Yaobow");
 
-        // Bootstrap the script root. This also QIs the script's PAL4
-        // factory surface and installs it on `Pal4Service`.
+        // Bootstrap the optional launcher script root. PAL4 is native.
         let (factory, host_context) = install_script_factory(&self.app, self.config.clone());
         self.factory.replace(factory.clone());
         self.host_context.replace(Some(host_context.clone()));
@@ -188,21 +187,12 @@ impl IComponentImpl for YaobowApplicationLoader {
     }
 
     fn on_unloading(&self) {
-        // Break the strong reference cycle (PAL4/SWD5 service → script factory
-        // → script box → host context → PAL4/SWD5 service) at teardown, then
-        // drop the loader's own handles so the whole graph releases.
-        #[cfg(any(
-            feature = "pal4",
-            feature = "swd5",
-            feature = "swdhc",
-            feature = "swdcf"
-        ))]
+        #[cfg(feature = "pal4")]
         if let Some(host_context) = self.host_context.borrow().as_ref() {
-            #[cfg(feature = "pal4")]
             host_context
                 .pal4()
                 .inner::<shared::openpal4::service::Pal4Service>()
-                .clear_script_factory();
+                .clear_factory();
         }
         self.factory.replace(None);
         self.host_context.replace(None);

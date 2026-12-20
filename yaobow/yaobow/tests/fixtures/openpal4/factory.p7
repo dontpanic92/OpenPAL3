@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;

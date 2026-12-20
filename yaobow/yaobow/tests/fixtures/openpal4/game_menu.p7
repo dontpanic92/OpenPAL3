@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -194,6 +195,8 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     minimap_frame: array<&native.Sprite>,
     pub first: int, pub scroll_y: float,
     scroll_drag: bool, scroll_offset: float,
+    hud: ?&openpal4.IPal4GameHud,
+    shell: ?&openpal4.IPal4MenuShell,
 ) {
     pub fn install_system(self: &Self, layout: ?&scripting_services.IUiLayoutHandle,
         dialog: ?&scripting_services.IUiLayoutHandle) {
@@ -221,6 +224,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     pub fn install_minimap(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.minimap = native.make(layout);
+        if self.hud != null { self.hud!.install_minimap(layout); }
         self.minimap_role = -1;
         let mut frame: array<&native.Sprite> = [];
         for i in Range(0, 8) {
@@ -231,6 +235,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn reset_selection(self: &Self) {
         self.actions.reset();
+        if self.shell != null { self.shell!.reset_state(self.game.active_tab()); }
         if !self.game.member_present(self.role) { self.next_role(1); }
         self.category = -1; self.selected = 0; self.held = -1; self.header_arrow = 0;
         self.slot_focus = -1; self.slot_highlight = -1;
@@ -241,9 +246,38 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         self.preview_item = 0;
         self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
         self.saved_rows = []; self.saved_quantities = []; self.saved_count = 0; self.saved_detail = 0;
+        if self.shell != null { self.shell!.clear_saved(); self.shell!.clear_scroll(); }
     }
     pub fn tick(self: &Self) -> int {
         self.sync_tab();
+        if self.shell != null {
+            let tab = self.game.active_tab();
+            let route = self.shell!.route(self.input,tab,self.help.active,self.actions.active(),self.forging.captures_input());
+            if route == 1 { self.help.tick(); return 0; }
+            if route == 2 { if self.actions.cancel() { self.guard_click = true; } return 0; }
+            if route == 3 { self.forging.cancel(); return 0; }
+            if route == 4 { if self.system.cancel() { return 0; } if tab >= 0 { self.game.close(); } else { self.game.open(0); } self.sync_tab(); return 0; }
+            if route == 5 { if tab >= 0 { self.game.close(); } else { self.game.open(0); } self.sync_tab(); return 0; }
+            if route == 6 { self.minimap_visible = !self.minimap_visible; return 0; }
+            if route == 7 { self.system.tick(); return 0; }
+            if route == 8 || route == 9 || route == 10 {
+                if route == 8 || route == 9 {
+                    let direction = self.shell!.role_direction(self.input,tab);
+                    if direction != 0 { self.next_role(direction); }
+                }
+                if route == 8 { self.magic.tick(self.role); }
+                if route == 9 { self.forging.tick(self.role); }
+                if route == 10 { self.mission.tick(); }
+                return 0;
+            }
+            if route == 11 { self.previous_tab = -1; return 0; }
+            if route == 12 {
+                let target = self.shell!.route_tab(self.input);
+                if target >= 0 && self.game.open(target) { self.reset_selection(); self.previous_tab = target; }
+                return 0;
+            }
+            if route == 13 { self.actions.tick(); return 0; }
+        }
         if self.help.active {
             self.help.tick();
             return 0;
@@ -361,14 +395,24 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
             return 0;
         }
-        for i in Range(0, 6) {
-            if self.input.key_pressed(27 + i) {
-                if self.game.open(i) { self.reset_selection(); self.previous_tab = i; }
+        if self.shell != null {
+            let target = self.shell!.route_tab(self.input);
+            if target >= 0 && self.game.open(target) { self.reset_selection(); self.previous_tab = target; }
+        } else {
+            for i in Range(0, 6) {
+                if self.input.key_pressed(27 + i) {
+                    if self.game.open(i) { self.reset_selection(); self.previous_tab = i; }
+                }
             }
         }
         if self.game.active_tab() != 1 {
-            if self.input.key_pressed(17) { self.next_role(-1); }
-            if self.input.key_pressed(5) { self.next_role(1); }
+            if self.shell != null {
+                let direction = self.shell!.role_direction(self.input,self.game.active_tab());
+                if direction != 0 { self.next_role(direction); }
+            } else {
+                if self.input.key_pressed(17) { self.next_role(-1); }
+                if self.input.key_pressed(5) { self.next_role(1); }
+            }
         }
         let browsing = self.input.key_pressed(39) || self.input.key_pressed(40)
             || self.input.key_pressed(41) || self.input.key_pressed(42)
@@ -376,11 +420,21 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if browsing {
             if self.hovered >= 0 { self.selected = self.hovered; }
         }
-        if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
-        if self.input.key_pressed(42) { self.selected = self.selected + 1; }
+        if self.shell != null {
+            if self.input.key_pressed(40) { self.selected = self.shell!.browse(self.game.active_tab(),self.selected,40); }
+            if self.input.key_pressed(42) { self.selected = self.shell!.browse(self.game.active_tab(),self.selected,42); }
+        } else {
+            if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
+            if self.input.key_pressed(42) { self.selected = self.selected + 1; }
+        }
         let page_size = self.page_size();
-        if self.input.key_pressed(39) { self.selected = max(0, self.selected - page_size); }
-        if self.input.key_pressed(41) { self.selected = self.selected + page_size; }
+        if self.shell != null {
+            if self.input.key_pressed(39) { self.selected = self.shell!.browse(self.game.active_tab(),self.selected,39); }
+            if self.input.key_pressed(41) { self.selected = self.shell!.browse(self.game.active_tab(),self.selected,41); }
+        } else {
+            if self.input.key_pressed(39) { self.selected = max(0, self.selected - page_size); }
+            if self.input.key_pressed(41) { self.selected = self.selected + page_size; }
+        }
         self.ensure_selection();
         if browsing {
             if self.hovered != self.selected { self.detail_item = 0; }
@@ -415,6 +469,19 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn page_size(self: &Self) -> int { if self.game.active_tab() == 2 { 4 } else { 6 } }
     fn next_role(self: &Self, direction: int) {
+        if self.shell != null {
+            let candidate = self.shell!.next_role(self.role,direction);
+            if candidate == self.role { return; }
+            self.role = candidate; self.hovered = -1; self.header_arrow = 0;
+            self.slot_focus = -1; self.slot_highlight = -1;
+            if self.game.active_tab() == 2 {
+                self.selected = 0;
+                self.hovered = if self.game.inventory_count(2,self.category) > 0 { 0 } else { -1 };
+                self.marked_item = 0; self.detail_item = 0;
+                self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
+            }
+            return;
+        }
         let mut candidate = self.role;
         for i in Range(0, 4) {
             candidate = (candidate + direction + 4) % 4;
@@ -435,30 +502,44 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     fn ensure_selection(self: &Self) {
         if !self.game.member_present(self.role) { self.next_role(1); }
         let count = self.game.inventory_count(self.game.active_tab(), self.category);
-        if self.actions.rebuild_list {
-            self.actions.rebuild_list = false;
-            if self.actions.tab == self.game.active_tab() {
+        if self.actions.rebuild() {
+            self.actions.clear_rebuild();
+            if self.actions.tab_id() == self.game.active_tab() {
                 self.selected = 0; self.hovered = if count > 0 { 0 } else { -1 };
                 self.marked_item = 0;
                 self.first = 0; self.scroll_y = 0.0; self.scroll_drag = false;
                 // Native Equip restores row-zero preview but retains the equipped item's details.
-                self.detail_item = self.actions.equipped_detail;
+                self.detail_item = self.actions.equipped();
                 if self.detail_item > 0 {
                     self.preview_item = 0; self.dragging_preview = false;
                 }
             }
-            self.actions.equipped_detail = 0;
+            self.actions.clear_equipped();
         }
-        if self.selected >= count { self.selected = max(0, count - 1); }
-        if self.selected < 0 { self.selected = 0; }
-        if self.hovered >= count { self.hovered = -1; }
+        if self.shell != null {
+            self.selected = self.shell!.selection(self.selected,count);
+            self.hovered = self.shell!.hover(self.hovered,count);
+            self.shell!.set_state(2,self.selected);
+            self.shell!.set_state(3,self.hovered);
+        } else {
+            if self.selected >= count { self.selected = max(0, count - 1); }
+            if self.selected < 0 { self.selected = 0; }
+            if self.hovered >= count { self.hovered = -1; }
+        }
         if self.marked_item > 0 && self.game.item_quantity(self.marked_item) <= 0 { self.marked_item = 0; }
+        if self.shell != null { self.shell!.set_state(4,self.marked_item); self.shell!.set_state(5,self.detail_item); }
         self.clamp_scroll();
     }
     fn slot_enabled(self: &Self, control: int) -> bool {
         control > 0 && self.game.equipped_item(self.role,slot_position(control)) > 0
     }
     fn focus_equipment(self: &Self) {
+        if self.shell != null {
+            self.slot_focus = self.shell!.equipment_focus(self.role);
+            self.slot_highlight = self.slot_focus;
+            if self.slot_focus < 0 { self.header_arrow = 0; }
+            return;
+        }
         self.slot_focus = -1; self.slot_highlight = -1;
         for control in Range(0,6) {
             if self.slot_enabled(control) {
@@ -469,6 +550,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         self.header_arrow = 0;
     }
     fn move_equipment(self: &Self, direction: int) {
+        if self.shell != null {
+            let target = self.shell!.equipment_move(self.role,self.slot_focus,direction);
+            if target >= 0 { self.slot_focus = target; self.slot_highlight = self.shell!.equipment_control(target); }
+            return;
+        }
         let mut candidate = self.slot_focus;
         for i in Range(0,6) {
             candidate = (candidate+direction+6)%6;
@@ -494,6 +580,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn clamp_scroll(self: &Self) {
         let count = self.game.inventory_count(self.game.active_tab(),self.category);
+        if self.shell != null {
+            self.scroll_y = max(0.0,min(self.shell!.scroll_limit(self.game.active_tab(),count),self.scroll_y));
+            self.first = self.shell!.scroll_first(self.game.active_tab(),count,self.scroll_y);
+            return;
+        }
         self.scroll_y = max(0.0,min(list_limit(self.item_list(),count),self.scroll_y));
         let mut low = 0; let mut high = count;
         while low < high {
@@ -503,6 +594,11 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         self.first = low;
     }
     fn show_selection(self: &Self) {
+        if self.shell != null {
+            self.scroll_y = self.shell!.show_selection(self.game.active_tab(),self.selected,self.scroll_y);
+            self.clamp_scroll();
+            return;
+        }
         let top = (self.selected as float)*27.0;
         self.scroll_y = max(min(self.scroll_y,top),top+27.0-list_hit_area(self.item_list()).h);
         self.clamp_scroll();
@@ -518,6 +614,12 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn capture_property_rows(self: &Self) {
         // Native Property cells remain unchanged until SaveWindow actually hides.
+        if self.shell != null {
+            self.shell!.capture_property_rows(self.category,self.first,if self.hovered >= 0 { self.hovered } else { self.selected });
+            self.saved_count = self.shell!.saved_count();
+            self.saved_detail = self.shell!.saved_detail();
+            return;
+        }
         let mut rows: array<int> = []; let mut quantities: array<int> = [];
         self.saved_count = self.game.inventory_count(1,self.category);
         self.saved_detail = self.game.inventory_item(1,self.category,
@@ -535,6 +637,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     fn row_item(self: &Self, tab: int, index: int) -> int {
         if tab == 2 { return self.game.equipment_item(self.role,self.category,index); }
         if tab == 1 && self.game.portable_save_active() {
+            if self.shell != null { return self.shell!.saved_item(index,self.first); }
             let row = index-self.first;
             if row >= 0 && row < self.saved_rows.len() { return self.saved_rows[row]; }
             return 0;
@@ -543,6 +646,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn row_quantity(self: &Self, id: int) -> int {
         if self.game.portable_save_active() {
+            if self.shell != null { return self.shell!.saved_quantity(id); }
             for row in Range(0,self.saved_rows.len()) {
                 if self.saved_rows[row] == id { return self.saved_quantities[row]; }
             }
@@ -597,6 +701,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         x: float, y: float, down: bool) {
         if layout.handle == null { return; }
         let art = layout.handle!;
+        if self.shell != null {
+            self.shell!.draw_layout(c.ui,art,kind,self.role,self.category,self.header_arrow,self.slot_focus,self.slot_highlight,c.x,c.y,c.scale,x,y,down,self.clock);
+            return;
+        }
         art.set_animation_time(self.clock);
         let tab_names: array<string> = ["Role", "Property", "Equipment", "Magic", "Forging", "Task", "System"];
         for i in Range(0, art.draw_count()) {
@@ -718,7 +826,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     pub fn paint_at(self: &Self, ui: &radiance.IUiHost, mouse_x: float, mouse_y: float, down: bool) {
         let tab = self.game.active_tab();
         let portable = self.game.portable_save_active();
-        if self.actions.active() && self.actions.tab != tab { self.actions.reset(); }
+        if self.actions.active() && self.actions.tab_id() != tab { self.actions.reset(); }
         let viewport = gui.Rect(0.0, 0.0, ui.display_size_x() as float, ui.display_size_y() as float);
         let scale = min(viewport.w / 800.0, viewport.h / 600.0);
         let rect = gui.Rect((viewport.w - 800.0 * scale) / 2.0,
@@ -901,6 +1009,10 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if !down { self.held = -1; }
     }
     fn paint_status(self: &Self, c: &Canvas, x: float, y: float, press: bool, release: bool) {
+        if self.shell != null {
+            if self.shell!.paint_status(c.ui,c.x,c.y,c.scale,x,y,press,release) { self.role = self.game.leader(); }
+            return;
+        }
         for role in Range(0, 4) {
             if !self.game.member_present(role) { continue; }
             let s = number(role + 1);
@@ -990,13 +1102,18 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         let first_width = c.ui.pixel_aligned_native(list.w*c.scale*(if tab == 1 { 0.5 } else { 0.6 }))/c.scale;
         let second_width = c.ui.pixel_aligned_native(list.w*c.scale*(if tab == 1 { 0.4 } else { 0.35 }))/c.scale;
         let portable = self.game.portable_save_active();
-        let count = if portable { self.saved_count } else { self.game.inventory_count(tab, self.category) };
+        let count = if portable { if self.shell != null { self.shell!.saved_count() } else { self.saved_count } } else { self.game.inventory_count(tab, self.category) };
         let page_size = self.page_size();
         let rows = if tab == 1 { self.property_rows } else { self.equipment_rows };
         let track = list_track(list);
         let thumb = list_thumb(list,self.scroll_y,count);
         let limit = list_limit(list,count);
         let step = max(1.0,hit.h*0.1);
+        if self.shell != null {
+            self.scroll_y = self.shell!.scroll_input(tab,count,self.scroll_y,x,y,down,press,release,c.ui.mouse_wheel());
+            self.scroll_drag = self.shell!.scroll_dragging();
+            if !portable { self.clamp_scroll(); }
+        } else {
         if press && native.contains(thumb,x,y) && limit > 0.0 {
             self.scroll_drag = true; self.scroll_offset = y-thumb.y; self.held = -1;
         }
@@ -1022,11 +1139,21 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             self.scroll_y = self.scroll_y-wheel*step;
         }
         if !portable { self.clamp_scroll(); }
+        }
         let over_list = !self.scroll_drag && !self.dragging_preview
             && native.contains(gui.Rect(list.x,hit.y,list.w-32.0,hit.h),x,y);
         let selecting = press && over_list;
         if selecting { self.marked_item = 0; }
         let mut marked = -1;
+        if self.shell != null && over_list && (x != self.pointer_x || y != self.pointer_y) {
+            let hovered = self.shell!.row_at(tab,self.first,self.scroll_y,x,y);
+            if hovered >= 0 && self.row_item(tab,hovered) > 0 {
+                if self.hovered != hovered { self.detail_item = 0; }
+                self.hovered = hovered;
+                self.shell!.set_state(3,self.hovered);
+                self.shell!.set_state(5,self.detail_item);
+            }
+        }
         for row in Range(0,page_size+2) {
             let index = self.first+row;
             let id = self.row_item(tab,index);
@@ -1034,7 +1161,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             let bounds = gui.Rect(list.x,hit.y+(index as float)*27.0-self.scroll_y,list.w-32.0,27.0);
             if over_list && native.contains(bounds,x,y) {
                 // A stationary pointer must not undo keyboard browsing.
-                if x != self.pointer_x || y != self.pointer_y {
+                if self.shell == null && (x != self.pointer_x || y != self.pointer_y) {
                     if self.hovered != index { self.detail_item = 0; }
                     self.hovered = index;
                 }
@@ -1042,7 +1169,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
             if self.marked_item == id { marked = index; }
         }
-        rows.paint(c,list,first_width,second_width,self.first,self.scroll_y,count,page_size,marked,self.hovered,x,y,down,self.scroll_drag);
+        if self.shell != null {
+            self.shell!.paint_list(c.ui,tab,c.x,c.y,c.scale,x,y,down,self.first,self.scroll_y,count,page_size,marked,self.hovered,self.scroll_drag);
+        } else { rows.paint(c,list,first_width,second_width,self.first,self.scroll_y,count,page_size,marked,self.hovered,x,y,down,self.scroll_drag); }
         c.ui.clip_rect(c.x+body.x*c.scale,c.y+body.y*c.scale,
             c.x+(body.x+body.w)*c.scale,c.y+(body.y+body.h)*c.scale,() => {
         for row in Range(0, page_size+2) {
@@ -1055,8 +1184,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             let gray = if tab == 2 && (level <= 0 || self.game.member_value(self.role,0) < level) { 0.5 } else { 0.0 };
             let value = if tab == 1 { number(self.row_quantity(id)) }
                 else { if level > 0 { number(level) } else { "--" } };
-            c.list_cell(gui.Rect(paint_bounds.x,paint_bounds.y,first_width,paint_bounds.h),self.game.item_name(id),gray);
-            c.list_cell(gui.Rect(paint_bounds.x+first_width,paint_bounds.y,second_width,paint_bounds.h),value,gray);
+            if self.shell != null {
+                self.shell!.item_text(c.ui,tab,self.role,id,if tab == 1 { self.row_quantity(id) } else { 0 },
+                    c.x,c.y,c.scale,paint_bounds.x,paint_bounds.y,first_width,second_width);
+            } else {
+                c.list_cell(gui.Rect(paint_bounds.x,paint_bounds.y,first_width,paint_bounds.h),self.game.item_name(id),gray);
+                c.list_cell(gui.Rect(paint_bounds.x+first_width,paint_bounds.y,second_width,paint_bounds.h),value,gray);
+            }
             if self.hit(2400 + row, hit_bounds, !self.scroll_drag
                 && native.contains(hit,x,y), x, y, press, release) {
                 self.selected = index;
@@ -1067,7 +1201,7 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
             }
         }
         });
-        let id = if portable { self.saved_detail } else {
+        let id = if portable { if self.shell != null { self.shell!.saved_detail() } else { self.saved_detail } } else {
             self.row_item(tab,if self.hovered >= 0 { self.hovered } else { self.selected })
         };
         let detail = if tab == 2 && self.detail_item > 0 { self.detail_item } else { id };
@@ -1087,6 +1221,9 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                 eff, if tab == 1 { 10.0 } else { 9.0 });
         }
         if tab == 2 {
+            if self.shell != null {
+                self.shell!.equipment_stats(c.ui,self.role,detail,self.detail_item > 0,c.x,c.y,c.scale);
+            } else {
             let level = self.game.member_value(self.role,0);
             let required = self.game.equipment_level_limit(self.role,detail);
             let ineligible = detail > 0 && (required <= 0 || level < required);
@@ -1112,13 +1249,14 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
                     c.text(gui.Rect(r.x + 24.0, r.y + 4.0, r.w - 24.0, r.h - 4.0), self.game.item_name(equipped), 13.0);
                 }
             }
+            }
         }
         let preview = if id > 0 { id } else { if tab == 2 { self.game.equipped_item(self.role, 0) } else { 0 } };
         if !portable { self.paint_preview(c, layout, tab, preview, x, y, press, down); }
     }
     fn paint_preview(self: &Self, c: &Canvas, layout: &native.NativeLayout, tab: int,
         id: int, x: float, y: float, press: bool, down: bool) {
-        if id <= 0 { self.preview_item = 0; return; }
+        if id <= 0 { self.preview_item = 0; if self.shell != null { self.shell!.reset_preview(); } return; }
         let label = layout.rect("PropertyClassImage");
         let panel = layout.rect(if tab == 1 { "PropertyWindow" } else { "PanelList" });
         let bottom = if tab == 1 { self.toolbar.rect("Role").y } else { layout.rect("touxiang").y };
@@ -1127,8 +1265,13 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
     }
     fn paint_preview_rect(self: &Self, c: &Canvas, area: gui.Rect,
         id: int, x: float, y: float, press: bool, down: bool) {
-        if id <= 0 { self.preview_item = 0; return; }
+        if id <= 0 { self.preview_item = 0; if self.shell != null { self.shell!.reset_preview(); } return; }
         if area.w <= 0.0 || area.h <= 0.0 { return; }
+        if self.shell != null {
+            self.preview_item = id;
+            self.shell!.preview(c.ui,id,c.x,c.y,c.scale,x,y,press,down,self.clock,area.x,area.y,area.w,area.h);
+            return;
+        }
         if self.preview_item != id {
             self.preview_item = id; self.preview_yaw = -0.1745329252;
             self.preview_start = self.clock; self.dragging_preview = false;
@@ -1155,6 +1298,21 @@ pub struct[openpal4.IPal4GameMenu] GameMenu(
         if self.game.active_tab() < 0 && !self.game.available() && !self.help.active { return 0; }
         self.clock = self.clock + max(0.0, dt);
         if self.game.active_tab() < 0 && !self.help.active {
+            if self.hud != null {
+                let down = ui.mouse_down(0);
+                let press = down && !self.mouse_held && !self.guard_click;
+                let release = !down && self.mouse_held && !self.guard_click;
+                self.guard_click = false;
+                let event = self.hud!.paint(ui, ui.mouse_pos_x(), ui.mouse_pos_y(), down, press, release, self.minimap_visible);
+                if event == 1 {
+                    if self.game.open(0) { self.role = self.game.leader(); self.reset_selection(); }
+                }
+                if event == 2 { self.help.open(0); }
+                if event == 3 { self.minimap_visible = !self.minimap_visible; }
+                self.mouse_held = down;
+                if !down { self.held = -1; }
+                return 0;
+            }
             self.prepare_portrait();
             self.paint_at(ui, ui.mouse_pos_x(), ui.mouse_pos_y(), ui.mouse_down(0));
             return 0;
@@ -1209,13 +1367,19 @@ pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputSer
     }
     let roles: array<string> = ["tianhe1", "hanlinsha1", "liumenli1", "ziying1"];
     for i in Range(0, 4) { status_art.image("RolePanel" + number(i + 1), 0, "kuang0", roles[i]); }
+    let mut hud: ?&openpal4.IPal4GameHud = null;
+    if portrait != null { hud = game.create_game_hud(); }
+    if hud != null { hud!.install(portrait); }
+    let mut shell: ?&openpal4.IPal4MenuShell = null;
+    if status != null { shell = game.create_menu_shell(); }
+    if shell != null { shell!.install(status, properties, equipment); }
     return &GameMenu(game, input, status_art, property_art, equipment_art,
         native.make(portrait), native.make(null), true, native.make(toolbar), native.make(frame), native.make(info),
         system_menu.make(game, input),item_actions.make(game,input),magic_menu.make(game,input),
         forging_menu.make(game,input),mission_menu.make(game,input),help_window.make(game,input),
         native.bitmap_font(equipment_art,"Level_font"),
         0, -1, 0, -1, -1, false, true, 0, -1, -1, false, [], [], 0, 0, -1, -1, -1, -1, 0.0, -1.0, -1.0, -1, 0, 0, 0, 0.0, 0.0, false,
-        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,status_glows,status_names,[],0,0.0,false,0.0);
+        property_rows,equipment_rows,property_titles,equipment_portraits,equipment_role_names,status_glows,status_names,[],0,0.0,false,0.0,hud,shell);
 }
 
 fn help_category_for_tab(tab: int) -> int {

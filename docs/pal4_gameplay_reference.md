@@ -347,9 +347,12 @@ overwritten. This is a state/persistence check, not native UI parity.
 
 ## Phase-three gameplay menu
 
-The functional p7 menu is `yaobow\yaobow\scripts\openpal4\game_menu.p7`.
+The functional native Rust menu is `yaobow\shared\src\openpal4\game_menu.rs`.
 It reads and mutates the authoritative session through `IPal4MenuState`;
-there is no separate script-owned inventory or stat model. Escape opens/closes
+there is no separate script-owned inventory or stat model. The former authored
+Protosept menu is retained only as a parity fixture under
+`yaobow\yaobow\tests\fixtures\openpal4`; it is not shipped or loaded by the
+application. Escape opens/closes
 the menu during free movement. Inside the menu, 1/2/3 select status/items/
 equipment, Q/E change the equipment party member, arrows select items/change pages, and
 Space confirms a supported use/equip action. Mouse controls use press/release

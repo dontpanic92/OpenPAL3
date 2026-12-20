@@ -2,9 +2,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use radiance::comdef::{IApplication, IApplicationExt};
-#[cfg(any(feature = "launcher", feature = "pal4"))]
+use radiance::comdef::IApplication;
+#[cfg(feature = "launcher")]
+use radiance::comdef::IApplicationExt;
+#[cfg(feature = "launcher")]
 use radiance_scripting::HOST_CONTEXT_TYPE_TAG;
+#[cfg(feature = "launcher")]
 use radiance_scripting::ScriptHost;
 
 use crate::application::yaobow_host_context::YaobowHostContext;
@@ -37,35 +40,12 @@ pub fn install_script_factory(
     config: Rc<RefCell<shared::config::YaobowConfig>>,
 ) -> (Option<ComRc<IYaobowScriptApp>>, Rc<YaobowHostContext>) {
     let services = YaobowHostContext::create(app.clone(), config);
-    let host = ScriptHost::install(&app.engine().borrow());
-    host.load_artifact(YAOBOW_P7BC)
-        .expect("yaobow script artifact must load");
-
-    #[cfg(feature = "pal4")]
-    {
-        let context = host
-            .foreign_object(HOST_CONTEXT_TYPE_TAG, services.host.clone())
-            .expect("host context must box");
-        let service = host
-            .foreign_object("shared.openpal4.comdef.IPal4Service", services.pal4())
-            .expect("PAL4 service must box");
-        let data = host
-            .call_module_returning_data("yaobow.openpal4.factory", "init", vec![context, service])
-            .expect("PAL4 script factory must initialize");
-        let factory = shared::script_bridges::openpal4::wrap_pal4_script_factory(
-            &host.runtime_handle(),
-            data,
-        )
-        .expect("PAL4 script factory must wrap");
-        services
-            .pal4()
-            .inner::<shared::openpal4::service::Pal4Service>()
-            .set_script_factory(factory);
-    }
-
     let factory: Option<ComRc<IYaobowScriptApp>> = None;
     #[cfg(feature = "launcher")]
     let factory = {
+        let host = ScriptHost::install(&app.engine().borrow());
+        host.load_artifact(YAOBOW_P7BC)
+            .expect("yaobow script artifact must load");
         let context = host
             .foreign_object(HOST_CONTEXT_TYPE_TAG, services.host.clone())
             .expect("host context must box");

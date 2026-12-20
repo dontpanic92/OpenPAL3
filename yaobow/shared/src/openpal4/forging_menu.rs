@@ -1,0 +1,1321 @@
+use std::cell::RefCell;
+
+use crosscom::ComRc;
+use radiance::comdef::IUiHost;
+use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use super::{
+    comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
+    native_ui::{NativeLayout, Rect, Sprite},
+    ui_action::ui_action,
+};
+
+const IMAGES: [&str; 22] = [
+    "xian",
+    "MultiListSelectionBrush",
+    "xuanzhekuang",
+    "tiao",
+    "fangjiao",
+    "fangjiao1",
+    "fangjiao2",
+    "fangjiaob",
+    "fangjiaob1",
+    "fangjiaob2",
+    "hk1",
+    "hk2",
+    "hk3",
+    "hkl1",
+    "hkl2",
+    "hkl3",
+    "xian2",
+    "mingcheng",
+    "leibie",
+    "dengji",
+    "xuyaoqianli",
+    "xuyaolingxu",
+];
+const MODES: [&str; 3] = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
+
+struct State {
+    mode: i32,
+    selected: i32,
+    equip: i32,
+    scroll: f32,
+    hovered_rx: i32,
+    hovered_eq: i32,
+    held: i32,
+    pending: i32,
+    feedback: String,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            selected: 0,
+            equip: 0,
+            scroll: 0.,
+            hovered_rx: -1,
+            hovered_eq: -1,
+            held: -1,
+            pending: 0,
+            feedback: String::new(),
+        }
+    }
+}
+
+pub(crate) struct Pal4ForgingMenu {
+    game: ComRc<IPal4MenuState>,
+    input: ComRc<IInputService>,
+    layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    dialog: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    sprites: RefCell<Vec<Sprite>>,
+    state: RefCell<State>,
+}
+
+ComObject_Pal4ForgingMenu!(super::Pal4ForgingMenu);
+
+impl Pal4ForgingMenu {
+    pub fn create(
+        game: ComRc<IPal4MenuState>,
+        input: ComRc<IInputService>,
+    ) -> ComRc<IPal4ForgingMenu> {
+        ComRc::from_object(Self {
+            game,
+            input,
+            layout: RefCell::new(None),
+            dialog: RefCell::new(None),
+            sprites: RefCell::new(Vec::new()),
+            state: RefCell::new(State::default()),
+        })
+    }
+
+    fn art(&self) -> NativeLayout {
+        NativeLayout(self.layout.borrow().clone())
+    }
+    fn dialog_art(&self) -> NativeLayout {
+        NativeLayout(self.dialog.borrow().clone())
+    }
+
+    fn product(&self, state: &State) -> i32 {
+        if state.mode != 0 {
+            return 0;
+        }
+        let count = self.game.prescription_count(0);
+        if count <= 0 || state.selected < 0 || state.selected >= count {
+            return 0;
+        }
+        let id = self.game.prescription_id(0, state.selected);
+        if id <= 0 {
+            0
+        } else {
+            self.game.prescription_product(id)
+        }
+    }
+
+    fn activate(&self, state: &mut State, role: i32, id: i32) {
+        if state.mode == 0 {
+            self.game.forge(id);
+        } else if state.mode == 1 {
+            state.pending = id;
+        } else {
+            self.game.apply_smith(role, state.equip, id);
+        }
+    }
+
+    fn cancel_state(state: &mut State) -> bool {
+        if state.pending == 0 && state.feedback.is_empty() {
+            return false;
+        }
+        state.pending = 0;
+        state.feedback.clear();
+        state.held = -1;
+        true
+    }
+
+    fn confirm(&self, state: &mut State, role: i32) {
+        let id = state.pending;
+        Self::cancel_state(state);
+        if id > 0 && !self.game.apply_smith(role, state.equip, id) {
+            state.feedback = "锻造失败。".into();
+        }
+    }
+
+    fn hit(
+        state: &mut State,
+        key: i32,
+        rect: Rect,
+        enabled: bool,
+        x: f32,
+        y: f32,
+        press: bool,
+        release: bool,
+    ) -> bool {
+        if !enabled {
+            return false;
+        }
+        if press && rect.contains(x, y) {
+            state.held = key;
+        }
+        release && state.held == key && rect.contains(x, y)
+    }
+
+    fn visible(&self, id: i32, mode: i32, has_eq_caption: bool) -> bool {
+        let Some(layout) = self.layout.borrow().clone() else {
+            return true;
+        };
+        let name = layout.window_name(id);
+        if ["ImgDisusedMask", "StaticImageSystemBar", "anniu"].contains(&name) {
+            return false;
+        }
+        if mode == 0 && ["ButtonLeft", "ButtonRight", "StaticEquipmentCaption"].contains(&name) {
+            return false;
+        }
+        if mode > 0 && name == "StaticEquipmentCaption" && !has_eq_caption {
+            return false;
+        }
+        true
+    }
+
+    fn draw_layout(
+        &self,
+        ui: &ComRc<IUiHost>,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+        can_act: bool,
+        has_eq_caption: bool,
+        mode: i32,
+    ) {
+        let art = self.art();
+        let Some(layout) = &art.0 else { return };
+        for i in 0..layout.draw_count() {
+            let id = layout.draw_window_id(i);
+            if !self.visible(id, mode, has_eq_caption) {
+                continue;
+            }
+            let name = layout.window_name(id);
+            let mut enabled = true;
+            let mut selected = false;
+            if let Some(m) = MODES.iter().position(|button| *button == name) {
+                enabled = self.game.smith_mode_granted(m as i32);
+                selected = mode == m as i32;
+            }
+            if name == "anniu1" {
+                enabled = can_act;
+            }
+            let rect = art.window_rect(id);
+            let over = enabled && rect.contains(x, y) && layout.draw_is_interactive(i);
+            let image = if !enabled {
+                3
+            } else if selected {
+                4
+            } else if over {
+                if down { 2 } else { 1 }
+            } else {
+                0
+            };
+            art.draw_sprite(i, image).draw(ui, rect, ox, oy, scale);
+        }
+    }
+
+    fn clamp(&self, state: &mut State) {
+        let list = self.art().rect("ListPrescription");
+        let page = (list.h - 26.).max(1.);
+        let limit = (self.game.prescription_count(state.mode) as f32 * 27. - page).max(0.);
+        state.scroll = state.scroll.clamp(0., limit);
+    }
+
+    fn formatted(
+        &self,
+        ui: &ComRc<IUiHost>,
+        name: &str,
+        value: &str,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        let rect = self.art().rect(name);
+        if rect.w <= 0. || rect.h <= 0. {
+            return;
+        }
+        let value = value.to_owned();
+        let paint_ui = ui.clone();
+        ui.clip_rect(
+            ox + rect.x * scale,
+            oy + rect.y * scale,
+            ox + (rect.x + rect.w) * scale,
+            oy + (rect.y + rect.h) * scale,
+            ui_action(move || {
+                paint_ui.text_at_native_sc(
+                    1,
+                    ox + rect.x * scale,
+                    oy + rect.y * scale,
+                    13. * scale,
+                    rect.w * scale,
+                    10. * scale,
+                    0.,
+                    0.,
+                    0.,
+                    1.,
+                    &value,
+                )
+            }),
+        );
+    }
+
+    fn header(
+        &self,
+        ui: &ComRc<IUiHost>,
+        list: Rect,
+        widths: [f32; 3],
+        labels: [usize; 3],
+        label_widths: [f32; 3],
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        let sprites = self.sprites.borrow();
+        if sprites.len() < 22 {
+            return;
+        }
+        let header = Rect {
+            x: list.x + 2.,
+            y: list.y + 2.,
+            w: (list.w - 36.).max(0.),
+            h: 22.,
+        };
+        if header.w <= 0. {
+            return;
+        }
+        let mut x = header.x;
+        for i in 0..3 {
+            let w = widths[i] * list.w;
+            if widths[i] <= 0. {
+                continue;
+            }
+            sprites[16].draw(
+                ui,
+                Rect {
+                    x: x + w - 2.,
+                    y: header.y,
+                    w: 2.,
+                    h: header.h,
+                },
+                ox,
+                oy,
+                scale,
+            );
+            sprites[labels[i]].draw(
+                ui,
+                Rect {
+                    x: x + (w - label_widths[i] - 5.) * 0.5,
+                    y: header.y + 2.5,
+                    w: label_widths[i],
+                    h: 17.,
+                },
+                ox,
+                oy,
+                scale,
+            );
+            x += w;
+        }
+        sprites[0].draw(
+            ui,
+            Rect {
+                x: list.x + 2.,
+                y: list.y + 24.,
+                w: (list.w - 34.).max(0.),
+                h: 4.,
+            },
+            ox,
+            oy,
+            scale,
+        );
+    }
+
+    fn dividers(
+        ui: &ComRc<IUiHost>,
+        sprites: &[Sprite],
+        list: Rect,
+        body: Rect,
+        widths: [f32; 3],
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        if sprites.len() < 17 {
+            return;
+        }
+        let mut x = body.x;
+        for width in widths {
+            if width <= 0. {
+                continue;
+            }
+            x += width * list.w;
+            sprites[16].draw(
+                ui,
+                Rect {
+                    x: x - 2.,
+                    y: body.y,
+                    w: 2.,
+                    h: body.h,
+                },
+                ox,
+                oy,
+                scale,
+            );
+        }
+    }
+
+    fn scrollbar(
+        &self,
+        ui: &ComRc<IUiHost>,
+        list: Rect,
+        content: f32,
+        scroll: f32,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+    ) {
+        let sprites = self.sprites.borrow();
+        if sprites.len() < 16 {
+            return;
+        }
+        let bar_x = list.x + list.w - 34.;
+        let up = Rect {
+            x: bar_x,
+            y: list.y,
+            w: 34.,
+            h: 29.,
+        };
+        let dn = Rect {
+            x: bar_x,
+            y: list.y + list.h - 29.,
+            w: 34.,
+            h: 29.,
+        };
+        let track = Rect {
+            x: bar_x + 15.,
+            y: list.y + 29.,
+            w: 5.,
+            h: (list.h - 58.).max(0.),
+        };
+        sprites[3].draw(ui, track, ox, oy, scale);
+        sprites[if up.contains(x, y) {
+            if down { 6 } else { 5 }
+        } else {
+            4
+        }]
+        .draw(ui, up, ox, oy, scale);
+        sprites[if dn.contains(x, y) {
+            if down { 9 } else { 8 }
+        } else {
+            7
+        }]
+        .draw(ui, dn, ox, oy, scale);
+        let page = (list.h - 26.).max(1.);
+        let limit = (content - page).max(0.);
+        if limit <= 0. || track.h < 22. {
+            return;
+        }
+        let h = 22_f32.max(track.h.min(track.h * page / page.max(content)));
+        let thumb = Rect {
+            x: bar_x + 11.,
+            y: track.y + (track.h - h) * scroll / limit,
+            w: 12.,
+            h,
+        };
+        let base = if thumb.contains(x, y) { 13 } else { 10 };
+        sprites[base].draw(ui, Rect { h: 11., ..thumb }, ox, oy, scale);
+        let mid = (thumb.h - 22.).max(0.);
+        if mid > 0. {
+            sprites[base + 1].draw(
+                ui,
+                Rect {
+                    y: thumb.y + 11.,
+                    h: mid,
+                    ..thumb
+                },
+                ox,
+                oy,
+                scale,
+            );
+        }
+        sprites[base + 2].draw(
+            ui,
+            Rect {
+                y: thumb.y + thumb.h - 11.,
+                h: 11.,
+                ..thumb
+            },
+            ox,
+            oy,
+            scale,
+        );
+    }
+
+    fn dialog(
+        &self,
+        ui: &ComRc<IUiHost>,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+        press: bool,
+        release: bool,
+        role: i32,
+        state: &mut State,
+    ) {
+        let dx = 263.5;
+        let dy = 230.;
+        let left = ox + dx * scale;
+        let top = oy + dy * scale;
+        ui.fill_rect(
+            ox,
+            oy,
+            ox + 800. * scale,
+            oy + 524. * scale,
+            0.,
+            0.,
+            0.,
+            0.35,
+        );
+        ui.fill_rect(
+            left,
+            top,
+            left + 273. * scale,
+            top + 107. * scale,
+            0.1,
+            0.07,
+            0.05,
+            0.96,
+        );
+        let message = if state.pending == 0 {
+            state.feedback.clone()
+        } else if self.game.prescription_need_potential(state.pending)
+            > self.game.equipped_potential_remaining(role, state.equip)
+        {
+            "灵蕴不足，锻造可能失败。确定继续？".into()
+        } else {
+            "确定要锻造？".into()
+        };
+        ui.text_at_native(
+            0,
+            left + 22. * scale,
+            top + 18. * scale,
+            13. * scale,
+            232. * scale,
+            0.,
+            1.,
+            1.,
+            1.,
+            1.,
+            &message,
+        );
+        let yes = if state.pending == 0 { "BtOk" } else { "BtYes" };
+        let art = self.dialog_art();
+        if let Some(handle) = &art.0 {
+            for i in 0..handle.draw_count() {
+                let id = handle.draw_window_id(i);
+                let name = handle.window_name(id);
+                if name != yes && !(state.pending != 0 && name == "BtNo") {
+                    continue;
+                }
+                art.draw_sprite(i, 0)
+                    .draw(ui, art.window_rect(id), left, top, scale);
+            }
+        }
+        if Self::hit(
+            state,
+            6500,
+            art.rect(yes),
+            true,
+            x - dx,
+            y - dy,
+            press,
+            release,
+        ) {
+            self.confirm(state, role);
+        } else if Self::hit(
+            state,
+            6501,
+            art.rect("BtNo"),
+            state.pending != 0,
+            x - dx,
+            y - dy,
+            press,
+            release,
+        ) {
+            Self::cancel_state(state);
+        }
+        if !down {
+            state.held = -1;
+        }
+    }
+
+    fn paint_tab(
+        &self,
+        ui: &ComRc<IUiHost>,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+        press: bool,
+        release: bool,
+        role: i32,
+        state: &mut State,
+    ) -> i32 {
+        let mut role_delta = 0;
+        let art = self.art();
+        let count = self.game.prescription_count(state.mode);
+        if state.selected >= count {
+            state.selected = (count - 1).max(0);
+        }
+        let selected = if count > 0 {
+            self.game.prescription_id(state.mode, state.selected)
+        } else {
+            0
+        };
+        let can_act = selected > 0
+            && if state.mode == 0 {
+                self.game.can_forge(selected)
+            } else {
+                self.game.can_apply_smith(role, state.equip, selected)
+            };
+        art.image(
+            "StaticPrescriptionCaption",
+            0,
+            "zi0",
+            match state.mode {
+                0 => "rongzhutupu",
+                1 => "duanyetupu",
+                _ => "zhulingtupu",
+            },
+        );
+        let mut has_eq_caption = false;
+        if state.mode > 0 {
+            let eq = self.game.equipped_item(role, state.equip);
+            if eq > 0 {
+                let kind = self.game.equipment_kind(eq);
+                let image = match kind {
+                    0 => "jian",
+                    1 => "shuangjian",
+                    2 => "qing",
+                    3 => "toubufanju",
+                    4 => "shengtifangju",
+                    5 => "zhubufangju",
+                    _ => "peidaia",
+                };
+                art.image("StaticEquipmentCaption", 0, "zi0", image);
+                has_eq_caption = true;
+            }
+        }
+        self.draw_layout(
+            ui,
+            ox,
+            oy,
+            scale,
+            x,
+            y,
+            down,
+            can_act,
+            has_eq_caption,
+            state.mode,
+        );
+        if state.mode == 0 && selected > 0 {
+            let prod = self.game.prescription_product(selected);
+            if prod > 0 {
+                let cap = art.rect("StaticEquipmentCaption");
+                if cap.w > 0. && cap.h > 0. {
+                    ui.text_at_native(
+                        1,
+                        ox + cap.x * scale,
+                        oy + (cap.y + 4.) * scale,
+                        13. * scale,
+                        cap.w * scale,
+                        0.,
+                        0.,
+                        0.,
+                        0.,
+                        1.,
+                        self.game.item_name(prod),
+                    );
+                }
+            }
+        }
+        if state.mode > 0 {
+            if Self::hit(
+                state,
+                6050,
+                art.rect("ButtonLeft"),
+                true,
+                x,
+                y,
+                press,
+                release,
+            ) {
+                role_delta = -1;
+            }
+            if Self::hit(
+                state,
+                6051,
+                art.rect("ButtonRight"),
+                true,
+                x,
+                y,
+                press,
+                release,
+            ) {
+                role_delta = 1;
+            }
+        }
+        for (m, button) in MODES.iter().enumerate() {
+            if Self::hit(
+                state,
+                6100 + m as i32,
+                art.rect(button),
+                self.game.smith_mode_granted(m as i32),
+                x,
+                y,
+                press,
+                release,
+            ) {
+                state.mode = m as i32;
+                state.selected = 0;
+                state.scroll = 0.;
+                state.hovered_rx = -1;
+                state.hovered_eq = -1;
+            }
+        }
+        let eq_list = art.rect("ListEquipment");
+        if state.mode > 0 {
+            self.header(
+                ui,
+                eq_list,
+                [0.50, 0.395, 0.],
+                [17, 19, 0],
+                [37., 37., 0.],
+                ox,
+                oy,
+                scale,
+            );
+            let body = Rect {
+                x: eq_list.x + 2.,
+                y: eq_list.y + 28.,
+                w: (eq_list.w - 34.).max(0.),
+                h: (eq_list.h - 30.).max(0.),
+            };
+            if body.w > 0. && body.h > 0. {
+                state.hovered_eq = -1;
+                for slot in 0..6 {
+                    let id = self.game.equipped_item(role, slot);
+                    if id <= 0 {
+                        continue;
+                    }
+                    let row = Rect {
+                        x: body.x,
+                        y: body.y + slot as f32 * 27.,
+                        w: body.w,
+                        h: 27.,
+                    };
+                    if body.contains(x, y) && row.contains(x, y) {
+                        state.hovered_eq = slot;
+                    }
+                    if Self::hit(
+                        state,
+                        6400 + slot,
+                        row,
+                        body.contains(x, y),
+                        x,
+                        y,
+                        press,
+                        release,
+                    ) {
+                        state.equip = slot;
+                    }
+                }
+                let paint_ui = ui.clone();
+                let game = self.game.clone();
+                let sprites = self.sprites.borrow().clone();
+                let (selected, hovered) = (state.equip, state.hovered_eq);
+                ui.clip_rect(
+                    ox + body.x * scale,
+                    oy + body.y * scale,
+                    ox + (body.x + body.w) * scale,
+                    oy + (body.y + body.h) * scale,
+                    ui_action(move || {
+                        Self::dividers(&paint_ui, &sprites, eq_list, body, [0.50, 0.395, 0.], ox, oy, scale);
+                        for slot in 0..6 {
+                            let id = game.equipped_item(role, slot);
+                            if id <= 0 {
+                                continue;
+                            }
+                            let row_y = body.y + slot as f32 * 27.;
+                            let brush = Rect {
+                                x: body.x,
+                                y: row_y + 2.,
+                                w: body.w,
+                                h: 24.,
+                            };
+                            if slot == selected && sprites.len() > 1 {
+                                sprites[1].draw(&paint_ui, brush, ox, oy, scale);
+                            }
+                            if slot == hovered && sprites.len() > 2 {
+                                sprites[2].draw(&paint_ui, brush, ox, oy, scale);
+                            }
+                            if !sprites.is_empty() {
+                                sprites[0].draw(
+                                    &paint_ui,
+                                    Rect {
+                                        x: body.x,
+                                        y: row_y + 25.,
+                                        w: body.w,
+                                        h: 4.,
+                                    },
+                                    ox,
+                                    oy,
+                                    scale,
+                                );
+                            }
+                            paint_ui.text_at_native(
+                                1,
+                                ox + (body.x + 7.) * scale,
+                                oy + (row_y + 8.) * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                                1.,
+                                game.item_name(id),
+                            );
+                            paint_ui.text_at_native(
+                                1,
+                                ox + (body.x + 0.50 * eq_list.w + (0.395 * eq_list.w - 18.) * 0.5)
+                                    * scale,
+                                oy + (row_y + 8.) * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                                0.,
+                                1.,
+                                &game.equipment_level_limit(role, id).to_string(),
+                            );
+                        }
+                    }),
+                );
+            }
+            self.scrollbar(ui, eq_list, 162., 0., ox, oy, scale, x, y, down);
+            let eq = self.game.equipped_item(role, state.equip);
+            if eq > 0 {
+                self.formatted(
+                    ui,
+                    "EditEquipmentInfo",
+                    self.game.item_description(eq),
+                    ox,
+                    oy,
+                    scale,
+                );
+                let effect = self.game.equipped_item_effect(role, state.equip);
+                let summary = format!(
+                    "剩余灵蕴：{}  已锻造：{}",
+                    self.game.equipped_potential_remaining(role, state.equip),
+                    self.game.equipped_forged_count(role, state.equip)
+                );
+                let attr = if effect.is_empty() {
+                    summary
+                } else {
+                    format!("{effect}\n{summary}")
+                };
+                self.formatted(ui, "EditEquipmentAttr", &attr, ox, oy, scale);
+            }
+        }
+        let list = art.rect("ListPrescription");
+        let widths = [
+            0.50,
+            if state.mode == 0 { 0.197 } else { 0.395 },
+            if state.mode == 0 { 0.197 } else { 0. },
+        ];
+        let label = if state.mode == 0 {
+            18
+        } else if state.mode == 1 {
+            20
+        } else {
+            21
+        };
+        self.header(
+            ui,
+            list,
+            widths,
+            [17, label, 19],
+            [37., if state.mode == 0 { 37. } else { 73. }, 37.],
+            ox,
+            oy,
+            scale,
+        );
+        let body = Rect {
+            x: list.x + 2.,
+            y: list.y + 28.,
+            w: (list.w - 34.).max(0.),
+            h: (list.h - 30.).max(0.),
+        };
+        if list.contains(x, y) {
+            let wheel = ui.mouse_wheel();
+            if wheel != 0. {
+                state.scroll -= wheel * ((list.h - 26.) * 0.1).max(1.);
+                self.clamp(state);
+            }
+        }
+        let count = self.game.prescription_count(state.mode);
+        if state.selected >= count {
+            state.selected = (count - 1).max(0);
+        }
+        if body.w > 0. && body.h > 0. {
+            state.hovered_rx = -1;
+            for index in 0..count {
+                let row_y = body.y + index as f32 * 27. - state.scroll;
+                if row_y + 27. < body.y || row_y > body.y + body.h {
+                    continue;
+                }
+                let row = Rect {
+                    x: body.x,
+                    y: row_y,
+                    w: body.w,
+                    h: 27.,
+                };
+                if body.contains(x, y) && row.contains(x, y) {
+                    state.hovered_rx = index;
+                }
+                if Self::hit(
+                    state,
+                    6200 + index,
+                    row,
+                    body.contains(x, y),
+                    x,
+                    y,
+                    press,
+                    release,
+                ) {
+                    state.selected = index;
+                }
+            }
+            let paint_ui = ui.clone();
+            let game = self.game.clone();
+            let sprites = self.sprites.borrow().clone();
+            let (mode, selected, hovered, scroll) =
+                (state.mode, state.selected, state.hovered_rx, state.scroll);
+            ui.clip_rect(
+                ox + body.x * scale,
+                oy + body.y * scale,
+                ox + (body.x + body.w) * scale,
+                oy + (body.y + body.h) * scale,
+                ui_action(move || {
+                    Self::dividers(&paint_ui, &sprites, list, body, widths, ox, oy, scale);
+                    for index in 0..count {
+                        let row_y = body.y + index as f32 * 27. - scroll;
+                        if row_y + 27. < body.y || row_y > body.y + body.h {
+                            continue;
+                        }
+                        let brush = Rect {
+                            x: body.x,
+                            y: row_y + 2.,
+                            w: body.w,
+                            h: 24.,
+                        };
+                        if index == selected && sprites.len() > 1 {
+                            sprites[1].draw(&paint_ui, brush, ox, oy, scale);
+                        }
+                        if index == hovered && sprites.len() > 2 {
+                            sprites[2].draw(&paint_ui, brush, ox, oy, scale);
+                        }
+                        if !sprites.is_empty() {
+                            sprites[0].draw(
+                                &paint_ui,
+                                Rect {
+                                    x: body.x,
+                                    y: row_y + 25.,
+                                    w: body.w,
+                                    h: 4.,
+                                },
+                                ox,
+                                oy,
+                                scale,
+                            );
+                        }
+                        let id = game.prescription_id(mode, index);
+                        let gray = if mode == 0 && !game.can_forge(id) {
+                            0.5
+                        } else {
+                            0.
+                        };
+                        paint_ui.text_at_native(
+                            1,
+                            ox + (body.x + 7.) * scale,
+                            oy + (row_y + 8.) * scale,
+                            13. * scale,
+                            0.,
+                            0.,
+                            gray,
+                            gray,
+                            gray,
+                            1.,
+                            game.prescription_name(id),
+                        );
+                        let col1 = body.x + widths[0] * list.w;
+                        let col1w = widths[1] * list.w;
+                        if mode == 0 {
+                            let prod = game.prescription_product(id);
+                            let kind = equipment_kind(game.equipment_kind(prod));
+                            paint_ui.text_at_native(
+                                1,
+                                ox + (col1 + (col1w - 26.) * 0.5) * scale,
+                                oy + (row_y + 8.) * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                gray,
+                                gray,
+                                gray,
+                                1.,
+                                kind,
+                            );
+                            let col2 = col1 + col1w;
+                            let col2w = widths[2] * list.w;
+                            paint_ui.text_at_native(
+                                1,
+                                ox + (col2 + (col2w - 18.) * 0.5) * scale,
+                                oy + (row_y + 8.) * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                gray,
+                                gray,
+                                gray,
+                                1.,
+                                &game.equipment_level_limit(role, prod).to_string(),
+                            );
+                        } else {
+                            paint_ui.text_at_native(
+                                1,
+                                ox + (col1 + (col1w - 18.) * 0.5) * scale,
+                                oy + (row_y + 8.) * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                gray,
+                                gray,
+                                gray,
+                                1.,
+                                &game.prescription_need_potential(id).to_string(),
+                            );
+                        }
+                    }
+                }),
+            );
+        }
+        self.scrollbar(
+            ui,
+            list,
+            count as f32 * 27.,
+            state.scroll,
+            ox,
+            oy,
+            scale,
+            x,
+            y,
+            down,
+        );
+        let selected = if count > 0 {
+            self.game.prescription_id(state.mode, state.selected)
+        } else {
+            0
+        };
+        let can_act = selected > 0
+            && if state.mode == 0 {
+                self.game.can_forge(selected)
+            } else {
+                self.game.can_apply_smith(role, state.equip, selected)
+            };
+        if selected > 0 {
+            self.formatted(
+                ui,
+                "EditPrescriptionInfo",
+                self.game.prescription_description(selected),
+                ox,
+                oy,
+                scale,
+            );
+            let price = self.game.prescription_price(selected);
+            let effect = self.game.prescription_effect(selected);
+            let attr = if state.mode == 1 {
+                effect.to_owned()
+            } else if effect.is_empty() {
+                format!("费用：{price}")
+            } else {
+                format!("{effect}\n费用：{price}")
+            };
+            self.formatted(ui, "EditPrescriptionAttr", &attr, ox, oy, scale);
+            if state.mode == 0 {
+                let product = self.game.prescription_product(selected);
+                if product > 0 {
+                    self.formatted(
+                        ui,
+                        "EditEquipmentInfo",
+                        self.game.item_description(product),
+                        ox,
+                        oy,
+                        scale,
+                    );
+                    self.formatted(
+                        ui,
+                        "EditEquipmentAttr",
+                        self.game.item_effect(product),
+                        ox,
+                        oy,
+                        scale,
+                    );
+                }
+            }
+        }
+        let button = art.rect("anniu1");
+        if button.w > 0. && button.h > 0. {
+            let label = match state.mode {
+                0 => "熔炼",
+                1 => "锻造",
+                _ => "注灵",
+            };
+            let gray = if can_act { 0. } else { 0.5 };
+            ui.text_at_native(
+                1,
+                ox + (button.x + 30.) * scale,
+                oy + (button.y + 4.) * scale,
+                13. * scale,
+                0.,
+                0.,
+                gray,
+                gray,
+                gray,
+                1.,
+                label,
+            );
+            if Self::hit(state, 6300, button, can_act, x, y, press, release) {
+                self.activate(state, role, selected);
+            }
+        }
+        if !down {
+            state.held = -1;
+        }
+        role_delta
+    }
+}
+
+fn equipment_kind(kind: i32) -> &'static str {
+    match kind {
+        0 => "剑",
+        1 => "双剑",
+        2 => "琴",
+        3 => "头部",
+        4 => "身体",
+        5 => "足部",
+        6 => "佩戴",
+        _ => "",
+    }
+}
+
+impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
+    fn install(
+        &self,
+        layout: Option<ComRc<IUiLayoutHandle>>,
+        dialog: Option<ComRc<IUiLayoutHandle>>,
+    ) {
+        let art = NativeLayout(layout.clone());
+        art.image("zuozi", 0, "zi0", "zhuzao");
+        let sprites = IMAGES
+            .iter()
+            .enumerate()
+            .map(|(i, image)| {
+                let set = if i == 1 {
+                    "OiramLook"
+                } else if i >= 17 {
+                    "zi0"
+                } else if i < 3 || i == 16 {
+                    "gy0"
+                } else {
+                    "MultiList0"
+                };
+                art.capture("StaticPrescriptionCaption", set, image)
+            })
+            .collect();
+        art.image("StaticPrescriptionCaption", 0, "zi0", "rongzhutupu");
+        *self.sprites.borrow_mut() = sprites;
+        *self.layout.borrow_mut() = layout;
+        *self.dialog.borrow_mut() = dialog;
+    }
+    fn preview_product_id(&self) -> i32 {
+        self.product(&self.state.borrow())
+    }
+    fn reset(&self) {
+        *self.state.borrow_mut() = State::default();
+    }
+    fn captures_input(&self) -> bool {
+        let state = self.state.borrow();
+        state.pending != 0 || !state.feedback.is_empty()
+    }
+    fn cancel(&self) -> bool {
+        Self::cancel_state(&mut self.state.borrow_mut())
+    }
+    fn tick(&self, role: i32) {
+        let mut state = self.state.borrow_mut();
+        let accept = self.input.key_pressed(51) || self.input.key_pressed(0);
+        if state.pending != 0 || !state.feedback.is_empty() {
+            if accept {
+                self.confirm(&mut state, role);
+            }
+            return;
+        }
+        let count = self.game.prescription_count(state.mode);
+        if state.selected >= count {
+            state.selected = (count - 1).max(0);
+        }
+        if self.input.key_pressed(40) && state.selected > 0 {
+            state.selected -= 1;
+        }
+        if self.input.key_pressed(42) && state.selected + 1 < count {
+            state.selected += 1;
+        }
+        if accept {
+            let id = self.game.prescription_id(state.mode, state.selected);
+            if id > 0
+                && if state.mode == 0 {
+                    self.game.can_forge(id)
+                } else {
+                    self.game.can_apply_smith(role, state.equip, id)
+                }
+            {
+                self.activate(&mut state, role, id);
+            }
+        }
+        let list = self.art().rect("ListPrescription");
+        let page = (list.h - 26.).max(27.);
+        let top = state.selected as f32 * 27.;
+        state.scroll = state.scroll.min(top).max(top + 27. - page);
+        self.clamp(&mut state);
+    }
+    fn paint(
+        &self,
+        ui: ComRc<IUiHost>,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+        press: bool,
+        release: bool,
+        role: i32,
+    ) -> i32 {
+        let mut state = self.state.borrow_mut();
+        if state.pending != 0 || !state.feedback.is_empty() {
+            let held = state.held;
+            self.paint_tab(
+                &ui, ox, oy, scale, -1., -1., false, false, false, role, &mut state,
+            );
+            state.held = held;
+            self.dialog(
+                &ui, ox, oy, scale, x, y, down, press, release, role, &mut state,
+            );
+            return 0;
+        }
+        self.paint_tab(
+            &ui, ox, oy, scale, x, y, down, press, release, role, &mut state,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+    use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState};
+    use radiance_scripting::services::InputService;
+
+    use super::super::{
+        gameplay::{CharacterStats, GameplayCatalog, LevelDefinition, RoleDefinition},
+        menu_state::Pal4MenuState,
+        session::Pal4Session,
+    };
+    use super::*;
+
+    struct NoInput;
+    impl InputEngine for NoInput {
+        fn get_key_state(&self, _: Key) -> KeyState {
+            KeyState::default()
+        }
+        fn get_axis_state(&self, _: Axis) -> AxisState {
+            AxisState::default()
+        }
+    }
+
+    #[test]
+    fn native_forging_menu_reset_cancel_and_preview() {
+        let mut catalog = GameplayCatalog::default();
+        let stats = CharacterStats {
+            integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
+            ..Default::default()
+        };
+        for role in 0..4 {
+            catalog.roles.insert(
+                role,
+                RoleDefinition {
+                    id: role as i32 + 1001,
+                    name: format!("Role {role}"),
+                    model: String::new(),
+                    physical_atk_target: 0,
+                    physical_atk_range: 0,
+                    stats: stats.clone(),
+                },
+            );
+            catalog.levels.insert(
+                (role, 1),
+                LevelDefinition {
+                    experience: 54,
+                    stats: stats.clone(),
+                },
+            );
+        }
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session
+            .borrow_mut()
+            .install_catalog(Rc::new(catalog))
+            .unwrap();
+        let game = Pal4MenuState::create(session);
+        let menu =
+            Pal4ForgingMenu::create(game, InputService::create(Rc::new(RefCell::new(NoInput))));
+        assert_eq!(menu.preview_product_id(), 0);
+        assert!(!menu.captures_input());
+        let panel = menu.inner::<Pal4ForgingMenu>();
+        panel.state.borrow_mut().pending = 7;
+        assert!(menu.captures_input());
+        assert!(menu.cancel());
+        assert!(!menu.captures_input());
+        panel.state.borrow_mut().mode = 2;
+        menu.reset();
+        assert_eq!(panel.state.borrow().mode, 0);
+        assert_eq!(equipment_kind(0), "剑");
+        assert_eq!(equipment_kind(6), "佩戴");
+    }
+}

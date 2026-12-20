@@ -6,6 +6,12 @@ import radiance.idl;
 import scripting_services.idl;
 import pal4_debug.idl;
 
+[uuid(7548f587-cd6a-4ff0-b5d1-4f78c2a6f902)]
+class Pal4UiAction: IAction {}
+
+[uuid(4a831bdd-92fc-4b44-8f3f-c8bed3df3e04)]
+class Pal4StartMenuDirector: IDirector, IUiLayer {}
+
 [uuid(f3d7f0fd-20ca-450c-bd66-ad019b984a54)]
 interface IOpenPAL4Director: IDirector {
 }
@@ -80,13 +86,9 @@ interface IPal4ObjectComponent: IComponent {
 [uuid(d0684874-4097-453a-9fba-211c5c4d7661)]
 class Pal4ObjectComponent: IPal4ObjectComponent {}
 
-// Script-implemented factory for the PAL4 launch surface. The yaobow
-// `app.p7` struct conforms to this (in addition to
-// `yaobow_services.IYaobowScriptApp`); `shared`'s `Pal4Service` holds
-// one `ComRc<IPal4ScriptFactory>` (QI'd from the app factory) and calls
-// these straight through the COM vtable — no Rust-side hook traits.
-// Lives in `openpal4.idl` (not `yaobow_services.idl`) because all three
-// are PAL4 domain surfaces that `shared` owns and must reference.
+// PAL4 factory surface. The name is retained for legacy parity fixtures;
+// production implements it natively in `Pal4NativeFactory`. It is also
+// threaded through scene transitions as a marker for native controllers.
 [uuid(7a3e1c20-5d44-4b8e-9f12-0a6b3c8d2e44), protosept(scriptable)]
 interface IPal4ScriptFactory: IUnknown {
     IPal4ActorController make_actor_controller(
@@ -235,12 +237,162 @@ interface IPal4MenuState: IUnknown {
     &str help_tip_body(int category, int index);
     bool help_tip_unread(int category, int index);
     void mark_help_tip_read(int id);
+    IPal4HelpWindow create_help_window(IInputService input);
+    IPal4MissionMenu create_mission_menu(IInputService input);
+    IPal4MagicMenu create_magic_menu(IInputService input);
+    IPal4SystemMenu create_system_menu(IInputService input);
+    IPal4ItemActions create_item_actions(IInputService input);
+    IPal4ForgingMenu create_forging_menu(IInputService input);
+    IPal4GameHud create_game_hud();
+    IPal4MenuShell create_menu_shell();
     int gameplay_setting(int kind);
     void set_gameplay_setting(int kind, int value);
     &str game_stat_text(int index);
 }
 [uuid(d8800081-5242-4c84-a965-c48c94c81102)]
 class Pal4MenuState: IPal4MenuState {}
+
+[uuid(e9afdc16-f59c-4a18-bc9c-c38a7d48b32a)]
+interface IPal4HelpWindow: IUnknown {
+    void install(IUiLayoutHandle? layout);
+    void open(int initial_category);
+    void close();
+    bool active();
+    int focus();
+    void tick();
+    void paint(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool down, bool press, bool release);
+}
+[uuid(d7fd8f89-86cb-44ad-80d6-3924706f11b0)]
+class Pal4HelpWindow: IPal4HelpWindow {}
+
+[uuid(68a7c97f-1884-4caa-8b66-78896dca1250)]
+interface IPal4MissionMenu: IUnknown {
+    void install(IUiLayoutHandle? layout);
+    void reset();
+    void tick();
+    void paint(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool down, bool press, bool release);
+}
+[uuid(d4e7e994-927d-4c07-9ca4-27f71071f58c)]
+class Pal4MissionMenu: IPal4MissionMenu {}
+
+[uuid(5a7a8acc-1548-48a4-aea7-00e2fd7f7bd6)]
+interface IPal4MagicMenu: IUnknown {
+    void install(IUiLayoutHandle? layout);
+    void reset();
+    void tick(int role);
+    int paint(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool down, bool press, bool release, int role);
+}
+[uuid(46606df8-8320-4b44-8a6e-0a4450708f1d)]
+class Pal4MagicMenu: IPal4MagicMenu {}
+
+[uuid(4a831d53-5b8f-4f91-bb49-f5fef7a86d7e)]
+interface IPal4SystemMenu: IUnknown {
+    void install(IUiLayoutHandle? layout, IUiLayoutHandle? dialog);
+    void install_portable(IUiLayoutHandle? layout);
+    void reset();
+    bool cancel();
+    bool captures_input();
+    void tick();
+    void paint(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool down, bool press, bool release);
+}
+[uuid(f452e6fc-5ce2-493a-bbd5-059a2c3f0392)]
+class Pal4SystemMenu: IPal4SystemMenu {}
+
+[uuid(68a7c97f-1884-4caa-8b66-78896dca1251)]
+interface IPal4ItemActions: IUnknown {
+    void install(IUiLayoutHandle? popup, IUiLayoutHandle? targets, IUiLayoutHandle? dialog);
+    void reset();
+    bool active();
+    void open(int tab, int role, int item, float x, float y, int category);
+    bool cancel();
+    void tick();
+    void paint(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool down, bool press, bool release);
+    int mode();
+    int tab();
+    int item();
+    bool rebuild_list();
+    void set_rebuild_list(bool value);
+    int equipped_detail();
+    void set_equipped_detail(int value);
+}
+[uuid(d4e7e994-927d-4c07-9ca4-27f71071f58d)]
+class Pal4ItemActions: IPal4ItemActions {}
+
+[uuid(68a7c97f-1884-4caa-8b66-78896dca1252)]
+interface IPal4ForgingMenu: IUnknown {
+    void install(IUiLayoutHandle? layout, IUiLayoutHandle? dialog);
+    int preview_product_id();
+    void reset();
+    bool captures_input();
+    bool cancel();
+    void tick(int role);
+    int paint(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool down, bool press, bool release, int role);
+}
+[uuid(d4e7e994-927d-4c07-9ca4-27f71071f58e)]
+class Pal4ForgingMenu: IPal4ForgingMenu {}
+
+[uuid(68a7c97f-1884-4caa-8b66-78896dca1253)]
+interface IPal4GameHud: IUnknown {
+    void install(IUiLayoutHandle? portrait);
+    void install_minimap(IUiLayoutHandle? minimap);
+    int paint(IUiHost ui, float mouse_x, float mouse_y, bool down, bool press, bool release, bool minimap_visible);
+}
+[uuid(d4e7e994-927d-4c07-9ca4-27f71071f58f)]
+class Pal4GameHud: IPal4GameHud {}
+
+[uuid(68a7c97f-1884-4caa-8b66-78896dca1254)]
+interface IPal4MenuShell: IUnknown {
+    void install(IUiLayoutHandle? status, IUiLayoutHandle? properties, IUiLayoutHandle? equipment);
+    bool paint_status(IUiHost ui, float ox, float oy, float scale, float x, float y,
+        bool press, bool release);
+    void paint_list(IUiHost ui, int tab, float ox, float oy, float scale, float x, float y,
+        bool down, int first, float offset, int count, int visible, int selected, int hovered, bool dragging);
+    int next_role(int role, int direction);
+    int equipment_focus(int role);
+    int equipment_move(int role, int focus, int direction);
+    int equipment_position(int control);
+    int equipment_control(int position);
+    float scroll_limit(int tab, int count);
+    int scroll_first(int tab, int count, float offset);
+    float show_selection(int tab, int selected, float offset);
+    int route(IInputService input, int tab, bool help, bool actions, bool forging_capture);
+    int route_tab(IInputService input);
+    int role_direction(IInputService input, int tab);
+    int selection(int selected, int count);
+    int hover(int hovered, int count);
+    int row_at(int tab, int first, float offset, float x, float y);
+    void item_text(IUiHost ui, int tab, int role, int id, int quantity, float ox, float oy,
+        float scale, float x, float y, float first_width, float second_width);
+    void equipment_stats(IUiHost ui, int role, int detail, bool retained, float ox, float oy, float scale);
+    int preview(IUiHost ui, int id, float ox, float oy, float scale, float x, float y,
+        bool press, bool down, float clock, float ax, float ay, float aw, float ah);
+    void reset_preview();
+    void draw_layout(IUiHost ui, IUiLayoutHandle layout, int kind, int role, int category,
+        int header, int focus, int highlight, float ox, float oy, float scale, float x, float y,
+        bool down, float clock);
+    void capture_property_rows(int category, int first, int selected);
+    int saved_count();
+    int saved_detail();
+    int saved_item(int index, int first);
+    int saved_quantity(int id);
+    void clear_saved();
+    float scroll_input(int tab, int count, float offset, float x, float y, bool down, bool press,
+        bool release, float wheel);
+    bool scroll_dragging();
+    void clear_scroll();
+    int state(int field);
+    void set_state(int field, int value);
+    void reset_state(int tab);
+    int browse(int tab, int selected, int key);
+}
+[uuid(d4e7e994-927d-4c07-9ca4-27f71071f590)]
+class Pal4MenuShell: IPal4MenuShell {}
 
 [uuid(d8800081-5242-4c84-a965-c48c94c81104)]
 interface IPal4SaveSlots: IUnknown {
@@ -429,4 +581,7 @@ interface IPal4Service: IUnknown {
 
 [uuid(956d18ea-cffe-47f6-9458-ddb3b087110f)]
 class Pal4Service: IPal4Service {}
+
+[uuid(68a7c97f-1884-4caa-8b66-78896dca1255)]
+class Pal4GameMenu: IPal4GameMenu {}
 

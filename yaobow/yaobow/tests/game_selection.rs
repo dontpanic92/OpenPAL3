@@ -13,7 +13,7 @@ fn embedded_scripts_exclude_disabled_games_and_launcher() {
         (
             cfg!(feature = "pal4"),
             "shared.openpal4",
-            Some("yaobow.openpal4.factory"),
+            None,
         ),
         (cfg!(feature = "pal4"), "shared.pal4_debug", None),
         (cfg!(feature = "pal5-runtime"), "shared.openpal5", None),
@@ -54,7 +54,9 @@ fn embedded_scripts_exclude_disabled_games_and_launcher() {
     );
     assert!(!modules.iter().any(|module| {
         module.starts_with("shared.openpal3") || module.starts_with("yaobow.openpal3.")
+            || module.starts_with("yaobow.openpal4.")
     }));
+    assert!(provider.load_module("yaobow.openpal4.factory").is_none());
     for module in [
         "shared.openpal3",
         "yaobow.openpal3.start_menu",

@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -19,9 +20,16 @@ pub struct HelpWindow(
     hovered_cat: int,
     hovered_tip: int,
     held: int,
+    backend: ?&openpal4.IPal4HelpWindow,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
+        if layout != null {
+            self.backend = self.game.create_help_window(self.input);
+            self.backend!.install(layout);
+        } else {
+            self.backend = null;
+        }
         let images: array<string> = [
             "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
             "fangjiao", "fangjiao1", "fangjiao2", "fangjiaob", "fangjiaob1", "fangjiaob2",
@@ -56,10 +64,15 @@ pub struct HelpWindow(
         self.hovered_cat = -1;
         self.hovered_tip = -1;
         self.held = -1;
+        if self.backend != null {
+            self.backend!.open(initial_category);
+            return;
+        }
         self.mark_current_read();
     }
 
     pub fn close(self: &Self) {
+        if self.backend != null { self.backend!.close(); }
         if self.active {
             self.active = false;
             self.game.set_help_open(false);
@@ -100,6 +113,12 @@ pub struct HelpWindow(
     }
 
     pub fn tick(self: &Self) {
+        if self.backend != null {
+            self.backend!.tick();
+            self.active = self.backend!.active();
+            self.focus = self.backend!.focus();
+            return;
+        }
         if !self.active { return; }
         if self.input.key_pressed(38) {
             if self.focus == 1 {
@@ -208,6 +227,12 @@ pub struct HelpWindow(
 
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool) {
+        if self.backend != null {
+            self.backend!.paint(ui, ox, oy, scale, x, y, down, press, release);
+            self.active = self.backend!.active();
+            self.focus = self.backend!.focus();
+            return;
+        }
         if !self.active { return; }
         let vw = ui.display_size_x() as float;
         let vh = ui.display_size_y() as float;
@@ -352,5 +377,5 @@ pub struct HelpWindow(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &HelpWindow {
-    return &HelpWindow(game, input, native.make(null), [], false, 0, 0, 0, 0.0, 0.0, 0.0, -1, -1, -1);
+    return &HelpWindow(game, input, native.make(null), [], false, 0, 0, 0, 0.0, 0.0, 0.0, -1, -1, -1, null);
 }

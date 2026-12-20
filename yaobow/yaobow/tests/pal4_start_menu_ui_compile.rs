@@ -7,12 +7,12 @@
 //! loads the script through the production VFS module provider.
 
 use radiance_scripting::ScriptHost;
-use yaobow_lib::script_source::install_script_assets;
+#[path = "fixtures/mod.rs"] mod fixtures;
 
 #[test]
 fn pal4_start_menu_compiles_on_ui_framework() {
     let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
+    host.set_script_assets(fixtures::assets());
     host.load_source_from_path("/yaobow/openpal4/start_menu.p7")
         .expect("openpal4/start_menu.p7 must compile against radiance_scripting.ui");
 }

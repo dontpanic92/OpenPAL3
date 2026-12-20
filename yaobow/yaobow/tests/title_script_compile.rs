@@ -26,6 +26,7 @@ use radiance_scripting::{
 use yaobow_lib::comdef::yaobow_services::IYaobowScriptApp;
 use yaobow_lib::script_bridges::yaobow_services::wrap_yaobow_script_app;
 use yaobow_lib::script_source::{install_script_assets, precompiled_artifact};
+#[path = "fixtures/mod.rs"] mod fixtures;
 
 /// Helper: build a fresh `ScriptHost` with the dedicated script
 /// `AssetManager` already installed, then load `/yaobow/app.p7` via
@@ -252,7 +253,7 @@ fn app_script_creates_title_then_pal4_debug_in_one_runtime() {
     });
 
     let runtime = ScriptHost::new();
-    runtime.set_script_assets(install_script_assets());
+    runtime.set_script_assets(fixtures::assets());
     runtime
         .load_source(
             r#"

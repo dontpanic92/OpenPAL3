@@ -7,12 +7,8 @@
 //   before invoking the script overlay; the script reads it via the
 //   getters below.
 //
-// * `IPal4DebugOverlay` — script-implemented. A p7 struct conforms
-//   to this proto directly (no Rust wrapper). The auto-generated
-//   `wrap_pal4_debug_overlay` helper (re-exported as `wrap_overlay`
-//   from `shared::openpal4::pal4_debug`) turns the `box<...>`
-//   returned from the bootstrap script into a
-//   `ComRc<IPal4DebugOverlay>` the director can call each frame.
+// * `IPal4DebugOverlay` — implemented natively. The generated
+//   `wrap_pal4_debug_overlay` helper remains available to script callers.
 
 module(rust) shared::openpal4::comdef::pal4_debug;
 module(protosept) shared.pal4_debug;

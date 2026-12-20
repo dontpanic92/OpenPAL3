@@ -17,7 +17,7 @@ use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 use radiance_scripting::{RuntimeAccess, ScriptHost, with_services};
 use shared::openpal4::pal4_debug::{Pal4DebugSnapshot, create_debug_session, wrap_overlay};
 
-const OVERLAY_P7: &str = include_str!("../../yaobow/scripts/openpal4/debug_overlay.p7");
+const OVERLAY_P7: &str = include_str!("../../yaobow/tests/fixtures/openpal4/debug_overlay.p7");
 
 /// Helper: build a fresh `AssetManager` with the engine bindings +
 /// shared script bundle mounted, so the overlay source resolves its

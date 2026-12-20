@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -11,12 +12,18 @@ pub struct MagicMenu(
     pub element: int,
     pub selected: int,
     held: int,
+    backend: ?&openpal4.IPal4MagicMenu,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
+        if layout != null {
+            self.backend = self.game.create_magic_menu(self.input);
+            self.backend!.install(layout);
+        } else { self.backend = null; }
     }
 
     pub fn reset(self: &Self) {
+        if self.backend != null { self.backend!.reset(); return; }
         self.element = 0;
         self.selected = 0;
         self.held = -1;
@@ -140,6 +147,7 @@ pub struct MagicMenu(
     }
 
     pub fn tick(self: &Self, role: int) -> int {
+        if self.backend != null { self.backend!.tick(role); return 0; }
         let count = if self.element == -1 { self.game.stunt_count(role) } else { self.game.magic_count(self.element) };
         if self.selected >= count { self.selected = max(0, count - 1); }
         if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
@@ -155,6 +163,9 @@ pub struct MagicMenu(
 
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool, role: int) -> int {
+        if self.backend != null {
+            return self.backend!.paint(ui, ox, oy, scale, x, y, down, press, release, role);
+        }
         let mut role_delta = 0;
         let role_images: array<string> = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"];
         if role >= 0 && role < 4 {
@@ -243,7 +254,7 @@ pub struct MagicMenu(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &MagicMenu {
-    return &MagicMenu(game, input, native.make(null), 0, 0, -1);
+    return &MagicMenu(game, input, native.make(null), 0, 0, -1, null);
 }
 
 fn number(n: int) -> string {

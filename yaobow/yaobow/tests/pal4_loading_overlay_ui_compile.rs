@@ -9,12 +9,12 @@
 
 use p7::interpreter::context::Data;
 use radiance_scripting::ScriptHost;
-use yaobow_lib::script_source::install_script_assets;
+#[path = "fixtures/mod.rs"] mod fixtures;
 
 #[test]
 fn pal4_loading_overlay_compiles_on_ui_framework() {
     let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
+    host.set_script_assets(fixtures::assets());
     host.load_source_from_path("/yaobow/openpal4/loading_overlay.p7")
         .expect("openpal4/loading_overlay.p7 must compile against radiance_scripting.ui");
 }
@@ -22,7 +22,7 @@ fn pal4_loading_overlay_compiles_on_ui_framework() {
 #[test]
 fn pal4_loading_overlay_reports_real_progress_with_zero_hold() {
     let host = ScriptHost::new();
-    host.set_script_assets(install_script_assets());
+    host.set_script_assets(fixtures::assets());
     host.load_source(
         r#"
 import yaobow.openpal4.loading_overlay;

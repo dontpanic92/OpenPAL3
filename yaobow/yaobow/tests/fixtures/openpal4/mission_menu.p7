@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -14,9 +15,14 @@ pub struct MissionMenu(
     pub scroll_y: float,
     hovered: int,
     held: int,
+    backend: ?&openpal4.IPal4MissionMenu,
 ) {
     pub fn install(self: &Self, layout: ?&scripting_services.IUiLayoutHandle) {
         self.layout = native.make(layout);
+        if layout != null {
+            self.backend = self.game.create_mission_menu(self.input);
+            self.backend!.install(layout);
+        } else { self.backend = null; }
         let images: array<string> = [
             "xian", "MultiListSelectionBrush", "xuanzhekuang", "tiao",
             "fangjiao", "fangjiao1", "fangjiao2", "fangjiaob", "fangjiaob1", "fangjiaob2",
@@ -34,6 +40,7 @@ pub struct MissionMenu(
     }
 
     pub fn reset(self: &Self) {
+        if self.backend != null { self.backend!.reset(); return; }
         self.mode = 0;
         self.selected = 0;
         self.scroll_y = 0.0;
@@ -105,6 +112,7 @@ pub struct MissionMenu(
     }
 
     pub fn tick(self: &Self) {
+        if self.backend != null { self.backend!.tick(); return; }
         let count = self.count();
         if self.selected >= count { self.selected = max(0, count - 1); }
         if self.input.key_pressed(40) && self.selected > 0 { self.selected = self.selected - 1; }
@@ -147,6 +155,10 @@ pub struct MissionMenu(
 
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool) {
+        if self.backend != null {
+            self.backend!.paint(ui, ox, oy, scale, x, y, down, press, release);
+            return;
+        }
         self.layout.image("zj", 0, "zi0", if self.mode == 0 { "renwutishia" } else { "juqinggaishua" });
         self.layout.image("ImageLabel", 0, "zi0", if self.mode == 0 { "renwubiaoti" } else { "juqingzhangjie" });
         self.draw_layout(ui, ox, oy, scale, x, y, down);
@@ -249,5 +261,5 @@ pub struct MissionMenu(
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &MissionMenu {
-    return &MissionMenu(game, input, native.make(null), [], 0, 0, 0.0, -1, -1);
+    return &MissionMenu(game, input, native.make(null), [], 0, 0, 0.0, -1, -1, null);
 }

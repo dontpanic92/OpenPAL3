@@ -1,3 +1,4 @@
+// Legacy parity fixture; not included in production bundles.
 import radiance;
 import scripting_services;
 import shared.openpal4;
@@ -14,10 +15,15 @@ pub struct ItemActions(
     pub rebuild_list: bool, pub equipped_detail: int,
     pub x: float, pub y: float, focus: int,
     pointer_x: float, pointer_y: float, pointer_ready: bool, target_keyboard: bool, held: int, message: string,
+    backend: ?&openpal4.IPal4ItemActions,
 ) {
     pub fn install(self: &Self, popup: ?&scripting_services.IUiLayoutHandle,
         targets: ?&scripting_services.IUiLayoutHandle, dialog: ?&scripting_services.IUiLayoutHandle) {
         self.popup = native.make(popup); self.targets = native.make(targets); self.dialog = native.make(dialog);
+        if popup != null || targets != null || dialog != null {
+            self.backend = self.game.create_item_actions(self.input);
+            self.backend!.install(popup, targets, dialog);
+        } else { self.backend = null; }
         let mut panels: array<&native.Sprite> = [];
         for part in Range(0,2) {
             for i in Range(0,9) {
@@ -33,18 +39,32 @@ pub struct ItemActions(
         self.buttons = buttons;
     }
     pub fn reset(self: &Self) {
+        if self.backend != null { self.backend!.reset(); self.sync(); return; }
         self.mode = -1; self.held = -1; self.rebuild_list = false; self.equipped_detail = 0;
     }
-    pub fn active(self: &Self) -> bool { self.mode >= 0 }
+    fn sync(self: &Self) {
+        if self.backend != null {
+            self.mode = self.backend!.mode(); self.tab = self.backend!.tab(); self.item = self.backend!.item();
+            self.rebuild_list = self.backend!.rebuild_list(); self.equipped_detail = self.backend!.equipped_detail();
+        }
+    }
+    pub fn rebuild(self: &Self) -> bool { if self.backend != null { self.backend!.rebuild_list() } else { self.rebuild_list } }
+    pub fn clear_rebuild(self: &Self) { if self.backend != null { self.backend!.set_rebuild_list(false); } self.rebuild_list = false; }
+    pub fn equipped(self: &Self) -> int { if self.backend != null { self.backend!.equipped_detail() } else { self.equipped_detail } }
+    pub fn clear_equipped(self: &Self) { if self.backend != null { self.backend!.set_equipped_detail(0); } self.equipped_detail = 0; }
+    pub fn tab_id(self: &Self) -> int { if self.backend != null { self.backend!.tab() } else { self.tab } }
+    pub fn active(self: &Self) -> bool { if self.backend != null { self.backend!.active() } else { self.mode >= 0 } }
     pub fn open(self: &Self, tab: int, role: int, item: int, x: float, y: float, category: int) {
         self.tab = tab; self.role = role; self.item = item;
         self.category = category;
         self.x = x; self.y = y;
+        if self.backend != null { self.backend!.open(tab, role, item, x, y, category); self.sync(); return; }
         self.mode = 0; self.held = -1;
         self.focus = if self.enabled() { 0 } else { if self.game.can_discard(item) { 1 } else { -1 } };
         self.pointer_ready = false;
     }
     pub fn cancel(self: &Self) -> bool {
+        if self.backend != null { let result = self.backend!.cancel(); self.sync(); return result; }
         if !self.active() { return false; }
         self.mode = if self.mode == 0 || self.mode == 1
             || self.game.item_quantity(self.item) == 0 { -1 } else { 0 };
@@ -92,6 +112,7 @@ pub struct ItemActions(
         } else { self.finish(self.game.use_item_in_category(self.role,self.item,self.category),"目前无法使用"); }
     }
     pub fn tick(self: &Self) {
+        if self.backend != null { self.backend!.tick(); self.sync(); return; }
         if self.mode == 1 {
             if self.input.key_pressed(39) || self.input.key_pressed(41) {
                 let direction = if self.input.key_pressed(39) { -1 } else { 1 };
@@ -244,6 +265,7 @@ pub struct ItemActions(
     }
     pub fn paint(self: &Self, ui: &radiance.IUiHost, ox: float, oy: float, scale: float,
         x: float, y: float, down: bool, press: bool, release: bool) {
+        if self.backend != null { self.backend!.paint(ui, ox, oy, scale, x, y, down, press, release); self.sync(); return; }
         let mode = self.mode;
         if mode == 0 {
             let panel = gui.Rect(self.x,self.y,76.0,66.0);
@@ -362,7 +384,7 @@ pub fn confirmation_text(ui: &radiance.IUiHost, r: gui.Rect, prefix: string, nam
 }
 
 pub fn make(game: &openpal4.IPal4MenuState, input: &scripting_services.IInputService) -> &ItemActions {
-    &ItemActions(game,input,native.make(null),native.make(null),native.make(null),[],[],-1,-1,0,0,-1,false,0,0.0,0.0,-1,0.0,0.0,false,false,-1,"")
+    &ItemActions(game,input,native.make(null),native.make(null),native.make(null),[],[],-1,-1,0,0,-1,false,0,0.0,0.0,-1,0.0,0.0,false,false,-1,"",null)
 }
 
 fn number(n: int) -> string {

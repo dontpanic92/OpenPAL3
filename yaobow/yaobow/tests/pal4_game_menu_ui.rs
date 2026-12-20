@@ -21,7 +21,8 @@ use shared::openpal4::{
     menu_state::Pal4MenuState,
     session::Pal4Session,
 };
-use yaobow_lib::script_source::install_script_assets;
+#[path = "fixtures/mod.rs"] mod fixtures;
+use fixtures::assets as install_script_assets;
 
 mod comdef {
     pub use radiance_scripting::comdef::services;
@@ -272,7 +273,7 @@ impl Harness {
                 Ok(())
             });
         });
-        let system_source = include_str!("../scripts/openpal4/system_menu.p7")
+        let system_source = include_str!("fixtures/openpal4/system_menu.p7")
             .replace("self.game.save_audio_settings()", "record_audio_save(self)");
         host.add_binding(
             "yaobow.openpal4.system_menu",
@@ -302,7 +303,7 @@ impl Harness {
             ]
             .concat(),
         );
-        let game_menu_source = include_str!("../scripts/openpal4/game_menu.p7").replace(
+        let game_menu_source = include_str!("fixtures/openpal4/game_menu.p7").replace(
             "self.minimap.image(\"BtnSkill\", ",
             "record_minimap_skill_image(self, ",
         );
