@@ -2252,7 +2252,7 @@ impl ScriptVm<Pal4VmContext> {
                     &entity,
                     transform.borrow().position(),
                     diameter * 0.5,
-                    diameter * 2.0,
+                    diameter,
                     delta_sec,
                 );
                 if let Some(game) = game {

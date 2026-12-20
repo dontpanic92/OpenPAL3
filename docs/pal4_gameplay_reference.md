@@ -8747,7 +8747,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   (`0x005a4105`–`0x005a4133`).
   An isolated retail probe confirmed that the exact horizontal boundary is
   inside, while the exact vertical boundary is outside above and below the
-  obstacle (`0x005a4044`–`0x005a407c`).
+  obstacle (`0x005a4044`–`0x005a407c`). The height getter is the same one
+  used for physical GOB selection (`0x00443790`): twice the leader's
+  load-time clump sphere radius. OpenPAL4 caches this as a diameter, so the
+  world obstacle scan uses it directly, not twice the diameter.
   The GOB loader copies `trigger_distance` verbatim (`0x00599856`); the
   horizontal comparison does not substitute a default radius. Zero admits
   only coincident XZ, negative or NaN admits nothing, and positive infinity

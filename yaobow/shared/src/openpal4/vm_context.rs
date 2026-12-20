@@ -3425,6 +3425,107 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn obstacle_world_scan_uses_the_leader_diameter_as_its_strict_height_limit() {
+        use super::*;
+        use crate::openpal4::{
+            comdef::IPal4ObjectComponent, object_component::Pal4ObjectComponent,
+            platforms::tests::UnrenderedFactory, scene::WorldGob, scripting::create_script_vm,
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::{
+            binrw::BinRead,
+            pal4::gob::{
+                GobFile, GobObjectType, GobObstacleProperty as Obstacle, GobProperty,
+                GobPropertyF32, GobPropertyI32,
+            },
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::IComponent,
+            input::CoreInputEngine,
+            scene::{CoreEntity, DefaultSceneManager},
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let mut entry = gob
+            .entries
+            .into_iter()
+            .find(|entry| entry.name.to_string().unwrap() == "cookie01_2")
+            .unwrap();
+        entry.active = 1;
+        entry.trigger_distance = 50.;
+        entry.parameters = vec![
+            GobProperty::GobPropertyF32(GobPropertyF32 {
+                ty: 2,
+                name: Obstacle::THRUST.into(),
+                value: 2.,
+            }),
+            GobProperty::GobPropertyI32(GobPropertyI32 {
+                ty: 1,
+                name: Obstacle::EFF_TYPE.into(),
+                value: 1,
+            }),
+        ];
+
+        let entity = CoreEntity::create("obstacle".into(), true);
+        let component =
+            Pal4ObjectComponent::create(entry, GobObjectType::OBSTACLE, Mat44::new_identity());
+        entity.add_component(
+            IPal4ObjectComponent::uuid(),
+            component.query_interface::<IComponent>().unwrap(),
+        );
+        let mut scene = Pal4Scene::new_empty();
+        scene.player_interaction_diameters[0] = 80.;
+        let player = scene.get_player(0);
+        scene
+            .world_gobs
+            .insert((b"obstacle".to_vec(), 0), WorldGob::Object(entity));
+
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            session.clone(),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        let mut vm = create_script_vm(ctx);
+        {
+            let mut session = session.borrow_mut();
+            let state = session.state_mut();
+            state.set_player_locked(false);
+            let leader = state.player_mut(0);
+            leader.hp = 10;
+            leader.max_hp = 10;
+        }
+        for (height, expected_hp) in [(80., 10), (-80., 10), (79.999, 9)] {
+            player
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(10., height, 0.));
+            vm.tick_world_gobs(0., 0., 0., false);
+            assert_eq!(session.borrow().state().player(0).unwrap().hp, expected_hp);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn retired_obstacle_warning_releases_its_projectile_on_a_zero_delta_world_scan() {
         use super::*;
         use crate::openpal4::{
