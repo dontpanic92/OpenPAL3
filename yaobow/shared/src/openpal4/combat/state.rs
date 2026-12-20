@@ -221,6 +221,14 @@ impl CombatantStats {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HpState {
+    Normal,
+    Wounded,
+    Critical,
+    Defeated,
+}
+
 #[derive(Debug, Clone)]
 pub struct Combatant {
     pub id: CombatantId,
@@ -320,6 +328,24 @@ impl Combatant {
 
     pub fn alive(&self) -> bool {
         self.hp > 0 && !self.fled
+    }
+
+    pub(super) fn hp_state(&self) -> HpState {
+        if self.hp <= 0 {
+            return HpState::Defeated;
+        }
+        if self.stats.max_hp <= 0 {
+            return HpState::Normal;
+        }
+        // Native updateHpState (0x5845b0) rounds HP to f32, but not the ratio or max HP.
+        let ratio = f64::from(self.hp as f32) / f64::from(self.stats.max_hp);
+        if ratio <= f64::from(0.20_f32) {
+            HpState::Critical
+        } else if ratio <= f64::from(0.40_f32) {
+            HpState::Wounded
+        } else {
+            HpState::Normal
+        }
     }
 
     /// Whether this actor can be targeted (`Spec4` / `Conceal` `0x847ee8` overrides

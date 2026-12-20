@@ -10656,6 +10656,10 @@ not issue it.
 Monster recovery requests `z01` unconditionally (`0x005317a9` →
 `0x0052b6e0`), even at low HP. The sleep/bound `z10` and low-HP `z11`
 branches belong to the separate role adapter (`0x00538fda..0x00539045`).
+Role idle, portrait tint, and protection use the same HP classification.
+The native state update (`0x005845b0..0x00584617`) rounds current HP to
+binary32, then divides by the integer maximum without rounding the
+quotient before comparing it with the binary32 20% and 40% cutoffs.
 
 When a turned-back actor recovers, the role and monster ally scans
 restore the formation position and yaw of allies in the default `z01`

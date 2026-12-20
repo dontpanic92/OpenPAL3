@@ -15,8 +15,8 @@ use super::rng::CombatRng;
 use super::skills::execute_skill_chain;
 use super::state::{
     BattleConfig, BattleOutcome, BattlePhase, CombatCommand, CombatEvent, CombatSide, CombatTarget,
-    Combatant, CombatantId, CombatantStats, EncounterAdvantage, PhysicalImpact, PrizeTracker,
-    ReserveMember, StatusKind,
+    Combatant, CombatantId, CombatantStats, EncounterAdvantage, HpState, PhysicalImpact,
+    PrizeTracker, ReserveMember, StatusKind,
 };
 
 pub const MAX_ACTIVE_PLAYERS: usize = 3;
@@ -2199,18 +2199,18 @@ impl BattleSimulation {
         let Some(target) = self.combatant(target_id) else {
             return (target_id, None);
         };
-        if target.side != CombatSide::Player || !target.alive() || target.stats.max_hp <= 0 {
+        if target.side != CombatSide::Player || !target.alive() {
             return (target_id, None);
         }
         // `pal4_dump.exe` `0x5845b0..0x584617` (`updateHpState`) + `0x53895f..0x5389f8`:
         // hp_state 2 (Critical): hp / max_hp <= 0.20 (+0.10 bonus).
         // hp_state 1 (Wounded):  0.20 < hp / max_hp <= 0.40 (+0.05 bonus).
         // hp_state 0 (Normal):   hp / max_hp > 0.40 (cannot be protected).
-        let hp_ratio = target.hp as f32 as f64 / target.stats.max_hp as f64;
-        if hp_ratio > 0.40f32 as f64 {
-            return (target_id, None);
-        }
-        let target_wounded = hp_ratio > 0.20f32 as f64;
+        let target_wounded = match target.hp_state() {
+            HpState::Critical => false,
+            HpState::Wounded => true,
+            HpState::Normal | HpState::Defeated => return (target_id, None),
+        };
         let favor = target
             .role_slot
             .and_then(|role| self.config.favor.get(role))

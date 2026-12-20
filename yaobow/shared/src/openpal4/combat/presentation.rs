@@ -32,7 +32,8 @@ use super::{
         effect_rotation_snapshot,
     },
     state::{
-        CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, PhysicalImpact, StatusKind,
+        CombatEvent, CombatSide, CombatTarget, Combatant, CombatantId, HpState, PhysicalImpact,
+        StatusKind,
     },
 };
 use crate::{
@@ -6018,9 +6019,7 @@ fn native_idle_clip_for(combatant: &super::state::Combatant) -> &'static str {
         "Z01"
     } else if combatant.has_status(StatusKind::Sleep) || combatant.has_status(StatusKind::Bound) {
         "Z10"
-    } else if combatant.stats.max_hp > 0
-        && (combatant.hp as f32 / combatant.stats.max_hp as f32) <= 0.20
-    {
+    } else if combatant.hp_state() == HpState::Critical {
         "Z11"
     } else {
         "Z01"
@@ -11580,6 +11579,13 @@ mod tests {
         assert_eq!(native_idle_clip_for(&c), "Z01");
         c.hp = 20;
         assert_eq!(native_idle_clip_for(&c), "Z11");
+        c.stats.max_hp = 50_000_004;
+        c.hp = 10_000_001;
+        assert_eq!(native_idle_clip_for(&c), "Z01");
+        c.hp = 10_000_000;
+        assert_eq!(native_idle_clip_for(&c), "Z11");
+        c.stats.max_hp = 100;
+        c.hp = 20;
         c.statuses.push(super::super::state::ActiveStatus {
             kind: StatusKind::Sleep,
             remaining_turns: 2,

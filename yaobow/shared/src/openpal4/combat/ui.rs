@@ -19,7 +19,7 @@ use super::{
     settlement::{BattleSettlement, CombatGrade},
     state::{
         ActiveStatus, BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget,
-        Combatant, CombatantId, StatusKind,
+        Combatant, CombatantId, HpState, StatusKind,
     },
 };
 use crate::loaders::cegui::imageset as cegui_imageset;
@@ -4371,7 +4371,7 @@ fn role_portrait_tint(c: &Combatant, pulse_phase: bool) -> [f32; 4] {
             _ => [200.0 / 255.0, 144.0 / 255.0, 64.0 / 255.0, 1.0],
         };
     }
-    if c.stats.max_hp > 0 && (c.hp as f32 / c.stats.max_hp as f32) <= 0.20 {
+    if c.hp_state() == HpState::Critical {
         return if pulse_phase {
             [209.0 / 255.0, 206.0 / 255.0, 233.0 / 255.0, 1.0]
         } else {
@@ -5016,8 +5016,13 @@ mod tests {
             role_portrait_tint(&c, true),
             [209.0 / 255.0, 206.0 / 255.0, 233.0 / 255.0, 1.0]
         );
+        c.stats.max_hp = 50_000_004;
+        c.hp = 10_000_001;
+        assert_eq!(role_portrait_tint(&c, false), [1.0, 1.0, 1.0, 1.0]);
 
         // Poison overrides Critical HP tint, matching all 5 native RGB values.
+        c.stats.max_hp = 500;
+        c.hp = 100;
         for (kind, expected) in [
             (
                 StatusKind::WaterPoison,
