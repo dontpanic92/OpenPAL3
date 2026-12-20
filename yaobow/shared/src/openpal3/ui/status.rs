@@ -32,6 +32,7 @@ pub struct Pal3StatusRenderer {
     kill_flyer_started: Cell<bool>,
     smelting: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     deal: RefCell<Option<ComRc<ISprite>>>,
+    hockshop: RefCell<Option<ComRc<ISprite>>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -79,6 +80,7 @@ impl Pal3StatusRenderer {
             kill_flyer_started: Cell::new(false),
             smelting: RefCell::new(None),
             deal: RefCell::new(None),
+            hockshop: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -90,6 +92,17 @@ impl Pal3StatusRenderer {
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn render_hockshop(&self, ui: ComRc<IUiHost>) {
+        let Some(c) = Canvas::fitted(&ui, None) else { return };
+        let mut cache = self.hockshop.borrow_mut();
+        if cache.is_none() {
+            *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
+        }
+        let Some(background) = cache.as_ref() else { return };
+        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
+        c.sprite(Some(background), [250., 200., 550., 300.]);
+    }
+
     fn render_deal(&self, ui: ComRc<IUiHost>) {
         let Some(c) = Canvas::fitted(&ui, None) else { return };
         let mut cache = self.deal.borrow_mut();

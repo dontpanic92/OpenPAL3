@@ -701,6 +701,9 @@ and waits. Opcode 146 (`0x436a10`) stores the smelting operand at `0xdba240`,
 switches to mode 3 and waits. Opcode 103 (`0x436c60`) stores the HockShop
 operand at `0xdba244`, switches to parent mode 7 and waits; standalone
 Appraisal remains opcode 104/mode 8.
+PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
+`[250,200,550,300]` using `DlgBackground.tga`; it does not enter Appraisal.
+The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
 at their original rectangles; Escape closes this visual entry. Full smelting
 gameplay and opcode 146 operand handling are not implemented.
