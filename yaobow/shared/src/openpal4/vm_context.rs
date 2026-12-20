@@ -1098,11 +1098,8 @@ impl Pal4VmContext {
         }
     }
 
-    /// Recenter without discarding the active preset or the player's orbit adjustments.
+    /// Recenter without discarding the active preset, orbit, or camera playback.
     pub fn seek_camera_to_leader(&mut self) {
-        self.object_camera = None;
-        self.camera_run = None;
-        self.camera_queue = None;
         self.seek_camera_to(self.leader_pos());
     }
 
@@ -3339,6 +3336,11 @@ mod tests {
 
         use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
         let bindings = super::super::scripting::create_context();
+        let seek = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giCameraSeekToPlayer")
+            .unwrap();
         let mut vm = super::super::scripting::create_script_vm(ctx);
         for syscall in ["giCameraWait", "giCameraRunSingle", "giCameraRunCircle"] {
             vm.vm_context.prepare_camera("viewfloor").unwrap();
@@ -3364,6 +3366,19 @@ mod tests {
             assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
             vm.vm_context.tick_camera_run(100.);
             assert_eq!(vm.vm_context.camera_run.as_ref().unwrap().elapsed, 0.);
+            if syscall == "giCameraWait" {
+                vm.vm_context.tick_camera_run(0.125);
+                let elapsed = vm.vm_context.camera_run.as_ref().unwrap().elapsed;
+                let generation = vm.vm_context.camera_run_generation;
+                (seek.func)("giCameraSeekToPlayer", &mut vm);
+                let leader = vm.vm_context.leader_pos();
+                assert_eq!(
+                    current_target(&vm.vm_context),
+                    Some([leader.x, leader.y, leader.z])
+                );
+                assert_eq!(vm.vm_context.camera_run_generation, generation);
+                assert_eq!(vm.vm_context.camera_run.as_ref().unwrap().elapsed, elapsed);
+            }
             assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
             vm.vm_context.tick_camera_run(100.);
             assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
@@ -3389,6 +3404,8 @@ mod tests {
             panic!("synchronous instant shot must wait for the camera queue");
         };
         assert_eq!(current_target(&vm.vm_context), before);
+        (seek.func)("giCameraSeekToPlayer", &mut vm);
+        assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
         vm.vm_context.tick_camera_run(0.);
         assert_eq!(current_target(&vm.vm_context), Some(targets[0]));
         assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));

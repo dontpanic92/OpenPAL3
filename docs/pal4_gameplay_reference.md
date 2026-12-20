@@ -6049,6 +6049,11 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   (`0x005e3b26`, `0x005e3d56`, `0x005e3e8f`). Replacing a shot while
   any of these scripts is waiting keeps it suspended until playback
   is idle, rather than releasing it when the original shot is removed.
+- **`giCameraSeekToPlayer` (`0x005d3f90`):** recenters the active camera
+  through `0x005e9e70` → `0x005e8800` → `0x005e8e90`, then publishes the
+  pose to the renderer. It does not touch the camera task queue. A pending
+  shot still starts, and an active shot resumes on its existing clock;
+  neither case releases an outstanding camera wait.
 - **`giCameraPrepare(string)` (`0x005e3950`):** clears active and queued
   playback before opening the requested file (`0x005e3952`–`0x005e3961`),
   without seeking or applying a new pose. An open failure returns `0`
