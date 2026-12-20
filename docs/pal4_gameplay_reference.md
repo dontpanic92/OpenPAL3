@@ -11620,8 +11620,16 @@ state before checking for another combo hit (`0x005646b3..0x005646f2`).
 That continuation returns `QuickDead` with a `QuickEnd` successor
 (`0x00566cc0`, vtable `0x00846bb4`; `0x00567a60`, vtable
 `0x00846c94`). Yaobow starts the reflected knockout's death children
-at this continuation rather than on the strike scan. Other
-triggered or scripted HP changes still use their existing resolver.
+at this continuation rather than on the strike scan.
+
+Round-start deaths have their own entry into `QuickDead`.
+After periodic status effects, bout triggers and status expiration,
+`onRoundStart` checks Dying and queues the death action
+(`0x0052b60a..0x0052b648`). Player and monster readiness both skip
+their command notification in that case (`0x005379ef..0x00537a05`,
+`0x00530c6f..0x00530c83`). Yaobow defers the ready actor's knockout
+for this path as well, including Air Poison when HP equals its drain.
+Other triggered or scripted HP changes still use their existing resolver.
 
 The battle tick accumulates elapsed time in phases 2–5. In automatic
 entry, at 20 seconds or later it consumes a combat MT draw

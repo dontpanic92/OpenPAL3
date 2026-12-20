@@ -150,8 +150,8 @@ enum AutomaticAttack {
 
 struct AutomaticKnockout {
     target: CombatantId,
-    attacker: CombatantId,
-    impact: PhysicalImpact,
+    attacker: Option<CombatantId>,
+    impact: Option<PhysicalImpact>,
     // A reflected knockout waits for the attacking actor's continuation.
     scans_remaining: Option<u8>,
 }
@@ -196,6 +196,7 @@ pub struct BattleSimulation {
     pending_physical: Option<PendingPhysical>,
     pending_automatic_attack: Option<AutomaticAttack>,
     pending_automatic_knockouts: VecDeque<AutomaticKnockout>,
+    automatic_round_start_actor: Option<CombatantId>,
     pending_item: Option<ItemImpact>,
 }
 
@@ -482,6 +483,7 @@ impl BattleSimulation {
             pending_physical: None,
             pending_automatic_attack: None,
             pending_automatic_knockouts: VecDeque::new(),
+            automatic_round_start_actor: None,
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -613,6 +615,7 @@ impl BattleSimulation {
             pending_physical: None,
             pending_automatic_attack: None,
             pending_automatic_knockouts: VecDeque::new(),
+            automatic_round_start_actor: None,
             pending_item: None,
         };
         let mut init_events = Vec::new();
@@ -727,16 +730,13 @@ impl BattleSimulation {
                 *scans -= 1;
             }
         }
+        let mut published_knockout = false;
         while let Some(death) = self
             .pending_automatic_knockouts
             .pop_front_if(|death| death.scans_remaining == Some(0))
         {
-            self.finish_knockout(
-                death.target,
-                Some(death.attacker),
-                Some(death.impact),
-                &mut events,
-            );
+            self.finish_knockout(death.target, death.attacker, death.impact, &mut events);
+            published_knockout = true;
         }
         match self.pending_automatic_attack.take() {
             Some(AutomaticAttack::Strike {
@@ -798,6 +798,16 @@ impl BattleSimulation {
                 }
                 self.finish_turn(turn_actor, turn_side, &mut events);
                 if self.phase != BattlePhase::AtbRunning {
+                    return events;
+                }
+            }
+            None if published_knockout => {
+                let outcome = self.outcome();
+                if outcome == BattleOutcome::Victory && !self.pending_waves.is_empty() {
+                    self.advance_chain_wave(&mut events);
+                } else if outcome != BattleOutcome::Ongoing {
+                    self.phase = BattlePhase::Ended(outcome);
+                    events.push(CombatEvent::BattleEnded { outcome });
                     return events;
                 }
             }
@@ -877,7 +887,30 @@ impl BattleSimulation {
             // Periodic status ticks (`0x0056d790`), `ESTT_BOUT` triggers (`vtable[+0x104](6)`),
             // and status duration decrements (`0x005886b0`) all run at turn start BEFORE the
             // actor chooses a command (so self-buffs do not lose 1 turn on the cast turn).
+            self.automatic_round_start_actor = automatic_rail.then_some(actor_id);
             self.tick_actor_statuses(actor_id, &mut events);
+            self.automatic_round_start_actor = None;
+            if automatic_rail
+                && self
+                    .combatant(actor_id)
+                    .is_some_and(|c| c.hp == 0 && !c.fled)
+            {
+                if !self
+                    .pending_automatic_knockouts
+                    .iter()
+                    .any(|d| d.target == actor_id)
+                {
+                    // Air Poison writes HP directly; equality with its drain can leave the actor Dying.
+                    self.pending_automatic_knockouts
+                        .push_back(AutomaticKnockout {
+                            target: actor_id,
+                            attacker: None,
+                            impact: None,
+                            scans_remaining: Some(3),
+                        });
+                }
+                break;
+            }
             let died_on_turn_start = !self.combatant(actor_id).is_some_and(Combatant::alive);
             // The ready notification follows round-start effects; the rail only owns active slots.
             if !skip_quick_role_rail
@@ -3429,7 +3462,16 @@ impl BattleSimulation {
         if self.try_auto_revive(target_id, attack_impact, events) {
             return false;
         }
-        if self.config.automatic_entry
+        if self.automatic_round_start_actor == Some(target_id) {
+            // onRoundStart queues QuickDead directly after its status and bout effects.
+            self.pending_automatic_knockouts
+                .push_back(AutomaticKnockout {
+                    target: target_id,
+                    attacker: attacker_id,
+                    impact: attack_impact,
+                    scans_remaining: Some(3),
+                });
+        } else if self.config.automatic_entry
             && !self.config.quick_combat
             && let Some(impact @ (PhysicalImpact::Direct | PhysicalImpact::Reflected)) =
                 attack_impact
@@ -3440,8 +3482,8 @@ impl BattleSimulation {
             self.pending_automatic_knockouts
                 .push_back(AutomaticKnockout {
                     target: target_id,
-                    attacker,
-                    impact,
+                    attacker: Some(attacker),
+                    impact: Some(impact),
                     scans_remaining: (impact == PhysicalImpact::Direct).then_some(3),
                 });
         } else {
@@ -5131,6 +5173,80 @@ mod tests {
                     })
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn automatic_round_start_knockout_never_admits_the_dying_actors_command() {
+        use super::super::skills::ESTT_BOUT;
+        use super::super::state::ActiveStatus;
+
+        let mut gameplay = GameplayCatalog::default();
+        gameplay.skills.insert(
+            7067,
+            make_skill(
+                ESTT_BOUT,
+                9118,
+                0,
+                0,
+                [1.0, 0.0, 0.0, 2.0, -50.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+        );
+        let gameplay = Rc::new(gameplay);
+        for air_poison in [false, true] {
+            let mut hero = make_combatant(0, CombatSide::Player, 50, 100, 1000);
+            hero.hp = 5;
+            hero.atb_progress = 1.0;
+            if air_poison {
+                hero.statuses.push(ActiveStatus {
+                    kind: StatusKind::AirPoison,
+                    remaining_turns: 2,
+                    ..Default::default()
+                });
+            } else {
+                hero.equip_skills.push(7067);
+            }
+            let enemy = make_combatant(1, CombatSide::Enemy, 50, 500, 20);
+            let mut sim = BattleSimulation::from_combatants(
+                gameplay.clone(),
+                Rc::new(CombatCatalog::default()),
+                vec![hero, enemy],
+                BattleConfig {
+                    automatic_entry: true,
+                    ..Default::default()
+                },
+            );
+            let ready = sim.tick(16.0);
+            assert!(ready.iter().any(|e| matches!(
+                e,
+                CombatEvent::HpChanged {
+                    target: 0,
+                    new_hp: 0,
+                    ..
+                }
+            )));
+            assert!(!ready.iter().any(|e| matches!(
+                e,
+                CombatEvent::ActionRailReady { actor: 0 }
+                    | CombatEvent::AttackPerformed { .. }
+                    | CombatEvent::CombatantDefeated { .. }
+            )));
+            assert_eq!(sim.outcome(), BattleOutcome::Ongoing);
+            for dt in [16.0, 16.0, 0.0] {
+                assert!(sim.tick(dt).is_empty());
+            }
+            let death = sim.tick(16.0);
+            assert!(
+                death
+                    .iter()
+                    .any(|e| matches!(e, CombatEvent::CombatantDefeated { id: 0, .. }))
+            );
+            assert!(matches!(
+                death.last(),
+                Some(CombatEvent::BattleEnded {
+                    outcome: BattleOutcome::Defeat
+                })
+            ));
         }
     }
 
