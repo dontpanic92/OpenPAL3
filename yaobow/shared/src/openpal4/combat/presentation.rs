@@ -2449,11 +2449,38 @@ impl CombatPresentation {
                 caster,
                 action,
             } => {
-                let started = self.play_bound_eft(&effect_name, &bind, caster, None, action);
-                if started {
-                    self.eft_player.claim_amf_slot(&tag);
-                }
-                started
+                let Some(actor) = self.actors.get(&caster) else {
+                    return false;
+                };
+                let model = actor
+                    .alt_model
+                    .as_ref()
+                    .map(|(_, model, _)| model)
+                    .filter(|model| model.visible())
+                    .unwrap_or(&actor.entity);
+                let transform = model.transform();
+                let transform = transform.borrow();
+                let anchor = transform.position();
+                let frame = transform.matrix();
+                let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0.0, frame[2][2]));
+                let placement = if bind.eq_ignore_ascii_case("hook_ef_pos") {
+                    EftRootPlacement::Facing
+                } else {
+                    find_named_child(model, &bind).map_or(EftRootPlacement::Facing, |socket| {
+                        EftRootPlacement::Socket(socket, Vec3::new(0.0, 0.0, 0.0))
+                    })
+                };
+                drop(transform);
+                self.eft_player.play_amf_attachment(
+                    &tag,
+                    action,
+                    &effect_name,
+                    anchor,
+                    facing,
+                    placement,
+                    &self.scene,
+                    &self.loader,
+                )
             }
             AmfEftCue::Stop => {
                 self.eft_player.drain_tag(&tag);

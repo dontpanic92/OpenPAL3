@@ -8654,6 +8654,18 @@ tail to drain without blocking the action. An attachment's `ENDACT`
 cannot stand in for cast completion. The host still uses authored
 timestamps rather than live animation callbacks.
 
+The numbered attachment handler has two placement branches.
+`hook_ef_pos` copies the actor's current position and rotation
+(`0x005564a1..0x005564d3`); it does not apply the fixed Y=2 rule
+from the separate direct bind API. For a resolved named hook, the
+handler applies local X+90 and parents the effect frame to the model
+socket (`0x005564da..0x0055652c`, `0x00662e6e..0x00662e8d`).
+Yaobow uses the visible action model and follows resolved sockets.
+The smooth-stop path copies the full root world matrix before drain
+(`0x00639bc0..0x00639bf0`); the detached tail keeps that position and
+basis when the socket moves. The fallback for unresolved names and
+live event/pose phase ordering remain unverified.
+
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)
 confirmed both input types with property lookup substituted. The task

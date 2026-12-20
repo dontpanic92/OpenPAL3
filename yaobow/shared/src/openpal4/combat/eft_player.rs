@@ -688,6 +688,7 @@ struct EftDrain {
     elapsed: f32,
     duration: f32,
     alpha_rates: Vec<f32>,
+    detached_frame: Option<Mat44>,
 }
 
 enum EftCameraWrite {
@@ -1252,10 +1253,36 @@ impl EftCombatPlayer {
         }
     }
 
-    /// Called only after successfully starting the replacement attachment.
-    pub(super) fn claim_amf_slot(&mut self, tag: &str) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn play_amf_attachment(
+        &mut self,
+        tag: &str,
+        action: Option<EftActionId>,
+        effect_name: &str,
+        anchor: Vec3,
+        facing: Vec3,
+        placement: EftRootPlacement,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        if !self.play_internal(
+            None,
+            effect_name,
+            anchor,
+            facing,
+            false,
+            EftLifetime::Once,
+            placement,
+            scene,
+            loader,
+        ) {
+            return false;
+        }
         self.drain_tag(tag);
-        self.active.last_mut().unwrap().tag = Some(tag.to_string());
+        let inst = self.active.last_mut().unwrap();
+        inst.tag = Some(tag.to_string());
+        inst.action = action;
+        true
     }
 
     fn play_internal(
@@ -2303,6 +2330,11 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
     if !inst.prepared || inst.drain.is_some() {
         return 0.0;
     }
+    let detached_frame = inst
+        .attachment_socket
+        .as_ref()
+        .map(|_| root_effect_frame(inst));
+    inst.attachment_socket = None;
     let mut duration = 0.0_f32;
     let mut alpha_rates = Vec::with_capacity(inst.objects.len());
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
@@ -2333,6 +2365,7 @@ fn begin_instance_drain(inst: &mut ActiveEftInstance) -> f32 {
         elapsed: 0.0,
         duration,
         alpha_rates,
+        detached_frame,
     });
     duration
 }
@@ -2471,6 +2504,9 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
 }
 
 fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
+    if let Some(frame) = inst.drain.as_ref().and_then(|drain| drain.detached_frame) {
+        return frame;
+    }
     if let Some((socket, offset)) = &inst.attachment_socket {
         let mut frame = socket.world_transform();
         frame
@@ -6907,7 +6943,7 @@ mod tests {
 
         player.pending_messages.clear();
         restart_instance(&mut player.active[0]);
-        player.claim_amf_slot("slot");
+        player.active[0].tag = Some("slot".into());
         player.update(0.9);
         assert_eq!(
             player.pending_messages.last(),
@@ -14405,6 +14441,40 @@ mod tests {
         player.update(0.0);
         assert_eq!(*random.state(), expected);
         assert!(Vec3::sub(&player.collect_sprites()[0].world_pos, &pos).norm() < 1e-5);
+    }
+
+    #[test]
+    fn eft_socket_effect_stops_following_at_its_detached_world_frame() {
+        let mut player = nested_sub_effect_player();
+        let socket = CoreEntity::create("fixture-socket".into(), true);
+        socket
+            .transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(2.0, 3.0, 4.0));
+        let publish = |pos| {
+            socket.transform().borrow_mut().set_position(&pos);
+            socket
+                .inner::<CoreEntity>()
+                .update_world_transform(&Transform::new());
+        };
+        publish(Vec3::new(1.0, 2.0, 3.0));
+        player.active[0].tag = Some("slot".into());
+        player.active[0].attachment_socket = Some((socket.clone(), Vec3::new(0.0, 0.0, 0.0)));
+        let initial = root_effect_frame(&player.active[0]);
+        publish(Vec3::new(5.0, 7.0, 9.0));
+        let last = root_effect_frame(&player.active[0]);
+        assert_eq!(
+            [initial[0][3], initial[1][3], initial[2][3]],
+            [1.0, 2.0, 3.0]
+        );
+        assert_eq!([last[0][3], last[1][3], last[2][3]], [5.0, 7.0, 9.0]);
+        let local_y = transform_particle_point(&last, Vec3::new(0.0, 1.0, 0.0));
+        assert!(Vec3::sub(&local_y, &Vec3::new(5.0, 7.0, 13.0)).norm() < 1e-5);
+
+        player.drain_tag("slot");
+        publish(Vec3::new(20.0, 30.0, 40.0));
+        assert_eq!(root_effect_frame(&player.active[0]).floats(), last.floats());
+        assert!(!player.has_blocking_effect());
     }
 
     #[test]
