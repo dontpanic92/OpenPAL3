@@ -390,6 +390,17 @@ impl AssetLoader {
         folder: &str,
         file_name: &str,
     ) -> Option<ComRc<IEntity>> {
+        self.load_object_model(object_name, folder, file_name, false)
+            .map(|(entity, _)| entity)
+    }
+
+    pub(super) fn load_object_model(
+        &self,
+        object_name: &str,
+        folder: &str,
+        file_name: &str,
+        measure_radius: bool,
+    ) -> Option<(ComRc<IEntity>, Option<f32>)> {
         let path = format!("/{}{}.dff", folder, file_name).replace("\\", "/");
         // PAL4 game-object DFFs bake a small world-rest pivot into
         // their root frame that the original engine discards. Without
@@ -410,20 +421,33 @@ impl AssetLoader {
             fog_exempt: false,
             foliage_resolver: None,
         };
-        if self.vfs.exists(&path) {
-            create_entity_from_dff_model(
-                &self.component_factory,
-                &self.vfs,
-                path.clone(),
-                object_name.to_string(),
-                true,
-                &config,
-            )
-            .map_err(|e| log::warn!("load_object: failed to load DFF {}: {:#}", path, e))
-            .ok()
+        let bytes = self
+            .vfs
+            .read_to_end(&path)
+            .map_err(|e| log::warn!("load_object: failed to read DFF {path}: {e:#}"))
+            .ok()?;
+        let chunks = read_dff(&bytes)
+            .map_err(|e| log::warn!("load_object: failed to parse DFF {path}: {e:#}"))
+            .ok()?;
+        let radius = if measure_radius {
+            let radius = Self::compute_clump_local_sphere(&chunks).map(|(_, radius)| radius);
+            if radius.is_none() {
+                log::warn!("load_object: obstacle DFF {path} has no valid bounding sphere");
+            }
+            radius
         } else {
             None
-        }
+        };
+        let entity = create_entity_from_dff_chunks(
+            &self.component_factory,
+            &self.vfs,
+            std::path::Path::new(&path),
+            object_name.to_string(),
+            true,
+            &config,
+            chunks,
+        );
+        Some((entity, radius))
     }
 
     pub fn load_actor(
@@ -462,7 +486,7 @@ impl AssetLoader {
         let chunks = read_dff(&bytes).with_context(|| format!("parsing actor DFF {model_path}"))?;
         self.actor_local_spheres.borrow_mut().insert(
             actor_name.to_owned(),
-            Self::compute_actor_local_sphere(&chunks),
+            Self::compute_clump_local_sphere(&chunks),
         );
         if let Some(bounds) = Self::compute_actor_local_bounds(&chunks) {
             self.actor_local_bounds
@@ -642,10 +666,10 @@ impl AssetLoader {
 
     #[cfg(test)]
     pub(crate) fn compute_actor_interaction_diameter(chunks: &[Clump]) -> f32 {
-        Self::compute_actor_local_sphere(chunks).map_or(0., |(_, radius)| radius * 2.)
+        Self::compute_clump_local_sphere(chunks).map_or(0., |(_, radius)| radius * 2.)
     }
 
-    fn compute_actor_local_sphere(chunks: &[Clump]) -> Option<(Vec3, f32)> {
+    fn compute_clump_local_sphere(chunks: &[Clump]) -> Option<(Vec3, f32)> {
         let mut sphere: Option<(Vec3, f32)> = None;
         for clump in chunks {
             // Native DFF loading prepends each atomic to the clump's linked list.

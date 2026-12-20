@@ -8755,6 +8755,18 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   horizontal comparison does not substitute a default radius. Zero admits
   only coincident XZ, negative or NaN admits nothing, and positive infinity
   leaves the horizontal range unbounded.
+  Suction and radial thrust use a separate threshold: the binary32 `0.8`
+  constant times the sum of the player and obstacle cached model radii
+  (`0x005a4082`–`0x005a40a4`). The obstacle radius comes from the merged
+  clump-local atomic spheres (`0x00666cf0`/`0x00666f10`); the GOB scale
+  initialization copies it from `+0xdc` to `+0xec` without multiplying by
+  the authored render scale (`0x0059972a`, `0x00665e72`). OpenPAL4 measures
+  this in the existing model parse, independently of `trigger_distance`.
+  Strictly outside the threshold the native helper divides the horizontal
+  vector by its length plus binary32 epsilon (`0x00667430`), even if
+  suction is disabled. At or inside the threshold it submits no suction
+  and latches the negated raw displacement for radial thrust
+  (`0x005a418b`), including a zero vector at the center.
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
   The retail routine multiplies by the binary32 `0.01` constant in a wider

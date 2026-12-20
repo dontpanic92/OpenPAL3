@@ -1324,11 +1324,18 @@ impl Pal4SceneLoader {
                     } else {
                         None
                     };
-                    let entity = if effect.is_some() || object_type == GobObjectType::MARKER {
-                        CoreEntity::create(entity_name.clone(), true)
+                    let (entity, model_radius) = if effect.is_some()
+                        || object_type == GobObjectType::MARKER
+                    {
+                        (CoreEntity::create(entity_name.clone(), true), None)
                     } else {
                         self.asset_loader
-                            .load_object(&entity_name, &folder, &file_name)
+                            .load_object_model(
+                                &entity_name,
+                                &folder,
+                                &file_name,
+                                object_type == GobObjectType::OBSTACLE,
+                            )
                             .unwrap_or_else(|| {
                                 log::error!(
                                     "Cannot load object: {:?} {:?} {:?}",
@@ -1336,7 +1343,7 @@ impl Pal4SceneLoader {
                                     folder,
                                     file_name
                                 );
-                                CoreEntity::create(entity_name.clone(), false)
+                                (CoreEntity::create(entity_name.clone(), false), None)
                             })
                     };
 
@@ -1427,10 +1434,10 @@ impl Pal4SceneLoader {
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
                     let object = component.inner::<Pal4ObjectComponent>();
                     if let Some(obstacle) = &object.obstacle {
+                        let mut obstacle = obstacle.borrow_mut();
+                        obstacle.model_radius = model_radius.unwrap_or(0.0);
                         // The native obstacle property reader draws even without a launch target.
-                        obstacle
-                            .borrow_mut()
-                            .sample_launch_interval(&self.asset_loader.crt_random());
+                        obstacle.sample_launch_interval(&self.asset_loader.crt_random());
                     }
                     if object.obstacle.is_some()
                         || object.links.is_some()

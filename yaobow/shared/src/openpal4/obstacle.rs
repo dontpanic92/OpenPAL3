@@ -214,6 +214,7 @@ pub(crate) struct ObjectObstacle {
     pub(crate) launch_t_max: f32,
     pub(crate) launch_eff: String,
     pub(crate) touch_radius: f32,
+    pub(super) model_radius: f32,
     pub(crate) repeat: bool,
     pub(crate) auto_touch: bool,
     pub(crate) tasks: Vec<ObstacleTask>,
@@ -429,6 +430,7 @@ impl ObjectObstacle {
             launch_t_max,
             launch_eff,
             touch_radius: entry.trigger_distance,
+            model_radius: 0.0,
             repeat,
             auto_touch,
             tasks,
@@ -1004,11 +1006,21 @@ impl ObjectObstacle {
         let in_range = dist <= self.touch_radius && height_gap < f64::from(player_height);
 
         if in_range {
-            // Suction pulls player toward obstacle center until within 0.8 * combined radius.
-            let stop_dist = (player_radius + self.touch_radius * 0.25) * SUCTION_STOP_RATIO;
-            if self.suction > 0.0 && dist > stop_dist && dist > 1e-4 {
-                let scale = self.suction * delta_sec / dist;
-                impact.submissions[0] = Some(Vec3::new(dx * scale, 0., dz * scale));
+            let stop_dist = (f64::from(player_radius) + f64::from(self.model_radius))
+                * f64::from(SUCTION_STOP_RATIO);
+            let outside_stop_radius = f64::from(dist) > stop_dist;
+            let toward = if outside_stop_radius {
+                let divisor = f64::from(dist) + f64::from(f32::EPSILON);
+                Vec3::new(
+                    (f64::from(dx) / divisor) as f32,
+                    0.,
+                    (f64::from(dz) / divisor) as f32,
+                )
+            } else {
+                Vec3::new(dx, 0., dz)
+            };
+            if self.suction > 0.0 && outside_stop_radius {
+                impact.submissions[0] = Some(Vec3::scalar_mul(self.suction * delta_sec, &toward));
             }
 
             // Thrust pushes player along object forward (applyDirect) or radially outward.
@@ -1021,10 +1033,8 @@ impl ObjectObstacle {
                     self.active_thrust = self.thrust;
                     self.thrust_basis = if self.apply_direct {
                         Vec3::scalar_mul(dist, &entity_forward(entity))
-                    } else if dist > 1e-4 {
-                        Vec3::new(-dx / dist, 0.0, -dz / dist)
                     } else {
-                        Vec3::new(0.0, 0.0, 1.0)
+                        Vec3::scalar_mul(-1.0, &toward)
                     };
                 }
                 if self.active_thrust > 0.0 {
@@ -1831,6 +1841,40 @@ mod tests {
         assert_eq!(scan(500., 1.), (Some(0.015625), false));
         assert_eq!(scan(500., 0.5), (None, false));
         assert_eq!(scan(-10., 1.), (Some(-1.515625), true));
+    }
+
+    #[test]
+    fn radial_contact_uses_raw_displacement_inside_the_combined_model_radii() {
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        for (distance, player_radius, model_radius, suction, pull, push) in [
+            (0., 4., 6., 3., None, 0.),
+            (3., 4., 6., 3., None, 6.),
+            (8., 4., 6., 3., None, 16.),
+            (8.000001, 4., 6., 3., Some(-3.), 2.),
+            (12., 4., 6., 0., None, 2.),
+            (f32::EPSILON, 0., 0., 3., Some(-1.5), 1.),
+        ] {
+            let entry = sample_obstacle_entry(vec![
+                prop_f32(Obstacle::SUCTION, suction),
+                prop_f32(Obstacle::THRUST, 2.),
+            ]);
+            let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner();
+            obstacle.model_radius = model_radius;
+            let hit = obstacle.apply_player_interaction(
+                &entity,
+                Vec3::new(0., 0., distance),
+                player_radius,
+                50.,
+                1.,
+            );
+            assert_eq!(hit.submissions[0].is_some(), pull.is_some(), "{distance}");
+            if let Some(expected) = pull {
+                assert!((hit.submissions[0].unwrap().z - expected).abs() < 1e-6);
+            }
+            assert!((hit.submissions[1].unwrap().z - push).abs() < 1e-6);
+        }
     }
 
     #[test]
