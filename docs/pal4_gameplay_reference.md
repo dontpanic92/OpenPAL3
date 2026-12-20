@@ -15056,7 +15056,10 @@ does not start an effect.
 
 For a full terrain reload, both original builds rebind the field group
 at `0x00518d67` → `0x0062f210`, which clears attached roots and detach
-tails before gameplay actor registration. NPC and monster registry
+tails before gameplay actor registration. Both direct callers of
+gameplay loading call the terrain loader first (`0x0051ad19` then
+`0x0051ad2e`; `0x0058e92e` then `0x0058e93e`), including when a
+gameplay sub-block is passed separately. NPC and monster registry
 removal separately calls each live actor's reset (`0x0043bea9`,
 `0x004373b9` → `0x00441f40`) before deletion. That reset smooth-stops
 valid hand and bottom handles; the shared destructor (`0x00441e20`)

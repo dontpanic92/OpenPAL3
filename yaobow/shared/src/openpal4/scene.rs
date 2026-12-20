@@ -5113,7 +5113,9 @@ mod tests {
                 .translate_local(&Vec3::new(0., 1., 1.))
                 .matrix()
         };
-        scene.enable_object("effect002", true).unwrap();
+        assert!(!group.player.borrow().has_tag(&tag));
+        scene.start_initial_field_effects();
+        assert!(group.player.borrow().has_tag(&tag));
         assert_eq!(
             group
                 .player
