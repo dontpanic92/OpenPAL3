@@ -492,6 +492,28 @@ struct WeaponEffect {
     started_revision: Option<u64>,
 }
 
+fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<(Vec3, Vec3)> {
+    if bind.eq_ignore_ascii_case("hook_area") {
+        // Native monster/role vtable +0x1c0 returns the middle formation position.
+        let anchor = match actor.side {
+            CombatSide::Enemy => MONSTER_SLOTS[1],
+            CombatSide::Player => PARTY_SLOTS[1],
+        };
+        Some((anchor, anchor))
+    } else if bind.eq_ignore_ascii_case("hook_ef_pos") {
+        let (model, _) = actor.active_model();
+        let transform = model.transform();
+        let transform = transform.borrow();
+        let mut anchor = transform.position();
+        anchor.y = 2.0;
+        let frame = transform.matrix();
+        let facing = Vec3::add(&anchor, &Vec3::new(frame[0][2], 0.0, frame[2][2]));
+        Some((anchor, facing))
+    } else {
+        None
+    }
+}
+
 impl ActorVisual {
     fn restore_base_model(&mut self) {
         if let Some((_, ref alt_ent, _)) = self.alt_model {
@@ -2745,7 +2767,15 @@ impl CombatPresentation {
         target: Option<CombatantId>,
         action: Option<EftActionOwner>,
     ) -> bool {
-        let (anchor_pos, target_pos) = if let Some(t) = target {
+        let cast_bind = if action.is_some() && !bind.trim().is_empty() {
+            let actor = self.actors.get(&target.unwrap_or(caster));
+            actor.and_then(|actor| cast_root_placement(actor, bind))
+        } else {
+            None
+        };
+        let (anchor_pos, target_pos) = if let Some(placement) = cast_bind {
+            placement
+        } else if let Some(t) = target {
             if !bind.trim().is_empty() {
                 let Some(bind_pos) = self.resolve_bind_pos(t, bind) else {
                     return false;
@@ -6296,6 +6326,20 @@ mod tests {
             );
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             pres.scene.load();
+            for (id, x, z) in [(1, 70.0, -99.0), (2, -44.0, -70.0)] {
+                let actor = pres.actors.get_mut(&id).unwrap();
+                actor.lunge = Some(ActorLunge {
+                    phase: LungePhase::ActionHold,
+                    attack_pos: Vec3::new(x, 12.0, z),
+                    target_pos: actor.facing_target,
+                    instant: true,
+                    action_clip: "Z03".into(),
+                    amf_owner: None,
+                    phase_elapsed: 0.0,
+                    run_duration: 0.0,
+                    hold_duration: 10.0,
+                });
+            }
             pres.on_events(
                 &[
                     CombatEvent::MagicCast {
@@ -6321,6 +6365,17 @@ mod tests {
                 pres.eft_player.active_count() != 0
             }));
             assert_eq!(pres.eft_player.active_count(), expected.len());
+            let translations: Vec<_> = pres
+                .eft_player
+                .cast_root_frames(id)
+                .iter()
+                .map(|frame| [frame[0][3], frame[1][3], frame[2][3]])
+                .collect();
+            if bind == "hook_area" {
+                assert_eq!(translations, [[41.0, 0.0, -148.0]]);
+            } else {
+                assert_eq!(translations, [[70.0, 2.0, -99.0], [-44.0, 2.0, -70.0]]);
+            }
             pres.eft_player.update(0.2);
             let messages = std::mem::take(&mut pres.eft_player.pending_messages);
             assert_eq!(

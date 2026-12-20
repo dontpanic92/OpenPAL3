@@ -8683,8 +8683,18 @@ root releases only its target's. A magic miss no longer starts a
 physical lunge that would interrupt the cast. The simulation still
 resolves gameplay synchronously; the presentation uses a snapshot of
 the launch roster rather than re-running the native live iterator.
-Area anchor selection, repeat launch, and callback timing for healing
-and status presentation remain open.
+Repeat launch and callback timing for healing and status presentation
+remain open.
+
+The cast's direct bind follows the target actor's virtual
+`playEffectAtBind` path (`0x0055672f`). For `hook_area` the bind calls
+vtable slot `+0x1c0` (`0x0052e0b6`): monsters return the fixed
+`(41, 0, -148)` center (`0x00530d30`), and party members return
+`(8, 0, 156)` (`0x00537ab0`). Neither uses the target's own slot
+or current position. `hook_ef_pos` instead copies live target X/Z,
+writes Y=2 (`0x0052e116`), and copies the target's Euler rotation
+(`0x0052e1bd..0x0052e1c7`). Yaobow now uses both position paths and
+copies yaw for `hook_ef_pos`; full pitch and roll remain open.
 
 The stunt vtable also uses `0x00558a40` for completion. Basic attack,
 magic, stunt, and item animation callbacks pass non-`ATK` messages to the shared

@@ -1222,6 +1222,17 @@ impl EftCombatPlayer {
             .map(root_effect_frame)
     }
 
+    #[cfg(test)]
+    pub(super) fn cast_root_frames(&self, id: EftActionId) -> Vec<Mat44> {
+        self.active
+            .iter()
+            .filter(
+                |inst| matches!(inst.action, Some(EftActionOwner::Cast(action, _)) if action == id),
+            )
+            .map(root_effect_frame)
+            .collect()
+    }
+
     /// Returns `true` if at least one active instance with `tag` actually owns renderable
     /// 3D geometry (clump/strip/thunder entity, particle quad mesh, or nested `SubEffect`).
     pub fn has_visible_tag_geometry(&self, tag: &str) -> bool {
