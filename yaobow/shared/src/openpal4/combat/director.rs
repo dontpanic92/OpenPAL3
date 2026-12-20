@@ -144,6 +144,7 @@ pub struct Pal4BattleDirector {
     pushed_scene: Cell<bool>,
     finished_notified: Cell<bool>,
     bgm_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
+    encounter_source: RefCell<Option<Box<dyn AudioMemorySource>>>,
     selected_target: Cell<Option<CombatantId>>,
     event_log: RefCell<Vec<CombatEvent>>,
     presentation: RefCell<Option<CombatPresentation>>,
@@ -242,6 +243,7 @@ impl Pal4BattleDirector {
             pushed_scene: Cell::new(false),
             finished_notified: Cell::new(false),
             bgm_source: RefCell::new(None),
+            encounter_source: RefCell::new(None),
             selected_target: Cell::new(None),
             event_log: RefCell::new(Vec::new()),
             presentation: RefCell::new(None),
@@ -445,6 +447,7 @@ impl Pal4BattleDirector {
             let mut src = self.audio.create_source();
             src.set_data(data, Codec::Wav);
             src.play(false);
+            *self.encounter_source.borrow_mut() = Some(src);
         }
     }
 
@@ -841,6 +844,7 @@ impl Pal4BattleDirector {
         self.phase.set(BattleDirectorPhase::Fighting);
         if self.entry.get() == BattleEntry::Automatic {
             self.sim.borrow_mut().config.automatic_entry = true;
+            self.play_encounter_sfx();
             return;
         }
 
@@ -1080,6 +1084,9 @@ impl IDirectorImpl for Pal4BattleDirector {
     fn deactivate(&self) {
         self.loader.crt_random().set_seed_override(None);
         self.stop_bgm();
+        if let Some(mut src) = self.encounter_source.borrow_mut().take() {
+            src.stop();
+        }
         if let Some(mut presentation) = self.presentation.borrow_mut().take() {
             presentation.eft_player.release_group();
         }
@@ -1335,6 +1342,11 @@ mod tests {
             "Pal4db.db",
             stock.read_to_end("/gamedata/database/Pal4db.db").unwrap(),
         );
+        let mut sounds = mini_fs::RamFs::new();
+        sounds.touch(
+            "WA14.wav",
+            stock.read_to_end("/gamedata/PALSound/WA14.wav").unwrap(),
+        );
         eft_fixture_loader(
             mini_fs::MiniFs::new(false)
                 .mount("/gamedata/database", database)
@@ -1343,13 +1355,15 @@ mod tests {
                     mini_fs::LocalFs::new(
                         std::path::Path::new(&assets).join("gamedata/effect/Effect"),
                     ),
-                ),
+                )
+                .mount("/gamedata/PALSound", sounds),
         )
     }
 
     #[test]
-    #[ignore = "requires original PAL4 database and H_190.eft; set PAL4_ASSET_ROOT"]
+    #[ignore = "requires original PAL4 database, effects and WA14.wav; set PAL4_ASSET_ROOT"]
     fn automatic_entry_keeps_the_field_group_frozen_until_return() {
+        use radiance::audio::SoftwareAudioEngine;
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
         for (option, param, answer, expected_manual) in [
@@ -1378,11 +1392,12 @@ mod tests {
             }
             session.borrow().start_staged_combat("M01".into());
             let request = session.borrow().take_pending_battle().unwrap();
+            let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
             let battle = Pal4BattleDirector::new(
                 loader.clone(),
                 ComRc::from_object(DefaultSceneManager::new()),
                 input.clone(),
-                loader.audio_engine(),
+                audio.clone(),
                 session.clone(),
                 ComRc::from_object(ReturnDirector),
                 request,
@@ -1408,8 +1423,11 @@ mod tests {
                 .borrow()
                 .play_script_effect(&loader, "H_190", 0, Vec3::new_zeros());
             battle.activate();
+            let mut cue_pcm = vec![0.0; 44100 * 2];
             if let Some(key) = answer {
                 assert_eq!(battle.phase(), BattleDirectorPhase::AwaitingEntryChoice);
+                audio.mixer().render_stereo_f32(&mut cue_pcm);
+                assert!(cue_pcm.iter().all(|&sample| sample == 0.0));
                 let message = battle.sim().gameplay.game_strings[&110].clone();
                 let (recorder, ui) = RecordingUiHost::create();
                 recorder.set_display_size(800, 600);
@@ -1439,7 +1457,10 @@ mod tests {
             assert_eq!(battle.phase(), BattleDirectorPhase::Fighting);
             assert_eq!(battle.pushed_scene.get(), expected_manual);
             assert_eq!(battle.sim().config.automatic_entry, !expected_manual);
+            audio.mixer().render_stereo_f32(&mut cue_pcm);
+            assert!(cue_pcm.iter().any(|&sample| sample != 0.0));
             if !expected_manual {
+                assert!(battle.bgm_source.borrow().is_none());
                 battle.run_quick_combat();
                 battle.toggle_auto_fight();
                 assert!(!battle.sim().config.quick_combat);

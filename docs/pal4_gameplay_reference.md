@@ -11617,6 +11617,11 @@ field scene active before either choice starts combat; an explicit
 `giConfigCombatParam` skips the prompt and takes ordinary entry.
 Ask and Automatic Battle run the frozen field draw path, while only
 ordinary entry pushes an arena and starts timed presentation actions.
+Both confirmed entry modes play `WA14.wav`: the stage start event
+(`0x0057505f..0x00575087`) reaches the audio callback
+(`0x00578d30` → `0x00578e40`), where Automatic Battle skips only combat
+BGM selection, not the cue (`0x00578e64..0x00578eb9`). Ask does not play
+it while the choice is pending.
 Automatic Battle uses the combat MT timeout and Fourth grade without
 changing the manual Quick Combat or in-battle auto switches. Ask uses
 the native `CommonDialog.xml` presenter when artwork is available and
