@@ -1903,18 +1903,7 @@ impl EftCombatPlayer {
                 update_instance(inst, dt, cam_right, cam_up, &mut out, None);
                 continue;
             }
-            let has_looping_track = inst
-                .effect
-                .tasks
-                .iter()
-                .any(|t| matches!(t.kind, EftTaskKind::Track { looping: true, .. }));
-            let auto_retire = !(inst.non_blocking && (inst.duration <= 0.0 || has_looping_track));
-            let poll_group = has_finite_task_group(inst)
-                && if inst.looping {
-                    !has_looping_track
-                } else {
-                    auto_retire
-                };
+            let poll_group = has_finite_task_group(inst);
             if poll_group {
                 if !inst.prepared {
                     if inst.looping {
@@ -1937,20 +1926,14 @@ impl EftCombatPlayer {
             let camera_start = out.camera_writes.len();
             update_instance(inst, dt, cam_right, cam_up, &mut out, None);
 
-            if !poll_group && inst.looping {
-                if inst.duration > 0.0
-                    && inst.age >= inst.duration
-                    && tasks_allow_retirement(inst)
-                    && !has_draining_children(inst)
-                {
-                    inst.age %= inst.duration;
-                    for clock in &mut inst.task_clocks {
-                        clock.reset_progress();
-                    }
-                }
-            } else if !poll_group
-                && auto_retire
+            if !poll_group
+                && !inst.looping
                 && inst.age >= inst.duration
+                && !(inst.non_blocking
+                    && (inst.duration <= 0.0
+                        || inst.effect.tasks.iter().any(|task| {
+                            matches!(task.kind, EftTaskKind::Track { looping: true, .. })
+                        })))
                 && tasks_allow_retirement(inst)
                 && !has_draining_children(inst)
             {
@@ -7353,7 +7336,7 @@ mod tests {
     }
 
     #[test]
-    fn looping_tagged_instance_wraps_tracks_anchor_and_stops_cleanly() {
+    fn looping_root_with_no_tasks_does_not_restart_on_an_estimate() {
         let effect = Rc::new(EftEffect {
             camera_start: 0.0,
             distance_clip: 0.0,
@@ -7391,7 +7374,7 @@ mod tests {
         assert!(!player.has_blocking_effect());
         player.update(1.35);
         assert!(player.has_tag("target_pick"));
-        assert!((player.active[0].age - 0.35).abs() < 1e-4);
+        assert_eq!(player.active[0].age, 1.35);
 
         player.update_tag_anchor("target_pick", Vec3::new(12.0, 3.0, -4.0));
         assert_eq!(player.active[0].anchor_pos.x, 12.0);
@@ -7401,6 +7384,54 @@ mod tests {
         player.stop_tag("target_pick");
         assert!(!player.has_tag("target_pick"));
         assert_eq!(player.active_count(), 0);
+    }
+
+    #[test]
+    fn looping_track_and_root_repeat_are_independent() {
+        for (repeat, expect_time) in [(false, 0.0), (true, 0.0), (true, -1.0)] {
+            let mut player = nested_sub_effect_player();
+            let root = &mut player.active[0];
+            let mut leaf = *root.objects[0].sub_instance.take().unwrap();
+            leaf.looping = repeat;
+            leaf.duration = 0.0;
+            Rc::make_mut(&mut leaf.effect).tasks[0] = EftTask {
+                object_index: 0,
+                wait_mode: 2,
+                wait_time: 0.0,
+                expect_time,
+                kind: EftTaskKind::Track {
+                    points: vec![[0.0; 3], [10.0, 0.0, 0.0]],
+                    track_time: 1.0,
+                    looping: true,
+                    result_relative: false,
+                    track_type: 1,
+                    sampled: false,
+                    sampled_points: None,
+                    min_time: 0.0,
+                    autoface: false,
+                },
+            };
+            *root = leaf;
+            if expect_time < 0.0 {
+                root.duration = 0.25;
+                player.update(0.125);
+                player.update(0.375);
+                assert_eq!(player.active[0].age, 0.5);
+                assert_eq!(player.active[0].task_clocks[0].elapsed, Some(0.375));
+                continue;
+            }
+
+            for _ in 0..3 {
+                player.update(0.125);
+            }
+            assert!(!player.active[0].prepared);
+            player.update(0.125);
+            assert_eq!(player.active_count(), usize::from(repeat));
+            if repeat {
+                assert_eq!(player.active[0].age, 0.0);
+                assert!(player.active[0].task_clocks[0].elapsed.is_none());
+            }
+        }
     }
 
     #[test]
@@ -9330,7 +9361,6 @@ mod tests {
             (0.125, 227.5, 1427.5),
             (0.25, 127.5, 727.5),
             (0.5, 27.5, 27.5),
-            (0.125, 27.5, 27.5),
         ] {
             player.update(dt);
             let pos = player.collect_sprites()[0].world_pos;

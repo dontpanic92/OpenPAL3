@@ -8088,6 +8088,11 @@ object callbacks substituted, the original 0→10→30 unit path produced
 those transitions for both loop flags. The task group (`0x005ec0b0`)
 does not Update on the Start tick, and calls Update before checking
 the authored expectation (`0x005ebef0`) and invoking Stop.
+The Track loop flag only loops the path; it does not prevent the
+containing group from completing on a finite expectation. Combat polls
+finite roots even when they contain a looping Track or have a zero
+nominal duration. A repeating root prepares again only on group
+completion; indefinite and empty groups do not wrap an estimate.
 
 The DynamicStrip Track adapter (`0x0060e7f0`) replaces the emitter
 translation and rebuilds its modeling frame (`0x00649450`). Combat uses
