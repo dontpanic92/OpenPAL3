@@ -613,7 +613,6 @@ struct WeaponEffect {
 }
 
 fn cast_root_placement(actor: &ActorVisual, bind: &str) -> Option<CastRootFrame> {
-    let bind = bind.trim();
     if bind.eq_ignore_ascii_case("hook_area") {
         let anchor = cast_area_anchor(actor.side);
         Some((anchor, anchor, EftRootPlacement::Facing))
@@ -840,13 +839,12 @@ enum EffectBindKind<'a> {
 }
 
 fn resolve_bind_kind(bind: &str) -> EffectBindKind<'_> {
-    let trimmed = bind.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("hook_area") {
+    if bind.is_empty() || bind.eq_ignore_ascii_case("hook_area") {
         EffectBindKind::ActorBase
-    } else if trimmed.eq_ignore_ascii_case("hook_ef_pos") {
+    } else if bind.eq_ignore_ascii_case("hook_ef_pos") {
         EffectBindKind::FixedHeightTwo
     } else {
-        EffectBindKind::BoneHook(trimmed)
+        EffectBindKind::BoneHook(bind)
     }
 }
 
@@ -906,7 +904,7 @@ fn desired_status_efts<'a>(
             if let Some(vfx) = catalog.skill_vfx.get(&s.skill_id)
                 && !vfx.ef.is_empty()
             {
-                out.push(((c.id, s.skill_id), (vfx.ef.as_str(), vfx.bind.trim())));
+                out.push(((c.id, s.skill_id), (vfx.ef.as_str(), vfx.bind.as_str())));
             }
         }
     }
@@ -2110,7 +2108,7 @@ impl CombatPresentation {
                                     effect: catalog
                                         .skill_vfx
                                         .get(skill_id)
-                                        .map(|vfx| (vfx.ef.clone(), vfx.bind.trim().to_owned())),
+                                        .map(|vfx| (vfx.ef.clone(), vfx.bind.clone())),
                                 },
                             )),
                             ..Default::default()
@@ -2120,7 +2118,7 @@ impl CombatPresentation {
                     self.discard_pending_status(*target, *skill_id);
                     self.stop_status_effect(*target, *skill_id);
                     if let Some(vfx) = catalog.skill_vfx.get(skill_id) {
-                        self.start_status_effect(*target, *skill_id, &vfx.ef, vfx.bind.trim());
+                        self.start_status_effect(*target, *skill_id, &vfx.ef, &vfx.bind);
                     }
                     if let (Some(caster), Some((item_ef, item_bind))) =
                         (last_offensive_item_caster, last_offensive_item_target_ef)
@@ -3983,7 +3981,7 @@ impl CombatPresentation {
         let (anchor_pos, target_pos, placement) = if let Some(placement) = root_bind {
             placement
         } else if let Some(t) = target {
-            if !bind.trim().is_empty() {
+            if !bind.is_empty() {
                 return false;
             }
             let Some(c_pos) = self.actors.get(&caster).map(|a| a.home_pos) else {
@@ -6234,6 +6232,10 @@ mod tests {
     fn resolve_bind_kind_matches_pal4_dump() {
         assert_eq!(resolve_bind_kind(""), EffectBindKind::ActorBase);
         assert_eq!(resolve_bind_kind("hook_area"), EffectBindKind::ActorBase);
+        assert_eq!(
+            resolve_bind_kind(" hook_area"),
+            EffectBindKind::BoneHook(" hook_area")
+        );
         assert_eq!(
             resolve_bind_kind("hook_ef_pos"),
             EffectBindKind::FixedHeightTwo
@@ -10556,7 +10558,7 @@ mod tests {
             "snapshot sync must not retry a failed application"
         );
 
-        pres.on_events(&[applied], &sim, &catalog);
+        pres.on_events(std::slice::from_ref(&applied), &sim, &catalog);
         assert!(
             pres.eft_player.has_tag(&tag),
             "a new application may register an effect"
@@ -10577,6 +10579,14 @@ mod tests {
             assert!((root[row][2] + s[1]).abs() < 1e-5);
             assert!((root[row][3] - (s[3] + s[1] + s[2])).abs() < 1e-5);
         }
+
+        catalog.skill_vfx.get_mut(&skill_id).unwrap().bind = " hook_ef_bottom".into();
+        pres.on_events(&[applied], &sim, &catalog);
+        let unbound = pres.eft_player.tag_root_frame(&tag).unwrap();
+        assert_eq!(
+            [unbound[0][3], unbound[1][3], unbound[2][3]],
+            [0.0, 1.0, 1.0]
+        );
     }
 
     #[test]

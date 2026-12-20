@@ -11261,6 +11261,10 @@ Both local builds pass `Skill+0x44` unchanged through that actor slot
 to the manager (`0x0052e484..0x0052e48f`, `0x0052e031..0x0052e05d`).
 Combat preserves whitespace in status effect names on snapshot sync,
 immediate application, and application deferred to a cast impact.
+The same native adapter compares the raw bind name against its special
+hooks (`0x0052e08b..0x0052e0f3`) and forwards the raw name for a socket
+lookup (`0x0052e2a8..0x0052e2cb`). Combat does not turn a padded hook
+name into a match for the unpadded special hook or socket.
 In the owned database, the three resolved status EFTs (`H_B19_X03.1`,
 `H_TM03.2`, and `H_TM05.3`) all have an indefinite root task. `H_TM05.3`
 also plays the entry cue `WE160.wav`. Yaobow now leaves these roots with
