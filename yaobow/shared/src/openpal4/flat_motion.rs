@@ -331,12 +331,8 @@ impl FlatMotion {
                     || (task.phase == TaskPhase::Running && task.finished_at != 0.)
                     || (task.phase == TaskPhase::Finished && task.elapsed != duration)
                     || (task.phase == TaskPhase::Finished && task.finished_at != task.clock)
-                    || (i > 0
-                        && task.phase != TaskPhase::Waiting
-                        && tasks[i - 1].phase != TaskPhase::Finished)
                     || (task.phase != TaskPhase::Waiting
-                        && task.clock - if i == 0 { 0. } else { tasks[i - 1].finished_at }
-                            <= self.waits[i])
+                        && !task.ready_mode_one(i.checked_sub(1).map(|p| tasks[p]), self.waits[i]))
             }) || ((tasks[1].phase != TaskPhase::Waiting
                 || tasks[2].phase != TaskPhase::Waiting)
                 && progress.leg_start.is_none())

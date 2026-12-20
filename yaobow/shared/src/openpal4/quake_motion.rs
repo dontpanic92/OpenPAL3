@@ -406,15 +406,11 @@ impl QuakeMotion {
                     || task.phase == TaskPhase::Running && task.finished_at != 0.
                     || task.phase == TaskPhase::Finished && task.elapsed != duration
                     || task.phase == TaskPhase::Finished && task.finished_at != task.clock
-                    || index > 0
-                        && task.phase != TaskPhase::Waiting
-                        && tasks[index - 1].phase != TaskPhase::Finished
                     || task.phase != TaskPhase::Waiting
-                        && if index == 0 {
-                            task.clock < waits[0]
-                        } else {
-                            task.clock - tasks[index - 1].finished_at <= waits[index]
-                        }
+                        && !task.ready_mode_one(
+                            index.checked_sub(1).map(|p| tasks[p]),
+                            waits[index],
+                        )
                     || index == move_index
                         && (task.phase != TaskPhase::Waiting) != saved.start.is_some()
                 {

@@ -181,14 +181,17 @@ impl MotionTaskClock {
         duration: Option<f32>,
     ) -> Option<MotionTaskEvent> {
         self.clock += delta;
-        let ready = match predecessor {
+        self.update(index, delta, duration, self.ready_mode_one(predecessor, wait))
+    }
+
+    pub(super) fn ready_mode_one(&self, predecessor: Option<Self>, wait: f32) -> bool {
+        match predecessor {
             None => self.clock >= wait,
             Some(previous) => {
                 previous.phase == TaskPhase::Finished
                     && f64::from(self.clock) - f64::from(previous.finished_at) > f64::from(wait)
             }
-        };
-        self.update(index, delta, duration, ready)
+        }
     }
 
     pub(super) fn advance_group_relative(

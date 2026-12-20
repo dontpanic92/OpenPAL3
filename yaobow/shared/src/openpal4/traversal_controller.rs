@@ -557,16 +557,14 @@ impl TraversalController {
                         || (task.phase == TaskPhase::Running && task.finished_at != 0.)
                         || (task.phase == TaskPhase::Finished && task.elapsed != duration)
                         || (task.phase == TaskPhase::Finished && task.finished_at != task.clock)
-                        || (!mode2
-                            && i > 0
-                            && task.phase != TaskPhase::Waiting
-                            && tasks[i - 1].phase != TaskPhase::Finished)
                         || (task.phase != TaskPhase::Waiting
                             && if mode2 {
                                 task.clock < self.waits[i]
                             } else {
-                                task.clock - if i == 0 { 0. } else { tasks[i - 1].finished_at }
-                                    <= self.waits[i]
+                                !task.ready_mode_one(
+                                    i.checked_sub(1).map(|p| tasks[p]),
+                                    self.waits[i],
+                                )
                             })
                 })
                 || (tasks[2].phase != TaskPhase::Waiting && progress.movement_start.is_none())
@@ -679,6 +677,38 @@ mod tests {
 
     fn tick(controller: &mut TraversalController, entity: &ComRc<IEntity>) -> Vec<u8> {
         tick_with(controller, entity, false)
+    }
+
+    #[test]
+    fn traversal_restore_accepts_native_mode_one_start_boundaries() {
+        let quarter_ulp = (1. - 1.0_f32.next_down()) * 0.25;
+        for (index, waits, steps) in [
+            (0, [0.5, 0.], [0.5, 0., 0.]),
+            (
+                1,
+                [0., 1.0_f32.next_down()],
+                [quarter_ulp, 2. * quarter_ulp, 1.],
+            ),
+        ] {
+            let (mut original, entity) = fixture();
+            original.waits[..2].copy_from_slice(&waits);
+            assert!(original.start());
+            for delta in steps {
+                original.advance(&entity, delta, false);
+            }
+            let saved = original.snapshot(&entity, true);
+            assert_eq!(saved.tasks.as_ref().unwrap()[index].phase, TaskPhase::Running);
+
+            let (mut restored, reloaded) = fixture();
+            restored.waits[..2].copy_from_slice(&waits);
+            let mut early = saved.clone();
+            let task = &mut early.tasks.as_mut().unwrap()[index];
+            task.clock = task.clock.next_down();
+            assert!(!restored.restore(&reloaded, early));
+            assert!(restored.restore(&reloaded, saved));
+            assert!(restored.input.get());
+            assert_eq!(tick(&mut restored, &reloaded), tick(&mut original, &entity));
+        }
     }
 
     #[test]

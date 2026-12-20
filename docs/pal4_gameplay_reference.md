@@ -6412,7 +6412,8 @@ Original readiness `0x005ebea0-0x005ebeee` distinguishes wait modes:
   greater than the authored value (`0x005ebed4`). Retail compares the
   unrounded difference of the two stored clocks (`0x005ebeda`–`0x005ebee0`).
   Without a predecessor, mode1 takes the same inclusive branch as mode2
-  (`0x005ebeb5`–`0x005ebed0`).
+  (`0x005ebeb5`–`0x005ebed0`). Transport, flat platform and quake
+  saves validate started tasks using the same boundary as runtime readiness.
 - Mode2 instead compares the waiting clock at task+`0x1c` against its authored
   delay at `0x10`, accepting equality (`0x005ebebc-0x005ebed0`). It neither
   waits for nor subtracts the predecessor's completion time.
