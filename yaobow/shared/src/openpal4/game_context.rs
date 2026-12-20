@@ -140,7 +140,13 @@ impl Pal4GameContext {
         let Some(mut slow) = self.obstacle_slow.get() else {
             return false;
         };
-        if matches!(self.field_tick_delta.get(), Some((false, _))) {
+        if matches!(self.field_tick_delta.get(), Some((false, _)))
+            || self
+                .session
+                .borrow()
+                .upgrade()
+                .is_some_and(|session| session.borrow().camera_input_blocked())
+        {
             return true;
         }
         let dt = self.field_tick_delta(fallback_dt);

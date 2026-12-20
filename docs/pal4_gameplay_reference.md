@@ -8822,7 +8822,11 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   status clock advances in the active controller before its later movement
   gates. `giPlayerLock` clears the active flag (`0x004236bb`), so both
   obstacle contact (`0x005a3fe7`) and the status clock (`0x00424369`) pause
-  without clearing the status.
+  without clearing the status. Task 11 also clears this flag through
+  `0x004236b0` (`0x00593314`) and restores it on queue completion. The
+  camera input lease now pauses obstacle contact, launch countdowns and
+  status scans without setting the durable script lock. Existing obstacle
+  machine motion and attached warnings still update before the gate.
   The retail field update dispatches GOBs at `0x00519930`, then the party
   update at `0x00519941` reaches the controller status scan (`0x00424423`).
   `giNewGame` (`0x005d2180`) tears down the old controller at `0x00423570`

@@ -2161,7 +2161,7 @@ impl ScriptVm<Pal4VmContext> {
                 scene.module.clone(),
             )
         };
-        let player_locked = app.is_player_locked();
+        let controller_active = !app.is_player_locked() && !app.session().camera_input_blocked();
         let leader = app.session_handle().borrow().state().leader();
 
         let random = app.loader.crt_random();
@@ -2247,7 +2247,7 @@ impl ScriptVm<Pal4VmContext> {
             let effect_active = tag
                 .as_deref()
                 .is_some_and(|tag| app.update_obstacle_effect(tag, &entity));
-            if player_locked {
+            if !controller_active {
                 return;
             }
 
@@ -2304,7 +2304,7 @@ impl ScriptVm<Pal4VmContext> {
             }
         });
 
-        if valid_world_delta && !player_locked {
+        if valid_world_delta && controller_active {
             let app = self.vm_context_mut();
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();

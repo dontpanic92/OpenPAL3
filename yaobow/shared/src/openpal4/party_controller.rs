@@ -517,6 +517,13 @@ mod tests {
         controller.on_updating(1.);
         assert_eq!((actor.position_x(), actor.position_z()), (slowed.x, slowed.z));
         controller.lock_control(false);
+        let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+        game.set_session(Rc::downgrade(&session));
+        let camera_input = Rc::new(Cell::new(true));
+        session.borrow().bind_camera_input(&camera_input);
+        controller.on_updating(1.);
+        assert_eq!((actor.position_x(), actor.position_z()), (slowed.x, slowed.z));
+        camera_input.set(false);
         controller.on_updating(0.2);
         let resumed = actor.transform().borrow().position();
         assert!(((resumed.x - slowed.x).hypot(resumed.z - slowed.z) - 13.592).abs() < 1e-4);

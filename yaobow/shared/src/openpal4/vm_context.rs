@@ -3614,7 +3614,15 @@ mod tests {
             leader.hp = 10;
             leader.max_hp = 10;
         }
-        for (height, expected_hp) in [(80., 10), (-80., 10), (79.999, 9)] {
+        let camera_input = Rc::new(Cell::new(false));
+        session.borrow().bind_camera_input(&camera_input);
+        for (height, camera_owned, expected_hp) in [
+            (80., false, 10),
+            (-80., false, 10),
+            (79.999, true, 10),
+            (79.999, false, 9),
+        ] {
+            camera_input.set(camera_owned);
             player
                 .transform()
                 .borrow_mut()
@@ -3717,6 +3725,13 @@ mod tests {
 
         vm.tick_world_gobs(1000., 1000., 1000., true);
         assert!(!projectile.enabled());
+        vm.vm_context_mut().lock_player(false);
+        let camera_input = Rc::new(Cell::new(true));
+        vm.vm_context().session().bind_camera_input(&camera_input);
+        vm.tick_world_gobs(1000., 1000., 1000., false);
+        assert!(!projectile.enabled());
+        camera_input.set(false);
+        vm.vm_context_mut().lock_player(true);
         let component = object_component(&launcher).unwrap();
         let obstacle = component
             .inner::<Pal4ObjectComponent>()
