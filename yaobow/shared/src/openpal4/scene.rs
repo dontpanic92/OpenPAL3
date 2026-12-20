@@ -1278,7 +1278,15 @@ impl Pal4SceneLoader {
                             .rotate_axis_angle_local(&Vec3::EAST, npc.rotation[0].to_radians())
                             .set_position(&Vec3::from(npc.position));
 
-                        scene.add_entity(entity);
+                        scene.add_entity(entity.clone());
+                        if entity.visible() {
+                            start_actor_bottom_effect(
+                                &mut self.field_effects,
+                                &self.effect_playback_seq,
+                                scene,
+                                &entity,
+                            );
+                        }
                     }
                 }
                 Err(e) => {
@@ -1316,7 +1324,7 @@ impl Pal4SceneLoader {
                     .set_position(&home);
                 scene.add_entity(entity.clone());
                 if visible {
-                    start_monster_bottom_effect(
+                    start_actor_bottom_effect(
                         &mut self.field_effects,
                         &self.effect_playback_seq,
                         scene,
@@ -1863,28 +1871,25 @@ fn script_hand_effect_tag(actor: &ComRc<IEntity>, left: bool) -> String {
     format!("hand:{:p}:{left}", actor.ptr_value())
 }
 
-fn monster_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
-    format!("monster-bottom:{:p}", actor.ptr_value())
+fn actor_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
+    format!("actor-bottom:{:p}", actor.ptr_value())
 }
 
-fn monster_animation_controller(
+fn actor_animation_controller(
     actor: &ComRc<IEntity>,
 ) -> Option<ComRc<IPal4ActorAnimationController>> {
-    if !actor.has_tag(TAG_MONSTER) {
-        return None;
-    }
     actor
         .get_component(IPal4ActorAnimationController::uuid())?
         .query_interface::<IPal4ActorAnimationController>()
 }
 
-fn start_monster_bottom_effect(
+fn start_actor_bottom_effect(
     effects: &mut Option<Rc<FieldEffects>>,
     sequence: &Rc<Cell<u64>>,
     scene: &ComRc<IScene>,
     actor: &ComRc<IEntity>,
 ) {
-    let Some(controller) = monster_animation_controller(actor) else {
+    let Some(controller) = actor_animation_controller(actor) else {
         return;
     };
     let (model, loader) = controller
@@ -1899,23 +1904,23 @@ fn start_monster_bottom_effect(
     }
     actor.update_world_transform(&Transform::new());
     let effects = effects.get_or_insert_with(|| FieldEffects::new(loader, sequence.clone()));
-    if !effects.player.borrow_mut().play_monster_bottom_effect(
-        &monster_bottom_effect_tag(actor),
+    if !effects.player.borrow_mut().play_actor_bottom_effect(
+        &actor_bottom_effect_tag(actor),
         model,
         hook,
         scene,
         loader,
     ) {
         log::warn!(
-            "Could not play PAL4 monster bottom EFT {model:?} on {}",
+            "Could not play PAL4 actor bottom EFT {model:?} on {}",
             actor.name()
         );
     }
 }
 
 impl Pal4Scene {
-    fn start_monster_bottom_effect(&self, actor: &ComRc<IEntity>) {
-        start_monster_bottom_effect(
+    fn start_actor_bottom_effect(&self, actor: &ComRc<IEntity>) {
+        start_actor_bottom_effect(
             &mut self.field_effects.borrow_mut(),
             &self.effect_playback_seq,
             &self.scene,
@@ -1923,12 +1928,12 @@ impl Pal4Scene {
         );
     }
 
-    fn stop_monster_bottom_effect(&self, actor: &ComRc<IEntity>) {
+    fn stop_actor_bottom_effect(&self, actor: &ComRc<IEntity>) {
         if let Some(effects) = self.field_effects.borrow().as_ref() {
             effects
                 .player
                 .borrow_mut()
-                .drain_tag(&monster_bottom_effect_tag(actor));
+                .drain_tag(&actor_bottom_effect_tag(actor));
         }
     }
 
@@ -2005,17 +2010,17 @@ impl Pal4Scene {
         self.detach_script_hand_effects(actor);
         actor.set_visible(visible);
         actor.set_enabled(visible);
+        if actor.has_tag(TAG_MONSTER) || actor.has_tag(TAG_NPC) {
+            if visible {
+                self.start_actor_bottom_effect(actor);
+            } else {
+                self.stop_actor_bottom_effect(actor);
+            }
+        }
     }
 
     pub(super) fn set_actor_visible_with_removal(&mut self, actor: &ComRc<IEntity>, visible: bool) {
         self.set_script_actor_visible(actor, visible);
-        if actor.has_tag(TAG_MONSTER) {
-            if visible {
-                self.start_monster_bottom_effect(actor);
-            } else {
-                self.stop_monster_bottom_effect(actor);
-            }
-        }
         if let Some(monster) = self
             .field_monsters
             .iter_mut()
@@ -2026,7 +2031,9 @@ impl Pal4Scene {
     }
 
     pub(super) fn start_monster_idle(actor: &ComRc<IEntity>, blend: bool) {
-        if let Some(controller) = monster_animation_controller(actor) {
+        if actor.has_tag(TAG_MONSTER)
+            && let Some(controller) = actor_animation_controller(actor)
+        {
             controller
                 .inner::<Pal4ActorAnimationController>()
                 .start_field_monster_idle(blend);
@@ -2200,7 +2207,7 @@ impl Pal4Scene {
         } else {
             actor.set_visible(true);
             actor.set_enabled(true);
-            self.start_monster_bottom_effect(&actor);
+            self.start_actor_bottom_effect(&actor);
         }
         if visible {
             Self::start_monster_idle(&actor, false);
@@ -2233,7 +2240,7 @@ impl Pal4Scene {
                 m.entity.set_visible(false);
                 m.entity.set_enabled(false);
                 let entity = m.entity.clone();
-                self.stop_monster_bottom_effect(&entity);
+                self.stop_actor_bottom_effect(&entity);
             }
             super::combat::BattleOutcome::Fled => {
                 m.flee_cooldown_sec = 3.0;
@@ -4266,12 +4273,8 @@ mod tests {
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
     }
 
-    #[test]
-    #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
-    fn stock_field_monster_bottom_effect_starts_on_insert_and_retires_per_owner() {
-        use super::super::{
-            combat::presentation::find_eft_socket, object_blend::tests::eft_fixture_loader,
-        };
+    fn stage_stock_field_actors(scene_name: &str, block: &str) -> Pal4Scene {
+        use super::super::object_blend::tests::eft_fixture_loader;
         use radiance::input::{Axis, AxisState, Key, KeyState};
 
         struct NoInput;
@@ -4302,9 +4305,9 @@ mod tests {
         let mut staging = Pal4SceneLoader::new(
             loader,
             Rc::new(RefCell::new(NoInput)),
-            "M09".into(),
-            "1".into(),
-            "1".into(),
+            scene_name.into(),
+            block.into(),
+            String::new(),
             None,
         );
         staging.scene = Some(scene.scene.clone());
@@ -4312,12 +4315,46 @@ mod tests {
         scene.field_monsters = std::mem::take(&mut staging.field_monsters);
         *scene.field_effects.get_mut() = staging.field_effects.take();
         scene.effect_playback_seq = staging.effect_playback_seq;
+        scene
+    }
 
+    #[test]
+    #[ignore = "requires original Q10 NPCs and model-named EFTs; set PAL4_ASSET_ROOT"]
+    fn stock_field_npc_bottom_effect_respects_initial_and_scripted_visibility() {
+        let scene = stage_stock_field_actors("Q10", "Q10");
+        let visible = scene.get_npc("4002").unwrap();
+        let hidden = scene.get_npc("4024").unwrap();
+        let visible_tag = actor_bottom_effect_tag(&visible);
+        let hidden_tag = actor_bottom_effect_tag(&hidden);
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let has_tag = |tag: &str| effects.player.borrow().has_tag(tag);
+        assert!(visible.visible());
+        assert!(has_tag(&visible_tag));
+        assert!(!hidden.visible());
+        assert!(!has_tag(&hidden_tag));
+        scene.set_script_actor_visible(&hidden, true);
+        assert!(has_tag(&hidden_tag));
+        scene.set_script_actor_visible(&hidden, true);
+        assert_eq!(
+            effects.player.borrow().tag_root_frames(&hidden_tag).len(),
+            1
+        );
+        scene.set_script_actor_visible(&hidden, false);
+        assert!(!has_tag(&hidden_tag));
+        assert!(has_tag(&visible_tag));
+    }
+
+    #[test]
+    #[ignore = "requires original M09/1 monsters and 491.eft; set PAL4_ASSET_ROOT"]
+    fn stock_field_monster_bottom_effect_starts_on_insert_and_retires_per_owner() {
+        use super::super::combat::presentation::find_eft_socket;
+
+        let mut scene = stage_stock_field_actors("M09", "1");
         let first = scene.get_monster("cloud01").unwrap();
         let second = scene.get_monster("cloud02").unwrap();
         let hook = find_eft_socket(&first, "hook_ef_bottom").unwrap();
-        let first_tag = monster_bottom_effect_tag(&first);
-        let second_tag = monster_bottom_effect_tag(&second);
+        let first_tag = actor_bottom_effect_tag(&first);
+        let second_tag = actor_bottom_effect_tag(&second);
         let group = scene.field_effects.borrow().as_ref().unwrap().clone();
         let frame = |tag: &str| *group.player.borrow().tag_root_frame(tag).unwrap().floats();
         let expected = || {

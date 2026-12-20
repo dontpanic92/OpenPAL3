@@ -14995,11 +14995,12 @@ script doesn't wait. Fade-in requests `C01`, falling back to `Z01`
 `Z01` but no `C01`. The animator wrapper (`0x00443890`) compares
 the requested name to the current clip (`0x00668f30`) case-insensitively
 and returns success on a match without changing playback. Insertion
-enables animation updates (`0x0051c5f6` → `0x00668e00`) without changing
-the current clip. For model `466`, the missing `C01` lookup leaves the
-animator untouched, and the `Z01` fallback preserves its clock if already
-selected. The field-monster factory calls the `0x00438840` constructor
-(`0x0043c1df`), which installs the `0x00843da8` animator table.
+sets the end-of-clip loop flag (`0x0051c5f6` → `0x00668e00`, read at
+`0x0066831a`) without changing the current clip. For model `466`, the
+missing `C01` lookup leaves the animator untouched, and the `Z01` fallback
+preserves its clock if already selected. The field-monster factory calls
+the `0x00430ab0` constructor (`0x004378bd`), which installs the `0x00843c84`
+animator table.
 Yaobow preserves the selected idle on repeat fade-in. In both original builds,
 `0x00668ab0` initializes separate interpolation buffers for the old and
 new clips at time zero (`0x007b4670`) and sets the duration and remaining
@@ -15024,9 +15025,16 @@ Removal via `0x0051c746` smooth-stops this slot through `0x004432d0`,
 separately from the two hand slots. The 104 extracted `mstInfo.mst`
 files had 131 placements matching the 15 numeric EFT templates in
 `Effect.cpk`; for example, M09/1 `cloud01` and `cloud02` independently
-play `491.eft`. Yaobow starts the optional matching effect on field-monster
-insertion, including initial map spawn, and retires it on hide, defeat,
-or map replacement. An absent model-named EFT or hook starts nothing.
+play `491.eft`. NPC insertion after `giSetNpcVisible` uses the same
+registration (`0x005d2d5a` → `0x0051c5a0`); NPC removal invokes the same
+bottom-slot cleanup through `0x0051c6b1`. The NPC factory's distinct
+`0x00843db8` actor table uses the same slot functions. Ten placements
+across the 195 extracted `npcInfo.npc` files match the numeric EFT
+templates. The Q10 regression covers visible NPC `4002` (`463.eft`) and initially hidden
+NPC `4024` (`491.eft`). Yaobow starts the optional effect on field-monster
+and NPC insertion, including initial map spawn, and retires it on hide,
+monster defeat, or map replacement. A missing model-named EFT or hook
+does not start an effect.
 
 The generic monster attach/detach commands have no calls in the
 37 shipped CSB modules inspected.

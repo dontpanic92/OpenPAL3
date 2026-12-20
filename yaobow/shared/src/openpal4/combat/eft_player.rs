@@ -1755,7 +1755,7 @@ impl EftCombatPlayer {
         )
     }
 
-    pub(in crate::openpal4) fn play_monster_bottom_effect(
+    pub(in crate::openpal4) fn play_actor_bottom_effect(
         &mut self,
         tag: &str,
         name: &str,
