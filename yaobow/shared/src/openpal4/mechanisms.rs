@@ -2235,16 +2235,16 @@ impl ScriptVm<Pal4VmContext> {
                 }
                 return;
             };
-            if !entity.enabled() || !advance_obstacles {
-                if !entity.enabled() {
-                    self.vm_context_mut()
-                        .sync_obstacle_motion_effect(&entity, &mut obstacle.borrow_mut());
-                }
-                return;
-            }
             let app = self.vm_context_mut();
             let linked_touches = {
                 let mut obstacle = obstacle.borrow_mut();
+                if !entity.enabled() {
+                    app.sync_obstacle_motion_effect(&entity, &mut obstacle);
+                    return;
+                }
+                if !obstacle.should_scan_tasks(delta_sec) {
+                    return;
+                }
                 app.sync_obstacle_motion_effect(&entity, &mut obstacle);
                 let linked_touches = obstacle.advance_tasks(&entity, delta_sec, &random);
                 app.sync_obstacle_motion_effect(&entity, &mut obstacle);
@@ -2252,6 +2252,9 @@ impl ScriptVm<Pal4VmContext> {
             };
             for target in linked_touches {
                 app.touch_object_motion(&target);
+            }
+            if !advance_obstacles {
+                return;
             }
             if !player_locked {
                 let (player, diameter, game) = {

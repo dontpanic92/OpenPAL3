@@ -68,6 +68,14 @@ enum CompoundGroup {
 }
 
 #[derive(Clone, Copy)]
+enum ProjectileScan {
+    Waiting,
+    Running,
+    Finished,
+    Settled,
+}
+
+#[derive(Clone, Copy)]
 struct CompoundScan {
     group: CompoundGroup,
     // Outbound: reset, move, rollback barrier. Return: move, reset, cleanup.
@@ -217,7 +225,7 @@ pub(crate) struct ObjectObstacle {
     launch_countdown: Option<f32>,
     motion_effect: Option<String>,
     motion_effect_changed: bool,
-    projectile_task_phase: Option<TaskPhase>,
+    projectile_scan: Option<ProjectileScan>,
     compound_scan: Option<CompoundScan>,
     touching: bool,
     active_thrust: f32,
@@ -381,9 +389,9 @@ impl ObjectObstacle {
             })
             .unwrap_or(1);
 
-        let projectile_task_phase = (zero_delay_mode_one
+        let projectile_scan = (zero_delay_mode_one
             && matches!(tasks.as_slice(), [ObstacleTask::MoveAndSelfRot { .. }]))
-        .then_some(TaskPhase::Waiting);
+        .then_some(ProjectileScan::Waiting);
         let compound_scan = (zero_delay_mode_one
             && matches!(
                 tasks.as_slice(),
@@ -435,7 +443,7 @@ impl ObjectObstacle {
             launch_countdown: None,
             motion_effect: None,
             motion_effect_changed: false,
-            projectile_task_phase,
+            projectile_scan,
             compound_scan,
             touching: false,
             active_thrust: 0.0,
@@ -472,8 +480,8 @@ impl ObjectObstacle {
         self.rolling_back = false;
         self.task_index = 0;
         self.saved_starts.clear();
-        if let Some(phase) = &mut self.projectile_task_phase {
-            *phase = TaskPhase::Waiting;
+        if let Some(scan) = &mut self.projectile_scan {
+            *scan = ProjectileScan::Waiting;
         } else if let Some(scan) = &mut self.compound_scan {
             *scan = CompoundScan::new();
         } else {
@@ -633,7 +641,7 @@ impl ObjectObstacle {
         random: &Pal4CrtRandom,
     ) -> Vec<String> {
         let mut linked_touches = Vec::new();
-        if !delta_sec.is_finite() || delta_sec <= 0.0 {
+        if !self.should_scan_tasks(delta_sec) {
             return linked_touches;
         }
 
@@ -650,17 +658,21 @@ impl ObjectObstacle {
             return linked_touches;
         }
 
-        match self.projectile_task_phase {
-            Some(TaskPhase::Waiting) => {
-                self.projectile_task_phase = Some(TaskPhase::Running);
+        match self.projectile_scan {
+            Some(ProjectileScan::Waiting) => {
+                self.projectile_scan = Some(ProjectileScan::Running);
                 self.begin_current_task(entity);
                 return linked_touches;
             }
-            Some(TaskPhase::Finished) => {
-                self.finish_group();
+            Some(ProjectileScan::Finished) => {
+                self.projectile_scan = Some(ProjectileScan::Settled);
                 return linked_touches;
             }
-            Some(TaskPhase::Running) | None => {}
+            Some(ProjectileScan::Settled) => {
+                self.settle_scanned_group(entity, random);
+                return linked_touches;
+            }
+            Some(ProjectileScan::Running) | None => {}
         }
 
         if self.rolling_back {
@@ -731,8 +743,8 @@ impl ObjectObstacle {
                     );
                     remaining -= step.min(left);
                     if finished {
-                        if let Some(phase) = &mut self.projectile_task_phase {
-                            *phase = TaskPhase::Finished;
+                        if let Some(scan) = &mut self.projectile_scan {
+                            *scan = ProjectileScan::Finished;
                             self.set_motion_effect(None);
                             break;
                         }
@@ -752,6 +764,13 @@ impl ObjectObstacle {
         linked_touches
     }
 
+    pub(super) fn should_scan_tasks(&self, delta: f32) -> bool {
+        delta.is_finite()
+            && (delta > 0.0
+                || (delta == 0.0
+                    && (self.projectile_scan.is_some() || self.compound_scan.is_some())))
+    }
+
     fn advance_compound(
         &mut self,
         mut scan: CompoundScan,
@@ -760,10 +779,7 @@ impl ObjectObstacle {
         random: &Pal4CrtRandom,
     ) {
         if matches!(scan.group, CompoundGroup::Settled) {
-            self.finish_group();
-            if self.start_pending {
-                self.start(entity, random);
-            }
+            self.settle_scanned_group(entity, random);
             return;
         }
         if scan
@@ -935,6 +951,13 @@ impl ObjectObstacle {
         self.set_motion_effect(None);
         self.running = false;
         self.start_pending = self.repeat && self.research_remaining != 0;
+    }
+
+    fn settle_scanned_group(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
+        self.finish_group();
+        if self.start_pending {
+            self.start(entity, random);
+        }
     }
 
     fn set_motion_effect(&mut self, effect: Option<String>) {
@@ -1243,10 +1266,12 @@ mod tests {
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(0.0, 0.0, 10.0));
-        obstacle.advance_tasks(&entity, 2.0, &random);
+        obstacle.advance_tasks(&entity, 0.0, &random);
         assert_eq!(entity.transform().borrow().position().z, 10.0);
         assert_eq!(obstacle.motion_effect(), (true, Some("H_168")));
 
+        obstacle.advance_tasks(&entity, 0.0, &random);
+        assert_eq!(entity.transform().borrow().position().z, 10.0);
         obstacle.advance_tasks(&entity, 0.5, &random);
         assert_eq!(entity.transform().borrow().position().z, 60.0);
         obstacle.advance_tasks(&entity, 0.5, &random);
@@ -1254,7 +1279,9 @@ mod tests {
         assert_eq!(obstacle.motion_effect(), (true, None));
         assert!(!obstacle.start(&entity, &random));
 
-        obstacle.advance_tasks(&entity, 0.5, &random);
+        obstacle.advance_tasks(&entity, 0.0, &random);
+        assert!(!obstacle.start(&entity, &random));
+        obstacle.advance_tasks(&entity, 0.0, &random);
         assert!(obstacle.start(&entity, &random));
         assert_eq!(obstacle.motion_effect(), (false, None));
     }
@@ -1298,8 +1325,8 @@ mod tests {
         let z = || entity.transform().borrow().position().z;
         assert!(obstacle.start(&entity, &random));
         assert_eq!(z(), 0.0);
-        for _ in 0..2 {
-            obstacle.advance_tasks(&entity, 2.0, &random);
+        for delta in [0.0, 4.0, 0.0] {
+            obstacle.advance_tasks(&entity, delta, &random);
             assert_eq!(z(), 10.0);
             assert_eq!(obstacle.motion_effect(), (false, None));
         }
@@ -1555,7 +1582,7 @@ mod tests {
                         assert_eq!(effect, "H_168");
                         motion_effects += 1;
                     }
-                    if obstacle.projectile_task_phase.is_some() {
+                    if obstacle.projectile_scan.is_some() {
                         assert!(matches!(scene, "M17"), "{scene}/{block}/{name}");
                         single_projectiles += 1;
                     }

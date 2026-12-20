@@ -8695,8 +8695,9 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   task is `22`, with mode 1 and zero wait. Activation puts it in Waiting
   (`0x005a1481` → `0x005ec080`); the first scan captures the pose and starts
   the trail without consuming motion time (`0x005ec132`–`0x005ec154`).
-  Finishing travel drains the effect but leaves the group busy until a later
-  scan counts the already-finished task (`0x005ec0f2`, `0x005ec175`).
+  Finishing travel drains the effect. A later scan recognizes the finished
+  group (`0x005ec0f2`, `0x005ec175`), and the next machine update clears
+  busy (`0x0059f065`). These are two separate scans even without a return group.
   The 51 M17 compound `16,22,6` obstacles (33 in block 1, 18 in block 3)
   use mode 1 with zero delays for all three tasks.
   Task 16 applies the pose on startup, retires on a
@@ -8711,6 +8712,10 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   including a positive delta that rounds away at the strict successor boundary.
   A separate probe of the machine update confirmed that it scans the return
   group only after primary recognition and clears busy after return recognition.
+  The authored single and compound programs also scan on a zero-delta world
+  update: startup and settlement can occur, but a successor cannot start
+  until its stored clock advances. Agent pause skips the world update rather
+  than submitting a zero-delta scan.
   Other obstacle task shapes still use the existing scheduler.
 - **Proximity physics & damage (`0x005a3fd0`, `0x00426500`):** Horizontal range
   `<= trigger_distance` and vertical `|player.y - obj.y| <= player_height`
