@@ -630,6 +630,12 @@ across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
 resource (shipped as `frame.dds` in PAL3); PAL3A's archive lacks it, so its
 flag persists without drawing. The separate effect-0 postprocess is not yet
 implemented.
+`Enable_Sword` (109) and opcode 110 (Handbook) now decode literals and SCE
+variables in both titles. PAL3 starts both menu tabs disabled and persists their
+independent flags; nonzero enables a tab and zero disables it. PAL3A retains
+its RWTS tab and does not gate it: the corresponding native flags have no save
+or menu consumers. PAL3 uses the native `NoSword` / `NoJusticeBook` artwork
+for disabled tabs.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

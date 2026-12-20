@@ -1226,8 +1226,20 @@ impl SceProcContext {
                 command!(self, SceCommandGetAppr, var: i16)
             }
             109 => {
-                // Enable_Sword
-                nop_command!(self, Enable_Sword, i32)
+                let operand = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandMenuFeature::sword(operand)))
+            }
+            110 => {
+                let operand = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandMenuFeature::handbook(operand)))
             }
             111 => {
                 // Specify_Compos
@@ -1646,6 +1658,55 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn menu_feature_commands_decode_in_both_titles_without_consuming_the_next_opcode() {
+        for pal3a in [false, true] {
+            let mut inst = vec![];
+            for (cmd, flag, operand) in [
+                (109, 0, -2i32), (110, 1, -1), (109, 1, 7), (110, 0, 0),
+            ] {
+                inst.extend_from_slice(&(cmd as u16).to_le_bytes());
+                inst.extend_from_slice(&(flag as u16).to_le_bytes());
+                if flag == 0 {
+                    inst.extend_from_slice(&operand.to_le_bytes());
+                } else {
+                    inst.extend_from_slice(&(operand as i16).to_le_bytes());
+                }
+            }
+            inst.extend_from_slice(&156u16.to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1, offset: 0, name: "menu".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc { id: 1, name: "menu".into(), local_vars: vec![], inst },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            if !pal3a {
+                context.enable_native_pal3();
+            }
+            for expected in [
+                "SceCommandMenuFeature { handbook: false, operand: Literal(-2) }",
+                "SceCommandMenuFeature { handbook: true, operand: Variable(-1) }",
+                "SceCommandMenuFeature { handbook: false, operand: Variable(7) }",
+                "SceCommandMenuFeature { handbook: true, operand: Literal(0) }",
+            ] {
+                let command = context.decode_next_cmd(pal3a).unwrap();
+                assert_eq!(command.debug(), expected);
+                assert!(!command.blocks_script());
+            }
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandXjPic"
+            );
+            assert!(context.proc_completed());
+        }
+    }
 
     #[test]
     fn screen_effect_decodes_literals_and_variables_for_both_titles() {

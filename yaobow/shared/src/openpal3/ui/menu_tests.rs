@@ -525,6 +525,39 @@ fn pal3a_native_tabs_exclude_pal3_sword_and_handbook() {
 }
 
 #[test]
+fn menu_features_gate_only_pal3_sword_and_handbook() {
+    use crate::openpal3::states::persistent_state::MenuFeatures;
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let data = Rc::new(menu_data().with_game_for_test(game));
+        let native = StatusHarness::new(Some(data), &[]);
+        let is_pal3 = game == crate::GameType::PAL3;
+        assert_eq!(native.game.menu_page_available(5), !is_pal3);
+        assert!(!native.game.menu_page_available(6));
+        native.state.borrow_mut().set_menu_features(MenuFeatures { sword: true, handbook: false });
+        assert!(native.game.menu_page_available(5));
+        assert!(!native.game.menu_page_available(6));
+        native.state.borrow_mut().set_menu_features(MenuFeatures { sword: false, handbook: true });
+        assert_eq!(native.game.menu_page_available(5), !is_pal3);
+        assert_eq!(native.game.menu_page_available(6), is_pal3);
+        assert!(native.game.menu_page_available(7));
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_disabled_sword_and_handbook_art_is_in_the_native_atlas() {
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(crate::openpal3::ui_atlas::Pal3UiAtlas::manifest_path(
+        crate::openpal3::ui_atlas::AtlasManifest::Tli,
+    )).unwrap();
+    let manifest = crate::openpal3::loaders::tli::TliDict::parse(&bytes);
+    for name in ["NoSword", "NoJusticeBook"] {
+        assert!(manifest.get(&format!("ui/GameMainUI/Communal/StpCtl/{name}.tga")).is_some(), "{name}");
+    }
+}
+
+#[test]
 fn formation_mouse_and_keyboard_actions_work_in_both_titles() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let data = Rc::new(menu_data().with_game_for_test(game));
@@ -1946,6 +1979,10 @@ fn menu_renders_live_party_and_release_latched_inventory_equipment_navigation() 
         state.add_money(321);
         state.add_item(42, -2, &data);
         state.add_item(43, 0, &data);
+        state.set_menu_features(crate::openpal3::states::persistent_state::MenuFeatures {
+            sword: true,
+            handbook: true,
+        });
     }
     let service = Pal3MenuState::create(state.clone(), Some(data.clone()));
     let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);

@@ -574,6 +574,8 @@ impl Menu {
             let enabled = game.menu_page_available(i as i32);
             let art = if self.tab == i {
                 format!("{TOOLBAR}Un{name}.tga")
+            } else if !pal3a && !enabled && matches!(i, 5 | 6) {
+                format!("{TOOLBAR}No{name}.tga")
             } else {
                 format!(
                     "{TOOLBAR}{name}{}.tga",
@@ -590,7 +592,12 @@ impl Menu {
                 }
             }
             if over && !enabled {
-                c.menu_text(312., 524., "此功能尚未实现", true);
+                let text = if !pal3a && matches!(i, 5 | 6) {
+                    "此功能尚未开启"
+                } else {
+                    "此功能尚未实现"
+                };
+                c.menu_text(312., 524., text, true);
             }
         }
         let over = !modal && p.over(763., 547., 37., 48.);

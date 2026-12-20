@@ -35,6 +35,14 @@ pub struct ScreenEffects {
     pub frame: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MenuFeatures {
+    #[serde(default)]
+    pub sword: bool,
+    #[serde(default)]
+    pub handbook: bool,
+}
+
 /// Native PAL3 `0x410580` / `0x40c541..0x40c57c` exploration helper flags
 /// (`6402..=6406`) and their shared 60-second timer (`0xc10cd0`, limit `0x56a6e0`).
 /// PAL3A `0x40f1b9` / `0x40bf9a..0x40bfd9` uses the same flags and timer.
@@ -217,6 +225,8 @@ pub struct PersistentState {
     hy_work: bool,
     #[serde(default)]
     screen_effects: ScreenEffects,
+    #[serde(default)]
+    menu_features: MenuFeatures,
     /// Native PAL3 `0xDBA250..=0xDBA252` (`S_GAME_A/B/C`) minigame unlock flags saved at `0x538a8c..0x538aa6`.
     #[serde(default)]
     minigame_unlocks: [bool; 3],
@@ -295,6 +305,7 @@ impl PersistentState {
             hy_mode: None,
             hy_work: false,
             screen_effects: ScreenEffects::default(),
+            menu_features: MenuFeatures::default(),
             minigame_unlocks: [false; 3],
             hide_and_seek_wins: 0,
             appraisal_attempted: false,
@@ -528,6 +539,14 @@ impl PersistentState {
 
     pub fn set_screen_effects(&mut self, effects: ScreenEffects) {
         self.screen_effects = effects;
+    }
+
+    pub fn menu_features(&self) -> MenuFeatures {
+        self.menu_features
+    }
+
+    pub fn set_menu_features(&mut self, features: MenuFeatures) {
+        self.menu_features = features;
     }
 
     pub fn position(&mut self) -> Vec3 {
@@ -1180,6 +1199,29 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    fn menu_features_default_off_and_roundtrip_independently() {
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        assert_eq!(state.menu_features(), MenuFeatures::default());
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("menu_features");
+        assert_eq!(
+            serde_json::from_value::<PersistentState>(old).unwrap().menu_features(),
+            MenuFeatures::default()
+        );
+        for features in [
+            MenuFeatures { sword: true, handbook: false },
+            MenuFeatures { sword: true, handbook: true },
+            MenuFeatures { sword: false, handbook: true },
+            MenuFeatures::default(),
+        ] {
+            state.set_menu_features(features);
+            let restored: PersistentState =
+                serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+            assert_eq!(restored.menu_features(), features);
+        }
+    }
 
     #[test]
     fn screen_effect_flags_persist_independently_and_default_off_in_both_titles() {

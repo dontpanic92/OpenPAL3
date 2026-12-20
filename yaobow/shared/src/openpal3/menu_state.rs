@@ -669,7 +669,11 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             if data.game() == crate::GameType::PAL3A {
                 matches!(page, 0..=5 | 7)
             } else {
-                (0..=7).contains(&page)
+                match page {
+                    5 => self.state.borrow().menu_features().sword,
+                    6 => self.state.borrow().menu_features().handbook,
+                    _ => (0..=7).contains(&page),
+                }
             }
         })
     }
