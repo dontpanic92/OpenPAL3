@@ -3425,6 +3425,116 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn retired_obstacle_warning_releases_its_projectile_on_a_zero_delta_world_scan() {
+        use super::*;
+        use crate::openpal4::{
+            comdef::IPal4ObjectComponent,
+            object_component::Pal4ObjectComponent,
+            obstacle::ObstacleLaunch,
+            platforms::tests::UnrenderedFactory,
+            scene::{WorldGob, object_component},
+            scripting::create_script_vm,
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::{
+            application::Platform,
+            audio::SoftwareAudioEngine,
+            comdef::IComponent,
+            input::CoreInputEngine,
+            scene::{CoreEntity, DefaultSceneManager},
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
+        let mut scene = Pal4Scene::new_empty();
+        let mut add_obstacle = |name: &str, enabled| {
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let entity = CoreEntity::create(name.into(), true);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                gob.header.object_types[index],
+                Mat44::new_identity(),
+            );
+            component
+                .inner::<Pal4ObjectComponent>()
+                .obstacle
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .sample_launch_interval(&loader.crt_random());
+            entity.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface::<IComponent>().unwrap(),
+            );
+            entity.add_tag(crate::openpal4::scene::TAG_OBJECT);
+            entity.set_enabled(enabled);
+            scene.scene.add_entity(entity.clone());
+            if enabled {
+                // Keep the target discoverable without ticking its rendered trail.
+                scene.world_gobs.insert(
+                    (name.as_bytes().to_vec(), index),
+                    WorldGob::Object(entity.clone()),
+                );
+            }
+            entity
+        };
+        let launcher = add_obstacle("cookie01_1", true);
+        let projectile = add_obstacle("cookie01_2", false);
+        let origin = Vec3::new(10., 20., 30.);
+        launcher.transform().borrow_mut().set_position(&origin);
+        let mut ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        ctx.lock_player(true);
+        let mut vm = create_script_vm(ctx);
+
+        vm.tick_world_gobs(0.0, 0.0, 0.0, false);
+        assert!(!projectile.enabled(), "positive countdown does not expire");
+        // Expire the countdown without rendering; no warning handle remains in the world scan.
+        let component = object_component(&launcher).unwrap();
+        let obstacle = component
+            .inner::<Pal4ObjectComponent>()
+            .obstacle
+            .as_ref()
+            .unwrap();
+        assert!(matches!(
+            obstacle.borrow_mut().advance_launch(&launcher, 1000.0, false),
+            Some(ObstacleLaunch::Effect(name)) if name == "H_167"
+        ));
+        vm.tick_world_gobs(0.0, 0.0, 0.0, false);
+        assert!(projectile.enabled());
+        let position = projectile.transform().borrow().position();
+        assert_eq!((position.x, position.y, position.z), (10., 20., 30.));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn named_camera_lookup_and_prepare_have_distinct_cancellation_rules() {
         use super::*;
         use crate::openpal4::platforms::tests::UnrenderedFactory;

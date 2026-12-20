@@ -2152,8 +2152,7 @@ impl ScriptVm<Pal4VmContext> {
         task_delta_sec: f32,
         script_present: bool,
     ) {
-        let scan_obstacle_contacts = delta_sec.is_finite() && delta_sec >= 0.0;
-        let advance_obstacle_launches = scan_obstacle_contacts && delta_sec > 0.0;
+        let scan_obstacles = delta_sec.is_finite() && delta_sec >= 0.0;
         let app = self.vm_context();
         let (objects, module) = {
             let scene = app.scene.borrow();
@@ -2224,7 +2223,7 @@ impl ScriptVm<Pal4VmContext> {
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
                     return;
                 }
-                if !scan_obstacle_contacts {
+                if !scan_obstacles {
                     return;
                 }
                 if obstacle.should_scan_tasks(delta_sec) {
@@ -2262,9 +2261,7 @@ impl ScriptVm<Pal4VmContext> {
                         game.submit_obstacle_force(leader, &player, step, delta_sec);
                     }
                 }
-                if !advance_obstacle_launches {
-                    return;
-                }
+
                 if let Some(effect) = impact.triggered_effect {
                     triggered_effects.push(effect);
                 }
@@ -2302,7 +2299,7 @@ impl ScriptVm<Pal4VmContext> {
             }
         });
 
-        if scan_obstacle_contacts && !player_locked {
+        if scan_obstacles && !player_locked {
             let app = self.vm_context_mut();
             let session_handle = app.session_handle();
             let mut session = session_handle.borrow_mut();

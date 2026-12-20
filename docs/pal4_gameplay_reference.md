@@ -8684,7 +8684,9 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   and release the projectile, then resample. A missing projectile leaves
   the effect path ready to retry lookup without replaying the effect.
   OpenPAL4 uses the tagged field EFT lifetime for this gate, not a fixed
-  guessed duration.
+  guessed duration. A real zero-delta scan leaves a positive countdown
+  unchanged but can release or retry an expired warning once its handle
+  has retired.
 - **Task 19 (`timeWait`):** Obstacle touch (`0x005a4700`) reaches the inherited
   machine path (`0x005a1400`), which rejects busy and exhausted objects before
   the task builder (`0x0059f2e0`). The builder samples each wait in authored
@@ -8766,8 +8768,7 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   (`0x005a6498`–`0x005a64a8`). Its proximity update still latches first
   contact, dispatches effects, and decays latched thrust out of range; force
   callbacks receive zero displacement. This does not apply when the world
-  scan is skipped. OpenPAL4's separate launcher update still requires
-  positive delta.
+  scan is skipped.
 
 #### Combat EFT Embedded Effects (Partial Implementation)
 
