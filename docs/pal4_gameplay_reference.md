@@ -8621,8 +8621,16 @@ fallback. The `H_401_X01_1` regression checks the 0.2s impact, unchanged
 view, and separation between two casts from the same actor using the
 same effect. Native `ENDACT` receivers also check ownership before
 setting the action's completion byte (for example `0x00559576` →
-`0x005595df` for magic). The remaining per-target callback and owner
-completion phases are not modeled by this cue filter.
+`0x005595df` for magic). The effect-play-end callback (`0x00559610`)
+also sets that byte if the `cbCast` lookup returns the owning action.
+Combat does not use an unregistered root's `ENDACT` to release the host
+action lock. The registered-root shortcut is still not equivalent to
+native action completion: the magic completion predicate (`0x00558a40`)
+additionally requires the base action check and no registered effects
+in its five handle slots (`0x005566d0`, `0x006392e0`). Twenty-four native
+predicate fixtures covered both latch and base-action values, each
+occupied slot, and an empty handle list. The remaining handle lifetime
+and per-target callbacks are not modeled by this cue filter.
 
 `SlowMotionTask` accepts signed integers and floats, storing an unclamped
 float (default 0). Targeted emulation of the reader (`0x006231f0`)

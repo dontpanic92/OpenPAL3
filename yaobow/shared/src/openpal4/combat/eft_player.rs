@@ -161,8 +161,7 @@ struct ActiveEftInstance {
     duration: f32,
     objects: Vec<EftObjectRuntime>,
     task_clocks: Vec<EftTaskClock>,
-    /// Set when an authored `MessageTask` with `Attr_Task_Message_What = "ENDACT"` fires,
-    /// releasing the combat action lock while lingering trail particles finish playing.
+    /// Host action-lock shortcut for ENDACT from an action-registered root.
     end_act_fired: bool,
     drain: Option<EftDrain>,
     parent_drain_latched: bool,
@@ -2075,7 +2074,7 @@ impl EftCombatPlayer {
     }
 
     /// Returns `true` while any blocking `.eft` instance is still running and has not yet
-    /// signaled `MessageTask` `"ENDACT"`. Non-blocking ambient/UI/victory camera scripts
+    /// released its action lock via `"ENDACT"`. Non-blocking ambient/UI/victory camera scripts
     /// (`CA9..11`, `CA15..18`, `CA47`) never stall ATB.
     pub fn has_blocking_effect(&self) -> bool {
         self.active
@@ -3264,7 +3263,7 @@ fn update_instance(
             }
             EftTaskKind::Message { what } => {
                 if just_started && !what.is_empty() {
-                    if what.eq_ignore_ascii_case("ENDACT") {
+                    if inst.action.is_some() && what.eq_ignore_ascii_case("ENDACT") {
                         inst.end_act_fired = true;
                     }
                     out.pending_messages.push((what.clone(), inst.action));
@@ -6876,8 +6875,22 @@ mod tests {
 
         player.pending_messages.clear();
         player.update(0.5);
-        assert_eq!(player.pending_messages.len(), 1);
-        assert_eq!(player.pending_messages[0].0, "ENDACT");
+        assert_eq!(player.pending_messages, [("ENDACT".into(), None)]);
+        assert!(player.has_blocking_effect());
+        assert_eq!(player.active_count(), 1);
+
+        player.pending_messages.clear();
+        restart_instance(&mut player.active[0]);
+        let action = EftActionId(17);
+        player.active[0].action = Some(action);
+        player.update(0.9);
+        assert_eq!(
+            player.pending_messages,
+            [
+                ("ATK".into(), Some(action)),
+                ("ENDACT".into(), Some(action))
+            ]
+        );
         assert!(!player.has_blocking_effect());
         assert_eq!(player.active_count(), 1);
     }
