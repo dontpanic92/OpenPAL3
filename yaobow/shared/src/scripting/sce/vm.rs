@@ -1150,6 +1150,10 @@ impl SceProcContext {
                 // APPR Entry (`0x437080`)
                 command!(self, SceCommandApprEntry)
             }
+            106 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             106 => {
                 // ENCAMP_Entry
                 nop_command!(self, ENCAMP_Entry, i32)
@@ -1177,6 +1181,10 @@ impl SceProcContext {
                     ScalarOperand::Literal(data_read::i32(self))
                 };
                 Some(Box::new(SceCommandMenuFeature::handbook(operand)))
+            }
+            111 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
             }
             111 => {
                 // Specify_Compos
@@ -1259,6 +1267,11 @@ impl SceProcContext {
             126 => {
                 // GetSwitch
                 command!(self, SceCommandGetSwitch, sub_scene: string, id: i32, var: i16)
+            }
+            127 if pal3a => {
+                let _ = data_read::i32(self);
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
             }
             127 => {
                 command!(self, SceCommandEntryRow, id: i32, proc_id: i32)
@@ -1604,6 +1617,42 @@ impl SceProcContext {
 mod assignment_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn pal3a_native_stubs_consume_operands_without_blocking_or_loading() {
+        let mut inst = vec![];
+        for (opcode, operands) in [(106, vec![7i32]), (111, vec![-1]), (127, vec![99, 1234])] {
+            inst.extend_from_slice(&(opcode as u16).to_le_bytes());
+            inst.extend_from_slice(&0u16.to_le_bytes());
+            for operand in operands {
+                inst.extend_from_slice(&operand.to_le_bytes());
+            }
+        }
+        inst.extend_from_slice(&156u16.to_le_bytes());
+        inst.extend_from_slice(&0u16.to_le_bytes());
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1, offset: 0, name: "stubs".into(),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc { id: 1, name: "stubs".into(), local_vars: vec![], inst },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1);
+        for _ in 0..3 {
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(command.debug(), "SceCommandNop");
+            assert!(!command.blocks_script());
+            assert!(!command.loads_scene());
+        }
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandXjPic"
+        );
+        assert!(context.proc_completed());
+    }
 
     #[test]
     fn get_combat_decodes_variable_and_literal_destinations_for_both_titles() {

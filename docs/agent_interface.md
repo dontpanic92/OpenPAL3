@@ -654,6 +654,10 @@ and reported explicitly, including world-map mode 13.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.
+PAL3A's native `ENCAMP_Entry` (106), `Specify_Compos` (111), and `EntryRow`
+(127) handlers are stubs. Their operands are consumed for alignment, but they
+do not warn, block, load a scene, or call a procedure. PAL3's existing handlers
+are unchanged.
 
 ### PAL3 / PAL3A ordinary movement and camera
 
