@@ -822,8 +822,8 @@ fn decode_oxn_object(node: &Pal4Node) -> EftObject {
                 0.0,
                 0.0,
             ],
-            sub_tex_width: prop_native_f32(node, "Attr_SequenceAnim_SubTexWidth", 16.0).max(1.0),
-            sub_tex_height: prop_native_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0).max(1.0),
+            sub_tex_width: prop_native_f32(node, "Attr_SequenceAnim_SubTexWidth", 16.0),
+            sub_tex_height: prop_native_f32(node, "Attr_SequenceAnim_SubTexHeight", 16.0),
             scale_width: prop_native_f32(node, "Attr_SequenceAnim_Scale_SubTexWidth", 1.0),
             scale_height: prop_native_f32(node, "Attr_SequenceAnim_Scale_SubTexHeight", 1.0),
             fps: prop_native_i32(node, "Attr_SequenceAnim_FPS", 60),
@@ -3671,6 +3671,25 @@ mod tests {
         assert_eq!(spec.rotate, [-30.0, 0.0, 0.0]);
         assert_eq!([spec.sub_tex_width, spec.sub_tex_height], [32.0, 64.5]);
         assert_eq!([spec.scale_width, spec.scale_height], [2.0, -0.75]);
+    }
+
+    #[test]
+    fn sequence_animation_preserves_subpixel_and_signed_dimensions() {
+        for (width, height) in [(0.5, 0.25), (-5.0, -4.0), (0.0, 0.0)] {
+            let EftObjectKind::SequenceAnim(spec) = decode_oxn_object(&node(
+                "SequnceAnimObject",
+                vec![
+                    float_prop("Attr_SequenceAnim_SubTexWidth", width),
+                    float_prop("Attr_SequenceAnim_SubTexHeight", height),
+                ],
+                vec![],
+            ))
+            .kind
+            else {
+                panic!("expected a SequenceAnim object");
+            };
+            assert_eq!([spec.sub_tex_width, spec.sub_tex_height], [width, height]);
+        }
     }
 
     #[test]

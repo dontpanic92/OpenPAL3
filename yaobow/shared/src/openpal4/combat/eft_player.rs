@@ -26,10 +26,11 @@ use radiance::{
 use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_particles::{
-        GRAVITATE_EPS, ParticleEmissionControl, next_effect_rand, normalize_eft_direction,
-        particle_emitter_matrix, sample_particle_burst, sample_particle_position,
-        sample_particle_ramp, sample_particle_rotation, sample_particle_scalar,
-        transform_point as transform_particle_point, transform_vector as transform_particle_vector,
+        GRAVITATE_EPS, ParticleEmissionControl, native_ftol_i32, next_effect_rand,
+        normalize_eft_direction, particle_emitter_matrix, sample_particle_burst,
+        sample_particle_position, sample_particle_ramp, sample_particle_rotation,
+        sample_particle_scalar, transform_point as transform_particle_point,
+        transform_vector as transform_particle_vector,
     },
     object_blend::Model as ClumpColorModel,
 };
@@ -2211,7 +2212,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
             EftObjectKind::Particle(_) => obj.particle_emission.next_gap(),
             _ => 0.0,
         };
-        obj.sequence.frame = None;
+        obj.sequence.cell = None;
         // The straight-strip reset rewinds the atlas, not its partial frame time.
         if !matches!(&def.kind, EftObjectKind::Strip(s) if s.straight_atlas.is_some()) {
             obj.sequence.elapsed = 0.0;
@@ -5108,10 +5109,10 @@ fn update_strip_history_mesh(
 
 struct EftSequencePlayback {
     atlas_missing: bool,
-    grid: (u32, u32),
+    grid: (i32, i32),
     uv_step: (f32, f32),
     initial_uv: Option<[f32; 4]>,
-    frame: Option<u64>,
+    cell: Option<(i32, i32)>,
     elapsed: f32,
 }
 
@@ -5122,7 +5123,7 @@ impl Default for EftSequencePlayback {
             grid: (1, 1),
             uv_step: (1.0, 1.0),
             initial_uv: None,
-            frame: None,
+            cell: None,
             elapsed: 0.0,
         }
     }
@@ -5138,8 +5139,8 @@ impl EftSequencePlayback {
         let height = height.max(1) as f32;
         Self {
             grid: (
-                ((f64::from(width) / f64::from(cell_width)) as u32).max(1),
-                ((f64::from(height) / f64::from(cell_height)) as u32).max(1),
+                ((f64::from(width) / f64::from(cell_width)) as i32).max(1),
+                ((f64::from(height) / f64::from(cell_height)) as i32).max(1),
             ),
             uv_step: (cell_width / width, cell_height / height),
             ..Self::default()
@@ -5152,11 +5153,16 @@ impl EftSequencePlayback {
             f64::from(height.max(1) as f32),
         );
         let (cw, ch) = (f64::from(cell_width), f64::from(cell_height));
-        let grid = ((width / cw) as u32, (height / ch) as u32);
+        let grid = (native_ftol_i32(width / cw), native_ftol_i32(height / ch));
         let (du, dv) = (cw / width, ch / height);
-        let v0 = ((f64::from(grid.1) - 1.0) * dv) as f32;
+        let v0 = (f64::from(grid.1.wrapping_sub(1)) * dv) as f32;
         // Native initialization rounds V0 before adding the wider V step.
-        let initial_uv = [0.0, v0, du as f32, (f64::from(v0) + dv) as f32];
+        let initial_uv = [
+            (0.0 * du) as f32,
+            v0,
+            du as f32,
+            (f64::from(v0) + dv) as f32,
+        ];
         Self {
             grid,
             uv_step: (du as f32, dv as f32),
@@ -5169,9 +5175,17 @@ impl EftSequencePlayback {
         // Native stores the rounded sum, but compares the unrounded sum.
         let elapsed = f64::from(self.elapsed) + f64::from(dt);
         if elapsed >= f64::from(period) {
-            // A zero-count axis wraps on every step, but its UV origin still uses the raw count.
-            let cycle = u64::from(self.grid.0.max(1)) * u64::from(self.grid.1.max(1));
-            self.frame = Some((self.frame.unwrap_or(0) + 1) % cycle);
+            let bottom_row = self.grid.1.wrapping_sub(1);
+            let (mut col, mut row) = self.cell.unwrap_or((0, bottom_row));
+            col = col.wrapping_add(1);
+            if col >= self.grid.0 {
+                col = 0;
+                row = row.wrapping_sub(1);
+                if row < 0 {
+                    row = bottom_row;
+                }
+            }
+            self.cell = Some((col, row));
             self.elapsed = 0.0;
         } else {
             self.elapsed = elapsed as f32;
@@ -5179,22 +5193,16 @@ impl EftSequencePlayback {
     }
 
     fn uv_rect(&self) -> [f32; 4] {
-        if self.frame.is_none()
+        if self.cell.is_none()
             && let Some(rect) = self.initial_uv
         {
             return rect;
         }
-        let frame = self.frame.unwrap_or(0);
-        let columns = u64::from(self.grid.0.max(1));
-        let col = (frame % columns) as f64;
-        let row = f64::from(self.grid.1) - 1.0 - (frame / columns) as f64;
+        let (col, row) = self.cell.unwrap_or((0, self.grid.1.wrapping_sub(1)));
         let (du, dv) = (f64::from(self.uv_step.0), f64::from(self.uv_step.1));
-        [
-            (col * du) as f32,
-            (row * dv) as f32,
-            ((col + 1.0) * du) as f32,
-            ((row + 1.0) * dv) as f32,
-        ]
+        let u0 = f64::from(col) * du;
+        let v0 = f64::from(row) * dv;
+        [u0 as f32, v0 as f32, (u0 + du) as f32, (v0 + dv) as f32]
     }
 }
 
@@ -5222,8 +5230,8 @@ fn update_sequence_anim_quad_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let half_w = spec.sub_tex_width.max(f32::EPSILON) * 0.5;
-    let half_h = spec.sub_tex_height.max(f32::EPSILON) * 0.5;
+    let half_w = spec.sub_tex_width * 0.5;
+    let half_h = spec.sub_tex_height * 0.5;
     let (right, up) = parented_billboard_basis(parent, (right, up), roll_deg, cur_scale);
     let center = if spec.bottom_anchored {
         Vec3::add(&world_pos, &Vec3::scalar_mul(half_h, &up))
@@ -13143,6 +13151,55 @@ mod tests {
                 playback.advance(0.125, 0.125);
                 assert_eq!(playback.uv_rect().map(f32::to_bits), expected);
             }
+        }
+    }
+
+    #[test]
+    fn eft_sequence_atlas_preserves_fractional_signed_and_zero_cell_geometry() {
+        let entity = CoreEntity::create("sequence-cell-dimensions".into(), false);
+        let draw = capture_quad_mesh(&entity, 1);
+        let identity = Mat44::new_identity();
+        for (cell, first, next) in [
+            (
+                [0.5, 0.25],
+                [0, 0x3f7e_0f84, 0x3d3a_2e8c, 0x3f80_0000],
+                [0x3d3a_2e8c, 0x3f7e_0f84, 0x3dba_2e8c, 0x3f80_0000],
+            ),
+            (
+                [-5.0, -4.0],
+                [0x8000_0000, 0x3f8b_a2e9, 0xbee8_ba2f, 0x3f78_3e10],
+                [0x8000_0000, 0x3f8b_a2e9, 0xbee8_ba2f, 0x3f78_3e10],
+            ),
+            ([0.0, 0.0], [0, 0x8000_0000, 0, 0], [0, 0x8000_0000, 0, 0]),
+        ] {
+            let spec = EftSequenceAnim {
+                sub_tex_width: cell[0],
+                sub_tex_height: cell[1],
+                ..Default::default()
+            };
+            let mut playback = EftSequencePlayback::new_sequence_anim((11, 33), cell);
+            assert_eq!(playback.uv_rect().map(f32::to_bits), first);
+            playback.advance(0.125, 0.125);
+            assert_eq!(playback.uv_rect().map(f32::to_bits), next);
+            update_sequence_anim_quad_mesh(
+                &entity,
+                true,
+                &spec,
+                playback.uv_rect(),
+                &identity,
+                Vec3::new_zeros(),
+                Vec3::new(1.0, 1.0, 1.0),
+                0.0,
+                [1.0; 4],
+                (Vec3::EAST, Vec3::UP),
+            );
+            let vertices = draw.0.borrow();
+            let top_left = vertices.position(0).unwrap();
+            let bottom_right = vertices.position(3).unwrap();
+            assert_eq!(
+                [bottom_right.x - top_left.x, top_left.y - bottom_right.y],
+                cell
+            );
         }
     }
 

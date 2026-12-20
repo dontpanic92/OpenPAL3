@@ -10593,8 +10593,14 @@ at `0x006152b9..0x006152d8` and reset republishes it. Native probes also
 confirmed that an oversized cell produces zero complete cells on that
 axis: a zero column count skips immediately to the next row, and a
 zero row count keeps row -1 while the columns still advance. Combat
-matches those UVs without changing the animated Strip path or the
-one-pixel minimum on malformed SequenceAnim dimensions.
+matches those UVs. The reader and common quad constructor also pass
+through fractional, zero and negative cell dimensions. On an 11-by-33
+raster, native initialization and stepping produced a 22-by-132 grid
+for 0.5-by-0.25 cells, stayed on row -9 for -5-by-(-4) cells, and
+produced collapsed UVs for zero dimensions. Combat preserves the authored
+quad dimensions and the signed grid counts, including the sign of zero
+in the UVs. All 72 shipped SequenceAnim records use widths and heights
+of at least 32 pixels; these cases use synthetic inputs.
 
 SequenceAnim uses only authored `Attr_SequenceAnim_Rotate_x` and the
 X component of RotateTask. The adapter (`0x00615760`, getter

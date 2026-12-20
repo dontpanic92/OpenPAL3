@@ -201,7 +201,7 @@ impl ParticleEmissionControl {
         } else {
             self.decrease = Some((
                 max_prt as i32,
-                native_particle_integer(max_prt as f64 / time as f64),
+                native_ftol_i32(max_prt as f64 / time as f64),
             ));
         }
     }
@@ -222,7 +222,7 @@ impl ParticleEmissionControl {
         if let Some((limit, rate)) = &mut self.decrease {
             // Both native burst paths use the old cap and subtract rate * dt
             // using the double-precision frame delta before truncating.
-            *limit = native_particle_integer(*limit as f64 - *rate as f64 * dt).max(0);
+            *limit = native_ftol_i32(*limit as f64 - *rate as f64 * dt).max(0);
         }
         current
     }
@@ -242,7 +242,7 @@ pub(crate) fn sample_particle_burst(base: i32, bias: i32, seed: &mut u32) -> i32
     base.wrapping_add(offset)
 }
 
-fn native_particle_integer(value: f64) -> i32 {
+pub(crate) fn native_ftol_i32(value: f64) -> i32 {
     // __ftol at 0x67441c returns the low 32 bits of an x87 signed-qword
     // conversion. Invalid conversions produce 0x8000000000000000.
     const LIMIT: f64 = 9223372036854775808.0;
