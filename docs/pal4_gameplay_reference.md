@@ -8742,7 +8742,7 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   push (`applyDirect` forward or radial outward). Only positive thrust sets
   the contact latch and dispatches `effType` 1 (instant), 2 (DoT ticking
   every `effDuration` for `effTime` with immediate initial tick), or 3
-  (stun/slow). Suction without positive thrust still submits its pull,
+  (temporary slow). Suction without positive thrust still submits its pull,
   but neither dispatches the effect nor sets the latch
   (`0x005a4105`–`0x005a4133`).
   An isolated retail probe confirmed that the exact horizontal boundary is
@@ -8781,6 +8781,20 @@ link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
   expiry, including real zero-delta scans. A positive interval can also
   tick on a zero-delta scan if the prior scan rounded its stored clock up
   to the threshold without reaching it in the wider comparison.
+  Type 3 dispatches a slow for `effTime` (`0x005a4570`). An active slow
+  rejects another without refreshing it (`0x00426340`). The controller
+  stores elapsed time as a float, compares the wider sum, and restores
+  its previously selected mode on equality or overshoot (`0x00426451`–
+  `0x00426487`); a zero-duration slow expires on the next controller scan,
+  even at zero delta. Mode zero selects `C02` and ground speed
+  `169.9 * 0.4` (`0x00427dd0`, `0x00427ae6`, `0x00427bd5`), rather than
+  locking movement. OpenPAL4 applies that speed to voluntary ground
+  movement only, retaining the existing steering and acceleration. Its
+  status clock advances in the controller before voluntary movement gates.
+  The retail field update dispatches GOBs at `0x00519930`, then the party
+  update at `0x00519941` reaches the controller status scan (`0x00424423`).
+  No type-3 entries were found in the 237 shipped obstacles; isolated
+  retail probes and synthetic movement fixtures cover the path.
   Direct thrust captures the frame's complete forward basis, including its
   Y component and scale, multiplied by horizontal distance at first contact
   (`0x005a414a`–`0x005a4189`). The latched vector is used even if distance or

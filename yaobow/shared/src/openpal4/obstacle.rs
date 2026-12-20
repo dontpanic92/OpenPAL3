@@ -8,7 +8,7 @@
 //! - Proximity player physics (`suction` pull, `thrust` push with `0.75` per-frame decay,
 //!   optional `applyDirect` forward push)
 //! - Proximity leader effects (`effType`: 1 = instant % max HP damage, 2 = DoT,
-//!   3 = stun/slow; damage always clamps leader HP to `>= 1`).
+//!   3 = temporary slow; damage always clamps leader HP to `>= 1`).
 
 use std::cell::RefCell;
 
@@ -104,11 +104,10 @@ pub(crate) struct ObstaclePlayerImpact {
     pub(crate) triggered_effect: Option<ObstacleEffectSpec>,
 }
 
-/// Active obstacle DoT / stun state tracked on the party leader.
+/// Active obstacle DoT tracked on the party leader.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ObstacleDamageState {
     dot: Option<ObstacleDot>,
-    stun_remaining: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -138,21 +137,14 @@ impl ObstacleDamageState {
                 });
                 apply_obstacle_damage(hp, max_hp, spec.eff_hurt)
             }
-            3 => {
-                self.stun_remaining = self.stun_remaining.max(spec.eff_time.max(0.0));
-                0
-            }
             _ => 0,
         }
     }
 
-    /// Advances active DoT and stun timers and returns any DoT HP loss this tick.
+    /// Advances active DoT and returns any HP loss this tick.
     pub(crate) fn advance(&mut self, delta_sec: f32, hp: &mut i32, max_hp: i32) -> i32 {
         if !delta_sec.is_finite() || delta_sec < 0.0 {
             return 0;
-        }
-        if self.stun_remaining > 0.0 {
-            self.stun_remaining = (self.stun_remaining - delta_sec).max(0.0);
         }
         let Some(dot) = &mut self.dot else {
             return 0;
@@ -171,11 +163,6 @@ impl ObstacleDamageState {
             dot.since_tick = since_tick as f32;
             0
         }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_stunned(&self) -> bool {
-        self.stun_remaining > 0.0
     }
 
     pub(crate) fn clear(&mut self) {

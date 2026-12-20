@@ -39,9 +39,16 @@ pub struct Pal4GameContext {
     camera_collision: RefCell<CameraCollision>,
     follow_camera_collision: RefCell<FollowCameraCollision>,
     camera_tick_delta: Cell<Option<f32>>,
-    field_tick_delta: Cell<Option<f32>>,
+    field_tick_delta: Cell<Option<(bool, f32)>>,
+    obstacle_slow: Cell<Option<ObstacleSlow>>,
     pub(super) floor_surface: Rc<RefCell<FloorSurface>>,
     pub(super) foot_visuals: Rc<RefCell<FieldFootVisuals>>,
+}
+
+#[derive(Clone, Copy)]
+struct ObstacleSlow {
+    duration: f32,
+    elapsed: f32,
 }
 
 pub(super) enum MovementEvfKind {
@@ -80,6 +87,7 @@ impl Pal4GameContext {
             follow_camera_collision: RefCell::new(FollowCameraCollision::default()),
             camera_tick_delta: Cell::new(None),
             field_tick_delta: Cell::new(None),
+            obstacle_slow: Cell::new(None),
             floor_surface: Rc::default(),
             foot_visuals: Rc::default(),
         })
@@ -103,12 +111,49 @@ impl Pal4GameContext {
         self.camera_tick_delta.get().unwrap_or(fallback)
     }
 
-    pub(super) fn set_field_tick_delta(&self, dt: f32) {
-        self.field_tick_delta.set(Some(dt));
+    pub(super) fn set_field_tick_delta(&self, advance: bool, dt: f32) {
+        self.field_tick_delta.set(Some((advance, dt)));
     }
 
     pub(super) fn field_tick_delta(&self, fallback: f32) -> f32 {
-        self.field_tick_delta.get().unwrap_or(fallback)
+        match self.field_tick_delta.get() {
+            Some((true, dt)) => dt,
+            Some((false, _)) => 0.,
+            None => fallback,
+        }
+    }
+
+    pub(super) fn apply_obstacle_slow(&self, duration: f32) {
+        if self.obstacle_slow.get().is_none() {
+            self.obstacle_slow.set(Some(ObstacleSlow {
+                duration,
+                elapsed: 0.,
+            }));
+        }
+    }
+
+    pub(super) fn clear_obstacle_slow(&self) {
+        self.obstacle_slow.set(None);
+    }
+
+    pub(super) fn scan_obstacle_slow(&self, fallback_dt: f32) -> bool {
+        let Some(mut slow) = self.obstacle_slow.get() else {
+            return false;
+        };
+        if matches!(self.field_tick_delta.get(), Some((false, _))) {
+            return true;
+        }
+        let dt = self.field_tick_delta(fallback_dt);
+        if dt.is_finite() && dt >= 0. {
+            let elapsed = f64::from(slow.elapsed) + f64::from(dt);
+            if elapsed >= f64::from(slow.duration) {
+                self.clear_obstacle_slow();
+                return false;
+            }
+            slow.elapsed = elapsed as f32;
+            self.obstacle_slow.set(Some(slow));
+        }
+        true
     }
 
     pub(super) fn follow_camera_radius(&self, axes: &CameraAxes, desired: f32, dt: f32) -> f32 {

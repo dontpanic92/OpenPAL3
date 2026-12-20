@@ -24,6 +24,7 @@ const AXIS_LY: i32 = 1;
 const AXIS_RX: i32 = 2;
 const MOUSE_RIGHT: i32 = 1;
 const SPEED: f32 = 200.;
+const OBSTACLE_SLOW_SPEED: f32 = 169.9 * 0.4;
 const CAMERA_ROTATE_SPEED: f32 = 1.5;
 const FIXED_CAMERA_YAW_SPEED: f32 = 200.;
 const LEAP_MARKER_YAW_SPEED: f32 = 200.;
@@ -41,6 +42,7 @@ const MAX_DIST: f32 = 800.;
 const MIN_HEIGHT: f32 = 50.;
 const MAX_HEIGHT: f32 = 600.;
 const ANIM_IDLE: i32 = 0;
+const ANIM_WALK: i32 = 1;
 const ANIM_RUN: i32 = 2;
 const ANIM_CFG_LOOPING: i32 = 1;
 
@@ -191,6 +193,7 @@ impl IComponentImpl for Pal4PartyController {
             return;
         };
         let game = self.game.inner::<Pal4GameContext>();
+        let slowed = game.scan_obstacle_slow(dt);
         if self.locked.get()
             || self.game.menu_input_blocked()
             || self.input.key_pressed(38)
@@ -335,6 +338,11 @@ impl IComponentImpl for Pal4PartyController {
             speed = (speed - DECEL * dt).max(target_speed);
         }
         self.speed.set(speed);
+        let (speed, move_animation) = if slowed {
+            (speed * (OBSTACLE_SLOW_SPEED / SPEED), ANIM_WALK)
+        } else {
+            (speed, ANIM_RUN)
+        };
         let moving = speed > MOVE_EPSILON;
         let step = speed * dt;
         let resolved =
@@ -350,8 +358,8 @@ impl IComponentImpl for Pal4PartyController {
                 let (tx, tz) = (target.x, target.z);
                 entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
                 accepted = [tx, new_y, tz];
-                if anim.current_id() != ANIM_RUN {
-                    anim.play_by_id(ANIM_RUN, ANIM_CFG_LOOPING);
+                if anim.current_id() != move_animation {
+                    anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
                 }
             }
         } else if anim.current_id() != ANIM_IDLE {
@@ -486,6 +494,48 @@ mod tests {
             None,
         );
         (controller, animations, entities, game)
+    }
+
+    #[test]
+    fn obstacle_slow_uses_the_retail_walk_speed_and_clip_until_released() {
+        let (controller, animations, entities, game) = setup(0.);
+        let controller = controller.inner::<Pal4PartyController>();
+        let game = game.inner::<Pal4GameContext>();
+        let actor = &entities[0];
+        controller.locked.set(false);
+        game.apply_obstacle_slow(0.5);
+
+        let from = actor.transform().borrow().position();
+        controller.on_updating(0.2);
+        let slowed = actor.transform().borrow().position();
+        assert!(((slowed.x - from.x).hypot(slowed.z - from.z) - 13.592).abs() < 1e-4);
+        assert_eq!(animations[0].current_id(), ANIM_WALK);
+
+        game.apply_obstacle_slow(10.);
+        controller.lock_control(true);
+        controller.on_updating(0.3);
+        assert_eq!((actor.position_x(), actor.position_z()), (slowed.x, slowed.z));
+        controller.lock_control(false);
+        controller.on_updating(0.2);
+        let normal = actor.transform().borrow().position();
+        assert!(((normal.x - slowed.x).hypot(normal.z - slowed.z) - 40.).abs() < 1e-4);
+        assert_eq!(animations[0].current_id(), ANIM_RUN);
+    }
+
+    #[test]
+    fn obstacle_slow_distinguishes_paused_and_zero_delta_scans() {
+        let (_, _, _, game) = setup(0.);
+        let game = game.inner::<Pal4GameContext>();
+        game.apply_obstacle_slow(1.);
+        assert!(game.scan_obstacle_slow(0.5));
+        assert!(game.scan_obstacle_slow(f32::from_bits(0.5_f32.to_bits() - 1)));
+        assert!(!game.scan_obstacle_slow(0.));
+
+        game.apply_obstacle_slow(0.);
+        game.set_field_tick_delta(false, 0.);
+        assert!(game.scan_obstacle_slow(1.));
+        game.set_field_tick_delta(true, 0.);
+        assert!(!game.scan_obstacle_slow(1.));
     }
 
     #[test]

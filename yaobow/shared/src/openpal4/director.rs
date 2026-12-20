@@ -850,7 +850,7 @@ impl IDirectorImpl for OpenPAL4Director {
             if let Some(game) = context.scene.borrow().game_context.as_ref() {
                 let game = game.inner::<super::game_context::Pal4GameContext>();
                 let dt = if advance { effective_dt } else { 0. };
-                game.set_field_tick_delta(dt);
+                game.set_field_tick_delta(advance, effective_dt);
                 game.set_camera_tick_delta(if context.camera_running() { 0. } else { dt });
             }
         }

@@ -2305,9 +2305,20 @@ impl ScriptVm<Pal4VmContext> {
             let mut session = session_handle.borrow_mut();
             let player_state = session.state_mut().player_mut(leader);
             let max_hp = player_state.max_hp;
+            let scene = app.scene.borrow();
+            let game = scene
+                .game_context
+                .as_ref()
+                .map(|g| g.inner::<super::game_context::Pal4GameContext>());
             for effect in triggered_effects {
-                app.obstacle_damage
-                    .trigger(effect, &mut player_state.hp, max_hp);
+                if effect.eff_type == 3 {
+                    if let Some(game) = game {
+                        game.apply_obstacle_slow(effect.eff_time);
+                    }
+                } else {
+                    app.obstacle_damage
+                        .trigger(effect, &mut player_state.hp, max_hp);
+                }
             }
             app.obstacle_damage
                 .advance(delta_sec, &mut player_state.hp, max_hp);

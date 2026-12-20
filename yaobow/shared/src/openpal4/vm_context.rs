@@ -1793,6 +1793,10 @@ impl Pal4VmContext {
         self.player_blends.clear();
         self.object_blends.clear();
         self.obstacle_damage.clear();
+        if let Some(game) = self.scene.borrow().game_context.as_ref() {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .clear_obstacle_slow();
+        }
         if self.actdrop.color() == [1.; 3] {
             self.set_actdrop(InterpValue::new(0., 0., 0.));
         }
