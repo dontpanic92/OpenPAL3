@@ -311,6 +311,17 @@ impl Pal4Session {
         self.transient.camera_collide_override.set(Some(enabled));
     }
 
+    pub(super) fn restore_owned_camera_collision(&self, input: &Rc<Cell<bool>>, enabled: bool) {
+        if self
+            .transient
+            .camera_input
+            .borrow()
+            .ptr_eq(&Rc::downgrade(input))
+        {
+            self.set_camera_collide_enabled(enabled);
+        }
+    }
+
     pub(super) fn camera_pose_revision(&self) -> u64 {
         self.transient.camera_pose_revision.get()
     }
@@ -622,6 +633,7 @@ impl Pal4Session {
         self.state = state;
         self.minimap_playthrough = self.minimap_playthrough.wrapping_add(1);
         self.transient.pending_minimap_updates.get_mut().clear();
+        *self.transient.camera_input.get_mut() = std::rc::Weak::new();
         self.transient.camera_collide_override.set(None);
         self.reset_camera_obstruction();
     }

@@ -6057,8 +6057,11 @@ the shared queue-complete byte (`0x00593380`), so it autoseeks only after the
 replacement queue settles or is cleared by `giCameraPrepare`. An isolated
 retail execution verified that the busy byte state leaves the task pending,
 and completion restores input, reselects the preset and seeks. Cleanup cannot
-clear a replacement owner's input lease. The collision-flag lifecycle is not
-implemented by this queue change.
+clear a replacement owner's input lease. On task startup OpenPAL4 saves and
+disables the effective camera-collision flag. Completion restores the saved
+flag before optional preset selection, which can replace it with its own
+default; explicit cancellation restores without autoseek. Neither operation
+changes render distance optimization.
 Camera wait continuations capture their run generation instead of waiting on
 an unrelated replacement run. Cancellation uses scoped cleanup rather than
 leaving the native global mode0 latched after a task is destroyed.

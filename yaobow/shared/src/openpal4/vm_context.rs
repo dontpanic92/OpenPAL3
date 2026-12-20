@@ -1133,7 +1133,7 @@ impl Pal4VmContext {
     /// scene is loaded. The gameplay camera is static between cinematic
     /// camera runs, so this faithfully reinstates a saved view.
     pub fn set_camera_transform(&mut self, transform: &Transform) {
-        self.object_camera = None;
+        self.cancel_object_camera();
         self.camera_run = None;
         self.camera_queue = None;
         self.session.borrow().reset_camera_obstruction();
@@ -1799,7 +1799,7 @@ impl Pal4VmContext {
         }
         self.persistent_state_mut().set_camera_quake(None);
         self.cancel_traversal_controller();
-        self.object_camera = None;
+        self.cancel_object_camera();
         self.camera_run = None;
         self.camera_queue = None;
         self.camera_data = None;
@@ -2307,6 +2307,7 @@ impl Pal4VmContext {
             duration,
             auto_seek: program.auto_seek,
             generation: None,
+            saved_collision: None,
         });
         true
     }
@@ -2322,6 +2323,20 @@ impl Pal4VmContext {
                         .is_some_and(|controller| controller.borrow().running())
                 })
             })
+    }
+
+    fn restore_object_camera_collision(&self, task: &ObjectCameraTask) {
+        if let Some(enabled) = task.saved_collision {
+            self.session
+                .borrow()
+                .restore_owned_camera_collision(&task.input, enabled);
+        }
+    }
+
+    fn cancel_object_camera(&mut self) {
+        if let Some(task) = self.object_camera.take() {
+            self.restore_object_camera_collision(&task);
+        }
     }
 
     fn tick_object_camera(&mut self, delta_sec: f32) -> bool {
@@ -2341,11 +2356,13 @@ impl Pal4VmContext {
             if task.generation == Some(self.camera_run_generation) {
                 self.camera_run = None;
             }
+            self.restore_object_camera_collision(&task);
             return false;
         }
         if task.generation.is_some() {
             // Task 11 polls the shared playback queue, including replacement shots.
             if self.camera_run.is_none() && self.camera_queue.is_none() {
+                self.restore_object_camera_collision(&task);
                 if task.auto_seek {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
                     self.session.borrow_mut().select_camera_mode(mode);
@@ -2362,6 +2379,11 @@ impl Pal4VmContext {
         self.replace_camera_run(Some(run));
         task.generation = Some(self.camera_run_generation);
         task.input.set(true);
+        {
+            let session = self.session.borrow();
+            task.saved_collision = Some(session.camera_collide_enabled());
+            session.set_camera_collide_enabled(false);
+        }
         self.object_camera = Some(task);
         // Wait-mode 1 starts strictly after zero; interpolation starts next tick.
         true
@@ -2782,6 +2804,7 @@ struct ObjectCameraTask {
     duration: f32,
     auto_seek: bool,
     generation: Option<u64>,
+    saved_collision: Option<bool>,
 }
 
 impl Drop for ObjectCameraTask {
@@ -3770,19 +3793,26 @@ mod tests {
                 .unwrap(),
         ))
         .unwrap();
-        let (index, entry) = gob
-            .entries
-            .into_iter()
-            .enumerate()
-            .find(|(_, entry)| entry.name.to_string().unwrap() == "camera2")
-            .unwrap();
-        let controller = CoreEntity::create("camera2".into(), true);
-        let component =
-            Pal4ObjectComponent::create(entry, gob.header.object_types[index], Mat44::new_identity());
-        controller.add_component(
-            IPal4ObjectComponent::uuid(),
-            component.query_interface::<IComponent>().unwrap(),
-        );
+        let camera_entity = |name: &str| {
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().unwrap() == name)
+                .unwrap();
+            let entity = CoreEntity::create(name.into(), true);
+            let component = Pal4ObjectComponent::create(
+                entry.clone(),
+                gob.header.object_types[index],
+                Mat44::new_identity(),
+            );
+            entity.add_component(
+                IPal4ObjectComponent::uuid(),
+                component.query_interface::<IComponent>().unwrap(),
+            );
+            entity
+        };
+        let controller = camera_entity("camera2");
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
         let scene = Pal4Scene::new_empty();
         let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
@@ -3838,10 +3868,16 @@ mod tests {
             ctx.prepare_camera("viewfloor").unwrap();
             ctx.persistent_state_mut()
                 .set_camera_target(Some(Vec3::new(0., 0., 0.)));
+            let preset = i32::from(!circle);
+            ctx.session.borrow_mut().select_camera_mode(preset);
+            ctx.session.borrow().set_camera_collide_enabled(!circle);
+            ctx.session.borrow().set_camera_dist_opt_enabled(circle);
             assert!(ctx.start_object_camera(&controller));
+            assert_eq!(ctx.session.borrow().camera_collide_enabled(), !circle);
             assert!(ctx.tick_object_camera(0.125));
             assert!(ctx.object_camera.as_ref().unwrap().auto_seek);
             assert!(ctx.session.borrow().camera_input_blocked());
+            assert!(!ctx.session.borrow().camera_collide_enabled());
             assert!(if circle {
                 ctx.start_camera_circle()
             } else {
@@ -3850,6 +3886,7 @@ mod tests {
             ctx.finish_world_update(0.125, false);
             assert!(ctx.camera_running() && ctx.object_camera_running());
             assert!(ctx.session.borrow().camera_input_blocked());
+            assert!(!ctx.session.borrow().camera_collide_enabled());
 
             if circle {
                 ctx.prepare_camera("restoreMode5").unwrap();
@@ -3863,7 +3900,50 @@ mod tests {
             ctx.finish_world_update(0.125, false);
             assert!(!ctx.object_camera_running());
             assert!(!ctx.session.borrow().camera_input_blocked());
-            assert_eq!(ctx.persistent_state().camera_mode(), Some(0));
+            assert_eq!(ctx.persistent_state().camera_mode(), Some(preset));
+            assert_eq!(ctx.session.borrow().camera_collide_enabled(), circle);
+            assert_eq!(ctx.session.borrow().camera_dist_opt_enabled(), circle);
+        }
+
+        let controller = camera_entity("camera1");
+        for saved_collision in [true, false] {
+            ctx.session
+                .borrow()
+                .set_camera_collide_enabled(saved_collision);
+            assert!(ctx.start_object_camera(&controller));
+            // These stock controllers autoseek; isolate the restore-only branch.
+            ctx.object_camera.as_mut().unwrap().auto_seek = false;
+            assert!(ctx.tick_object_camera(0.125));
+            assert!(!ctx.session.borrow().camera_collide_enabled());
+            ctx.session
+                .borrow()
+                .set_camera_collide_enabled(!saved_collision);
+            ctx.finish_world_update(10., false);
+            ctx.finish_world_update(0.125, false);
+            assert!(!ctx.object_camera_running());
+            assert_eq!(
+                ctx.session.borrow().camera_collide_enabled(),
+                saved_collision
+            );
+        }
+
+        for replace_state in [false, true] {
+            ctx.session.borrow_mut().select_camera_mode(1);
+            ctx.seek_camera_to(ctx.leader_pos());
+            ctx.session.borrow().set_camera_collide_enabled(true);
+            assert!(ctx.start_object_camera(&controller));
+            assert!(ctx.tick_object_camera(0.125));
+            let frame = ctx.camera_transform().unwrap();
+            if replace_state {
+                let state = ctx.persistent_state().clone();
+                ctx.set_persistent_state(state);
+            }
+            ctx.set_camera_transform(&frame);
+            assert!(!ctx.object_camera_running());
+            assert_eq!(
+                ctx.session.borrow().camera_collide_enabled(),
+                !replace_state
+            );
         }
 
         ctx.persistent_state_mut()
@@ -4775,6 +4855,7 @@ mod tests {
             duration: 2.,
             auto_seek: true,
             generation: None,
+            saved_collision: None,
         };
         let first = task();
         let active = first.active.clone();
