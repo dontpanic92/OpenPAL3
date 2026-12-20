@@ -10639,8 +10639,12 @@ transformed AABB (`0x005f8e20`, `0x006a5230`), not the interaction
 radius. Both local builds read the same upper-Y field as the `OM03`
 cursor (`0x0052b940`). Yaobow samples the visible caster model's
 transformed upper Y at launch, including pitch and vertical translation.
-The velocity is 600 units per second along the difference
-between the actor base positions at launch. The projectile advances
+The launch uses RenderWare's table-based direction and length
+(`0x00694260`, `0x00694370`) for the difference between the actor
+positions. It multiplies the normalized direction by 600 and the length
+by the authored `1/600` float constant. With allocation substituted,
+both original initializers and lookup routines give a nominal 150-unit
+throw a duration of about 0.250022 seconds, not 0.25. The projectile advances
 linearly by velocity times delta and applies the item once when the
 stored elapsed time reaches distance divided by 600
 (`0x0055d59d..0x0055d63a`, `0x0055d660`, `0x0055da40..0x0055daac`).

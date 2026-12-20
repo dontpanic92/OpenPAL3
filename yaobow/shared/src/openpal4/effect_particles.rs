@@ -112,26 +112,44 @@ pub(crate) fn sample_particle_position(
     }
 }
 
-pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
+fn eft_direction_sqrt(direction: Vec3, inverse: bool) -> f32 {
     let squared = ((direction.x as f64 * direction.x as f64
         + direction.y as f64 * direction.y as f64)
         + direction.z as f64 * direction.z as f64) as f32;
-    let inverse = if squared.to_bits() == 0 {
-        0.
+    if squared == 0.0 {
+        return 0.0;
+    }
+
+    // Both RenderWare tables use the same rounded index, with opposite exponent adjustments.
+    let rounded = squared.to_bits().wrapping_add(0x800);
+    let index = (rounded >> 12) & 0xfff;
+    let low_exponent = index >= 0x800;
+    let sample = if low_exponent {
+        0x3f800000 + ((index - 0x800) << 12)
     } else {
-        // Native 0x694260 rounds into an inverse-sqrt table; synthesize its selected entry.
-        let rounded = squared.to_bits().wrapping_add(0x800);
-        let index = (rounded >> 12) & 0xfff;
-        let (sample, offset) = if index >= 0x800 {
-            (0x3f800000 + ((index - 0x800) << 12), 0x20000000)
-        } else {
-            (0x40000000 + (index << 12), 0x1fc00000)
-        };
-        let entry = ((1. / (f32::from_bits(sample) as f64).sqrt()) as f32)
-            .to_bits()
-            .wrapping_sub(offset);
-        f32::from_bits(entry.wrapping_add((!rounded >> 1) & 0x3fc00000))
+        0x40000000 + (index << 12)
     };
+    let root = f64::from(f32::from_bits(sample)).sqrt();
+    let (value, exponent) = if inverse {
+        ((1.0 / root) as f32, !rounded)
+    } else {
+        (root as f32, rounded)
+    };
+    let offset = if low_exponent == inverse {
+        0x20000000
+    } else {
+        0x1fc00000
+    };
+    let entry = value.to_bits().wrapping_sub(offset);
+    f32::from_bits(entry.wrapping_add((exponent >> 1) & 0x3fc00000))
+}
+
+pub(crate) fn eft_direction_length(direction: Vec3) -> f32 {
+    eft_direction_sqrt(direction, false)
+}
+
+pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
+    let inverse = eft_direction_sqrt(direction, true);
     Vec3::new(
         direction.x * inverse,
         direction.y * inverse,
@@ -1723,6 +1741,18 @@ mod tests {
                 expected
             );
             assert_eq!(consumed, count);
+        }
+    }
+
+    #[test]
+    fn direction_length_matches_emulated_renderware_lookup() {
+        for (direction, expected) in [
+            (Vec3::new_zeros(), 0),
+            (Vec3::new(0.0, 0.0, -150.0), 0x4316036a),
+            (Vec3::new(37.125, 14.75, -119.5), 0x42fc0000),
+            (Vec3::new(1.0, 2.0, 3.0), 0x406f7751),
+        ] {
+            assert_eq!(eft_direction_length(direction).to_bits(), expected);
         }
     }
 

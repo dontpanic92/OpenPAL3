@@ -49,6 +49,7 @@ use crate::{
             Animation, AssetLoader, CatalogTextureResolver, CombatPickAtomic, read_catalog_model,
         },
         comdef::IPal4ActorAnimationController,
+        effect_particles::{eft_direction_length, normalize_eft_direction},
         gameplay::EquipmentType,
         object_blend::Model as ClumpColorModel,
         random::{Pal4CrtRandom, next_effect_rand},
@@ -3372,12 +3373,8 @@ impl CombatPresentation {
         let destination =
             target.map_or(source, |actor| actor.entity.transform().borrow().position());
         let path = Vec3::sub(&destination, &source);
-        let distance = path.norm();
-        let velocity = if distance > 0.0 {
-            Vec3::scalar_mul(600.0 / distance, &path)
-        } else {
-            Vec3::new_zeros()
-        };
+        let distance = eft_direction_length(path);
+        let velocity = Vec3::scalar_mul(600.0, &normalize_eft_direction(path));
         let model = sim.gameplay.properties.get(&item).and_then(|property| {
             if property.model.is_empty() {
                 return None;
@@ -9195,7 +9192,8 @@ mod tests {
                     panic!("missing flight")
                 };
                 let (name, model) = flight.model.as_ref().expect("shipped projectile model");
-                assert_eq!(flight.duration, 0.25);
+                assert_eq!(flight.duration.to_bits(), 0x3e8002ea);
+                assert_eq!(flight.velocity.z.to_bits(), 0xc415fc96);
                 let (min, max) = loader.actor_local_bounds("101").unwrap();
                 let (_, world_max) = radiance::math::transform_aabb(
                     [min.x, min.y, min.z],
@@ -9217,8 +9215,12 @@ mod tests {
             assert!(pres.update_live(step, false, &mut sim).1.is_empty());
             if let Some((_, model)) = &projectile {
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
-                assert_eq!(model.transform().borrow().position().z, 0.0);
+                assert_eq!(
+                    model.transform().borrow().position().z.to_bits(),
+                    0x3bda8000
+                );
                 assert_eq!(model.transform().borrow().position().x, destination.x);
+                assert!(pres.update_live(step, false, &mut sim).1.is_empty());
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
             } else {
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
@@ -9226,7 +9228,12 @@ mod tests {
             }
             assert_eq!(sim.combatant(1).unwrap().hp, 50);
             assert_eq!(sim.live_item_count(2, item), 2);
-            let (_, hit) = pres.update_live(step, false, &mut sim);
+            let impact_step = if thrown {
+                f32::from_bits(0x3e8002ea) - 0.25
+            } else {
+                step
+            };
+            let (_, hit) = pres.update_live(impact_step, false, &mut sim);
             assert!(matches!(
                 hit.first(),
                 Some(CombatEvent::ItemUsed {
@@ -9250,7 +9257,7 @@ mod tests {
                 .collect();
             assert_eq!(impact_order, expected);
             if let Some((_, model)) = &projectile {
-                assert_eq!(model.transform().borrow().position().z, -75.0);
+                assert!((model.transform().borrow().position().z - destination.z).abs() < 0.001);
             }
             let playback = pres.timed_cast.as_ref().unwrap();
             let effect = playback
