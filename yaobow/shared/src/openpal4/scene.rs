@@ -3881,6 +3881,117 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original M07/4 GameObjs.gob and EFT resources; set PAL4_ASSET_ROOT"]
+    fn stock_m07_field_frame_mixes_bounded_dust_and_general_roots() {
+        use super::super::{
+            object_blend::tests::eft_fixture_loader,
+            world_effect::{FieldEffectPass, ObjectEffect, advance_scene_effects},
+        };
+        use common::store_ext::StoreExt2;
+        use fileformats::pal4::gob::GobEffectProperty;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let stock = packfs::init_virtual_fs(&root, None);
+        let mut block = mini_fs::RamFs::new();
+        block.touch(
+            "GameObjs.gob",
+            stock
+                .read_to_end("/gamedata/scenedata/M07/4/GameObjs.gob")
+                .unwrap(),
+        );
+        let effects = std::path::Path::new(&root).join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/scenedata/M07/4", block)
+                .mount(
+                    "/gamedata/effect/script",
+                    mini_fs::LocalFs::new(effects.join("script")),
+                )
+                .mount(
+                    "/gamedata/effect/tex",
+                    mini_fs::LocalFs::new(effects.join("tex")),
+                )
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&effects)),
+        );
+        let gob = loader.load_gob("M07", "4").unwrap();
+        let scene = Pal4Scene::new_empty();
+        let group = FieldEffects::new(&loader, scene.effect_playback_seq.clone());
+        *scene.field_effects.borrow_mut() = Some(group.clone());
+        let random = loader.crt_random();
+        random.set_seed_override(Some(1));
+
+        let mut names = Vec::new();
+        let mut owners = Vec::new();
+        let mut generic_ranges = Vec::new();
+        for (index, entry) in gob.entries.iter().enumerate() {
+            if gob.header.object_types[index] != GobObjectType::EFFECT || entry.active == 0 {
+                continue;
+            }
+            let Some(name) = entry
+                .get_parameter(GobEffectProperty::NAME)
+                .and_then(|value| value.value_string())
+            else {
+                continue;
+            };
+            if !matches!(name, "H_165" | "H_077" | "H_065") {
+                continue;
+            }
+            let owner = CoreEntity::create(entry.name.to_string().unwrap(), true);
+            owner
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::from(entry.position));
+            let mut effect = ObjectEffect::load(entry, index, &loader, || group.clone())
+                .unwrap_or_else(|| panic!("could not load stock {name} on {}", owner.name()));
+            assert_eq!(effect.is_bounded(), name == "H_077");
+            let start = scene.effect_playback_seq.get();
+            effect.set_scene_active(&scene.scene, &owner, true, &scene.effect_playback_seq);
+            if !effect.is_bounded() {
+                generic_ranges.push(start..scene.effect_playback_seq.get());
+            }
+            names.push(name);
+            owners.push((owner, RefCell::new(effect)));
+        }
+        assert_eq!(
+            names,
+            ["H_165", "H_077", "H_077", "H_077", "H_077", "H_065"]
+        );
+
+        let mut cutoffs = Vec::new();
+        let mut bounded_births = false;
+        for frame in 0..15 {
+            advance_scene_effects(
+                owners
+                    .iter()
+                    .map(|(owner, effect)| (owner, effect.borrow_mut())),
+                0.05,
+                |run| {
+                    scene.tick_field_effects(0.05, &mut |pass| {
+                        if let FieldEffectPass::RootTasksBefore(before) = pass
+                            && frame == 0
+                            && before != u64::MAX
+                        {
+                            cutoffs.push(before);
+                        }
+                        if matches!(pass, FieldEffectPass::ObjectsBefore(_)) {
+                            let before = *random.state();
+                            run(pass);
+                            bounded_births |= *random.state() != before;
+                        } else {
+                            run(pass);
+                        }
+                    })
+                },
+            );
+        }
+        assert_eq!(cutoffs.len(), generic_ranges.len());
+        for (order, range) in cutoffs.into_iter().zip(generic_ranges) {
+            assert!(range.contains(&order));
+        }
+        assert!(bounded_births);
+    }
+
+    #[test]
     #[ignore = "requires original M16/1 GameObjs.gob and H_075 resources; set PAL4_ASSET_ROOT"]
     fn stock_h075_gob_replaces_and_drains_its_live_frame_root() {
         use super::super::{object_blend::tests::eft_fixture_loader, world_effect::ObjectEffect};
