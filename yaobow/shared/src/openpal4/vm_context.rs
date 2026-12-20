@@ -1019,21 +1019,7 @@ impl Pal4VmContext {
     }
 
     pub fn adjust_camera_ypr(&mut self, yaw: f32, pitch: f32, roll: f32, keep_target: bool) {
-        let Some(scene) = self.scene_manager.scene() else {
-            return;
-        };
-        let leader = self.leader_pos();
-        let mut camera = scene.camera_mut();
-        adjust_camera_yprd(
-            camera.transform_mut(),
-            &mut self.persistent_state_mut(),
-            leader,
-            yaw,
-            pitch,
-            roll,
-            None,
-            keep_target,
-        );
+        self.apply_camera_yprd(yaw, pitch, roll, None, keep_target);
     }
 
     pub fn adjust_camera_yprd(
@@ -1044,21 +1030,46 @@ impl Pal4VmContext {
         delta_dist: f32,
         keep_target: bool,
     ) {
+        self.apply_camera_yprd(yaw, pitch, roll, Some(delta_dist), keep_target);
+    }
+
+    fn apply_camera_yprd(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+        roll: f32,
+        delta_dist: Option<f32>,
+        keep_target: bool,
+    ) {
         let Some(scene) = self.scene_manager.scene() else {
             return;
         };
         let leader = self.leader_pos();
         let mut camera = scene.camera_mut();
-        adjust_camera_yprd(
+        let roll = adjust_camera_yprd(
             camera.transform_mut(),
             &mut self.persistent_state_mut(),
             leader,
             yaw,
             pitch,
             roll,
-            Some(delta_dist),
+            delta_dist,
             keep_target,
         );
+        if let Some(roll) = roll {
+            self.set_scripted_shot_roll(roll);
+        }
+    }
+
+    fn set_scripted_shot_roll(&mut self, roll: f32) {
+        if let Some(current) = self
+            .camera_run
+            .as_mut()
+            .and_then(|run| run.orbit.as_mut())
+            .and_then(|orbit| orbit.scripted_roll.as_mut())
+        {
+            *current = roll;
+        }
     }
 
     /// Native PAL4 camera angles in degrees (`[0, 360)`): `Vec3 { x: pitch, y: yaw, z: roll }`.
@@ -1117,11 +1128,14 @@ impl Pal4VmContext {
     }
 
     pub fn set_camera_mode(&mut self, mode: i32, auto_seek: bool) {
-        let mode = {
+        let (mode, selected) = {
             let mut session = self.session.borrow_mut();
-            session.select_camera_mode(mode);
-            session.state().camera_mode().unwrap_or(0)
+            let selected = session.select_camera_mode(mode);
+            (session.state().camera_mode().unwrap_or(0), selected)
         };
+        if selected {
+            self.set_scripted_shot_roll(0.);
+        }
         if matches!(mode, 0 | 5) && self.scene_manager.scene().is_some() {
             let leader = self.persistent_state().leader();
             let player = self.scene.borrow().get_player(leader);
@@ -2334,6 +2348,7 @@ impl Pal4VmContext {
             })?;
         let mut orbit =
             CameraOrbit::with_anchor(transform.position(), look_at, target, eye_anchored)?;
+        orbit.scripted_roll = allow_roll.then_some(0.);
         if !camera_faces_target(&transform, look_at) {
             let (yaw, pitch, roll) = camera_ypr_deg(&transform);
             let (basis, _) = camera_matrix_from_ypr(yaw, pitch, roll, transform.position());
@@ -2349,7 +2364,7 @@ impl Pal4VmContext {
             // Delta angles come from the view vectors; the interpolation baseline is Euler.
             orbit.start_yaw = yaw;
             orbit.start_pitch = pitch;
-            orbit.start_roll = roll;
+            orbit.scripted_roll = Some(roll);
         }
         Some(CameraRun {
             waypoints: Vec::new(),
@@ -2590,11 +2605,18 @@ impl Pal4VmContext {
         if let Some(scene) = self.scene_manager.scene() {
             let mut camera = scene.camera_mut();
             let transform = camera.transform_mut();
-            if let Some(orbit) = run.orbit.as_ref().filter(|orbit| orbit.start_roll != 0.) {
+            if let Some((orbit, roll)) = run
+                .orbit
+                .as_ref()
+                .and_then(|orbit| {
+                    orbit
+                        .scripted_roll
+                        .filter(|&roll| roll != 0.)
+                        .map(|roll| (orbit, roll))
+                })
+            {
                 let (yaw, pitch) = orbit.angles_at(run.elapsed / run.duration);
-                transform.set_matrix(
-                    camera_matrix_from_ypr(yaw, pitch, orbit.start_roll, position).0,
-                );
+                transform.set_matrix(camera_matrix_from_ypr(yaw, pitch, roll, position).0);
             } else {
                 transform.set_position(&position).look_at(&look_at);
             }
@@ -2834,7 +2856,7 @@ pub(super) struct CameraOrbit {
     start_pitch: f32,
     pitch_delta: f32,
     #[serde(skip)]
-    start_roll: f32,
+    scripted_roll: Option<f32>,
     start_distance: f32,
     target_distance: f32,
 }
@@ -2884,7 +2906,7 @@ impl CameraOrbit {
             yaw_delta: wrap_deg(target_yaw - start_yaw),
             start_pitch,
             pitch_delta: wrap_deg(target_pitch - start_pitch),
-            start_roll: 0.,
+            scripted_roll: None,
             start_distance,
             target_distance: target.distance,
         })
@@ -2902,7 +2924,6 @@ impl CameraOrbit {
             self.yaw_delta,
             self.start_pitch,
             self.pitch_delta,
-            self.start_roll,
             self.start_distance,
             self.target_distance,
         ]
@@ -2931,7 +2952,7 @@ impl CameraOrbit {
         let (yaw, pitch) = self.angles_at(amount);
         let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
         let distance = lerp(self.start_distance, self.target_distance).clamp(5., 45000.);
-        let (sin_roll, cos_roll) = self.start_roll.to_radians().sin_cos();
+        let (sin_roll, cos_roll) = self.scripted_roll.unwrap_or(0.).to_radians().sin_cos();
         let x = -yaw.sin() * pitch.cos();
         let y = pitch.sin();
         let offset = Vec3::new(
@@ -3169,19 +3190,19 @@ fn adjust_camera_yprd(
     delta_roll: f32,
     delta_dist: Option<f32>,
     keep_target: bool,
-) -> bool {
+) -> Option<f32> {
     if ![delta_yaw, delta_pitch, delta_roll]
         .into_iter()
         .all(f32::is_finite)
         || delta_dist.is_some_and(|d| !d.is_finite())
     {
-        return false;
+        return None;
     }
     let target = state.camera_target().unwrap_or(leader);
     let eye = transform.position();
     let distance = Vec3::sub(&eye, &target).norm();
     if !distance.is_finite() || distance <= Transform::EPS {
-        return false;
+        return None;
     }
     let (cur_yaw, cur_pitch, cur_roll) = camera_ypr_deg(transform);
     let yaw = normalize_camera_angle_deg(cur_yaw + delta_yaw);
@@ -3222,7 +3243,7 @@ fn adjust_camera_yprd(
     .into_iter()
     .all(f32::is_finite)
     {
-        return false;
+        return None;
     }
     let (matrix, _) = camera_matrix_from_ypr(yaw, pitch, roll, new_eye);
     let offset = Vec3::sub(&new_eye, &new_target);
@@ -3239,7 +3260,7 @@ fn adjust_camera_yprd(
         offset.y,
         horizontal / std::f32::consts::SQRT_2,
     );
-    true
+    Some(roll)
 }
 
 fn camera_forward_faces_target(transform: &Transform, target: Vec3) -> bool {
@@ -3606,7 +3627,13 @@ mod tests {
         let mid_offset = Vec3::sub(&mid_target, &mid_eye);
         assert!((mid_offset.norm() - 792.).abs() < 0.01);
         assert!(mid_offset.x < -740. && mid_offset.z > 260.);
-        vm.vm_context.tick_camera_run(2.5);
+        vm.vm_context.adjust_camera_yprd(0., 0., 15., 10., false);
+        vm.vm_context.tick_camera_run(0.25);
+        assert!((vm.vm_context.camera_euler_deg().z - 15.).abs() < 0.001);
+        vm.vm_context.set_camera_mode(2, false);
+        vm.vm_context.tick_camera_run(0.25);
+        assert!(vm.vm_context.camera_euler_deg().z.abs() < 0.001);
+        vm.vm_context.tick_camera_run(2.);
         assert!(Vec3::sub(&vm.vm_context.camera_position(), &end_eye).norm() < 0.01);
         let end_target = Vec3::from(current_target(&vm.vm_context).unwrap());
         let authored_target = Vec3::new(-166.8115, 192.6831, -592.2522);
@@ -3632,8 +3659,8 @@ mod tests {
             ),
             (
                 end_eye,
-                Vec3::new(6.94844, 215.30063, 15.),
-                Vec3::new(-0.5228874, -0.26535824, -0.81004554),
+                Vec3::new(6.94844, 215.30063, 25.),
+                Vec3::new(-0.4688646, -0.3521253, -0.81004554),
             ),
         ]
         .into_iter()
@@ -3662,6 +3689,18 @@ mod tests {
                     current_target(&vm.vm_context),
                     Some([leader.x, leader.y, leader.z])
                 );
+                assert_eq!(vm.vm_context.camera_run.as_ref().unwrap().elapsed, elapsed);
+                let ctrl_ypr = bindings
+                    .functions()
+                    .iter()
+                    .find(|f| f.name == "giCameraCtrlYPR")
+                    .unwrap();
+                vm.stack_push(1_i32);
+                vm.stack_push(10_f32);
+                vm.stack_push(5_f32);
+                vm.stack_push(10_f32);
+                (ctrl_ypr.func)("giCameraCtrlYPR", &mut vm);
+                assert!((vm.vm_context.camera_euler_deg().z - 25.).abs() < 0.001);
                 assert_eq!(vm.vm_context.camera_run.as_ref().unwrap().elapsed, elapsed);
             }
         }
@@ -3976,7 +4015,8 @@ mod tests {
             12.,
             None,
             true,
-        ));
+        )
+        .is_some());
         assert!(Vec3::sub(&state.camera_target().unwrap(), &target).norm() < 0.001);
         assert!((Vec3::sub(&transform.position(), &target).norm() - initial_dist).abs() < 0.02);
         let (yaw1, pitch1, roll1) = camera_ypr_deg(&transform);
@@ -3997,7 +4037,8 @@ mod tests {
             -12.,
             Some(-100000.),
             false,
-        ));
+        )
+        .is_some());
         assert!(Vec3::sub(&transform.position(), &eye_before).norm() < 0.001);
         assert!(
             (Vec3::sub(&transform.position(), &state.camera_target().unwrap()).norm() - 5.).abs()
@@ -4013,7 +4054,7 @@ mod tests {
             (0., 0., f32::NEG_INFINITY, None),
             (0., 0., 0., Some(f32::NAN)),
         ] {
-            assert!(!adjust_camera_yprd(
+            assert!(adjust_camera_yprd(
                 &mut transform,
                 &mut state,
                 target,
@@ -4022,14 +4063,15 @@ mod tests {
                 dr,
                 dd,
                 true,
-            ));
+            )
+            .is_none());
             assert_eq!(serde_json::to_string(&state).unwrap(), before_state);
             for r in 0..4 {
                 assert_eq!(transform.matrix()[r], before_matrix[r]);
             }
         }
         transform.set_position(&state.camera_target().unwrap());
-        assert!(!adjust_camera_yprd(
+        assert!(adjust_camera_yprd(
             &mut transform,
             &mut state,
             target,
@@ -4038,7 +4080,8 @@ mod tests {
             0.,
             Some(10.),
             true,
-        ));
+        )
+        .is_none());
         assert_eq!(serde_json::to_string(&state).unwrap(), before_state);
     }
 
@@ -4078,7 +4121,8 @@ mod tests {
                         0.0,
                         Some(45.0),
                         keep_target,
-                    ));
+                    )
+                    .is_some());
                     let (yaw1, pitch1, roll1) = camera_ypr_deg(&transform);
                     assert!((yaw1 - (yaw0 + 22.5).rem_euclid(360.)).abs() < 0.05);
                     assert!((pitch1 - (pitch0 - 6.0).rem_euclid(360.)).abs() < 0.05);

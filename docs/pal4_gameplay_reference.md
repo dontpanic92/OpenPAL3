@@ -5734,7 +5734,11 @@ basis are known. Retail captures the stored Euler baseline at
 eye/look-at vectors at `0x00591ad4`–`0x00591f68`, and changes only yaw and
 pitch in the ordinary timed update at `0x005921f7`–`0x0059223e`. The
 rolled M05 shot regression distinguishes the Euler baseline from the
-geometric directions and checks that the view retains its starting roll.
+geometric directions and checks that the view retains roll without freezing
+it: a `giCameraCtrlYPR` change to roll survives the following shot update.
+That update still takes yaw and pitch from the shot's original interpolation.
+`giCameraCtrlYPRD` also writes the live roll, and a successful preset selection
+sets it to zero (`0x005eab9b`–`0x005eaba9`).
 An isolated native startup with the fixture's cached vectors and a
 pitch/yaw/roll of `(20, 30, 15)` produced yaw and pitch deltas of
 approximately `-174.70` and `-13.05` degrees, respectively.
