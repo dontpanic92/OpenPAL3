@@ -11350,7 +11350,10 @@ removes only skill `7432` by ID
 (`0x0052ea90..0x0052eae1` → `0x00588540`).
 
 All three resolved status effects use `hook_ef_pos`, so their roots
-snapshot the actor's current X/Z, world Y=2, and actor yaw at application.
+snapshot the visible model's current X/Z, world Y=2, and full orientation
+at application. `addStateEffect` uses the same actor binder as direct
+casts (`0x0052e48f` → `0x0052dff0`); the fixed-position branch copies
+all three model angles (`0x0052e1bd..0x0052e1c7`), not just yaw.
 In `pick` and all three status scripts (including nested effects),
 `T1` occurs only in target declarations. None of their position or
 rotation tasks enables target-facing or look-at locking. A live

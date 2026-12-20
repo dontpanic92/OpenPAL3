@@ -4287,26 +4287,31 @@ impl CombatPresentation {
         if ef.is_empty() {
             return;
         }
-        let (anchor, facing) = match resolve_bind_kind(bind) {
+        let (anchor, facing, placement) = match resolve_bind_kind(bind) {
             EffectBindKind::FixedHeightTwo => {
-                let Some(actor) = self.actors.get(&actor_id) else {
+                let Some(frame) = self
+                    .actors
+                    .get(&actor_id)
+                    .and_then(|actor| cast_root_placement(actor, bind))
+                else {
                     return;
                 };
-                eft_ground_frame(&actor.entity.transform().borrow())
+                frame
             }
             _ => {
                 let Some(anchor) = self.resolve_bind_pos(actor_id, bind) else {
                     return;
                 };
-                (anchor, anchor)
+                (anchor, anchor, EftRootPlacement::Facing)
             }
         };
         let tag = status_eft_tag(actor_id, skill_id);
-        let started = self.eft_player.play_owner_managed_tagged(
+        let started = self.eft_player.play_owner_managed_placed(
             &tag,
             ef,
             anchor,
             facing,
+            placement,
             &self.scene,
             &self.loader,
         );
@@ -10441,7 +10446,26 @@ mod tests {
         let random = loader.crt_random();
         random.set_seed_override(Some(41));
         *random.state() = 99;
+        let mut tilted = Transform::new();
+        tilted
+            .rotate_axis_angle(&Vec3::EAST, 0.31)
+            .rotate_axis_angle(&Vec3::UP, 0.62)
+            .rotate_axis_angle(&Vec3::new(0.0, 0.0, 1.0), -0.27)
+            .set_position(&Vec3::new(17.0, 36.0, -22.0));
+        presentation.actors[&1]
+            .active_model()
+            .0
+            .transform()
+            .borrow_mut()
+            .set_matrix(*tilted.matrix());
         presentation.sync_status_effects(&sim, &catalog);
+        let root = presentation.eft_player.tag_root_frame(&tag).unwrap();
+        for row in 0..3 {
+            for col in 0..3 {
+                assert!((root[row][col] - tilted.matrix()[row][col]).abs() < 1e-6);
+            }
+        }
+        assert_eq!([root[0][3], root[1][3], root[2][3]], [17.0, 2.0, -22.0]);
         assert_eq!(*random.state(), 41, "a cold root constructs its emitters");
         *random.state() = 99;
         let vfx = &catalog.skill_vfx[&status.skill_id];
@@ -10455,9 +10479,17 @@ mod tests {
         presentation.stop_status_effect(1, overlapping_status);
         // An alternate action model may hide the base model without changing ownership.
         let entity = presentation.actors[&1].entity.clone();
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(30.0, 40.0, 50.0));
         entity.set_visible(false);
         presentation.update_status_effect_anchors();
         assert!(presentation.eft_player.has_tag(&tag));
+        let after_motion = presentation.eft_player.tag_root_frame(&tag).unwrap();
+        for row in 0..4 {
+            assert_eq!(after_motion[row], root[row]);
+        }
         entity.set_visible(true);
         for _ in 0..160 {
             presentation.eft_player.update(0.1);
