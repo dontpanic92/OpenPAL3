@@ -4771,6 +4771,13 @@ Contact and exit are processed in event order, even when the subsequent
 ground query rejects the proposed pose. These regions do not dispatch
 script functions. Being a platform rider alone does not bypass walls.
 
+In a live M17/2 replay, the leader walked from the near dock at Z `-535`
+onto `trans01` at Y `1.193`, matched the deck's displacement once input
+settled, and walked off onto the far dock at Z `539.03`, Y `0.014`.
+The far landing used 10 ms steps near the seam. A separate 50 ms replay
+stopped at the ordinary wall clearance (Z `519.46`), so the verified
+transfer does not establish parity for coarse steps.
+
 ### Mixed-yaw and longer sequential paths
 
 The sequential runner now accepts multiple combined-motion legs, combined legs
