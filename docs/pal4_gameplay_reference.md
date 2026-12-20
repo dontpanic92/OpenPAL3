@@ -14267,6 +14267,10 @@ camera update. The `H_187` fixture checks the first vertex buffer
 against the post-cut axes and confirms publication draws no CRT
 random numbers. Unified task and particle scheduling across both
 effect populations, and rendered original comparison, remain open.
+The general player also derives screen-aligned particle quad axes from
+the camera published in that same frame, rather than the incoming view
+axes. The camera-cut regression checks both signed quad edges, alongside
+the existing point-facing particle, Billboard and SequenceAnim cases.
 
 ### Authored field GOB effect coverage
 

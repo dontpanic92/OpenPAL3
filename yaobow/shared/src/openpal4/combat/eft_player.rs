@@ -2647,6 +2647,18 @@ impl EftCombatPlayer {
         if let Some(pose) = frame_camera {
             camera_parent.set(effect_camera_parent_frame(pose));
         }
+        let (cam_right, cam_up) = if out.active_camera.is_some()
+            && let Some(pose) = frame_camera
+        {
+            let mut view = Transform::new();
+            pose.apply_to_view(&mut view);
+            (
+                transform_particle_vector(view.matrix(), Vec3::EAST),
+                transform_particle_vector(view.matrix(), Vec3::UP),
+            )
+        } else {
+            (cam_right, cam_up)
+        };
 
         // Standard particles tick in manager registration order, even without draw resources.
         let mut particles = Vec::new();
@@ -17931,6 +17943,26 @@ mod tests {
         object.quad_entity = Some(quad);
         object.quad_capacity = 1;
 
+        let mut screen_player = particle_color_task_player(false);
+        screen_player.update(0.25);
+        let mut screen = screen_player.active.remove(0);
+        let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut screen.effect).objects[0].kind
+        else {
+            unreachable!();
+        };
+        spec.is_point = true;
+        spec.is_billboard = false;
+        spec.axis_face_point = false;
+        let object = &mut screen.objects[0];
+        object.particles[0].pos = Vec3::new_zeros();
+        object.particles[0].rot2d = 0.0;
+        object.particles[0].start_size = [6.0, 4.0];
+        let quad = CoreEntity::create("camera-cut-screen-particle".into(), false);
+        let screen_draw = capture_quad_mesh(&quad, 1);
+        object.quad_entity = Some(quad);
+        object.quad_capacity = 1;
+        player.active.push(screen);
+
         let mut sprite_draws = Vec::new();
         for kind in [
             EftObjectKind::Billboard(EftBillboard {
@@ -17993,6 +18025,11 @@ mod tests {
             edge.x.abs() > 0.0 && edge.y == 0.0 && edge.z == 0.0,
             "{edge:?}"
         );
+        let vertices = screen_draw.0.borrow();
+        let edge = Vec3::sub(vertices.position(1).unwrap(), vertices.position(0).unwrap());
+        assert_eq!([edge.x, edge.y, edge.z], [0.0, 0.0, -6.0]);
+        let edge = Vec3::sub(vertices.position(2).unwrap(), vertices.position(0).unwrap());
+        assert_eq!([edge.x, edge.y, edge.z], [0.0, -4.0, 0.0]);
         for draw in sprite_draws {
             let vertices = draw.0.borrow();
             let edge = Vec3::sub(vertices.position(1).unwrap(), vertices.position(0).unwrap());
