@@ -6056,7 +6056,9 @@ delta. Retail scans shared camera playback first (`0x0058e109` →
 `0x005e9ea1`), then enters the field update (`0x0058e13f`). Task 11
 starts or completes at its own position in the ordered GOB registry
 (`0x005a6498`–`0x005a64a8`), so obstacles before and after it can see
-different controller states on the same scan.
+different controller states on the same scan. The scene loader registers
+standalone camera machines in that pass; both shipped M08 blocks are tested
+through the loader rather than by manually inserting the fixtures.
 A weak, transient session input lease blocks manual movement,
 camera adjustments, gameplay menus, save/load hotkeys and new interactions,
 without changing durable script locks or the follow mask. Completion reselects

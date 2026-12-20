@@ -1445,6 +1445,7 @@ impl Pal4SceneLoader {
                         || object.platform_script.is_some()
                         || object.item_activation.is_some()
                         || object.switch.is_some()
+                        || object.camera.is_some()
                     {
                         self.world_gobs.insert(
                             (gob_name_key(&entry.name), i),
@@ -2754,6 +2755,80 @@ mod tests {
     use super::*;
     use radiance::components::collision::TriggerShape;
     use radiance::math::Transform;
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m08_loaded_object_cameras_start_in_world_updates() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm, session::Pal4Session,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = asset_loader::AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        for block in ["2", "3"] {
+            let scene = Rc::new(RefCell::new(
+                Pal4Scene::load(&loader, input.clone(), "M08", block, block, None).unwrap(),
+            ));
+            // Keep the loaded gameplay objects but avoid loading renderer resources.
+            let camera_scene = CoreScene::create();
+            let target = Vec3::new(0., 0., 0.);
+            camera_scene
+                .camera_mut()
+                .transform_mut()
+                .set_position(&Vec3::new(0., 40., 100.))
+                .look_at(&target);
+            let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+            manager.push_scene(camera_scene);
+            let ctx = Pal4VmContext::new(
+                factory.clone(),
+                loader.clone(),
+                manager,
+                ui.clone(),
+                input.clone(),
+                audio.clone(),
+                Rc::new(RefCell::new(Pal4Session::new())),
+                scene.clone(),
+                Rc::default(),
+                Rc::default(),
+            );
+            ctx.persistent_state_mut()
+                .set_scene("M08".into(), block.into());
+            ctx.persistent_state_mut().set_camera_target(Some(target));
+            let mut vm = create_script_vm(ctx);
+            for name in ["camera1", "camera2"] {
+                let entity = scene.borrow().get_object(name).unwrap();
+                assert!(vm.vm_context_mut().start_object_camera(&entity));
+                assert!(!vm.vm_context().camera_running());
+                vm.tick_world_gobs(0., 0., 0., false);
+                assert!(
+                    vm.vm_context().camera_running()
+                        && vm.vm_context().session().camera_input_blocked(),
+                    "M08/{block}/{name} did not start in the world update pass"
+                );
+                assert!(scene.borrow_mut().reset_object(name));
+                vm.tick_world_gobs(0., 0., 0., false);
+                assert!(!vm.vm_context().object_camera_running());
+                assert!(!vm.vm_context().camera_running());
+                assert!(!vm.vm_context().session().camera_input_blocked());
+            }
+        }
+    }
 
     #[test]
     fn ambient_replay_reseeds_only_when_armed_and_due_in_range() {
