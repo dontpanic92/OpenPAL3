@@ -3598,20 +3598,14 @@ impl CombatPresentation {
             return false;
         };
         let (action, caster, is_item) = (cast.action, cast.caster, cast.item_clock.is_some());
-        let fallback = !cast.launched
+        let fallback = !is_item
+            && !cast.launched
             && !cast.has_amf_launch
-            && !matches!(cast.item_clock, Some(ItemClock::Marker))
             && access
                 .read()
                 .combatant(caster)
                 .is_some_and(|actor| actor.alive() && !actor.fled);
-        let revived = fallback
-            && if is_item {
-                self.deliver_item_impact(action, access, events);
-                false
-            } else {
-                self.deliver_cast_impact(action, None, access, events)
-            };
+        let revived = fallback && self.deliver_cast_impact(action, None, access, events);
         if let SimulationAccess::Live(sim) = access {
             if let Some(playback) = self.timed_cast.take()
                 && let Some(ItemClock::Throw {
@@ -6388,6 +6382,21 @@ mod tests {
         )
     }
 
+    fn markerless_item_loader(data: &Path, clip: &str) -> Rc<AssetLoader> {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let mut markerless = mini_fs::RamFs::new();
+        markerless.touch(format!("101/{clip}.amf"), vec![0; 8]);
+        eft_fixture_loader(
+            MiniFs::new(false)
+                .mount(
+                    "/gamedata/PALActor",
+                    packfs::cpk::CpkFs::new(data.join("gamedata/PALActor.cpk")).unwrap(),
+                )
+                .mount("/gamedata/PALActor", markerless),
+        )
+    }
+
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_eft_sound_uses_the_authored_filename() {
@@ -8656,16 +8665,7 @@ mod tests {
             },
         );
         let gameplay = Rc::new(gameplay);
-        let mut markerless = mini_fs::RamFs::new();
-        markerless.touch("101/Z08.amf", vec![0; 8]);
-        let markerless_loader = crate::openpal4::object_blend::tests::eft_fixture_loader(
-            MiniFs::new(false)
-                .mount(
-                    "/gamedata/PALActor",
-                    packfs::cpk::CpkFs::new(data.join("gamedata/PALActor.cpk")).unwrap(),
-                )
-                .mount("/gamedata/PALActor", markerless),
-        );
+        let markerless_loader = markerless_item_loader(&data, "Z08");
         for (timed, interrupted, markerless) in [
             (false, false, false),
             (true, false, false),
@@ -9003,12 +9003,15 @@ mod tests {
             model: "101".into(),
             ..Default::default()
         };
-        for (thrown, interrupted, group) in [
-            (false, false, false),
-            (false, false, true),
-            (true, false, false),
-            (true, false, true),
-            (true, true, false),
+        let markerless_loader = markerless_item_loader(&data, "Z09");
+        for (thrown, interrupted, group, markerless) in [
+            (false, false, false, false),
+            (false, false, true, false),
+            (true, false, false, false),
+            (true, false, true, false),
+            (true, true, false, false),
+            (false, false, false, true),
+            (true, false, false, true),
         ] {
             let mut player = Combatant::from_monster(0, 0, &def, 0.0);
             player.side = CombatSide::Player;
@@ -9049,6 +9052,11 @@ mod tests {
             );
             sim.enable_timed_actions();
             sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+            let loader = if markerless {
+                &markerless_loader
+            } else {
+                &loader
+            };
             let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
             pres.scene.load();
             let base_y = if thrown && !group { 25.0 } else { 0.0 };
@@ -9089,8 +9097,11 @@ mod tests {
             assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
             assert_eq!(sim.combatant(1).unwrap().hp, 50);
             assert_eq!(sim.live_item_count(2, item), 2);
-            if interrupted {
-                pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+            if interrupted || markerless {
+                assert_eq!(pres.amf_atk_tick(0, "Z09").is_none(), markerless);
+                if interrupted {
+                    pres.play_actor_clip(0, "Z01", Pal4ActorAnimationConfig::Looping);
+                }
                 for _ in 0..80 {
                     assert!(pres.update_live(0.0625, false, &mut sim).1.is_empty());
                     if !sim.has_pending_action() {
@@ -9100,6 +9111,9 @@ mod tests {
                 assert!(!sim.has_pending_action());
                 assert_eq!(sim.live_item_count(2, item), 2);
                 assert_eq!(sim.combatant(1).unwrap().hp, 50);
+                for effect in ["EFF13", "EFF14", "EFF15"] {
+                    assert!(pres.eft_player.effect_root_frame(effect).is_none());
+                }
                 continue;
             }
             let throw_frame = if thrown && !group {

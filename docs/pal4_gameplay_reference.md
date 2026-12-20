@@ -10539,6 +10539,12 @@ slot `+0x180` (`0x005803c0..0x005803db`, target argument pushed at
 the skill function executes, at the authored target bind, without
 adding it to the item's completion gates. Property `3000`, for example,
 recovers HP and then plays `17062`'s `TX2` at `hook_ef_pos`.
+The shared dispatcher emits `ae_call_fun_id` from the caster's
+pre-skill callback (`0x00589712` → `0x0052c230`). In both local builds,
+the only direct reference to the event-name pointer at `0x008b4758`
+is that producer. This does not rule out a computed subscription and
+does not establish a generic `Skill.EF` listener. The existing generic
+fallback is unchanged.
 The shared actor binder registers one repeat in the combat context's
 effect group (`0x0052e041..0x0052e05d`). Finite cues such as `TX2` retire
 on task completion; the shipped `9132` rows `17101` and `17102` instead
@@ -10644,6 +10650,12 @@ on arrival and is released on action cleanup (`0x0055d3cb`,
 `EFF14` completion, not `EFF13`; a missing projectile drawable does
 not prevent the flight clock or impact from running. Headless and
 Quick Combat still resolve throws synchronously.
+All seven shipped `Z09.amf` clips contain `ATK`. Without it neither
+native offensive clock starts, and their completion predicates require
+the applied flag (`0x0055dac3` and `0x0055e3c3`). For a missing or
+modified marker, Yaobow closes the idle action without a synthetic
+impact, preserving inventory and targets instead of holding the turn
+indefinitely. This graceful cleanup is not a native completion claim.
 
 The caster effects do not own the impact, but their placement still
 uses `playEffectAtBind`: `EFF13` snapshots `hook_ef_pos` on the caster
