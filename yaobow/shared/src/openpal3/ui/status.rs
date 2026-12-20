@@ -135,8 +135,8 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             }
             let over = (250. .. 340.).contains(&mx) && (510. .. 535.).contains(&my);
             c.fill([250., 510., 340., 535.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-            c.text(265., 513., 15., [1., 1., 1., 1.], "Sell");
-            if over && ui.mouse_clicked(0) { return 200; }
+            c.text(265., 513., 15., [1., 1., 1., 1.], if sale == 2 { "Buy" } else { "Sell" });
+            if over && ui.mouse_clicked(0) { return if sale == 2 { 400 } else { 200 }; }
         }
         -1
     }

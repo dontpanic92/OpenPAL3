@@ -122,6 +122,8 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.mouse_pos.replace((300., 330.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 1, "item", 0, 0, 0), 100);
+    native.recorder.mouse_pos.replace((300., 520.));
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x13, 0, 2, "item", 0, 0, 0), 400);
 }
 
 #[test]

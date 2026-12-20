@@ -770,12 +770,14 @@ impl IDirectorImpl for AdventureDirector {
             let action = props.sce_vm.state().render_hockshop();
             match action {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),
+                1 => props.sce_vm.state_mut().enter_hockshop_buy(),
                 4 => { props.sce_vm.state_mut().enter_hockshop_investment(); }
-                100..=107 => props.sce_vm.state_mut().select_hockshop_sale(action - 100),
+                100..=107 => props.sce_vm.state_mut().select_hockshop_list(action - 100),
                 200 => { props.sce_vm.state_mut().sell_hockshop_item(); }
                 300..=302 | 305 => props.sce_vm.state_mut().select_hockshop_investment(action),
                 303 => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
                 304 => props.sce_vm.state_mut().cancel_hockshop_investment(),
+                400 => { props.sce_vm.state_mut().buy_hockshop_item(); }
                 _ => {}
             }
             if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {

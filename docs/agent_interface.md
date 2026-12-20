@@ -711,7 +711,9 @@ modifiers; level E gates its visible Sale and Invest options. Gameplay beyond
 that parent data remains open. Invest now checks native positive-money/level
 gating, accepts and caps funding at 500000, deducts money, persists principal,
 and derives the native E/D/C/B/A grade thresholds. The dividend formula is
-also implemented.
+also implemented. Buy now unlocks at D and above, samples unique native item
+categories with level/strategy weights and the shipped `source.txt`
+exclusions, applies `BuyDiscount`, and purchases selected items for money.
 The parent children and dedicated opcode 103 operand/gameplay are not wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait on their corresponding visual entry

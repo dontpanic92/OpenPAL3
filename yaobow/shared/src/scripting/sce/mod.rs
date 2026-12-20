@@ -246,6 +246,9 @@ pub struct SceState {
     hockshop_invest_selected: i32,
     hockshop_sale: bool,
     hockshop_sale_selected: Option<u32>,
+    hockshop_buy: bool,
+    hockshop_buy_items: Option<Vec<u32>>,
+    hockshop_buy_selected: Option<u32>,
     assistant_operand: Option<(i32, i32)>,
     deal_path: Option<String>,
     deal_config: Option<commands::DealConfig>,
@@ -382,6 +385,9 @@ impl SceState {
             hockshop_invest_selected: 0,
             hockshop_sale: false,
             hockshop_sale_selected: None,
+            hockshop_buy: false,
+            hockshop_buy_items: None,
+            hockshop_buy_selected: None,
             assistant_operand: None,
             deal_path: None,
             deal_config: None,
@@ -441,7 +447,7 @@ impl SceState {
                 Err(error) => log::warn!("Cannot load PAL3 HockShop levels: {error:#}"),
             }
         }
-        if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = false; self.hockshop_sale_selected = None; }
+        if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = false; self.hockshop_sale_selected = None; self.hockshop_buy = false; self.hockshop_buy_selected = None; }
         self.hockshop = active;
     }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
@@ -470,7 +476,9 @@ impl SceState {
     }
     pub(crate) fn confirm_hockshop_investment(&mut self) -> bool {
         let amount = self.hockshop_invest_selected;
+        let before = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         if !self.global_state.persistent_state_mut().invest_hockshop(amount) { return false; }
+        if before != commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment()) { self.hockshop_buy_items = None; }
         self.hockshop_invest_selected = 0;
         self.hockshop_invest = false;
         true
@@ -485,7 +493,41 @@ impl SceState {
             self.hockshop_sale = true;
             self.hockshop_invest = false;
             self.hockshop_invest_selected = 0;
+            self.hockshop_buy = false;
         }
+    }
+    pub(crate) fn enter_hockshop_buy(&mut self) {
+        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
+        let Some(levels) = self.hockshop_levels.as_ref() else { return; };
+        if levels.0[grade].flags & (1 << 1) == 0 { return; }
+        if self.hockshop_buy_items.is_none() {
+            let data = self.asset_mgr.stats_data();
+            let items = data.items().collect::<Vec<_>>();
+            self.hockshop_buy_items = Some(levels.buy_items(grade, 0, &items, &mut rand::thread_rng()));
+        }
+        self.hockshop_buy = true;
+        self.hockshop_sale = false;
+        self.hockshop_invest = false;
+        self.hockshop_buy_selected = None;
+    }
+    pub(crate) fn select_hockshop_buy(&mut self, index: i32) {
+        self.hockshop_buy_selected = self.hockshop_buy_items.as_ref().and_then(|items| items.get(usize::try_from(index).ok().unwrap_or(usize::MAX)).copied());
+    }
+    pub(crate) fn select_hockshop_list(&mut self, index: i32) {
+        if self.hockshop_buy { self.select_hockshop_buy(index); } else { self.select_hockshop_sale(index); }
+    }
+    pub(crate) fn buy_hockshop_item(&mut self) -> Option<i32> {
+        let item = self.hockshop_buy_selected?;
+        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
+        let data = self.asset_mgr.stats_data();
+        let price = self.hockshop_levels.as_ref()?.buy_price(grade, data.item(item)?.price)?;
+        let mut state = self.global_state.persistent_state_mut();
+        if state.money() < price { return None; }
+        state.add_money(-price);
+        state.inventory_mut().add_stack(item, 1);
+        if let Some(items) = self.hockshop_buy_items.as_mut() { items.retain(|&id| id != item); }
+        self.hockshop_buy_selected = None;
+        Some(price)
     }
     pub fn hockshop_dividend(&self, strategy: usize, period: usize, interest: usize, redemption: usize, principal: i32) -> Option<i32> {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
@@ -536,8 +578,11 @@ impl SceState {
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
         let flags = self.hockshop_levels.as_ref().map(|levels| levels.0[grade].flags).unwrap_or(0);
         let data = self.asset_mgr.stats_data();
-        let items = if self.hockshop_sale { self.sale_items().iter().filter_map(|id| data.item(*id).map(|item| format!("{}  {}", item.name, item.price / 2))).collect::<Vec<_>>().join("\n") } else { String::new() };
-        self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags), i32::from(self.hockshop_invest), i32::from(self.hockshop_sale), &items, state.hockshop_investment(), self.hockshop_invest_selected, state.money())).unwrap_or(-1)
+        let items = if self.hockshop_sale { self.sale_items().iter().filter_map(|id| data.item(*id).map(|item| format!("{}  {}", item.name, item.price / 2))).collect::<Vec<_>>().join("\n") } else if self.hockshop_buy {
+            self.hockshop_buy_items.as_ref().into_iter().flatten().filter_map(|id| data.item(*id).map(|item| format!("{}  {}", item.name, self.hockshop_levels.as_ref().and_then(|levels| levels.buy_price(grade, item.price)).unwrap_or(item.price)))).collect::<Vec<_>>().join("\n")
+        } else { String::new() };
+        let sale = if self.hockshop_buy { 2 } else { i32::from(self.hockshop_sale) };
+        self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags), i32::from(self.hockshop_invest), sale, &items, state.hockshop_investment(), self.hockshop_invest_selected, state.money())).unwrap_or(-1)
     }
     pub(crate) fn render_deal(&self) -> Option<(i32, i32)> {
         let data = self.asset_mgr.stats_data();

@@ -1,6 +1,8 @@
 use common::store_ext::StoreExt2;
+use fileformats::pal3::gdb::ItemDefinition;
+use rand::Rng;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct HockShopLevel {
     pub flags: u8,
     pub buy_discount: f32,
@@ -10,6 +12,12 @@ pub(crate) struct HockShopLevel {
     pub item_weights: [[f32; 3]; 4],
     pub base_dividend: f32,
     pub dividend: [[f32; 9]; 4],
+}
+
+impl Default for HockShopLevel {
+    fn default() -> Self {
+        Self { flags: 0, buy_discount: 1., prop_num: 0, display_min: 0, display_max: 0, item_weights: [[0.; 3]; 4], base_dividend: 0., dividend: [[0.; 9]; 4] }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,6 +37,47 @@ impl HockShopLevels {
 
     pub fn can_invest(&self, level: usize, money: i32) -> bool {
         level < 4 && money > 0 && self.0.get(level).is_some_and(|level| level.flags & (1 << 4) != 0)
+    }
+
+    pub fn buy_price(&self, level: usize, price: i32) -> Option<i32> {
+        if price < 0 { return None; }
+        let discount = self.0.get(level)?.buy_discount;
+        Some((price as f32 * discount) as i32)
+    }
+
+    pub fn buy_items(&self, level: usize, strategy: usize, items: &[&ItemDefinition], rng: &mut impl Rng) -> Vec<u32> {
+        let Some(level) = self.0.get(level) else { return vec![]; };
+        if level.flags & (1 << 1) == 0 { return vec![]; }
+        let Some(weights) = level.item_weights.get(strategy) else { return vec![]; };
+        let mut pools = [Vec::new(), Vec::new(), Vec::new()];
+        for item in items {
+            if item.price < 0 { continue; }
+            let category = match item.category {
+                1 => 0,
+                2 | 3 if !matches!(item.id, 6119..=6125 | 6427) => 1,
+                4 if !matches!(item.id, 6409..=6413) => 2,
+                _ => continue,
+            };
+            pools[category].push(item.id);
+        }
+        let mut selected = Vec::new();
+        for _ in 0..level.prop_num {
+            let draw = rng.r#gen::<f32>();
+            let mut category = 0;
+            let mut cumulative = 0.;
+            for (index, weight) in weights.iter().enumerate() {
+                cumulative += weight;
+                if draw < cumulative { category = index; break; }
+            }
+            let available = |index: usize| pools[index].iter().any(|id| !selected.contains(id));
+            if !available(category) {
+                let Some(index) = (0..3).find(|&index| weights[index] > 0. && available(index)) else { break; };
+                category = index;
+            }
+            let eligible = pools[category].iter().copied().filter(|id| !selected.contains(id)).collect::<Vec<_>>();
+            selected.push(eligible[rng.gen_range(0..eligible.len())]);
+        }
+        selected
     }
 
     pub fn dividend(&self, level: usize, strategy: usize, period: usize, interest: usize, redemption: usize, principal: i32) -> Option<i32> {
@@ -130,10 +179,26 @@ mod tests {
         assert_eq!(HockShopLevels::investment_grade(500_000), 4);
         assert_eq!(HockShopLevels::investment_max(499_000, 10_000), 1_000);
     }
+
+    #[test]
+    fn native_hockshop_buy_uses_level_weights_and_exclusions() {
+        let levels = HockShopLevels::parse("HL_D\nBuy $1&\nBuyDiscount $0.7&\nPropNum $3&\nCATHOLICON\nRESUME $1&\nATTACK $0&\nANCIENT $0&\n&\n#");
+        assert_eq!(levels.buy_price(1, 100), Some(70));
+        assert_eq!(levels.buy_price(1, -1), None);
+        assert_eq!(levels.buy_price(0, 100), Some(100));
+        let make = |id, category| ItemDefinition { id, category, price: 100, ..ItemDefinition::default() };
+        let items = [make(6119, 3), make(6409, 4), make(1, 1), make(2, 1), make(3, 1), make(4, 1)];
+        let items = items.iter().collect::<Vec<_>>();
+        let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+        assert_eq!(levels.buy_items(1, 0, &items, &mut rng), [1, 2, 3]);
+        let levels = HockShopLevels::parse("HL_D\nBuy $1&\nPropNum $2&\nCATHOLICON\nRESUME $0&\nATTACK $1&\nANCIENT $0&\n&\n#");
+        let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+        assert!(levels.buy_items(1, 0, &items, &mut rng).is_empty());
+    }
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_hockshop_levels() {
-        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let vfs = std::rc::Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None));
         let levels = HockShopLevels::load(&vfs).unwrap();
         assert_eq!(levels.0[0].flags, 0x11);
         assert_eq!(levels.0[1].flags, 0x57);
@@ -148,5 +213,13 @@ mod tests {
         assert_eq!(levels.dividend(1, 0, 0, 0, 2, 100), Some(120));
         assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(175));
         assert_eq!(levels.dividend(1, 0, 3, 0, 0, 100), None);
+        let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
+        let data = assets.stats_data();
+        let items = data.items().collect::<Vec<_>>();
+        let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+        let buy = levels.buy_items(1, 0, &items, &mut rng);
+        assert_eq!(buy.len(), 10);
+        assert_eq!(buy.iter().collect::<std::collections::HashSet<_>>().len(), 10);
+        assert!(buy.iter().all(|id| data.item(*id).is_some_and(|item| matches!(item.category, 1..=4) && !matches!(item.id, 6119..=6125 | 6427 | 6409..=6413))));
     }
 }
