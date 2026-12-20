@@ -25,6 +25,9 @@ pub(crate) fn earth_pearl_proc(game: crate::GameType) -> u32 {
     }
 }
 
+const PAL3A_G_STORY: i16 = i16::MIN;
+const PAL3A_M02_EARTH_PEARL_BLOCK: i32 = 0x29b94;
+
 pub struct Pal3MenuState {
     state: Rc<RefCell<PersistentState>>,
     data: Option<Rc<StatsData>>,
@@ -217,9 +220,12 @@ impl Pal3MenuState {
             .as_ref()
             .is_some_and(|data| data.game() == crate::GameType::PAL3A)
         {
-            ["M08", "M10", "M11", "M18", "M02"]
+            ["M08", "M10", "M11", "M18"]
                 .iter()
                 .any(|name| scene_name.eq_ignore_ascii_case(name))
+                || (scene_name.eq_ignore_ascii_case("M02")
+                    && self.state.borrow().get_global(PAL3A_G_STORY)
+                        == Some(PAL3A_M02_EARTH_PEARL_BLOCK))
         } else {
             scene_name.eq_ignore_ascii_case("M22")
         };
@@ -1533,11 +1539,20 @@ mod tests {
         assert_eq!(earth_pearl_proc(crate::GameType::PAL3A), 1601);
         state.borrow_mut().grant_world_item(6427, &data);
         state.borrow_mut().grant_world_item(6405, &data);
-        for scene in ["M08", "M10", "M11", "M18", "M02"] {
+        for scene in ["M08", "M10", "M11", "M18"] {
             menu.set_earth_pearl_context(2, scene, true);
             assert!(!ui.can_use_item(-1, 6427), "{scene}");
             assert!(ui.can_use_item(-1, 6405), "{scene}");
         }
+        menu.set_earth_pearl_context(2, "M02", true);
+        assert!(ui.can_use_item(-1, 6427));
+        state.borrow_mut().set_global(PAL3A_G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK);
+        menu.set_earth_pearl_context(2, "M02", true);
+        assert!(!ui.can_use_item(-1, 6427));
+        assert!(ui.can_use_item(-1, 6405));
+        state.borrow_mut().set_global(PAL3A_G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK - 1);
+        menu.set_earth_pearl_context(2, "M02", true);
+        assert!(ui.can_use_item(-1, 6427));
         menu.set_earth_pearl_context(2, "M22", false);
         assert!(!ui.can_use_item(-1, 6427));
         assert!(ui.can_use_item(-1, 6405));
@@ -1548,6 +1563,16 @@ mod tests {
         assert!(ui.use_item(-1, 6427));
         assert!(menu.take_earth_pearl_request());
         assert!(state.borrow().inventory().contains(6427));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_earth_pearl_m02_story_global_is_named() {
+        use common::store_ext::StoreExt2;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let scs = vfs.read_to_end("/basedata/basedata/init.scs").unwrap();
+        assert!(scs[7..].starts_with(b"g_story"));
+        assert_eq!(PAL3A_G_STORY, -32768);
     }
 
     #[test]

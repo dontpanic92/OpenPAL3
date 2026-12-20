@@ -848,6 +848,10 @@ in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
 no-ops/fallbacks, not missing implementations. The menu Formation panel now
 supports leader/slot editing in both titles; Magic remains browse-only.
+PAL3A Earth Pearl now permits M02 unless shipped `init.scs` global `g_story`
+(index 0 / SCE `-32768`) equals native `0x29b94`; M08/M10/M11/M18 remain
+excluded. Native lookups `0x496763`, `0x4969f3`, and `0x4972b9` all use that
+named global and exact equality.
 PAL3 Sword purification/Five-Spirit cultivation now renders the native
 `EquipFlag`/`PurgeFlag` artwork and positive/lunar mode toggle. Its native
 five-element perfect/positive/lunar flags and success/confirmation/failure
