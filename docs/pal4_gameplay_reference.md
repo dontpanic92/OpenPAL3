@@ -14272,13 +14272,11 @@ The field scene now passes its live view to the EFT manager and
 publishes the resulting camera pose before preparing the script
 effect's camera-facing draws. The stock regression observes the
 camera move without losing roll and restore its pre-effect view.
-Bounded GOB particle meshes now also use the resulting view on the
-same frame. GOB task and particle simulation retain their previous
-order; only the camera-facing vertex writes move after the script
-camera update. The `H_187` fixture checks the first vertex buffer
-against the post-cut axes and confirms publication draws no CRT
-random numbers. Unified task and particle scheduling across both
-effect populations, and rendered original comparison, remain open.
+Bounded GOB particle meshes also use the resulting view on the same
+frame. The `H_187` fixture checks the first vertex buffer against the
+post-cut axes and confirms publication draws no CRT random numbers.
+Mixed field root and standard-particle scheduling is covered by the
+manager regressions above; rendered original comparison remains open.
 The general player also derives screen-aligned particle quad axes from
 the camera published in that same frame, rather than the incoming view
 axes. The camera-cut regression checks both signed quad edges, alongside
@@ -14327,8 +14325,13 @@ sound references. It found one lookup defect: `HW_103`, `H_103`, and
 made the corresponding shipped DDS unreachable. The EFT decoder now
 preserves the filename without changing byte-sensitive object or
 task keys. All 186 distinct explicit resource references in the 143
-loadable field roots resolve; the authored name `066` still has no
-exact script basename.
+loadable field roots resolve. The authored name `066` has no exact
+script basename. The native GOB forwards the stored name as-is
+(`0x0059bc34..0x0059bc5f`); deferred registration's optional
+uppercasing does not add a prefix (`0x00630224` → `0x00641550`).
+The cold name lookup passes that key to the loader (`0x0062c133`,
+`0x0062c246`) and returns on a miss, so `H_066` is not a justified
+substitution.
 
 ### Field save-point interaction
 
