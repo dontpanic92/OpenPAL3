@@ -6823,7 +6823,7 @@ impl EftRumpTrail {
         } else {
             self.clumps.len()
         });
-        if capacity == 0 || life <= 0.0 {
+        if capacity == 0 || life < 0.0 {
             return;
         }
         let next = self.sample_due(dt, fps).then(capture);
@@ -6866,7 +6866,11 @@ impl EftRumpTrail {
         for (rank, sample) in self.samples.iter_mut().enumerate() {
             sample.age = (sample.age + dt).min(life);
             let rank_alpha = 1.0 - rank as f32 / clone_count;
-            let life_alpha = 1.0 - sample.age / life;
+            let life_alpha = if life == 0.0 {
+                0.0
+            } else {
+                1.0 - sample.age / life
+            };
             let alpha = (rank_alpha * life_alpha * (sample.source_argb >> 24) as f32) as u32;
             sample.argb = (sample.source_argb & 0x00ff_ffff) | (alpha << 24);
         }
@@ -9550,6 +9554,32 @@ mod tests {
         player.active[0].objects[0].cur_color[0] = 0.5;
         player.update(0.125);
         assert_eq!(counts(&player), 3);
+    }
+
+    #[test]
+    fn eft_zero_life_rump_captures_and_recycles_at_zero_alpha() {
+        let mut trail = EftRumpTrail::default();
+        let capture = |x| {
+            let mut frame = Mat44::new_identity();
+            frame[0][3] = x;
+            (frame, 0xc8648cb4)
+        };
+        trail.advance(0.125, 8.0, 0.0, 2, false, || {
+            panic!("capture must wait until strictly after the interval")
+        });
+        for (x, slot) in [(1.0, 1), (2.0, 0), (3.0, 1)] {
+            trail.advance(0.25, 8.0, 0.0, 2, false, || capture(x));
+            let sample = &trail.samples[0];
+            assert_eq!(sample.slot, slot);
+            assert_eq!(sample.frame[0][3], x);
+            assert!(
+                trail
+                    .samples
+                    .iter()
+                    .all(|sample| sample.age == 0.0 && sample.argb == 0x00648cb4)
+            );
+        }
+        assert_eq!(trail.samples[1].frame[0][3], 2.0);
     }
 
     #[test]
@@ -22253,6 +22283,7 @@ mod tests {
         let mut first = [None; 3];
         let mut last = [None; 3];
         let mut captured_while_camera_and_particle_visible = [false; 3];
+        let mut captures: [Vec<(usize, usize)>; 3] = std::array::from_fn(|_| Vec::new());
         for frame in 0..=500 {
             let t = frame as f32 * 0.01;
             player.update_with_camera_ticks(
@@ -22290,12 +22321,15 @@ mod tests {
                 assert_eq!(visible, count);
                 first[i].get_or_insert(t);
                 last[i] = Some(t);
-                if let Some(sample) = trail.samples.last() {
+                if let Some(sample) = trail.samples.first() {
                     let copy = &trail.clumps[sample.slot].entity;
                     assert_eq!(
                         copy.transform().borrow().matrix().floats(),
                         sample.frame.floats()
                     );
+                    if sample.age == 0.01 {
+                        captures[i].push((frame, sample.slot));
+                    }
                     captured_while_camera_and_particle_visible[i] |=
                         player.active_camera.is_some() && object(root, "lz2").visible;
                 }
@@ -22314,6 +22348,21 @@ mod tests {
             assert!((end.unwrap() - expected_end).abs() <= 0.05, "{i}: {end:?}");
         }
         assert_eq!(captured_while_camera_and_particle_visible, [true; 3]);
+        for (samples, expected_slots) in captures.iter().zip([
+            [7, 6, 5, 4, 3, 2, 1, 0, 7, 6],
+            [7, 6, 5, 4, 3, 2, 1, 0, 7, 6],
+            [3, 2, 1, 0, 3, 2, 1, 0, 3, 2],
+        ]) {
+            assert!(samples.len() >= expected_slots.len());
+            assert_eq!(
+                samples[..expected_slots.len()]
+                    .iter()
+                    .map(|&(_, slot)| slot)
+                    .collect::<Vec<_>>(),
+                expected_slots
+            );
+            assert!(samples.windows(2).all(|pair| pair[1].0 - pair[0].0 == 2));
+        }
     }
 
     #[test]

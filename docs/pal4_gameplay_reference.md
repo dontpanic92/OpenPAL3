@@ -13850,6 +13850,21 @@ The larger key groups did not simply draw in registration order.
 The sampled matrices and eye are inputs to this replay, not an
 independent verification of native transform or camera evaluation.
 
+The same fixture also ran the original Rump Update at the shipped
+100/100/60 FPS rates and 8/8/4 capacities, advancing each in 10 ms
+steps with controlled source motion and substituted color endpoints.
+Both builds captured every other tick, recycled each list from the
+last slot to the first and wrapped back to the last. Each capture
+copied all twelve source world-frame entries to the recycled root
+and queued that root ahead of the already-dirty shared source root.
+Between captures only the source root was dirty. The reference
+replay reproduced the Q01 ties after every drain; the stock Yaobow
+playback regression checks the same capture cadence and slot wrap.
+In a zero-life control, the original still recycled and invalidated
+the copy but published zero alpha. Yaobow now keeps that frame write
+instead of skipping the capture. None of the 499 scanned shipped
+effects authors a zero-life Rump task.
+
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
 the required DFF (`0x006095cc..0x00609627`). A present clip is bound
