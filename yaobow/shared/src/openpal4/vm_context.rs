@@ -81,6 +81,7 @@ use super::{
     },
     asset_loader::AssetLoader,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
+    effect_particles::eft_length_from_squared,
     scene::{Pal4Scene, object_armature, play_object_animation_repeated},
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
@@ -799,19 +800,62 @@ impl Pal4VmContext {
     pub fn player_rotate_to(&mut self, player: i32, target_deg: f32) {
         let mapped = self.map_player(player);
         let entity = self.scene.borrow().get_player(mapped);
+        self.start_player_turn(mapped, entity, target_deg, false);
+    }
 
+    fn start_player_turn(
+        &mut self,
+        mapped: usize,
+        entity: ComRc<IEntity>,
+        target_deg: f32,
+        gob_turn: bool,
+    ) {
         let current_deg = yaw_from_transform(&entity);
-        self.scene
-            .borrow()
-            .start_script_player_motion(mapped, Pal4ActorAnimation::Walk);
+        if gob_turn {
+            self.play_gob_turn_animation(mapped, true);
+            self.scene.borrow().clear_field_weapons(mapped);
+        } else {
+            self.scene
+                .borrow()
+                .start_script_player_motion(mapped, Pal4ActorAnimation::Walk);
+        }
         self.rotating_entities.borrow_mut().insert(
             ActorId::Player(mapped),
             RotatingEntity {
                 entity,
                 current_deg,
                 target_deg,
+                gob_turn,
             },
         );
+    }
+
+    pub(super) fn turn_current_player_to_gob(&mut self, name: &str) -> Option<usize> {
+        let player = self.map_player(-1);
+        let scene = self.scene.borrow();
+        let Some(entity) = scene.try_get_player(player) else {
+            log::warn!("giPlayerCurrentFaceToGOB: no actor in leader slot {player}");
+            return None;
+        };
+        let Some(gob) = scene.get_object(name) else {
+            log::warn!("giPlayerCurrentFaceToGOB: unknown GOB {name:?}");
+            return None;
+        };
+        let offset = Vec3::sub(
+            &gob.transform().borrow().position(),
+            &entity.transform().borrow().position(),
+        );
+        drop(scene);
+        self.start_player_turn(player, entity, gob_facing_yaw(offset), true);
+        Some(player)
+    }
+
+    pub(super) fn play_gob_turn_animation(&self, player: usize, turning: bool) {
+        if let Some(controller) = self.scene.borrow().get_player_controller(player) {
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .play_gob_turn_animation(turning);
+        }
     }
 
     pub fn player_rotating(&self, player: i32) -> bool {
@@ -834,6 +878,7 @@ impl Pal4VmContext {
                 entity,
                 current_deg,
                 target_deg,
+                gob_turn: false,
             },
         );
     }
@@ -3226,6 +3271,37 @@ pub struct RotatingEntity {
     pub(crate) entity: ComRc<IEntity>,
     pub(crate) current_deg: f32,
     pub(crate) target_deg: f32,
+    pub(crate) gob_turn: bool,
+}
+
+impl RotatingEntity {
+    pub(super) fn advance(&mut self, delta_sec: f32) -> bool {
+        let step = delta_sec * if self.gob_turn { 21.0 } else { 180.0 };
+        let delta = wrap_deg(self.target_deg - self.current_deg);
+        if delta.abs() <= step.max(0.0001) {
+            self.current_deg = self.target_deg;
+            true
+        } else {
+            self.current_deg += step.copysign(delta);
+            false
+        }
+    }
+}
+
+fn gob_facing_yaw(offset: Vec3) -> f32 {
+    // The native turn uses the full 3D direction and RenderWare's acos polynomial.
+    let inv_length = 1.0 / (eft_length_from_squared(offset.norm2()) + f32::EPSILON);
+    let z = (offset.z * inv_length).clamp(-1.0, 1.0);
+    let a = z.abs();
+    let theta =
+        (((-0.018729299 * a + 0.074261) * a - 0.2121144) * a + 1.5707288) * (1.0 - a).sqrt();
+    let angle = if z < 0.0 {
+        std::f32::consts::PI - theta
+    } else {
+        theta
+    }
+    .to_degrees();
+    if offset.x < 0.0 { 360.0 - angle } else { angle }
 }
 
 fn object_camera_target(
@@ -3898,7 +3974,37 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{TimeScript, normalize_track_name};
+    use super::{TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    fn gob_facing_yaw_uses_native_full_direction_and_x_sign() {
+        for (xyz, native) in [
+            ([0.0, 0.0, 1.0], 0.02797512),
+            ([0.0, 0.0, -1.0], 179.97203),
+            ([1.0, 0.0, 0.0], 89.99613),
+            ([-1.0, 0.0, 0.0], 270.00388),
+            ([1.0, 1.0, 1.0], 54.733963),
+            ([-1.0, 1.0, 1.0], 305.26605),
+            ([0.0, 0.0, 0.0], 89.99613),
+        ] {
+            let yaw = gob_facing_yaw(Vec3::new(xyz[0], xyz[1], xyz[2]));
+            assert!((yaw - native).abs() < 0.0001, "{xyz:?}: {yaw} != {native}");
+        }
+    }
+
+    #[test]
+    fn gob_turn_crosses_zero_at_native_speed() {
+        let mut turn = super::RotatingEntity {
+            entity: radiance::scene::CoreEntity::create("player".into(), true),
+            current_deg: 350.0,
+            target_deg: 32.0,
+            gob_turn: true,
+        };
+        assert!(!turn.advance(1.0));
+        assert_eq!(turn.current_deg, 371.0);
+        assert!(turn.advance(1.0));
+        assert_eq!(turn.current_deg, 32.0);
+    }
 
     #[test]
     fn time_script_consumes_due_interval_even_when_dispatch_is_blocked() {

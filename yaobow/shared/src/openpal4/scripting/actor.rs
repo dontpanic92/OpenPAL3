@@ -450,8 +450,15 @@ pub(super) fn player_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
     as_params!(vm, player_id: i32, direction: f32, sync: i32);
 
     vm.vm_context.player_rotate_to(player_id, direction);
+    wait_player_turn(vm, player_id, sync == 1)
+}
 
-    if sync == 1 && vm.vm_context.player_rotating(player_id) {
+fn wait_player_turn(
+    vm: &mut ScriptVm<Pal4VmContext>,
+    player_id: i32,
+    sync: bool,
+) -> Pal4FunctionState {
+    if sync && vm.vm_context.player_rotating(player_id) {
         Pal4FunctionState::Yield(Box::new(move |vm, _| {
             if vm.vm_context.player_rotating(player_id) {
                 ContinuationState::Loop
@@ -841,7 +848,14 @@ pub(super) fn player_current_face_to_gob(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_gob_file_str:i32,_face_to_gob :i32);
+    as_params!(vm, gob_name: i32, sync: i32);
+    let Some(name) = get_str(vm, gob_name as usize) else {
+        log::warn!("giPlayerCurrentFaceToGOB: invalid GOB name argument");
+        return Pal4FunctionState::Completed;
+    };
+    if let Some(player) = vm.vm_context.turn_current_player_to_gob(&name) {
+        return wait_player_turn(vm, player as i32, sync as u8 != 0);
+    }
     Pal4FunctionState::Completed
 }
 

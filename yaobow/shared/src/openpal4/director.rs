@@ -30,9 +30,7 @@ use super::{
     scene::Pal4Scene,
     scripting::create_script_vm,
     session::{Pal4Session, RuntimeSnapshot},
-    vm_context::{
-        ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity, wrap_deg,
-    },
+    vm_context::{ActorId, MOTION_FAST_FORWARD_SCALE, MovingEntity, Pal4VmContext, RotatingEntity},
 };
 use std::collections::HashMap;
 
@@ -336,26 +334,17 @@ impl OpenPAL4Director {
     /// [`tick_moving_entities`].
     fn tick_rotating_entities(&self, delta_sec: f32) {
         use crate::openpal4::actor::Pal4ActorAnimation;
-        // PAL4 cutscene turns feel natural at about half a turn per second.
-        const ROTATE_DEG_PER_SEC: f32 = 180.0;
 
         if self.rotating_entities.borrow().is_empty() {
             return;
         }
 
-        let step = ROTATE_DEG_PER_SEC * delta_sec;
         let entities = std::mem::take(&mut *self.rotating_entities.borrow_mut());
         let mut to_finish = Vec::new();
         let mut kept = HashMap::new();
 
         for (id, mut rot) in entities.into_iter() {
-            let delta = wrap_deg(rot.target_deg - rot.current_deg);
-            let snap = delta.abs() <= step.max(0.0001);
-            rot.current_deg = if snap {
-                rot.target_deg
-            } else {
-                rot.current_deg + step.copysign(delta)
-            };
+            let snap = rot.advance(delta_sec);
 
             // `look_at` orients the entity so its forward (matrix column 2)
             // equals `pos - target`. To face direction `(sin yaw, 0, cos yaw)`
@@ -372,7 +361,7 @@ impl OpenPAL4Director {
                 .look_at(&target);
 
             if snap {
-                to_finish.push(id);
+                to_finish.push((id, rot.gob_turn));
             } else {
                 kept.insert(id, rot);
             }
@@ -380,8 +369,14 @@ impl OpenPAL4Director {
 
         *self.rotating_entities.borrow_mut() = kept;
 
-        for id in to_finish {
+        for (id, gob_turn) in to_finish {
             match id {
+                ActorId::Player(player) if gob_turn => {
+                    self.vm
+                        .borrow()
+                        .vm_context()
+                        .play_gob_turn_animation(player, false);
+                }
                 ActorId::Player(player) => {
                     self.vm
                         .borrow_mut()

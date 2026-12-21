@@ -15325,8 +15325,18 @@ retire on entry, before waiting for movement, independently of the
 ordinary wait inside a synchronous walk. Yaobow connects these
 supported script routes without retiring HEFs from generic idle or
 animation updates. The native face-to-GOB route (`0x5e7813`) also
-clears the hands after resolving a target; that command remains
-unimplemented in Yaobow.
+clears the hands after resolving a target. Nine shipped calls use
+this command, including the turn to `light01_f` immediately before
+`z03` in `M06::func7001`. Yaobow now schedules that turn at the native
+21 degrees per second, honoring synchronous waits on the original
+leader slot. A resolved target retires the equipped field HEFs at
+setup; an unresolved name leaves them alone. The entry clip tries
+`C02` then `Z02`; completion tries `C01` then `Z01` with a 0.2-second
+blend. The turn uses
+the full three-dimensional GOB displacement, not a projected yaw:
+both binaries produced `54.733963` degrees for offset `(1, 1, 1)`
+and `305.26605` for `(-1, 1, 1)` with the native angle code executed
+under 24-bit precision.
 Yaobow does not expose the original debug console commands.
 Live original rendering remains unverified.
 

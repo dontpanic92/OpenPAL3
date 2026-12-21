@@ -170,7 +170,7 @@ impl Pal4ActorAnimationController {
         events: Vec<AnimationEvent>,
         config: Pal4ActorAnimationConfig,
     ) {
-        self.play_animation_with_blend(keyframes, events, config, false);
+        self.play_animation_with_blend(keyframes, events, config, None);
     }
 
     fn play_animation_with_blend(
@@ -178,7 +178,7 @@ impl Pal4ActorAnimationController {
         keyframes: Vec<Vec<AnimKeyFrame>>,
         events: Vec<AnimationEvent>,
         config: Pal4ActorAnimationConfig,
-        blend: bool,
+        blend_duration: Option<f32>,
     ) {
         if self.combat_events.take().is_some() {
             self.armature.set_hold_end(false);
@@ -186,10 +186,10 @@ impl Pal4ActorAnimationController {
         }
         self.field_monster_clip.set(None);
         self.animation_config.replace(config);
-        if blend {
+        if let Some(duration) = blend_duration {
             self.armature
                 .inner::<ArmatureComponent>()
-                .set_animation_with_start_pose_blend(keyframes, events, 0.5);
+                .set_animation_with_start_pose_blend(keyframes, events, duration);
         } else {
             self.armature.set_animation(keyframes, events);
         }
@@ -323,6 +323,33 @@ impl Pal4ActorAnimationController {
         self.select_field_monster_clip(["C01", "Z01"], Pal4ActorAnimation::Idle, blend);
     }
 
+    pub(super) fn play_gob_turn_animation(&self, turning: bool) {
+        let (primary, fallback, animation, blend) = if turning {
+            ("C02", "Z02", Pal4ActorAnimation::Walk, None)
+        } else {
+            ("C01", "Z01", Pal4ActorAnimation::Idle, Some(0.2))
+        };
+        match self
+            .asset_loader
+            .load_animation(&self.actor_name, primary)
+            .or_else(|_| self.asset_loader.load_animation(&self.actor_name, fallback))
+        {
+            Ok(clip) => {
+                self.play_animation_with_blend(
+                    clip.keyframes,
+                    clip.events,
+                    Pal4ActorAnimationConfig::Looping,
+                    blend,
+                );
+                self.current.replace(animation);
+            }
+            Err(error) => log::warn!(
+                "Could not load PAL4 GOB turn animation ({primary}/{fallback}) for '{}': {error:#}",
+                self.actor_name
+            ),
+        }
+    }
+
     pub(super) fn start_field_monster_run(&self) {
         self.select_field_monster_clip(["Z02", "C03"], Pal4ActorAnimation::Run, false);
     }
@@ -347,7 +374,7 @@ impl Pal4ActorAnimationController {
                         animation.keyframes,
                         animation.events,
                         Pal4ActorAnimationConfig::Looping,
-                        blend,
+                        blend.then_some(0.5),
                     );
                     self.current.replace(action);
                     self.field_monster_clip.set(Some(clip));
