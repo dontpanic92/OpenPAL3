@@ -13690,7 +13690,13 @@ without the texture test. Yaobow now binds their deferred draws on
 Show, preserves the binding on redundant Show, and unbinds them on
 Hide or teardown. Afterimage slots still bind at task Start. The
 stock `SJ.dff` regression checks those lifetimes, including fresh
-binding after Hide followed by Show. The group drains the queue after
+binding after Hide followed by Show. A redundant native Show also
+re-enables the direct-draw flag because the model is already in the
+world (`0x006608fc..0x00660903`). Both executable probes observed flags
+0 then 1 with a single world insertion. None of the 499 shipped EFTs
+has multiple Show tasks on the same non-dummy Clump within one
+definition. Yaobow does not add a second submission for this synthetic
+redundant-Show case. The group drains the queue after
 Cylinder and before DynamicStrip (`0x00631866` → `0x00631a67`).
 Executing the drain in both dumps, with render callbacks intercepted,
 submitted squared distances 25, 9, then 4 and emptied the queue.
