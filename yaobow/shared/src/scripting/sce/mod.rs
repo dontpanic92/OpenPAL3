@@ -652,7 +652,7 @@ impl SceState {
         let Some(levels) = self.hockshop_levels.as_ref() else { return; };
         self.hockshop_buy_stock.ensure_grade(grade, |strategy| {
             let data = self.asset_mgr.stats_data();
-            let items = data.items().collect::<Vec<_>>();
+            let items = data.items_in_database_order().collect::<Vec<_>>();
             levels.buy_items(grade, strategy, &items, self.global_state.persistent_state().inventory(), rng)
         });
     }

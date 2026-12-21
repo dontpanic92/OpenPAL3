@@ -52,6 +52,22 @@ fn buy_category_quotas(weights: [f32; 3], count: i32, mut roll: impl FnMut() -> 
     quotas
 }
 
+fn buy_supply_rows(items: &[&ItemDefinition], quota: usize, mut roll: impl FnMut() -> u32) -> Vec<u32> {
+    let quota = quota.min(items.iter().filter(|item| item.category == 1).count());
+    let mut selected = Vec::new();
+    for _ in 0..items.len() {
+        let item = items[(roll() & 0x7fff) as usize % items.len()];
+        if item.category == 1 && item.price > 0 && !selected.contains(&item.id) {
+            selected.push(item.id);
+            // Retail only checks the cap after an admitted row, even when it is zero.
+            if selected.len() >= quota {
+                break;
+            }
+        }
+    }
+    selected
+}
+
 impl HockShopLevels {
     pub fn investment_grade(total: i32) -> usize {
         if total >= crate::openpal3::states::persistent_state::HOCKSHOP_MAX { return 4; }
@@ -95,20 +111,19 @@ impl HockShopLevels {
         let Some(level) = self.0.get(level) else { return vec![]; };
         if level.flags & (1 << 1) == 0 { return vec![]; }
         let Some(weights) = level.item_weights.get(strategy) else { return vec![]; };
-        let mut pools = [Vec::new(), Vec::new(), Vec::new()];
+        let mut pools = [Vec::new(), Vec::new()];
         for item in items {
             if item.price < 0 { continue; }
             let category = match item.category {
-                1 if item.price > 0 => 0,
-                2 | 3 if item.price > 0 && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427) => 1,
-                4 if !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026) && !bag.contains(item.id) => 2,
+                2 | 3 if item.price > 0 && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427) => 0,
+                4 if !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026) && !bag.contains(item.id) => 1,
                 _ => continue,
             };
             pools[category].push(item.id);
         }
-        let quotas = buy_category_quotas(*weights, level.prop_num, || rng.r#gen::<u32>() & 0x3ff);
-        let mut selected = Vec::new();
-        for (mut eligible, quota) in pools.into_iter().zip(quotas) {
+        let [supplies, equipment, curios] = buy_category_quotas(*weights, level.prop_num, || rng.r#gen::<u32>() & 0x3ff);
+        let mut selected = buy_supply_rows(items, supplies, || rng.r#gen());
+        for (mut eligible, quota) in pools.into_iter().zip([equipment, curios]) {
             for _ in 0..quota {
                 if eligible.is_empty() { break; }
                 let id = eligible[rng.gen_range(0..eligible.len())];
@@ -249,11 +264,28 @@ mod tests {
         let items = [make(6119, 3), make(6409, 3), make(1, 1), make(2, 1), make(3, 1), make(4, 1)];
         let items = items.iter().collect::<Vec<_>>();
         let bag = InventoryState::default();
-        let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+        let mut rng = rand::rngs::mock::StepRng::new(3, 1);
         assert_eq!(levels.buy_items(1, 0, &items, &bag, &mut rng), [1, 2, 3]);
         let levels = HockShopLevels::parse("HL_D\nBuy $1&\nPropNum $2&\nCATHOLICON\nRESUME $0&\nATTACK $1&\nANCIENT $0&\n&\n#");
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        assert!(levels.buy_items(1, 0, &items, &bag, &mut rng).is_empty());
+        assert_eq!(levels.buy_items(1, 0, &items, &bag, &mut rng), [1]);
+    }
+
+    #[test]
+    fn hockshop_buy_supply_draws_have_a_catalog_sized_attempt_budget() {
+        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
+        let items = [make(101, 1, 100), make(102, 2, 100), make(103, 1, 0), make(104, 1, 100)];
+        let items = items.iter().collect::<Vec<_>>();
+        for (quota, scripted, expected) in [
+            (2, &[0, 0, 1, 2][..], &[101][..]),
+            (2, &[1, 3, 3, 0][..], &[104, 101][..]),
+            (0, &[2, 3][..], &[104][..]),
+            (4, &[1, 1, 1, 1][..], &[][..]),
+        ] {
+            let mut rolls = scripted.iter().copied();
+            assert_eq!(buy_supply_rows(&items, quota, || rolls.next().unwrap()), expected);
+            assert_eq!(rolls.next(), None);
+        }
     }
 
     #[test]
@@ -319,9 +351,9 @@ mod tests {
             make(6001, 4, 1), make(6002, 4, 0),
         ];
         let items = items.iter().collect::<Vec<_>>();
-        for (strategy, expected) in [(0, 2), (1, 4), (2, 6002)] {
+        for (strategy, expected) in [(0, &[2][..]), (1, &[2, 4][..]), (2, &[2, 6002][..])] {
             let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-            assert_eq!(levels.buy_items(1, strategy, &items, &InventoryState::default(), &mut rng), [expected]);
+            assert_eq!(levels.buy_items(1, strategy, &items, &InventoryState::default(), &mut rng), expected);
         }
     }
 
@@ -415,7 +447,10 @@ mod tests {
         assert!(scs[7 + 23 * 49..].starts_with(b"HockShop_Gut"));
         let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
         let data = assets.stats_data();
-        let items = data.items().collect::<Vec<_>>();
+        let items = data.items_in_database_order().collect::<Vec<_>>();
+        let database = assets.vfs().read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
+        let records = fileformats::pal3::gdb::read_items(&database).unwrap();
+        assert!(items.iter().map(|item| item.id).eq(records.iter().map(|item| item.id)));
         let bag = InventoryState::default();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
         let buy = levels.buy_items(1, 0, &items, &bag, &mut rng);

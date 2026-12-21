@@ -13,6 +13,7 @@ pub struct StatsData {
     game: crate::GameType,
     experience: [i32; 100],
     items: HashMap<u32, ItemDefinition>,
+    item_record_ids: Vec<u32>,
     magic: BTreeMap<u32, MagicDefinition>,
     sword_spells: Vec<([bool; 5], u32)>,
     combat_roles: BTreeMap<u32, RoleDefinition>,
@@ -45,7 +46,9 @@ impl StatsData {
             bail!("Invalid PAL3 EXP threshold order");
         }
         let mut items = HashMap::new();
-        for item in read_items(database)? {
+        let item_records = read_items(database)?;
+        let item_record_ids = item_records.iter().map(|item| item.id).collect();
+        for item in item_records {
             items.entry(item.id).or_insert(item);
         }
         let mut magic = BTreeMap::new();
@@ -81,6 +84,7 @@ impl StatsData {
             game,
             experience,
             items,
+            item_record_ids,
             magic,
             sword_spells,
             combat_roles,
@@ -149,6 +153,10 @@ impl StatsData {
 
     pub fn items(&self) -> impl Iterator<Item = &ItemDefinition> {
         self.items.values()
+    }
+
+    pub(crate) fn items_in_database_order(&self) -> impl Iterator<Item = &ItemDefinition> {
+        self.item_record_ids.iter().map(|id| &self.items[id])
     }
 
     pub fn magic(&self, id: u32) -> Option<&MagicDefinition> {
@@ -258,6 +266,7 @@ pub(crate) fn test_data() -> StatsData {
     StatsData {
         game: crate::GameType::PAL3,
         experience,
+        item_record_ids: items.keys().copied().collect(),
         items,
         magic: BTreeMap::new(),
         sword_spells: Vec::new(),
