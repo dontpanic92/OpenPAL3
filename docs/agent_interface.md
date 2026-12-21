@@ -1005,6 +1005,7 @@ Viewing a recipe does not spend ingredients or alter rates. Activate its
 selected row and confirm Yes to attempt synthesis; No leaves the bag and rate
 untouched. Each admitted attempt raises the saved rate before rolling and
 consumes ingredients on either outcome; only success grants the product.
+An admitted attempt starts the PAL3 spark effect and `wa025` processing cue.
 After the five-second processing delay, a dismissible notice lists the product
 gained on success and the ingredients lost on either outcome.
 PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`

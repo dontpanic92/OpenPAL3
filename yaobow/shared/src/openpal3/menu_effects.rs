@@ -4,6 +4,140 @@ use radiance::comdef::IUiHost;
 use super::comdef::IPal3UiAtlas;
 use fileformats::pal3::gdb::ItemDefinition;
 
+pub(crate) const SPARK_TEXTURE: &str = "ui/GameMainUI/Par_Effect/spark.tga";
+
+fn visual_rng(seed: &mut u32) -> u32 {
+    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+    (*seed >> 16) & 0x7fff
+}
+
+#[derive(Clone, Copy, Default)]
+enum Drift {
+    #[default]
+    Initial,
+    Left,
+    Right,
+}
+
+#[derive(Default, Clone, Copy)]
+struct SynthesisSpark {
+    anchor: i32,
+    x: i32,
+    lift: f32,
+    acceleration: f32,
+    tint: [u8; 3],
+    alpha: u8,
+    drift: Drift,
+    active: bool,
+}
+
+impl SynthesisSpark {
+    fn spawn(&mut self, respawn: bool, mut random: impl FnMut() -> u32) {
+        self.anchor = if respawn {
+            88 + (random() % 40) as i32
+        } else {
+            128
+        };
+        self.x = self.anchor;
+        // 0x48e66d passes B, G, R in reverse push order. Native color fields are bytes.
+        let blue = (252 + random() % 10) as u8;
+        let green = (36 + random() % 10) as u8;
+        let red = (219 + random() % 10) as u8;
+        self.tint = [red, green, blue];
+        random(); // 0x4b4850 and 0x4b48b0 also populate the unused alternate tint.
+        self.alpha = (120 + random() % 135) as u8;
+        for _ in 0..5 {
+            random();
+        }
+        self.lift = 2.;
+        self.acceleration = (2 + random() % 8) as f32;
+        random(); // Style 12 does not use horizontal acceleration.
+        self.active = true;
+    }
+
+    fn frame(&mut self, random: impl FnMut() -> u32) -> Option<[f32; 4]> {
+        if self.active {
+            self.advance()
+        } else {
+            self.spawn(true, random);
+            None
+        }
+    }
+
+    // Style 12 (0x4b5d20) updates before submitting, using the paint cadence.
+    fn advance(&mut self) -> Option<[f32; 4]> {
+        let step = 6; // trunc(10 * 0.6f)
+        match self.drift {
+            Drift::Left => {
+                self.x -= step;
+                if self.x <= self.anchor - 40 {
+                    self.drift = Drift::Right;
+                }
+            }
+            Drift::Initial | Drift::Right => {
+                self.x += step;
+                if self.x > self.anchor + 40
+                    || (matches!(self.drift, Drift::Right) && self.x == self.anchor + 40)
+                {
+                    self.drift = Drift::Left;
+                }
+            }
+        }
+        let y = 286. - self.lift;
+        self.lift =
+            (f64::from(self.lift) + f64::from(self.acceleration) * f64::from(0.6f32)) as f32;
+        self.alpha = self.alpha.saturating_sub(1);
+        self.active = y > 222. && self.alpha > 0;
+        self.active
+            .then_some([self.x as f32 - 16., y - 16., self.x as f32 + 16., y + 16.].map(f32::trunc))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SynthesisSparks {
+    sparks: Vec<SynthesisSpark>,
+    seed: u32,
+}
+
+impl SynthesisSparks {
+    pub fn restart(&mut self) {
+        self.sparks.resize(98, SynthesisSpark::default());
+        for spark in &mut self.sparks {
+            spark.spawn(false, || visual_rng(&mut self.seed));
+        }
+    }
+
+    pub fn paint(
+        &mut self,
+        ui: &ComRc<IUiHost>,
+        atlas: Option<&ComRc<IPal3UiAtlas>>,
+        [x, y, scale]: [f32; 3],
+    ) {
+        let sprite = atlas.and_then(|atlas| atlas.sprite(SPARK_TEXTURE));
+        for spark in &mut self.sparks {
+            let rect = spark.frame(|| visual_rng(&mut self.seed));
+            if let (Some([left, top, right, bottom]), Some(sprite)) = (rect, &sprite) {
+                let [r, g, b] = spark.tint.map(|channel| f32::from(channel) / 255.);
+                ui.image_rect_additive(
+                    sprite.com_id(),
+                    x + left * scale,
+                    y + top * scale,
+                    x + right * scale,
+                    y + bottom * scale,
+                    sprite.u0(),
+                    sprite.v0(),
+                    sprite.u1(),
+                    sprite.v1(),
+                    r,
+                    g,
+                    b,
+                    f32::from(spark.alpha) / 255.,
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Spark {
     x: f32,
@@ -77,10 +211,7 @@ impl ItemEffects {
             return;
         };
         sparks.clear();
-        let mut random = || {
-            self.seed = self.seed.wrapping_mul(214013).wrapping_add(2531011);
-            (self.seed >> 16) & 0x7fff
-        };
+        let mut random = || visual_rng(&mut self.seed);
         for _ in 0..12 {
             let blue = color[2] + (random() % 10) as u8;
             let green = color[1] + (random() % 10) as u8;
@@ -126,11 +257,8 @@ impl ItemEffects {
         if !sparks.iter().any(|spark| spark.active) {
             return;
         }
-        let sprite = atlas.sprite("ui/GameMainUI/Par_Effect/spark.tga");
-        let mut random = || {
-            self.seed = self.seed.wrapping_mul(214013).wrapping_add(2531011);
-            (self.seed >> 16) & 0x7fff
-        };
+        let sprite = atlas.sprite(SPARK_TEXTURE);
+        let mut random = || visual_rng(&mut self.seed);
         for spark in sparks.iter_mut().filter(|spark| spark.active) {
             if let Some(sprite) = &sprite {
                 ui.image_rect_additive(
@@ -157,6 +285,34 @@ impl ItemEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthesis_spark_matches_retail_zero_rng_draw_trace() {
+        let mut spark = SynthesisSpark::default();
+        spark.spawn(false, || 0);
+        assert_eq!(spark.tint, [219, 36, 252]);
+        let mut previous = 0;
+        for (frame, left, top) in [
+            (1, 118., 268.),
+            (2, 124., 266.),
+            (7, 154., 260.),
+            (8, 148., 259.),
+            (21, 70., 244.),
+            (22, 76., 242.),
+            (52, 88., 206.),
+        ] {
+            let rect = (previous..frame)
+                .map(|_| spark.frame(|| 0).unwrap())
+                .last()
+                .unwrap();
+            assert_eq!(rect, [left, top, left + 32., top + 32.]);
+            assert_eq!(spark.alpha, 120 - frame);
+            previous = frame;
+        }
+        assert!(spark.frame(|| 0).is_none());
+        assert!(spark.frame(|| 1).is_none());
+        assert_eq!(spark.frame(|| 1), Some([79., 268., 111., 300.]));
+    }
 
     #[test]
     fn spark_pairs_follow_original_zero_rng_probe_and_expire() {

@@ -4798,9 +4798,17 @@ fn shipped_magic_composition_catalog_is_role_specific_and_read_only() {
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates() {
     use common::store_ext::StoreExt2;
-    use crate::openpal3::composition::Blocked;
+    use crate::openpal3::{composition::Blocked, loaders::tli::TliDict, menu_effects::SPARK_TEXTURE};
 
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let spark = vfs.read_to_end(&format!("/basedata/basedata/{SPARK_TEXTURE}")).unwrap();
+    assert_eq!(&spark[12..17], &[32, 0, 32, 0, 24]);
+    let tli = vfs.read_to_end("/basedata/basedata/ui/UILib/UI_opt.tli").unwrap();
+    let tli = TliDict::parse(&tli);
+    let entry = tli.get(SPARK_TEXTURE).unwrap();
+    assert_eq!((entry.w, entry.h), (32, 32));
+    let cue = vfs.read_to_end("/snd/wa025.wav").unwrap();
+    assert_eq!(&cue[8..12], b"WAVE");
     let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
     let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
     let data = Rc::new(StatsData::load_for_game(&bytes, &combat, crate::GameType::PAL3).unwrap());
@@ -4818,6 +4826,15 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     let before = serde_json::to_value(&*native.state.borrow()).unwrap();
     let has_notice = |text: &str| native.recorder.calls.borrow().iter()
         .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == text));
+    let take_sparks = || native.recorder.calls.borrow_mut().drain(..).filter_map(|call| match call {
+        UiCall::AdditiveImage { texture_com_id, rect, uv, color }
+            if texture_com_id == sprite_id(SPARK_TEXTURE) => {
+                assert_eq!((rect[2] - rect[0], rect[3] - rect[1]), (32., 32.));
+                assert_eq!(uv, [0.125, 0.25, 0.75, 0.875]);
+                Some((rect, color))
+            }
+        _ => None,
+    }).collect::<Vec<_>>();
     let success = format!(
         "\n    合成成功！\n    得到{} [数量1]\n    失去{} [数量2]\n",
         native.game.item_name(0x183a),
@@ -4830,12 +4847,21 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     assert!(menu.paint(&c, &native.game, idle));
     assert!(menu.composition_dialog.is_none());
     assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+    assert!(take_sparks().is_empty());
 
     menu.keys.confirm = true;
     menu.paint(&c, &native.game, idle);
     menu.tick(100, false);
     menu.paint(&c, &native.game, Pointer { x: 290., y: 288., press: true, down: true, ..idle });
     menu.paint(&c, &native.game, Pointer { x: 290., y: 288., release: true, ..idle });
+    let first = take_sparks();
+    assert_eq!(first.len(), 98);
+    assert!(first.iter().all(|(rect, _)| *rect == [118., 268., 150., 300.]));
+    menu.paint(&c, &native.game, idle);
+    let second = take_sparks();
+    assert_eq!(second.len(), 98);
+    assert!(second.iter().zip(first).all(|((rect, color), (_, previous))|
+        rect[0] == 124. && rect[1] < 268. && color[3] < previous[3]));
     assert_eq!(native.state.borrow().inventory().quantity(0x1839), 1);
     assert_eq!(native.state.borrow().inventory().quantity(0x183a), 1);
     assert_eq!(native.game.composition_percent(0, 0x183a), 61);
@@ -4846,11 +4872,13 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     menu.paint(&c, &native.game, idle);
     assert!(menu.composition_dialog.is_some());
     assert!(!has_notice(&success));
-    assert_eq!(host.take_menu_sounds(), ["wa002", "wa002"]);
+    assert_eq!(host.take_menu_sounds(), ["wa002", "wa002", "wa025"]);
+    assert_eq!(take_sparks().len(), 98);
     menu.tick(5101, false);
     menu.paint(&c, &native.game, idle);
     assert!(has_notice(&success));
     assert_eq!(host.take_menu_sounds(), ["wa006"]);
+    assert!(take_sparks().is_empty());
     menu.tick(5701, false);
     menu.keys.cancel = true;
     assert!(menu.paint(&c, &native.game, idle));
@@ -4866,10 +4894,11 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     menu.confirm_composition(&native.game, 0x1840);
     menu.keys.confirm = true;
     menu.paint(&c, &native.game, idle);
+    assert_eq!(take_sparks().len(), 98);
     menu.tick(10703, false);
     menu.paint(&c, &native.game, idle);
     assert!(has_notice(&format!("\n    合成失败！\n    失去{} [数量3]\n", native.game.item_name(0x183e))));
-    assert_eq!(host.take_menu_sounds(), ["wa002", "wa007"]);
+    assert_eq!(host.take_menu_sounds(), ["wa002", "wa025", "wa007"]);
     assert_eq!(native.state.borrow().inventory().quantity(0x183e), 0);
     assert_eq!(native.state.borrow().inventory().quantity(0x1840), 0);
     let saved = serde_json::to_value(&*native.state.borrow()).unwrap();

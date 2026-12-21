@@ -10,6 +10,7 @@ use super::{
 use crate::openpal3::{
     comdef::IPal3MenuState,
     composition::Outcome,
+    menu_effects::SynthesisSparks,
     menu_preview::BookClip,
     menu_state::Pal3MenuState,
 };
@@ -74,6 +75,7 @@ pub(super) struct Menu {
     magic_index: i32,
     magic_target: Option<FieldMagicTarget>,
     composition_dialog: Option<CompositionDialog>,
+    synthesis_sparks: SynthesisSparks,
     now: i32,
     sword_element: usize,
     sword_positive: bool,
@@ -125,6 +127,7 @@ impl Default for Menu {
             magic_index: 0,
             magic_target: None,
             composition_dialog: None,
+            synthesis_sparks: SynthesisSparks::default(),
             now: 0,
             sword_element: 3,
             sword_positive: true,
@@ -1687,8 +1690,8 @@ impl Menu {
             CompositionDialog::Confirm { role, product } => {
                 let (role, product) = (*role, *product);
                 let prompt = format!("{}：您确定吗？！", game.item_name(product));
-                save_load::paint_confirmation(c, p, &prompt);
                 if !was_open {
+                    save_load::paint_confirmation(c, p, &prompt);
                     return;
                 }
                 if keys.cancel || right_click || self.button(531, save_load::confirmation_no(p), p) {
@@ -1696,6 +1699,9 @@ impl Menu {
                 } else if keys.confirm || self.button(530, save_load::confirmation_yes(p), p) {
                     match host.compose(role, product) {
                         Ok(outcome) => {
+                            host.composition_sound("wa025");
+                            self.synthesis_sparks.restart();
+                            self.paint_synthesis_sparks(c);
                             self.composition_dialog = Some(CompositionDialog::Resolving {
                                 started: self.now,
                                 product,
@@ -1707,6 +1713,8 @@ impl Menu {
                             self.feedback = error.message().into();
                         }
                     }
+                } else {
+                    save_load::paint_confirmation(c, p, &prompt);
                 }
             }
             CompositionDialog::Resolving {
@@ -1732,6 +1740,8 @@ impl Menu {
                         shown: self.now,
                         text,
                     });
+                } else {
+                    self.paint_synthesis_sparks(c);
                 }
             }
             CompositionDialog::Result { shown, text } => {
@@ -1745,6 +1755,14 @@ impl Menu {
                 }
             }
         }
+    }
+
+    fn paint_synthesis_sparks(&mut self, c: &Canvas) {
+        self.synthesis_sparks.paint(
+            c.ui,
+            c.atlas,
+            [c.x as f32, c.y as f32, c.scale as f32],
+        );
     }
 
     fn paint_composition_result(c: &Canvas, text: &str) {
