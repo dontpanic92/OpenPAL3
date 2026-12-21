@@ -1069,12 +1069,76 @@ fn hockshop_sale_quantity_art_tracks_the_selected_visible_row_and_captures_it() 
     draft.apply(select.unwrap(), &mut state, &data).unwrap();
     assert_eq!(frame(&draft, &state, 690., 134., true, true, 0.), None);
     assert!(shows("ui/Assistant/Communal/Sub2.tga", [678., 125., 702., 165.]));
-    assert_eq!(frame(&draft, &state, 690., 134., false, false, -1.), None,
+    native.recorder.time_milliseconds.set(600);
+    assert_eq!(frame(&draft, &state, 690., 134., false, true, -1.), None,
+        "a scroll cancels capture before the held button can repeat");
+    assert_eq!(frame(&draft, &state, 690., 134., false, false, 0.), None,
         "a scroll cannot release a captured quantity button on the shifted row");
     assert!(shows("ui/Assistant/Communal/Sub1.tga", [678., 102., 702., 142.]));
     assert_eq!(draft.quantity(2), 0);
     assert_eq!(frame(&draft, &state, 690., 134., false, false, -1.), None);
     assert!(!shows("ui/Assistant/Communal/Sub1.tga", [678., 102., 702., 142.]));
+}
+
+#[test]
+fn hockshop_sale_repeats_once_per_held_update_after_half_a_second() {
+    use crate::openpal3::{
+        hockshop_sale::{Action, SaleDraft},
+        loaders::stats::test_data_with_items,
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let data = test_data_with_items(&[ItemDefinition {
+        id: 1,
+        category: 1,
+        ..Default::default()
+    }]);
+    let mut state = PersistentState::new("pal3".to_owned());
+    state.inventory_mut().add_stack(1, 4);
+    let mut draft = SaleDraft::new(state.inventory(), &data);
+
+    use Action::{Add, Subtract};
+    for (time, x, press, down, expected, staged) in [
+        (0, 690., true, true, None, 0),
+        (500, 690., false, true, None, 0),
+        (501, 690., false, true, Some(Add), 1),
+        (501, 690., false, true, Some(Add), 2),
+        (520, 690., false, false, Some(Add), 3),
+        (600, 690., true, true, None, 3),
+        (620, 690., false, false, Some(Add), 4),
+        (700, 690., true, true, None, 4),
+        (1_300, 690., false, true, None, 4),
+        (1_310, 690., false, false, None, 4),
+        (1_400, 645., true, true, None, 4),
+        (1_901, 645., false, true, Some(Subtract), 3),
+        (2_000, 690., false, true, None, 3),
+        (2_100, 645., false, true, Some(Subtract), 2),
+        (2_200, 610., false, true, None, 2),
+        (2_700, 645., false, true, None, 2),
+        (2_701, 645., false, true, Some(Subtract), 1),
+        (2_800, 610., false, false, None, 1),
+        (2_810, 645., false, false, None, 1),
+        (2_900, 645., true, true, None, 1),
+        (3_600, 645., false, true, Some(Subtract), 0),
+        (3_700, 645., false, true, None, 0),
+        (3_800, 645., false, false, None, 0),
+    ] {
+        native.recorder.time_milliseconds.set(time);
+        native.recorder.mouse_pos.replace((x, 120.));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        let action = native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_sale(
+            &native.ui, &draft, &data, state.inventory(), 0,
+        );
+        assert_eq!(action, expected, "input sample at {time} ms");
+        if let Some(action) = action {
+            draft.apply(action, &mut state, &data).unwrap();
+        }
+        assert_eq!(draft.quantity(1), staged, "staged count at {time} ms");
+        assert_eq!(state.inventory().quantity(1), 4);
+    }
 }
 
 #[test]

@@ -11,12 +11,15 @@ const ROWS: usize = 12;
 const ROW_X: f64 = 472.;
 const ROW_Y: f64 = 106.;
 const ROW_HEIGHT: f64 = 23.;
+const QUANTITY_REPEAT_DELAY_MS: i32 = 500;
 
 #[derive(Default)]
 pub(super) struct SaleWindow {
     tab: usize,
     first: usize,
     captured: Option<(Action, Option<u32>)>,
+    last_sample_ms: Option<i32>,
+    quantity_held_ms: i32,
     scroll_drag: bool,
     art: HashMap<String, Option<ComRc<ISprite>>>,
 }
@@ -26,6 +29,8 @@ impl SaleWindow {
         self.tab = 0;
         self.first = 0;
         self.captured = None;
+        self.last_sample_ms = None;
+        self.quantity_held_ms = 0;
         self.scroll_drag = false;
     }
 
@@ -47,8 +52,15 @@ impl SaleWindow {
             release: !press && !down,
             down,
         };
+        let now = c.ui.time_milliseconds();
+        // The UI clock wraps at 31 bits.
+        let elapsed_ms = self
+            .last_sample_ms
+            .replace(now)
+            .map_or(0, |previous| now.wrapping_sub(previous) & i32::MAX);
         if p.press {
             self.captured = None;
+            self.quantity_held_ms = 0;
         }
         let cache = &mut self.art;
         let mut art = |name: &str, rect| {
@@ -148,6 +160,14 @@ impl SaleWindow {
             });
         let hits_quantity =
             quantity.is_some_and(|(_, _, rects)| rects.into_iter().any(|rect| inside(p, rect)));
+        if self.captured.is_some_and(|(_, id)| {
+            id.is_some() && id != quantity.map(|(visible_id, _, _)| visible_id)
+        }) {
+            self.captured = None;
+        }
+        if !p.down || !hits_quantity || self.captured.is_none() {
+            self.quantity_held_ms = 0;
+        }
         for (i, &(item, owned)) in visible.enumerate() {
             let y = ROW_Y + i as f64 * ROW_HEIGHT;
             let selected = selected == Some(item.id);
@@ -182,6 +202,7 @@ impl SaleWindow {
             .map_or_else(|| "-".into(), |total| total.to_string());
         c.small_text(638., 392., &format!("合计：{total}"));
         let captured = &mut self.captured;
+        let quantity_held_ms = &mut self.quantity_held_ms;
         let mut button =
             |target, item, rect: [f64; 4], prefix: &str, disabled: Option<&str>, label, enabled| {
                 let over = inside(p, rect);
@@ -207,7 +228,17 @@ impl SaleWindow {
                     );
                     c.menu_text(rect[0] + 8., rect[1] + 4., label, enabled);
                 }
-                (p.release && over && enabled && armed).then_some(target)
+                if !over || !enabled || !armed {
+                    return None;
+                }
+                if item.is_some() && p.down {
+                    // 0x474ab0 repeats on each held update after 0.5 s, without restarting the timer.
+                    *quantity_held_ms = quantity_held_ms.saturating_add(elapsed_ms);
+                    if *quantity_held_ms > QUANTITY_REPEAT_DELAY_MS {
+                        return Some(target);
+                    }
+                }
+                p.release.then_some(target)
             };
         if let Some((item, owned, [left, right])) = quantity {
             let staged = draft.quantity(item);
