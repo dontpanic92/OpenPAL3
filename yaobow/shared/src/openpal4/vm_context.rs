@@ -9,7 +9,7 @@ use fileformats::pal4::cam::CameraDataFile;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState},
     comdef::{IArmatureComponentExt, IEntity, IEntityExt, ISceneExt, ISceneManager},
-    input::InputEngine,
+    input::{InputEngine, Key, MouseButton},
     math::{Mat44, Transform, Vec3},
     radiance::UiManager,
     rendering::{ComponentFactory, VideoPlayer},
@@ -491,13 +491,88 @@ impl Pal4VmContext {
         Some(notice_dt)
     }
 
+    pub(super) fn start_repeat_touch(&mut self) {
+        use radiance::components::mesh::skinned_mesh::AnimationState;
+
+        let session = self.session.borrow();
+        let mut touch = session.repeat_touch().borrow_mut();
+        if touch.pointer_x().is_some() {
+            return;
+        }
+        if touch.art.is_none()
+            && let Some(cache) = session.texture_cache()
+        {
+            touch.art = Some(super::native_ui::NativeLayout(
+                crate::loaders::cegui::ui_layout_handle::UiLayoutHandle::try_create(
+                    self.loader.vfs(),
+                    super::repeat_touch::LAYOUT_PATH,
+                    cache,
+                ),
+            ));
+        }
+        touch.start();
+        let actor = self.scene.borrow().get_player(session.state().leader());
+        if let Some(armature) = object_armature(&actor)
+            && armature.animation_state() == AnimationState::Playing
+        {
+            touch.freeze(armature);
+        }
+    }
+
+    fn tick_repeat_touch(&mut self, dt: f32) {
+        let (expired, slowed, outcome) = {
+            let session = self.session.borrow();
+            let mut touch = session.repeat_touch().borrow_mut();
+            let expired = touch.advance_slow(dt);
+            let slowed = touch.slowed();
+            let outcome = if touch.pointer_x().is_some() {
+                let input = self.input.borrow();
+                let mouse = input.get_mouse_button_state(MouseButton::Left);
+                touch.tick(
+                    dt,
+                    input.get_key_state(Key::Enter).pressed(),
+                    mouse.pressed(),
+                    mouse.released(),
+                )
+            } else {
+                None
+            };
+            (expired, slowed, outcome)
+        };
+        if expired || outcome.is_some() {
+            self.scene.borrow().update_repeat_touch_effect(None);
+        } else if slowed {
+            self.scene
+                .borrow()
+                .update_repeat_touch_effect(Some(self.leader_pos()));
+        }
+        if let Some(success) = outcome {
+            let sound = if success {
+                "WA32"
+            } else {
+                self.session
+                    .borrow()
+                    .repeat_touch()
+                    .borrow_mut()
+                    .start_slow();
+                self.scene
+                    .borrow()
+                    .start_repeat_touch_effect(&self.loader, self.leader_pos());
+                "WA29"
+            };
+            if let Err(error) = self.play_sound(sound) {
+                log::warn!("Could not play PAL4 repeat-touch sound {sound}: {error:#}");
+            }
+        }
+    }
+
     fn finish_world_update(&mut self, delta_sec: f32, advance_world: bool) {
         use super::{object_component::Pal4ObjectComponent, scene::object_component};
         use fileformats::pal4::gob::GobObjectType;
 
         if advance_world {
             self.tick_traversal_controller(delta_sec);
-            let locomotion = self.session.borrow().field_locomotion();
+            let locomotion = self.session.borrow().effective_field_locomotion();
             let mut scene = self.scene.borrow_mut();
             let skip_late_carry = scene.platform_rider.borrow().as_ref().is_some_and(|ride| {
                 object_component(ride.platform()).is_some_and(|component| {
@@ -512,6 +587,8 @@ impl Pal4VmContext {
                 scene.carry_platform_rider();
             }
             scene.update_field_pet(delta_sec, locomotion);
+            drop(scene);
+            self.tick_repeat_touch(delta_sec);
         }
         if let Some(source) = self.bgm_source.as_mut() {
             source.update();
@@ -682,6 +759,7 @@ impl Pal4VmContext {
     pub fn interact_with_scene(&mut self) -> Option<String> {
         if self.active_reward.is_some()
             || self.session.borrow().camera_input_blocked()
+            || self.session.borrow().repeat_touch_open()
             || self.item_activation_running()
         {
             return None;
@@ -2059,6 +2137,10 @@ impl Pal4VmContext {
             }
         }
         self.sync_field_control_mode();
+        self.session
+            .borrow()
+            .repeat_touch()
+            .replace(Default::default());
         self.persistent_state_mut().set_camera_quake(None);
         self.cancel_traversal_controller();
         self.cancel_object_camera();

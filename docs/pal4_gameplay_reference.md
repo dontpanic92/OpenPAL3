@@ -15177,6 +15177,30 @@ sphere radius for elevation, also replacing the follow offset at
 `+0x664`. Yaobow handles this only on `giArenaReady`, not each script
 move or `giArenaReadyRestore`.
 
+### M09 special-touch repeat game (mode 3)
+
+`M09::func7002` calls `giEnableSTS(3)` (`0x005d7ea0` →
+`0x00426760`), opening the modal `RepeatGameWindow.xml` and freezing
+the leader pose. This is separate from `giStartPuzzleGame`. The
+pointer moves **horizontally** from local X=14 to X=269 at a progress
+rate of about two thirds per second (`0x004a1b50`); the result reads
+the published X and admits 133 through 153 inclusive (`0x004a1bd0`).
+The restored import names identify `EventKeyDown` (Enter) and
+`EventMouseClick` (left button). A timeout closes at progress 1.
+
+The controller unfreezes animation and retires the previous status
+handle before choosing a result (`0x00426968..0x00426a25`). Success
+plays `WA32.wav`; failure plays `WA29.wav`, requests infinite
+`H_189`, and forces Walk for 20 seconds. Repeat failures replace the
+effect but do not extend an existing timer (`0x00426340`).
+`0x004264e8` updates only the root translation from the current leader;
+expiry restores the saved movement mode and smooth-stops the handle.
+The setter keeps Walk and refreshes the HUD during active status
+(`0x00423cb0`). Yaobow clears the transient state on scene replacement.
+Modes 1 and 2, native frame ordering at the input/timeout boundary,
+and visual comparison against the running original remain unverified
+by this implementation.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`

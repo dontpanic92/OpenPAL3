@@ -147,6 +147,7 @@ impl FieldLocomotion {
 #[derive(Default)]
 pub struct Pal4SessionTransient {
     field_locomotion: Cell<FieldLocomotion>,
+    repeat_touch: RefCell<super::repeat_touch::RepeatTouch>,
     reward_busy: Cell<bool>,
     camera_input: RefCell<std::rc::Weak<Cell<bool>>>,
     reward_notice: Option<(String, f32)>,
@@ -309,11 +310,30 @@ impl Pal4Session {
         self.transient.pending_minimap_updates.take()
     }
 
+    pub(super) fn repeat_touch(&self) -> &RefCell<super::repeat_touch::RepeatTouch> {
+        &self.transient.repeat_touch
+    }
+
+    pub(super) fn repeat_touch_open(&self) -> bool {
+        self.repeat_touch().borrow().pointer_x().is_some()
+    }
+
+    pub(super) fn effective_field_locomotion(&self) -> FieldLocomotion {
+        if self.repeat_touch().borrow().slowed() {
+            FieldLocomotion::Walk
+        } else {
+            self.field_locomotion()
+        }
+    }
+
     pub(super) fn field_locomotion(&self) -> FieldLocomotion {
         self.transient.field_locomotion.get()
     }
 
     pub(super) fn cycle_field_locomotion(&self) {
+        if self.repeat_touch().borrow().slowed() {
+            return;
+        }
         self.transient
             .field_locomotion
             .set(self.field_locomotion().next());
@@ -332,6 +352,7 @@ impl Pal4Session {
             || self.transient.dialog_open.get()
             || self.reward_busy()
             || self.camera_input_blocked()
+            || self.repeat_touch_open()
     }
 
     pub(crate) fn camera_input_blocked(&self) -> bool {

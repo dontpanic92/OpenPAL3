@@ -590,7 +590,12 @@ pub(super) fn player_detach_effect(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
 }
 
 pub(super) fn enable_sts(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _sts_id: i32);
+    as_params!(vm, sts_id: i32);
+    if sts_id == 3 {
+        vm.vm_context_mut().start_repeat_touch();
+    } else {
+        log::warn!("Unsupported PAL4 special-touch mode {sts_id}");
+    }
     Pal4FunctionState::Completed
 }
 

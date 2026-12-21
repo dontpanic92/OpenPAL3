@@ -61,6 +61,7 @@ mod platform_motion;
 mod platforms;
 mod quake_motion;
 mod random;
+mod repeat_touch;
 mod rewards;
 mod save_slots;
 pub mod scene;

@@ -876,6 +876,7 @@ impl IDirectorImpl for OpenPAL4Director {
                         && !vm.vm_context.is_player_locked()
                         && !vm.vm_context.movie_playing()
                         && !vm.vm_context.session().reward_busy()
+                        && !vm.vm_context.session().repeat_touch_open()
                         && !vm.vm_context.session().camera_input_blocked(),
                 )
             };
@@ -1302,6 +1303,17 @@ impl IUiLayerImpl for OpenPAL4Director {
                 .leap_hud
                 .set(leap_hud);
             menu.render(ui.clone(), dt);
+        }
+        {
+            let vm = self.vm.borrow();
+            let session = vm.vm_context.session();
+            let touch = session.repeat_touch().borrow();
+            if let Some(pointer) = touch.pointer_x() {
+                self.rendered_clean_frame.set(false);
+                if let Some(art) = &touch.art {
+                    super::repeat_touch::draw(&ui, art, pointer);
+                }
+            }
         }
         if self.vm.borrow().vm_context.session().menu_tab().is_some() {
             self.rendered_clean_frame.set(false);

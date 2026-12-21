@@ -7,7 +7,10 @@ use std::{
 use crosscom::ComRc;
 
 use super::{
-    comdef::{IPal4ForgingMenu, IPal4GameHud, IPal4HelpWindow, IPal4ItemActions, IPal4MagicMenu, IPal4MenuShell, IPal4MenuState, IPal4MenuStateImpl, IPal4MissionMenu, IPal4SystemMenu},
+    comdef::{
+        IPal4ForgingMenu, IPal4GameHud, IPal4HelpWindow, IPal4ItemActions, IPal4MagicMenu,
+        IPal4MenuShell, IPal4MenuState, IPal4MenuStateImpl, IPal4MissionMenu, IPal4SystemMenu,
+    },
     forging_menu::Pal4ForgingMenu,
     game_hud::Pal4GameHud,
     gameplay::{EquipmentType, GameplayCatalog},
@@ -16,9 +19,9 @@ use super::{
     magic_menu::Pal4MagicMenu,
     menu_shell::Pal4MenuShell,
     mission_menu::Pal4MissionMenu,
-    system_menu::Pal4SystemMenu,
     random::Pal4CrtRandom,
     session::{MinimapUpdate, Pal4Session},
+    system_menu::Pal4SystemMenu,
 };
 
 pub struct Pal4MenuState {
@@ -1346,7 +1349,7 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         self.session.borrow().state().leader() as i32
     }
     fn field_locomotion_mode(&self) -> i32 {
-        self.session.borrow().field_locomotion() as i32
+        self.session.borrow().effective_field_locomotion() as i32
     }
     fn cycle_field_locomotion(&self) {
         let session = self.session.borrow();

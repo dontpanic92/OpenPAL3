@@ -1705,6 +1705,27 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(in crate::openpal4) fn play_field_status_effect(
+        &mut self,
+        tag: &str,
+        name: &str,
+        position: Vec3,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.play_internal(
+            Some(tag),
+            name,
+            position,
+            position,
+            true,
+            EftLifetime::Script(-1),
+            EftRootPlacement::Facing,
+            scene,
+            loader,
+        )
+    }
+
     pub(in crate::openpal4) fn play_gob_effect(
         &mut self,
         tag: &str,

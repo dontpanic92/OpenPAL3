@@ -734,7 +734,7 @@ impl IPal4GameContextImpl for Pal4GameContext {
             .borrow()
             .upgrade()
             .map_or_else(super::session::FieldLocomotion::default, |session| {
-                session.borrow().field_locomotion()
+                session.borrow().effective_field_locomotion()
             }) as i32
     }
 

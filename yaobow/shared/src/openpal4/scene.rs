@@ -2042,6 +2042,32 @@ impl Pal4Scene {
         self.play_script_effect(loader, name, repeats, position);
     }
 
+    pub(super) fn start_repeat_touch_effect(&self, loader: &Rc<AssetLoader>, position: Vec3) {
+        let mut effects = self.field_effects.borrow_mut();
+        let effects = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        if !effects.player.borrow_mut().play_field_status_effect(
+            super::repeat_touch::EFFECT_TAG,
+            "H_189",
+            position,
+            &self.scene,
+            loader,
+        ) {
+            log::warn!("Could not play PAL4 repeat-touch penalty EFT H_189");
+        }
+    }
+
+    pub(super) fn update_repeat_touch_effect(&self, position: Option<Vec3>) {
+        if let Some(effects) = self.field_effects.borrow().as_ref() {
+            let mut player = effects.player.borrow_mut();
+            if let Some(position) = position {
+                player.update_tag_anchor(super::repeat_touch::EFFECT_TAG, position);
+            } else {
+                player.drain_tag(super::repeat_touch::EFFECT_TAG);
+            }
+        }
+    }
+
     pub(super) fn attach_script_hand_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -4559,6 +4585,33 @@ mod tests {
         let root = effects.player.borrow().effect_root_frame("H_190").unwrap();
         let pos = Vec3::crossed_mat(&Vec3::new_zeros(), &root);
         assert_eq!([pos.x, pos.y, pos.z], [30., 40., 50.]);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_189.eft; set PAL4_ASSET_ROOT"]
+    fn repeat_touch_status_root_follows_translation_and_retires_with_the_field() {
+        use super::super::repeat_touch::EFFECT_TAG;
+
+        let loader = field_script_effect_fixture(&["H_189"]);
+        let scene = Pal4Scene::new_empty();
+        let first = Vec3::new(1., 2., 3.);
+        scene.start_repeat_touch_effect(&loader, first);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        assert_eq!(group.player.borrow().tag_root_frames(EFFECT_TAG).len(), 1);
+        let next = Vec3::new(30., 40., 50.);
+        scene.update_repeat_touch_effect(Some(next));
+        let frames = group.player.borrow().tag_root_frames(EFFECT_TAG);
+        assert_eq!(frames.len(), 1);
+        let expected = *Transform::new().set_position(&next).matrix();
+        assert_eq!(frames[0].floats(), expected.floats());
+
+        scene.update_repeat_touch_effect(None);
+        assert!(!group.player.borrow().has_tag(EFFECT_TAG));
+        scene.start_repeat_touch_effect(&loader, first);
+        assert_eq!(group.player.borrow().tag_root_frames(EFFECT_TAG).len(), 1);
+        drop(group);
+        drop(scene);
+        assert!(loader.released_effect_roots.borrow_mut().take("H_189"));
     }
 
     #[test]
