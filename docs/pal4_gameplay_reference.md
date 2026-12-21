@@ -14223,9 +14223,12 @@ passed that view. In three injected perspective views, the two effects
 respectively queued `94/14`, `64/28`, and `48/14` atomics. Both builds
 agreed on their combined enqueue and draw order. Sequential same-value
 root writes in those views did not reverse any pair drawn from different
-effects. This compares two stock deferred contributors with reconstructed
-frames and the native admission, not a live mix of scene meshes,
-billboards, particles, or original GOB update timings.
+effects. The Yaobow stock regression covers both contributors on first
+Show: 60 × 16 plus 15 × 7 atomics in the same deferred pass, with
+capped alpha and without native sort ownership. This compares two stock
+deferred contributors with reconstructed frames and the native admission,
+not a live mix of scene meshes, billboards, particles, or original GOB
+update timings.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation

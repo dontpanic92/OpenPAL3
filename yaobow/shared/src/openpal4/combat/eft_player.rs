@@ -17497,7 +17497,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original Q09Y GOB, H_008.eft and hd2.dff; set PAL4_ASSET_ROOT"]
+    #[ignore = "requires original Q09Y GOB and H_008/H_069 assets; set PAL4_ASSET_ROOT"]
     fn eft_stock_q09y_activates_clumps_with_capped_material_alpha() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::gob::{
@@ -17520,13 +17520,19 @@ mod tests {
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let gob = loader.load_gob("Q09", "Q09Y").unwrap();
-        for entry in gob.entries.iter().filter(|entry| {
-            entry.active != 0
-                && entry
-                    .get_parameter(Effect::NAME)
-                    .and_then(GobProperty::value_string)
-                    == Some("H_008")
-        }) {
+        let mut expected_atomics = HashMap::new();
+        for entry in gob.entries.iter().filter(|entry| entry.active != 0) {
+            let Some(effect) = entry
+                .get_parameter(Effect::NAME)
+                .and_then(GobProperty::value_string)
+            else {
+                continue;
+            };
+            let atomics = match effect {
+                "H_008" => 16,
+                "H_069" => 7,
+                _ => continue,
+            };
             let name = entry.name.to_string().unwrap();
             let owner = CoreEntity::create(name.clone(), true);
             let scale = entry
@@ -17544,16 +17550,18 @@ mod tests {
             let int = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
             assert!(player.play_gob_effect(
                 &name,
-                "H_008",
+                effect,
                 int(Effect::TIMES).unwrap(),
                 int(Effect::DISTANCE_CLIP).unwrap_or_default() != 0,
                 &owner,
                 &scene,
                 &loader,
             ));
+            assert!(expected_atomics.insert(name, atomics).is_none());
         }
 
-        assert_eq!(player.active.len(), 60);
+        assert_eq!(player.active.len(), 75);
+        assert_eq!(expected_atomics.values().sum::<usize>(), 1065);
         assert!(player.active.iter().all(|inst| {
             inst.objects
                 .iter()
@@ -17562,7 +17570,10 @@ mod tests {
         }));
         player.update(0.0);
 
+        assert_eq!(player.active.len(), expected_atomics.len());
         for inst in &player.active {
+            let tag = inst.tag.as_deref().unwrap();
+            let atomics = expected_atomics.remove(tag).unwrap();
             let i = inst
                 .effect
                 .objects
@@ -17578,14 +17589,19 @@ mod tests {
                     .unwrap()
                     .has_color(Some([255, 255, 255, 254]))
             );
-            assert_eq!(deferred_atomic_counts(entity), (16, 0));
+            assert_eq!(deferred_atomic_counts(entity), (atomics, 0), "{tag}");
         }
+        assert!(expected_atomics.is_empty());
     }
 
     fn deferred_atomic_counts(entity: &ComRc<IEntity>) -> (usize, usize) {
         let own_counts = entity
             .get_rendering_component()
-            .filter(|rendering| rendering.deferred_atomic().is_some())
+            .and_then(|rendering| {
+                let ((pass, _), _) = rendering.deferred_atomic()?;
+                assert_eq!(pass, WORLD_CLUMP_PASS);
+                Some(rendering)
+            })
             .map_or((0, 0), |rendering| {
                 (1, usize::from(rendering.deferred_queue_owner().is_some()))
             });
