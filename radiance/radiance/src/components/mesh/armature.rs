@@ -25,6 +25,12 @@ struct StartPoseBlend {
     poses: Vec<(ComRc<IHAnimBoneComponent>, AnimKeyFrame, AnimKeyFrame)>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AnimationEventAdvance {
+    Delta(f32),
+    LoopEnd(f32),
+}
+
 pub struct ArmatureComponent {
     // Held so the armature owns a refcount on the entity it's attached to;
     // dropping this field would change the entity's ownership graph.
@@ -35,6 +41,7 @@ pub struct ArmatureComponent {
     animation_state: RefCell<AnimationState>,
     animation_length: RefCell<f32>,
     animation_looping: RefCell<bool>,
+    renderware_actor_playback: Cell<bool>,
     /// Remaining cycles for a finite non-looping clip (`>= 1`).
     /// Decremented on each wrap until `1`, at which point the final
     /// wrap either holds on the end keyframe (`animation_hold_end`)
@@ -86,6 +93,7 @@ impl ArmatureComponent {
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
+            renderware_actor_playback: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
@@ -112,6 +120,7 @@ impl ArmatureComponent {
             animation_state: RefCell::new(AnimationState::NoAnimation),
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
+            renderware_actor_playback: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
@@ -126,6 +135,10 @@ impl ArmatureComponent {
 
     fn reset_animation_state(&self) {
         self.event_manager.borrow_mut().reset();
+        self.rewind_pose();
+    }
+
+    fn rewind_pose(&self) {
         self.animation_tick.replace(0.);
 
         // TODO: create a bone type to replace the whole IEntity stuff
@@ -207,7 +220,11 @@ impl ArmatureComponent {
         self.animation_state.replace(AnimationState::Playing);
         self.animation_length.replace(animation_length);
         self.animation_repeat_count.replace(1);
-        self.event_manager.borrow_mut().set_events(events);
+        let mut event_manager = self.event_manager.borrow_mut();
+        event_manager.set_events(events);
+        if self.renderware_actor_playback.get() {
+            event_manager.reset();
+        }
     }
 
     /// Blend the two clips' start poses before advancing the destination clock.
@@ -302,8 +319,9 @@ impl ArmatureComponent {
         self.bones.clone()
     }
 
-    /// Use the RenderWare type-1 apply convention for installed tracks.
-    pub fn use_renderware_type_one(&self) {
+    /// Use PAL4's RenderWare actor playback and type-1 pose sampling.
+    pub fn use_renderware_actor_playback(&self) {
+        self.renderware_actor_playback.set(true);
         for bone in &self.bones {
             bone.get_component(IHAnimBoneComponent::uuid())
                 .unwrap()
@@ -429,19 +447,22 @@ impl ArmatureComponent {
         self.frame_driven
     }
 
-    pub(crate) fn advance_before_scene_pose(&self, delta_sec: f32) -> Option<f32> {
+    pub(crate) fn advance_before_scene_pose(
+        &self,
+        delta_sec: f32,
+    ) -> Option<AnimationEventAdvance> {
         self.skip_scene_pose.set(true);
         self.advance_pose(delta_sec)
     }
 
-    pub(crate) fn advance_scene_pose(&self, delta_sec: f32) -> Option<f32> {
+    pub(crate) fn advance_scene_pose(&self, delta_sec: f32) -> Option<AnimationEventAdvance> {
         if self.skip_scene_pose.replace(false) {
             return None;
         }
         self.advance_pose(delta_sec)
     }
 
-    pub(crate) fn advance_pose(&self, delta_sec: f32) -> Option<f32> {
+    pub(crate) fn advance_pose(&self, delta_sec: f32) -> Option<AnimationEventAdvance> {
         if self.animation_state() == AnimationState::Playing {
             let delta_sec = delta_sec
                 * self
@@ -453,7 +474,19 @@ impl ArmatureComponent {
                 return None;
             }
             let new_tick = *self.animation_tick.borrow() + delta_sec;
-            if new_tick > *self.animation_length.borrow() {
+            let length = *self.animation_length.borrow();
+            if self.renderware_actor_playback.get()
+                && !self.frame_driven
+                && *self.animation_looping.borrow()
+                && length > 0.
+                && new_tick >= length
+            {
+                self.rewind_pose();
+                self.root_bone.update(0.);
+                self.publish_detached_pose();
+                return Some(AnimationEventAdvance::LoopEnd(length));
+            }
+            if new_tick > length {
                 if *self.animation_looping.borrow() {
                     self.reset_animation_state();
                 } else {
@@ -506,14 +539,21 @@ impl ArmatureComponent {
             if !self.frame_driven {
                 self.root_bone.update(delta_sec);
                 self.publish_detached_pose();
-                return Some(delta_sec);
+                return Some(AnimationEventAdvance::Delta(delta_sec));
             }
         }
         None
     }
 
-    pub(crate) fn dispatch_events(&self, delta_sec: f32) {
-        self.event_manager.borrow_mut().tick(delta_sec);
+    pub(crate) fn dispatch_events(&self, advance: AnimationEventAdvance) {
+        let mut events = self.event_manager.borrow_mut();
+        match advance {
+            AnimationEventAdvance::Delta(delta) => events.tick(delta),
+            AnimationEventAdvance::LoopEnd(end) => {
+                events.tick_to(end);
+                events.reset();
+            }
+        }
     }
 }
 
@@ -526,8 +566,8 @@ impl IComponentImpl for ArmatureComponent {
     }
 
     fn on_updating(&self, delta_sec: f32) {
-        if let Some(delta_sec) = self.advance_scene_pose(delta_sec) {
-            self.dispatch_events(delta_sec);
+        if let Some(advance) = self.advance_scene_pose(delta_sec) {
+            self.dispatch_events(advance);
         }
     }
 }

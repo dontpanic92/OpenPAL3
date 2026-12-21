@@ -273,8 +273,8 @@ impl CoreEntity {
             .filter(|a| !a.is_frame_driven())
             .and_then(|a| a.advance_before_scene_pose(delta_sec));
         self.update_world_transform_root(&Transform::new());
-        if let (Some(armature), Some(delta)) = (armature, advanced) {
-            armature.dispatch_events(delta);
+        if let (Some(armature), Some(advance)) = (armature, advanced) {
+            armature.dispatch_events(advance);
         }
         drop(guard);
         if !self.mutations.is_iterating() {
@@ -306,7 +306,7 @@ impl CoreEntity {
         };
         // Skin meshes live on descendants. Publish the detached pose before
         // either they or the mirrored attachment frames consume it.
-        let animation_delta = armature.as_ref().and_then(|armature| {
+        let animation_advance = armature.as_ref().and_then(|armature| {
             armature
                 .inner::<ArmatureComponent>()
                 .advance_scene_pose(delta_sec)
@@ -320,10 +320,10 @@ impl CoreEntity {
                 if id == IArmatureComponent::uuid()
                     && let Some(armature) = &armature
                 {
-                    if let Some(animation_delta) = animation_delta {
+                    if let Some(advance) = animation_advance {
                         armature
                             .inner::<ArmatureComponent>()
-                            .dispatch_events(animation_delta);
+                            .dispatch_events(advance);
                     }
                 } else {
                     component.on_updating(delta_sec);

@@ -558,7 +558,7 @@ impl AssetLoader {
             .unwrap();
         armature
             .inner::<ArmatureComponent>()
-            .use_renderware_type_one();
+            .use_renderware_actor_playback();
 
         let controller =
             Pal4ActorAnimationController::create(actor_name.to_string(), self.clone(), armature);

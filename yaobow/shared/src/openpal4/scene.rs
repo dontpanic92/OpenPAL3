@@ -4207,6 +4207,7 @@ mod tests {
     #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
     fn shipped_actor_scene_ticks_match_native_hanim_poses() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::components::mesh::{armature::ArmatureComponent, event::AnimationEvent};
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
@@ -4242,6 +4243,11 @@ mod tests {
         for (actor, clip, index, samples) in fixtures {
             let entity = loader.load_actor(actor, actor, None).unwrap();
             let armature = object_armature(&entity).unwrap();
+            let controller = actor_animation_controller(&entity).unwrap();
+            let weapon = CoreEntity::create("loop marker witness".into(), true);
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .set_weapon_entities(vec![weapon.clone()]);
             let bone = armature.bones()[index].clone();
             let scene = CoreScene::create();
             scene.add_entity(entity);
@@ -4260,6 +4266,28 @@ mod tests {
                 armature.set_animation(loader.load_anm(actor, clip).unwrap(), Vec::new());
                 scene.update(f32::from_bits(time));
                 assert_eq!(matrix_sample(), expected, "{actor}/{clip}, t={time:08x}");
+            }
+            let length = armature.inner::<ArmatureComponent>().animation_length();
+            for overshoot in [0., 0.125] {
+                controller.play_animation(
+                    loader.load_anm(actor, clip).unwrap(),
+                    vec![
+                        AnimationEvent::new("wpshow".into(), 0.),
+                        AnimationEvent::new("wphide".into(), length),
+                        AnimationEvent::new("wpshow".into(), length + 0.0625),
+                    ],
+                    Pal4ActorAnimationConfig::Looping,
+                );
+                scene.update(length + overshoot);
+                assert_eq!(armature.inner::<ArmatureComponent>().animation_tick(), 0.);
+                assert_eq!(matrix_sample(), samples[0].1);
+                assert!(
+                    !weapon.visible(),
+                    "only markers through clip end fire on wrap"
+                );
+                scene.update(f32::from_bits(samples[1].0));
+                assert_eq!(matrix_sample(), samples[1].1);
+                assert!(weapon.visible(), "the start marker fires on the next tick");
             }
         }
     }

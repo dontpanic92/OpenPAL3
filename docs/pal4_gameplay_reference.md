@@ -13745,9 +13745,17 @@ and rigid scene props keep their existing sampler.
 Native wrapping depends on the caller: the actor loop branch
 evaluates the endpoint and then seeks to zero at equality or
 overshoot, whereas calling the underlying RenderWare add-time
-routine alone retains overshoot. This probe bypasses the actor's
-event callbacks; it does not establish their wrap ordering or
-verify rendering against a running original.
+routine alone retains overshoot. Running the actor's actual marker
+scan and reset in both dumps, with an observer substituted, fired
+eligible markers through clip end, reset their fired flags, and did
+not scan the new cycle until the following tick. Yaobow's continuous
+PAL4 actor loops now drop the overshoot, publish the zero-time pose,
+and dispatch markers through the outgoing endpoint before resetting
+their event clock. It retains the engine's pose-before-observer
+dispatch order. The scene regression uses weapon visibility markers
+to check equality, overshoot, and the next tick. Finite repeats,
+hold-end and transition blends are separate policies; live original
+rendering and observer side effects remain unverified.
 
 The generic model tick at `0x00609d41` resolves through vtable
 `0x0084c8c0` to `0x006668d0` in both dumps. Its direct branches
