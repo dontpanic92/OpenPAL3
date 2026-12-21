@@ -54,7 +54,9 @@ use crate::{
             Animation, AssetLoader, CatalogTextureResolver, CombatPickAtomic, read_catalog_model,
         },
         comdef::IPal4ActorAnimationController,
-        effect_particles::{eft_direction_length, normalize_eft_direction},
+        effect_particles::{
+            eft_length_from_squared, normalize_eft_direction, normalize_eft_direction_rounded,
+        },
         gameplay::EquipmentType,
         object_blend::Model as ClumpColorModel,
         random::{Pal4CrtRandom, next_effect_rand},
@@ -488,6 +490,16 @@ struct ItemProjectile {
 }
 
 impl ItemProjectile {
+    fn new(model: Option<(String, ComRc<IEntity>)>, path: Vec3) -> Self {
+        Self {
+            model,
+            velocity: Vec3::scalar_mul(600.0, &normalize_eft_direction_rounded(path)),
+            elapsed: 0.0,
+            duration: eft_length_from_squared(path.norm2()) * (1.0 / 600.0),
+            arrived: false,
+        }
+    }
+
     fn advance(&mut self, dt: f32) -> bool {
         if self.arrived {
             return false;
@@ -3431,8 +3443,6 @@ impl CombatPresentation {
             actor.active_model().0.transform().borrow().position()
         });
         let path = Vec3::sub(&destination, &source);
-        let distance = eft_direction_length(path);
-        let velocity = Vec3::scalar_mul(600.0, &normalize_eft_direction(path));
         let model = sim.gameplay.properties.get(&item).and_then(|property| {
             if property.model.is_empty() {
                 return None;
@@ -3471,7 +3481,7 @@ impl CombatPresentation {
                     Some(world_aabb_upper_y(&model.transform().borrow(), bounds))
                 })
                 .unwrap_or(0.0);
-            let launch_y = (f64::from(source.y) + f64::from(upper_y) * f64::from(0.6_f32)) as f32;
+            let launch_y = source.y + upper_y * 0.6;
             let position = Vec3::new(source.x, launch_y, source.z);
             entity.transform().borrow_mut().set_position(&position);
             self.scene.add_entity(entity.clone());
@@ -3480,13 +3490,7 @@ impl CombatPresentation {
         if let Some(playback) = self.timed_cast.as_mut()
             && let Some(ItemClock::Throw { flight, .. }) = playback.item_clock.as_mut()
         {
-            *flight = Some(ItemProjectile {
-                model,
-                velocity,
-                elapsed: 0.0,
-                duration: distance * (1.0 / 600.0),
-                arrived: false,
-            });
+            *flight = Some(ItemProjectile::new(model, path));
         }
         if let Some(active) = self
             .active_casts
@@ -7074,6 +7078,17 @@ mod tests {
             pulse.advance(f32::from_bits(0x3ca3_d6ba));
             assert_eq!(pulse.scale.to_bits(), scale);
         }
+    }
+
+    #[test]
+    fn thrown_item_launch_uses_runtime_precision_for_flight() {
+        let [x, y, z] = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
+        let flight = ItemProjectile::new(None, Vec3::new(x, y, z));
+        let velocity = flight.velocity;
+        assert_eq!(
+            [velocity.x, velocity.y, velocity.z, flight.duration].map(f32::to_bits),
+            [0x42d6_153a, 0x43f6_dc2d, 0xc3a1_ca8e, 0x3ca5_146b]
+        );
     }
 
     #[test]

@@ -113,13 +113,6 @@ pub(crate) fn sample_particle_position(
     }
 }
 
-fn eft_direction_sqrt(direction: Vec3, inverse: bool) -> f32 {
-    let squared = ((direction.x as f64 * direction.x as f64
-        + direction.y as f64 * direction.y as f64)
-        + direction.z as f64 * direction.z as f64) as f32;
-    eft_table_sqrt(squared, inverse)
-}
-
 fn eft_table_sqrt(squared: f32, inverse: bool) -> f32 {
     if squared == 0.0 {
         return 0.0;
@@ -149,16 +142,15 @@ fn eft_table_sqrt(squared: f32, inverse: bool) -> f32 {
     f32::from_bits(entry.wrapping_add((exponent >> 1) & 0x3fc00000))
 }
 
-pub(crate) fn eft_direction_length(direction: Vec3) -> f32 {
-    eft_direction_sqrt(direction, false)
-}
-
 pub(crate) fn eft_length_from_squared(squared: f32) -> f32 {
     eft_table_sqrt(squared, false)
 }
 
 pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
-    let inverse = eft_direction_sqrt(direction, true);
+    let squared = ((direction.x as f64 * direction.x as f64
+        + direction.y as f64 * direction.y as f64)
+        + direction.z as f64 * direction.z as f64) as f32;
+    let inverse = eft_table_sqrt(squared, true);
     Vec3::new(
         direction.x * inverse,
         direction.y * inverse,
@@ -1776,7 +1768,10 @@ mod tests {
             (Vec3::new(37.125, 14.75, -119.5), 0x42fc0000),
             (Vec3::new(1.0, 2.0, 3.0), 0x406f7751),
         ] {
-            assert_eq!(eft_direction_length(direction).to_bits(), expected);
+            assert_eq!(
+                eft_length_from_squared(direction.norm2()).to_bits(),
+                expected
+            );
         }
     }
 

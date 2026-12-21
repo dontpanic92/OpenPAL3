@@ -10918,7 +10918,12 @@ The role's alternate-model switch replaces that position owner at
 The launch uses RenderWare's table-based direction and length
 (`0x00694260`, `0x00694370`) for the difference between the actor
 positions. It multiplies the normalized direction by 600 and the length
-by the authored `1/600` float constant. With allocation substituted,
+by the authored `1/600` float constant. The runtime x87 mode rounds
+the launch-height product before addition and each squared term and sum
+before the table lookup. In both builds the path with component bits
+`[0x400a0cc1, 0x411f2f99, 0xc0d0a8e9]` yields velocity bits
+`[0x42d6153a, 0x43f6dc2d, 0xc3a1ca8e]` and duration `0x3ca5146b`,
+distinct from the wider CRT mode. With allocation substituted,
 both original initializers and lookup routines give a nominal 150-unit
 throw a duration of about 0.250022 seconds, not 0.25. The projectile advances
 linearly by velocity times delta and applies the item once when the
