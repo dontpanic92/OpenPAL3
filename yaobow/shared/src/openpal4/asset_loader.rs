@@ -63,6 +63,15 @@ fn eft_script_name(name: &str) -> Option<String> {
         .then_some(path)
 }
 
+fn effect_script_candidates(directory: &str, name: &str, extension: &str) -> [String; 4] {
+    [
+        format!("{directory}/{name}.{extension}"),
+        format!("{directory}/{}.{extension}", name.to_ascii_uppercase()),
+        format!("{directory}/{}.{extension}", name.to_ascii_lowercase()),
+        format!("{directory}/{name}.{}", extension.to_ascii_uppercase()),
+    ]
+}
+
 pub(super) fn read_catalog_model(
     vfs: &MiniFs,
     equipment: bool,
@@ -1281,20 +1290,21 @@ impl AssetLoader {
         Some(self.read_combat_effect_script(effect_name)?.decode())
     }
 
+    pub(super) fn has_model_hook_effect_candidate(&self, effect_name: &str) -> bool {
+        eft_script_name(effect_name).is_some_and(|name| {
+            ["/gamedata/effect/Effect/script", "/gamedata/effect/script"]
+                .into_iter()
+                .any(|directory| {
+                    self.vfs
+                        .try_open_files(&effect_script_candidates(directory, &name, "hef"))
+                        .is_ok()
+                })
+        })
+    }
+
     fn read_combat_effect_script(&self, effect_name: &str) -> Option<EftFile> {
         let name = eft_script_name(effect_name)?;
-        let candidates = [
-            format!("/gamedata/effect/Effect/script/{name}.eft"),
-            format!(
-                "/gamedata/effect/Effect/script/{}.eft",
-                name.to_ascii_uppercase()
-            ),
-            format!(
-                "/gamedata/effect/Effect/script/{}.eft",
-                name.to_ascii_lowercase()
-            ),
-            format!("/gamedata/effect/Effect/script/{name}.EFT"),
-        ];
+        let candidates = effect_script_candidates("/gamedata/effect/Effect/script", &name, "eft");
         let file = self.vfs.try_open_files(&candidates).ok()?;
         let mut bytes = Vec::new();
         if let Err(err) = BufReader::new(file).read_to_end(&mut bytes) {

@@ -2043,6 +2043,57 @@ impl Pal4Scene {
         self.play_script_effect(loader, name, repeats, position);
     }
 
+    fn object_script_effect_tag(owner: &ComRc<IEntity>) -> String {
+        format!("object-script:{:p}", owner.ptr_value())
+    }
+
+    pub(super) fn play_script_effect_with_object(
+        &self,
+        loader: &Rc<AssetLoader>,
+        name: &str,
+        repeats: i32,
+        object_name: &str,
+    ) {
+        let Some(owner) = self.get_object(object_name) else {
+            return;
+        };
+        let tag = Self::object_script_effect_tag(&owner);
+        self.drain_object_script_effect(&tag);
+        // A present HEF may claim the request before the position-only EFT fallback.
+        if loader.has_model_hook_effect_candidate(name) {
+            log::warn!(
+                "PAL4 model-hook HEF playback is not supported for {name:?} on {object_name:?}"
+            );
+            return;
+        }
+        let position = owner.transform().borrow().position();
+        let mut effects = self.field_effects.borrow_mut();
+        let effects = effects
+            .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+        if !effects.player.borrow_mut().play_tagged_script_effect(
+            &tag,
+            name,
+            repeats,
+            position,
+            &self.scene,
+            loader,
+        ) {
+            log::warn!("Could not play PAL4 field-object EFT {name:?} for {object_name:?}");
+        }
+    }
+
+    pub(super) fn stop_script_effect_with_object(&self, object_name: &str) {
+        if let Some(owner) = self.get_object(object_name) {
+            self.drain_object_script_effect(&Self::object_script_effect_tag(&owner));
+        }
+    }
+
+    fn drain_object_script_effect(&self, tag: &str) {
+        if let Some(group) = self.field_effects.borrow().as_ref() {
+            group.player.borrow_mut().drain_tag(tag);
+        }
+    }
+
     pub(super) fn select_fast_mode_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -2075,7 +2126,7 @@ impl Pal4Scene {
         let mut effects = self.field_effects.borrow_mut();
         let effects = effects
             .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
-        if !effects.player.borrow_mut().play_field_status_effect(
+        if !effects.player.borrow_mut().play_tagged_script_effect(
             super::repeat_touch::EFFECT_TAG,
             name,
             repeats,
@@ -4651,6 +4702,68 @@ mod tests {
         let root = effects.player.borrow().effect_root_frame("H_190").unwrap();
         let pos = Vec3::crossed_mat(&Vec3::new_zeros(), &root);
         assert_eq!([pos.x, pos.y, pos.z], [30., 40., 50.]);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn field_object_script_effect_snapshots_position_and_drains_only_its_owner() {
+        let loader = field_script_effect_fixture(&["H_190"]);
+        let scene = Pal4Scene::new_empty();
+        let first = CoreEntity::create("first".into(), true);
+        let other = CoreEntity::create("other".into(), true);
+        for owner in [&first, &other] {
+            add_test_object(&scene, owner.clone(), Mat44::new_identity());
+        }
+        scene.play_script_effect_with_object(&loader, "H_190", -1, "missing");
+        assert!(scene.field_effects.borrow().is_none());
+        first.set_position(1., 2., 3.);
+        first.update_world_transform(&Transform::new());
+        first.set_position(30., 40., 50.);
+        scene.play_script_effect_with_object(&loader, "H_190", -1, "first");
+        scene.play_script_effect_with_object(&loader, "H_190", -1, "other");
+        first.set_position(60., 70., 80.);
+        first.update_world_transform(&Transform::new());
+
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let first_tag = Pal4Scene::object_script_effect_tag(&first);
+        let other_tag = Pal4Scene::object_script_effect_tag(&other);
+        let root_position = |tag| {
+            let frame = effects.player.borrow().tag_root_frame(tag).unwrap();
+            let pos = Vec3::crossed_mat(&Vec3::new_zeros(), &frame);
+            [pos.x, pos.y, pos.z]
+        };
+        assert_eq!(root_position(&first_tag), [30., 40., 50.]);
+        scene.play_script_effect_with_object(&loader, "H_190", -1, "first");
+        assert_eq!(root_position(&first_tag), [60., 70., 80.]);
+        assert_eq!(effects.player.borrow().tag_root_frames(&first_tag).len(), 1);
+        assert_eq!(effects.player.borrow().active_count(), 3);
+        scene.stop_script_effect_with_object("first");
+        assert!(!effects.player.borrow().has_tag(&first_tag));
+        assert!(effects.player.borrow().has_tag(&other_tag));
+        assert_eq!(effects.player.borrow().active_count(), 3);
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn field_object_script_effect_does_not_bypass_a_matching_hef_candidate() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/script");
+        let mut files = mini_fs::RamFs::new();
+        files.touch(
+            "H_190.eft",
+            std::fs::read(directory.join("H_190.eft")).unwrap(),
+        );
+        files.touch("H_190.hef", Vec::new());
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false).mount("/gamedata/effect/Effect/script", files),
+        );
+        let scene = Pal4Scene::new_empty();
+        let owner = CoreEntity::create("owner".into(), true);
+        add_test_object(&scene, owner, Mat44::new_identity());
+        scene.play_script_effect_with_object(&loader, "H_190", -1, "owner");
+        assert!(scene.field_effects.borrow().is_none());
     }
 
     #[test]

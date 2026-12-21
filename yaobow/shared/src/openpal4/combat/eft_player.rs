@@ -1838,7 +1838,7 @@ impl EftCombatPlayer {
         )
     }
 
-    pub(in crate::openpal4) fn play_field_status_effect(
+    pub(in crate::openpal4) fn play_tagged_script_effect(
         &mut self,
         tag: &str,
         name: &str,

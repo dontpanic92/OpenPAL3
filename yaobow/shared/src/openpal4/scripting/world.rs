@@ -316,12 +316,30 @@ fn play_at_actor(
 }
 
 pub(super) fn effect_play_with_obj(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_file_str:i32,_effect_id:i32,_obj_file_str:i32);
+    as_params!(vm, file_str: i32, repeats: i32, obj_file_str: i32);
+    if let (Some(name), Some(object_name)) = (
+        get_str(vm, file_str as usize),
+        get_str(vm, obj_file_str as usize),
+    ) {
+        let context = vm.vm_context();
+        context.scene.borrow().play_script_effect_with_object(
+            &context.loader,
+            &name,
+            repeats,
+            &object_name,
+        );
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn effect_stop_with_obj(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_obj_file_str:i32);
+    as_params!(vm, obj_file_str: i32);
+    if let Some(object_name) = get_str(vm, obj_file_str as usize) {
+        vm.vm_context()
+            .scene
+            .borrow()
+            .stop_script_effect_with_object(&object_name);
+    }
     Pal4FunctionState::Completed
 }
 

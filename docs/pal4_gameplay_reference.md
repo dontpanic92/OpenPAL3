@@ -15113,8 +15113,15 @@ instructions, not searching literals; the same scan found 793 calls to
 `giArenaLoad`. To reproduce, run `cargo run -p csb_inspect -- --root
 "$HOME/data/PAL4" --callsys giEffectPlayWithOBJ` (or
 `--callsys giEffectStopWithOBJ`). This does not rule out other script
-builds or native callers. Yaobow's field-object script handlers remain
-unimplemented; this is not evidence of a shipped combat regression.
+builds or native callers. Yaobow implements the position-only EFT
+fallback for names without a HEF candidate. Each object owns one tagged
+root; replacement and explicit stop release that registration and drain
+its tail without touching other objects. Startup copies the object's
+current script position without parenting the root. The extracted
+corpus has 100 HEFs and 499 EFTs with no matching stems. If a HEF
+candidate exists, Yaobow warns rather than bypassing native HEF
+precedence. HEF registration, playback, and retirement remain open;
+this is not evidence of a shipped combat regression.
 
 ### Immediate field script EFT playback
 
