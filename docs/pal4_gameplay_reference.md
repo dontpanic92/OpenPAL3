@@ -13778,7 +13778,13 @@ individually. A matrix lookup on `L` (`0x00693690`) between the marks
 and drain updated matrices without dispatching callbacks or reordering
 the dirty roots. Reversing the independent root and shared-root marks
 then produced `B,A,L,G,R,X`. Only the object callbacks were substituted;
-the fixture does not establish how the DFF loader orders attachments.
+it does not exercise streaming or cloning. For the direct stream path,
+both builds read atomics in stream order (`0x006b6ea5..0x006b6ef6`).
+The atomic reader attaches each to its indexed frame at `0x006b6695`;
+the enclosing reader also inserts each at the head of the Clump's
+separate atomic list. These are independent lists. Model cloning or
+later frame rebinding must be traced separately before applying this
+order to the objects that reach Show.
 
 This distinction applies to stock models: all 21 multi-atomic Clumps
 in the extracted EFT DFFs share one streamed frame root. In `H_213`,
@@ -13786,6 +13792,12 @@ the `MX` object uses `HY/hudie/hudie`, whose eight atomics all attach
 to the same frame and whose only directly bound task is an indefinite
 Show. Its finite local sphere centers are distinct, so it is a
 shared-frame fixture, not evidence of an equal-distance draw.
+`H_070` (`HY/hd/hd`) and `H_008` (`HY/hd2/hd2`) are stronger tie
+candidates: the first two streamed atomics in each use distinct
+sibling frames but produce identical centers when composing the
+authored frame transforms and target-zero spheres offline. This does
+not yet establish bitwise equality after the original model and
+camera transforms, or that both atomics enter the same visible leaf.
 
 Transform callbacks and per-frame entity publication are not
 interchangeable. The native Position, Rotate and Scale adapters
