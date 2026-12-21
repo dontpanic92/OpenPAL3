@@ -8,6 +8,33 @@ use super::formulas::DamageActorView;
 
 pub type CombatantId = u32;
 
+pub(super) const ADDITIONAL_ATTACK_KEYS: [&str; 6] = [
+    "CA_ATTACK_PHYSICAL_ADDITIONAL",
+    "CA_ATTACK_WATER_ADDITIONAL",
+    "CA_ATTACK_FIRE_ADDITIONAL",
+    "CA_ATTACK_THUNDER_ADDITIONAL",
+    "CA_ATTACK_AIR_ADDITIONAL",
+    "CA_ATTACK_EARTH_ADDITIONAL",
+];
+pub(super) const REFLECT_KEYS: [&str; 6] = [
+    "CA_ATTACK_PHYSICAL_REACT",
+    "CA_ATTACK_WATER_REACT",
+    "CA_ATTACK_FIRE_REACT",
+    "CA_ATTACK_THUNDER_REACT",
+    "CA_ATTACK_AIR_REACT",
+    "CA_ATTACK_EARTH_REACT",
+];
+pub(super) const PAY_FOR_SPARE_KEY: &str = "EAST_47";
+
+fn physical_reflect_bonus(pay_for_spare: i32) -> f32 {
+    match pay_for_spare {
+        3 => 0.05,
+        4 => 0.10,
+        5 => 0.20,
+        _ => 0.0,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CombatSide {
     Player,
@@ -70,6 +97,17 @@ pub struct StatOp {
     pub(super) key: &'static str,
     pub(super) amount: f32,
     pub(super) mode: StatOpMode,
+}
+
+impl StatOp {
+    fn write_value(&self, current: f32, before: f32, source: f32) -> f32 {
+        match self.mode {
+            StatOpMode::Add => current + self.amount,
+            StatOpMode::EffectiveRatio => current + before * self.amount,
+            StatOpMode::Set => self.amount,
+            StatOpMode::SourceRatio => current + source * self.amount,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -512,26 +550,23 @@ impl Combatant {
         read: impl Fn(T) -> f32,
         write: impl Fn(f32) -> T,
     ) -> T {
-        // The native rebuild walks everlasting rows, then timed rows, preserving order within each.
-        for everlasting in [true, false] {
-            for status in self
-                .statuses
-                .iter()
-                .filter(|s| (s.remaining_turns < 0) == everlasting)
-            {
-                let before = read(current);
-                for op in status.stat_ops.iter().flatten().filter(|op| op.key == key) {
-                    // Ratios take the row-entry value; each write rounds separately to its field type.
-                    current = write(match op.mode {
-                        StatOpMode::Add => read(current) + op.amount,
-                        StatOpMode::EffectiveRatio => read(current) + before * op.amount,
-                        StatOpMode::Set => op.amount,
-                        StatOpMode::SourceRatio => read(current) + source * op.amount,
-                    });
-                }
+        for status in self.stat_rebuild_rows() {
+            let before = read(current);
+            for op in status.stat_ops.iter().flatten().filter(|op| op.key == key) {
+                // Ratios take the row-entry value; each write rounds separately to its field type.
+                current = write(op.write_value(read(current), before, source));
             }
         }
         current
+    }
+
+    fn stat_rebuild_rows(&self) -> impl Iterator<Item = &ActiveStatus> {
+        // The native rebuild walks everlasting rows, then timed rows, preserving order within each.
+        [true, false].into_iter().flat_map(|everlasting| {
+            self.statuses
+                .iter()
+                .filter(move |s| (s.remaining_turns < 0) == everlasting)
+        })
     }
 
     /// HP recovery multiplier (`cbActor::vtable[+0x28](2)`): defaults to `1.0`,
@@ -570,7 +605,7 @@ impl Combatant {
     }
 
     pub fn effective_add_phys(&self) -> i32 {
-        self.stats.add_phys + self.status_delta("CA_ATTACK_PHYSICAL_ADDITIONAL").round() as i32
+        self.replay_attack_stats().0[0]
     }
 
     pub fn effective_ai_type(&self) -> i32 {
@@ -602,14 +637,8 @@ impl Combatant {
     }
 
     pub fn effective_add_elem(&self) -> [i32; 5] {
-        const KEYS: [&str; 5] = [
-            "CA_ATTACK_WATER_ADDITIONAL",
-            "CA_ATTACK_FIRE_ADDITIONAL",
-            "CA_ATTACK_THUNDER_ADDITIONAL",
-            "CA_ATTACK_AIR_ADDITIONAL",
-            "CA_ATTACK_EARTH_ADDITIONAL",
-        ];
-        std::array::from_fn(|i| self.stats.add_elem[i] + self.status_delta(KEYS[i]).round() as i32)
+        let [_, elements @ ..] = self.replay_attack_stats().0;
+        elements
     }
 
     pub fn effective_extract(&self) -> [f32; 6] {
@@ -625,33 +654,66 @@ impl Combatant {
     }
 
     pub fn effective_react(&self) -> [f32; 6] {
-        const KEYS: [&str; 6] = [
-            "CA_ATTACK_PHYSICAL_REACT",
-            "CA_ATTACK_WATER_REACT",
-            "CA_ATTACK_FIRE_REACT",
-            "CA_ATTACK_THUNDER_REACT",
-            "CA_ATTACK_AIR_REACT",
-            "CA_ATTACK_EARTH_REACT",
+        self.replay_attack_stats().1
+    }
+
+    pub(super) fn effective_pay_for_spare(&self) -> i32 {
+        self.replay_attack_stats().2
+    }
+
+    fn replay_attack_stats(&self) -> ([i32; 6], [f32; 6], i32) {
+        let base_additional = [
+            self.stats.add_phys,
+            self.stats.add_elem[0],
+            self.stats.add_elem[1],
+            self.stats.add_elem[2],
+            self.stats.add_elem[3],
+            self.stats.add_elem[4],
         ];
-        // Category 8 (`0x2f` = `EAST_47`) decorators (`pal4_dump.exe` `0x0056d441..0x0056e050`):
-        // val 3 (`0x56dfd0`) -> +0.05, val 4 (`0x56e000`) -> +0.10, val 5 (`0x56e030`) -> +0.20
-        // added to `react[0]` (physical reflect).
-        let east47_val = self
-            .statuses
-            .iter()
-            .rev()
-            .find_map(|s| s.stat_deltas.get("EAST_47").copied())
-            .unwrap_or(self.stats.pay_for_spare) as i32;
-        let east47_phys_react_bonus = match east47_val {
-            3 => 0.05,
-            4 => 0.10,
-            5 => 0.20,
-            _ => 0.0,
-        };
-        std::array::from_fn(|i| {
-            let bonus = if i == 0 { east47_phys_react_bonus } else { 0.0 };
-            (self.stats.react[i] + self.status_delta(KEYS[i]) + bonus).max(0.0)
-        })
+        let mut additional = std::array::from_fn(|i| {
+            base_additional[i] + self.status_delta(ADDITIONAL_ATTACK_KEYS[i]).round() as i32
+        });
+        let mut reflect =
+            std::array::from_fn(|i| self.stats.react[i] + self.status_delta(REFLECT_KEYS[i]));
+        let mut pay_for_spare = self.stats.pay_for_spare as i32;
+        // Rebuild starts with a fresh base decorator, even if the raw category value is nonzero.
+        let mut bonus = 0.0;
+        for row in self.stat_rebuild_rows() {
+            let before_additional = additional;
+            let before_reflect = reflect;
+            if let Some(&legacy_value) = row.stat_deltas.get(PAY_FOR_SPARE_KEY) {
+                pay_for_spare = legacy_value as i32;
+                bonus = physical_reflect_bonus(pay_for_spare);
+            }
+            for op in row.stat_ops.iter().flatten() {
+                if op.key == PAY_FOR_SPARE_KEY {
+                    let requested = op.amount as i32;
+                    if (0..=5).contains(&requested) {
+                        pay_for_spare = requested;
+                    }
+                    bonus = physical_reflect_bonus(pay_for_spare);
+                } else if let Some(lane) =
+                    ADDITIONAL_ATTACK_KEYS.iter().position(|&key| key == op.key)
+                {
+                    additional[lane] = op.write_value(
+                        additional[lane] as f32,
+                        before_additional[lane] as f32,
+                        base_additional[lane] as f32,
+                    ) as i32;
+                } else if let Some(lane) = REFLECT_KEYS.iter().position(|&key| key == op.key) {
+                    // 9100 rounds the decorated getter before adding the delta, unlike the direct add helper.
+                    let decorated = reflect[lane] + if lane == 0 { bonus } else { 0.0 };
+                    let requested =
+                        op.write_value(decorated, before_reflect[lane], self.stats.react[lane]);
+                    // The battle setter compares against the live integer attack lane, not Reflect.
+                    if requested != additional[lane] as f32 {
+                        reflect[lane] = requested;
+                    }
+                }
+            }
+        }
+        reflect[0] += bonus;
+        (additional, reflect.map(|rate| rate.max(0.0)), pay_for_spare)
     }
 
     pub fn race_atk_mult_against(&self, target_race: i32) -> f32 {
@@ -681,15 +743,16 @@ impl Combatant {
     }
 
     pub fn damage_view(&self, race_atk_mult: f32) -> DamageActorView {
+        let ([add_phys, add_elem @ ..], react, _) = self.replay_attack_stats();
         DamageActorView {
             physical: self.effective_physical(),
             toughness: self.effective_toughness(),
             will: self.effective_will(),
             efe: self.effective_efe(),
-            add_phys: self.effective_add_phys(),
-            add_elem: self.effective_add_elem(),
+            add_phys,
+            add_elem,
             extract: self.effective_extract(),
-            react: self.effective_react(),
+            react,
             phys_atk_mult: self.phys_atk_mult(),
             magic_atk_mult: self.magic_atk_mult(),
             race_atk_mult,

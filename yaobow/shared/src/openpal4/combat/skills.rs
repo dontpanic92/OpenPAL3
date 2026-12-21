@@ -9,8 +9,8 @@ use super::battle::BattleSimulation;
 use super::catalog::PrizeCategory;
 use super::formulas::{magic_damage, skill_physical_damage};
 use super::state::{
-    ActiveStatus, BattleOutcome, BattlePhase, CombatEvent, CombatSide, Combatant, CombatantId,
-    StatOp, StatOpMode, StatusKind,
+    ADDITIONAL_ATTACK_KEYS, ActiveStatus, BattleOutcome, BattlePhase, CombatEvent, CombatSide,
+    Combatant, CombatantId, PAY_FOR_SPARE_KEY, REFLECT_KEYS, StatOp, StatOpMode, StatusKind,
 };
 
 /// Exact `Skill.TRIGER` (`ESTT_*`) enum from `pal4_dump.exe` (`0x0050e8f0..0x0050ec63`).
@@ -1440,7 +1440,8 @@ pub(super) fn status_expired(target: CombatantId, status: &ActiveStatus) -> Comb
 /// (poison/status/mortal immunities, codes `58..=68` and `77`).
 fn read_combatant_attr(target: &Combatant, attr_id: i32) -> f32 {
     match attr_id {
-        39..=47 => {
+        47 => target.effective_pay_for_spare() as f32,
+        39..=46 => {
             let key = format!("EAST_{attr_id}");
             target
                 .statuses
@@ -1650,11 +1651,16 @@ fn phase_one_stat_op(code: i32, amount: f32, mode: i32) -> Option<StatOp> {
         18 => "CA_FEND_OFF",
         19 => "CA_ADDITIONAL_HITTING",
         20 => "CA_ATTACK_PHYSICAL_EXTRACT",
+        21 => ADDITIONAL_ATTACK_KEYS[0],
+        22 => REFLECT_KEYS[0],
+        23..=27 => ADDITIONAL_ATTACK_KEYS[(code - 22) as usize],
         28 => "CA_ATTACK_WATER_EXTRACT",
         29 => "CA_ATTACK_FIRE_EXTRACT",
         30 => "CA_ATTACK_THUNDER_EXTRACT",
         31 => "CA_ATTACK_AIR_EXTRACT",
         32 => "CA_ATTACK_EARTH_EXTRACT",
+        33..=37 => REFLECT_KEYS[(code - 32) as usize],
+        47 if mode == 2 => PAY_FOR_SPARE_KEY,
         _ => return None,
     };
     let mode = match mode {
@@ -2375,6 +2381,75 @@ mod tests {
             (player.stats.physical, player.hp, player.mp, player.rage),
             (113, 451, 97, 71)
         );
+    }
+
+    #[test]
+    fn phase_one_reflect_uses_live_attack_lane_and_decorator() {
+        let mut gp = GameplayCatalog::default();
+        for (id, duration, params) in [
+            (1, -1, [24.0, 1.0, 2.0, 34.0, 1.0, 2.0]),
+            (2, -1, [34.0, 1.0, 2.0, 24.0, 1.0, 2.0]),
+            (3, -1, [24.0, 1.0, 2.0, 33.0, 1.0, 2.0]),
+            (4, -1, [22.0, 0.0, 2.0, 0.0, 0.0, 0.0]),
+            (5, -1, [47.0, 4.0, 2.0, 0.0, 0.0, 0.0]),
+            (6, -1, [22.0, 0.5, 1.0, 0.0, 0.0, 0.0]),
+            (7, 3, [22.0, 0.05, 0.0, 47.0, 0.0, 2.0]),
+            (8, 3, [47.0, 4.0, 2.0, 22.0, 0.5, 2.0]),
+        ] {
+            let mut parameters = [0.0; 9];
+            parameters[0] = 1.0;
+            parameters[3..].copy_from_slice(&params);
+            gp.skills.insert(
+                id,
+                SkillDefinition {
+                    kind: 1,
+                    function: 9100,
+                    trigger: ESTT_EVER_LASTING,
+                    duration,
+                    parameters,
+                    attached: 0,
+                    mutex: 0,
+                    status: 0,
+                },
+            );
+        }
+        let mut actor = make_unit(0, CombatSide::Player, 451);
+        actor.stats.react = [0.2, 0.3, 0.3, 0.0, 0.0, 0.0];
+        actor.stats.extract[1] = 1.0;
+        // Raw field state alone does not install a battle decorator during rebuild.
+        actor.stats.pay_for_spare = 4.0;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![actor, make_unit(1, CombatSide::Enemy, 500)],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        for (rows, expected) in [
+            (&[1][..], [0.2, 0.3, 0.3]),
+            (&[2][..], [0.2, 0.3, 1.0]),
+            (&[3][..], [0.2, 1.0, 0.3]),
+            (&[4][..], [0.2, 0.3, 0.3]),
+            (&[5, 6][..], [0.5, 0.3, 0.3]),
+            (&[6, 5][..], [0.4, 0.3, 0.3]),
+            (&[7, 5][..], [f32::from_bits(0x3eb3_3334), 0.3, 0.3]),
+            (&[8][..], [0.6, 0.3, 0.3]),
+        ] {
+            for &id in rows {
+                execute_skill_chain(&mut sim, 0, id, None, 0.0, &[0], &mut events, 0);
+            }
+            let actor = sim.combatant_mut(0).unwrap();
+            let view = actor.damage_view(1.0);
+            assert_eq!(view.react[..3], expected, "rows {rows:?}");
+            assert_eq!(view.add_elem[1], i32::from(rows[0] <= 3));
+            if rows == [5, 6] {
+                assert_eq!(read_combatant_attr(actor, 47), 4.0);
+                remove_statuses(actor, &mut events, |s| s.skill_id == 5);
+                assert_eq!(actor.effective_react()[0], 0.3);
+            }
+            remove_statuses(actor, &mut events, |_| true);
+            assert_eq!(actor.effective_react()[0], 0.2);
+        }
     }
 
     #[test]

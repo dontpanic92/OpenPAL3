@@ -402,13 +402,28 @@ critical rate survived storage; HP, MP and rage were unchanged.
 Yaobow applies this ordered replay to critical, dodge, hit and the
 six extract rates for modes 0, 1 and 2. The shipped rate rows inspected
 use add or set in phase one; source-relative rates and other callbacks
-are not added here. Reflect is not an ordinary rate write: its battle
-setter (`0x0056b5f0` / `0x0056c440`) skips a write when the requested
-binary32 value equals the corresponding integer additional-attack stat
-converted to binary32. Both dumps retain nonzero physical reflect on a
-set-to-zero with zero additional physical attack; the plain field actor
-does not. Reflect remains on the existing path until its cross-stat
-ordering and state-decorator interactions are modeled together.
+are not added here.
+
+Yaobow also replays phase-one Reflect and additional attack together.
+The battle Reflect setter (`0x0056b5f0` / `0x0056c440`) skips a write when
+its binary32 request equals the live, same-lane integer additional attack
+converted to binary32. A preceding attack write in the same row can
+therefore suppress the Reflect write. Other lanes and extract rates
+do not participate. Both supplied dumps reproduced the six-lane guard on
+battle roles and monsters; the plain field setter writes unconditionally.
+
+Battle rebuild starts with the base decorator. An absolute `EAST_47`
+write (`0x0052ee70`) installs, replaces or clears its category-8 wrapper
+at that point in the row order, including when the raw field value was
+already equal to the request. Values 3, 4 and 5 add 0.05, 0.10 and 0.20
+to the physical Reflect getter only. For a relative `9100` operand, the
+delta comes from the raw rate at row entry, but the additive write reads
+the current decorated rate. The getter visitor spills to binary32 before
+the addition (`0x005ecfc0`), unlike direct actor add (`0x0056c060`):
+with raw 0.2, bonus 0.1 and delta 0.05, the two paths store
+`0x3eb33334` and `0x3eb33333` respectively. Absolute Reflect writes skip
+the getter step. This models deterministic phase-one rows, not new field
+status storage or changes to Reflect damage consumption.
 
 On the field-return path, `0x005756b0` calls the battle role manager's
 write-back loop (`0x0053abb0`) before continuing battle teardown. Ordinary

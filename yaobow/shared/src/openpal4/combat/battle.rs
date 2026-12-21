@@ -7150,6 +7150,8 @@ mod tests {
             "Caster takes no Magic reflect from Mirror"
         );
 
+        use super::super::state::{PAY_FOR_SPARE_KEY, StatOp, StatOpMode};
+
         // 4) Category 8 (EAST_47) decorators (0x56d441..0x56e050):
         //    val 1/2 -> +0.00, val 3 -> +0.05, val 4 -> +0.10, val 5 -> +0.20 on react[0] only.
         for (val, expected_bonus) in [
@@ -7160,8 +7162,19 @@ mod tests {
             (5.0, 0.20),
         ] {
             let c = sim.combatant_mut(1).unwrap();
-            c.stats.pay_for_spare = val;
+            c.statuses.push(ActiveStatus {
+                stat_ops: [
+                    Some(StatOp {
+                        key: PAY_FOR_SPARE_KEY,
+                        amount: val,
+                        mode: StatOpMode::Set,
+                    }),
+                    None,
+                ],
+                ..Default::default()
+            });
             let react = c.effective_react();
+            c.statuses.pop();
             assert!((react[0] - expected_bonus).abs() < 1e-6);
             assert!((react[1] - 0.0).abs() < 1e-6);
         }
