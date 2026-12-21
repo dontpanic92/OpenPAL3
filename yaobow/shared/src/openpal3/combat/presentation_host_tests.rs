@@ -9038,6 +9038,22 @@ fn shipped_combined_skill_502_presents_with_dying_partner() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_skill_502_presents_with_speed_up() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        502,
+        0,
+        [101, 102, 0, 0, 0],
+        "z08",
+        969,
+        6.5,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_skill_503_presents_and_heals_all_allies() {
     verify_shipped_combined_presentation(
@@ -9196,7 +9212,9 @@ fn verify_shipped_combined_presentation(
         .find(|rule| rule.id == move_id)
         .unwrap();
     let single_enemy = rule.target_mode == 2;
-    let pal3a_501 = game == crate::GameType::PAL3A && move_id == 501;
+    let pal3a = game == crate::GameType::PAL3A;
+    let pal3a_501 = pal3a && move_id == 501;
+    let pal3a_502 = pal3a && move_id == 502;
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9205,7 +9223,11 @@ fn verify_shipped_combined_presentation(
     } else if move_id == 501 {
         assert_eq!((rule.action, rule.target_mode), (4102, 3));
     }
-    if move_id == 502 {
+    if pal3a_502 {
+        assert_eq!((rule.action, rule.target_mode), (4101, 2));
+        assert_eq!(rule.formations, [2, 1, 0, 0]);
+        assert_eq!(rule.weapons, [2, 3, 0, 0]);
+    } else if move_id == 502 {
         assert_eq!((rule.action, rule.target_mode), (4101, 3));
     }
     if move_id == 503 {
@@ -9254,6 +9276,9 @@ fn verify_shipped_combined_presentation(
     enemy5.formation = 1;
     let mut enemy10 = enemy5.clone();
     enemy10.formation = 6;
+    if pal3a_502 {
+        enemy10.is_boss = true;
+    }
     if move_id == 510 {
         // The self-targeted spell must redirect to the boss, not the higher-HP enemy.
         enemy5.is_boss = true;
@@ -9284,7 +9309,9 @@ fn verify_shipped_combined_presentation(
                         let modifier = (selector - 5) as usize;
                         assert!(actor.stat_modifiers.set(modifier, true, false));
                     }
-                    11 if move_id == 506 => assert!(actor.stat_modifiers.set(6, true, false)),
+                    11 if move_id == 506 || pal3a_502 => {
+                        assert!(actor.stat_modifiers.set(6, true, false));
+                    }
                     11 => actor.stat_modifiers.active[6] = true,
                     13 => assert!(actor.set_hold_condition(true)),
                     14 => actor.magic_sealed = true,
@@ -9329,7 +9356,7 @@ fn verify_shipped_combined_presentation(
         .with_combined_actions(&data)
         .with_party_magic(magic);
     battle.set_game(game);
-    if pal3a_501 || matches!(move_id, 502 | 507) {
+    if pal3a_501 || (!pal3a && matches!(move_id, 502 | 507)) {
         let expected = if move_id == 507 { &[1, 2, 4][..] } else { &[2] };
         assert_eq!(dying_partners, expected);
         assert_eq!(
@@ -9345,6 +9372,7 @@ fn verify_shipped_combined_presentation(
         );
     }
     let required_modifiers: &[(usize, usize)] = match move_id {
+        502 if pal3a_502 => &[(1, 6)],
         504 => &[(1, 0), (2, 2)],
         506 => &[(0, 6), (2, 6)],
         509 => &[(4, 0), (3, 2), (1, 4)],
@@ -9561,10 +9589,10 @@ fn verify_shipped_combined_presentation(
     let mut draws = QuadSink::default();
     for _ in 0..1800 {
         let _ = host.advance(1. / 60.).unwrap();
-        if spell_combo || pal3a_501 {
+        if spell_combo || pal3a_501 || pal3a_502 {
             assert!(
                 host.casts[source].is_none(),
-                "{path}: ordinary spell started"
+                "{path}: ordinary cast started"
             );
         }
         for (slot, saw) in saw_pose
@@ -9590,8 +9618,9 @@ fn verify_shipped_combined_presentation(
                     if move_id == 510 {
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
-                    if pal3a_501 {
-                        assert_eq!(impact.plan.participants, [0, 2], "{path}");
+                    if pal3a_501 || pal3a_502 {
+                        let partner = if pal3a_501 { 2 } else { 1 };
+                        assert_eq!(impact.plan.participants, [0, partner], "{path}");
                     }
                     impact.at
                 });
@@ -9654,7 +9683,7 @@ fn verify_shipped_combined_presentation(
                         } else {
                             assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
                         }
-                        if pal3a_501 {
+                        if pal3a_501 || pal3a_502 {
                             assert!(
                                 after.qi < before.qi && after.mp < before.mp,
                                 "{path}: slot {slot} did not lose both Qi and MP"
