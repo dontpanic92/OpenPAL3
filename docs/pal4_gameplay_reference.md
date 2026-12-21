@@ -15109,12 +15109,32 @@ then `Z01` idle, but only when neither is already selected
 (`0x005d47cb`–`0x005d4816`, `0x005d5214`–`0x005d525f`).
 Yaobow keeps the current idle clock on explicit show and repeat fade-in.
 
-`giPetShow` writes the requested visibility on the dedicated pet and
-removes it through `0x0051c270`, which drains its hand slots at
-`0x0051c2af` before any reinsertion. Its two shipped calls are
-`M09::func3001` and `Q06::func3004`. This does not establish a pet
-hand-effect attachment path in shipped scripts; the pet visibility
-command itself remains unimplemented in Yaobow.
+In both examined executables `giPetShow` converts the low argument
+byte to a request flag on the dedicated pet singleton (`+0x654`),
+calls removal (`0x0051c270`), then resets the old model through the pet
+vtable. Removal requires a live scene and model and drains the pet's
+hand slots at `0x0051c2af`. A show request builds actor `PAL4Pet` from
+model `339` and inserts it only for leader slot 0
+(`0x005d7b22`–`0x005d7b6a`). The follow binding (`0x0043da50`) starts
+from the leader's rotation and position with the pet's own `+0xdc`
+value doubled as a Y offset; it is not a permanent skeleton socket.
+The owner's on-frame callback (`0x0043d820`) checks both requested
+visibility and scene registration before updating, and delegates
+normal following to `0x0043db80` when `+0x660` is zero.
+That branch requires a registered leader, compares horizontal
+distance to leader `+0xec`, and retains idle `C01` at or inside the
+threshold. Outside it, the pet moves toward the elevated target with
+speed `20 * (distance - threshold)`, clamped to at least 1 and to a
+mode cap of 80, 169, or 249 units per second; it selects `C02`
+without restarting it on consecutive follow frames. This does not
+describe the separate authored movement branch used when `+0x660`
+is nonzero.
+
+The two shipped calls are show in `M09::func3001` (bytecode `0x5854`)
+and hide in `Q06::func3004` (`0x5f32`). Model `339` has bottom and
+chest hooks, but no named hand hooks; no shipped script hand attachment
+to the pet has been established. The pet visibility and follow
+lifecycle remains unimplemented in Yaobow.
 
 ### Authored field GOB effect coverage
 
