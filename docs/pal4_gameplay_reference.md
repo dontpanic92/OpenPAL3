@@ -13818,7 +13818,23 @@ camera at the origin, the scalar back end returned center `(0,1,1)`
 and key `2`; both Windows SSE back ends returned `(2,1,1)` and key `6`
 in both originals. Clump admission and sorting now share that Windows
 accumulation order with particle transforms. This affects the center
-and distance key, not the queue's tie history. For positive normal
+and distance key, not the queue's tie history. Frame composition is
+separate: `0x0069aac0` dispatches to the affine callback installed at
+Windows startup (`0x008412a0`). It sums the three axis products in
+X/Y/Z order before adding the parent translation, not in the SSE
+point-transform order. Both originals' dirty drains matched Yaobow's
+matrix multiplication order bit for bit across 101 frames from `hd`,
+`hd2`, `hudie`, `XH` and `OM03`, using the streamed child matrices and a
+controlled nonidentity root. A cancellation control also matched.
+The wrapper copies the other matrix when either operand has the
+identity flag (`0x20000`); otherwise its result flags are the bitwise
+intersection. These probes do not justify changing generic matrix math.
+
+The native sphere getter copies the model radius unchanged if the frame
+matrix's low two flags are both set. Yaobow derives the radius from the
+basis lengths without those flags; matching that branch requires the
+flags produced by the actual stream and playback paths, not a tolerance
+on the basis lengths. For positive normal
 squared lengths that round to a finite value, adding `0x800` to the input's float
 bits and clearing the low 12 bits before taking the square root
 reproduces the native table (`0x006943e0`). Emulation in both dumps
@@ -13826,7 +13842,6 @@ matched the rounded-input result on 4,113 samples including exponent
 rollovers. The frustum regression checks tangency and the next float
 outside it for scales that round in either direction. Yaobow uses
 the loaded DFF sphere and does not apply the optional morph update.
-The unpacked corpus has 724 atomics across 51 Clump DFFs, all with
 Ordinary meshes keep their AABB culling. Yaobow does not reconstruct the
 original sector ties, and the instruction probes do not identify their
 enqueue order for a shipped scene. Live mixed field/battle ordering
