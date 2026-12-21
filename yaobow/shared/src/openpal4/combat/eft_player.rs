@@ -5720,13 +5720,22 @@ impl PointParticleFacing {
         }
     }
 
-    fn axes(self, center: Vec3, size: [f32; 2], spin: f32) -> (Vec3, Vec3) {
-        let target = match self {
-            Self::Emitter { origin, .. } => origin,
-            Self::Camera(pos) => pos,
+    fn axes(self, center: Vec3, size: [f32; 2], spin: f32, camera_up: Vec3) -> (Vec3, Vec3) {
+        let (target, up_axis) = match self {
+            Self::Emitter { origin, .. } => (origin, Vec3::UP),
+            Self::Camera(eye) => (eye, camera_up),
         };
-        let forward = Vec3::normalized(&Vec3::sub(&target, &center));
-        let right = Vec3::normalized(&Vec3::cross(&Vec3::UP, &forward));
+        let normalize = normalize_eft_direction_rounded;
+        let forward = normalize(Vec3::sub(&target, &center));
+        let right = normalize(Vec3::cross(&up_axis, &forward));
+        let up = normalize(Vec3::cross(&forward, &right));
+        // Non-strip point nodes are detached. Their frame conversion is identity,
+        // but the draw adapters still normalize the axes (forward twice more).
+        let (right, up, forward) = (
+            normalize(right),
+            normalize(up),
+            normalize(normalize(forward)),
+        );
         let (sin, cos) = spin.to_radians().sin_cos();
         match self {
             // 0x642630: scale, spin around Z, then lay the quad into XZ only for FacePoint.
@@ -5734,7 +5743,7 @@ impl PointParticleFacing {
                 let up = if face_point {
                     Vec3::scalar_mul(-1.0, &forward)
                 } else {
-                    Vec3::normalized(&Vec3::cross(&forward, &right))
+                    up
                 };
                 (
                     Vec3::scalar_mul(
@@ -5748,16 +5757,13 @@ impl PointParticleFacing {
                 )
             }
             // 0x641fe0: lay the quad into XZ before spinning and scaling.
-            Self::Camera(_) => {
-                let up = Vec3::normalized(&Vec3::cross(&forward, &right));
-                (
-                    Vec3::add(
-                        &Vec3::scalar_mul(cos * size[0], &right),
-                        &Vec3::scalar_mul(sin * size[1], &up),
-                    ),
-                    Vec3::scalar_mul(-1.0, &forward),
-                )
-            }
+            Self::Camera(_) => (
+                Vec3::add(
+                    &Vec3::scalar_mul(cos * size[0], &right),
+                    &Vec3::scalar_mul(sin * size[1], &up),
+                ),
+                Vec3::scalar_mul(-1.0, &forward),
+            ),
         }
     }
 }
@@ -5790,7 +5796,7 @@ fn update_particle_quad_mesh(
             let rgba = particle_rgba(p, alpha_auto_gradual);
             let center = particle_world_position(p, render_frame);
             let (right, up, [half_w, half_h]) = if let Some(facing) = facing {
-                let (right, up) = facing.axes(center, size, p.rot2d);
+                let (right, up) = facing.axes(center, size, p.rot2d, cam_up);
                 (right, up, [0.5, 0.5])
             } else {
                 let (sin, cos) = p.rot2d.sin_cos();
@@ -19605,36 +19611,32 @@ mod tests {
 
     #[test]
     fn eft_point_particles_publish_distinct_native_corner_transforms() {
-        let center = Vec3::new(2.0, 1.0, 0.0);
-        for (billboard, face_point, offsets) in [
+        let center = Vec3::new_zeros();
+        let [x, y, z] = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
+        let origin = Vec3::new(x, y, z);
+        for (billboard, face_point, basis) in [
             (
                 false,
                 true,
                 [
-                    [-1.632017, -0.620784, -0.671676],
-                    [1.820161, 0.338567, -0.269045],
-                    [-1.820161, -0.338567, 0.269045],
-                    [1.632017, 0.620784, 0.671676],
+                    [0xc01c_3b19, 0xbe08_edc0, 0xbf81_7a73],
+                    [0xbe36_b4d5, 0xbf52_adfc, 0x3f0a_1425],
                 ],
             ),
             (
                 true,
                 true,
                 [
-                    [-0.908887, 0.089316, 2.041065],
-                    [-0.693027, -1.244017, -1.723988],
-                    [0.693027, 1.244017, 1.723988],
-                    [0.908887, -0.089316, -2.041065],
+                    [0xbfe9_566e, 0xbf52_adfc, 0xbb98_1580],
+                    [0x3fa3_f312, 0xc036_7433, 0x401f_c854],
                 ],
             ),
             (
                 true,
                 false,
                 [
-                    [-0.918316, -0.099859, 2.036350],
-                    [-0.561693, 1.390853, -1.658321],
-                    [0.561693, -1.390853, 1.658321],
-                    [0.918316, 0.099859, -2.036350],
+                    [0xbff3_94b8, 0x3f11_6e08, 0x3e72_f804],
+                    [0x3f80_7732, 0x3ffb_e44e, 0x4055_6a72],
                 ],
             ),
         ] {
@@ -19654,12 +19656,11 @@ mod tests {
             spec.is_billboard = billboard;
             let one_sided = PointParticleFacing::uses_emitter_plane(spec);
             let object = &mut instance.objects[0];
-            let origin = Vec3::new(6.0, 5.0, 2.0);
             object.cur_pos = origin;
             object.base_pos = object.cur_pos;
             let particle = &mut object.particles[0];
             particle.pos = center;
-            particle.start_size = [4.0, 2.0];
+            particle.start_size = [2.0, 4.0];
             particle.rot2d = 30.0;
             let quad = CoreEntity::create("point-face-particle".into(), false);
             let draw = capture_quad_mesh(&quad, 1);
@@ -19668,20 +19669,24 @@ mod tests {
 
             player.update_with_camera(
                 0.0,
-                Vec3::EAST,
-                Vec3::UP,
+                Vec3::new(0.6, 0.8, 0.0),
+                Vec3::new(-0.8, 0.6, 0.0),
                 Some(EftCameraPose {
-                    eye: Vec3::new(0.0, 4.0, 10.0),
+                    eye: origin,
                     look_at: center,
                     up: None,
                 }),
             );
             let vertices = draw.0.borrow();
-            for (index, offset) in offsets.into_iter().enumerate() {
-                let expected = Vec3::add(&center, &vec3_from(offset));
+            let [right, up] = basis.map(|axis| vec3_from(axis.map(f32::from_bits)));
+            for (index, (x, y)) in [(-0.5, 0.5), (0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)]
+                .into_iter()
+                .enumerate()
+            {
+                let expected = Vec3::add(&Vec3::scalar_mul(x, &right), &Vec3::scalar_mul(y, &up));
                 let actual = vertices.position(index).unwrap();
                 assert!(
-                    Vec3::sub(actual, &expected).norm2() < 1e-9,
+                    Vec3::sub(actual, &expected).norm2() < 1e-11,
                     "billboard={billboard} face_point={face_point} corner {index}: {actual:?} != {expected:?}"
                 );
             }

@@ -15783,12 +15783,9 @@ unit quad, spins it in degrees around Z, and rotates it -90 degrees
 around X before applying that basis. With `Is_Billboard` clear,
 `0x641fe0` builds the basis towards the camera eye and applies the
 X rotation before the Z spin and scale. The nonuniform scale makes
-the two transform orders visibly different. The regression compares
-all four mesh corners for each branch against native adapter probes
-with frame and matrix helpers substituted, and the sign of both
-rotation matrices was checked separately in the original builder
-at `0x69af10`. This covers both orientations used by the 247
-face-point nodes.
+the two transform orders visibly different. The camera-facing adapter
+uses the camera frame's up vector (`0x64230f..0x642364`), while the
+emitter-facing adapter uses world Y (`0x642981..0x6429a9`).
 
 The remaining four point nodes (`CA43`, `CA44`, `CA45`, and
 `H_B05_X01.1`) all set `Is_Billboard` but clear `Axis_FacePoint`.
@@ -15798,12 +15795,28 @@ XY plane without the X rotation. `0x641c10` selects back-face culling
 The native template writes TL/BL/TR/BR and emits triangles `(0,1,2)`
 and `(1,3,2)` (`0x64772b..0x647849`). In Yaobow's TL/TR/BL/BR order
 those are `(0,2,1)` and `(2,3,1)`. Only this one-sided particle path
-uses the translated winding and back-face culling. The corner probe
+uses the translated winding and back-face culling. The corner regression
 also checks that both triangle normals point toward the emitter, and
 the PAL4 shader's Vulkan readback checks that the front is drawn and
 the reversed side is rejected. This covers the three facing variants
 observed in the extracted corpus, not the unobserved strip/XZ
 combinations or live original-game visual acceptance.
+
+For the stock non-strip nodes, the point frame stays detached: its
+modeling and world bases match, so `inverse(world) * modeling` does
+not rotate the draw basis. The adapters still run the RenderWare
+normalizer after conversion, publishing right and up normalized twice
+and forward normalized three times (`0x642496..0x6424f3`,
+`0x642adb..0x642b38`). Running the complete draw adapters with clean
+frames, the original frame and matrix routines, synthesized lookup
+tables and both Windows SSE vector backends gave the same game-time
+results in both dumps. With direction bits
+`[0x400a0cc1, 0x411f2f99, 0xc0d0a8e9]`, camera up `(-0.8,0.6,0)`,
+size `(2,4)` and spin 30 degrees, the camera-facing quad's first
+matrix axis is `[0xc01c3b19, 0xbe08edc0, 0xbf817a73]`, not the
+CRT mode's `[0xc01c3ef7, 0xbe08c63a, 0xbf817578]`. The regression
+checks all four corners for that branch and both emitter-facing
+branches. Parented strip nodes and XZ locking are not covered.
 
 ### Combat particle pre-render warm-up
 
