@@ -5297,7 +5297,12 @@ fn update_instance_tasks(
                                     obj_rt.cur_rot,
                                     obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale),
                                 ),
-                                EftObjectKind::Cylinder(_) | EftObjectKind::Clump(_) => {
+                                EftObjectKind::Clump(_) => clump_model_matrix(
+                                    obj_rt.cur_pos,
+                                    obj_rt.cur_rot,
+                                    obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale),
+                                ),
+                                EftObjectKind::Cylinder(_) => {
                                     particle_emitter_matrix(
                                         obj_rt.cur_pos,
                                         obj_rt.cur_rot,
@@ -16895,7 +16900,7 @@ mod tests {
         instance.duration = 0.0;
         let object = &mut instance.objects[0];
         object.cur_pos = Vec3::new(0.0, 0.0, 0.0);
-        object.cur_rot = Vec3::new(30.0, 60.0, 0.0);
+        object.cur_rot = Vec3::new(30.0, 60.0, 31.0);
         object.cur_scale = Vec3::new(2.0, 3.0, 4.0);
         object.cur_color = [53.0 / 255.0, 73.0 / 255.0, 253.0 / 255.0, 100.0 / 255.0];
         publish_clump_color(object, "mx1", object.cur_color);
@@ -16918,6 +16923,12 @@ mod tests {
         assert_eq!(mesh_tint(&copy), Some([53, 73, 253, 87]));
         assert_eq!(mesh_tint(&source), Some([53, 73, 253, 100]));
         let copied_frame = *copy.transform().borrow().matrix();
+        let source_frame = *source.transform().borrow().matrix();
+        assert_eq!(
+            copied_frame.floats().map(|row| row.map(f32::to_bits)),
+            source_frame.floats().map(|row| row.map(f32::to_bits)),
+            "capture must use the Clump model transform, including its rounding"
+        );
         let point = Vec3::new(1.0, 2.0, 3.0);
         let sampled = transform_particle_point(&copied_frame, point);
         player.active[0].anchor_pos.x = 20.0;

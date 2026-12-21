@@ -13644,7 +13644,11 @@ setter `0x0060a4a0` caps alpha at 254. The three shipped bindings are
 Yaobow pools independent meshes and tint overrides for the copies
 apart from the four-slot source pool. The shipped regression verifies
 world-fixed placement, independent tint, smooth-stop visibility,
-and slot reuse after release.
+and slot reuse after release. The capture uses the same scale-first
+model transform as the source, including retained scale, rather than
+the particle emitter's rotation composition. With nonuniform scale
+and rotation on all three axes, the captured and displayed source
+matrices match bit for bit before the source moves.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
