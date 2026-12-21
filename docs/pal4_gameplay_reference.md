@@ -14178,10 +14178,12 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   `0x645e50` and `0x646200` take the **old** current limit as this burst's
   cap, then store `max(trunc(old_limit - rate * dt), 0)` for later ticks.
   This still advances when the emitter is full. Existing particles are
-  not culled to meet a falling cap. Both paths use a double-precision
-  delta: with cap 4 and rate 2, the native stored cap is 3 at `dt = 0.5`
-  but 2 at `dt = 0.5 + 2^-26`, even though both values round to the same
-  single-precision delta.
+  not culled to meet a falling cap. Both paths accept a double delta,
+  but the runtime x87 mode rounds both the product and the difference
+  before truncation. With cap 4 and rate 2, both originals store 3 at
+  `dt = 0.5 + 2^-26`; only the CRT mode stores 2 there. Rate setup
+  likewise rounds before truncating: `MaxPrt = 100` and authored
+  time `0.2` produce 500 at runtime instead of 499 in CRT mode.
 - A negative duration can make the cap exceed authored `MaxPrt`. With
   `MaxPrt = 4`, four live particles, and duration `-1`, both native burst
   kernels stored 5 without a birth on the first 0.25-second tick, then

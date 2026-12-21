@@ -19947,7 +19947,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_particle_decrease_retains_native_delta_at_the_burst_boundary() {
+    fn eft_particle_decrease_rounds_before_truncating_the_next_cap() {
         let mut player = particle_color_task_player(false);
         let instance = &mut player.active[0];
         let EftObjectKind::Particle(spec) = &mut Rc::make_mut(&mut instance.effect).objects[0].kind
@@ -19959,11 +19959,16 @@ mod tests {
         spec.prt_life = 10.0;
         let frame = Mat44::new_identity();
         let object = &mut instance.objects[0];
-        for (dt, next_cap) in [(0.5, 3), (0.5 + 2_f64.powi(-26), 2)] {
+        for (time, dt, next_cap) in [
+            (2.0, 0.5, 3),
+            (2.0, 0.5 + 2_f64.powi(-26), 3),
+            (2.0, 0.5 + 2_f64.powi(-23), 2),
+            (0.4, f64::from(0.1_f32), 3),
+        ] {
             object.particles.clear();
             object.particle_emission.reset();
             object.emit_accum = object.particle_emission.next_gap();
-            object.particle_emission.apply_task(true, false, 2.0, 4);
+            object.particle_emission.apply_task(true, false, time, 4);
             step_emitter(object, spec, &frame, dt, false, &mut 1);
             assert_eq!(object.particles.len(), 4);
             assert_eq!(object.particle_emission.current_limit(4), next_cap);

@@ -235,10 +235,8 @@ impl ParticleEmissionControl {
             // update paths do not consume its additional increase bookkeeping.
             self.decrease = None;
         } else {
-            self.decrease = Some((
-                max_prt as i32,
-                native_ftol_i32(max_prt as f64 / time as f64),
-            ));
+            let rate = (max_prt as f64 / f64::from(time)) as f32;
+            self.decrease = Some((max_prt as i32, native_ftol_i32(f64::from(rate))));
         }
     }
 
@@ -256,9 +254,10 @@ impl ParticleEmissionControl {
         }
         let current = self.current_limit(max_prt).max(0) as usize;
         if let Some((limit, rate)) = &mut self.decrease {
-            // Both native burst paths use the old cap and subtract rate * dt
-            // using the double-precision frame delta before truncating.
-            *limit = native_ftol_i32(*limit as f64 - *rate as f64 * dt).max(0);
+            // Both native burst paths round the product and difference before truncation.
+            let drop = (f64::from(*rate) * dt) as f32;
+            let next = (f64::from(*limit) - f64::from(drop)) as f32;
+            *limit = native_ftol_i32(f64::from(next)).max(0);
         }
         current
     }
@@ -1550,10 +1549,16 @@ mod tests {
 
     #[test]
     fn decrease_preserves_native_zero_negative_and_truncated_rates() {
-        for (time, expected_limit) in [(0., 4), (-1., 5), (10., 4), (1., 3)] {
+        for (time, dt, expected_limit) in [
+            (0., 0.25, 4),
+            (-1., 0.25, 5),
+            (10., 0.25, 4),
+            (1., 0.25, 3),
+            (0.4, f64::from(0.11_f32), 2),
+        ] {
             let mut control = ParticleEmissionControl::default();
             control.apply_task(true, false, time, 4);
-            assert_eq!(control.emission_limit(4, 0.25), 4);
+            assert_eq!(control.emission_limit(4, dt), 4);
             assert_eq!(control.current_limit(4), expected_limit);
         }
         let mut control = ParticleEmissionControl::default();
