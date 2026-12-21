@@ -14147,11 +14147,27 @@ in the direct world pass instead. Both paths built 2,328 BSP ties. On
 the deferred path, marking the last root dirty with an unchanged matrix
 changed the tie, enqueue, and final draw order without changing distance
 keys. The new Yaobow stock regression checks the first Show's material
-alpha and deferred registration for the 60 placements. GOB-frame-bound
-effects still use Yaobow's fallback sort, not the native owner-order path,
-because the external ancestor's frame history is not fully tracked. Neither replay
-captures unrelated live scene objects, the retail camera, or subsequent
-one-shot expiry.
+alpha and deferred registration for the 60 placements.
+
+A separate replay restored the GOB → EFT → Clump frame hierarchy for all
+60 placements. The activation resolves the fixture handle to the original
+attach endpoint (`0x00628070`), which parents the EFT frame with the native
+frame add-child routine. The first drain produced the same ties, keys,
+and permutation as the flattened fixture. In both dumps, replacing the
+last GOB ancestor's local matrix with the same value queued the ancestor,
+not the Clump. Reading the Clump's world matrix did not consume that
+pending entry. The next drain changed tie, enqueue, and draw order with
+all 960 distance keys unchanged; reading clean frames on the following
+poll left the queue order unchanged. A second control queued that last
+ancestor, translated the first GOB 32 units along Y, then wrote the last
+ancestor again. The second write did not reorder the two pending roots,
+and only the first placement's 16 keys changed.
+
+These are injected writes to reconstructed GOB transforms, not writes
+observed during stock Q09Y play. GOB-frame-bound effects still use
+Yaobow's fallback sort: matrix equality cannot recover the external
+ancestor's write history. The fixture does not capture unrelated live
+scene objects, the retail camera, or subsequent one-shot expiry.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
