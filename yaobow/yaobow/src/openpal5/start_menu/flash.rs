@@ -184,7 +184,8 @@ impl FlashTimeline {
                 continue;
             };
             let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
-            let effect = parse_tracks(&String::from_utf8_lossy(&bytes), id)?;
+            let effect =
+                parse_tracks_with_bounds(&String::from_utf8_lossy(&bytes), id, prequel.is_some())?;
             anyhow::ensure!(
                 prequel.is_none() || !effect.is_empty(),
                 "Prequel title flash {id} has no tracks"
@@ -417,6 +418,14 @@ pub fn flash_file_for_id(ini: &str, requested: u32) -> Option<&str> {
 }
 
 pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
+    parse_tracks_with_bounds(text, effect_id, false)
+}
+
+fn parse_tracks_with_bounds(
+    text: &str,
+    effect_id: u32,
+    rotated_bounds: bool,
+) -> anyhow::Result<Vec<FlashTrack>> {
     let mut tracks: Vec<FlashTrack> = Vec::new();
     let lines: Vec<_> = text.lines().collect();
     let mut index = 0;
@@ -427,7 +436,11 @@ pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack
             continue;
         }
         let Some((sprite_id, mask_id, additive, cutout, dissolve_rate, layer, frame)) =
-            parse_header(header, lines[index + 1..index + 5].try_into()?)
+            parse_header(
+                header,
+                lines[index + 1..index + 5].try_into()?,
+                rotated_bounds,
+            )
         else {
             index += 1;
             continue;
@@ -457,6 +470,7 @@ pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack
 fn parse_header(
     header: &str,
     bounds: [&str; 4],
+    rotated_bounds: bool,
 ) -> Option<(u32, Option<u32>, bool, bool, f32, i32, FlashFrame)> {
     let (prefix, values) = header.rsplit_once('$')?;
     let semicolon: Vec<_> = values.split(';').collect();
@@ -488,6 +502,18 @@ fn parse_header(
     let y_b: f32 = bounds[1].trim().parse().ok()?;
     let x_a: f32 = bounds[2].trim().parse().ok()?;
     let x_b: f32 = bounds[3].trim().parse().ok()?;
+    let (mut x0, mut x1) = (x_a.min(x_b), x_a.max(x_b));
+    let (mut y0, mut y1) = (y_a.min(y_b), y_a.max(y_b));
+    if rotated_bounds && rotation != 0. {
+        // Flash exports the rotated AABB; the renderer needs the unrotated quad.
+        let half_width =
+            semicolon[1].parse::<f32>().ok()? * semicolon[7].parse::<f32>().ok()?.abs() / 200.;
+        let half_height =
+            semicolon[2].parse::<f32>().ok()? * semicolon[8].parse::<f32>().ok()?.abs() / 200.;
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        (x0, x1) = (cx - half_width, cx + half_width);
+        (y0, y1) = (cy - half_height, cy + half_height);
+    }
     let dissolve_rate = semicolon[9]
         .split(['(', ',', ')'])
         .find_map(|part| part.trim().strip_prefix("redOffset="))
@@ -503,10 +529,10 @@ fn parse_header(
         FlashFrame {
             frame,
             alpha: (opacity / 100.0).clamp(0.0, 1.0),
-            x0: x_a.min(x_b),
-            y0: y_a.min(y_b),
-            x1: x_a.max(x_b),
-            y1: y_a.max(y_b),
+            x0,
+            y0,
+            x1,
+            y1,
             rotation: rotation.to_radians(),
         },
     ))
@@ -617,6 +643,17 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         assert_eq!(sample.alpha, 0.5);
         assert_eq!(sample.rotation.to_degrees().round(), 45.0);
         assert_eq!(sample.x0, -16.0);
+    }
+
+    #[test]
+    fn prequel_shine_uses_the_quad_before_rotation() {
+        let text = "shine$10783$0;1024;256;-16381;2;100;-26.30287;114.03807;156.00845;(redOffset=0)\n445.25\n-430.25\n640.7\n-583.1\n";
+        let tracks = parse_tracks_with_bounds(text, 279, true).unwrap();
+        let frame = tracks[0].frames[0];
+        assert!(((frame.x1 - frame.x0) * 0.8 - 934.2).abs() < 0.1);
+        assert!(((frame.y1 - frame.y0) * 0.8 - 319.5).abs() < 0.1);
+        assert!(((frame.x0 + frame.x1) * 0.5 - 28.8).abs() < 0.001);
+        assert!(((frame.y0 + frame.y1) * 0.5 - 7.5).abs() < 0.001);
     }
 
     #[test]

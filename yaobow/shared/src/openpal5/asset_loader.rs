@@ -539,8 +539,21 @@ impl AssetLoader {
     }
 
     pub fn load_attachment_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_attachment_model_with_gloss(model_id, None)
+    }
+
+    pub fn load_harbor_gull(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_attachment_model_with_gloss(model_id, Some(DffGlossLighting::Pal5HarborGull))
+    }
+
+    fn load_attachment_model_with_gloss(
+        &self,
+        model_id: u32,
+        gloss: Option<DffGlossLighting>,
+    ) -> anyhow::Result<ComRc<IEntity>> {
         let (_, path) = self.socket_model_asset(model_id)?;
-        let entity = self.load_model(&path)?;
+        let (entity, _) =
+            self.load_model_ex(&path, false, false, 1.0, gloss, &self.texture_resolver)?;
         // Ordinary attachments replace the clump root, not its child frames.
         for root in entity.children() {
             root.transform()

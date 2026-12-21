@@ -116,6 +116,8 @@ pub enum DffGlossLighting {
     Pal5Skin,
     /// PAL5Q title pedestrians use authored atomic and MatFX states.
     Pal5HarborSkin,
+    /// PAL5Q title gulls use the authored atomic states without role lighting.
+    Pal5HarborGull,
     /// Keep authored vertex colors on unlit PAL5 socket-effect geometry.
     Pal5PrelitEffect,
     /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
@@ -1186,7 +1188,8 @@ pub(crate) fn create_geometry_internal(
         gloss_lighting,
         DffGlossLighting::Pal5Skin | DffGlossLighting::Pal5HarborSkin
     ) && skin_info.is_some();
-    let harbor_state = (gloss_lighting == DffGlossLighting::Pal5HarborSkin && pal5_skin)
+    let harbor_skin = gloss_lighting == DffGlossLighting::Pal5HarborSkin && pal5_skin;
+    let harbor_state = (harbor_skin || gloss_lighting == DffGlossLighting::Pal5HarborGull)
         .then(|| harbor_skin_state(materials));
 
     struct MaterialGroupedIndices {
@@ -1246,7 +1249,7 @@ pub(crate) fn create_geometry_internal(
                             texture_resolver,
                             has_normals,
                             // Retail routes harbor skin normal maps through the MatFX slot.
-                            normal_maps && harbor_state.is_none(),
+                            normal_maps && !harbor_skin,
                         )
                     }
                 } else if let (Some(tint), Some(_)) =

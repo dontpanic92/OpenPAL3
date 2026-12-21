@@ -1621,7 +1621,7 @@ mod tests {
                     );
                 }
             }
-            for time in [11.3, 15.9, 16.75, 18.3, 19.45, 20.2, 20.5, 21.1] {
+            for time in [6.52, 7.5, 11.3, 15.9, 16.75, 18.3, 19.45, 20.2, 20.5, 21.1] {
                 title.intro_elapsed.set(Some(time - 1.0 / 60.0));
                 engine.update(1.0 / 60.0);
                 let frame = engine
@@ -1643,6 +1643,23 @@ mod tests {
                 let area = (frame.width * frame.height) as usize;
                 let pixels = frame.rgba.chunks_exact(4);
                 match time {
+                    6.52 => {
+                        let width = frame.width as usize;
+                        let height = frame.height as usize;
+                        let brightest_below_matte = frame
+                            .rgba
+                            .chunks_exact(width * 4)
+                            .skip(height * 3 / 4)
+                            .take(height * 3 / 20)
+                            .flat_map(|row| row[width / 4 * 4..width / 2 * 4].chunks_exact(4))
+                            .flat_map(|pixel| pixel[..3].iter().copied())
+                            .max()
+                            .unwrap();
+                        assert!(
+                            brightest_below_matte <= 12,
+                            "gem shine spills below the matte"
+                        );
+                    }
                     11.3 => {
                         // The lettering is the saturated purple region over the crystal and matte.
                         let purple = pixels
