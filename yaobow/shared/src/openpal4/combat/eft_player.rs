@@ -6736,7 +6736,6 @@ struct EftSequencePlayback {
     atlas_missing: bool,
     grid: (i32, i32),
     uv_step: (f32, f32),
-    initial_uv: Option<[f32; 4]>,
     cell: Option<(i32, i32)>,
     elapsed: f32,
 }
@@ -6747,7 +6746,6 @@ impl Default for EftSequencePlayback {
             atlas_missing: false,
             grid: (1, 1),
             uv_step: (1.0, 1.0),
-            initial_uv: None,
             cell: None,
             elapsed: 0.0,
         }
@@ -6760,25 +6758,14 @@ impl EftSequencePlayback {
     }
 
     fn from_atlas((width, height): (u32, u32), [cell_width, cell_height]: [f32; 2]) -> Self {
-        let (width, height) = (
-            f64::from(width.max(1) as f32),
-            f64::from(height.max(1) as f32),
+        let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+        let grid = (
+            native_ftol_i32(f64::from(width / cell_width)),
+            native_ftol_i32(f64::from(height / cell_height)),
         );
-        let (cw, ch) = (f64::from(cell_width), f64::from(cell_height));
-        let grid = (native_ftol_i32(width / cw), native_ftol_i32(height / ch));
-        let (du, dv) = (cw / width, ch / height);
-        let v0 = (f64::from(grid.1.wrapping_sub(1)) * dv) as f32;
-        // Native initialization rounds V0 before adding the wider V step.
-        let initial_uv = [
-            (0.0 * du) as f32,
-            v0,
-            du as f32,
-            (f64::from(v0) + dv) as f32,
-        ];
         Self {
             grid,
-            uv_step: (du as f32, dv as f32),
-            initial_uv: Some(initial_uv),
+            uv_step: (cell_width / width, cell_height / height),
             ..Self::default()
         }
     }
@@ -6805,16 +6792,12 @@ impl EftSequencePlayback {
     }
 
     fn uv_rect(&self) -> [f32; 4] {
-        if self.cell.is_none()
-            && let Some(rect) = self.initial_uv
-        {
-            return rect;
-        }
         let (col, row) = self.cell.unwrap_or((0, self.grid.1.wrapping_sub(1)));
-        let (du, dv) = (f64::from(self.uv_step.0), f64::from(self.uv_step.1));
-        let u0 = f64::from(col) * du;
-        let v0 = f64::from(row) * dv;
-        [u0 as f32, v0 as f32, (u0 + du) as f32, (v0 + dv) as f32]
+        let (du, dv) = self.uv_step;
+        // FILD reads exact cell indices; the multiply rounds before the add.
+        let u0 = (f64::from(col) * f64::from(du)) as f32;
+        let v0 = (f64::from(row) * f64::from(dv)) as f32;
+        [u0, v0, u0 + du, v0 + dv]
     }
 }
 
@@ -17318,7 +17301,18 @@ mod tests {
     }
 
     #[test]
-    fn eft_sequence_atlas_restart_restores_initial_uv_not_wrapped_uv() {
+    fn eft_atlas_rounds_grid_division_before_truncating() {
+        let cell = [f32::from_bits(0x406a_aaab), f32::from_bits(0x4096_db6e)];
+        let playback = EftSequencePlayback::from_atlas((11, 33), cell);
+        assert_eq!(playback.grid, (3, 7));
+        assert_eq!(
+            playback.uv_rect().map(f32::to_bits),
+            [0, 0x3f5b_6db8, 0x3eaa_aaab, 0x3f80_0001]
+        );
+    }
+
+    #[test]
+    fn eft_sequence_atlas_wrap_and_restart_restore_the_bottom_uv() {
         let mut player = nested_sub_effect_player();
         let mut instance = player.active[0].objects[0].sub_instance.take().unwrap();
         instance.objects[0].sequence = EftSequencePlayback::from_atlas((11, 33), [11.0, 5.0]);
@@ -17329,10 +17323,9 @@ mod tests {
         for _ in 0..6 {
             playback.advance(0.125, 0.125);
         }
-        assert_eq!(
-            uv_bits(playback),
-            [0, 0x3f41_f07c, 0x3f80_0000, 0x3f68_ba2f]
-        );
+        assert_eq!(uv_bits(playback), initial);
+        playback.advance(0.125, 0.125);
+        assert_ne!(uv_bits(playback), initial);
         restart_instance(&mut instance);
         assert_eq!(uv_bits(&instance.objects[0].sequence), initial);
     }

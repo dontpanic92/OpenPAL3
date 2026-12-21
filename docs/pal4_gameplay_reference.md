@@ -13380,11 +13380,11 @@ signed truncated cell counts, including zero on an oversized axis, and
 saves its initial UVs separately from stepped UVs. Both original builds
 restore the saved rectangle at `0x00618b19..0x00618b62` without clearing
 the clock. With an 11-by-33 atlas and 11-by-5 cells, the initial bottom
-UV has bits `0x3f68ba2e` under all probed x87 precision modes. The
-wrapped value can differ by one bit with wider precision; the live
-original precision mode is not established. The stock 64-by-64 cells
-divide evenly, so the signed-grid and initial-UV cases use synthetic
-inputs. Live visual comparison remains open.
+UV has bits `0x3f68ba2e` both initially and after wrapping in the 24-bit
+mode established by RenderWare startup. In the CRT's 53-bit mode only,
+the wrapped value differs by one bit. The stock 64-by-64 cells divide
+evenly, so the signed-grid and UV rounding cases use synthetic inputs.
+Live visual comparison remains open.
 
 Combat `RumpShahdowTask` now loads the original defaults (0.5 seconds,
 24 FPS, five copies) and preserves authored positive values without the
@@ -13838,10 +13838,9 @@ The geometry reader (`0x00614e95..0x00615015`) accepts integer and float
 properties through `0x005f35b0`. It reads only uppercase `Position_X/Y/Z`
 suffixes and lowercase `Rotate_x`. A probe substituting only the property
 lookup confirmed exact keys, mixed numeric types, and defaults: 16 for
-cell dimensions, 1 for scale, and 0 for position and roll. The native
-reader also passes zero, negative, and subpixel dimensions through to
-atlas division; Yaobow retains its one-pixel minimum rather than
-reproducing out-of-range atlas arithmetic.
+cell dimensions, 1 for scale, and 0 for position and roll. Both the
+native reader and Yaobow pass zero, negative, and subpixel cell
+dimensions through to atlas division.
 
 The draw wrapper (`0x006155e0`, SequenceAnim vtable slot `0x0084b90c`)
 checks the group `DistanceClip` flag against the world origin of the
@@ -13895,12 +13894,15 @@ An emulated 100x80 atlas with 40x30 cells verified partial ticks, a
 multi-period tick, hidden ticks, row order and reset with graphics calls
 stubbed. The mesh regression checks the corresponding UV rectangles.
 
-The constructor (`0x0061514c..0x006151ce`) rounds the initial V origin
-before adding the wide cell-to-raster ratio. Stepping instead uses the
-stored float ratios. With an 11-by-33 raster and 11-by-5 cells, the
-native initial bottom V bound is `0x3f68ba2e`; wrapping back to that
-cell produces `0x3f68ba2f`. The constructor saves the initial rectangle
-at `0x006152b9..0x006152d8` and reset republishes it. Native probes also
+The constructor (`0x0061514c..0x006151ce`) and update use staged
+single-precision UV math after RenderWare startup. In both original
+builds, the Strip and SequenceAnim constructors round the grid division
+before truncating: an 11-by-33 raster with cell sizes `0x406aaaab`
+and `0x4096db6e` yields a 3-by-7 grid, not 2-by-6 as in 53-bit mode.
+With 11-by-5 cells, initialization and wrap both give the bottom V
+bound `0x3f68ba2e` because the cell origin rounds before the endpoint
+addition. Reset republishes the initial cell; in the 24-bit mode it
+does not require a separate UV formula. Native probes also
 confirmed that an oversized cell produces zero complete cells on that
 axis: a zero column count skips immediately to the next row, and a
 zero row count keeps row -1 while the columns still advance. Combat
