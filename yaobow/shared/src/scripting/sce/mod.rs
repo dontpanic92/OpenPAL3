@@ -726,15 +726,17 @@ impl SceState {
         }
         if let Some(action) = action {
             let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), &data);
-            match result {
-                Ok(SaleTransition::ReturnToShop) => self.hockshop_sale = None,
-                Ok(SaleTransition::Stay) => {}
+            let (transition, sound) = match result {
+                Ok(result) => result,
                 Err(err) => {
                     log::error!("HockShop Sale checkout failed: {err:#}");
                     return true;
                 }
+            };
+            if transition == SaleTransition::ReturnToShop {
+                self.hockshop_sale = None;
             }
-            if !escape && let Some(sound) = action.button_sound() {
+            if !escape && let Some(sound) = sound {
                 self.play_hockshop_sale_sound(sound);
             }
         }

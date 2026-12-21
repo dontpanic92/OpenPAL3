@@ -1336,7 +1336,6 @@ fn hockshop_sale_buttons_are_exclusive_and_require_a_captured_release() {
         assert_eq!(frame(x, y, true, true), None);
         let release = frame(x, y, false, false);
         assert_eq!(release, Some(action));
-        assert_eq!(release.and_then(Action::button_sound), Some("wa001"));
         assert_eq!(frame(x, y, false, false), None, "the release fires once");
     }
     assert_eq!(frame(345., 580., true, true), None);
@@ -1464,10 +1463,14 @@ fn hockshop_sale_repeats_once_per_held_update_after_half_a_second() {
             &native.ui, &draft, &data, state.inventory(), 0,
         );
         assert_eq!(action, expected, "input sample at {time} ms");
-        assert_eq!(action.and_then(Action::button_sound), None, "quantity repeat stays silent");
-        if let Some(action) = action {
-            draft.apply(action, &mut state, &data).unwrap();
-        }
+        let sound = action.and_then(|action| draft.apply(action, &mut state, &data).unwrap().1);
+        let expected_sound = match expected {
+            Some(Add) if staged == 4 => Some("wa004"),
+            Some(Subtract) if staged == 0 => Some("wa004"),
+            Some(_) => Some("wa005"),
+            None => None,
+        };
+        assert_eq!(sound, expected_sound, "quantity cue at {time} ms");
         assert_eq!(draft.quantity(1), staged, "staged count at {time} ms");
         assert_eq!(state.inventory().quantity(1), 4);
     }
@@ -1478,7 +1481,7 @@ fn hockshop_sale_can_select_past_the_first_page_and_across_tabs() {
     use crate::openpal3::{
         hockshop_sale::{Action, SaleDraft},
         loaders::stats::test_data_with_items,
-        states::inventory::InventoryState,
+        states::persistent_state::PersistentState,
     };
     use fileformats::pal3::gdb::ItemDefinition;
 
@@ -1490,24 +1493,40 @@ fn hockshop_sale_can_select_past_the_first_page_and_across_tabs() {
         ..Default::default()
     }).collect::<Vec<_>>();
     let data = test_data_with_items(&items);
-    let mut inventory = InventoryState::default();
+    let mut state = PersistentState::new("pal3".to_owned());
     for item in &items {
-        inventory.add_stack(item.id, 1);
+        state.inventory_mut().add_stack(item.id, 1);
     }
-    let draft = SaleDraft::new(&inventory, &data);
-    let frame = |x, y, press, down, wheel| {
+    let mut draft = SaleDraft::new(state.inventory(), &data);
+    draft.apply(Action::Add, &mut state, &data).unwrap();
+    let frame = |draft: &SaleDraft, state: &PersistentState, x, y, press, down, wheel| {
         native.recorder.mouse_pos.replace((x, y));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
         native.recorder.set_mouse_down(down);
         native.recorder.set_mouse_wheel(wheel);
         native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_sale(
-            &native.ui, &draft, &data, &inventory, 0,
+            &native.ui, draft, &data, state.inventory(), 0,
         )
     };
-    assert_eq!(frame(490., 370., true, true, 0.), Some(Action::Select(Some(12))));
-    assert_eq!(frame(490., 370., false, false, -1.), None);
-    assert_eq!(frame(490., 370., true, true, 0.), Some(Action::Select(Some(13))));
-    assert_eq!(frame(750., 47., true, true, 0.), Some(Action::Select(Some(14))));
+    assert_eq!(frame(&draft, &state, 490., 370., true, true, 0.), Some(Action::Select(Some(12))));
+    assert_eq!(frame(&draft, &state, 490., 370., false, false, -1.), None);
+    assert_eq!(frame(&draft, &state, 490., 370., true, true, 0.), Some(Action::Select(Some(13))));
+
+    assert_eq!(frame(&draft, &state, 750., 47., false, false, 0.), None);
+    assert_eq!(frame(&draft, &state, 750., 47., true, true, 0.), None);
+    assert_eq!(frame(&draft, &state, 690., 47., false, false, 0.), None);
+    assert_eq!(frame(&draft, &state, 750., 47., false, false, 0.), None);
+    assert_eq!(frame(&draft, &state, 750., 47., true, true, 0.), None);
+    let action = frame(&draft, &state, 750., 47., false, false, 0.).unwrap();
+    assert_eq!(action, Action::SelectCategory(5));
+    assert_eq!(draft.apply(action, &mut state, &data).unwrap().1, Some("wa001"));
+    assert_eq!(draft.selected(), Some(14));
+    let rejection = frame(&draft, &state, 750., 47., true, true, 0.).unwrap();
+    assert_eq!(rejection, Action::RejectCategory);
+    assert_eq!(draft.apply(rejection, &mut state, &data).unwrap().1, Some("wa004"));
+    assert_eq!(frame(&draft, &state, 750., 47., false, false, 0.), None);
+    assert_eq!(draft.selected(), Some(14));
+    assert_eq!(draft.quantity(1), 1);
 }
 
 #[test]

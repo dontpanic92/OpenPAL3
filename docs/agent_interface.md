@@ -813,7 +813,11 @@ disabled states. A captured
 release inside the button changes the draft by one unit. After strictly more
 than 500 ms over a held button, it also changes by one unit per UI update;
 there is no catch-up burst. Moving outside both buttons resets the hold
-timer, and scrolling the selected row cancels capture.
+timer, and scrolling the selected row cancels capture. An admitted mouse
+quantity change requests `wa004` when it reaches the limit, otherwise
+`wa005`; the host's disabled quantity controls remain silent. Clicking a
+different category switches on a captured release inside the tab and requests
+`wa001`. A press on the active tab requests `wa004` without resetting the list.
 Fresh PageUp/PageDown presses change the selected row by one unit. They
 request `wa004` at the approached limit, even if the quantity was already
 there, and `wa005` between limits. With no selected row they are silent.

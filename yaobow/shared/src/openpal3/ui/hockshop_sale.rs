@@ -119,21 +119,31 @@ impl SaleWindow {
         {
             let x = 472. + i as f64 * 53.;
             let over = p.over(x, 30., 42., 50.);
+            let target = Action::SelectCategory(i);
+            if p.press && over {
+                if self.tab == i {
+                    action = Some(Action::RejectCategory);
+                } else {
+                    self.captured = Some((target, None));
+                }
+            }
+            let armed = self.captured == Some((target, None));
+            if over && p.release && armed {
+                self.tab = i;
+                self.first = 0;
+                self.captured = None;
+                action = Some(target);
+            }
             let state = if self.tab == i {
                 "2"
             } else {
-                variant(over, false)
+                variant(over, p.down && armed)
             };
             if !art(
                 &format!("ui/GameMainUI/{prefix}{state}.tga"),
                 [x, 30., x + 42., 80.],
             ) {
                 c.menu_text(x, 47., label, self.tab == i || over);
-            }
-            if over && p.press && self.tab != i {
-                self.tab = i;
-                self.first = 0;
-                action = Some(Action::Select(SaleDraft::first_in_category(inventory, data, i)));
             }
         }
         let rows: Vec<_> = SaleDraft::items(inventory, data)
@@ -173,7 +183,7 @@ impl SaleWindow {
             self.captured = None;
         }
         let selected = match action {
-            Some(Action::Select(id)) => id,
+            Some(Action::SelectCategory(tab)) => SaleDraft::first_in_category(inventory, data, tab),
             _ => draft.selected(),
         };
         let visible = rows.iter().skip(self.first).take(ROWS);

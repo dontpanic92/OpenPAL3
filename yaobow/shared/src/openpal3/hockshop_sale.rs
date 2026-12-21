@@ -23,6 +23,8 @@ pub(crate) const CATEGORIES: [SaleCategory; 6] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Select(Option<u32>),
+    SelectCategory(usize),
+    RejectCategory,
     Add,
     Subtract,
     Clear,
@@ -78,9 +80,12 @@ impl Action {
         }
     }
 
-    pub(crate) fn button_sound(self) -> Option<&'static str> {
+    fn button_sound(self) -> Option<&'static str> {
         match self {
-            Self::Checkout | Self::Clear | Self::Exit => Some(TRANSITION_SOUND),
+            Self::Checkout | Self::Clear | Self::Exit | Self::SelectCategory(_) => {
+                Some(TRANSITION_SOUND)
+            }
+            Self::RejectCategory => Some("wa004"),
             Self::Select(_) | Self::Add | Self::Subtract => None,
         }
     }
@@ -171,15 +176,20 @@ impl SaleDraft {
         action: Action,
         state: &mut PersistentState,
         data: &StatsData,
-    ) -> Result<Transition> {
+    ) -> Result<(Transition, Option<&'static str>)> {
         match action {
             Action::Select(id) => {
                 self.selected = id.filter(|id| {
                     Self::items(state.inventory(), data).any(|(item, _)| item.id == *id)
                 });
             }
+            Action::SelectCategory(tab) => self.select_category(state.inventory(), data, tab),
+            Action::RejectCategory => {}
             Action::Add | Action::Subtract => {
-                self.adjust_quantity(state.inventory(), action);
+                return Ok((
+                    Transition::Stay,
+                    self.adjust_quantity(state.inventory(), action),
+                ));
             }
             Action::Clear => *self = Self::default(),
             Action::Checkout => {
@@ -207,14 +217,14 @@ impl SaleDraft {
                 }
                 state.add_money(total);
                 *self = Self::default();
-                return Ok(Transition::ReturnToShop);
+                return Ok((Transition::ReturnToShop, action.button_sound()));
             }
             Action::Exit => {
                 *self = Self::default();
-                return Ok(Transition::ReturnToShop);
+                return Ok((Transition::ReturnToShop, action.button_sound()));
             }
         }
-        Ok(Transition::Stay)
+        Ok((Transition::Stay, action.button_sound()))
     }
 }
 
@@ -292,14 +302,14 @@ mod tests {
         assert_eq!(state.inventory().quantity(2), 3);
         assert_eq!(
             draft.apply(Action::Checkout, &mut state, &data).unwrap(),
-            Transition::ReturnToShop
+            (Transition::ReturnToShop, Some("wa001"))
         );
         assert_eq!(state.money(), money + 10);
         assert_eq!(state.inventory().quantity(1), 1);
         assert_eq!(state.inventory().quantity(2), 2);
         assert_eq!(
             draft.apply(Action::Checkout, &mut state, &data).unwrap(),
-            Transition::ReturnToShop
+            (Transition::ReturnToShop, Some("wa001"))
         );
         assert_eq!(state.money(), money + 10, "empty checkout never pays again");
     }
@@ -313,8 +323,10 @@ mod tests {
         assert_eq!(Action::for_frame(false, false, || Some(Action::Clear)), Some(Action::Clear));
         assert_eq!(Action::for_frame(true, true, || unreachable!()), Some(Action::Exit));
         let checkout = Action::for_frame(false, true, || unreachable!()).unwrap();
-        assert_eq!(checkout.button_sound(), Some("wa001"));
-        assert_eq!(draft.apply(checkout, &mut state, &data).unwrap(), Transition::ReturnToShop);
+        assert_eq!(
+            draft.apply(checkout, &mut state, &data).unwrap(),
+            (Transition::ReturnToShop, Some("wa001"))
+        );
         assert_eq!(state.money(), money);
         assert_eq!(state.inventory().quantity(1), 3);
     }
@@ -359,7 +371,7 @@ mod tests {
         assert_eq!(state.inventory().quantity(1), 3);
 
         let action = Action::for_frame(false, keys.enter, || Some(Action::Clear)).unwrap();
-        assert_eq!(draft.apply(action, &mut state, &data).unwrap(), Transition::Stay);
+        assert_eq!(draft.apply(action, &mut state, &data).unwrap().0, Transition::Stay);
         assert_eq!(draft.selected(), None);
         assert_eq!(draft.quantity(1), 0);
     }
@@ -403,7 +415,7 @@ mod tests {
         }
         assert_eq!(
             draft.apply(Action::Clear, &mut state, &data).unwrap(),
-            Transition::Stay
+            (Transition::Stay, Some("wa001"))
         );
         assert_eq!(draft.selected(), None);
         assert_eq!(draft.total(&data), Some(0));
@@ -415,7 +427,7 @@ mod tests {
         draft.apply(Action::Add, &mut state, &data).unwrap();
         assert_eq!(
             draft.apply(Action::Exit, &mut state, &data).unwrap(),
-            Transition::ReturnToShop
+            (Transition::ReturnToShop, Some("wa001"))
         );
         assert_eq!(state.money(), money);
         assert_eq!(state.inventory().quantity(1), 3);
@@ -479,7 +491,7 @@ mod tests {
         }
         assert_eq!(
             draft.apply(Action::Checkout, &mut state, &data).unwrap(),
-            Transition::ReturnToShop
+            (Transition::ReturnToShop, Some("wa001"))
         );
         assert_eq!(
             state.money(),
