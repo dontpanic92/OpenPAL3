@@ -6627,7 +6627,7 @@ impl EftRumpTrail {
             };
             let [a, r, g, b] = sample.argb.to_be_bytes();
             let tinted = copy.color.set_color(Some([r, g, b, a.min(254)]));
-            copy.entity.set_visible(a != 0 && tinted);
+            copy.entity.set_visible(tinted);
         }
     }
 
@@ -16940,7 +16940,14 @@ mod tests {
         let alpha = player.active[0].objects[0].cur_color[3];
         player.active[0].objects[0].cur_color[3] = 0.0;
         player.update(0.0625);
-        assert!(!next_copy.visible());
+        assert!(
+            next_copy.visible(),
+            "zero-alpha captures remain queue candidates"
+        );
+        assert_eq!(
+            mesh_order(&next_copy),
+            Some((source_order.0, source_order.1 + 7))
+        );
         assert_eq!(mesh_tint(&next_copy), Some([53, 73, 253, 0]));
         assert_eq!(
             x(&next_copy),
@@ -16952,6 +16959,8 @@ mod tests {
         begin_instance_drain(&mut player.active[0]);
         assert!(source.visible());
         assert!(!copy.visible());
+        assert!(!next_copy.visible());
+        assert_eq!(mesh_order(&next_copy), None);
         restart_instance(&mut player.active[0]);
         assert_eq!(mesh_order(&source), None);
         let authored_tint = player.active[0].objects[0]

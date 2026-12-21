@@ -13651,15 +13651,17 @@ and rotation on all three axes, the captured and displayed source
 matrices match bit for bit before the source moves. The capture writes
 the recycled slot's frame even at zero alpha (`0x00621e36..0x00621e4b`).
 Fading publishes tint even at zero alpha and does not re-publish the
-sampled transform. Yaobow still skips drawing zero-alpha copies.
+sampled transform.
 In both dumps, applying the native material callback (`0x00661880`)
 with alpha 0 left the atomic render bit unchanged. The native
 installer (`0x0065f010`) still classified it as deferred. In the
 reconstructed Q01 queue fixture it occupied the same slot and had
 the same draw position as with alpha 254. Thus an eventual native
 queue reconstruction must not remove an otherwise admitted atomic
-just because its tint contributes no color. This fixture does not
-establish which unfilled afterimage slots the original camera sees.
+just because its tint contributes no color. Yaobow keeps captured
+copies eligible at zero alpha until the trail stops. It still leaves
+unfilled slots hidden; this fixture does not establish which unfilled
+afterimage slots the original camera sees.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
