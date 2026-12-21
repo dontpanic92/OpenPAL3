@@ -1177,9 +1177,7 @@ impl FieldHefParticle {
         let Some((hook, _)) = &self.attachment else {
             return;
         };
-        let rt = &self.runtime;
-        let local = particle_emitter_matrix(rt.cur_pos, rt.cur_rot, rt.cur_scale);
-        self.frame = Mat44::multiplied(hook.world_transform().matrix(), &local);
+        self.frame = *hook.world_transform().matrix();
     }
 
     fn refresh_pool(&mut self) {
@@ -1810,7 +1808,8 @@ impl EftCombatPlayer {
         ) else {
             return false;
         };
-        let runtime = emitter.objects.remove(0);
+        let mut runtime = emitter.objects.remove(0);
+        runtime.emit_accum = 0.0;
         let Some(entity) = &runtime.quad_entity else {
             return false;
         };
@@ -7673,9 +7672,14 @@ fn step_emitter_with_pool(
 ) {
     let point_strip = spec.is_point && spec.is_strip;
     let modeling = (point_strip && !spec.strip_twice).then(|| {
-        if draining && hef.is_some() {
-            // HEF stop replaces the unparented emitter's modeling matrix with its LTM.
-            *frame
+        if hef.is_some() {
+            // Star construction leaves the modeling matrix at identity.
+            // Stop replaces it with the unparented emitter's former LTM.
+            if draining {
+                *frame
+            } else {
+                Mat44::new_identity()
+            }
         } else {
             particle_emitter_matrix(
                 rt.cur_pos,
@@ -8222,6 +8226,61 @@ mod tests {
             let result = sample_hef_position(pool, [1.0; 3], || draws.next().unwrap());
             assert_eq!([result.x, result.y, result.z], expected);
             assert!(draws.next().is_none());
+        }
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    fn hef_star_constructor_keeps_hook_basis_in_both_geometry_modes() {
+        use crate::openpal4::{
+            hef_geometry::{HefHookGeometry, Pal4HefHookGeometry},
+            object_blend::tests::eft_fixture_loader,
+        };
+        use radiance::scene::CoreScene;
+
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let scene = CoreScene::create();
+        let model = CoreEntity::create("model".into(), true);
+        let hook = CoreEntity::create("hook".into(), true);
+        Pal4HefHookGeometry::set(
+            &hook,
+            Some(HefHookGeometry {
+                positions: Box::new([Vec3::new(1.0, 2.0, 3.0)]),
+                skin: None,
+            }),
+        );
+        hook.set_position(10.0, 20.0, 30.0);
+        model.attach(hook.clone());
+        model.update_world_transform(&Transform::new());
+
+        for is_point in [false, true] {
+            let mut player = EftCombatPlayer::default();
+            let spec = EftParticle {
+                rotate: [30.0, 45.0, 70.0],
+                prt_life: 2.0,
+                emit_gap: 1.0,
+                prt_emit: 1,
+                max_prt: 1,
+                is_point,
+                ..Default::default()
+            };
+            assert!(player.attach_field_hef_particle(
+                "hef".into(),
+                &model,
+                hook.clone(),
+                spec,
+                [0.0; 3],
+                &scene,
+                &loader,
+            ));
+            let runtime = &player.field_hef_particles[0].runtime;
+            assert_eq!(runtime.emit_accum, 0.0);
+            assert_eq!(runtime.particle_emission.next_gap(), 0.0);
+            player.update(0.0);
+            let effect = &player.field_hef_particles[0];
+            let pos = effect.runtime.particles[0].pos;
+            assert_eq!([pos.x, pos.y, pos.z], [11.0, 22.0, 33.0]);
+            player.release_group();
         }
     }
 

@@ -15096,7 +15096,16 @@ tag-one admission checks, so the shared encoding does not admit
 model-hook particles as ribbons.
 The model-hook factory is the only direct caller of `0x6443e0` in
 both builds. That constructor sets the star guard and parents the
-emitter to the model's `hook_effect` frame. Star birth selects a
+emitter to the model's `hook_effect` frame. Unlike the standard EFT
+constructor it enables the emitter only after creating and parenting
+its frame. Consequently `0x6466c0` skips applying the authored atomic
+rotation both before creation and during the geometry constructor.
+Executing both star geometry modes in both dumps with nonzero
+rotation captured the parent operation and no rotation calls. The
+star emitter starts with an identity modeling matrix and its two
+emission clocks at zero; a zero-delta update can emit immediately.
+None of the 75 extracted particle HEFs specify nonzero atomic rotation.
+Star birth selects a
 position from the emitter's vertex array and draws three independent
 position biases (`0x646951..0x646a5e`), instead of sampling a standard
 EFT volume. Of the 75 particle HEFs, 66 request point rendering and
