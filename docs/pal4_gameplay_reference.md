@@ -13839,13 +13839,39 @@ Transform callbacks and per-frame entity publication are not
 interchangeable. The native Position, Rotate and Scale adapters
 (`0x0060a0b0`, `0x0060a150`, `0x0060a1a0`) route to the model writers:
 Position and Rotate rebuild the frame even for an unchanged input,
-while the all-zero Scale case skips the rebuild. The separate combined
-callback (`0x0060a270`) marks the frame at `0x0060a339` after its enable
-check without comparing old and new transforms. Its stock task
-callers and animation-driven invalidations are not yet established.
-Yaobow still publishes visible Clump matrices each update; treating
-each publication as a native dirty event would manufacture tie
-reinsertions.
+while the all-zero Scale case skips the rebuild. The combined callback
+(`0x0060a270`) is the Clump's `RevoluteTask` capability: Start requests
+it (`0x0061fbd7`), the Clump query returns `this + 0x20`
+(`0x00608b85`), and Update calls its slot `+4` (`0x0061fd19`). The
+adapter orbits the local frame about the task origin, marks it at
+`0x0060a339` without comparing transforms, then applies signed
+position correction through the absolute Position adapter. The
+correct-result Stop path can also call the capability.
+
+Among 499 locally shipped EFT files (including embedded groups), only
+two Revolute bindings target Clumps: `H_XS028` groups `rq` and `rq2`,
+both `mx4` using `HY/tukuai/tukuai`. `Center_Vel` is zero and
+`Angle_y = 300` is an approach speed, not an angle; the separate Rotate
+task supplies yaw. Both originals' task and Clump callbacks moved the
+local Y from `-26.6` to `-11.6` and then `0` in 50 ms steps, with
+unchanged X and Z. Even the subsequent stationary Revolute ticks
+triggered one atomic callback per drain in a single-frame fixture.
+The same visible Clump's ordinary model tick with no companion or UV
+track did not queue frame work. Yaobow now applies the authored
+Revolute offset alongside Rotate; the shipped regression checks the
+published transform of both groups.
+
+The three skeletal companion DFFs store HAnim flags `0x4000`; EFT
+preparation adds `0x3000` at `0x006096c9` before attaching the hierarchy
+and seeking time zero. With `0x2000` set, the hierarchy matrix updater
+(`0x007937a0`) queues its root directly, and `0x1000` writes mapped
+bone local matrices. It also writes mapped world matrices under the
+combined flags. This path is separate from Revolute and the model UV
+update, and is skipped for hidden sources and afterimages. The
+instruction trace does not establish full-scene atomic dispatch or
+leaf tie order for the animated hierarchies. Yaobow still publishes
+visible Clump matrices every update; treating each publication as a
+native dirty event would manufacture tie reinsertions.
 
 The camera's world sync first uses the frustum AABB against the split
 thresholds, then tests candidate leaves against the six planes. When both

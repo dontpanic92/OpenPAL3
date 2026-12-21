@@ -499,7 +499,7 @@ struct EftTaskClock {
     vector: Option<EftVectorTaskState>,
     color: Option<EftColorTaskState>,
     camera_motion: Option<(Vec3, Option<Vec3>)>,
-    camera_orbit: Option<EftCameraOrbit>,
+    orbit: Option<EftOrbit>,
     linear_track: Option<EftLinearTrack>,
     modeled_track_points: Option<Box<[[f32; 3]]>>,
 }
@@ -515,7 +515,7 @@ impl EftTaskClock {
 }
 
 #[derive(Clone, Copy)]
-struct EftCameraOrbit {
+struct EftOrbit {
     origin: Vec3,
     velocity: Vec3,
     acceleration: Vec3,
@@ -4925,20 +4925,23 @@ fn update_instance_tasks(
                 animate_center,
                 correct_result,
             } => {
-                let EftObjectKind::Camera(camera) = &inst.effect.objects[task.object_index].kind
-                else {
-                    continue;
+                let kind = &inst.effect.objects[task.object_index].kind;
+                let use_camera_target = match kind {
+                    EftObjectKind::Camera(camera) => {
+                        *camera_target
+                            && obj_rt.camera_active
+                            && !camera.inherit_current
+                            && obj_rt.camera.locked.unwrap_or(camera.lock_look_at)
+                    }
+                    EftObjectKind::Clump(clump) if !clump.dummy => false,
+                    _ => continue,
                 };
                 let angle = vec3_from(*angle);
                 if just_started {
                     let velocity = vec3_from(*center_velocity);
                     let end_velocity = vec3_from(*end_center_velocity);
-                    clock.camera_orbit = Some(EftCameraOrbit {
-                        origin: if *camera_target
-                            && obj_rt.camera_active
-                            && !camera.inherit_current
-                            && obj_rt.camera.locked.unwrap_or(camera.lock_look_at)
-                        {
+                    clock.orbit = Some(EftOrbit {
+                        origin: if use_camera_target {
                             obj_rt.cam_cur_look_at
                         } else {
                             vec3_from(*origin)
@@ -4954,18 +4957,28 @@ fn update_instance_tasks(
                         },
                     });
                 } else if active_window {
-                    let orbit = clock.camera_orbit.as_mut().unwrap();
+                    let orbit = clock.orbit.as_mut().unwrap();
                     if *animate_center {
                         orbit.velocity =
                             Vec3::add(&orbit.velocity, &Vec3::scalar_mul(dt, &orbit.acceleration));
                     }
-                    if !obj_rt.camera_active || camera.inherit_current {
-                        continue;
-                    }
+                    let position = match kind {
+                        EftObjectKind::Camera(camera)
+                            if obj_rt.camera_active && !camera.inherit_current =>
+                        {
+                            &mut obj_rt.cam_cur_pos
+                        }
+                        EftObjectKind::Clump(_) => {
+                            // The Clump adapter ends with an absolute Position write.
+                            obj_rt.clump_retained_scale = None;
+                            &mut obj_rt.cur_pos
+                        }
+                        _ => continue,
+                    };
                     // The task passes its center channels as rotations and Angle as
-                    // the camera adapter's signed per-axis position correction.
-                    obj_rt.cam_cur_pos = camera_orbit_step(
-                        obj_rt.cam_cur_pos,
+                    // the adapter's signed per-axis position correction.
+                    *position = orbit_position_step(
+                        *position,
                         orbit.origin,
                         Vec3::scalar_mul(dt, &orbit.velocity),
                         Vec3::scalar_mul(dt, &angle),
@@ -4976,8 +4989,8 @@ fn update_instance_tasks(
                             &orbit.velocity,
                             &Vec3::scalar_mul(remainder.abs(), &orbit.acceleration),
                         );
-                        obj_rt.cam_cur_pos = camera_orbit_step(
-                            obj_rt.cam_cur_pos,
+                        *position = orbit_position_step(
+                            *position,
                             orbit.origin,
                             Vec3::scalar_mul(remainder, &velocity),
                             Vec3::scalar_mul(remainder.abs(), &angle),
@@ -5584,10 +5597,10 @@ fn wobble_ticks() -> u32 {
     EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u32
 }
 
-fn camera_orbit_step(eye: Vec3, origin: Vec3, rotation: Vec3, correction: Vec3) -> Vec3 {
+fn orbit_position_step(position: Vec3, origin: Vec3, rotation: Vec3, correction: Vec3) -> Vec3 {
     let rotation =
         particle_emitter_matrix(Vec3::new(0.0, 0.0, 0.0), rotation, Vec3::new(1.0, 1.0, 1.0));
-    let relative = Vec3::sub(&eye, &origin);
+    let relative = Vec3::sub(&position, &origin);
     let rotate = |i: usize| {
         (rotation[i][0] as f64 * relative.x as f64
             + rotation[i][1] as f64 * relative.y as f64
@@ -16140,6 +16153,86 @@ mod tests {
         assert!(roots.take_root(r"VARIANT\FX").is_some());
         assert!(roots.take_root(r"VARIANT\FX").is_none());
         assert!(roots.take_root("VARIANT/FX").is_some());
+    }
+
+    #[test]
+    #[ignore = "requires original H_XS028.eft and tukuai.dff; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_clump_revolute_composes_with_rotate() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let original = loader.load_effect_script("H_XS028").unwrap();
+        let scene = CoreScene::create();
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        for label in ["rq", "rq2"] {
+            let group = original
+                .objects
+                .iter()
+                .find(|object| object.label == label)
+                .unwrap();
+            let EftObjectKind::SubEffect(group) = &group.kind else {
+                panic!("{label} must be a child group");
+            };
+            let group = group.effect.as_deref().unwrap();
+            let index = group
+                .objects
+                .iter()
+                .position(|object| object.label == "mx4")
+                .unwrap();
+            let effect = Rc::new(EftEffect {
+                objects: vec![group.objects[index].clone()],
+                tasks: group
+                    .tasks
+                    .iter()
+                    .filter(|task| task.object_index == index)
+                    .cloned()
+                    .map(|task| EftTask {
+                        object_index: 0,
+                        ..task
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            let mut player = EftCombatPlayer::new();
+            let instance = player
+                .build_instance(
+                    None,
+                    effect,
+                    zero,
+                    zero,
+                    0.0,
+                    Vec3::new(1.0, 1.0, 1.0),
+                    false,
+                    false,
+                    &scene,
+                    &loader,
+                    0,
+                    false,
+                )
+                .unwrap();
+            let entity = instance.objects[0].entity.as_ref().unwrap().clone();
+            player.active.push(instance);
+            for (dt, height, yaw) in [
+                (0.0, -26.6, 0.0),
+                (0.05, -11.6, 15.0),
+                (0.05, 0.0, 30.0),
+                (0.05, 0.0, 45.0),
+            ] {
+                player.update(dt);
+                let object = &player.active[0].objects[0];
+                assert!(entity.visible());
+                assert!((object.cur_rot.y - yaw).abs() < 1e-5, "{label}");
+                let matrix = *entity.transform().borrow().matrix();
+                assert!((matrix[1][3] - height).abs() < 1e-5, "{label}");
+                assert_eq!(matrix[2][3], 80.0, "{label}");
+            }
+        }
     }
 
     #[test]
