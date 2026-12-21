@@ -12514,27 +12514,29 @@ origin, and CRT draws at startup and after the return even with zero
 time bias. Other adapters, property inheritance and facing/bias
 behavior beyond these probes remain open.
 
-Position rollback samples its leg duration with wide intermediates
-and the binary32 `1/32767` constant (`0x00625e3a`, `0x00626200`).
-With seed 1 and both Expect_Time and Time_Bias set to `0.05`, native
-execution produced duration bits `0x3903343a` at startup and
-`0x3d66d834` after the return. Update compares the wide elapsed sum
-before clamping displacement (`0x0062611c`), then tests rollback
-completion against the rounded stored clock (`0x006261a1`). A tick
-can therefore flip the leg without moving all the way to the boundary.
-The combat vector Position path regression checks both effects and
-the CRT draw boundaries. Absolute Position also keeps the destination
-minus captured start at wide precision until storing velocity, both
-on Start (`0x00625e79`) and after a rollback return (`0x00626263`).
-With start Y `100.1`, destination `15.3`, and duration `0.3`, native
-execution yielded velocity bits `0xc38d5555` and first `0.125`-second
-position bits `0x42818888` on both outbound legs. The finite camera
-path also keeps the subtraction and quotient wide and uses the
-stored pre-tick clock to clamp displacement. Native CameraObject
-`0x00607880` / `0x00607920` produced eye Y bits `0x40bec16c` at
-`0.125` seconds moving from `0.1` to `42.3` over `0.9` seconds;
-completion snaps to `0x42293333`. World-eye camera rollback uses the
-shared Position leg clock: a native CameraObject probe starting at
+After RenderWare initializes x87 to 24-bit precision, Position
+rollback rounds each operation. The initial duration adds Expect_Time
+before subtracting Time_Bias (`0x00625e3a`); the return path does the
+reverse (`0x00626200`). With seed 1 and both fields set to `0.05`,
+the original blocks yielded duration bits `0x39033400` and
+`0x3d66d835` respectively, using the first two CRT draws. The rounded
+elapsed sum determines both displacement clamping (`0x0062611c`) and
+leg completion (`0x006261a1`). With previous elapsed one float below
+1 and delta `0x33400000`, the adapter receives a step of `0x33800000`,
+the full remaining time.
+
+Absolute Position multiplies the rounded destination difference by
+the rounded reciprocal of duration on Start (`0x00625e79`) and after
+return (`0x00626263`). From Y `0.1` to `42.3` over `0.9` seconds this
+gives velocity bits `0x423b8e3a` and a first `0.125`-second eye Y of
+`0x40bec16d`; the final camera snap remains `0x42293333`. The Add_Vel
+update rounds `acceleration * step` before adding it to velocity.
+With starting velocity `0.1`, end velocity zero, duration `0.9`, and
+delta `0.2`, it stores velocity `0x3d9f49f4` and sends displacement
+`0x3c7edcba`. Both dumps were checked with the original x87 startup
+helper and instruction blocks, intercepting the adapter call and
+substituting CRT draw results for the duration probe. World-eye camera
+rollback uses the shared Position leg clock: a native CameraObject probe starting at
 Y=0 with velocity 2, one-second legs and holds of 0.25 and 0.5 seconds
 produced Y `0, 1, 2, 2, 1, 0, 0, 0.5` and drew CRT samples at Start
 and on return completion. The inherited camera instead captures zero,
@@ -12555,9 +12557,9 @@ The particle Position interface at object `+0x18` uses emitter `+0x70`
 (`0x00613680` / `0x006136b0`) and rebuilds the emitter frame through
 `0x006466c0`. It does not write existing particles' positions. The
 corpus contains four billboard and 139 particle Position bindings,
-including six particle rollback bindings. Native H_221 task execution
-with graphics frame rebuild disabled moved emitter Y from `-20` to
-`13.333336`, `30.000006`, and `24.791677` on 1, 1, and 1.25 second
+including six particle rollback bindings. Native H_221 task and adapter
+arithmetic at 24-bit precision moved emitter Y from `-20` to
+`13.333332`, `29.999996`, and `24.791656` on 1, 1, and 1.25 second
 updates, retaining the final sample after Stop. Yaobow regressions
 verify that new particles spawn at these translated origins without
 relocating earlier births, and that an absolute billboard move retains
