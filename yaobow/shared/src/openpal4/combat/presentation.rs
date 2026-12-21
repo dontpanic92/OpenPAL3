@@ -5790,11 +5790,18 @@ fn find_model_node(
 pub(in crate::openpal4) fn weapon_blade_pairs(
     weapons: &[ComRc<IEntity>],
 ) -> Vec<WeaponBladeSockets> {
+    let socket = |model: &ComRc<IEntity>, bind: &str| {
+        if model.has_tag(PAL4_EFT_HOOK_MODEL_TAG) {
+            find_eft_atomic_hook(model, &|name| name == bind).map(|(_, entity)| entity)
+        } else {
+            find_named_child(model, bind)
+        }
+    };
     let find = |a, b| {
         weapons.iter().find_map(|weapon| {
             Some(WeaponBladeSockets {
                 weapon: weapon.clone(),
-                endpoints: [find_named_child(weapon, a)?, find_named_child(weapon, b)?],
+                endpoints: [socket(weapon, a)?, socket(weapon, b)?],
             })
         })
     };

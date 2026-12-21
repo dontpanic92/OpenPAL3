@@ -4816,7 +4816,10 @@ mod tests {
     #[test]
     #[ignore = "requires extracted original EFT and HEF assets; set PAL4_ASSET_ROOT"]
     fn field_object_script_effect_falls_back_when_hef_registration_fails() {
-        use super::super::object_blend::tests::eft_fixture_loader;
+        use crate::{
+            loaders::dff::PAL4_EFT_HOOK_MODEL_TAG,
+            openpal4::object_blend::tests::eft_fixture_loader,
+        };
 
         let directory = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect/script");
@@ -4834,6 +4837,10 @@ mod tests {
             );
             let scene = Pal4Scene::new_empty();
             let owner = CoreEntity::create("owner".into(), true);
+            owner.add_tag(PAL4_EFT_HOOK_MODEL_TAG);
+            for name in ["hook_effect", "hook_blade_a", "hook_blade_b"] {
+                owner.attach(CoreEntity::create(name.into(), true));
+            }
             let tag = Pal4Scene::object_script_effect_tag(&owner);
             add_test_object(&scene, owner, Mat44::new_identity());
             scene.play_script_effect_with_object(&loader, "H_190", -1, "owner");
@@ -4846,7 +4853,10 @@ mod tests {
     #[cfg(not(vita))]
     #[ignore = "requires extracted original DG-01.hef and Effect.cpk; set PAL4_ASSET_ROOT"]
     fn field_object_hef_ribbons_retire_independently_at_the_authored_lifetime() {
-        use super::super::object_blend::tests::eft_fixture_loader;
+        use crate::{
+            loaders::dff::{PAL4_EFT_HOOK_MODEL_TAG, PAL4_EFT_HOOK_TAG},
+            openpal4::object_blend::tests::eft_fixture_loader,
+        };
 
         let gamedata =
             std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
@@ -4866,13 +4876,18 @@ mod tests {
         let life = parse_hef_strip_system(&bytes).unwrap().life;
         let scene = Pal4Scene::new_empty();
         let owner = CoreEntity::create("owner".into(), true);
-        for (hook, x) in [
+        owner.add_tag(PAL4_EFT_HOOK_MODEL_TAG);
+        for (index, (hook, x)) in [
             ("hook_blade_a", 0.),
             ("hook_blade_b", 4.),
             ("hook_blade_c", 8.),
             ("hook_blade_d", 12.),
-        ] {
-            let socket = CoreEntity::create(hook.into(), true);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let socket = CoreEntity::create(format!("blade-frame-{index}"), true);
+            socket.add_tag(&format!("{PAL4_EFT_HOOK_TAG}0:{index}:{hook}"));
             socket.set_position(x, 0., 0.);
             owner.attach(socket);
         }

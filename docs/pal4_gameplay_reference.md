@@ -15176,7 +15176,11 @@ registration; replacement and explicit stop retire it without touching
 other objects. EFT startup copies the object's current script position
 without parenting the root. HEF strips (`Hook_Tag=1`) bind A/B and
 optionally C/D (`0x648860`, `0x63bd80..0x63be06`), ignoring the EFT
-repeat argument. Stop sets the shared non-emitting flag and starts a
+repeat argument. Field DFFs resolve each endpoint from the geometry's
+atomic name via the `0x662f60` path, not from a similarly named frame.
+The comparator at `0x406260` requires matching bytes and length.
+Field fixtures exercise tagged atomics on differently named frames
+and reject name-only frames. Stop sets the shared non-emitting flag and starts a
 retirement clock equal to the strip lifetime (`0x63bb10`, `0x63a28b`);
 existing samples keep aging, but no new segment is appended
 (`0x648a92..0x648b0a`). The manager updates the tail before expiring the
