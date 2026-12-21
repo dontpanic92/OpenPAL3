@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn battle_return_saves_field_caps_without_battle_statuses() {
-        use super::super::state::{ActiveStatus, IntegerStatMode, IntegerStatOp};
+        use super::super::state::{ActiveStatus, StatOp, StatOpMode};
 
         let gameplay = Rc::new(GameplayCatalog::default());
         let mut catalog = CombatCatalog::default();
@@ -588,11 +588,11 @@ mod tests {
         active.statuses.push(ActiveStatus {
             skill_id: 7027,
             remaining_turns: -1,
-            integer_stat_ops: [
-                Some(IntegerStatOp {
+            stat_ops: [
+                Some(StatOp {
                     key: "CA_MAX_HP",
                     amount: 0.2,
-                    mode: IntegerStatMode::SourceRatio,
+                    mode: StatOpMode::SourceRatio,
                 }),
                 None,
             ],
@@ -601,11 +601,11 @@ mod tests {
         active.statuses.push(ActiveStatus {
             skill_id: 7028,
             remaining_turns: 2,
-            integer_stat_ops: [
-                Some(IntegerStatOp {
+            stat_ops: [
+                Some(StatOp {
                     key: "CA_MAX_MP",
                     amount: 0.2,
-                    mode: IntegerStatMode::SourceRatio,
+                    mode: StatOpMode::SourceRatio,
                 }),
                 None,
             ],

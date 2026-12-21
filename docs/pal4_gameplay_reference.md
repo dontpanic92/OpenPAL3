@@ -376,8 +376,39 @@ stats, and uses the unequipped source caps for mode 3 on party roles.
 Retained deterministic integer effects survive a rebuild; expired effects
 do not. This models rebuild order, not incremental cross-lifetime
 attachment history. It does not replay RNG or notifications on a stat
-read, port other callbacks or float/decorator arithmetic, or add native
+read, port other callbacks or state-dependent decorators, or add native
 row transfer to Yaobow's field or save model.
+
+For deterministic `9100` rate rows, the same native walker and operand
+preparation apply. A relative operand reads the raw effective field at
+row entry; `0x00580772` rounds the computed delta to binary32 before any
+write. Each additive write rounds the new absolute value at
+`0x0057c16e`; the float reflection visitor `0x005ed080` stores it without
+the integer visitor's truncation. Mode 2 writes an absolute binary32 value
+rather than a delta from the original base. The tested rate storage does
+not clamp signed values or cap values above one.
+
+Both dumps ran native `9100`, reflection and the ordinary and notifying
+battle decorators with fixture-supplied descriptor records, deterministic
+registry results and no-op notifications. Starting at physical 113 and
+critical rate 0.1, the native replay of an everlasting +0.2 critical
+row before timed +100 physical and then timed -10% physical / +50%
+critical gives physical 191 and critical bits `0x3ee66667`. Reversing
+the timed rows gives physical 201. In one row, setting critical to 0.3
+and then adding 50% uses the old 0.1 for the second operand (result
+`0x3eb33334`, not 0.45). Signed extract and dodge values and a 1.4
+critical rate survived storage; HP, MP and rage were unchanged.
+
+Yaobow applies this ordered replay to critical, dodge, hit and the
+six extract rates for modes 0, 1 and 2. The shipped rate rows inspected
+use add or set in phase one; source-relative rates and other callbacks
+are not added here. Reflect is not an ordinary rate write: its battle
+setter (`0x0056b5f0` / `0x0056c440`) skips a write when the requested
+binary32 value equals the corresponding integer additional-attack stat
+converted to binary32. Both dumps retain nonzero physical reflect on a
+set-to-zero with zero additional physical attack; the plain field actor
+does not. Reflect remains on the existing path until its cross-stat
+ordering and state-decorator interactions are modeled together.
 
 On the field-return path, `0x005756b0` calls the battle role manager's
 write-back loop (`0x0053abb0`) before continuing battle teardown. Ordinary

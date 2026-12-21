@@ -66,14 +66,14 @@ impl StatusKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct IntegerStatOp {
+pub struct StatOp {
     pub(super) key: &'static str,
     pub(super) amount: f32,
-    pub(super) mode: IntegerStatMode,
+    pub(super) mode: StatOpMode,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum IntegerStatMode {
+pub(super) enum StatOpMode {
     Add,
     EffectiveRatio,
     Set,
@@ -90,8 +90,8 @@ pub struct ActiveStatus {
     pub remaining_turns: i32,
     /// Optional stat modifiers applied while active.
     pub stat_deltas: BTreeMap<String, f32>,
-    /// Ordered operands of a phase-one integer-stat callback.
-    pub integer_stat_ops: [Option<IntegerStatOp>; 2],
+    /// Ordered operands of a deterministic phase-one stat callback.
+    pub stat_ops: [Option<StatOp>; 2],
     pub phys_atk_mult: f32,
     pub magic_atk_mult: f32,
     /// Per-turn HP delta (negative = poison/DoT, positive = HoT).
@@ -108,7 +108,7 @@ impl Default for ActiveStatus {
             kind: StatusKind::StatMod,
             remaining_turns: 1,
             stat_deltas: BTreeMap::new(),
-            integer_stat_ops: [None, None],
+            stat_ops: [None, None],
             phys_atk_mult: 1.0,
             magic_atk_mult: 1.0,
             periodic_hp_delta: 0,
@@ -122,7 +122,7 @@ impl ActiveStatus {
         self.stat_deltas.contains_key("CA_MAX_HP")
             || self.stat_deltas.contains_key("CA_MAX_MP")
             || self
-                .integer_stat_ops
+                .stat_ops
                 .iter()
                 .flatten()
                 .any(|op| matches!(op.key, "CA_MAX_HP" | "CA_MAX_MP"))
@@ -476,7 +476,7 @@ impl Combatant {
     }
 
     fn effective_integer_stat(&self, key: &str, base: i32) -> i32 {
-        let (source, mut current) = match key {
+        let (source, initial) = match key {
             "CA_MAX_HP" | "CA_MAX_MP" => (
                 self.stats
                     .source_maxima
@@ -485,6 +485,33 @@ impl Combatant {
             ),
             _ => (base, (base as f32 + self.status_delta(key)).round() as i32),
         };
+        self.replay_stat_ops(
+            key,
+            source as f32,
+            initial,
+            |value| value as f32,
+            |value| value as i32,
+        )
+    }
+
+    fn effective_rate(&self, key: &str, base: f32) -> f32 {
+        self.replay_stat_ops(
+            key,
+            base,
+            base + self.status_delta(key),
+            |value| value,
+            |value| value,
+        )
+    }
+
+    fn replay_stat_ops<T: Copy>(
+        &self,
+        key: &str,
+        source: f32,
+        mut current: T,
+        read: impl Fn(T) -> f32,
+        write: impl Fn(f32) -> T,
+    ) -> T {
         // The native rebuild walks everlasting rows, then timed rows, preserving order within each.
         for everlasting in [true, false] {
             for status in self
@@ -492,20 +519,15 @@ impl Combatant {
                 .iter()
                 .filter(|s| (s.remaining_turns < 0) == everlasting)
             {
-                let before = current as f32;
-                for op in status
-                    .integer_stat_ops
-                    .iter()
-                    .flatten()
-                    .filter(|op| op.key == key)
-                {
-                    // Both operands are prepared before either write; each write truncates the new value.
-                    current = match op.mode {
-                        IntegerStatMode::Add => current as f32 + op.amount,
-                        IntegerStatMode::EffectiveRatio => current as f32 + before * op.amount,
-                        IntegerStatMode::Set => op.amount,
-                        IntegerStatMode::SourceRatio => current as f32 + source as f32 * op.amount,
-                    } as i32;
+                let before = read(current);
+                for op in status.stat_ops.iter().flatten().filter(|op| op.key == key) {
+                    // Ratios take the row-entry value; each write rounds separately to its field type.
+                    current = write(match op.mode {
+                        StatOpMode::Add => read(current) + op.amount,
+                        StatOpMode::EffectiveRatio => read(current) + before * op.amount,
+                        StatOpMode::Set => op.amount,
+                        StatOpMode::SourceRatio => read(current) + source * op.amount,
+                    });
                 }
             }
         }
@@ -564,15 +586,15 @@ impl Combatant {
     }
 
     pub fn effective_additional_critical(&self) -> f32 {
-        self.stats.additional_critical + self.status_delta("CA_ADDITIONAL_CRITICAL")
+        self.effective_rate("CA_ADDITIONAL_CRITICAL", self.stats.additional_critical)
     }
 
     pub fn effective_fend_off(&self) -> f32 {
-        self.stats.fend_off + self.status_delta("CA_FEND_OFF")
+        self.effective_rate("CA_FEND_OFF", self.stats.fend_off)
     }
 
     pub fn effective_additional_hitting(&self) -> f32 {
-        self.stats.additional_hitting + self.status_delta("CA_ADDITIONAL_HITTING")
+        self.effective_rate("CA_ADDITIONAL_HITTING", self.stats.additional_hitting)
     }
 
     pub fn effective_counterpunch_rate(&self) -> f32 {
@@ -599,7 +621,7 @@ impl Combatant {
             "CA_ATTACK_AIR_EXTRACT",
             "CA_ATTACK_EARTH_EXTRACT",
         ];
-        std::array::from_fn(|i| self.stats.extract[i] + self.status_delta(KEYS[i]))
+        std::array::from_fn(|i| self.effective_rate(KEYS[i], self.stats.extract[i]))
     }
 
     pub fn effective_react(&self) -> [f32; 6] {

@@ -4397,7 +4397,7 @@ fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
                 .map(|(key, &val)| (key.as_str(), val))
                 .chain(
                     status
-                        .integer_stat_ops
+                        .stat_ops
                         .iter()
                         .flatten()
                         .map(|op| (op.key, op.amount)),
