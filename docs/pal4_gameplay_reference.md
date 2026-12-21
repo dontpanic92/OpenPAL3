@@ -6278,11 +6278,20 @@ Native evidence from the original executable:
   existing look-at, pitch and radius. The positive action wins when both
   actions are held. Neither the helper nor the setter seeks the player or
   changes the follow mask.
-- Mouse input at`0x004246aa` through`0x004248e0` is separate temporary
-  peeking: it captures base yaw/pitch, clamps accumulated changes to
-  approximately60/20 degrees, then restores the captured angles on release.
-  Some restoration branches also seek the player. It is not equivalent to
-  enabling the current persistent RMB-drag implementation in a fixed view.
+- The temporary mouse peek at `0x004246aa` through `0x004248e0` accepts
+  either input record (`+0x1ed8`, `+0x1ee8`). The first held update captures
+  the cursor and base yaw/pitch without rotating. Later held updates apply
+  cursor deltas in yaw-then-pitch order. In-range deltas use eye-anchored
+  relative turns; totals below -60/-20 or above +60/+20 degrees use
+  target-anchored absolute setters against the captured angles.
+  A native branch replay with stubbed cursor and camera calls confirmed
+  that switching held records does not recapture the base, and that a
+  release on one record is ignored while the other is held. An all-idle
+  sample without a release edge neither restores the angles nor clears
+  the peek. An accepted release restores yaw, then pitch, then seeks the
+  player. The physical action bindings and retail gains by display mode
+  are not established by this replay; this is not equivalent to enabling
+  the current persistent RMB drag in a fixed view.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
