@@ -1770,22 +1770,14 @@ impl Pal4VmContext {
         let Some(controller) = scene.get_player_controller(player) else {
             return false;
         };
-        let (model, _) = controller
-            .inner::<Pal4ActorAnimationController>()
-            .model_asset();
-        let anm = match self.loader.load_anm(model, action) {
-            Ok(anm) => anm,
-            Err(e) => {
-                log::warn!("player_do_action: cannot load action '{action}' for '{model}': {e:#}",);
-                scene.update_action_weapons(&self.loader, &self.session.borrow(), player, action);
-                return false;
-            }
-        };
-        let events = self.loader.load_amf(model, action);
-        let config = Pal4ActorAnimationConfig::from_script_flag(flag);
-
-        controller.play_animation(anm, events, config);
+        let inner = controller.inner::<Pal4ActorAnimationController>();
+        let result = inner.play_script_action(action, flag);
         scene.update_action_weapons(&self.loader, &self.session.borrow(), player, action);
+        if let Err(error) = result {
+            let (model, _) = inner.model_asset();
+            log::warn!("player_do_action: cannot load action '{action}' for '{model}': {error:#}");
+            return false;
+        }
         true
     }
 
@@ -1816,13 +1808,18 @@ impl Pal4VmContext {
     }
 
     pub fn npc_do_action(&mut self, name: &str, action: &str, flag: i32) -> bool {
-        let config = Pal4ActorAnimationConfig::from_script_flag(flag);
-        if let Some(controller) = self.scene.borrow().get_npc_controller(name) {
-            controller.play_action(action, config);
-            true
-        } else {
-            false
+        let scene = self.scene.borrow();
+        let Some(controller) = scene.get_npc_controller(name) else {
+            return false;
+        };
+        let inner = controller.inner::<Pal4ActorAnimationController>();
+        if let Err(error) = inner.play_script_action(action, flag) {
+            let (model, _) = inner.model_asset();
+            log::error!("npc_do_action: cannot load action '{action}' for '{model}': {error:#}");
+            controller.play_default();
+            return false;
         }
+        true
     }
 
     pub fn npc_do_action_sync_completed(&self, name: &str, flag: i32) -> bool {

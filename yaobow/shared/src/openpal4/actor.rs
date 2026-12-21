@@ -40,11 +40,18 @@ pub enum Pal4ActorAnimation {
     Unknown,
 }
 
+#[derive(Clone, Copy)]
+enum FiniteScriptAction {
+    Playing,
+    Counted,
+}
+
 pub struct Pal4ActorAnimationController {
     actor_name: String,
     asset_loader: Rc<AssetLoader>,
     armature: ComRc<IArmatureComponent>,
     animation_config: RefCell<Pal4ActorAnimationConfig>,
+    finite_script_action: Cell<Option<FiniteScriptAction>>,
 
     current: RefCell<Pal4ActorAnimation>,
     field_monster_clip: Cell<Option<&'static str>>,
@@ -70,6 +77,7 @@ impl Pal4ActorAnimationController {
             asset_loader,
             armature: armature.clone(),
             animation_config: RefCell::new(Pal4ActorAnimationConfig::OneTime),
+            finite_script_action: Cell::new(None),
             current: RefCell::new(Pal4ActorAnimation::Unknown),
             field_monster_clip: Cell::new(None),
             default_keyframes: RefCell::new(Vec::new()),
@@ -94,6 +102,9 @@ impl Pal4ActorAnimationController {
 
 impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
     fn unhold(&self) {
+        if self.finite_script_action.get().is_some() {
+            return;
+        }
         // Release a `PauseOnHold` action so it plays through its
         // remaining keyframes and naturally stops. PAL4's retail
         // semantics for the post-hold tail are *one-shot* — when
@@ -114,6 +125,9 @@ impl IPal4ActorAnimationControllerImpl for Pal4ActorAnimationController {
     }
 
     fn animation_completed(&self) -> bool {
+        if self.finite_script_action.get().is_some() {
+            return false;
+        }
         // A Looping armature has no natural completion point — its
         // tick wraps back to 0 every `length` seconds. Reporting
         // "not completed" would wedge the script forever. Treat
@@ -180,6 +194,7 @@ impl Pal4ActorAnimationController {
         config: Pal4ActorAnimationConfig,
         blend_duration: Option<f32>,
     ) {
+        self.finite_script_action.set(None);
         if self.combat_events.take().is_some() {
             self.armature.set_hold_end(false);
             self.armature.stop();
@@ -207,6 +222,23 @@ impl Pal4ActorAnimationController {
         }
 
         self.current.replace(Pal4ActorAnimation::Unknown);
+    }
+
+    pub(super) fn play_script_action(&self, action: &str, flag: i32) -> anyhow::Result<()> {
+        let clip = self.asset_loader.load_animation(&self.actor_name, action)?;
+        self.play_animation(
+            clip.keyframes,
+            clip.events,
+            Pal4ActorAnimationConfig::from_script_flag(flag),
+        );
+        self.field_monster_clip.set(field_monster_clip(action));
+        if flag > 0 {
+            self.armature
+                .inner::<ArmatureComponent>()
+                .set_renderware_script_cycles(flag as u32);
+            self.finite_script_action.set(Some(FiniteScriptAction::Playing));
+        }
+        Ok(())
     }
 
     pub(super) fn play_combat_animation(
@@ -242,13 +274,13 @@ impl Pal4ActorAnimationController {
     /// call (`sync != 0`). Mirrors native `ActorDoAction::update` (`0x5df5f0`):
     /// - `flag == -1` (`PauseOnHold`): completes when `"hold"` pauses the
     ///   armature (or if the clip stops without a `"hold"` event).
-    /// - `flag > 0`: completes when all `flag` cycles finish (`Stopped`).
+    /// - `flag > 0`: completes after the finite task's default action handoff.
     /// - `flag == 0` / `< -1`: looping, never blocks.
     pub fn do_action_sync_completed(&self, flag: i32) -> bool {
         if flag == -1 {
             self.armature.animation_state() != AnimationState::Playing
         } else if flag > 0 {
-            self.animation_completed()
+            self.finite_script_action.get().is_none()
         } else {
             true
         }
@@ -440,10 +472,7 @@ impl Pal4ActorAnimationController {
 
     /// Play a custom action by name (e.g. "C03"). Mirrors `play()` but
     /// loads the keyframes and AMF events for `act_name` instead of a
-    /// hard-coded animation enum. Used by NPC scripts (`giNpcDoAction`
-    /// et al.); the player side goes through
-    /// `Pal4VmContext::player_do_action` which already does this
-    /// inline via the player metadata.
+    /// hard-coded animation enum. Field script actions use `play_script_action`.
     pub fn play_action(&self, act_name: &str, config: Pal4ActorAnimationConfig) {
         match self.asset_loader.load_animation(&self.actor_name, act_name) {
             Ok(anim) => {
@@ -563,9 +592,50 @@ impl IComponentImpl for Pal4ActorAnimationController {
         if let Some(footsteps) = self.field_footsteps.borrow_mut().as_mut() {
             footsteps.update();
         }
+        match self.finite_script_action.get() {
+            Some(FiniteScriptAction::Playing)
+                if self.armature.inner::<ArmatureComponent>().animation_repeat_count() == 0 =>
+            {
+                self.finite_script_action.set(Some(FiniteScriptAction::Counted));
+            }
+            Some(FiniteScriptAction::Counted) => {
+                match self
+                    .asset_loader
+                    .load_animation(&self.actor_name, "C01")
+                    .map(|clip| ("C01", clip))
+                    .or_else(|_| {
+                        self.asset_loader
+                            .load_animation(&self.actor_name, "Z01")
+                            .map(|clip| ("Z01", clip))
+                    }) {
+                    Ok((name, clip)) => {
+                        self.play_animation(
+                            clip.keyframes,
+                            clip.events,
+                            Pal4ActorAnimationConfig::Looping,
+                        );
+                        self.current.replace(Pal4ActorAnimation::Idle);
+                        self.field_monster_clip.set(Some(name));
+                        self.armature.inner::<ArmatureComponent>().publish_start_pose();
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "Could not return PAL4 actor '{}' to C01/Z01: {error:#}",
+                            self.actor_name
+                        );
+                        self.armature.set_looping(true);
+                        self.armature.play();
+                    }
+                }
+                self.finite_script_action.set(None);
+            }
+            _ => {}
+        }
     }
 
-    fn on_unloading(&self) {}
+    fn on_unloading(&self) {
+        self.finite_script_action.set(None);
+    }
 }
 
 pub(crate) fn animation_to_i32(a: Pal4ActorAnimation) -> i32 {

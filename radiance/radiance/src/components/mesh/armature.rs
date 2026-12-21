@@ -29,6 +29,7 @@ struct StartPoseBlend {
 pub(crate) enum AnimationEventAdvance {
     Delta(f32),
     LoopEnd(f32),
+    End(f32),
 }
 
 pub struct ArmatureComponent {
@@ -42,9 +43,10 @@ pub struct ArmatureComponent {
     animation_length: RefCell<f32>,
     animation_looping: RefCell<bool>,
     renderware_actor_playback: Cell<bool>,
+    renderware_script_action: Cell<bool>,
     renderware_frame_clock: Cell<bool>,
     /// Remaining cycles for a finite non-looping clip. The legacy clock
-    /// keeps `1` on completion; the RenderWare frame clock counts to zero.
+    /// keeps `1` on completion; native-mode finite clips count to zero.
     animation_repeat_count: RefCell<u32>,
     /// When set (and not looping), the clip plays through its finite
     /// repeat count and then *holds* on its final keyframe instead of
@@ -92,6 +94,7 @@ impl ArmatureComponent {
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
             renderware_actor_playback: Cell::new(false),
+            renderware_script_action: Cell::new(false),
             renderware_frame_clock: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
@@ -120,6 +123,7 @@ impl ArmatureComponent {
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
             renderware_actor_playback: Cell::new(false),
+            renderware_script_action: Cell::new(false),
             renderware_frame_clock: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
@@ -154,6 +158,7 @@ impl ArmatureComponent {
 
 impl IArmatureComponentImpl for ArmatureComponent {
     fn clear_animation(&self) {
+        self.renderware_script_action.set(false);
         self.set_renderware_frame_clock(false);
         self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::NoAnimation);
@@ -167,6 +172,9 @@ impl IArmatureComponentImpl for ArmatureComponent {
     }
 
     fn set_looping(&self, looping: bool) {
+        if looping {
+            self.renderware_script_action.set(false);
+        }
         self.animation_looping.replace(looping);
     }
 
@@ -195,6 +203,7 @@ impl IArmatureComponentImpl for ArmatureComponent {
 impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `set_animation`.
     pub fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
+        self.renderware_script_action.set(false);
         self.set_renderware_frame_clock(false);
         self.start_pose_blend.take();
         if keyframes.len() != self.bones.len() {
@@ -335,6 +344,15 @@ impl ArmatureComponent {
                 .inner::<HAnimBoneComponent>()
                 .use_renderware_type_one();
         }
+    }
+
+    /// Configure an installed PAL4 actor clip for a positive script count.
+    pub fn set_renderware_script_cycles(&self, cycles: u32) {
+        debug_assert!(self.renderware_actor_playback.get() && cycles > 0);
+        self.renderware_script_action.set(true);
+        self.set_looping(false);
+        self.set_repeat_count(cycles);
+        self.set_hold_end(cycles == 1);
     }
 
     /// Start a rigid type-1 ACTION clip on the authoritative clip clock.
@@ -519,7 +537,8 @@ impl ArmatureComponent {
             if self.advance_start_pose_blend(delta_sec) {
                 return None;
             }
-            let new_tick = *self.animation_tick.borrow() + delta_sec;
+            let tick = self.animation_tick();
+            let new_tick = tick + delta_sec;
             let length = *self.animation_length.borrow();
             if self.renderware_frame_clock.get() {
                 let time = if new_tick >= length {
@@ -539,6 +558,24 @@ impl ArmatureComponent {
                 self.animation_tick.replace(time);
                 self.sample_renderware_frames(time);
                 return None;
+            }
+            if self.renderware_script_action.get() && new_tick >= length {
+                let remaining = self.animation_repeat_count().saturating_sub(1);
+                self.animation_repeat_count.replace(remaining);
+                if remaining == 0 {
+                    self.pause();
+                }
+                let advance = if *self.animation_hold_end.borrow() {
+                    self.animation_tick.replace(length);
+                    self.root_bone.update(length - tick);
+                    AnimationEventAdvance::End(length)
+                } else {
+                    self.rewind_pose();
+                    self.root_bone.update(0.);
+                    AnimationEventAdvance::LoopEnd(length)
+                };
+                self.publish_detached_pose();
+                return Some(advance);
             }
             if self.renderware_actor_playback.get()
                 && !self.frame_driven
@@ -614,6 +651,7 @@ impl ArmatureComponent {
         let mut events = self.event_manager.borrow_mut();
         match advance {
             AnimationEventAdvance::Delta(delta) => events.tick(delta),
+            AnimationEventAdvance::End(end) => events.tick_to(end),
             AnimationEventAdvance::LoopEnd(end) => {
                 events.tick_to(end);
                 events.reset();

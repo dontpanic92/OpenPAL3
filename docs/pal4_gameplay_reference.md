@@ -7322,6 +7322,10 @@ and wait semantics across all three PAL4 animation lifecycles:
   `C01`, tried `Z01` if that failed, then signaled completion. The probe
   substitutes the action-selection callback, so it establishes the ordering
   and fallback names, not the resulting pose or live frame scheduling.
+  Yaobow's positive-count field-script actions now retain that final-cycle
+  pose until the actor task's next update, then select the default clip
+  before releasing the sync wait. The same task runs for asynchronous
+  calls. Combat one-shots and pause-on-hold use their existing paths.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and

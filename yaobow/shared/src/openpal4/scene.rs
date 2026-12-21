@@ -4187,6 +4187,62 @@ mod tests {
                 assert!(!vm.vm_context().object_camera_running());
                 assert!(!vm.vm_context().camera_running());
                 assert!(!vm.vm_context().session().camera_input_blocked());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn shipped_finite_actor_actions_wait_for_the_default_handoff() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimationState};
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            mini_fs::LocalFs::new(root.join("gamedata/PALActor")),
+        ));
+        for (model, fallback) in [("101", "C01"), ("407", "Z01")] {
+            let entity = loader.load_actor(model, model, None).unwrap();
+            let armature = object_armature(&entity).unwrap();
+            let armature_inner = armature.inner::<ArmatureComponent>();
+            let controller = actor_animation_controller(&entity).unwrap();
+            let actor = controller.inner::<Pal4ActorAnimationController>();
+            let scene = CoreScene::create();
+            scene.add_entity(entity);
+            scene.load();
+            let fallback_length = loader
+                .load_anm(model, fallback)
+                .unwrap()
+                .iter()
+                .filter_map(|track| track.last())
+                .map(|key| key.timestamp)
+                .fold(0., f32::max);
+            for count in [1, 2] {
+                for overshoot in [0., 0.125] {
+                    actor.play_script_action("C02", count).unwrap();
+                    let length = armature_inner.animation_length();
+                    assert_ne!(length, fallback_length);
+                    assert!(!actor.do_action_sync_completed(count));
+                    for cycle in 1..=count {
+                        scene.update(length + overshoot);
+                        assert_eq!(
+                            armature_inner.animation_repeat_count(),
+                            (count - cycle) as u32
+                        );
+                        assert_eq!(
+                            armature_inner.animation_tick(),
+                            if count == 1 { length } else { 0. }
+                        );
+                        assert!(!actor.do_action_sync_completed(count));
+                        assert!(!controller.animation_completed());
+                    }
+                    assert_eq!(armature.animation_state(), AnimationState::Paused);
+                    scene.update(0.);
+                    assert!(actor.do_action_sync_completed(count));
+                    assert_eq!(actor.current(), Pal4ActorAnimation::Idle);
+                    assert_eq!(armature_inner.animation_length(), fallback_length);
+                    assert_eq!(armature_inner.animation_tick(), 0.);
+                    assert!(armature_inner.animation_looping());
+                }
             }
         }
     }
