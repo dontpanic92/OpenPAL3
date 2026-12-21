@@ -15273,11 +15273,20 @@ The other hand-wrapper callers are on the field actor equipment path:
 names to `0x442860`/`0x442b00`. Those functions register up to two
 handles on their own hand clump. Replacement and hand teardown use
 timed retirement (`0x442a1c`, `0x442cc9`, `0x442e04`, `0x442ea4`), not
-the battle destroy path. This establishes field attachment after
-that native setup is called; the scene/script activation conditions
-and Yaobow field equipment wiring are still open. These calls are not
-evidence of an inventory preview HEF owner. Live original rendering
-also remains unverified.
+the battle destroy path. `giPlayerDoAction`, `giPlayerCurrentDoAction`,
+and `giNpcResetDir` contain field guards (`0x5df3e2`, `0x5df85e`,
+`0x5e4f20`) that select this equipment setup on a case-insensitive
+whole-name match for `Z01`, `Z03`, `Z05`, or `J31`.
+Other clips clear both hand owners through `0x43ebf0` → `0x4430f0`.
+Both dumps agreed in executed probes, including lowercase, suffixed,
+and empty requests. The separate `takeonWPN`/`takeoffWPN` command
+registrations (`0x5ba648..0x5ba679`) address the current field role
+directly. The shipped `M06::func7001` passes `z03` to
+`giPlayerCurrentDoAction` at `0x01f8` (literal index 254), so the guard has
+a stock field-script trigger. The guards are not evidence that every idle transition
+invokes this path or that an inventory preview registers HEFs.
+The Yaobow field weapon trigger wiring and live original rendering
+remain open.
 
 ### Immediate field script EFT playback
 
