@@ -287,15 +287,30 @@ impl ArenaConfig {
         formation: &[Option<u8>; ACTOR_SLOTS],
     ) -> Result<[Option<Vec3>; ACTOR_SLOTS]> {
         let mut positions = [None; ACTOR_SLOTS];
+        let party_positions = self.party_positions();
         for (slot, entry) in formation.iter().enumerate() {
             let Some(entry) = entry else { continue };
-            let (offset, limit) = if slot < 5 { (0, 5) } else { (5, 6) };
-            if !(1..=limit).contains(entry) {
+            if !(1..=6).contains(entry) {
                 bail!("Unsupported formation position {entry} for actor {slot}");
             }
-            positions[slot] = Some(self.positions[offset + usize::from(*entry) - 1]);
+            let index = usize::from(*entry) - 1;
+            positions[slot] = Some(if slot < 5 {
+                party_positions[index]
+            } else {
+                self.positions[5 + index]
+            });
         }
         Ok(positions)
+    }
+
+    fn party_positions(&self) -> [Vec3; 6] {
+        std::array::from_fn(|index| {
+            if index < 5 {
+                self.positions[index]
+            } else {
+                Vec3::new(-self.party_lineup[0], 0., -self.party_lineup[2])
+            }
+        })
     }
 }
 
@@ -546,14 +561,7 @@ impl BattleArena {
         *scene.camera_mut() = camera;
         scene.set_active(false);
         scene.add_entity(ground);
-        let party_positions = [
-            config.positions[0],
-            config.positions[1],
-            config.positions[2],
-            config.positions[3],
-            config.positions[4],
-            Vec3::new(-config.party_lineup[0], 0., -config.party_lineup[2]),
-        ];
+        let party_positions = config.party_positions();
         let enemy_positions = [
             config.positions[5],
             config.positions[6],
@@ -1483,7 +1491,10 @@ mod tests {
             assert_eq!((position.x, position.y, position.z), (-value, 0., value));
         }
         assert!(positions[1].is_none());
-        for invalid in [0, 6, 255] {
+        formation[0] = Some(6);
+        let center = config.rest_positions(&formation).unwrap()[0].unwrap();
+        assert_eq!((center.x, center.y, center.z), (-10., 0., 30.));
+        for invalid in [0, 7, 255] {
             formation[0] = Some(invalid);
             assert!(config.rest_positions(&formation).is_err());
         }

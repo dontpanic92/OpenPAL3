@@ -3878,3 +3878,271 @@ fn pal3a_combined_action_scales_damage_by_damage_percent_instead_of_fixed_2x() {
         "PAL3A damage_percent=300 ({d_3x}) should scale ~3x vs damage_percent=0 ({d_1x})"
     );
 }
+#[test]
+#[ignore = "requires local shipped PAL3 and PAL3A assets"]
+fn shipped_combined_catalog_and_resolution() {
+    use super::super::commands::{BattleCommands, CommandEvent};
+    use crate::openpal3::loaders::stats::StatsData;
+    use crate::openpal3::states::magic::MagicState;
+    use common::store_ext::StoreExt2;
+    use fileformats::pal3::effect_link::EffectLinks;
+
+    for (game, env_var, gdb_path, expected) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            "/basedata/basedata/cbdata/PAL3_Softstar.gdb",
+            [
+                (4102, 3, 439),
+                (4101, 3, 440),
+                (4502, 1, 441),
+                (4103, 3, 442),
+                (4301, 3, 449),
+                (4201, 3, 443),
+                (309, 2, 444),
+                (0, 2, 445),
+                (325, 2, 446),
+                (327, 2, 447),
+            ],
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            "/basedata/basedata/cbdata/PAL3A_Softstar.gdb",
+            [
+                (4103, 3, 962),
+                (4101, 2, 969),
+                (319, 2, 978),
+                (4403, 3, 985),
+                (4506, 2, 993),
+                (4402, 2, 998),
+                (4305, 3, 1014),
+                (319, 2, 1009),
+                (333, 3, 1020),
+                (331, 3, 880),
+            ],
+        ),
+    ] {
+        let vfs = packfs::init_virtual_fs(std::env::var(env_var).unwrap(), None);
+        let data = StatsData::load_for_game(
+            &vfs.read_to_end(gdb_path).unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
+            game,
+        )
+        .unwrap();
+        let links = EffectLinks::read(
+            &vfs.read_to_end("/basedata/basedata/cbdata/efflinker.dat")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data.combined_actions().len(), expected.len());
+        for (index, (rule, (action, mode, effect))) in
+            data.combined_actions().iter().zip(expected).enumerate()
+        {
+            let id = 501 + index as u32;
+            let case = format!("{env_var} {id}");
+            assert_eq!((rule.id, rule.action, rule.target_mode), (id, action, mode));
+            let [stage, unused] = links.get(id).unwrap().stages;
+            assert_eq!(stage.effect_id, effect, "{case}");
+            assert_eq!(stage.position_flags, [0; 4], "{case}");
+            assert_eq!(stage.position, [0.; 3], "{case}");
+            assert_eq!(stage.start_time, 0., "{case}");
+            assert_eq!(unused.effect_id, -1, "{case}");
+
+            let mut actors = std::array::from_fn(|_| None);
+            let mut participants = Vec::new();
+            let mut unknown_condition = false;
+            for (i, &role) in rule
+                .roles
+                .iter()
+                .enumerate()
+                .filter(|(_, role)| **role != 0)
+            {
+                let slot = if game == crate::GameType::PAL3A {
+                    (role - 101) as usize
+                } else {
+                    match role {
+                        101 => 0,
+                        102 => 4,
+                        104 => 1,
+                        106 => 2,
+                        107 => 3,
+                        _ => panic!("unexpected role {role} in {case}"),
+                    }
+                };
+                let mut player = actor();
+                player.role_id = Some(role);
+                player.formation = match rule.formations[i] {
+                    0 => slot as i32 + 1,
+                    7 => [2, 3, 4][i - 1],
+                    8 => [1, 2, 5][i - 1],
+                    exact => exact.into(),
+                };
+                player.weapon_subtype = if game == crate::GameType::PAL3A && rule.weapons[i] == 0 {
+                    1
+                } else {
+                    rule.weapons[i]
+                };
+                player.vitals.current = Resources {
+                    hp: 1000,
+                    qi: 100,
+                    mp: 100,
+                };
+                match (i, rule.conditions[i]) {
+                    (0, _) => {}
+                    (_, selector @ 5..=12) => {
+                        player.stat_modifiers.active[(selector - 5) as usize] = true
+                    }
+                    (_, 13) => player.cannot_evade = true,
+                    (_, 14) => player.magic_sealed = true,
+                    (_, 20) => player.physical_barrier = true,
+                    (_, 21) => player.magic_barrier = true,
+                    (_, 26) => player.poison.active[i] = true,
+                    (_, 23 | 24) => unknown_condition = true,
+                    (_, selector) => panic!("unexpected condition {selector} in {case}"),
+                }
+                actors[slot] = Some(player);
+                participants.push(slot);
+            }
+            for slot in [5, 6, 8] {
+                let mut enemy = actor();
+                enemy.vitals.current.qi = 100;
+                enemy.is_boss = slot != 5;
+                if slot == 8 {
+                    enemy.vitals.current.hp = 15000;
+                }
+                enemy.physical_barrier = slot == 6;
+                actors[slot] = Some(enemy);
+            }
+
+            let source = participants[0];
+            let mut magic = MagicState::default();
+            let definition = data.magic(action);
+            if definition.is_some() {
+                assert!(magic.learn(source as i32, action, &data), "{case}");
+            }
+            let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 20_000)
+                .with_party_magic(magic)
+                .with_combined_actions(&data);
+            battle.set_game(game);
+            let partner = participants[1];
+            if !unknown_condition {
+                assert_eq!(
+                    battle.unsupported_action_redirect(source, action),
+                    Some(id),
+                    "{case}"
+                );
+                let ready = battle.actor(partner).unwrap().clone();
+                let mut reject = |partner_change: fn(&mut PhysicalActor)| {
+                    let mut actor = ready.clone();
+                    partner_change(&mut actor);
+                    battle.set_actor_for_test(partner, Some(actor));
+                    assert_ne!(
+                        battle.unsupported_action_redirect(source, action),
+                        Some(id),
+                        "{case}"
+                    );
+                };
+                reject(|actor| actor.vitals.removed = true);
+                if rule.weapons[1] != 0 {
+                    reject(|actor| actor.weapon_subtype += 1);
+                }
+                if game == crate::GameType::PAL3A {
+                    reject(|actor| actor.transformed = true);
+                }
+                reject(|actor| {
+                    actor.stat_modifiers.active.fill(false);
+                    actor.cannot_evade = false;
+                    actor.magic_sealed = false;
+                    actor.physical_barrier = false;
+                    actor.magic_barrier = false;
+                    actor.poison.active.fill(false);
+                });
+                battle.set_actor_for_test(partner, Some(ready));
+            }
+
+            let initial = definition.map_or(Some(5), |def| match def.target_mode {
+                1 => Some(source),
+                3 => Some(5),
+                _ => None,
+            });
+            let report = if unknown_condition {
+                // Exercise settlement without asserting an unsupported condition can be
+                // reproduced by gameplay.
+                battle
+                    .resolve_combined_action(source, id, initial, [true; ACTOR_SLOTS], &data)
+                    .unwrap()
+            } else {
+                let before = battle.actor(source).unwrap().vitals.current;
+                let mut commands = BattleCommands::new(battle);
+                commands.set_running(true);
+                let targets = initial.map_or_else(
+                    || {
+                        SpellTargets::Group(std::array::from_fn(|slot| {
+                            commands.battle().actor(slot).is_some()
+                                && (slot < 5) == (definition.unwrap().target_mode == 2)
+                        }))
+                    },
+                    SpellTargets::Single,
+                );
+                let command = match definition {
+                    None => commands.queue_attack(source, 5),
+                    Some(def) if def.kind == 0 => {
+                        commands.queue_player_skill(source, action, targets, None, &data)
+                    }
+                    Some(_) => commands.queue_player_spell(source, action, targets, &data),
+                }
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                assert_eq!(
+                    commands.advance_to(0.).unwrap(),
+                    [CommandEvent::CombinedReady {
+                        id: command,
+                        source,
+                        combined_id: id
+                    }],
+                    "{case}"
+                );
+                let report = commands
+                    .resolve_combined_action_command(command, &data)
+                    .unwrap();
+                let after = commands.battle().actor(source).unwrap().vitals.current;
+                assert_eq!((after.qi, after.mp), (before.qi, before.mp), "{case}");
+                report
+            };
+            assert_eq!(report.participants, participants, "{case}");
+            let actual: Vec<_> = report.targets.iter().map(|target| target.target).collect();
+            let expected = match mode {
+                1 => {
+                    participants.sort_unstable();
+                    participants
+                }
+                2 => vec![if initial == Some(5) { 5 } else { 6 }],
+                3 => vec![5, 6, 8],
+                _ => unreachable!(),
+            };
+            assert_eq!(actual, expected, "{case}");
+            for target in report.targets {
+                let changes = (target.hp_change, target.qi_change, target.mp_change);
+                if target.target == 6 {
+                    assert_eq!(changes, (0, 0, 0), "{case}: physical barrier");
+                } else if game == crate::GameType::PAL3A {
+                    assert!(
+                        changes.0 < 0 && changes.1 < 0 && changes.2 < 0,
+                        "{case}: {changes:?}"
+                    );
+                } else {
+                    assert!(
+                        if mode == 1 {
+                            changes.0 > 0
+                        } else {
+                            changes.0 < 0
+                        },
+                        "{case}: {changes:?}"
+                    );
+                    assert_eq!((changes.1, changes.2), (0, 0), "{case}");
+                }
+            }
+        }
+    }
+}

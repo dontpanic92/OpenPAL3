@@ -36,9 +36,31 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 - 4/4 shipped-asset combat UI tests (`ui_tests.rs`) and 2/2 shipped-asset PAL3A UI skin & 3D pointer tests (`ui_skin_tests.rs`).
 - All 28 shipped particle JPGs match native `ijl15.dll` (`IJL_BOX_FILTER`) within `max <= 2/255`, `mean <= 0.67/255`.
 
+#### Combined attacks
+
+The two `basedata/cbdata` GDBs each author IDs `501`–`510`, but the IDs do not identify the same move across titles. This cross-reference uses each title's own `*_Softstar.gdb` and `efflinker.dat`. Each entry is **caller → target → effect group**; `S` is a skill, `M` is a spell, and `Attack` is ordinary melee. Enemy targets are single (`1E`) or all (`AE`); `AA` is all allies. The linked group starts at zero seconds and explicit XYZ `(0, 0, 0)` in every row.
+
+| Combined ID | PAL3 | PAL3A |
+|---|---|---|
+| 501 | S4102 → AE → 439 | S4103 → AE → 962 |
+| 502 | S4101 → AE → 440 | S4101 → 1E → 969 |
+| 503 | S4502 → AA → 441 | M319 → 1E → 978 |
+| 504 | S4103 → AE → 442 | S4403 → AE → 985 |
+| 505 | S4301 → AE → 449 | S4506 → 1E → 993 |
+| 506 | S4201 → AE → 443 | S4402 → 1E → 998 |
+| 507 | M309 → 1E → 444 | S4305 → AE → 1014 |
+| 508 | Attack → 1E → 445 | M319 → 1E → 1009 |
+| 509 | M325 → 1E → 446 | M333 → AE → 1020 |
+| 510 | M327 → 1E → 447 | M331 → AE → 880 |
+
+- **Admission:** PAL3 `514034`/`5148b0`/`514db7` and PAL3A `507e9c`/`5089bd`/`50932f` check Attack/Spell/Skill at startup and redirect to command `0x10e`; PAL3A has an Attack caller but no authored Attack row. PAL3 uses an exact weapon byte; PAL3A treats zero as a wildcard and rejects transformed participants. Both use a separate presence check and test non-initiators' condition bytes. Isolated PAL3A `4e0674` execution passed all ten authored positive cases and rejected wrong source formation, a transformed partner, and a cleared partner condition for each row. The host still requires live participants and conservatively treats unowned condition selectors as possible matches; this is not parity for those conditions.
+- **Settlement:** The fixture checks all 20 real rows' target and effect links and their settlement sign/affected resources, including the PAL3 ally heal. It drives 14 through normal host command submission with owned conditions; PAL3 `502/507/510` and PAL3A `501/504/510` use direct settlement only because condition bytes 24/25 are not owned. Native mode-2 fallback prefers the first eligible boss, otherwise the first enemy with the highest HP; both titles' combined physical term respects physical barrier. PAL3 uses twice the sum of participant damage and skips a zero resource entry. PAL3A applies its rounded multiplier, treats zero as negative, and calculates twelve times per target even though only HP/Qi/MP are dispatched. A controlled run of PAL3A `4e0a96` with a zeroed resource row and stubbed amount/resource routines confirmed the twelve calls and negative HP/Qi/MP dispatch; it did not replay the entire damage formula or battle.
+- **Presentation:** Shipped `508` runs through the host animation and effect runtime in both titles. The fixtures cover participant clips, linked group activation, slot-10 staging and restoration, and unchanged HP until the 14-second (PAL3) or 9-second (PAL3A) impact. Native group-12 callbacks `4ff5c0` and `4f1a11` dispatch graphics and resource application on separate linker clocks. The other 18 moves have data/settlement coverage only, not a full presentation run.
+
 ### Needs Windows verification
 1. **Side-by-side rendered & audio comparison:** Compare live PAL3 and PAL3A battles (spell VFX quads/particles/cylinders/shocks/meteors/explosives/grids/models, Bink cues, camera tracks, damage numbers, Five-Spirit Wheel / `ImbibeNimbus` orbs, victory/defeat/flee overlays, and BGM/SFX timing) against original Windows Direct3D 9 execution.
 2. **Natural-level balance & extended story-battle playthrough:** Exercise multi-act story fights, ordinary world encounters, and save/reload cycles end-to-end on real GPU hardware.
+3. **Combined attacks:** Verify natural setup of the six unowned-condition cases, the original command UI, group-12 camera/pose ordering, competing action callbacks, and exact effect/audio/impact timing for both titles. Asset-backed host tests do not establish original D3D9 rendering, audio playback, or exhaustive coverage.
 
 ---
 

@@ -2,7 +2,7 @@ use std::ops::Index;
 
 use super::{
     ai::{AiError, EnemyAction, EnemyAiProfile},
-    battle::{AttackError, AttackReport, BattleState},
+    battle::{AttackError, AttackReport, BattleState, CombinedActionPlan},
     casting::{
         SpellAnimationSignals, SpellPresentation, SpellPresentationPlan, SpellPresentationSignals,
         SpellPresentationStep, SpellTiming, begin_preparation, enemy_cast_animation,
@@ -795,23 +795,16 @@ impl BattleCommands {
         id: ActionId,
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<super::battle::CombinedActionReport, CommandError> {
-        self.resolve_combined_action_command_with_notices(
-            id,
-            data,
-            [true; ACTOR_SLOTS],
-            |_, _, _| false,
-        )
+        let plan = self.plan_combined_action_command(id, data)?;
+        self.apply_combined_action_command(id, plan, [true; ACTOR_SLOTS], |_, _, _| false)
     }
 
-    pub(super) fn resolve_combined_action_command_with_notices(
-        &mut self,
+    pub(super) fn plan_combined_action_command(
+        &self,
         id: ActionId,
         data: &crate::openpal3::loaders::stats::StatsData,
-        visible: [bool; ACTOR_SLOTS],
-        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
-    ) -> Result<super::battle::CombinedActionReport, CommandError> {
-        let slot = self.find(id)?;
-        let command = self.queue[slot].unwrap();
+    ) -> Result<CombinedActionPlan, CommandError> {
+        let command = self.queue[self.find(id)?].unwrap();
         if command.kind != CommandKind::Combined {
             return Err(CommandError::WrongCommand);
         }
@@ -819,18 +812,30 @@ impl BattleCommands {
             return Err(CommandError::NotStarted);
         }
         let pending = command.combined.ok_or(CommandError::WrongCommand)?;
+        self.battle
+            .plan_combined_action(pending.combined_id, pending.initial_target, data)
+            .map_err(CommandError::Spell)
+    }
+
+    pub(super) fn apply_combined_action_command(
+        &mut self,
+        id: ActionId,
+        plan: CombinedActionPlan,
+        visible: [bool; ACTOR_SLOTS],
+        mut publish: impl FnMut(&mut dyn GroupRoot, usize, ResourceNotice) -> bool,
+    ) -> Result<super::battle::CombinedActionReport, CommandError> {
+        let slot = self.find(id)?;
+        let command = self.queue[slot].unwrap();
+        if command.kind != CommandKind::Combined || !command.started {
+            return Err(CommandError::WrongCommand);
+        }
         let queue = &mut self.queue;
-        let report = self
-            .battle
-            .resolve_combined_action_with_notices(
-                command.source,
-                pending.combined_id,
-                pending.initial_target,
-                visible,
-                data,
-                &mut |target, notice| publish(queue, target, notice),
-            )
-            .map_err(CommandError::Spell)?;
+        let report = self.battle.apply_combined_action(
+            command.source,
+            plan,
+            visible,
+            &mut |target, notice| publish(queue, target, notice),
+        );
         self.battle.timeline_mut().reset_progress(command.source);
         self.battle.timeline_mut().hold_actor(command.source, false);
         self.queue.set(slot, None);

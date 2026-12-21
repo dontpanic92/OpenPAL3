@@ -13,6 +13,7 @@ use super::{
     ai::EnemyAiProfile,
     arena::{BattleArena, rest_yaw},
     audio_playback::{AudioCue, victory_cleanup_cues},
+    battle::CombinedActionPlan,
     blink_travel::ActorBlinkTravel,
     camera::EntryCamera,
     casting::{CastingAnimation, SpellTiming, enemy_cast_animation},
@@ -512,6 +513,13 @@ struct ActionBanner {
 struct CombinedLayoutHold {
     participants: Vec<usize>,
     hid_slot10: bool,
+    impact: Option<CombinedImpact>,
+}
+
+struct CombinedImpact {
+    command: ActionId,
+    at: f32,
+    plan: CombinedActionPlan,
 }
 
 /// Native skill clip selection:
@@ -725,6 +733,7 @@ pub struct BattlePresentationHost {
     casts: [Option<CastingPresentation>; ACTOR_SLOTS],
     action_poses: [Option<ActionPose>; ACTOR_SLOTS],
     combined_layout: Option<CombinedLayoutHold>,
+    waiting_combined: std::collections::VecDeque<(ActionId, usize, u32)>,
     trial_casting: Option<(
         std::rc::Rc<crate::openpal3::loaders::stats::StatsData>,
         std::rc::Rc<fileformats::pal3::effect_link::EffectLinks>,
@@ -825,6 +834,7 @@ impl BattlePresentationHost {
             casts: std::array::from_fn(|_| None),
             action_poses: std::array::from_fn(|_| None),
             combined_layout: None,
+            waiting_combined: Default::default(),
             trial_casting: None,
             effects: None,
             effect_camera: super::camera_playback::EffectCameraPlayer::default(),
@@ -917,9 +927,20 @@ impl BattlePresentationHost {
                         && let Some(entity) = self.arena.actor(slot)
                         && let Some(controller) = RoleController::get_role_controller(entity)
                     {
-                        let _ = controller
+                        let started = controller
                             .inner::<RoleController>()
                             .try_play_anim(&clip, RoleAnimationRepeatMode::Repeat(1));
+                        // The linked combo can take over a participant's clip.
+                        // Keep its effect group, but stop polling the displaced pose.
+                        if started
+                            && self
+                                .combined_layout
+                                .as_ref()
+                                .is_some_and(|layout| layout.participants.contains(&slot))
+                            && let Some(pose) = &mut self.action_poses[slot]
+                        {
+                            pose.animation = None;
+                        }
                     }
                 }
                 ActionCommand::Update {
@@ -1896,7 +1917,8 @@ impl BattlePresentationHost {
     }
 
     pub fn has_pending_presentations(&self) -> bool {
-        self.queued.iter().any(Option::is_some)
+        self.combined_layout.is_some()
+            || self.queued.iter().any(Option::is_some)
             || self.melees.iter().any(Option::is_some)
             || self.guards.iter().any(Option::is_some)
             || self.casts.iter().any(Option::is_some)
@@ -1914,6 +1936,7 @@ impl BattlePresentationHost {
     /// freezes the scene at settlement capture; native ending admission is separate.
     fn trial_terminal_blocked(&self) -> bool {
         !self.entry_finished
+            || self.combined_layout.is_some()
             || self.queued.iter().flatten().any(|&id| {
                 !self
                     .commands
@@ -3617,40 +3640,29 @@ impl BattlePresentationHost {
         now: f32,
         report: &mut PresentationHostStep,
     ) -> Result<()> {
+        if self.combined_layout.is_some() {
+            self.waiting_combined.push_back((id, source, combined_id));
+            return Ok(());
+        }
         self.queued[source] = None;
         let data = self
             .ui
             .spell_data_ref()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Combined action resolution missing StatsData"))?;
-        let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
-        let groups = &mut self.groups;
-        let feedbacks = &mut self.feedbacks;
-        let combined_report = self
+        let plan = self
             .commands
-            .resolve_combined_action_command_with_notices(
-                id,
-                &data,
-                visible,
-                |root, target, notice| {
-                    publish_feedback_group(groups, feedbacks, root, target, notice, now)
-                },
-            )
-            .map_err(|error| anyhow::anyhow!("Combined action resolution failed: {error:?}"))?;
-        if let Some(rule) = data
-            .combined_actions()
-            .iter()
-            .find(|rule| rule.id == combined_id && !rule.name.is_empty())
-        {
-            self.show_action_banner(source, rule.name.clone(), now, 1.0, true, false);
+            .plan_combined_action_command(id, &data)
+            .map_err(|error| anyhow::anyhow!("Combined action planning failed: {error:?}"))?;
+        if !plan.rule.name.is_empty() {
+            self.show_action_banner(source, plan.rule.name.clone(), now, 1.0, true, false);
         }
         let clips = self.commands.battle().action_clips();
-        let primary_target =
-            (combined_report.targets.len() == 1).then(|| combined_report.targets[0].target);
+        let primary_target = (plan.targets.len() == 1).then(|| plan.targets[0]);
         self.finish_lineup_moves_for_snap(report)?;
         let hid_slot10 = self.arena.apply_combined_action_layout(
             self.commands.battle(),
-            combined_report.target_mode,
+            plan.rule.target_mode,
             primary_target,
         );
         self.start_action_pose(
@@ -3659,31 +3671,58 @@ impl BattlePresentationHost {
             Some(clips.skill1),
             combined_id,
             primary_target,
-            true,
+            plan.rule.target_mode >= 2,
             now,
         )?;
-        for &participant in &combined_report.participants {
+        for &participant in &plan.participants {
             if participant != source {
                 self.start_participant_action_pose(participant, clips.magic, Some(clips.skill1));
             }
         }
-        let mut hold_slots = combined_report.participants.clone();
+        let mut hold_slots = plan.participants.clone();
         if !hold_slots.contains(&source) {
             hold_slots.push(source);
         }
-        if hold_slots
-            .iter()
-            .any(|&slot| self.action_poses[slot].is_some())
-        {
-            self.combined_layout = Some(CombinedLayoutHold {
-                participants: hold_slots,
-                hid_slot10,
-            });
-            self.commands.set_paused(true);
-        } else {
-            self.arena
-                .restore_combined_action_layout(self.commands.battle(), hid_slot10);
-        }
+        // Both retail group-12 callbacks gate settlement on the link's impact
+        // time independently of stage starts and participant animation.
+        let delay = self
+            .trial_casting
+            .as_ref()
+            .and_then(|(_, links)| links.get(combined_id))
+            .map_or(0.0, |link| link.effect_time.max(0.0));
+        self.combined_layout = Some(CombinedLayoutHold {
+            participants: hold_slots,
+            hid_slot10,
+            impact: Some(CombinedImpact {
+                command: id,
+                at: now + delay,
+                plan,
+            }),
+        });
+        self.commands.set_paused(true);
+        Ok(())
+    }
+
+    fn apply_combined_impact(
+        &mut self,
+        impact: CombinedImpact,
+        now: f32,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        let visible = std::array::from_fn(|slot| self.arena.actor(slot).is_some());
+        let groups = &mut self.groups;
+        let feedbacks = &mut self.feedbacks;
+        let combined_report = self
+            .commands
+            .apply_combined_action_command(
+                impact.command,
+                impact.plan,
+                visible,
+                |root, target, notice| {
+                    publish_feedback_group(groups, feedbacks, root, target, notice, now)
+                },
+            )
+            .map_err(|error| anyhow::anyhow!("Combined action resolution failed: {error:?}"))?;
         let damaged: Vec<usize> = combined_report
             .targets
             .iter()
@@ -3896,7 +3935,17 @@ impl BattlePresentationHost {
                 self.resolve_skill_impact(impact.command, slot, now, report)?;
             }
         }
+        if let Some(layout) = &mut self.combined_layout
+            && layout
+                .impact
+                .as_ref()
+                .is_some_and(|impact| now >= impact.at)
+        {
+            let impact = layout.impact.take().unwrap();
+            self.apply_combined_impact(impact, now, report)?;
+        }
         if let Some(layout) = &self.combined_layout
+            && layout.impact.is_none()
             && layout
                 .participants
                 .iter()
@@ -3905,6 +3954,9 @@ impl BattlePresentationHost {
             let layout = self.combined_layout.take().unwrap();
             self.arena
                 .restore_combined_action_layout(self.commands.battle(), layout.hid_slot10);
+            if let Some((id, source, combined_id)) = self.waiting_combined.pop_front() {
+                self.resolve_combined_ready(id, source, combined_id, now, report)?;
+            }
         }
         Ok(())
     }

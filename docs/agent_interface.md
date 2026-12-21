@@ -3141,8 +3141,8 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   `use_kind == 27` is also a native no-op (the signed money range never yields
   a positive deduction); `use_kind == 28` shares enemy attack `914`'s inventory
   theft, including PAL3A's one-item removal and PAL3's stack removal.
-- Combined Actions (`合击`, IDs `501..=510`, command `0x10e`) are now wired end
-  to end: `CombinedActionDefinition` decodes `name` (`+0x00..0x20`),
+- Combined Actions (`合击`, IDs `501..=510`, command `0x10e`) use the title's
+  own GDB and effect links: `CombinedActionDefinition` decodes `name` (`+0x00..0x20`),
   `target_mode` (`+0x250`), and `amounts: [i16; 3]` (`+0x25e..0x264`).
   `BattleCommands` redirects eligible Attack (`0x514034`), Spell (`0x5148b0`),
   and Skill (`0x514db7`) starts to `CommandKind::Combined` /
@@ -3150,9 +3150,12 @@ Clean-room disassembly of `PAL3unpacked.exe` (`0x40be1d..0x40be31` charge init,
   spell/skill resources or redirecting already-started actions. `BattleState`
   implements `0x4f0360` (`SelectCombinedTargets` modes `0..=3`, including
   mode-2 boss/highest-HP enemy fallback) and `0x4ef16e`/`0x4f2800`
-  (`2 * sum(0x4ef7e0)` with ±10% variance and HP/Qi/MP sign flags), and
-  `presentation_host.rs` displays `rule.name` on the spell banner and runs
-  death presentations.
+  (`2 * sum(0x4ef7e0)` with ±10% variance and HP/Qi/MP sign flags).
+  PAL3A `0x4e0ba4`/`0x4e3ba6` uses its rounded damage multiplier and treats zero
+  resource flags as reductions. The host starts the linked effect independently
+  of settlement, holds the stage through the authored impact time, and then
+  publishes resource and hit/death feedback. See the [combined attack catalog
+  and coverage limits](pal3_windows_verification.md#combined-attacks).
 - Enemy battle-entry `initial_conditions` (`0x4ed5fa..0x4ed61f` calling
   `0x4f3e20` for native states `1..=23`) and enemy turn-start effects
   (`0x4ecd10..0x4eceab`: `turn_escape_chance` fleeing without XP/money/drop

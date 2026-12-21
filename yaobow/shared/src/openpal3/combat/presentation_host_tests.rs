@@ -8977,20 +8977,51 @@ fn shipped_target_selection_highlights_single_and_group_actors_and_clears() {
 }
 
 #[test]
-#[ignore = "requires local shipped PAL3 assets"]
-fn shipped_combined_action_animates_primary_and_secondary_participants() {
+#[ignore = "requires local shipped PAL3 and PAL3A assets"]
+fn shipped_combined_actions_play_linked_groups_before_impact_and_restore_layout() {
+    for (game, path, source, party, clip, effect, delay) in [
+        (
+            crate::GameType::PAL3,
+            "PAL3_ASSET_PATH",
+            0,
+            [101, 104, 106, 107, 0],
+            "z06",
+            445,
+            14.,
+        ),
+        (
+            crate::GameType::PAL3A,
+            "PAL3A_ASSET_PATH",
+            1,
+            [101, 102, 0, 0, 105],
+            "z08",
+            1009,
+            9.,
+        ),
+    ] {
+        verify_shipped_combined_presentation(game, path, source, party, clip, effect, delay);
+    }
+}
+
+fn verify_shipped_combined_presentation(
+    game: crate::GameType,
+    path: &str,
+    source: usize,
+    party: [u32; 5],
+    clip: &str,
+    effect: i32,
+    delay: f32,
+) {
     use super::super::arena::{ArenaConfig, BattleArena};
     use super::super::battle::{BattleState, PhysicalActor};
     use super::super::camera::EntryCamera;
     use super::super::commands::BattleCommands;
     use super::super::timeline::Opening;
 
-    let assets = Rc::new(AssetManager::new(
+    let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),
-        Rc::new(packfs::init_virtual_fs(
-            std::env::var("PAL3_ASSET_PATH").unwrap(),
-            None,
-        )),
+        Rc::new(packfs::init_virtual_fs(std::env::var(path).unwrap(), None)),
+        game,
     ));
     let party_attrs = crate::openpal3::states::stats::Attributes {
         hp: 5000,
@@ -9002,7 +9033,7 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
         luck: 20,
         elements: [0; 5],
     };
-    let mut party0 = PhysicalActor::new(
+    let player = PhysicalActor::new(
         10,
         party_attrs,
         crate::openpal3::states::stats::Resources {
@@ -9011,55 +9042,66 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
             mp: 5000,
         },
     );
-    party0.role_id = Some(101);
-    party0.formation = 1;
-    let mut party1 = party0.clone();
-    party1.role_id = Some(104);
-    party1.formation = 2;
     let data = assets.stats_data();
+    let rule = data
+        .combined_actions()
+        .iter()
+        .find(|rule| rule.id == 508)
+        .unwrap();
+    let start_clip = if game == crate::GameType::PAL3A {
+        "z03"
+    } else {
+        "z04"
+    };
     let enemy_id = (1000u32..10000)
         .find(|&id| {
             data.combat_role(id).is_some_and(|role| {
                 role.kind == 2 && !role.model.is_empty() && role.attributes[0] > 0
             })
         })
-        .expect("authored PAL3 combat enemy must exist");
+        .expect("authored combat enemy must exist");
     let enemy_role = data.combat_role(enemy_id).unwrap();
-    let mut enemy5 = party0.clone();
+    let mut enemy5 = player.clone();
     enemy5.role_id = Some(enemy_role.id);
     enemy5.formation = 1;
     let mut enemy10 = enemy5.clone();
     enemy10.formation = 6;
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
-    actors[0] = Some(party0);
-    actors[1] = Some(party1);
+    for (index, &role) in rule
+        .roles
+        .iter()
+        .enumerate()
+        .filter(|(_, role)| **role != 0)
+    {
+        let slot = party.iter().position(|&id| role == id).unwrap();
+        let mut actor = player.clone();
+        actor.role_id = Some(role);
+        actor.formation = rule.formations[index].into();
+        actor.weapon_subtype = rule.weapons[index];
+        if game == crate::GameType::PAL3 {
+            actor.poison.active[index] = index != 0;
+        } else if index != 0 {
+            actor.stat_modifiers.active[6] = true;
+        }
+        actors[slot] = Some(actor);
+    }
     actors[5] = Some(enemy5);
     actors[10] = Some(enemy10);
-    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
-    // Use a 2-role attack-triggered combined action for party slots 0 (101) and 1 (104).
-    let rule = fileformats::pal3::gdb::CombinedActionDefinition {
-        name: "TestCombo".to_string(),
-        id: 4901,
-        action: 0,
-        roles: [101, 104, 0, 0],
-        formations: [0, 0, 0, 0],
-        weapons: [0, 0, 0, 0],
-        conditions: [-1, -1, -1, -1],
-        target_mode: 2,
-        amounts: [-1, 0, 0],
-        damage_percent: 0,
-    };
-    battle.set_combined_actions_for_test(crate::GameType::PAL3, vec![rule]);
+    let formation =
+        std::array::from_fn(|slot| actors[slot].as_ref().map(|actor| actor.formation as u8));
+    let mut magic = crate::openpal3::states::magic::MagicState::default();
+    if rule.action != 0 {
+        assert!(magic.learn(source as i32, rule.action, &data));
+    }
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0)
+        .with_combined_actions(&data)
+        .with_party_magic(magic);
+    battle.set_game(game);
     let mut commands = BattleCommands::new(battle);
     commands.set_running(true);
 
     let config = ArenaConfig::load(&assets).unwrap();
     let selection = config.select("m01", "1", 0).unwrap();
-    let mut formation = [None; ACTOR_SLOTS];
-    formation[0] = Some(1);
-    formation[1] = Some(2);
-    formation[5] = Some(1);
-    formation[10] = Some(6);
     let mut arena = BattleArena::load(
         &assets,
         &config,
@@ -9068,38 +9110,26 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
         radiance::scene::Camera::new(),
     )
     .unwrap();
-    arena
-        .add_actor(
-            0,
-            assets
-                .load_role("101", "z03", "pal3_combo_party0".into(), true)
-                .unwrap(),
-        )
-        .unwrap();
-    arena
-        .add_actor(
-            1,
-            assets
-                .load_role("104", "z03", "pal3_combo_party1".into(), true)
-                .unwrap(),
-        )
-        .unwrap();
-    arena
-        .add_actor(
-            5,
-            assets
-                .load_role(&enemy_role.model, "z03", "pal3_combo_enemy5".into(), true)
-                .unwrap(),
-        )
-        .unwrap();
-    arena
-        .add_actor(
-            10,
-            assets
-                .load_role(&enemy_role.model, "z03", "pal3_combo_enemy10".into(), true)
-                .unwrap(),
-        )
-        .unwrap();
+    for (slot, &role) in party.iter().enumerate().filter(|(_, role)| **role != 0) {
+        arena
+            .add_actor(
+                slot,
+                assets
+                    .load_role(&role.to_string(), start_clip, format!("combo_{slot}"), true)
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    for slot in [5, 10] {
+        arena
+            .add_actor(
+                slot,
+                assets
+                    .load_role(&enemy_role.model, start_clip, format!("combo_{slot}"), true)
+                    .unwrap(),
+            )
+            .unwrap();
+    }
     let entry = EntryCamera::load(&assets).unwrap();
     let mut host = BattlePresentationHost::new(arena, commands, entry).unwrap();
     host.arena.scene.load();
@@ -9113,7 +9143,7 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
     host.commands
         .battle_mut_for_test()
         .timeline_mut()
-        .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+        .set_progress(source, super::super::timeline::READY_THRESHOLD, 0, false);
     let _ = host.advance(1. / 60.).unwrap();
     host.arena.scene.update(1. / 60.);
 
@@ -9125,22 +9155,50 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
     );
     assert!(host.arena.actor(10).unwrap().visible());
 
-    let combo_id = host.commands.queue_attack(0, 5).unwrap();
-    host.queued[0] = Some(combo_id);
-    let mut saw_primary = false;
-    let mut saw_secondary = false;
+    let combo_id = if rule.action == 0 {
+        host.commands.queue_attack(source, 5)
+    } else {
+        host.commands.queue_player_spell(
+            source,
+            rule.action,
+            super::super::magic::SpellTargets::Single(5),
+            &data,
+        )
+    }
+    .unwrap();
+    host.queued[source] = Some(combo_id);
+    let before_hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+    let mut saw_pose = [false; 5];
+    let mut saw_group = false;
+    let mut impact_at = None;
+    let mut saw_impact = false;
     let mut saw_relocated_and_paused = false;
-    for _ in 0..600 {
+    for _ in 0..1800 {
         let _ = host.advance(1. / 60.).unwrap();
-        let role0 = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
-        let role1 = RoleController::get_role_controller(host.arena.actor(1).unwrap()).unwrap();
-        if role0.inner::<RoleController>().active_animation_name() == "z06" {
-            saw_primary = true;
+        for (slot, saw) in saw_pose
+            .iter_mut()
+            .enumerate()
+            .filter(|(slot, _)| party[*slot] != 0)
+        {
+            let role =
+                RoleController::get_role_controller(host.arena.actor(slot).unwrap()).unwrap();
+            *saw |= role.inner::<RoleController>().active_animation_name() == clip;
         }
-        if role1.inner::<RoleController>().active_animation_name() == "z06" {
-            saw_secondary = true;
-        }
-        if host.combined_layout.is_some() {
+        if let Some(layout) = &host.combined_layout {
+            if let Some(impact) = &layout.impact {
+                impact_at.get_or_insert_with(|| {
+                    assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
+                    impact.at
+                });
+            }
+            if let Some(pose) = &host.action_poses[source] {
+                let effects = host.effects.as_ref().unwrap();
+                saw_group |= effects.plans.contains_key(&effect)
+                    && pose
+                        .active_effects
+                        .iter()
+                        .any(|&group| effects.world.group_active(group).unwrap());
+            }
             let pos5 = host.arena.actor(5).unwrap().transform().borrow().position();
             if (pos5.x - enemy_center.x).abs() < 1e-3
                 && (pos5.z - enemy_center.z).abs() < 1e-3
@@ -9150,20 +9208,25 @@ fn shipped_combined_action_animates_primary_and_secondary_participants() {
                 saw_relocated_and_paused = true;
             }
         }
+        if let Some(at) = impact_at {
+            let hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+            if host.time < at {
+                assert_eq!(hp, before_hp, "{path}: damage arrived before link impact");
+            } else {
+                assert!(hp < before_hp, "{path}: no damage on the link impact frame");
+                saw_impact = true;
+            }
+        }
         host.arena.scene.update(1. / 60.);
-        if saw_primary
-            && saw_secondary
-            && saw_relocated_and_paused
-            && !host.has_pending_presentations()
-        {
+        if saw_impact && !host.has_pending_presentations() {
             break;
         }
     }
-    assert!(saw_primary, "primary combined-action caster must play z06");
-    assert!(
-        saw_secondary,
-        "secondary combined-action participant must play z06"
-    );
+    assert!(saw_impact, "{path}: timed impact");
+    assert!(saw_group, "{path}: linked effect group {effect}");
+    for (slot, role) in party.into_iter().enumerate() {
+        assert_eq!(saw_pose[slot], role != 0, "{path}: slot {slot} clip {clip}");
+    }
     assert!(
         saw_relocated_and_paused,
         "native 0x4ff3d0 must relocate single enemy target to center slot 10, hide slot 10, and pause timeline"

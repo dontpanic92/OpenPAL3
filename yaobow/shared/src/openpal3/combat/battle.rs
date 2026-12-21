@@ -535,6 +535,13 @@ pub struct CombinedActionReport {
     pub targets: Vec<CombinedTargetReport>,
 }
 
+pub(super) struct CombinedActionPlan {
+    game: crate::GameType,
+    pub rule: fileformats::pal3::gdb::CombinedActionDefinition,
+    pub participants: Vec<usize>,
+    pub targets: Vec<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillTargetReport {
     pub target: usize,
@@ -1175,12 +1182,12 @@ impl BattleState {
                     let Some(actor) = role_slot(role).and_then(|slot| self.actor(slot)) else {
                         return false;
                     };
-                    // Native PAL3 `0x4eeb4e` / PAL3A `0x4e0744`: every participant must be enabled
-                    // (`[actor+0x241] != 0`) and alive; PAL3A `0x4e0737` also forbids transformed participants.
+                    // The native predicate checks presence (+0x241), not life.
+                    // The host also requires live participants it can animate.
                     if !actor.vitals.enabled
                         || actor.vitals.removed
                         || actor.vitals.current.hp <= 0
-                        || actor.transformed
+                        || (game == crate::GameType::PAL3A && actor.transformed)
                     {
                         return false;
                     }
@@ -1766,25 +1773,16 @@ impl BattleState {
         visible: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
     ) -> Result<CombinedActionReport, SpellError> {
-        self.resolve_combined_action_with_notices(
-            source,
-            combined_id,
-            initial_target,
-            visible,
-            data,
-            &mut |_, _| true,
-        )
+        let plan = self.plan_combined_action(combined_id, initial_target, data)?;
+        Ok(self.apply_combined_action(source, plan, visible, &mut |_, _| true))
     }
 
-    pub(super) fn resolve_combined_action_with_notices(
-        &mut self,
-        source: usize,
+    pub(super) fn plan_combined_action(
+        &self,
         combined_id: u32,
         initial_target: Option<usize>,
-        visible: [bool; ACTOR_SLOTS],
         data: &crate::openpal3::loaders::stats::StatsData,
-        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
-    ) -> Result<CombinedActionReport, SpellError> {
+    ) -> Result<CombinedActionPlan, SpellError> {
         let (game, rule) = self
             .combined_actions
             .as_ref()
@@ -1820,10 +1818,21 @@ impl BattleState {
                 let picked =
                     initial_target.filter(|&t| (5..ACTOR_SLOTS).contains(&t) && is_alive(t));
                 let target = picked.or_else(|| {
-                    (5..ACTOR_SLOTS).filter(|&t| is_alive(t)).max_by_key(|&t| {
-                        let actor = self.actor(t).unwrap();
-                        (i32::from(actor.is_boss), actor.vitals.current.hp)
-                    })
+                    // Both retail selectors stop at the first boss, and only
+                    // replace a non-boss fallback on strictly greater HP.
+                    let mut best = None;
+                    let mut best_hp = 0;
+                    for slot in (5..ACTOR_SLOTS).filter(|&slot| is_alive(slot)) {
+                        let actor = self.actor(slot).unwrap();
+                        if actor.is_boss {
+                            return Some(slot);
+                        }
+                        if actor.vitals.current.hp > best_hp {
+                            best = Some(slot);
+                            best_hp = actor.vitals.current.hp;
+                        }
+                    }
+                    best
                 });
                 target.into_iter().collect()
             }
@@ -1843,9 +1852,40 @@ impl BattleState {
             }
         }
 
+        Ok(CombinedActionPlan {
+            game,
+            rule,
+            participants,
+            targets,
+        })
+    }
+
+    pub(super) fn apply_combined_action(
+        &mut self,
+        source: usize,
+        plan: CombinedActionPlan,
+        visible: [bool; ACTOR_SLOTS],
+        publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
+    ) -> CombinedActionReport {
+        let CombinedActionPlan {
+            game,
+            rule,
+            participants,
+            targets,
+        } = plan;
         let mut report_targets = Vec::with_capacity(targets.len());
         for target in targets {
+            if self
+                .actor(target)
+                .is_none_or(|actor| actor.vitals.removed || !actor.vitals.enabled)
+            {
+                continue;
+            }
             let calc_amount = |this: &mut Self| -> i32 {
+                // Both native combined physical terms return zero for state 21.
+                if this.actor(target).unwrap().physical_barrier {
+                    return 0;
+                }
                 let mut total: i32 = 0;
                 for &role in &rule.roles {
                     if role == 0 {
@@ -1879,24 +1919,27 @@ impl BattleState {
                 total.abs()
             };
 
-            let hp_change = if rule.amounts[0] != 0 {
-                let mag = calc_amount(self);
-                let delta = if rule.amounts[0] > 0 {
-                    mag
+            let resource_delta = |this: &mut Self, resource| {
+                let amount = rule.amounts[resource];
+                if amount == 0 && game != crate::GameType::PAL3A {
+                    0
                 } else {
-                    mag.wrapping_neg()
-                };
+                    let magnitude = calc_amount(this);
+                    if amount > 0 {
+                        magnitude
+                    } else {
+                        magnitude.wrapping_neg()
+                    }
+                }
+            };
+            let delta = resource_delta(self, 0);
+            let hp_change = if delta != 0 {
                 self.apply_hp_with_notices(target, delta, source as i32, visible[target], publish)
             } else {
                 0
             };
-            let qi_change = if rule.amounts[1] != 0 {
-                let mag = calc_amount(self);
-                let delta = if rule.amounts[1] > 0 {
-                    mag
-                } else {
-                    mag.wrapping_neg()
-                };
+            let delta = resource_delta(self, 1);
+            let qi_change = if delta != 0 {
                 self.actors[target]
                     .as_mut()
                     .unwrap()
@@ -1905,13 +1948,8 @@ impl BattleState {
             } else {
                 0
             };
-            let mp_change = if rule.amounts[2] != 0 {
-                let mag = calc_amount(self);
-                let delta = if rule.amounts[2] > 0 {
-                    mag
-                } else {
-                    mag.wrapping_neg()
-                };
+            let delta = resource_delta(self, 2);
+            let mp_change = if delta != 0 {
                 self.actors[target]
                     .as_mut()
                     .unwrap()
@@ -1920,6 +1958,13 @@ impl BattleState {
             } else {
                 0
             };
+            if game == crate::GameType::PAL3A {
+                // 0x4e0ba4/0x4e0ea4 computes all 12 entries before dispatch.
+                // Indices 3 through 11 discard the result but still advance combat RNG.
+                for _ in 3..12 {
+                    calc_amount(self);
+                }
+            }
             report_targets.push(CombinedTargetReport {
                 target,
                 hp_change,
@@ -1927,12 +1972,12 @@ impl BattleState {
                 mp_change,
             });
         }
-        Ok(CombinedActionReport {
-            combined_id,
+        CombinedActionReport {
+            combined_id: rule.id,
             target_mode: rule.target_mode,
             participants,
             targets: report_targets,
-        })
+        }
     }
 
     fn resolve_physical_effect_with_notices(

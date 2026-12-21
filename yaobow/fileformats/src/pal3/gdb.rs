@@ -16,7 +16,8 @@ pub struct CombinedActionDefinition {
     pub conditions: [i32; 4],
     /// Native `0x4f0360` (`+0x250`): 0 = single ally, 1 = all allies, 2 = single enemy, 3 = all enemies.
     pub target_mode: u8,
-    /// Native `0x4ef16e` (`+0x25e..0x264`): HP/Qi/MP sign flags (`> 0` restore, `< 0` damage, `0` skip).
+    /// HP/Qi/MP sign flags (`+0x25e..0x264`). Positive restores; negative reduces.
+    /// Zero skips in PAL3 (`0x4ef16e`) but reduces in PAL3A (`0x4e0ba4`).
     pub amounts: [i16; 3],
     /// Native PAL3A `0x4e3c3b..0x4e3c62` (`+0x278` in 636-byte `ARC_ComboAttack`):
     /// when `> 0`, scales summed physical damage by `native_integer(damage_percent * 0.01f)`.
