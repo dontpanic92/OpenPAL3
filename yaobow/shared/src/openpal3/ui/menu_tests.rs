@@ -4170,12 +4170,71 @@ fn magic_catalog_shows_saved_automatic_learning_without_casting_or_consuming_boo
         click(385.0, 147.0);
         assert!(has("Water") && has("Water description") && !has("Healing detail"));
         click(545.0, 147.0);
-        assert!(has("合击数据尚未接入") && !has("Water description"));
+        assert!(has("尚未习得合成术") && !has("Water description"));
     }
     assert!(!service.can_use_item(0, 6409));
     assert!(!service.use_item(0, 6409));
     assert_eq!(state.borrow().inventory().quantity(6409), 1);
     assert_eq!(serde_json::to_string(&*state.borrow()).unwrap(), before);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn shipped_magic_composition_catalog_is_role_specific_and_read_only() {
+    use common::store_ext::StoreExt2;
+    for (title, var, database) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "PAL3_Softstar.gdb"),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "PAL3A_Softstar.gdb"),
+    ] {
+        let vfs = packfs::init_virtual_fs(std::env::var(var).unwrap(), None);
+        let bytes = vfs.read_to_end(format!("/basedata/basedata/cbdata/{database}")).unwrap();
+        let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
+        let data = Rc::new(StatsData::load_for_game(&bytes, &combat, title).unwrap());
+        let native = StatusHarness::new(Some(data), &[0x183e]);
+        native.recorder.set_display_size(800, 600);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+        let mut menu = Menu { tab: 3, magic_category: 6, ..Default::default() };
+        assert_eq!(native.game.magic_count(0, 7), 0);
+        {
+            let mut state = native.state.borrow_mut();
+            assert!(state.set_composition_skill(0, 7));
+            assert!(state.set_composition_skill(0, 3));
+            assert!(state.set_composition_skill(1, 5));
+        }
+        menu.keys.right = true;
+        menu.paint(&c, &native.game, idle);
+        if title == crate::GameType::PAL3A {
+            assert_eq!(menu.magic_category, 6);
+            assert_eq!(native.game.magic_count(0, 7), 0);
+            continue;
+        }
+        assert_eq!(menu.magic_category, 7);
+        assert_eq!(native.game.magic_count(0, 7), 2);
+        assert_eq!(native.game.magic_item(0, 7, 0), 0x183e);
+        assert_eq!(native.game.magic_item(0, 7, 1), 0x1840);
+        assert_eq!(native.game.magic_count(1, 7), 1);
+        assert_eq!(native.game.magic_item(1, 7, 0), 0x1856);
+        assert_eq!(native.game.magic_count(2, 7), 0);
+        let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+        native.recorder.calls.borrow_mut().clear();
+        menu.keys.down = true;
+        menu.keys.confirm = true;
+        menu.keys.space = true;
+        menu.paint(&c, &native.game, idle);
+        assert_eq!(menu.magic_index, 1);
+        assert!(menu.magic_target.is_none());
+        let has = |text: &str| native.recorder.calls.borrow().iter()
+            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == text));
+        assert!(has(&native.game.item_name(0x1840)));
+        assert!(has(&format!("{} ×3", native.game.item_name(0x183e))));
+        assert!(has("5%"));
+        assert!(!has("施放") && !has("确认施放"));
+        assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+    }
 }
 
 #[test]

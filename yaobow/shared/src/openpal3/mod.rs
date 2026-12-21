@@ -7,6 +7,7 @@ pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/shared_openpal3_comdef.rs"));
 }
 pub mod combat;
+pub(crate) mod composition;
 pub mod dialog;
 pub mod directors;
 pub(crate) mod encampment;

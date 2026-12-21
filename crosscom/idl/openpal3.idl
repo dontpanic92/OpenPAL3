@@ -294,9 +294,11 @@ interface IPal3MenuState: IUnknown {
     int item_price(int id);
     // Original GDB category; zero if metadata is missing.
     int item_category(int id);
-    // Catalog: 0 special skills, 1..6 elemental/mixed spells.
+    // Catalog: 0 special skills, 1..6 elemental/mixed spells; 7 PAL3 synthesis products.
     int magic_count(int role, int category);
     int magic_item(int role, int category, int index);
+    int composition_ingredient(int product, int slot);
+    int composition_initial_percent(int role, int product);
     &str magic_name(int id);
     &str magic_description(int id);
     // 0 means unlearned; spells display levels 1..4, learned special skills return 1.

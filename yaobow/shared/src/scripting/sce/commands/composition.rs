@@ -1,3 +1,4 @@
+use crate::openpal3::composition::recipe_index;
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
 use imgui::Ui;
@@ -38,25 +39,11 @@ impl SceCommandSpecifyCompos {
     }
 }
 
-fn composition_category(id: i32) -> Option<i32> {
-    match id {
-        0x183a => Some(0),
-        0x183c => Some(1),
-        0x183e => Some(4),
-        0x1840 => Some(2),
-        0x1842 => Some(3),
-        0x184e => Some(5),
-        0x184f => Some(6),
-        0x1855 => Some(7),
-        _ => None,
-    }
-}
-
 impl SceCommand for SceCommandSpecifyCompos {
     fn blocks_script(&self) -> bool { true }
 
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
-        if composition_category(self.operand).is_none() {
+        if recipe_index(self.operand).is_none() {
             log::warn!("Specify_Compos: unknown PAL3 composition operand {}", self.operand);
             return true;
         }
@@ -99,7 +86,7 @@ impl SceCommand for SceCommandSpecifyCompos {
 }
 
 pub(crate) fn select_composition(state: &mut SceState, operand: i32, role: i32) -> bool {
-    let Some(category) = composition_category(operand) else { return false };
+    let Some(category) = recipe_index(operand) else { return false };
     let mut persistent = state.global_state_mut().persistent_state_mut();
     if !persistent.party().contains(role)
         || (0..8).filter(|&i| persistent.composition_skill(role, i)).count() >= 6
@@ -110,7 +97,7 @@ pub(crate) fn select_composition(state: &mut SceState, operand: i32, role: i32) 
 }
 
 pub(crate) fn composition_result(state: &SceState, operand: i32, role: i32) -> Option<String> {
-    composition_category(operand)?;
+    recipe_index(operand)?;
     let data = state.asset_mgr().stats_data();
     let item = data.item(operand as u32)?;
     let role = ["景天", "雪见", "龙葵", "紫萱", "长卿"].get(usize::try_from(role).ok()?)?;
@@ -118,7 +105,7 @@ pub(crate) fn composition_result(state: &SceState, operand: i32, role: i32) -> O
 }
 
 pub(crate) fn composition_notice(state: &SceState, operand: i32) -> Option<String> {
-    composition_category(operand)?;
+    recipe_index(operand)?;
     let data = state.asset_mgr().stats_data();
     let name = data.item(operand as u32)?.name.clone();
     Some(format!("请选择由谁来学习{}合成术", name))
@@ -157,21 +144,19 @@ mod tests {
             &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap(),
             crate::GameType::PAL3,
         ).unwrap();
-        for operand in [0x183a, 0x183c, 0x183e, 0x1840, 0x1842, 0x184e, 0x184f, 0x1855] {
-            assert!(data.item(operand).is_some(), "{operand:x}");
+        for recipe in &crate::openpal3::composition::RECIPES {
+            for id in std::iter::once(recipe.product).chain(recipe.ingredients).filter(|&id| id != 0) {
+                assert!(data.item(id as u32).is_some(), "{id:x}");
+            }
         }
     }
 
     #[test]
     fn native_composition_categories_match_original_operand_table() {
-        assert_eq!(composition_category(0x183a), Some(0));
-        assert_eq!(composition_category(0x183c), Some(1));
-        assert_eq!(composition_category(0x183e), Some(4));
-        assert_eq!(composition_category(0x1840), Some(2));
-        assert_eq!(composition_category(0x1842), Some(3));
-        assert_eq!(composition_category(0x184e), Some(5));
-        assert_eq!(composition_category(0x184f), Some(6));
-        assert_eq!(composition_category(0x1855), Some(7));
-        assert_eq!(composition_category(0), None);
+        assert_eq!(recipe_index(0x1840), Some(7));
+        assert_eq!(recipe_index(0x1850), Some(6));
+        assert_eq!(recipe_index(0x1856), Some(5));
+        assert_eq!(recipe_index(0x184e), None);
+        assert_eq!(recipe_index(0x1855), None);
     }
 }

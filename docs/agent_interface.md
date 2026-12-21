@@ -874,6 +874,18 @@ preserve native composition selection bits and can expose the native item-name
 prompt, picker and SCE wait. A successful role selection sets its bit and emits
 the native `AddSkill` reward; Escape/right-click cancel resumes without setting
 one.
+
+PAL3's eighth Magic tab (`Combo`) is **item synthesis**, not a battle
+Combined Actions catalog. The menu reads the selected role's eight lesson bits
+in recipe order (`0x48c2fc`, `0x48cee0`). `Specify_Compos` maps the eight
+product operands to those bits (`0x47e190`); existing saves keep their valid
+lessons when converted to native order. OpenPAL3 shows only that role's learned
+products, with retail item descriptions, required quantities and initial
+role-specific success percentages (`0x487480`, `0x40931c`, `0x48c3dc`).
+Viewing a recipe does not attempt synthesis, spend ingredients, or alter rates;
+the original synthesis execution and rate progression are not implemented here.
+PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
+(`0x48a02b`, dispatch `0x48ba34`); it does not expose PAL3's synthesis category.
 `ShowChatRest` (119) now loads the shared rest configuration and presents chat,
 rest and leave choices. Chat starts the configured script; rest checks the
 price, starts the enough/not-enough script, and after a native one-second wait
@@ -995,11 +1007,10 @@ single-target scaling, caps, HP/MP RNG draws, and untouched poison.
 Status-only cleanses such as 净衣咒, 雨润, 灵血咒, and 百无禁忌
 request neither positive resource recovery nor any of the five poison
 counters read by the field check. They cannot be armed even if the
-party is injured or poisoned. PAL3's Combined Actions list is separate:
-its activation handler (`0x4905ba`, unlike the spell handlers at
-`0x4901e2..0x4905b5`) displays requirements and details rather than
-arming a cast. The recovery data on `2207`, `2218`, and `2221` does not
-make those actions field spells.
+party is injured or poisoned. PAL3's category-seven activation
+(`0x4905ba`) handles synthesis, not Field Magic. The recovery data on
+the Combined Actions `2207`, `2218`, and `2221` does not make them field spells;
+neither title's Magic menu lists battle Combined Actions.
 
 洒金笺 (`4102` in PAL3, `4106` in PAL3A) uses prerequisite `10`, mode
 `0`. It restores up to `2 × caster level + 40` HP per active ally,

@@ -356,11 +356,17 @@ impl Menu {
                 }
                 3 => {
                     let categories = [0, 4, 3, 1, 2, 5, 6, 7];
+                    let categories = if game.is_pal3a() {
+                        &categories[..7]
+                    } else {
+                        &categories[..]
+                    };
                     let current = categories
                         .iter()
                         .position(|&c| c == self.magic_category)
                         .unwrap_or(0);
-                    self.magic_category = categories[(current as i32 + step).clamp(0, 7) as usize];
+                    let next = (current as i32 + step).clamp(0, categories.len() as i32 - 1);
+                    self.magic_category = categories[next as usize];
                 }
                 _ => unreachable!(),
             }
@@ -387,7 +393,7 @@ impl Menu {
                     return true;
                 }
             }
-            if keys.confirm && (0..count).contains(&self.list_cursor) {
+            if keys.confirm && self.magic_category != 7 && (0..count).contains(&self.list_cursor) {
                 let spell = game.magic_item(self.role, self.magic_category, self.list_cursor);
                 self.arm_magic(game, spell);
                 self.held = -1;
@@ -1384,6 +1390,9 @@ impl Menu {
         .iter()
         .enumerate()
         {
+            if *category == 7 && game.is_pal3a() {
+                continue;
+            }
             let x = if i == 7 { 529. } else { 229. + i as f64 * 43. };
             let over = p.over(x, 124., 42., 50.);
             c.blit(
@@ -1408,6 +1417,7 @@ impl Menu {
                 self.feedback.clear();
             }
         }
+        let composition = self.magic_category == 7;
         let count = game.magic_count(self.role, self.magic_category);
         self.magic_index = clamp(self.magic_index, count - 1);
         self.magic_first = clamp(self.magic_first, (count - 10).max(0));
@@ -1417,23 +1427,26 @@ impl Menu {
             c.blit(&format!("{ROOT}Magic/Skill_Grid.tga"), 232., y, 333., 29.);
             if i < count {
                 let id = game.magic_item(self.role, self.magic_category, i);
-                let level = game.magic_level(self.role, id);
+                let level = if composition { 0 } else { game.magic_level(self.role, id) };
+                let name = if composition { game.item_name(id) } else { game.magic_name(id) };
                 c.menu_text(
                     240.,
                     y + 5.,
-                    &game.magic_name(id),
-                    level > 0 || i == self.magic_index,
+                    name,
+                    composition || level > 0 || i == self.magic_index,
                 );
-                let status = if level == 0 {
+                let status = if composition {
+                    format!("{}%", game.composition_initial_percent(self.role, id))
+                } else if level == 0 {
                     "未习得".into()
                 } else if self.magic_category == 0 {
                     "已习得".into()
                 } else {
                     format!("等级{level}")
                 };
-                c.menu_text(475., y + 5., &status, level > 0);
+                c.menu_text(475., y + 5., &status, composition || level > 0);
                 let over = p.over(232., y, 333., 29.);
-                if self.magic_target.is_none() && over && p.press && self.second_click
+                if !composition && self.magic_target.is_none() && over && p.press && self.second_click
                     && self.list_cursor == i
                 {
                     self.arm_magic(game, id);
@@ -1448,8 +1461,22 @@ impl Menu {
         }
         if count > 0 {
             let id = game.magic_item(self.role, self.magic_category, self.magic_index);
-            c.menu_text(26., 377., &game.magic_name(id), true);
-            let lines = wrap_description(&game.magic_description(id), 18);
+            let lines = if composition {
+                c.menu_text(26., 377., &game.item_name(id), true);
+                let ingredients = [0, 1, 2].map(|slot| game.composition_ingredient(id, slot));
+                let mut detail = String::new();
+                for (index, &ingredient) in ingredients.iter().enumerate() {
+                    if ingredient != 0 && !ingredients[..index].contains(&ingredient) {
+                        let count = ingredients.iter().filter(|&&id| id == ingredient).count();
+                        detail.push_str(&format!("{} ×{}\n", game.item_name(ingredient), count));
+                    }
+                }
+                detail.push_str(game.item_description(id));
+                wrap_description(&detail, 18)
+            } else {
+                c.menu_text(26., 377., &game.magic_name(id), true);
+                wrap_description(game.magic_description(id), 18)
+            };
             let maximum = (lines.len() as i32 - 6).max(0);
             let wheel = if p.over(26., 400., 162., 128.) {
                 c.ui.mouse_wheel()
@@ -1475,10 +1502,10 @@ impl Menu {
                 c.menu_text(240., 507., &self.feedback, false);
             }
             let armed = self.magic_target.is_some();
-            let enabled = armed
-                || (self.list_cursor == self.magic_index
-                    && game.field_magic_targets(self.role, id) != 0);
-            if armed || game.field_magic_scope(id) != 0 {
+            if !composition && (armed || game.field_magic_scope(id) != 0) {
+                let enabled = armed
+                    || (self.list_cursor == self.magic_index
+                        && game.field_magic_targets(self.role, id) != 0);
                 let label = if armed { "确认施放" } else { "施放" };
                 c.menu_text(470., 527., label, enabled);
                 if enabled && self.button(499, p.over(455., 520., 130., 28.), p) {
@@ -1493,8 +1520,8 @@ impl Menu {
             c.menu_text(
                 240.,
                 486.,
-                if self.magic_category == 7 {
-                    "合击数据尚未接入"
+                if composition {
+                    "尚未习得合成术"
                 } else {
                     "没有可显示的仙术"
                 },

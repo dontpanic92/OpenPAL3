@@ -21,6 +21,28 @@ use crate::openpal3::combat::settlement::{BattleFields, SettlementFailure};
 
 pub const PAL3_APP_NAME: &str = "OpenPAL3";
 
+fn deserialize_composition_skills<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[u8; 5], D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedSkills {
+        Masks([u8; 5]),
+        Legacy([[bool; 8]; 5]),
+    }
+
+    Ok(match SavedSkills::deserialize(deserializer)? {
+        SavedSkills::Masks(masks) => masks,
+        // Old slots 5 and 7 did not correspond to native lesson operands.
+        SavedSkills::Legacy(roles) => roles.map(|row| {
+            [(0, 0), (1, 1), (2, 7), (3, 2), (4, 3), (6, 4)]
+                .into_iter()
+                .filter(|&(old, _)| row[old])
+                .fold(0, |mask, (_, new)| mask | (1 << new))
+        }),
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Weather {
     #[serde(default)]
@@ -259,8 +281,8 @@ pub struct PersistentState {
     sword_cultivation: [[bool; 3]; 5],
     #[serde(default)]
     sword_cultivation_count: i32,
-    #[serde(default)]
-    composition_skills: [[bool; 8]; 5],
+    #[serde(default, deserialize_with = "deserialize_composition_skills")]
+    composition_skills: [u8; 5],
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -357,7 +379,7 @@ impl PersistentState {
             sword_pages: [false; 2],
             sword_cultivation: [[false; 3]; 5],
             sword_cultivation_count: 0,
-            composition_skills: [[false; 8]; 5],
+            composition_skills: [0; 5],
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),
             minigame_unlocks: [false; 3],
@@ -655,19 +677,18 @@ impl PersistentState {
     }
 
     pub fn composition_skill(&self, role: i32, category: i32) -> bool {
-        usize::try_from(role).ok().zip(usize::try_from(category).ok())
-            .and_then(|(role, category)| self.composition_skills.get(role)?.get(category).copied())
-            .unwrap_or(false)
+        (0..8).contains(&category)
+            && self.composition_skills.get(role as usize).is_some_and(|mask| mask & (1 << category) != 0)
     }
 
     pub fn set_composition_skill(&mut self, role: i32, category: i32) -> bool {
-        let Some((role, category)) = usize::try_from(role).ok().zip(usize::try_from(category).ok()) else {
+        if !(0..8).contains(&category) {
+            return false;
+        }
+        let Some(mask) = self.composition_skills.get_mut(role as usize) else {
             return false;
         };
-        let Some(value) = self.composition_skills.get_mut(role).and_then(|row| row.get_mut(category)) else {
-            return false;
-        };
-        *value = true;
+        *mask |= 1 << category;
         true
     }
 
@@ -1615,7 +1636,17 @@ mod gameplay_tests {
         let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("composition_skills");
-        assert!(!serde_json::from_value::<PersistentState>(old).unwrap().composition_skill(0, 0));
+        assert!(!serde_json::from_value::<PersistentState>(old.clone()).unwrap().composition_skill(0, 0));
+        let mut legacy = [[false; 8]; 5];
+        for slot in [2, 4, 5, 6, 7] {
+            legacy[2][slot] = true;
+        }
+        old["composition_skills"] = serde_json::json!(legacy);
+        let migrated: PersistentState = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            (0..8).filter(|&slot| migrated.composition_skill(2, slot)).collect::<Vec<_>>(),
+            [3, 4, 7]
+        );
         assert!(!state.set_composition_skill(-1, 0));
         assert!(!state.set_composition_skill(0, 8));
         assert!(state.set_composition_skill(2, 7));

@@ -217,6 +217,15 @@ impl Pal3MenuState {
             })
     }
 
+    fn composition_products(&self, role: i32) -> impl Iterator<Item = i32> + '_ {
+        let state = self.state.borrow();
+        let enabled = self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
+            && state.party().contains(role);
+        super::composition::RECIPES.iter().enumerate()
+            .filter(move |&(index, _)| enabled && state.composition_skill(role, index as i32))
+            .map(|(_, recipe)| recipe.product)
+    }
+
     pub(crate) fn set_earth_pearl_context(
         &self,
         scene_type: u32,
@@ -1049,14 +1058,36 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn magic_count(&self, role: i32, category: i32) -> i32 {
-        self.spells(role, category).count() as i32
+        if category == 7 {
+            self.composition_products(role).count() as i32
+        } else {
+            self.spells(role, category).count() as i32
+        }
     }
 
     fn magic_item(&self, role: i32, category: i32, index: i32) -> i32 {
-        usize::try_from(index)
-            .ok()
-            .and_then(|index| self.spells(role, category).nth(index))
-            .map_or(0, |magic| magic.id as i32)
+        let Ok(index) = usize::try_from(index) else { return 0 };
+        if category == 7 {
+            self.composition_products(role).nth(index).unwrap_or(0)
+        } else {
+            self.spells(role, category).nth(index).map_or(0, |magic| magic.id as i32)
+        }
+    }
+
+    fn composition_ingredient(&self, product: i32, slot: i32) -> i32 {
+        use super::composition::{RECIPES, recipe_index};
+        recipe_index(product)
+            .and_then(|index| RECIPES[index as usize].ingredients.get(slot as usize))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn composition_initial_percent(&self, role: i32, product: i32) -> i32 {
+        use super::composition::{RECIPES, recipe_index};
+        recipe_index(product)
+            .and_then(|index| RECIPES[index as usize].initial_rates.get(role as usize))
+            // PAL3 multiplies the stored f32 in x87 precision, then truncates.
+            .map_or(0, |&rate| (f64::from(rate) * 100.) as i32)
     }
 
     fn magic_name(&self, id: i32) -> &str {
