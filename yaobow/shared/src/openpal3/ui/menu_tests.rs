@@ -889,6 +889,7 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     };
     for grade in 0..5 {
         assert_eq!(click(grade, 0, 180., 303.), HOCKSHOP_CHAT);
+        assert_eq!(click(grade, 0, 180., 120.), 0, "funded operating shop admits Sale");
         assert_eq!(click(grade, 0, 180., 198.), if grade >= 2 { 3 } else { -1 });
     }
     assert_eq!(click(2, 3, 180., 198.), 3, "the inline settings toggle can close itself");
@@ -1197,10 +1198,14 @@ fn hockshop_sale_can_select_past_the_first_page_and_across_tabs() {
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_hockshop_sale_art_matches_native_controls() {
+fn shipped_pal3_hockshop_sale_uses_retail_child_art_and_transition_sound() {
     use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let cue = crate::openpal3::hockshop_sale::TRANSITION_SOUND;
+    let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
+    assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()));
+    assert_eq!(wav.get(8..12), Some(b"WAVE".as_slice()));
     let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
     let atlas = TliDict::parse(&bytes);
     for prefix in [

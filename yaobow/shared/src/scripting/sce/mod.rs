@@ -534,14 +534,17 @@ impl SceState {
     pub(crate) fn enter_hockshop_sale(&mut self) {
         if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[0].flags & 1 != 0) {
             self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_sale_input();
-            let state = self.global_state.persistent_state();
-            self.hockshop_sale = Some(SaleDraft::new(state.inventory(), &self.asset_mgr.stats_data()));
+            self.hockshop_sale = Some(SaleDraft::new(
+                self.global_state.persistent_state().inventory(),
+                &self.asset_mgr.stats_data(),
+            ));
             self.hockshop_invest = false;
             self.hockshop_invest_selected = 0;
             self.hockshop_buy = None;
             self.hockshop_dealin = false;
             self.hockshop_melon = false;
             self.hockshop_exhibit = false;
+            self.play_hockshop_sale_sound(crate::openpal3::hockshop_sale::TRANSITION_SOUND);
         }
     }
     pub(crate) fn update_hockshop_sale(&mut self, escape: bool) -> bool {
@@ -566,13 +569,16 @@ impl SceState {
                     return true;
                 }
             }
-            if let Some(sound) = button_action.and_then(SaleAction::button_sound)
-                && let Err(error) = self.global_state.play_sound_with_count(sound, 1)
-            {
-                log::warn!("Cannot play HockShop Sale sound {sound}: {error}");
+            if let Some(sound) = button_action.and_then(SaleAction::button_sound) {
+                self.play_hockshop_sale_sound(sound);
             }
         }
         true
+    }
+    fn play_hockshop_sale_sound(&mut self, sound: &str) {
+        if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+            log::warn!("Cannot play HockShop Sale sound {sound}: {error}");
+        }
     }
     pub(crate) fn enter_hockshop_buy(&mut self) {
         if !self.prepare_hockshop_display() { return; }

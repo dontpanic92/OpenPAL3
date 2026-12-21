@@ -9,6 +9,8 @@ use super::{
     ui::deal::SaleCategory,
 };
 
+pub(crate) const TRANSITION_SOUND: &str = "wa001";
+
 pub(crate) const CATEGORIES: [SaleCategory; 6] = [
     SaleCategory::Recovery,
     SaleCategory::Treasure,
@@ -31,7 +33,7 @@ pub(crate) enum Action {
 impl Action {
     pub(crate) fn button_sound(self) -> Option<&'static str> {
         match self {
-            Self::Checkout | Self::Clear | Self::Exit => Some("wa001"),
+            Self::Checkout | Self::Clear | Self::Exit => Some(TRANSITION_SOUND),
             Self::Select(_) | Self::Add | Self::Subtract => None,
         }
     }

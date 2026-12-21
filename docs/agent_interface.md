@@ -801,9 +801,10 @@ cash and persists principal up to 500000 before opening the operational shop.
 No (or OpenPAL3's Escape shortcut) returns there if already funded, or
 closes the shop without invoking the script continuation if unfunded.
 The native E/D/C/B/A grade thresholds and dividend formula are
-also implemented. Sale stages counts independently across the six item
-lists, bounded by owned stock. The selected visible row shows the retail
-subtract and add sprites with their enabled and disabled states. A captured
+also implemented. Opening Sale requests `wa001` once. Sale stages counts
+independently across the six item lists, bounded by owned stock. The selected
+visible row shows the retail subtract and add sprites with their enabled and
+disabled states. A captured
 release inside the button changes the draft by one unit. After strictly more
 than 500 ms over a held button, it also changes by one unit per UI update;
 there is no catch-up burst. Moving outside both buttons resets the hold
