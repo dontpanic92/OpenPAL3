@@ -1,9 +1,8 @@
 use crosscom::ComRc;
 use radiance::comdef::{IArmatureComponent, IUiHost};
 
-use super::native_ui::{NativeLayout, Rect};
+use super::native_ui::{NativeLayout, Rect, Sprite};
 
-pub(super) const LAYOUT_PATH: &str = "/gamedata/ui/layouts/RepeatGameWindow.xml";
 pub(super) const EFFECT_TAG: &str = "special-touch:repeat-penalty";
 const SPEED: f64 = 0.6666666865348816;
 const START_X: f32 = 14.;
@@ -11,29 +10,48 @@ const END_X: f32 = 269.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
+    Click,
     Damage,
     TimedWalk,
+}
+
+impl Mode {
+    pub(super) fn layout_path(self) -> &'static str {
+        match self {
+            Self::Click => "/gamedata/ui/layouts/ClickGameWindow.xml",
+            _ => "/gamedata/ui/layouts/RepeatGameWindow.xml",
+        }
+    }
+
+    fn layout_index(self) -> usize {
+        usize::from(self == Self::Click)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Success,
-    Failure(Mode),
+    Damage,
+    TimedWalk,
+    ClickClosed,
 }
 
 #[derive(Default)]
 pub(super) struct RepeatTouch {
     active: Option<(Mode, f32)>,
+    click_elapsed: f32,
     just_opened: bool,
     click_armed: bool,
     slow_elapsed: Option<f32>,
     frozen: Option<ComRc<IArmatureComponent>>,
-    pub(super) art: Option<NativeLayout>,
+    art: [Option<NativeLayout>; 2],
+    click_fill: Sprite,
 }
 
 impl RepeatTouch {
     pub(super) fn start(&mut self, mode: Mode) {
         self.active = Some((mode, 0.));
+        self.click_elapsed = 0.;
         self.just_opened = true;
         self.click_armed = false;
     }
@@ -50,8 +68,21 @@ impl RepeatTouch {
         }
     }
 
-    pub(super) fn pointer_x(&self) -> Option<f32> {
-        self.active.map(|(_, progress)| pointer_x(progress))
+    pub(super) fn mode(&self) -> Option<Mode> {
+        self.active.map(|(mode, _)| mode)
+    }
+
+    pub(super) fn art(&self, mode: Mode) -> Option<&NativeLayout> {
+        self.art[mode.layout_index()].as_ref()
+    }
+
+    pub(super) fn set_art(&mut self, mode: Mode, art: NativeLayout) {
+        if mode == Mode::Click {
+            // ImgBar is frame-only; capture its authored fill from the shared atlas.
+            self.click_fill = art.capture("di", "youshang0", "nenliangtiao");
+            art.image("di", 0, "youshang0", "nenliangditiao");
+        }
+        self.art[mode.layout_index()] = Some(art);
     }
 
     pub(super) fn tick(
@@ -65,7 +96,26 @@ impl RepeatTouch {
             return None;
         }
         self.click_armed |= mouse_pressed;
-        self.advance(dt, enter || (self.click_armed && mouse_released))
+        let click = self.click_armed && mouse_released;
+        if click {
+            self.click_armed = false;
+        }
+        if self.mode() == Some(Mode::Click) {
+            let (_, progress) = self.active.as_mut()?;
+            for _ in 0..u8::from(enter) + u8::from(click) {
+                *progress += 1. / 36.;
+            }
+            let elapsed = f64::from(self.click_elapsed) + f64::from(dt);
+            self.click_elapsed = elapsed as f32;
+            if *progress >= 1. || elapsed >= 30. {
+                self.active = None;
+                self.slow_elapsed = None;
+                self.unfreeze();
+                return Some(Outcome::ClickClosed);
+            }
+            return None;
+        }
+        self.advance(dt, enter || click)
     }
 
     fn advance(&mut self, dt: f32, confirm: bool) -> Option<Outcome> {
@@ -76,10 +126,11 @@ impl RepeatTouch {
                 return None;
             }
         }
-        let outcome = if (133. ..=153.).contains(&pointer_x(*progress)) {
-            Outcome::Success
-        } else {
-            Outcome::Failure(*mode)
+        let outcome = match mode {
+            Mode::Click => return None,
+            _ if (133. ..=153.).contains(&pointer_x(*progress)) => Outcome::Success,
+            Mode::Damage => Outcome::Damage,
+            Mode::TimedWalk => Outcome::TimedWalk,
         };
         self.active = None;
         self.unfreeze();
@@ -108,6 +159,36 @@ impl RepeatTouch {
         self.slow_elapsed = None;
         true
     }
+
+    pub(super) fn draw(&self, ui: &ComRc<IUiHost>) {
+        let Some((mode, progress)) = self.active else {
+            return;
+        };
+        let Some(art) = self.art(mode) else { return };
+        let Some(layout) = &art.0 else { return };
+        let (screen, scale) = Rect::viewport(ui).fit(800., 600.);
+        let bar = art.rect("kuaisuanjian");
+        for i in 0..layout.draw_count() {
+            let id = layout.draw_window_id(i);
+            let name = layout.window_name(id);
+            let mut rect = art.window_rect(id);
+            if mode != Mode::Click && name == "ImgPointer" {
+                rect.x = bar.x + pointer_x(progress);
+            }
+            art.draw_sprite(i, 0)
+                .draw(ui, rect, screen.x, screen.y, scale);
+            if mode == Mode::Click && name == "di" && progress > 0. {
+                self.click_fill.draw_fraction(
+                    ui,
+                    art.rect("ImgBar"),
+                    screen.x,
+                    screen.y,
+                    scale,
+                    progress,
+                );
+            }
+        }
+    }
 }
 
 impl Drop for RepeatTouch {
@@ -120,23 +201,6 @@ fn pointer_x(progress: f32) -> f32 {
     (f64::from(END_X - START_X) * f64::from(progress) + f64::from(START_X)) as f32
 }
 
-pub(super) fn draw(ui: &ComRc<IUiHost>, art: &NativeLayout, pointer_x: f32) {
-    let Some(layout) = &art.0 else { return };
-    let (screen, scale) = Rect::viewport(ui).fit(800., 600.);
-    let bar = art.rect("kuaisuanjian");
-    for i in 0..layout.draw_count() {
-        let id = layout.draw_window_id(i);
-        let mut rect = art.window_rect(id);
-        match layout.window_name(id) {
-            "kuaisuanjian" => {}
-            "ImgPointer" => rect.x = bar.x + pointer_x,
-            _ => continue,
-        }
-        art.draw_sprite(i, 0)
-            .draw(ui, rect, screen.x, screen.y, scale);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,22 +209,23 @@ mod tests {
     fn repeat_touch_resolves_the_published_pointer_and_times_out() {
         let mut touch = RepeatTouch::default();
         touch.start(Mode::TimedWalk);
-        assert_eq!(touch.pointer_x(), Some(14.));
+        assert_eq!(
+            touch.active.map(|(_, progress)| pointer_x(progress)),
+            Some(14.)
+        );
         assert_eq!(touch.advance(0.75, false), None);
-        assert!(touch.pointer_x().is_some_and(|x| (x - 141.5).abs() < 0.001));
+        assert!(
+            touch
+                .active
+                .is_some_and(|(_, p)| (pointer_x(p) - 141.5).abs() < 0.001)
+        );
         assert_eq!(touch.advance(0.1, true), Some(Outcome::Success));
         assert_eq!(touch.advance(0., true), None);
         touch.start(Mode::Damage);
-        assert_eq!(
-            touch.advance(0., true),
-            Some(Outcome::Failure(Mode::Damage))
-        );
+        assert_eq!(touch.advance(0., true), Some(Outcome::Damage));
         touch.start(Mode::TimedWalk);
         assert_eq!(touch.advance(1.499, false), None);
-        assert_eq!(
-            touch.advance(0.0011, false),
-            Some(Outcome::Failure(Mode::TimedWalk))
-        );
+        assert_eq!(touch.advance(0.0011, false), Some(Outcome::TimedWalk));
     }
 
     #[test]
@@ -194,10 +259,7 @@ mod tests {
         assert!(session.player_input_blocked());
         {
             let mut touch = session.repeat_touch().borrow_mut();
-            assert_eq!(
-                touch.advance(1.5, false),
-                Some(Outcome::Failure(Mode::TimedWalk))
-            );
+            assert_eq!(touch.advance(1.5, false), Some(Outcome::TimedWalk));
             touch.start_slow();
         }
         assert!(!session.player_input_blocked());
@@ -205,5 +267,27 @@ mod tests {
         session.cycle_field_locomotion();
         assert!(session.repeat_touch().borrow_mut().advance_slow(20.));
         assert_eq!(session.effective_field_locomotion(), FieldLocomotion::Fast);
+    }
+
+    #[test]
+    fn click_touch_closes_on_36_confirmations_or_30_seconds() {
+        let mut touch = RepeatTouch::default();
+        touch.start(Mode::Click);
+        assert_eq!(touch.tick(0., false, false, false), None);
+        for _ in 0..35 {
+            assert_eq!(touch.tick(0., true, false, false), None);
+        }
+        assert_eq!(
+            touch.tick(0., false, true, true),
+            Some(Outcome::ClickClosed)
+        );
+        assert_eq!(touch.mode(), None);
+        touch.start(Mode::Click);
+        touch.tick(0., false, false, false);
+        assert_eq!(touch.tick(29.5, false, false, false), None);
+        assert_eq!(
+            touch.tick(0.5, false, false, false),
+            Some(Outcome::ClickClosed)
+        );
     }
 }

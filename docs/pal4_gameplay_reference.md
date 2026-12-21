@@ -15177,7 +15177,7 @@ sphere radius for elevation, also replacing the follow offset at
 `+0x664`. Yaobow handles this only on `giArenaReady`, not each script
 move or `giArenaReadyRestore`.
 
-### M09 special-touch repeat game (modes 2 and 3)
+### M09 special-touch minigames
 
 `M09::func7001` calls `giEnableSTS(2)` and `func7002` calls
 `giEnableSTS(3)` (`0x005d7ea0` → `0x00426760`). Both open the modal
@@ -15201,9 +15201,22 @@ effect but do not extend an existing timer (`0x00426340`).
 expiry restores the saved movement mode and smooth-stops the handle.
 The setter keeps Walk and refreshes the HUD during active status
 (`0x00423cb0`). Yaobow clears the transient state on scene replacement.
-Mode 1, native frame ordering at the input/timeout boundary,
-and visual comparison against the running original remain unverified
-by this implementation.
+Native frame ordering at the input/timeout boundary and visual
+comparison against the running original remain unverified.
+
+`M09::func7003` calls `giEnableSTS(1)`. It opens the modal
+`ClickGameWindow.xml` instead, starts the shared obstacle DoT
+(immediate 7% max HP, then every 2 seconds until expiry at 30),
+replaces the shared status root with indefinite `H_212`, and
+plays `WA30.wav` (`0x0042682a..0x004268f5`). The click window adds
+the f32 constant `0.02777777798473835` to the fill on Enter
+**key up** or left mouse click; 36 confirmations reach full width.
+The window also closes at 30 seconds (`0x0049f080..0x0049f156`).
+Normal closure stops the remaining DoT, unfreezes animation,
+smooth-stops the effect, and plays `WA31.wav`, regardless of how
+the window closed (`0x00426ba8..0x00426be1`). The bar uses the
+authored energy sprite; the native button's sequence animation
+has not been verified.
 
 ### Authored field GOB effect coverage
 

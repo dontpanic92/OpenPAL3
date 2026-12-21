@@ -1308,11 +1308,9 @@ impl IUiLayerImpl for OpenPAL4Director {
             let vm = self.vm.borrow();
             let session = vm.vm_context.session();
             let touch = session.repeat_touch().borrow();
-            if let Some(pointer) = touch.pointer_x() {
+            if touch.mode().is_some() {
                 self.rendered_clean_frame.set(false);
-                if let Some(art) = &touch.art {
-                    super::repeat_touch::draw(&ui, art, pointer);
-                }
+                touch.draw(&ui);
             }
         }
         if self.vm.borrow().vm_context.session().menu_tab().is_some() {

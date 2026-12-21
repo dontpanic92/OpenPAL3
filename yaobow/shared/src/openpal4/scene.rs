@@ -4661,6 +4661,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires extracted original H_212 EFT; set PAL4_ASSET_ROOT"]
+    fn click_touch_status_root_lives_until_modal_close() {
+        use super::super::repeat_touch::EFFECT_TAG;
+
+        let loader = stock_field_actor_loader();
+        let scene = Pal4Scene::new_empty();
+        let position = Vec3::new(1., 2., 3.);
+        scene.start_repeat_touch_effect(&loader, position, "H_212", -1);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        assert!(group.player.borrow().has_tag(EFFECT_TAG));
+        for frame in 0..300 {
+            scene.tick_field_effects(1. / 30., &mut |_| {});
+            assert!(group.player.borrow().has_tag(EFFECT_TAG), "frame {frame}");
+        }
+        scene.stop_repeat_touch_effect();
+        assert!(!group.player.borrow().has_tag(EFFECT_TAG));
+        scene.tick_field_effects(2., &mut |_| {});
+        assert!(!loader.released_effect_roots.borrow_mut().take("H_212"));
+        scene.tick_field_effects(0.5, &mut |_| {});
+        scene.tick_field_effects(0., &mut |_| {});
+        assert!(loader.released_effect_roots.borrow_mut().take("H_212"));
+    }
+
+    #[test]
     #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
     fn field_script_effect_root_returns_to_cache_when_scene_is_replaced() {
         let loader = field_script_effect_fixture(&["H_190"]);

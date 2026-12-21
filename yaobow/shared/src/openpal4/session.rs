@@ -315,7 +315,7 @@ impl Pal4Session {
     }
 
     pub(super) fn repeat_touch_open(&self) -> bool {
-        self.repeat_touch().borrow().pointer_x().is_some()
+        self.repeat_touch().borrow().mode().is_some()
     }
 
     pub(super) fn effective_field_locomotion(&self) -> FieldLocomotion {

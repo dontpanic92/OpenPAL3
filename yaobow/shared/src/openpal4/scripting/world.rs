@@ -593,6 +593,7 @@ pub(super) fn enable_sts(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
     as_params!(vm, sts_id: i32);
     use super::super::repeat_touch::Mode;
     match sts_id {
+        1 => vm.vm_context_mut().start_repeat_touch(Mode::Click),
         2 => vm.vm_context_mut().start_repeat_touch(Mode::Damage),
         3 => vm.vm_context_mut().start_repeat_touch(Mode::TimedWalk),
         _ => log::warn!("Unsupported PAL4 special-touch mode {sts_id}"),
