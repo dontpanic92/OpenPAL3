@@ -180,11 +180,14 @@ impl CameraMesh {
             .iter()
             .filter_map(|indices| {
                 let [a, b, c] = indices.map(|index| self.vertices[usize::from(index)]);
+                if self.front_only {
+                    return Self::bsp_triangle_fraction(a, b, c, origin, delta);
+                }
                 let ab = Vec3::sub(&b, &a);
                 let ac = Vec3::sub(&c, &a);
                 let cross = Vec3::cross(&delta, &ac);
                 let det = Vec3::dot(&ab, &cross);
-                if det.abs() <= 1e-8 || (self.front_only && det < 0.) {
+                if det.abs() <= 1e-8 {
                     return None;
                 }
                 let from_a = Vec3::sub(&origin, &a);
@@ -195,17 +198,49 @@ impl CameraMesh {
                 let cross = Vec3::cross(&from_a, &ab);
                 let v = Vec3::dot(&delta, &cross) / det;
                 let fraction = Vec3::dot(&ac, &cross) / det;
-                if v < -EDGE_EPSILON || u + v > 1. + EDGE_EPSILON || fraction < -EDGE_EPSILON {
-                    return None;
-                }
-                if self.front_only {
-                    // The BSP callback ranks the raw fraction, including endpoint slack.
-                    (fraction <= bound).then_some(fraction)
-                } else {
-                    (fraction <= bound + EDGE_EPSILON).then(|| fraction.clamp(0., bound))
-                }
+                (v >= -EDGE_EPSILON
+                    && u + v <= 1. + EDGE_EPSILON
+                    && fraction >= -EDGE_EPSILON
+                    && fraction <= bound + EDGE_EPSILON)
+                    .then(|| fraction.clamp(0., bound))
             })
             .min_by(f32::total_cmp)
+    }
+
+    fn bsp_triangle_fraction(a: Vec3, b: Vec3, c: Vec3, origin: Vec3, delta: Vec3) -> Option<f32> {
+        let wide = |v: Vec3| [v.x, v.y, v.z].map(f64::from);
+        let dot = |[x, y, z]: [f64; 3], [a, b, c]: [f64; 3]| x * a + y * b + z * c;
+        let cross = |[x, y, z]: [f64; 3], [a, b, c]: [f64; 3]| {
+            [y * c - z * b, z * a - x * c, x * b - y * a]
+        };
+        let ab = wide(Vec3::sub(&b, &a));
+        let ac = wide(Vec3::sub(&c, &a));
+        let delta = wide(delta);
+        let mut p = cross(delta, ac);
+        // The BSP routine uses C-A's unrounded Z for the first cross component only.
+        p[0] = delta[1] * (f64::from(c.z) - f64::from(a.z)) - delta[2] * ac[1];
+        let determinant = dot(ab, p);
+        if determinant <= f64::from(1e-8_f32) {
+            return None;
+        }
+        let determinant = determinant as f32;
+        let lower = -EDGE_EPSILON * determinant;
+        let upper = determinant - lower;
+        let from_a = wide(Vec3::sub(&origin, &a));
+        let u = dot(from_a, p) as f32;
+        if !(lower..=upper).contains(&u) {
+            return None;
+        }
+        let q = cross(from_a, ab).map(|value| f64::from(value as f32));
+        let v = dot(delta, q);
+        let t = dot(ac, q);
+        if v < f64::from(lower) || f64::from(u) + v > f64::from(upper) {
+            return None;
+        }
+        // Keep the raw signed fraction after the determinant-scaled endpoint test.
+        (f64::from(lower)..=f64::from(upper))
+            .contains(&t)
+            .then(|| (t as f32) / determinant)
     }
 
     fn intersects(&self, origin: Vec3, delta: Vec3, mut end: f32) -> bool {
@@ -691,6 +726,43 @@ mod tests {
         ] {
             let origin = Vec3::new(-0.1, -0.1, start);
             let delta = Vec3::new(0., 0., end - start);
+            assert_eq!(world.cast_segment(origin, delta).map(f32::to_bits), expected);
+        }
+    }
+
+    #[test]
+    fn oblique_bsp_triangle_fraction_matches_retail_edge_math() {
+        let vec = |bits: [u32; 3]| {
+            let [x, y, z] = bits.map(f32::from_bits);
+            Vec3::new(x, y, z)
+        };
+        for (input, expected) in [
+            (
+                [
+                    [0x43c2_66d4, 0x4358_753c, 0x43bf_771f],
+                    [0x4355_a88e, 0x4249_3377, 0xc295_ffdc],
+                    [0x43c4_574c, 0xc327_49ab, 0x4222_2f19],
+                    [0x432d_9447, 0xc1a4_a36e, 0x4385_f835],
+                    [0x43ac_6856, 0x4347_1fb1, 0xc32a_2caa],
+                ],
+                Some(0x3f00_0000),
+            ),
+            (
+                [
+                    [0x43af_c441, 0xc105_538a, 0x4370_db7a],
+                    [0xc36c_8bf0, 0x4233_dfe4, 0xc364_6e03],
+                    [0x438d_30c0, 0x42ce_90ce, 0x4394_6307],
+                    [0x4382_6b5d, 0x4396_138c, 0xc376_2be1],
+                    [0xc3ed_ecc9, 0xc3e2_06b2, 0x440c_2bb0],
+                ],
+                None,
+            ),
+        ] {
+            let [a, b, c, origin, delta] = input.map(vec);
+            let mut world = CameraCollision::default();
+            world
+                .add_mesh(vec![a, b, c], vec![[0, 1, 2]], true, None)
+                .unwrap();
             assert_eq!(world.cast_segment(origin, delta).map(f32::to_bits), expected);
         }
     }

@@ -5969,6 +5969,12 @@ and publishes the raw fraction rather than clamping it. A native single-leaf
 fixture against a Z=0 triangle returned `0xb6a7c5ac` for a probe
 starting 0.000005 beyond the plane, and `0x3f80002a` for one ending
 0.000005 short. Increasing either gap to 0.00002 missed.
+The same narrow phase (`0x007a225e`–`0x007a24cd`) compares against
+determinant-scaled tolerances before division, with explicit single-precision
+stores between wide operations. In a 600-ray native comparison of oblique
+fixtures, the reconstructed math matched all hit/miss decisions and
+fraction bits. The prior normalized comparisons accepted some rejected
+edge rays and could shift a hit fraction by one float.
 The closest segment hit is
 converted to distance from the unoffset aim point, floored at 19, and
 cached together with its world-space point. The conversion calls the
