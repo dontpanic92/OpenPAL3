@@ -5637,6 +5637,14 @@ Reset cancels pending links without rearming automatic startup. The native
 FLOAT mesh uses the existing rigid collider/boarding path when available.
 Motion census remains **71**; this controller is not another motion program.
 
+An offline screen of the owned asset index found 351 FLOAT entries. Among
+ordered multi-task programs outside the known linear-motion fixture, the
+only candidates were M17/4 `autoexe` and the four M14/3 traversal controllers
+(`ctrl_flat01`, `ctrl_flat02`, `ctrl_trans02`, `ctrl_trans08`). These already
+have bounded implementations; this screen did not identify another FLOAT
+camera-controller family to admit. It does not cover linked obstacle
+controllers or establish their contact timing.
+
 The broader pure-link controllers are not safe to enable just because task17
 is understood: M14/1 `autoLava` and M14/3 `antoLava` target unfinished obstacle
 programs with randomized task19 waits, movement effects and task6; M17/1 and
@@ -6538,6 +6546,14 @@ Native evidence from the original executable:
   These records establish keyboard input only, not a right-stick or wheel
   mapping. The current engine key enum and input bridge do not expose
   comma or period, so the existing Q/E aliases are unchanged.
+  The port controller regression uses those aliases at 125 ms and puts the
+  leader away from the authored pivot. From eye `(110, 70, 30)` and target
+  `(10, 20, 30)`, it checks eye `(100.63078, 70, -12.261826)` for positive
+  yaw and `(100.63078, 70, 72.261826)` for negative yaw, with unchanged
+  pivot, eye-target distance and follow ownership. Both keys select positive
+  yaw. No retail producer-to-camera consumer path was established for a
+  gamepad axis, unmodified mouse drag, or the wheel; the port's mappings
+  for those inputs are not evidence of retail behavior.
 - The temporary mouse peek at `0x004246aa` through `0x004248e0` accepts
   either Ctrl key. Scan codes `0x1d`/`0x9d` map to internal codes
   `0x82`/`0x83` (`0x00407c7d`, `0x00407ec1`) and action records
@@ -6579,6 +6595,26 @@ Native evidence from the original executable:
   `LoadGameplayData` and preserve it in `PostLoad`, while either stage
   sets exterior for type 0 or interior for type 1. Do not equate the
   switch with peek eligibility.
+  The movement selector is the same switch: `0x004261d0` writes party
+  controller `+0x70`, which aliases `+0x14` in the embedded controller at
+  `+0x5c`. The movement virtual at `0x004245c1` calls `0x004272a0`.
+  Replaying the setter and dispatcher routes zero (interior) to
+  `0x00428270` and nonzero (exterior) to `0x00427ff0`, clearing embedded
+  result `+0x10` before the callback and returning that slot, not the
+  callback's return register. In the zero-selector branch, the candidate
+  point from `0x00428530` can publish the result and an actor-to-point
+  vector at `0x004284d0` before the normalized direction goes to
+  `0x00427ab0`; displacement remains the wrong cancellation signal.
+  In the frame dispatcher, `0x00426900` can consume the update at
+  `0x00424432`, before yaw and either peek-cancellation path. The special
+  route `0x00424ab0` checks an existing owner at `+0x2dc`, then calls the
+  cursor-based interaction query `0x00425020`, then tries the `+0x294`
+  controller's virtual at `0x00424b08`. A successful `+0x294` start resets
+  the two ordinary controllers and takes `+0x2dc` ownership. Only a
+  zero result from the special route reaches the ordinary movement
+  virtual. This identifies the retail ordering, not a port-equivalent
+  result: the complete jump/interaction eligibility-to-ownership mapping
+  and interior point-input producer still need to be established.
   An isolated retail branch replay with an injected arena getter verified
   that null and `TYPE=1` skip both the ordinary peek and the keyboard-yaw
   helper (`0x00424497`–`0x004244c5`); types 0 and 2 reach both.

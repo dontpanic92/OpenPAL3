@@ -460,7 +460,14 @@ mod tests {
     }
 
     fn setup_with_keys(floor_y: f32, keys: &[Key]) -> TestParty {
-        let scene = CoreScene::create();
+        setup_in_scene(CoreScene::create(), floor_y, keys)
+    }
+
+    fn setup_in_scene(
+        scene: ComRc<radiance::comdef::IScene>,
+        floor_y: f32,
+        keys: &[Key],
+    ) -> TestParty {
         let game = Pal4GameContext::create(scene.clone());
         game.inner::<Pal4GameContext>()
             .set_player_diameters([80., 40., 80., 80.]);
@@ -519,6 +526,43 @@ mod tests {
             assert!((bearing - expected_degrees).abs() < 1e-4, "{bearing}");
             let expected_y = 35. / 35_f32.hypot(100. * std::f32::consts::SQRT_2);
             assert!((camera.forward_y() - expected_y).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn fixed_camera_keyboard_yaw_keeps_the_pivot_instead_of_seeking_the_actor() {
+        let target = Vec3::new(10., 20., 30.);
+        for (keys, z) in [
+            (&[Key::Q][..], -12.261826),
+            (&[Key::E][..], 72.261826),
+            (&[Key::Q, Key::E][..], -12.261826),
+        ] {
+            let scene = CoreScene::create();
+            let (controller, _, _, game) = setup_in_scene(scene.clone(), 0., keys);
+            let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+            game.inner::<Pal4GameContext>()
+                .set_session(Rc::downgrade(&session));
+            session.borrow_mut().state_mut().set_player_locked(false);
+            session.borrow_mut().state_mut().set_camera_auto_seek(false);
+            scene
+                .camera_mut()
+                .transform_mut()
+                .set_position(&Vec3::new(110., 70., 30.))
+                .look_at(&target);
+            game.set_camera_target(target.x, target.y, target.z);
+
+            controller
+                .inner::<Pal4PartyController>()
+                .update_camera(1000., 500., 2000., 0.125);
+
+            let camera = scene.camera();
+            let transform = camera.transform();
+            assert!(Vec3::sub(&transform.position(), &Vec3::new(100.63078, 70., z)).norm() < 0.001);
+            assert!((Vec3::sub(&transform.position(), &target).norm() - 111.8034).abs() < 0.001);
+            assert!(super::super::vm_context::camera_faces_target(
+                transform, target
+            ));
+            assert!(!game.camera_follow_enabled());
         }
     }
 
