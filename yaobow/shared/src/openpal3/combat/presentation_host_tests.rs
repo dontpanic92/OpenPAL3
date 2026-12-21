@@ -9004,6 +9004,22 @@ fn shipped_combined_skill_501_presents_and_hits_all_enemies() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_skill_502_presents_with_dying_partner() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        502,
+        0,
+        [101, 0, 106, 0, 0],
+        "z06",
+        440,
+        12.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9055,6 +9071,9 @@ fn verify_shipped_combined_presentation(
     if move_id == 501 {
         assert_eq!((rule.action, rule.target_mode), (4102, 3));
     }
+    if move_id == 502 {
+        assert_eq!((rule.action, rule.target_mode), (4101, 3));
+    }
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
     } else {
@@ -9074,6 +9093,7 @@ fn verify_shipped_combined_presentation(
     let mut enemy10 = enemy5.clone();
     enemy10.formation = 6;
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
+    let mut dying_partner = None;
     for (index, &role) in rule
         .roles
         .iter()
@@ -9089,6 +9109,10 @@ fn verify_shipped_combined_presentation(
             match rule.conditions[index] {
                 11 => actor.stat_modifiers.active[6] = true,
                 14 => actor.magic_sealed = true,
+                23 => {
+                    actor.vitals.current.hp = actor.vitals.maximum.hp / 10 - 1;
+                    dying_partner = Some(slot);
+                }
                 26 => actor.poison.active[index] = true,
                 selector => panic!("unexpected combo {move_id} selector {selector}"),
             }
@@ -9108,6 +9132,13 @@ fn verify_shipped_combined_presentation(
         .with_combined_actions(&data)
         .with_party_magic(magic);
     battle.set_game(game);
+    if move_id == 502 {
+        assert_eq!(dying_partner, Some(2));
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            None
+        );
+    }
     let mut commands = BattleCommands::new(battle);
     commands.set_running(true);
 
@@ -9175,6 +9206,17 @@ fn verify_shipped_combined_presentation(
             || (enemy5_rest.z - enemy_center.z).abs() > 1.0
     );
     assert!(host.arena.actor(10).unwrap().visible());
+    if let Some(slot) = dying_partner {
+        let battle = host.commands.battle();
+        let actor = battle.actor(slot).unwrap();
+        assert_eq!(actor.native_condition(24), Some(true));
+        assert!(actor.vitals.enabled);
+        assert_eq!(actor.vitals.current.hp, actor.vitals.maximum.hp / 10 - 1);
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            Some(move_id)
+        );
+    }
 
     match data.magic(rule.action) {
         None => {
@@ -9182,10 +9224,13 @@ fn verify_shipped_combined_presentation(
             host.queued[source] = Some(host.commands.queue_attack(source, 5).unwrap());
         }
         Some(def) if def.kind == 0 => {
-            assert_eq!(def.target_mode, 2);
-            let targets = SpellTargets::Group(std::array::from_fn(|slot| {
-                party.get(slot).is_some_and(|&role| role != 0)
-            }));
+            let targets = match (move_id, def.target_mode) {
+                (501, 2) => SpellTargets::Group(std::array::from_fn(|slot| {
+                    party.get(slot).is_some_and(|&role| role != 0)
+                })),
+                (502, 3) => SpellTargets::Single(5),
+                (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
+            };
             host.queue_player_skill_command(source, rule.action, targets)
                 .unwrap_or_else(|error| {
                     panic!(
@@ -9268,7 +9313,7 @@ fn verify_shipped_combined_presentation(
             }
             saw_layout |= layout_matches;
             #[cfg(not(vita))]
-            if move_id == 501
+            if !single_enemy
                 && saw_group
                 && !drew_before_impact
                 && impact_at.is_some_and(|at| host.time < at)
@@ -9305,7 +9350,7 @@ fn verify_shipped_combined_presentation(
     assert!(saw_group, "{path}: linked effect group {effect}");
     #[cfg(not(vita))]
     assert!(
-        move_id != 501 || (drew_before_impact && !draws.batches.is_empty()),
+        single_enemy || (drew_before_impact && !draws.batches.is_empty()),
         "{path}: no CPU quad submission from group {effect}"
     );
     for (slot, role) in party.into_iter().enumerate() {
