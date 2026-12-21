@@ -372,6 +372,7 @@ impl FrameScratch {
                     .map(|sync| (owner, sync))
             });
             if let Some(((pass, _), _)) = deferred
+                && atomic_visible != Some(false)
                 && (atomic_sphere.is_none() || native_source.is_none())
             {
                 blocked_passes[pass as usize] = true;

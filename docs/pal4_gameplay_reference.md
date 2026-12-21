@@ -13992,7 +13992,10 @@ The native permutation depends on the entire atomic enqueue sequence.
 Yaobow applies the partition only to complete, finite, single-owner
 passes with distinct reconstructed enqueue keys. Invalid or missing
 metadata, mixed owners, and afterimage slots with unverified native
-clone attachments retain the deterministic tie breaker. `0x006b3f50` visits the
+clone attachments retain the deterministic tie breaker. An atomic
+already rejected by native-style sphere/BSP visibility cannot enter
+the camera queue and does not disqualify visible atomics.
+`0x006b3f50` visits the
 camera's visible-sector list, in array order. Each sector walks its
 atomic ties (`0x006b3f70`), checks the atomic render bit, and tests its
 world sphere against all six camera planes (`0x00690070`). The atomics

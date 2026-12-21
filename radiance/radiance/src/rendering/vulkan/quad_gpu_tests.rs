@@ -4332,6 +4332,33 @@ fn check_actor_alpha(
             assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
         }
 
+        let untracked = CoreEntity::create("untracked deferred atomic".into(), true);
+        let untracked_draw = make_object(0.);
+        let mut untracked_component = RenderingComponent::new();
+        untracked_component
+            .push_render_object(RenderObjectHandle::from_vulkan(untracked_draw.clone()));
+        untracked_component.set_deferred_atomic((0, 2), sphere);
+        untracked.set_rendering_component(Some(Rc::new(untracked_component)));
+        let entities = [entity.clone(), other.clone(), untracked.clone()];
+        untracked
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., -2.));
+        untracked.update_world_transform(&Transform::new());
+        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        assert_eq!(scratch.transparent_entry_count(), 2);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
+
+        untracked
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(-3., 0., -2.));
+        untracked.update_world_transform(&Transform::new());
+        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        assert_eq!(scratch.transparent_entry_count(), 3);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[3], &untracked_draw));
+
         component.clear_deferred_atomic();
         entity
             .transform()
