@@ -15152,7 +15152,13 @@ valid EFT handle at object `+0x1cc`, then stops any valid HEF handle at
 model (`+0x14`) first. Only if the returned HEF handle is invalid does it
 register an immediate EFT (`0x0062fcf0`) with the authored name, object
 translation (`+0xac`), and the caller's repeat argument. The fallback
-receives a position rather than a live model binding.
+receives a position rather than a live model binding. In both builds
+the invalid handle survives open or section-read failure
+(`0x630815..0x630855`), and is returned if both HEF factories reject
+registration (`0x630626..0x63067c`). Yaobow likewise attempts the EFT
+when no HEF registers, while still logging unreadable or unsupported
+candidates. Same-name fixtures cover rejected HEFs and confirm that
+successful HEF registration suppresses the EFT.
 
 `giEffectStopWithOBJ` (`0x005d4e70`) checks the same two handles in the
 same order. The EFT goes through smooth stop (`0x00639b60`); the HEF
@@ -15164,9 +15170,7 @@ instructions, not searching literals; the same scan found 793 calls to
 `giArenaLoad`. To reproduce, run `cargo run -p csb_inspect -- --root
 "$HOME/data/PAL4" --callsys giEffectPlayWithOBJ` (or
 `--callsys giEffectStopWithOBJ`). This does not rule out other script
-builds or native callers. Yaobow implements the position-only EFT
-fallback for names without a HEF candidate or a recognized HEF whose
-required hook is absent. Each object owns one
+builds or native callers. Each object owns one
 registration; replacement and explicit stop retire it without touching
 other objects. EFT startup copies the object's current script position
 without parenting the root. HEF strips (`Hook_Tag=1`) bind A/B and
