@@ -5246,13 +5246,27 @@ input, wall and floor geometry results, and an actor setter receiver; it
 ran the native input branch, wall response, support selection and
 validation, and publication branch.
 
-The field update loads its incoming frame delta at `0x0042441c` and passes
-it to the ordinary movement virtual at `0x004245bf`–`0x004245c1` without
-a positive-delta check at that call. This proves what happens once such
-an action reaches the handler, not that the retail frame scheduler
-produces an exact-zero delta during a normal forward-input frame.
-OpenPAL4 still skips zero-stride wall separation; applying the correction
-to every idle collision pass would not match the native caller.
+The normal Windows loop (`0x0040b205`–`0x0040b223`) calls the frame clock
+at `0x00409190` when there is no queued message and the window is active.
+The clock subtracts the previous `timeGetTime` sample, converts milliseconds
+to seconds, applies an upper cap only, samples input, then invokes the
+adventure callback `0x005c7150`. That callback scales the delta and sends
+it through `0x0058e0d0` → `0x005198f0` → `0x00440d10` → `0x00424340`
+without a positive-delta gate. Both retail dumps replayed equal injected
+OS ticks with an already-held forward key: the selected action submitted
+an exact-zero step, and published the wall correction only on valid
+support. With the key released the same clock value did not submit a walk
+step. Window/input devices, geometry endpoints, and unrelated engine updates
+were supplied; clock conversion, input sampling and movement were native.
+
+With positive deltas the walk mode used its configured speed (about 67.96
+units/s) immediately. A direct block or floor miss left the actor stationary
+without clearing the direction result. Repeated tiny nonzero steps at
+X=-1024 also rounded away at position publication without accumulating
+fractional displacement. OpenPAL4 now separates and checks support for a
+zero-delta projected direction without treating it as idle. It retains its
+existing nonzero-delta speed ramp and directional projection; it does not
+apply zero-stride wall separation to idle or flight probes.
 
 The first list registers `*_intri.dff` atomics
 (`0x00518ac5`–`0x00518b20`); no such members

@@ -340,14 +340,29 @@ impl IComponentImpl for Pal4PartyController {
         };
         let moving = speed > MOVE_EPSILON;
         let step = speed * dt;
-        let resolved =
-            game.resolve_movement_step(leader, from, Vec3::new(step * fx, 0., step * fz));
+        // Equal retail clock samples still run the selected walk action.
+        let selected_zero_delta = has_input && dt == 0.;
+        let resolved = game.resolve_walk_step(
+            leader,
+            from,
+            Vec3::new(step * fx, 0., step * fz),
+            selected_zero_delta,
+        );
         if game.take_leap_preview_hide(leader) {
             game.leaps[leader].borrow_mut().hide_preview();
             self.update_leap_marker(None, 0.);
         }
         let mut accepted = [cx, cy, cz];
-        if moving {
+        if selected_zero_delta {
+            if anim.current_id() != move_animation {
+                anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
+            }
+            let target = Vec3::add(&from, &resolved);
+            if let Some(new_y) = game.movement_ground(leader, target) {
+                entity.set_position(target.x, new_y, target.z);
+                accepted = [target.x, new_y, target.z];
+            }
+        } else if moving {
             let target = Vec3::add(&from, &resolved);
             if let Some(new_y) = game.movement_ground(leader, target) {
                 let (tx, tz) = (target.x, target.z);
@@ -542,6 +557,60 @@ mod tests {
                 WalkInput::Requested(direction) => Some(direction),
             };
             assert_eq!(request, expected);
+        }
+    }
+
+    #[test]
+    fn zero_delta_direction_separates_from_wall_only_with_valid_support() {
+        use radiance::{
+            comdef::IStaticMeshComponent,
+            components::mesh::{Geometry, StaticMeshComponent},
+            rendering::SimpleMaterialDef,
+        };
+
+        for (keys, floor_y, expected_x, expected_animation) in [
+            (&[Key::W][..], 0., -18., ANIM_RUN),
+            (&[][..], 0., -12., ANIM_IDLE),
+            (&[Key::W][..], -200., -12., ANIM_RUN),
+        ] {
+            let scene = CoreScene::create();
+            let wall = CoreEntity::create("wall".into(), true);
+            let mesh = Geometry::new(
+                &[
+                    Vec3::new(0., 0., -100.),
+                    Vec3::new(0., 100., -100.),
+                    Vec3::new(0., 100., 100.),
+                    Vec3::new(0., 0., 100.),
+                ],
+                None,
+                &[],
+                vec![0, 1, 2, 0, 2, 3],
+                SimpleMaterialDef::create2("wall", None),
+            );
+            wall.add_component(
+                IStaticMeshComponent::uuid(),
+                ComRc::from_object(StaticMeshComponent::new(
+                    wall.clone(),
+                    vec![mesh],
+                    Rc::new(UnrenderedFactory(false)),
+                )),
+            );
+            scene
+                .collision_world()
+                .inner::<CollisionWorldComponent>()
+                .attach_collider(&wall);
+            let (controller, animations, entities, _) = setup_in_scene(scene, floor_y, keys);
+            controller.lock_control(false);
+            entities[0].set_position(-12., 0., 0.);
+            animations[0].play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
+            controller.on_updating(0.);
+            assert!(
+                (entities[0].position_x() - expected_x).abs() < 1e-4,
+                "{keys:?}, floor {floor_y}: expected X={expected_x}, got {}",
+                entities[0].position_x()
+            );
+            assert_eq!(entities[0].position_y(), 0.);
+            assert_eq!(animations[0].current_id(), expected_animation);
         }
     }
 

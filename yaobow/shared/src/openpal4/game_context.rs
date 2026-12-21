@@ -414,6 +414,16 @@ impl Pal4GameContext {
     }
 
     pub(super) fn resolve_movement_step(&self, leader: usize, from: Vec3, step: Vec3) -> Vec3 {
+        self.resolve_walk_step(leader, from, step, false)
+    }
+
+    pub(super) fn resolve_walk_step(
+        &self,
+        leader: usize,
+        from: Vec3,
+        step: Vec3,
+        selected_zero_delta: bool,
+    ) -> Vec3 {
         let diameter = self.player_diameters.get()[leader];
         if !diameter.is_finite() || diameter <= 0. {
             return step;
@@ -422,7 +432,7 @@ impl Pal4GameContext {
             leader,
             movement_probe_centers(from, diameter),
             step,
-            true,
+            selected_zero_delta || step.norm2() != 0.,
             self.has_floating_support(leader),
         )
     }
@@ -441,7 +451,13 @@ impl Pal4GameContext {
         };
         let centers = [-0.35, 0.25]
             .map(|height| Vec3::add(&center, &Vec3::new(0., height * (diameter * 0.5), 0.)));
-        self.resolve_collision_step(leader, centers, step, static_walls, floating_support)
+        self.resolve_collision_step(
+            leader,
+            centers,
+            step,
+            static_walls && step.norm2() != 0.,
+            floating_support,
+        )
     }
 
     fn resolve_collision_step(
@@ -592,9 +608,6 @@ fn apply_probe_overlap(end: Vec3, point: Vec3, step: &mut Vec3, accumulated: &mu
 
 fn resolve_static_walls(walls: &RayCaster, centers: [Vec3; 2], delta: Vec3) -> (Vec3, bool) {
     let radius = MOVEMENT_PROBE_RADIUS;
-    if delta.norm2() == 0. {
-        return (delta, false);
-    }
     let mut resolved = delta;
     let mut separation = [Vec3::new(0., 0., 0.); 2];
     let mut contacted = false;
