@@ -26,7 +26,9 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     audio::AudioEngine,
     comdef::{IArmatureComponent, IComponent, IEntity, IScene},
-    components::mesh::{event::AnimationEvent, skinned_mesh::AnimKeyFrame},
+    components::mesh::{
+        armature::ArmatureComponent, event::AnimationEvent, skinned_mesh::AnimKeyFrame,
+    },
     input::InputEngine,
     math::{Mat44, Vec3},
     rendering::{ComponentFactory, Sprite},
@@ -554,6 +556,9 @@ impl AssetLoader {
             .unwrap()
             .query_interface::<IArmatureComponent>()
             .unwrap();
+        armature
+            .inner::<ArmatureComponent>()
+            .use_renderware_type_one();
 
         let controller =
             Pal4ActorAnimationController::create(actor_name.to_string(), self.clone(), armature);

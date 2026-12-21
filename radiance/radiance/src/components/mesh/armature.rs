@@ -302,6 +302,18 @@ impl ArmatureComponent {
         self.bones.clone()
     }
 
+    /// Use the RenderWare type-1 apply convention for installed tracks.
+    pub fn use_renderware_type_one(&self) {
+        for bone in &self.bones {
+            bone.get_component(IHAnimBoneComponent::uuid())
+                .unwrap()
+                .query_interface::<IHAnimBoneComponent>()
+                .unwrap()
+                .inner::<HAnimBoneComponent>()
+                .use_renderware_type_one();
+        }
+    }
+
     pub fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) {
         self.frame_mirrors.replace(mirrors);
     }

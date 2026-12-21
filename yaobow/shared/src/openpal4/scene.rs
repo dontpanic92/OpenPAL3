@@ -4204,6 +4204,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
+    fn shipped_actor_scene_ticks_match_native_hanim_poses() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            mini_fs::LocalFs::new(root.join("gamedata/PALActor")),
+        ));
+        // Local transform words returned by the native actor tick and type-1 apply
+        // callback in both executables.
+        let fixtures = [
+            (
+                "101",
+                "C02",
+                1,
+                &[
+                    (0, [0x3f7fd13c, 0x421745dc, 0x3bbbfb65]),
+                    (0x3c4a11c1, [0x3f7fd13b, 0x421788b3, 0x3ce76be9]),
+                    (0x3d088889, [0x3f7fd13c, 0x4217fa82, 0x3d885c6e]),
+                    (0x3fa22222, [0x3f7fd13c, 0x421745dc, 0x3bbbfb60]),
+                ][..],
+            ),
+            (
+                "B19",
+                "C01",
+                46,
+                &[
+                    (0, [0x3db9e6f4, 0xb585e314, 0xb5b29150]),
+                    (0x3c4a11c1, [0x3db9f01b, 0xb5c12ce4, 0xb59e5b8f]),
+                    (0x3d088889, [0x3dba007a, 0xb6131018, 0xb577e465]),
+                    (0x40000000, [0x3db9e6f4, 0xb585e314, 0xb5b29150]),
+                ][..],
+            ),
+        ];
+        for (actor, clip, index, samples) in fixtures {
+            let entity = loader.load_actor(actor, actor, None).unwrap();
+            let armature = object_armature(&entity).unwrap();
+            let bone = armature.bones()[index].clone();
+            let scene = CoreScene::create();
+            scene.add_entity(entity);
+            scene.load();
+            let matrix_sample = || {
+                let transform = bone.transform();
+                let pose = transform.borrow();
+                [
+                    pose.matrix()[0][1],
+                    pose.matrix()[1][3],
+                    pose.matrix()[2][3],
+                ]
+                .map(f32::to_bits)
+            };
+            for &(time, expected) in samples {
+                armature.set_animation(loader.load_anm(actor, clip).unwrap(), Vec::new());
+                scene.update(f32::from_bits(time));
+                assert_eq!(matrix_sample(), expected, "{actor}/{clip}, t={time:08x}");
+            }
+        }
+    }
+
+    #[test]
     fn ambient_replay_reseeds_only_when_armed_and_due_in_range() {
         let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));

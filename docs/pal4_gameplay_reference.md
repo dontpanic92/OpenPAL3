@@ -13724,8 +13724,30 @@ Both original builds supply exact row bits checked at one spherical
 sample in each shipped companion and at synthetic dots 0 and 0.25.
 The existing local-matrix fixtures also cover the positive linear
 branch and a flipped-endpoint linear branch. This does not certify
-every pose bit or live pixels; the shared scene-ticked armature
-sampler is unchanged.
+every pose bit or live pixels.
+
+The scene actor tick (`0x00668280`, called for example at `0x0043d855`
+and `0x00599d68`) also reaches the type-1 interpolator through the
+animation's callback table. Emulating that tick and the type-1 apply
+callback for shipped `101/C02`, `102/C01`, and `B19/C01` matched between
+the two executables. The probe supplied the streamed keys and
+substituted hierarchy lookup, event notification, and world
+publication. Forward playback selects the next segment at an
+interior key boundary, but evaluates the last segment at the exact
+clip endpoint. Yaobow's PAL4 actor armatures now use the same raw pose
+sampler as the EFT path and retain that final-segment evaluation. The
+scene-ticked regression checks native local transform words at start,
+an interior sample, an exact key boundary, and clip end for two
+shipped actors. All 1,614 installed `PALActor` clips in the census
+use type 1 and have a common endpoint across tracks. Other games
+and rigid scene props keep their existing sampler.
+
+Native wrapping depends on the caller: the actor loop branch
+evaluates the endpoint and then seeks to zero at equality or
+overshoot, whereas calling the underlying RenderWare add-time
+routine alone retains overshoot. This probe bypasses the actor's
+event callbacks; it does not establish their wrap ordering or
+verify rendering against a running original.
 
 The generic model tick at `0x00609d41` resolves through vtable
 `0x0084c8c0` to `0x006668d0` in both dumps. Its direct branches

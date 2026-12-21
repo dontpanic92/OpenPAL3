@@ -23,6 +23,7 @@ struct HAnimBoneProps {
     frames: Vec<AnimKeyFrame>,
     last_time: f32,
     max_time: f32,
+    renderware_type_one: bool,
 }
 
 /// Select the keyframe segment containing `time` and the interpolation factor
@@ -86,6 +87,90 @@ fn publish_pose(entity: &ComRc<IEntity>, pose: &AnimKeyFrame, offset: Option<&Ma
     entity.transform().borrow_mut().set_matrix(mat);
 }
 
+pub fn renderware_type_one_matrix(from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) -> Mat44 {
+    let a = from.rotation;
+    let b = to.rotation;
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    let (wa, wb) = if dot.abs() >= 0.999 {
+        (1.0 - weight, weight)
+    } else {
+        let angle = hanim_acos(dot.abs());
+        let inv_sin = 1.0 / hanim_sin(angle);
+        (
+            hanim_sin((1.0 - weight) * angle) * inv_sin,
+            hanim_sin(weight * angle) * inv_sin,
+        )
+    };
+    let wb = if dot < 0.0 { -wb } else { wb };
+    let x = wa * a.x + wb * b.x;
+    let y = wa * a.y + wb * b.y;
+    let z = wa * a.z + wb * b.z;
+    let w = wa * a.w + wb * b.w;
+    let xx = x * x;
+    let yy = y * y;
+    let zz = z * z;
+    let xy = x * y;
+    let xz = x * z;
+    let yz = y * z;
+    let wx = w * x;
+    let wy = w * y;
+    let wz = w * z;
+    // Type 1 applies the raw interpolant, including its non-unit length.
+    let mut matrix = Mat44::new_identity();
+    matrix[0] = [
+        1.0 - 2.0 * (yy + zz),
+        2.0 * (xy - wz),
+        2.0 * (xz + wy),
+        from.position.x + (to.position.x - from.position.x) * weight,
+    ];
+    matrix[1] = [
+        2.0 * (xy + wz),
+        1.0 - 2.0 * (xx + zz),
+        2.0 * (yz - wx),
+        from.position.y + (to.position.y - from.position.y) * weight,
+    ];
+    matrix[2] = [
+        2.0 * (xz - wy),
+        2.0 * (yz + wx),
+        1.0 - 2.0 * (xx + yy),
+        from.position.z + (to.position.z - from.position.z) * weight,
+    ];
+    matrix
+}
+
+fn hanim_acos(dot: f32) -> f32 {
+    // The type-1 interpolator uses the positive half of the acos kernel.
+    if dot <= f32::from_bits(0x2300_0000) {
+        return std::f32::consts::FRAC_PI_2;
+    }
+    let t = if dot < 0.5 {
+        dot * dot
+    } else {
+        (1.0 - dot) * 0.5
+    };
+    let p = (3.479_331e-5 * t + 0.000_791_535) * t - 0.040_055_536;
+    let p = (p * t + 0.201_212_53) * t - 0.325_565_81;
+    let p = (p * t + 0.166_666_67) * t;
+    let q = (((0.077_038_154 * t - 0.688_283_98) * t + 2.020_945_8) * t - 2.403_395) * t + 1.0;
+    let r = p / q;
+    if dot < 0.5 {
+        let half_pi_high = f32::from_bits(0x3fc9_0fda);
+        half_pi_high - (dot - (7.549_789_4e-8 - r * dot))
+    } else {
+        let s = crate::math::renderware_sqrt(t);
+        let high = f32::from_bits(s.to_bits() & !0xfff);
+        let correction = (t - high * high) / (high + s);
+        ((r * s + correction) + high) * 2.0
+    }
+}
+
+fn hanim_sin(x: f32) -> f32 {
+    let z = x * x;
+    let p = (1.589_691e-10 * z - 2.505_076e-8) * z + 2.755_731_4e-6;
+    let p = ((p * z - 0.000_198_412_7) * z + 0.008_333_334) * z - 0.166_666_67;
+    p * (z * x) + x
+}
+
 impl HAnimBoneProps {
     pub fn update(&mut self, entity: ComRc<IEntity>, delta_sec: f32) {
         // `clear_animation` installs an empty track, and some shipped
@@ -108,13 +193,30 @@ impl HAnimBoneProps {
             self.last_time = self.max_time;
         }
 
-        if let Some(pose) = sample_pose(&self.frames, self.last_time) {
+        if self.renderware_type_one {
+            let (mut from, to, mut weight) = sample_frames(&self.frames, self.last_time);
+            // RenderWare continues to evaluate the final segment at the endpoint.
+            if from == to && from > 0 && self.frames[from - 1].timestamp < self.frames[to].timestamp
+            {
+                from -= 1;
+                weight = 1.0;
+            }
+            let mut matrix = renderware_type_one_matrix(&self.frames[from], &self.frames[to], weight);
+            if let Some(offset) = &self.local_rotation_offset {
+                matrix.multiply(offset);
+            }
+            entity.transform().borrow_mut().set_matrix(matrix);
+        } else if let Some(pose) = sample_pose(&self.frames, self.last_time) {
             publish_pose(&entity, &pose, self.local_rotation_offset.as_ref());
         }
     }
 }
 
 impl HAnimBoneComponent {
+    pub(super) fn use_renderware_type_one(&self) {
+        self.props.borrow_mut().renderware_type_one = true;
+    }
+
     pub(super) fn start_pose(&self) -> Option<AnimKeyFrame> {
         sample_pose(&self.props.borrow().frames, 0.)
     }
@@ -137,6 +239,7 @@ impl HAnimBoneComponent {
                 frames: vec![],
                 last_time: 0.,
                 max_time: 0.,
+                renderware_type_one: false,
             }),
         }
     }
