@@ -5318,6 +5318,40 @@ Z `435`, a rider at Z `532` finds no support at Z `534` but lands on
 static floor at Z `542`. These fixed-pose checks isolate dispatch and
 support sampling; they do not replay retail moving-deck timing.
 
+The live OpenPAL4 build at `e4be1323` completed both full crossings with
+fixed 10 ms and 50 ms simulation steps. Both started player 0 at
+`(0, 0.01, -535)` with `trans01` at `(-4.782, -8.986, -435.092)`.
+The same input rule boarded toward +Z, released input for the ride,
+then resumed toward +Z at the first quarter-second sample with deck Z
+at least `250`. The two runs reached that sample at different deck poses.
+During a half-second ride sample with no input, player and deck each advanced
+about `87.65` units in Z at both rates.
+
+| Fixed step | Boarding Z | First far-approach deck Z | Last carry-only player/deck Z | Static landing player/deck Z |
+|---|---:|---:|---:|---:|
+| 10 ms | -523.13 | 252.07 | 529.03 / 432.63 | 537.62 / 434.38 |
+| 50 ms | -522.85 | 292.39 | 527.66 / 432.63 | 548.27 / 441.39 |
+
+With input held on the far approach, translation consisted of deck carry only:
+97 consecutive sampled steps at 10 ms, 11 at 50 ms. Forward progress resumed
+at static floor height (`~0.014`) and continued past Z `570` in both runs.
+Neither replay reproduced the historical sustained stop at Z `519.46`.
+The position trace cannot identify whether a carry-only frame rejected the
+attempted step at collision or during support selection.
+
+The missing comparison is a live retail M17/2 capture at both frame deltas,
+or the nearest measured deltas if fixed stepping is unavailable. Start with
+the same leader, deck pose and motion leg, and input edges; match the deck
+phase at approach rather than just elapsed time. Per simulation frame,
+capture input and delta, the deck's pre/post transform, and the rider's
+pre-carry, post-carry, proposed, collision-resolved, and grounded positions.
+At the lip, also record the selected collision registry, wall-stage stop
+result, EVF bypass flag before/after dispatch, and selected ground owner
+and height. Continue past the first accepted static step or record the
+input and deck motion through any stop and recovery. The installed retail
+launches did not reach gameplay; neither the OpenPAL4 traces nor the
+isolated native dispatch replay fill this gap.
+
 ### Mixed-yaw and longer sequential paths
 
 The sequential runner now accepts multiple combined-motion legs, combined legs
