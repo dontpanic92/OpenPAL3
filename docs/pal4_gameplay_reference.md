@@ -13760,9 +13760,21 @@ preserved enqueue order for 16 tied entries and reversed the all-tied
 input for 17, 20, and 32 entries. Mixed distances do not reduce to
 reversed ties: on a 17-entry input cycling through distances squared
 `4, 5, 6`, the farthest group submitted entries `15, 3, 12, 6, 9`
-(one-based enqueue order). Yaobow retains its deterministic tie breaker:
-the native permutation depends on the entire queue, which is populated
-by the original world visibility traversal. `0x006b3f50` visits the
+(one-based enqueue order). For larger ranges the partition
+(`0x0065f580`) chooses the median key of the first, middle and last
+entries. Two inward cursors stop on equality, swap if uncrossed, and
+divide the range at the forward cursor. Partitioning stops at 16
+entries per range; a strict descending insertion pass then finishes the
+whole queue. A standalone reconstruction matched the exact draw
+permutation in both dumps for every Q01/Clump fixture frame and for
+3,096 generated queues per dump (lengths 0 through 128, including
+all-equal and mixed keys). These are finite-key cases.
+
+Yaobow retains its deterministic tie breaker: the native permutation
+depends on the entire atomic enqueue sequence, which is populated by
+the original world visibility traversal. Applying the partition to
+material draws or to guessed atomic enqueue order would not implement
+the native queue. `0x006b3f50` visits the
 camera's visible-sector list, in array order. Each sector walks its
 atomic ties (`0x006b3f70`), checks the atomic render bit, and tests its
 world sphere against all six camera planes (`0x00690070`). The atomics
