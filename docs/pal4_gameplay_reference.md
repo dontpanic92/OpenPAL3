@@ -12701,9 +12701,22 @@ zero additive offset to rebuild the frame. For the shipped
 `H_TM03.1` child `rq`, both originals moved `tdt4` from local Z `40`
 to `8.75` and `0`, and `tdt4.1` from `30` to `61.25` and `92.5`,
 in two 39.0625 ms steps. The regression checks the same translations
-on the rendered mesh without changing its authored basis. Five
-Particle and five embedded-effect bindings use separate adapters
-that still need verification.
+on the rendered mesh without changing its authored basis.
+
+The five Particle bindings use adapter `0x00613a70`, which ends in
+the absolute emitter Position writer without rebasing active
+particles. On `H_XS028`'s `lzh`, both originals moved emitter Z from
+`60` to `28.75` and then `0` in two 31.25 ms steps. The five
+embedded-effect bindings use adapter `0x0060ffb0`, which ends in
+the wrapper's absolute Position writer. In both originals `H_200`
+`rq` moved from `(2, 29.5, 80)` to approximately
+`(5.52746, 42.05393, 79.88146)` and `(10.27948, 54.65383, 79.48270)`
+in two 125 ms steps, applying angular acceleration before rotation.
+Yaobow applies both adapters' positions: regressions sample new
+particle births without relocating old particles, and an isolated
+child sprite inherits the wrapper's accelerated orbit. All object
+classes with Revolute bindings in the 499 extracted EFT files are
+now handled; the samples do not establish live effect timing.
 
 DynamicStrip's sample-admission loop (`0x00648b10`–`0x00648d04`)
 compares the world translations of both endpoint frames, not the

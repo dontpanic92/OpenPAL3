@@ -4934,7 +4934,10 @@ fn update_instance_tasks(
                             && obj_rt.camera.locked.unwrap_or(camera.lock_look_at)
                     }
                     EftObjectKind::Clump(clump) if !clump.dummy => false,
-                    EftObjectKind::Strip(_) | EftObjectKind::DynamicStrip(_) => false,
+                    EftObjectKind::Strip(_)
+                    | EftObjectKind::DynamicStrip(_)
+                    | EftObjectKind::Particle(_)
+                    | EftObjectKind::SubEffect(_) => false,
                     _ => continue,
                 };
                 let angle = vec3_from(*angle);
@@ -4974,9 +4977,10 @@ fn update_instance_tasks(
                             obj_rt.clump_retained_scale = None;
                             &mut obj_rt.cur_pos
                         }
-                        EftObjectKind::Strip(_) | EftObjectKind::DynamicStrip(_) => {
-                            &mut obj_rt.cur_pos
-                        }
+                        EftObjectKind::Strip(_)
+                        | EftObjectKind::DynamicStrip(_)
+                        | EftObjectKind::Particle(_)
+                        | EftObjectKind::SubEffect(_) => &mut obj_rt.cur_pos,
                         _ => continue,
                     };
                     // The task passes its center channels as rotations and Angle as
@@ -12614,6 +12618,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original H_200.eft; set PAL4_ASSET_ROOT"]
+    fn nested_revolute_carries_the_child_through_the_authored_orbit() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let data = std::fs::read(root.join("gamedata/effect/Effect/script/H_200.eft")).unwrap();
+        let authored = EftFile::read(&data).unwrap().decode();
+        let index = authored.objects.iter().position(|o| o.label == "rq").unwrap();
+        let EftObjectKind::SubEffect(spec) = &authored.objects[index].kind else {
+            panic!("rq must be a child group");
+        };
+        let mut task = authored
+            .tasks
+            .iter()
+            .find(|t| t.object_index == index && matches!(t.kind, EftTaskKind::Revolute { .. }))
+            .unwrap()
+            .clone();
+        task.object_index = 0;
+        let mut player = nested_position_player(spec.position, vec![task]);
+        player.update(0.0);
+        for _ in 0..2 {
+            if player.active[0].task_clocks[1].elapsed.is_some() {
+                break;
+            }
+            player.update(0.125);
+        }
+        assert_eq!(player.active[0].task_clocks[1].elapsed, Some(0.0));
+        let first = player.collect_sprites()[0].world_pos;
+        for expected in [
+            [5.5274587, 42.053932, 79.88146],
+            [10.27948, 54.653828, 79.482704],
+        ] {
+            player.update(0.125);
+            let actual = Vec3::sub(&player.collect_sprites()[0].world_pos, &first);
+            let offset = Vec3::sub(&vec3_from(expected), &vec3_from(spec.position));
+            assert!(Vec3::sub(&actual, &offset).norm() < 0.00005, "{actual:?}");
+        }
+    }
+
+    #[test]
     fn nested_position_rollback_holds_and_rerolls_only_after_the_return_leg() {
         let mut player = nested_position_player(
             [5.0, 0.0, 0.0],
@@ -15399,6 +15441,51 @@ mod tests {
             assert_eq!(sprites.len(), expected.len());
             for (sprite, y) in sprites.iter().zip(&expected) {
                 assert_eq!(sprite.world_pos.y.to_bits(), y.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original H_XS028.eft; set PAL4_ASSET_ROOT"]
+    fn particle_revolute_moves_new_births_without_relocating_existing_particles() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let data = std::fs::read(root.join("gamedata/effect/Effect/script/H_XS028.eft")).unwrap();
+        let authored = EftFile::read(&data).unwrap().decode();
+        let index = authored.objects.iter().position(|o| o.label == "lzh").unwrap();
+        let EftObjectKind::Particle(spec) = &authored.objects[index].kind else {
+            panic!("lzh must be a particle emitter");
+        };
+        let mut task = authored
+            .tasks
+            .iter()
+            .find(|t| t.object_index == index && matches!(t.kind, EftTaskKind::Revolute { .. }))
+            .unwrap()
+            .clone();
+        task.object_index = 0;
+        let mut player = particle_color_task_player(false);
+        let instance = &mut player.active[0];
+        instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+        instance.age = task.wait_time;
+        let object = &mut instance.objects[0];
+        object.base_pos = vec3_from(spec.position);
+        object.cur_pos = object.base_pos;
+        object.cur_rot = vec3_from(spec.rotate);
+        let effect = Rc::make_mut(&mut instance.effect);
+        effect.tasks[0] = task;
+        let EftObjectKind::Particle(emitter) = &mut effect.objects[0].kind else {
+            unreachable!();
+        };
+        emitter.emit_gap = 0.02;
+        keep_position_fixture_visible(instance);
+
+        let expected = [60.0, 28.75, 0.0];
+        for (i, dt) in [0.0, 0.03125, 0.03125].into_iter().enumerate() {
+            player.update(dt);
+            let sprites = player.collect_sprites();
+            assert_eq!(sprites.len(), i + 1);
+            for (sprite, z) in sprites.iter().zip(expected) {
+                let pos = sprite.world_pos;
+                assert_eq!([pos.x, pos.y, pos.z], [25.0, 40.0, z]);
             }
         }
     }
