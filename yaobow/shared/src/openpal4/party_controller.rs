@@ -173,7 +173,7 @@ impl Pal4PartyController {
             up: Vec3::cross(&away, &right),
         };
         let radius = game.follow_camera_radius(&axes, desired, dt);
-        let eye = Vec3::add(&target, &Vec3::scalar_mul(radius, &away));
+        let eye = axes.eye(radius);
         self.camera.set_position(eye.x, eye.y, eye.z);
         self.camera.look_at(tx, ty, tz);
         self.game.set_camera_target(tx, ty, tz);

@@ -5948,6 +5948,10 @@ The tolerance constant is 0.005. At full radius the first primary hit
 stores a shorter radius without publishing a new transform in this
 update (`0x005e9e90` calls the optimizer last). In the shortened branch,
 the final radius is published by a pose rebuild.
+The follow-pose rebuild (`0x005e94cc`) keeps the eye's X radius product
+wide until it adds the aim coordinate, but adds already-rounded
+products on Y and Z. The published eye and the recovery box use the
+same eye construction.
 
 The four probes run parallel to the camera axis, starting 14.96 units
 from the aim point in up, down, left, right order (`0x005e9640`).

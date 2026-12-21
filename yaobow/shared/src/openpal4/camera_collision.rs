@@ -308,6 +308,15 @@ pub(super) struct CameraAxes {
 }
 
 impl CameraAxes {
+    pub fn eye(&self, radius: f32) -> Vec3 {
+        // The retail follow pose spills the Y/Z products but keeps X wide to the add.
+        Vec3::new(
+            radius.mul_add(self.away.x, self.target.x),
+            self.target.y + radius * self.away.y,
+            self.target.z + radius * self.away.z,
+        )
+    }
+
     fn probes(&self, radius: f32) -> [[Vec3; 2]; 4] {
         // Retail spills one component of each scaled vector before adding it.
         let offset = |point: Vec3, axis: Vec3, scale: f32, spill_x: bool| {
@@ -341,8 +350,7 @@ impl CameraAxes {
     fn cache_box_contains(&self, radius: f32, point: Vec3) -> bool {
         let forward = Vec3::scalar_mul(-1., &self.away);
         let basis = [self.right, self.up, forward];
-        let displacement = Vec3::scalar_mul(radius, &self.away);
-        let eye = Vec3::add(&self.target, &displacement);
+        let eye = self.eye(radius);
         let basis = basis.map(|axis| [axis.x, axis.y, axis.z].map(f64::from));
         let eye = [eye.x, eye.y, eye.z].map(f64::from);
         let inverse_position =
@@ -716,6 +724,22 @@ mod tests {
         assert_eq!(
             [point.x.to_bits(), point.y.to_bits(), point.z.to_bits()],
             [0x40d7_68b9, 0x40d7_68b9, 0x40d7_68ba],
+        );
+    }
+
+    #[test]
+    fn follow_eye_matches_retail_wide_x_and_rounded_yz() {
+        let mut axes = axes();
+        axes.target = Vec3::new(48.25, -25., 126.75);
+        axes.away = Vec3::new(
+            f32::from_bits(0xbf41_579a),
+            f32::from_bits(0x3e6d_fae9),
+            f32::from_bits(0xbf1c_956a),
+        );
+        let eye = axes.eye(91.25);
+        assert_eq!(
+            [eye.x.to_bits(), eye.y.to_bits(), eye.z.to_bits()],
+            [0xc1a5_53cd, 0xc072_c508, 0x428d_df7c],
         );
     }
 
