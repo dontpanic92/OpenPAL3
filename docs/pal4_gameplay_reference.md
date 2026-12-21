@@ -6623,6 +6623,28 @@ Native evidence from the original executable:
   point from `0x00428530` can publish the result and an actor-to-point
   vector at `0x004284d0` before the normalized direction goes to
   `0x00427ab0`; displacement remains the wrong cancellation signal.
+  The point-input gate at `0x0042843d` uses action index `0x95`
+  (`+0x21c8`), which maps through the 16-bit table at `0x008a2788`
+  to raw `0x100`. This is the first DirectInput mouse button, not a
+  right-stick axis. Replaying the three-button poll at `0x004079cc`
+  showed that button indices 0, 1, and 2 update raw codes `0x100`,
+  `0x101`, and `0x102` respectively, without touching the other codes.
+  The same primary-button record is read in exterior movement at
+  `0x0042805b`, after its earlier directional gates.
+  The interior point helper converts the OS cursor to client coordinates
+  and asks the current camera to unproject a ray (`0x005e9350`). It
+  intersects the horizontal plane through the actor's current Y, not
+  the collision mesh. In the native replay, supplying ray origin
+  `(0, 100, 10)` at actor Y `20` gave `(40, 20, 90)` with direction
+  `(0.25, -0.5, 0.5)`, and `(-40, 20, -70)` after flipping only the
+  vertical component. A horizontal ray returned failure without changing
+  the output. The real plane helper uses the parallel interval
+  `(-0.000001, +0.000001)` and the caller accepts an intersection behind
+  the origin. This mouse route produces movement direction, not camera
+  orbit. The poll reads keyboard and mouse devices, deriving cursor
+  deltas from screen positions; neither its three-button loop nor the
+  action reducer establishes an axis-to-camera, drag-to-camera, or
+  wheel-to-radius binding.
   In the frame dispatcher, `0x00426900` can consume the update at
   `0x00424432`, before yaw and either peek-cancellation path. The special
   route `0x00424ab0` checks an existing owner at `+0x2dc`, then calls the
@@ -6632,7 +6654,8 @@ Native evidence from the original executable:
   zero result from the special route reaches the ordinary movement
   virtual. This identifies the retail ordering, not a port-equivalent
   result: the complete jump/interaction eligibility-to-ownership mapping
-  and interior point-input producer still need to be established.
+  and the port equivalent of the pre-movement result producer are still
+  missing. A primary-button hold alone cannot substitute for either.
   An isolated retail branch replay with an injected arena getter verified
   that null and `TYPE=1` skip both the ordinary peek and the keyboard-yaw
   helper (`0x00424497`–`0x004244c5`); types 0 and 2 reach both.
