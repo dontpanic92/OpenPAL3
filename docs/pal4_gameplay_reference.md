@@ -3958,6 +3958,20 @@ vertical axis, and rejected hidden or talk-disabled actors at distance 10.
 OpenPAL4 no longer uses the old 50-unit XZ probe for NPCs. Named agent
 dispatch, ordinary GOB ranking and the Q01 ladder mesh probes are unchanged.
 
+Talk eligibility does not require a nonempty script name. After selecting
+an NPC, the native keyboard handler publishes its claim at controller
+`+0x50` before checking the callback length (`0x00425207`–`0x00425221`).
+A zero-length callback returns handled without starting a script or
+entering the GOB search. Both retail dumps reproduce this with the shipped
+M06/4 `MN001` record (visible, talk enabled, radius 60, empty callback),
+using the native keyboard branch and distance calculation with renderer
+visibility and the actor registry supplied. The claim is accepted at
+distances 0 and 60, but not at 61, on held input, or when hidden or
+talk-disabled. OpenPAL4 keeps eligible empty-callback NPCs in proximity
+selection and consumes the action without dispatching a script. The
+regressions cover the original placement and a staged competing GOB;
+they do not require a live cursor claim or change NPC tie ordering.
+
 Validation: 58 PAL4 library tests pass with original assets enabled, including
 metadata parsing, signed/silent/capped grants, equipment instance counts,
 physical selection and transient feedback reset. The release build, affected

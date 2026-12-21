@@ -433,6 +433,7 @@ pub(crate) enum SceneInteraction {
     Traversal(ComRc<IEntity>),
     Camera(ComRc<IEntity>),
     FieldSave,
+    NpcWithoutCallback,
     Script(String),
     Reward(ComRc<IEntity>),
     Switch(ComRc<IEntity>),
@@ -1394,16 +1395,14 @@ impl Pal4SceneLoader {
                             .unwrap_or_default()
                             .trim()
                             .to_string();
-                        if !script_function.is_empty() {
-                            self.npc_talk.insert(
-                                npc_name,
-                                NpcTalk {
-                                    function: script_function,
-                                    enabled: npc.talk_enabled != 0,
-                                    radius: npc.talk_radius,
-                                },
-                            );
-                        }
+                        self.npc_talk.insert(
+                            npc_name,
+                            NpcTalk {
+                                function: script_function,
+                                enabled: npc.talk_enabled != 0,
+                                radius: npc.talk_radius,
+                            },
+                        );
                         entity
                             .transform()
                             .borrow_mut()
@@ -3292,7 +3291,11 @@ impl Pal4Scene {
     fn interaction_at(&self, position: Vec3, tolerance: f32) -> Option<SceneInteraction> {
         // The retail keyboard dispatcher claims an eligible NPC before searching GOBs.
         if let Some(talk) = self.nearest_npc_talk(position) {
-            return Some(SceneInteraction::Script(talk.function.clone()));
+            return Some(if talk.function.is_empty() {
+                SceneInteraction::NpcWithoutCallback
+            } else {
+                SceneInteraction::Script(talk.function.clone())
+            });
         }
 
         // The two Q01 ladder handlers retain their mesh-extent probes.
@@ -5389,6 +5392,11 @@ mod tests {
             scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
             Some(SceneInteraction::Script(name)) if name == "talk"
         ));
+        scene.npc_talk.get_mut("npc").unwrap().function.clear();
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
+            Some(SceneInteraction::NpcWithoutCallback)
+        ));
         assert!(matches!(
             scene.interaction_at(Vec3::new(0., 101., 10.), 30.),
             Some(SceneInteraction::Script(name)) if name == "examine"
@@ -5404,6 +5412,42 @@ mod tests {
             scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
             Some(SceneInteraction::Script(name)) if name == "examine"
         ));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m06_empty_npc_talk_claims_without_dispatching_a_script() {
+        use super::super::platforms::tests::UnrenderedFactory;
+        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(
+            Rc::new(UnrenderedFactory(false)),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = Pal4Scene::load(&loader, input, "M06", "4", "4", None).unwrap();
+        let npc = scene
+            .scene
+            .find_entity_by_tag_and_name(TAG_NPC, "MN001")
+            .unwrap();
+        let origin = npc.world_transform().position();
+        for offset in [0., 60.] {
+            let position = Vec3::add(&origin, &Vec3::new(0., offset, 0.));
+            assert!(matches!(
+                scene.interaction_at(position, 30.),
+                Some(SceneInteraction::NpcWithoutCallback)
+            ));
+        }
+        assert!(
+            scene
+                .nearest_npc_talk(Vec3::add(&origin, &Vec3::new(0., 61., 0.)))
+                .is_none()
+        );
     }
 
     #[test]

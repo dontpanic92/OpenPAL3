@@ -935,6 +935,7 @@ impl Pal4VmContext {
                 self.session.borrow().request_field_save();
                 None
             }
+            SceneInteraction::NpcWithoutCallback => None,
             SceneInteraction::Script(function) => Some(function),
             SceneInteraction::Reward(entity) => {
                 self.start_object_reward(entity);
