@@ -13888,8 +13888,13 @@ midpoint using the first normalized axis, normalizes that axis again for
 the basis, and measures the eye vector from the **source**, not the
 midpoint. The basis columns are normalized axis-cross-eye, normalized
 axis, and normalized eye vector. `0x0064a5d0` uses the scalar vector
-transform (`0x00694130`), rounds the rotated coordinates, then adds the
-midpoint. A collinear eye collapses the ribbon rather than using a
+transform (`0x00694130`), then adds the midpoint separately. The running
+game's x87 control word (`0x007f`) rounds each squared-length, cross
+product, midpoint, and scalar transform operation to 24 significand bits.
+Both dumps agree on exact published vertices for the oblique fixture:
+row 1 left Y is `0xbf756680`, not `0xbf7566c0` as under the CRT control
+word. The fixture still produces eight rows and ends at RNG state
+`0x0e834150`. A collinear eye collapses the ribbon rather than using a
 fallback axis; zero length creates no rows and consumes no random draws.
 Original-binary emulation checked non-axis, collinear, and zero-length
 fixtures through setup, row generation, and world conversion. It used

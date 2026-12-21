@@ -41,7 +41,7 @@ use crate::openpal4::{
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, apply_particle_gravitate, eft_color_bytes,
-        native_ftol_i32, next_effect_rand, normalize_eft_direction,
+        eft_length_from_squared, native_ftol_i32, next_effect_rand, normalize_eft_direction,
         normalize_eft_direction_rounded, particle_emitter_matrix, particle_ramp_color,
         particle_ramp_size, sample_particle_burst, sample_particle_position, sample_particle_ramp,
         sample_particle_rotation, sample_particle_scalar,
@@ -7066,49 +7066,23 @@ fn rebuild_thunder_bolt_points(
 ) {
     let direction = Vec3::sub(&end_world, &start_world);
     points.clear();
-    let [x, y, z] = [direction.x, direction.y, direction.z].map(f64::from);
-    let squared = ((x * x + y * y) + z * z) as f32;
+    let squared = direction.norm2();
     if !squared.is_finite() || squared <= 0.0 {
         return;
     }
-    // RenderWare rounds the squared length into its sqrt table before restoring the exponent.
-    let rounded = squared.to_bits() + 0x800;
-    let index = (rounded >> 12) & 0xfff;
-    let (sample, offset) = if index >= 0x800 {
-        (0x3f800000 + ((index - 0x800) << 12), 0x1fc00000)
-    } else {
-        (0x40000000 + (index << 12), 0x20000000)
-    };
-    let length = f32::from_bits(
-        f32::from_bits(sample).sqrt().to_bits() - offset + ((rounded >> 1) & 0x3fc00000),
-    );
-    let axis = normalize_eft_direction(direction);
-    let midpoint =
-        |start, axis| (f64::from(start) + f64::from(length) * 0.5 * f64::from(axis)) as f32;
-    let middle = Vec3::new(
-        midpoint(start_world.x, axis.x),
-        midpoint(start_world.y, axis.y),
-        midpoint(start_world.z, axis.z),
-    );
+    let length = eft_length_from_squared(squared);
+    let axis = normalize_eft_direction_rounded(direction);
+    let middle = Vec3::add(&start_world, &Vec3::scalar_mul(length * 0.5, &axis));
     // Setup renormalizes the axis for the basis, but keeps the first result for the midpoint.
-    let axis = normalize_eft_direction(axis);
-    let depth = normalize_eft_direction(Vec3::sub(&eye, &start_world));
-    let cross = |a, b, c, d| (f64::from(a) * f64::from(b) - f64::from(c) * f64::from(d)) as f32;
-    let side = normalize_eft_direction(Vec3::new(
-        cross(axis.y, depth.z, axis.z, depth.y),
-        cross(axis.z, depth.x, axis.x, depth.z),
-        cross(axis.x, depth.y, axis.y, depth.x),
-    ));
+    let axis = normalize_eft_direction_rounded(axis);
+    let depth = normalize_eft_direction_rounded(Vec3::sub(&eye, &start_world));
+    let side = normalize_eft_direction_rounded(Vec3::cross(&axis, &depth));
     build_thunder_rows(points, seed, spec, length, segments + 1);
     for point in points.iter_mut().flatten() {
-        let [x, y, z] = [point.x, point.y, point.z].map(f64::from);
-        // The scalar transform rounds the first product on Y/Z and translates separately.
-        let yz_first = |side, axis| f64::from((x * f64::from(side)) as f32) + y * f64::from(axis);
-        let rotated = Vec3::new(
-            ((x * f64::from(side.x) + y * f64::from(axis.x)) + z * f64::from(depth.x)) as f32,
-            (f64::from(yz_first(side.y, axis.y) as f32) + z * f64::from(depth.y)) as f32,
-            (yz_first(side.z, axis.z) + z * f64::from(depth.z)) as f32,
-        );
+        let x = Vec3::scalar_mul(point.x, &side);
+        let y = Vec3::scalar_mul(point.y, &axis);
+        let z = Vec3::scalar_mul(point.z, &depth);
+        let rotated = Vec3::add(&Vec3::add(&x, &y), &z);
         *point = Vec3::add(&middle, &rotated);
     }
 }
@@ -11236,29 +11210,31 @@ mod tests {
             (
                 0,
                 [
-                    [3.8740406, -11.138531, 24.010426],
-                    [12.125958, -12.861469, 17.989574],
+                    [0x4077_f048, 0xc132_376c, 0x41c0_155a],
+                    [0x4142_03ee, 0xc14d_c894, 0x418f_eaa6],
                 ],
             ),
             (
                 1,
                 [
-                    [5.247055, -0.9585991, 27.49591],
-                    [12.909551, -2.5584717, 21.90512],
+                    [0x40a7_e7e0, 0xbf75_6680, 0x41db_f7a0],
+                    [0x414e_8d85, 0xc023_bdf0, 0x41af_3db0],
                 ],
             ),
             (
                 7,
                 [
-                    [39.06002, 84.97374, 40.275215],
-                    [43.18598, 84.11227, 37.26479],
+                    [0x421c_3d76, 0x42a9_f28e, 0x4221_19d2],
+                    [0x422c_be72, 0x42a8_397a, 0x4215_0f24],
                 ],
             ),
         ] {
             for (point, expected) in points[index].iter().zip(expected) {
-                for (actual, expected) in [point.x, point.y, point.z].into_iter().zip(expected) {
-                    assert!((actual - expected).abs() <= 1e-5, "{actual} != {expected}");
-                }
+                assert_eq!(
+                    [point.x, point.y, point.z].map(f32::to_bits),
+                    expected,
+                    "row {index}"
+                );
             }
         }
 

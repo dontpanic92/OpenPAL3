@@ -181,6 +181,10 @@ pub(crate) fn eft_direction_length(direction: Vec3) -> f32 {
     eft_direction_sqrt(direction, false)
 }
 
+pub(crate) fn eft_length_from_squared(squared: f32) -> f32 {
+    eft_table_sqrt(squared, false)
+}
+
 pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
     let inverse = eft_direction_sqrt(direction, true);
     Vec3::new(
