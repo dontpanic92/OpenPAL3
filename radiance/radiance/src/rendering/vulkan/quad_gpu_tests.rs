@@ -4226,6 +4226,27 @@ fn check_actor_alpha(
         assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
         assert_eq!(scratch.transparent_ordered.len(), 1);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
+        let component = entity.get_rendering_component().unwrap();
+        let sphere = crate::math::BoundingSphere {
+            center: [4., 0., 0.],
+            radius: 1.,
+        };
+        for index in 0..2 {
+            component.set_distance_sorted_transparent_order(index, (0, 0), sphere);
+        }
+        scratch.bucketize_visible(&[entity.clone()], &camera, None);
+        assert!(scratch.cutout.is_empty());
+        assert!(scratch.transparent_ordered.is_empty());
+
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(-4., 0., -2.));
+        entity.update_world_transform(&Transform::new());
+        scratch.bucketize_visible(&[entity.clone()], &camera, None);
+        assert_eq!(scratch.transparent_ordered.len(), 2);
+        component.set_transparent_order(0, (0, 0));
+        component.clear_transparent_order(1);
         entity
             .transform()
             .borrow_mut()

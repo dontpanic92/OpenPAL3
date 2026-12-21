@@ -5,7 +5,7 @@ use crosscom::ComRc;
 
 use crate::{
     comdef::{IComponentImpl, IEntity},
-    math::{Mat44, Vec3},
+    math::{BoundingSphere, Mat44, Vec3},
     rendering::{
         BlendMode, ComponentFactory, MaterialDef, RenderingComponent, ShaderProgram,
         UploadBatchGuard,
@@ -21,7 +21,7 @@ pub struct StaticMeshComponent {
     collision_prelight: RefCell<Option<Rc<[u32]>>>,
     model_bounds: Cell<Option<(Vec3, Vec3)>>,
     model_oriented_bounds: Cell<Option<(Mat44, Vec3)>>,
-    model_sphere_center: Cell<Option<[f32; 3]>>,
+    model_sphere: Cell<Option<BoundingSphere>>,
     camera_clip_distance: Cell<Option<f32>>,
     alpha_override: Cell<Option<f32>>,
     tint_override: Cell<Option<[f32; 3]>>,
@@ -46,7 +46,7 @@ impl StaticMeshComponent {
             collision_prelight: RefCell::new(None),
             model_bounds: Cell::new(None),
             model_oriented_bounds: Cell::new(None),
-            model_sphere_center: Cell::new(None),
+            model_sphere: Cell::new(None),
             camera_clip_distance: Cell::new(None),
             alpha_override: Cell::new(None),
             tint_override: Cell::new(None),
@@ -251,18 +251,19 @@ impl StaticMeshComponent {
         self.model_oriented_bounds.set(Some((transform, size)));
     }
 
-    pub fn model_sphere_center(&self) -> Option<[f32; 3]> {
-        self.model_sphere_center.get()
+    pub fn model_sphere(&self) -> Option<BoundingSphere> {
+        self.model_sphere.get()
     }
 
-    pub fn set_model_sphere_center(&self, center: [f32; 3]) {
-        self.model_sphere_center.set(Some(center));
+    pub fn set_model_sphere(&self, sphere: BoundingSphere) {
+        self.model_sphere.set(Some(sphere));
     }
 
     pub fn enable_camera_clip(&self, distance: f32) -> bool {
-        let Some(center) = self.model_sphere_center.get() else {
+        let Some(sphere) = self.model_sphere() else {
             return false;
         };
+        let center = sphere.center;
         if !self.component_factory.supports_camera_clip()
             || !center.iter().all(|v| v.is_finite())
             || !distance.is_finite()
@@ -360,7 +361,7 @@ impl IComponentImpl for StaticMeshComponent {
             }
             if let Some(distance) = self.camera_clip_distance.get() {
                 ro.as_dyn()
-                    .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));
+                    .set_camera_clip(Some((self.model_sphere().unwrap().center, distance)));
             }
 
             objects.push(ro);
@@ -534,7 +535,10 @@ mod tests {
             vec![],
         );
         assert!(!mesh.enable_bind_pose_camera_clip(1200.));
-        mesh.set_model_sphere_center([10., 20., 30.]);
+        mesh.set_model_sphere(BoundingSphere {
+            center: [10., 20., 30.],
+            radius: 0.,
+        });
         assert!(mesh.enable_bind_pose_camera_clip(1200.));
         assert!(calls.borrow().is_empty());
         mesh.on_loading();
@@ -574,7 +578,10 @@ mod tests {
         );
         assert!(!mesh.enable_camera_clip(1200.));
         assert!(!mesh.update_camera_clip_distance(1800.));
-        mesh.set_model_sphere_center([10., 20., 30.]);
+        mesh.set_model_sphere(BoundingSphere {
+            center: [10., 20., 30.],
+            radius: 0.,
+        });
         assert!(!mesh.update_camera_clip_distance(1800.));
         assert!(mesh.enable_camera_clip(1200.));
         assert!(mesh.update_camera_clip_distance(1800.));

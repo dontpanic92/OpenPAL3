@@ -1250,28 +1250,27 @@ fn create_geometry(
             gloss_lighting
         },
     );
+    let target = &geometry.morph_targets[0];
+    let sphere = radiance::math::BoundingSphere {
+        center: [
+            target.bounding_sphere_x,
+            target.bounding_sphere_y,
+            target.bounding_sphere_z,
+        ],
+        radius: target.radius,
+    };
     if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
-        let center = &geometry.morph_targets[0];
         let mesh = component.inner::<StaticMeshComponent>();
-        mesh.set_model_sphere_center([
-            center.bounding_sphere_x,
-            center.bounding_sphere_y,
-            center.bounding_sphere_z,
-        ]);
+        mesh.set_model_sphere(sphere);
         if let Some(prelight) = geometry.prelit.as_deref() {
             mesh.set_collision_prelight(prelight);
         }
     }
     for child in entity.children().into_iter().skip(children_before) {
         if let Some(component) = child.get_component(ISkinnedMeshComponent::uuid()) {
-            let center = &geometry.morph_targets[0];
             component
                 .inner::<SkinnedMeshComponent>()
-                .set_model_sphere_center([
-                    center.bounding_sphere_x,
-                    center.bounding_sphere_y,
-                    center.bounding_sphere_z,
-                ]);
+                .set_model_sphere(sphere);
         }
     }
 }

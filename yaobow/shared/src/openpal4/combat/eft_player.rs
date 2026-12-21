@@ -6688,29 +6688,23 @@ fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
 fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
     if let Some(rendering) = entity.get_rendering_component() {
         if let Some(order) = order {
-            let center = entity
+            let sphere = entity
                 .get_component(IStaticMeshComponent::uuid())
-                .and_then(|component| {
-                    component
-                        .inner::<StaticMeshComponent>()
-                        .model_sphere_center()
-                })
+                .and_then(|component| component.inner::<StaticMeshComponent>().model_sphere())
                 .or_else(|| {
                     entity
                         .get_component(ISkinnedMeshComponent::uuid())
                         .and_then(|component| {
-                            component
-                                .inner::<SkinnedMeshComponent>()
-                                .model_sphere_center()
+                            component.inner::<SkinnedMeshComponent>().model_sphere()
                         })
-                })
-                .unwrap_or_default();
+                });
             for index in 0..rendering.render_objects().len() {
-                rendering.set_distance_sorted_transparent_order(
-                    index,
-                    (WORLD_CLUMP_PASS, order),
-                    center,
-                );
+                let key = (WORLD_CLUMP_PASS, order);
+                if let Some(sphere) = sphere {
+                    rendering.set_distance_sorted_transparent_order(index, key, sphere);
+                } else {
+                    rendering.set_transparent_order(index, key);
+                }
             }
         } else {
             for index in 0..rendering.render_objects().len() {
@@ -16369,12 +16363,11 @@ mod tests {
         fn mesh_order(entity: &ComRc<IEntity>) -> Option<(u8, u64)> {
             entity
                 .get_rendering_component()
-                .and_then(|c| c.transparent_order_and_center(0))
-                .map(|(key, center)| {
-                    assert_eq!(
-                        center.unwrap().map(f32::to_bits),
-                        [0, 0xb6800000, 0xb61c0000]
-                    );
+                .and_then(|c| c.transparent_order_and_sphere(0))
+                .map(|(key, sphere)| {
+                    let sphere = sphere.unwrap();
+                    assert_eq!(sphere.center.map(f32::to_bits), [0, 0xb6800000, 0xb61c0000]);
+                    assert!(sphere.radius > 0.0);
                     assert_eq!(key.0, WORLD_CLUMP_PASS);
                     key
                 })

@@ -13711,9 +13711,30 @@ reversed ties: on a 17-entry input cycling through distances squared
 `4, 5, 6`, the farthest group submitted entries `15, 3, 12, 6, 9`
 (one-based enqueue order). Yaobow retains its deterministic tie breaker:
 the native permutation depends on the entire queue, which is populated
-by the original world visibility traversal. The instruction probes do
-not identify that enqueue order for a shipped scene. Live mixed
-field/battle ordering remains unverified.
+by the original world visibility traversal. `0x006b3f50` visits the
+camera's visible-sector list, in array order. Each sector walks its
+atomic ties (`0x006b3f70`), checks the atomic render bit, and tests its
+world sphere against all six camera planes (`0x00690070`). The atomics
+carry a render-frame stamp, so encountering an atomic again in another
+visible sector does not enqueue it twice. With two synthetic sectors
+and only the world-sphere getter and draw callback substituted, both
+builds submitted a tangent atomic once, followed by an interior atomic,
+and rejected spheres strictly outside.
+
+Yaobow now uses the DFF atomic sphere for visibility of deferred Clump
+draws instead of each material subset's AABB. Like the native sphere
+getter (`0x006b5a80`), it transforms the center and scales the radius
+by the longest world basis axis. This uses the engine's floating-point
+square root and the loaded DFF sphere; it does not reproduce the
+native square-root table rounding or its optional morph-sphere update.
+The unpacked corpus has 724 atomics across 51 Clump DFFs, all with
+valid radii. Three atomics have multiple morph targets, one each in
+`HY/OQ18/OQ18`, `HY/qiu/G`, and `HY/OM03/OM03`; whether any of their
+stock EFT paths changes the active morph sphere remains unverified.
+Ordinary meshes keep their AABB culling. Yaobow does not reconstruct the
+original sector ties, and the instruction probes do not identify their
+enqueue order for a shipped scene. Live mixed field/battle ordering
+remains unverified.
 
 Nested models and quads participate in the same global lists.
 `EffectObject` attaches the child group to the parent manager and

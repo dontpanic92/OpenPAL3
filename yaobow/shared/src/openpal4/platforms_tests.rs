@@ -242,7 +242,10 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
             MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
         );
         let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], factory.clone());
-        mesh.set_model_sphere_center([1., 2., 3.]);
+        mesh.set_model_sphere(radiance::math::BoundingSphere {
+            center: [1., 2., 3.],
+            radius: 0.,
+        });
         let com = crosscom::ComRc::<IStaticMeshComponent>::from_object(mesh);
         if clipped {
             assert!(com.inner::<StaticMeshComponent>().enable_camera_clip(1200.));
@@ -834,7 +837,10 @@ fn original_q04_clip_registers_bind_pose_skins_but_keeps_floating_and_mixed_mesh
                     .unwrap();
             let extra = CoreEntity::create("rigid child".into(), true);
             let mesh = StaticMeshComponent::new(extra.clone(), Vec::new(), factory.clone());
-            mesh.set_model_sphere_center([0., 0., 0.]);
+            mesh.set_model_sphere(radiance::math::BoundingSphere {
+                center: [0., 0., 0.],
+                radius: 0.,
+            });
             extra.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
             mixed.attach(extra);
             assert!(!enable_motion_camera_clip(&mixed));

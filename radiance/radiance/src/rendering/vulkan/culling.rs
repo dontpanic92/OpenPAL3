@@ -13,9 +13,9 @@ use super::{
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
     components::billboard::{BillboardComponent, TreeWind},
-    math::{Mat44, Vec3},
+    math::{BoundingSphere, Mat44, Vec3},
     rendering::{BlendMode, DepthMode, RenderObject, ShaderProgram},
-    scene::Camera,
+    scene::{Camera, Frustum},
 };
 
 type CasterCandidate = (
@@ -91,6 +91,26 @@ impl TransparentDrawKey {
 fn world_point(world: &Mat44, local: [f32; 3]) -> [f32; 3] {
     let m = world.floats();
     [0, 1, 2].map(|i| m[i][0] * local[0] + m[i][1] * local[1] + m[i][2] * local[2] + m[i][3])
+}
+
+fn world_atomic_sphere(world: &Mat44, local: BoundingSphere) -> BoundingSphere {
+    let m = world.floats();
+    // RenderWare uses the length of the longest transformed basis axis.
+    let scale_sq = (0..3)
+        .map(|axis| m[0][axis].powi(2) + m[1][axis].powi(2) + m[2][axis].powi(2))
+        .fold(0.0, f32::max);
+    BoundingSphere {
+        center: world_point(world, local.center),
+        radius: local.radius * scale_sq.sqrt(),
+    }
+}
+
+fn atomic_sphere_visible(sphere: BoundingSphere, frustum: &Frustum) -> bool {
+    let [x, y, z] = sphere.center;
+    frustum
+        .planes
+        .iter()
+        .all(|&[nx, ny, nz, d]| nx * x + ny * y + nz * z + d >= -sphere.radius)
 }
 
 fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
@@ -246,12 +266,25 @@ impl FrameScratch {
                 } else {
                     0.0
                 };
+                let effect_order = rendering.transparent_order_and_sphere(ro_idx);
+                let atomic_sphere = effect_order
+                    .and_then(|(_, sphere)| sphere)
+                    .filter(|sphere| sphere.radius.is_finite() && sphere.radius >= 0.0)
+                    .map(|sphere| world_atomic_sphere(&world, sphere))
+                    .filter(|sphere| {
+                        sphere.radius.is_finite() && sphere.center.iter().all(|v| v.is_finite())
+                    });
                 let local_bounds = vro.local_aabb();
-                let world_aabb =
-                    local_bounds.map(|(min, max)| wind_bounds(&world, min, max, wind, grass_wind));
-                let visible = match world_aabb {
-                    Some((wmin, wmax)) => crate::math::aabb_visible(wmin, wmax, &frustum),
-                    None => true,
+                let world_aabb = if atomic_sphere.is_none() {
+                    local_bounds.map(|(min, max)| wind_bounds(&world, min, max, wind, grass_wind))
+                } else {
+                    None
+                };
+                let visible = if let Some(sphere) = atomic_sphere {
+                    atomic_sphere_visible(sphere, &frustum)
+                } else {
+                    world_aabb
+                        .is_none_or(|(wmin, wmax)| crate::math::aabb_visible(wmin, wmax, &frustum))
                 };
                 if !visible {
                     culled_count += 1;
@@ -265,7 +298,7 @@ impl FrameScratch {
                     }
                     self.reflection_sun.push(vro.clone());
                 }
-                if let Some((order, center)) = rendering.transparent_order_and_center(ro_idx) {
+                if let Some((order, sphere)) = effect_order {
                     if visible {
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
@@ -275,9 +308,13 @@ impl FrameScratch {
                                 render_last: true,
                                 after_water: false,
                                 order: Some(order),
-                                distance_sorted_effect: center.is_some(),
-                                distance_sq: center.map_or(0.0, |center| {
-                                    distance_sq(world_point(&world, center), camera_world)
+                                distance_sorted_effect: sphere.is_some(),
+                                distance_sq: sphere.map_or(0.0, |sphere| {
+                                    let center = atomic_sphere.map_or_else(
+                                        || world_point(&world, sphere.center),
+                                        |sphere| sphere.center,
+                                    );
+                                    distance_sq(center, camera_world)
                                 }),
                                 entity: entity_idx,
                                 object: ro_idx,
@@ -587,6 +624,29 @@ fn wind_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clump_atomic_sphere_includes_tangency_with_nonuniform_scale() {
+        let mut world = Mat44::new_identity();
+        world[0][0] = 2.0;
+        world[1][1] = -3.0;
+        world[0][3] = 5.0;
+        let local = BoundingSphere {
+            center: [-1.0, 1.0, 0.0],
+            radius: 1.0,
+        };
+        let frustum = Frustum {
+            planes: [[-1.0, 0.0, 0.0, 0.0]; 6],
+        };
+        let tangent = world_atomic_sphere(&world, local);
+        assert_eq!(tangent.center, [3.0, -3.0, 0.0]);
+        assert!(atomic_sphere_visible(tangent, &frustum));
+        world[0][3] += 0.001;
+        assert!(!atomic_sphere_visible(
+            world_atomic_sphere(&world, local),
+            &frustum
+        ));
+    }
 
     #[test]
     fn transparent_order_keeps_scene_depth_policies_and_interleaves_registered_draws() {

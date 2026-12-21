@@ -1,11 +1,13 @@
 use std::cell::RefCell;
 
+use crate::math::BoundingSphere;
+
 use super::RenderObjectHandle;
 
 #[derive(Clone, Copy)]
 struct TransparentOrder {
     key: (u8, u64),
-    local_sort_center: Option<[f32; 3]>,
+    local_sphere: Option<BoundingSphere>,
 }
 
 /// Per-entity collection of render objects, owned by an `IEntity` and
@@ -64,47 +66,44 @@ impl RenderingComponent {
         self.set_transparent_order_inner(index, order, None);
     }
 
-    /// Sorts this draw farthest first within its effect pass, using registration to break ties.
+    /// Culls and sorts this draw using the atomic sphere shared by its material subsets.
     pub fn set_distance_sorted_transparent_order(
         &self,
         index: usize,
         order: (u8, u64),
-        local_sort_center: [f32; 3],
+        local_sphere: BoundingSphere,
     ) {
-        self.set_transparent_order_inner(index, order, Some(local_sort_center));
+        self.set_transparent_order_inner(index, order, Some(local_sphere));
     }
 
     fn set_transparent_order_inner(
         &self,
         index: usize,
         key: (u8, u64),
-        local_sort_center: Option<[f32; 3]>,
+        local_sphere: Option<BoundingSphere>,
     ) {
         assert!(index < self.objects.len());
         let mut orders = self.transparent_order.borrow_mut();
         if index >= orders.len() {
             orders.resize(index + 1, None);
         }
-        orders[index] = Some(TransparentOrder {
-            key,
-            local_sort_center,
-        });
+        orders[index] = Some(TransparentOrder { key, local_sphere });
     }
 
     pub fn transparent_order(&self, index: usize) -> Option<(u8, u64)> {
-        self.transparent_order_and_center(index).map(|(key, _)| key)
+        self.transparent_order_and_sphere(index).map(|(key, _)| key)
     }
 
-    pub fn transparent_order_and_center(
+    pub fn transparent_order_and_sphere(
         &self,
         index: usize,
-    ) -> Option<((u8, u64), Option<[f32; 3]>)> {
+    ) -> Option<((u8, u64), Option<BoundingSphere>)> {
         self.transparent_order
             .borrow()
             .get(index)
             .copied()
             .flatten()
-            .map(|order| (order.key, order.local_sort_center))
+            .map(|order| (order.key, order.local_sphere))
     }
 
     pub fn clear_transparent_order(&self, index: usize) {

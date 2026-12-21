@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::{
     comdef::{IArmatureComponent, IComponentImpl, IEntity, IEntityExt, ISkinnedMeshComponentImpl},
-    math::{Mat44, Quaternion, Vec3},
+    math::{BoundingSphere, Mat44, Quaternion, Vec3},
     rendering::{ComponentFactory, VertexBuffer, VertexComponents},
 };
 
@@ -28,7 +28,7 @@ pub struct SkinnedMeshComponent {
     skin_mats_cache: RefCell<Vec<SkinMatrix>>,
     last_skin_mats: RefCell<Vec<SkinMatrix>>,
     skinned_once: Cell<bool>,
-    model_sphere_center: Cell<Option<[f32; 3]>>,
+    model_sphere: Cell<Option<BoundingSphere>>,
     camera_clip_distance: Cell<Option<f32>>,
     color_override: Cell<Option<[u8; 4]>>,
 }
@@ -72,7 +72,7 @@ impl SkinnedMeshComponent {
             skin_mats_cache: RefCell::new(Vec::with_capacity(bone_count)),
             last_skin_mats: RefCell::new(Vec::with_capacity(bone_count)),
             skinned_once: Cell::new(false),
-            model_sphere_center: Cell::new(None),
+            model_sphere: Cell::new(None),
             camera_clip_distance: Cell::new(None),
             color_override: Cell::new(None),
         }
@@ -107,18 +107,19 @@ impl SkinnedMeshComponent {
         true
     }
 
-    pub fn set_model_sphere_center(&self, center: [f32; 3]) {
-        self.model_sphere_center.set(Some(center));
+    pub fn set_model_sphere(&self, sphere: BoundingSphere) {
+        self.model_sphere.set(Some(sphere));
     }
 
-    pub fn model_sphere_center(&self) -> Option<[f32; 3]> {
-        self.model_sphere_center.get()
+    pub fn model_sphere(&self) -> Option<BoundingSphere> {
+        self.model_sphere.get()
     }
 
     pub fn enable_bind_pose_camera_clip(&self, distance: f32) -> bool {
-        let Some(center) = self.model_sphere_center.get() else {
+        let Some(sphere) = self.model_sphere() else {
             return false;
         };
+        let center = sphere.center;
         if self.armature.animation_state() != AnimationState::NoAnimation
             || !self.component_factory.supports_camera_clip()
             || !center.iter().all(|value| value.is_finite())
@@ -174,7 +175,7 @@ impl SkinnedMeshComponent {
         }
         if let Some(distance) = self.camera_clip_distance.get() {
             ro.as_dyn()
-                .set_camera_clip(Some((self.model_sphere_center.get().unwrap(), distance)));
+                .set_camera_clip(Some((self.model_sphere().unwrap().center, distance)));
         }
 
         objects.push(ro);
