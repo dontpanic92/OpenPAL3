@@ -925,13 +925,44 @@ fn hockshop_operating_exit_requires_capture_and_works_with_settings_open() {
     assert!(shows_art("unrawbtn"));
     assert_eq!(frame(0, 0, 180., false, false), -1);
     assert_eq!(frame(0x6f, 0, 180., true, true), -1);
-    renderer.reset_hockshop_exit_input();
+    renderer.reset_hockshop_operating_input();
     assert_eq!(frame(0x6f, 0, 180., false, false), -1);
     for panel in [0, 3] {
         assert_eq!(frame(0x6f, panel, 180., true, true), -1);
         assert_eq!(frame(0x6f, panel, 180., false, false), HOCKSHOP_EXIT);
         assert_eq!(frame(0x6f, panel, 180., false, false), -1);
     }
+}
+
+#[test]
+fn hockshop_settings_blocks_main_actions_with_feedback_on_captured_release() {
+    use crate::openpal3::ui::HOCKSHOP_SETTINGS_BLOCKED;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let frame = |flags, panel, x, y, press, down| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.render_hockshop(native.ui.clone(), flags, 0, panel, "", 0, 0, 0)
+    };
+    for (id, y) in [(0, 111.), (1, 137.), (4, 215.), (7, 293.)] {
+        assert_eq!(frame(0x5f, 3, 180., y + 5., true, true), -1);
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id("/basedata/basedata/SubGame/HockShop/Control/rawbtn2.tga")
+                    && [*x0, *y0, *x1, *y1] == [173., y, 259., y + 24.])));
+        assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), HOCKSHOP_SETTINGS_BLOCKED);
+        assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), -1);
+        assert_eq!(frame(0x5f, 3, 160., y + 5., true, true), -1);
+        assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), -1);
+        assert_eq!(frame(0x5f, 3, 180., y + 5., true, true), -1);
+        assert_eq!(frame(0x5f, 3, 160., y + 5., false, false), -1);
+        assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), id);
+    }
+    assert_eq!(frame(0x5d, 3, 180., 145., true, true), -1);
+    assert_eq!(frame(0x5d, 3, 180., 145., false, false), -1, "grade-disabled Buy stays silent");
 }
 
 #[test]
@@ -981,7 +1012,7 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         assert_eq!(click(2, 0, 300., y), -1, "closed settings cannot change options");
     }
     for (x, y) in [(180., 303.), (180., 120.), (180., 145.), (180., 225.)] {
-        assert_eq!(click(2, 3, x, y), -1, "main action blocked by operating settings");
+        assert_eq!(click(2, 3, x, y), -1, "blocked action must wait for release");
     }
 }
 

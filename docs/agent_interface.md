@@ -875,9 +875,10 @@ once. The separate Escape shortcut remains silent.
 The separate Chat (`聊天`) button is available at every operating grade
 when the settings are closed. Chat exits the shop and invokes the
 positive opcode 103 continuation, then requests `wa001` once. Without a
-positive continuation, it still closes and requests the cue. A Chat event
-delivered while settings are open requests `wa004` without closing or
-invoking anything, but the host keeps the visible button disabled in that state.
+positive continuation, it still closes and requests the cue. With settings
+open, pressing and releasing inside an available Sale, Buy, Invest, or Chat
+button requests `wa004` once without opening a screen, closing settings, or
+invoking a continuation. A grade-disabled button stays silent.
 The host's MelonCutting panel is a dividend preview, not a retail action.
 Retail checks `HockShop_Gut` (SCS global 49) on shop activation and pays
 automatically when the check yields a positive dividend. Opening that

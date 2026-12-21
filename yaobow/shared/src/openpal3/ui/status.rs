@@ -41,6 +41,7 @@ pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
 
 pub(crate) const HOCKSHOP_CHAT: i32 = 7;
 pub(crate) const HOCKSHOP_EXIT: i32 = 8;
+pub(crate) const HOCKSHOP_SETTINGS_BLOCKED: i32 = 9;
 const HOCKSHOP_EXIT_RECT: [f64; 4] = [172., 240., 262., 266.];
 const HOCKSHOP_EXIT_LABEL: &str = "退 出";
 
@@ -69,7 +70,7 @@ pub struct Pal3StatusRenderer {
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     hockshop_invest_input: super::hockshop_invest::InvestmentInput,
     raw_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
-    hockshop_exit_held: Cell<i32>,
+    hockshop_operating_held: Cell<i32>,
     hockshop_sale: RefCell<SaleWindow>,
     hockshop_buy: RefCell<BuyWindow>,
     hud_pressed: Cell<bool>,
@@ -145,8 +146,8 @@ impl Pal3StatusRenderer {
         self.hockshop_invest_input.reset();
     }
 
-    pub(crate) fn reset_hockshop_exit_input(&self) {
-        self.hockshop_exit_held.set(-1);
+    pub(crate) fn reset_hockshop_operating_input(&self) {
+        self.hockshop_operating_held.set(-1);
     }
 
     pub(crate) fn render_hockshop_dividend(
@@ -285,7 +286,7 @@ impl Pal3StatusRenderer {
             hockshop_invest: RefCell::new(None),
             hockshop_invest_input: Default::default(),
             raw_buttons: RefCell::new(None),
-            hockshop_exit_held: Cell::new(-1),
+            hockshop_operating_held: Cell::new(-1),
             hockshop_sale: RefCell::default(),
             hockshop_buy: RefCell::default(),
             hud_pressed: Cell::new(false),
@@ -399,12 +400,12 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
 
     fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
         let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) else {
-            self.reset_hockshop_exit_input();
+            self.reset_hockshop_operating_input();
             return -1;
         };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         if invest != 0 {
-            self.reset_hockshop_exit_input();
+            self.reset_hockshop_operating_input();
             let mut art = self.hockshop_invest.borrow_mut();
             if art.is_none() {
                 let frame = self.sprites.load_sprite("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga");
@@ -422,7 +423,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         if !self.paint_hockshop_dialog(&c, [250., 200., 550., 300.]) {
-            self.reset_hockshop_exit_input();
+            self.reset_hockshop_operating_input();
             return -1;
         }
         self.prepare_raw_buttons();
@@ -433,9 +434,11 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         let [x0, y0, x1, y1] = HOCKSHOP_EXIT_RECT;
         let enabled = flags != 0;
         let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
-        let mut held = if enabled && !press { self.hockshop_exit_held.get() } else { -1 };
+        let mut held = if enabled && !press { self.hockshop_operating_held.get() } else { -1 };
         let exit = enabled && pointer.button(&mut held, HOCKSHOP_EXIT, over);
-        self.hockshop_exit_held.set(if pointer.release { -1 } else { held });
+        if pointer.release || press {
+            self.reset_hockshop_operating_input();
+        }
         if let Some(art) = buttons.as_ref() {
             let state = if !enabled { 3 } else if held == HOCKSHOP_EXIT && down { 2 } else { usize::from(over) };
             c.sprite(Some(&art[state]), HOCKSHOP_EXIT_RECT);
@@ -445,16 +448,19 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             return HOCKSHOP_EXIT;
         }
         for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
-            let chat = index as i32 == HOCKSHOP_CHAT;
-            let enabled = (chat || flags & (1 << index) != 0)
-                && !(sale == 3 && (matches!(index, 0 | 1 | 4) || chat));
+            let id = index as i32;
+            let chat = id == HOCKSHOP_CHAT;
+            let enabled = chat || flags & (1 << index) != 0;
+            let blocked = sale == 3 && (matches!(index, 0 | 1 | 4) || chat);
             let x = 173.;
             // Keep the host-only Rest control clear of the retail Exit rectangle.
             let row = if index == 5 { 8 } else { index };
             let y = 111. + row as f64 * 26.;
-            let over = (x .. x + 86.).contains(&mx) && (y .. y + 24.).contains(&my);
+            let over = pointer.over(x, y, 86., 24.);
+            let rejected = enabled && blocked && pointer.button(&mut held, id, over);
             if let Some(art) = buttons.as_ref() {
-                let state = if !enabled { 3 } else if over && ui.mouse_down(0) { 2 } else if over { 1 } else { 0 };
+                let pressed = down && if blocked { held == id } else { over };
+                let state = if !enabled { 3 } else if pressed { 2 } else { usize::from(over) };
                 c.sprite(Some(&art[state]), [x, y, x + 86., y + 24.]);
             }
             if enabled {
@@ -462,9 +468,13 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 let old_x = 265. + (index as f64 / 4.).floor() * 130.;
                 let old_y = 212. + (index % 4) as f64 * 18.;
                 let old_over = (old_x .. old_x + 110.).contains(&mx) && (old_y .. old_y + 18.).contains(&my);
-                if (over || (!chat && old_over)) && ui.mouse_clicked(0) { return index as i32; }
+                if !blocked && (over || (!chat && old_over)) && press { return id; }
+            }
+            if rejected {
+                return HOCKSHOP_SETTINGS_BLOCKED;
             }
         }
+        self.hockshop_operating_held.set(if pointer.release { -1 } else { held });
         render_hockshop_panel(&c, sale, items, mx, my)
     }
 
