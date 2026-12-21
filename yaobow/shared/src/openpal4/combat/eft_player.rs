@@ -38,7 +38,6 @@ use crate::openpal4::{
         sample_particle_ramp, sample_particle_rotation, sample_particle_scalar,
         transform_point as transform_particle_point, transform_vector as transform_particle_vector,
     },
-    effect_tasks::advance_change_color_alpha,
     object_blend::Model as ClumpColorModel,
     world_effect::{FieldEffectPass, GOB_EFFECT_LOCAL_OFFSET, gob_effect_frame},
 };
@@ -748,10 +747,9 @@ impl EftColorTaskState {
         } else {
             dt
         };
-        for i in 0..3 {
+        for i in 0..4 {
             self.value[i] += self.velocity[i] * step;
         }
-        self.value[3] = advance_change_color_alpha(self.value[3], self.velocity[3], step);
         *current = quantize_eft_color(self.value);
         if rollback && self.elapsed >= self.duration {
             self.elapsed = 0.0;
@@ -14115,19 +14113,20 @@ mod tests {
     }
 
     #[test]
-    fn eft_change_color_retains_only_the_alpha_product_until_addition() {
+    fn eft_change_color_alpha_matches_the_main_thread_publication_boundary() {
         let mut player = color_task_player(false, false, 2.0, 0.0, 0.0, 0.0);
         player.update(0.0);
-        let epsilon = f32::EPSILON;
         let clock = &mut player.active[0].task_clocks[0];
         let state = clock.color.as_mut().unwrap();
-        state.value = [1.0; 4];
-        state.velocity = [-1.0 - epsilon; 4];
+        state.value[3] = f32::from_bits(0x3ebf_de48);
+        state.velocity[3] = f32::from_bits(0xbf6d_038e);
 
-        player.update(1.0 - epsilon);
+        player.update(f32::from_bits(0x3ec7_a5c9));
 
         let state = player.active[0].task_clocks[0].color.unwrap();
-        assert_eq!(state.value, [0.0, 0.0, 0.0, epsilon * epsilon]);
+        assert_eq!(state.value[3].to_bits(), 0x3c60_e0e0);
+        let alpha = player.active[0].objects[0].cur_color[3];
+        assert_eq!(eft_color_bytes([0., 0., 0., alpha])[3], 3);
     }
 
     #[test]
@@ -14167,7 +14166,7 @@ mod tests {
         let seed = player.task_random_seed;
         assert!((duration - (0.75 + 0.5 * (41.0 / 32767.0))).abs() < 1e-6);
         player.update(duration * 0.5);
-        assert_task_color(&player, [128, 64, 255, 127]);
+        assert_task_color(&player, [128, 64, 255, 128]);
         player.update(duration * 0.75);
         assert_task_color(&player, [255, 0, 255, 0]);
         assert_eq!(player.task_random_seed, seed);

@@ -3,7 +3,7 @@
 
 use fileformats::utils::Pal4Node;
 
-use super::effect_tasks::{advance_change_color_alpha, child, integer, number, property, text};
+use super::effect_tasks::{child, integer, number, property, text};
 
 #[derive(Clone, Debug)]
 pub struct DustObjectBinding {
@@ -347,12 +347,11 @@ impl DustTaskRuntime {
                     objects.set_scale(task.object, scale);
                 }
                 Action::Alpha { target } => {
-                    clock.alpha =
-                        advance_change_color_alpha(clock.alpha, clock.alpha_velocity, delta);
+                    clock.alpha += clock.alpha_velocity * delta;
                     clock.color[3] = if next >= task.duration {
                         target
                     } else {
-                        (f64::from(clock.alpha) * 255. + 0.5) as f32 as u8
+                        (clock.alpha * 255. + 0.5) as u8
                     };
                     objects.set_color(task.object, clock.color);
                 }
