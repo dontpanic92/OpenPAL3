@@ -9674,19 +9674,38 @@ The separate `1.evf` script hooks are `ev_M17_1_2` → `func1001` and
 `ev_M17_1_3` → `func1009`. These establish authored story inputs, not
 camera ownership or leader controller activity during a launcher scan.
 
-No live retail field replay is available for this fixture. A matched
-capture needs per-scan deltas, story/camera phase, and the bound leader's
-pose and active/lock state, starting before `ctrlr` touches `cookie01_1`.
-It must show the launcher pose and countdown through outbound and
-rollback; `H_167` attachment and retirement relative to projectile
-property read, relocation and touch; `H_168` startup and drain; and the
-projectile pose actually used for range/latch evaluation, including a
-positive contact with its status/HP event. Continue through projectile
-settlement and the launcher's generated reset, cleanup, and first
-re-armed primary scan. The existing original-asset tests establish
-isolated task-22/rollback behavior and the closed link gate, not that
-interleaved sequence. Until it can be matched against the port, both
-`ctrlr` controllers remain gated.
+An offline x86 replay composed the native registry scan (`0x005a6480`),
+warning and release code, projectile touch, task scheduler and Task 22,
+and range/latch and damage code for the shipped `cookie01_1`/`cookie01_2`
+pair in both blocks. It used 100 ms scans from just before warning expiry.
+With the launcher visited first, `H_167` played on scan 1. When its
+handle retired before scan 4, the launcher called property reread,
+relocated, activated, and touched the projectile. The projectile started
+`H_168` and checked contact at its **release pose** on that same scan.
+On scan 5 it published the first moved pose **before** checking contact.
+The leader placed at that pose missed on scan 4 and took one six-HP hit
+on scan 5 (100 to 94); the native type-2 status slot was set. In M17/1
+the projectile Z moved from `4533.3999` to `4620.8999`; in M17/3 it
+moved from `-182.6028` to `-97.1993`. On scan 8 `H_168` was stopped
+before the final transform write.
+
+Reversing the two registry visits moved projectile startup and the hit
+one scan later, without changing the launcher release scan. An inactive
+leader across warning retirement delayed release until the first active
+scan. An inactive leader only on the would-be hit scan did not block the
+motion write but skipped contact and damage, with no deferred hit at
+the later poses.
+
+This is a release-to-contact replay, not a reconstruction of the whole
+field cycle. It uses a fixed launcher pose, a synthetic two-object
+registry and leader, task data from the shipped GOB, and adapters for
+property loading, clump transforms, force submission, HP storage, and
+effect handles. It supplies warning retirement and records the trail
+stop request, not the native EFT object's retirement clock or tail.
+The remaining composed comparison starts before `ctrlr` touches the
+launcher and follows its motion and countdown, the real EFT lifetime,
+and the generated rollback/reset through the next re-armed primary scan.
+Both `ctrlr` controllers remain gated.
 
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
