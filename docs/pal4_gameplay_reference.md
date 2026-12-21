@@ -13392,9 +13392,13 @@ old upper clamps. A native reader probe (`0x006213a0`) confirmed that
 negative life falls back, zero life is preserved, nonpositive FPS falls
 back, and negative count becomes zero. The reader converts float counts
 to integers before clamping (`40.75` gives 40; `0.75` gives zero), as
-verified by emulation substituting property lookup. The combat fallback
-samples at most once after the strict interval has elapsed (`0x00621910`) and
-discards overshoot. A task-binding audit found 409 shipped afterimage
+verified by emulation substituting property lookup. The capture clock
+samples at most once, strictly after the interval (`0x00621910`), and
+discards overshoot. In the 24-bit precision mode set by RenderWare,
+elapsed bits `0x3c924925` plus delta bits `0x3d5b6db8` round to the
+shipped 14 FPS interval, so both original builds wait. One float above
+that delta captures. The 53-bit CRT mode captures at both deltas.
+A task-binding audit found 409 shipped afterimage
 tasks, of which 390 target StripObject, 12 Billboard, four Cylinder,
 and three Clump. None enables CheckChange. The shaped clone renderer,
 copy-age/color behavior, and clone cleanup are independent of the
@@ -13415,8 +13419,12 @@ texture, UVs, cull mode and geometry. The task captures the current
 world frame and color before later tasks can change them
 (`0x00621e18..0x00621e9d`), recycles the oldest slot
 (`0x006219b3`), and ages every copy, including the newborn, before
-applying rank and lifetime alpha (`0x00621ea0..0x00621f73`). Smooth
-stop clears the cloned quads immediately, leaving the source to drain;
+applying rank and lifetime alpha (`0x00621ea0..0x00621f73`). Both
+original builds use the clone-list length for rank and round each
+operation to 24-bit precision before truncating to a byte. A rank-zero
+copy with initial alpha 100 and a 0.5-second lifetime publishes byte
+32 at age bits `0x3eae147b`, not 31 as in 53-bit mode. Smooth stop
+clears the cloned quads immediately, leaving the source to drain;
 native destruction removes the clone objects (`0x00621800`). The
 shipped H_168 regression checks world-fixed corners, byte alpha and
 stop cleanup.

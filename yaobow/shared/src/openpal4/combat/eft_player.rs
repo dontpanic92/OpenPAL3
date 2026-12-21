@@ -6157,12 +6157,12 @@ impl EftRumpTrail {
     }
 
     fn sample_due(&mut self, dt: f32, fps: f32) -> bool {
-        let elapsed = f64::from(self.elapsed) + f64::from(dt);
-        if elapsed > f64::from(1.0_f32 / fps) {
+        let elapsed = self.elapsed + dt;
+        if elapsed > 1.0_f32 / fps {
             self.elapsed = 0.0;
             true
         } else {
-            self.elapsed = elapsed as f32;
+            self.elapsed = elapsed;
             false
         }
     }
@@ -6216,11 +6216,12 @@ impl EftRumpTrail {
                 },
             );
         }
+        let clone_count = capacity as f32;
         for (rank, sample) in self.samples.iter_mut().enumerate() {
-            sample.age = (f64::from(sample.age) + f64::from(dt)).min(f64::from(life)) as f32;
-            let alpha = ((1.0 - rank as f64 / max_count as f64)
-                * (1.0 - f64::from(sample.age) / f64::from(life))
-                * f64::from(sample.source_argb >> 24)) as u32;
+            sample.age = (sample.age + dt).min(life);
+            let rank_alpha = 1.0 - rank as f32 / clone_count;
+            let life_alpha = 1.0 - sample.age / life;
+            let alpha = (rank_alpha * life_alpha * (sample.source_argb >> 24) as f32) as u32;
             sample.argb = (sample.source_argb & 0x00ff_ffff) | (alpha << 24);
         }
     }
@@ -16326,6 +16327,21 @@ mod tests {
         player.active[0] = *instance;
 
         player.update(0.0);
+        let start = f32::from_bits(0x3c92_4925);
+        let at_deadline = f32::from_bits(0x3d5b_6db8);
+        player.update(start);
+        player.update(at_deadline);
+        assert!(player.active[0].objects[0].rump.samples.is_empty());
+        player.active[0].objects[0].rump.reset();
+        player.update(start);
+        player.update(f32::from_bits(at_deadline.to_bits() + 1));
+        assert_eq!(player.active[0].objects[0].rump.samples.len(), 1);
+        player.active[0].objects[0].rump.reset();
+
+        player.update(f32::from_bits(0x3eae_147b));
+        assert_eq!(player.active[0].objects[0].rump.samples[0].argb >> 24, 32);
+        player.active[0].objects[0].rump.reset();
+
         player.update(0.125);
         assert_eq!(player.active[0].objects[0].rump.samples[0].argb >> 24, 75);
         player.active[0].anchor_pos.x = 20.0;
