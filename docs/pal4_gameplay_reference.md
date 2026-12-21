@@ -5208,13 +5208,27 @@ panels as real collision meshes:
 | `(30, 0, 10)` | `(0, 0, 0)` | Direct lower ray stops the scan; neither event fires. |
 | `(12, 0, 1)` | `(0, 0, 0)` | Upper recheck hits; scan still fires the near event from the unmoved probes. |
 
-A separate injected zero step from `(-12, 0, 0)` did produce a six-unit
-native separation, while the port skips wall separation at zero stride.
-That call alone does not establish a stationary walking correction:
-the native tail multiplies already-selected direction and stride values
-(`0x00427553`–`0x0042758c`), and the upstream condition for submitting
-and committing a zero stride in ordinary field input was not established.
-The port's zero-stride policy is unchanged.
+An isolated replay through the ordinary movement virtual `0x004272a0`
+and its exterior direction handler `0x00427ff0` distinguished idle from a
+zero-stride action. With a supplied frame delta of `+0.0` and no direction
+held, it did not call the collision dispatcher. With forward held, the
+walking tail submitted `(0, 0, 0)` through `0x00428930` despite the zero
+stride. From `(-12, 0, 0)` the native wall dispatcher returned
+`(-6, 0, 0)` and still scanned EVFs. The caller tested support at
+`(-18, 0, 0)` and invoked the actor position setter there when support
+accepted it; a floor miss skipped the setter and left the actor at
+`(-12, 0, 0)` (`0x00427597`–`0x00427602`). The replay supplied sampled
+input, wall and floor geometry results, and an actor setter receiver; it
+ran the native input branch, wall response, support selection and
+validation, and publication branch.
+
+The field update loads its incoming frame delta at `0x0042441c` and passes
+it to the ordinary movement virtual at `0x004245bf`–`0x004245c1` without
+a positive-delta check at that call. This proves what happens once such
+an action reaches the handler, not that the retail frame scheduler
+produces an exact-zero delta during a normal forward-input frame.
+OpenPAL4 still skips zero-stride wall separation; applying the correction
+to every idle collision pass would not match the native caller.
 
 The first list registers `*_intri.dff` atomics
 (`0x00518ac5`–`0x00518b20`); no such members
