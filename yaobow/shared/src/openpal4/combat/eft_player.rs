@@ -7120,9 +7120,9 @@ fn build_thunder_rows(
     length: f32,
     capacity: usize,
 ) {
-    fn draw(seed: &mut u32, min: f32, max: f32) -> f64 {
-        let unit = f64::from(next_effect_rand(seed)) * f64::from(1.0_f32 / 32767.0);
-        f64::from(min) + (f64::from(max) - f64::from(min)) * unit
+    fn draw(seed: &mut u32, min: f32, max: f32, scale: f32) -> f32 {
+        let draw = next_effect_rand(seed) as f32;
+        (max - min) * draw * (scale / 32767.0) + min * scale
     }
 
     let min_width = spec.section_min_width * length;
@@ -7131,39 +7131,40 @@ fn build_thunder_rows(
     let max_height = spec.section_max_height * length;
     let min_range = spec.min_range * length;
     let max_range = spec.max_range * length;
+    let target_y = length * 0.5;
     let mut remaining = length;
-    let mut y = -length * 0.5;
+    let mut y = -target_y;
     for index in 0..capacity {
         let half_width = if spec.size_gradual {
             max_width * 0.5
         } else {
-            (draw(seed, min_width, max_width) * 0.5) as f32
+            draw(seed, min_width, max_width, 0.5)
         };
         let range = if spec.range_gradual {
             min_range
         } else {
-            draw(seed, min_range, max_range) as f32
+            draw(seed, min_range, max_range, 1.0)
         };
         let (x, z) = if index == 0 {
             (0.0, 0.0)
         } else {
             let step = if remaining < max_height {
-                f64::from(remaining)
+                remaining
             } else {
-                draw(seed, min_height, max_height)
+                draw(seed, min_height, max_height, 1.0)
             };
             if !step.is_finite() || step <= 0.0 {
                 break;
             }
-            remaining = (f64::from(remaining) - step) as f32;
-            y = (f64::from(y) + step) as f32;
-            if spec.lock_target && (y - length * 0.5).abs() < 0.0001 {
-                y = length * 0.5;
+            remaining -= step;
+            y += step;
+            if spec.lock_target && y - 0.0001 < target_y && target_y < y + 0.0001 {
+                y = target_y;
                 (0.0, 0.0)
             } else {
                 (
-                    draw(seed, -range, range) as f32,
-                    draw(seed, -range, range) as f32,
+                    draw(seed, -range, range, 1.0),
+                    draw(seed, -range, range, 1.0),
                 )
             }
         };
@@ -7188,14 +7189,14 @@ fn build_thunder_rows(
         }
     }
     if spec.range_gradual {
-        let taper = ((f64::from(max_range) - f64::from(min_range)) / last as f64) as f32;
+        let taper = (max_range - min_range) / last as f32;
         let end = if spec.lock_target { last } else { last + 1 };
         for (index, row) in rows[..end].iter_mut().enumerate().skip(1) {
-            let x = (draw(seed, -taper, taper) * index as f64) as f32;
-            let z = draw(seed, -taper, taper) * index as f64;
+            let x = draw(seed, -taper, taper, 1.0) * index as f32;
+            let z = draw(seed, -taper, taper, 1.0) * index as f32;
             for point in row {
                 point.x += x;
-                point.z = (f64::from(point.z) + z) as f32;
+                point.z += z;
             }
         }
     }
@@ -11124,6 +11125,84 @@ mod tests {
             rows[3].map(|point| point.x.to_bits()),
             [0xbe00_0000, 0x3e00_0000]
         );
+    }
+
+    #[test]
+    fn thunder_jitter_rounds_each_random_sample_without_changing_draw_order() {
+        for (lock_target, gradual, second_last, final_seed) in [
+            (
+                false,
+                true,
+                [0xbeb0_4246, 0x3d94_4c3c, 0xbe32_c4dd],
+                0x1bbb_0ec0,
+            ),
+            (
+                true,
+                true,
+                [0xbe56_2e21, 0x3e54_7c89, 0x3d60_51c2],
+                0x86e9_ab3c,
+            ),
+            (
+                true,
+                false,
+                [0x3c80_eeb0, 0x3ec3_c763, 0x3e2c_8f4e],
+                0x1bbb_0ec0,
+            ),
+        ] {
+            let spec = EftThunder {
+                lock_target,
+                size_gradual: gradual,
+                range_gradual: gradual,
+                min_range: 0.3,
+                max_range: 0.1,
+                section_min_width: 0.25,
+                section_max_width: 0.75,
+                section_min_height: 0.375,
+                section_max_height: 0.375,
+                ..Default::default()
+            };
+            let mut rows = Vec::new();
+            let mut seed = 42;
+            build_thunder_rows(&mut rows, &mut seed, &spec, 1.0, 4);
+            assert_eq!(rows.len(), 4);
+            assert_eq!(seed, final_seed);
+            assert_eq!(
+                [rows[2][0].x, rows[2][1].x, rows[2][0].z].map(f32::to_bits),
+                second_last,
+                "lock={lock_target}, gradual={gradual}"
+            );
+            if lock_target {
+                assert_eq!(rows[3].map(|point| point.z), [0.0; 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn thunder_target_lock_checks_the_rounded_endpoint_bounds() {
+        let spec = EftThunder {
+            lock_target: true,
+            size_gradual: true,
+            range_gradual: true,
+            min_range: 0.3,
+            max_range: 0.1,
+            section_min_width: 0.25,
+            section_max_width: 0.75,
+            section_min_height: 0.375,
+            section_max_height: 0.375,
+            ..Default::default()
+        };
+        for (length, expected, final_seed) in [
+            (2048.0, [0xc380_0000, 0x4380_0000, 0], 0x86e9_ab3c),
+            (4096.0, [0xc48e_729c, 0xc2e7_29d0, 0xc423_dee1], 0xf4fe_f396),
+        ] {
+            let mut rows = Vec::new();
+            let mut seed = 42;
+            build_thunder_rows(&mut rows, &mut seed, &spec, length, 4);
+            assert_eq!(rows.len(), 4);
+            let [left, right] = rows[3];
+            assert_eq!([left.x, right.x, left.z].map(f32::to_bits), expected);
+            assert_eq!(seed, final_seed);
+        }
     }
 
     #[test]

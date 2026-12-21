@@ -13774,7 +13774,20 @@ runtime precision initialized publish final X edges of `-0.125` and
 `0.125` for widths 0.25/0.75 over three segments, rather than the
 wider-mode edge bits `0xbdffffff` and `0x3dffffff`.
 The locked last row skips center jitter and gradual range draws; non-gradual
-range still draws before that decision. The native Thunder list traverses
+range still draws before that decision. In runtime precision, the row
+builder multiplies the range span by the CRT draw before applying the
+reciprocal and adding the minimum. Non-gradual width uses half the
+reciprocal and half the minimum directly. Heights and the two gradual
+range offsets also round before advancing the row. The original full
+row builder, with a preallocated vector and seed 42, pins second-last
+edge bits and final CRT state for locked and unlocked gradual range
+and for locked non-gradual range. The center-lock branch checks strict
+rounded bounds around the current Y (`0x0064a056..0x0064a09f`).
+At length 2048, the final Y of 1024 is inside both bounds and consumes
+no center draws; at length 4096, one bound rounds to Y 2048 itself,
+so both native builds consume the two center draws despite target lock.
+The gradual range pass still skips the final row based on the flag.
+The native Thunder list traverses
 registered objects FIFO (`0x006317b0..0x006317c9`). Yaobow advances timers in
 EFT update, then visits visible bolts by draw key at the end of the battle
 director tick, using the final camera and shared CRT. A mixed-frame
