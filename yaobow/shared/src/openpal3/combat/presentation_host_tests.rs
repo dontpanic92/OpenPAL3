@@ -10790,12 +10790,28 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         .set_five_wheel_charges([9; 5]);
     assert!(host.ui.select_source(&host.commands, 0));
     assert!(host.ui.choose_five_wheel_transform(&host.commands));
+    host.commands
+        .battle_mut_for_test()
+        .set_five_wheel_charges([0; 5]);
+    host.dispatch_pending_ui_command(&mut PresentationHostStep::default())
+        .unwrap();
+    assert_eq!(host.party_lineup_pulse, None);
+    assert!(!host.commands.battle().actor(0).unwrap().transformed);
+
+    host.commands
+        .battle_mut_for_test()
+        .set_five_wheel_charges([9; 5]);
+    assert!(host.ui.select_source(&host.commands, 0));
+    assert!(host.ui.choose_five_wheel_transform(&host.commands));
     host.dispatch_pending_ui_command(&mut PresentationHostStep::default())
         .unwrap();
     assert_eq!(
         host.commands.battle_mut().take_pending_party_transforms(),
         [(0, "107")]
     );
+    assert_eq!(host.party_lineup_pulse, Some(FiveLineupPulse::show(2.0)));
+    assert_eq!(host.enemy_lineup_pulse, None);
+
     let rendered_transform = (0..120).any(|_| {
         host.advance(1. / 60.).unwrap();
         sink.batches.clear();
@@ -10810,6 +10826,18 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         rendered_transform,
         "the accepted transform must draw retail effect 164"
     );
+    let party_quads = host.arena.five_lineup_quads().map(Option::unwrap);
+    assert!(party_quads.iter().all(|quad| quad.visible()));
+    assert!(!host.arena.enemy_five_lineup_quad().unwrap().visible());
+
+    let remaining = match host.party_lineup_pulse.unwrap() {
+        FiveLineupPulse::Show { elapsed, .. } => 2.0 - elapsed,
+        _ => panic!("transform must leave the party array pulsing"),
+    };
+    host.ui.cancel();
+    host.advance_five_lineup_pulses(remaining);
+    assert_eq!(host.party_lineup_pulse, None);
+    assert!(party_quads.iter().all(|quad| !quad.visible()));
     host.arena.scene.unload();
 }
 

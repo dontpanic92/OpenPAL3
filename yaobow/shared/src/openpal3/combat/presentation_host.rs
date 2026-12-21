@@ -2597,17 +2597,20 @@ impl BattlePresentationHost {
                     .commands
                     .battle_mut()
                     .activate_five_wheel_transform(source)
-                    && let Some(effects) = &mut self.effects
                 {
-                    // PAL3A 0x4f36ac/0x4f32cc: effect 164 at the transforming actor's position.
-                    let pos = self
-                        .arena
-                        .actor(source)
-                        .context("Missing Five-Spirit transform actor")?
-                        .transform()
-                        .borrow()
-                        .position();
-                    effects.spawn_effect_at(164, [-pos.x, pos.y, -pos.z])?;
+                    // PAL3A 0x4f367e: party-only ground array, separate from effect 164.
+                    self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
+                    if let Some(effects) = &mut self.effects {
+                        // PAL3A 0x4f36ac/0x4f32cc: effect 164 at the transforming actor's position.
+                        let pos = self
+                            .arena
+                            .actor(source)
+                            .context("Missing Five-Spirit transform actor")?
+                            .transform()
+                            .borrow()
+                            .position();
+                        effects.spawn_effect_at(164, [-pos.x, pos.y, -pos.z])?;
+                    }
                 }
             }
             _ => {
