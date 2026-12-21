@@ -282,6 +282,23 @@ impl EffectRuntime {
         Ok(Some(group))
     }
 
+    #[cfg(not(vita))]
+    fn spawn_effect_without_actor_actions(
+        &mut self,
+        effect_id: i32,
+        position: [f32; 3],
+    ) -> Result<()> {
+        let plan = EffectPlan::prepare(&self.catalog, effect_id)
+            .map_err(|error| anyhow::anyhow!("Cannot prepare effect {effect_id}: {error:?}"))?
+            .without_actor_actions();
+        if self.prepare_plan(effect_id, &plan)? {
+            self.world
+                .start(&mut self.ids, std::rc::Rc::new(plan), position)
+                .map_err(|error| anyhow::anyhow!("Cannot start effect {effect_id}: {error:?}"))?;
+        }
+        Ok(())
+    }
+
     pub(in crate::openpal3) fn prepare_effect(
         &mut self,
         effect_id: i32,
@@ -2315,6 +2332,13 @@ impl BattlePresentationHost {
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         report.summoned_enemies = self.commands.battle_mut().take_pending_summons();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
+        #[cfg(not(vita))]
+        if self.commands.battle().game() == crate::GameType::PAL3A
+            && report.party_transforms.contains(&(2, "103"))
+        {
+            let result = self.start_wang_pengxu_revert_visual();
+            self.guard_result(result)?;
+        }
         let imbibe_events = self.commands.battle_mut().take_pending_imbibe_events();
         if !imbibe_events.is_empty() {
             let camera = self.arena.scene.camera();
@@ -2341,6 +2365,20 @@ impl BattlePresentationHost {
         self.ui.update_imbibe_orbs(delta_sec as f32);
         self.arena.sync_actor_shadows(self.commands.battle());
         Ok(report)
+    }
+
+    #[cfg(not(vita))]
+    fn start_wang_pengxu_revert_visual(&mut self) -> Result<()> {
+        let Some(effects) = &mut self.effects else {
+            return Ok(());
+        };
+        let actor = self
+            .arena
+            .actor(2)
+            .context("Missing reverting Wang Pengxu")?;
+        let pos = actor.transform().borrow().position();
+        // PAL3A 0x4e4868 uses the beast's current XYZ. Keep the existing pose/model timing.
+        effects.spawn_effect_without_actor_actions(605, [-pos.x, pos.y, -pos.z])
     }
 
     fn guard_result<T>(&mut self, result: Result<T>) -> Result<T> {

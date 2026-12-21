@@ -222,6 +222,14 @@ impl EffectPlan {
         })
     }
 
+    #[cfg(not(vita))]
+    pub(super) fn without_actor_actions(mut self) -> Self {
+        for objects in self.effects.values_mut() {
+            objects.retain(|object| object.template.kind != EffectKind::Action);
+        }
+        self
+    }
+
     fn prepare_with(
         root: i32,
         mut resolve: impl FnMut(i32) -> Result<Vec<PlannedObject>, EffectWorldError>,

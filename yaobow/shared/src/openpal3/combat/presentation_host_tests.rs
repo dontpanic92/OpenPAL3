@@ -10503,6 +10503,157 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_wang_pengxu_revert_draws_group_605_at_current_position() {
+    use super::super::{arena::ArenaConfig, battle::PhysicalActor};
+    use crate::openpal3::states::{
+        magic::MagicState,
+        stats::{Attributes, Resources},
+    };
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    assert!(
+        assets
+            .combat_effect_links()
+            .iter()
+            .all(|link| link.stages.iter().all(|stage| stage.effect_id != 605))
+    );
+    let mut magic = MagicState::default();
+    assert!(magic.learn(2, 0x10d4, &data));
+    let mut actors = std::array::from_fn(|_| None);
+    actors[2] = Some(PhysicalActor::new(
+        10,
+        Attributes {
+            hp: 650,
+            qi: 100,
+            defense: 30,
+            speed: 6,
+            ..Default::default()
+        },
+        Resources {
+            hp: 250,
+            qi: 100,
+            ..Default::default()
+        },
+    ));
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut formation = [None; ACTOR_SLOTS];
+    formation[2] = Some(1);
+    let config = ArenaConfig::load(&assets).unwrap();
+    let (mut arena, entry) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "q01", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    let human = assets.load_role("103", "z1", "human".into(), true).unwrap();
+    let beast = assets.load_role("106", "z1", "beast".into(), true).unwrap();
+    arena.add_actor(2, human.clone()).unwrap();
+    let mut host = BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap();
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+    host.enable_trial_casting(&assets).unwrap();
+
+    host.commands
+        .battle_mut_for_test()
+        .resolve_player_skill(2, 0x10d4, SpellTargets::Single(2), None, &data)
+        .unwrap();
+    assert_eq!(host.advance(0.).unwrap().party_transforms, [(2, "106")]);
+    host.apply_party_transform(2, beast.clone()).unwrap();
+    assert!(!host.effects.as_mut().unwrap().world.has_active_quads());
+    for turn in 1..=5 {
+        host.commands
+            .battle_mut_for_test()
+            .process_poison_turn(2)
+            .unwrap();
+        if turn < 5 {
+            assert!(host.advance(0.).unwrap().party_transforms.is_empty());
+        }
+    }
+
+    let rest = beast.transform().borrow().position();
+    let current = Vec3::new(rest.x - 29., rest.y + 13., rest.z + 47.);
+    beast.transform().borrow_mut().set_position(&current);
+    assert_eq!(host.advance(0.).unwrap().party_transforms, [(2, "103")]);
+    host.apply_party_transform(2, human.clone()).unwrap();
+    let restored = human.transform().borrow().position();
+    assert_eq!(
+        [restored.x, restored.y, restored.z],
+        [current.x, current.y, current.z]
+    );
+    assert_eq!(
+        host.commands.battle().actor(2).unwrap().vitals.current.hp,
+        250
+    );
+
+    let mut expected = EffectRuntime::new(
+        assets.combat_effect_catalog(),
+        assets.vfs_rc(),
+        assets.component_factory(),
+        host.time,
+    )
+    .unwrap();
+    expected
+        .spawn_effect_at(605, [-current.x, current.y, -current.z])
+        .unwrap()
+        .unwrap();
+    let camera = host.arena.scene.camera();
+    let actual = host.effects.as_mut().unwrap();
+    let mut saw_cylinders = false;
+    let mut saw_particles = false;
+    let mut saw_reference_actor_action = false;
+    for frame in 1..=150 {
+        let now = host.time + frame as f32 / 60.;
+        let mut actual_sink = QuadSink::default();
+        let mut expected_sink = QuadSink::default();
+        actual.world.advance_to(now).unwrap();
+        expected.world.advance_to(now).unwrap();
+        assert!(actual.world.take_action_commands().is_empty());
+        saw_reference_actor_action |= expected.world.take_action_commands().iter().any(|command| {
+            matches!(command, super::super::action_playback::ActionCommand::Start { slot: 2, clip: Some(clip) } if clip == "z17")
+        });
+        actual
+            .submit_scene_quads(&mut actual_sink, &camera)
+            .unwrap();
+        expected
+            .submit_scene_quads(&mut expected_sink, &camera)
+            .unwrap();
+        let actual: Vec<_> = actual_sink.batches.iter().flatten().collect();
+        let expected: Vec<_> = expected_sink.batches.iter().flatten().collect();
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "group 605 packets at frame {frame}"
+        );
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            let texture = expected.material().textures()[0].name();
+            saw_cylinders |= texture
+                .to_ascii_lowercase()
+                .ends_with("/effect/guang12.tga");
+            saw_particles |=
+                expected.material().program() == radiance::rendering::ShaderProgram::Pal3Particle;
+            assert_eq!(actual.material().textures()[0].name(), texture);
+            assert_eq!(actual.vertices().data(), expected.vertices().data());
+            assert_eq!(actual.local_to_clip(), expected.local_to_clip());
+        }
+    }
+    assert!(saw_cylinders && saw_particles && saw_reference_actor_action);
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
     use super::super::{arena::ArenaConfig, battle::PhysicalActor};
     use crate::openpal3::states::stats::{Attributes, Resources};
