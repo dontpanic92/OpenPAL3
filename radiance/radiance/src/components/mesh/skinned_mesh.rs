@@ -111,6 +111,10 @@ impl SkinnedMeshComponent {
         self.model_sphere_center.set(Some(center));
     }
 
+    pub fn model_sphere_center(&self) -> Option<[f32; 3]> {
+        self.model_sphere_center.get()
+    }
+
     pub fn enable_bind_pose_camera_clip(&self, distance: f32) -> bool {
         let Some(center) = self.model_sphere_center.get() else {
             return false;

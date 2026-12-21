@@ -13550,15 +13550,16 @@ Strip branches and Cylinder when shown, but not when hidden. Combat
 preserves alpha in the vertices while still applying the independent
 visibility and distance gates.
 
-The original does not sort these copies by camera distance or age.
+The original does not sort billboard, strip or cylinder copies by
+camera distance or age.
 The source is registered during effect-group preparation
 (`0x00628e57`, `0x0062969b` / `0x006296dd`); task Start registers the preallocated
 copies in slot order (`0x006218c6..0x00621900`). Registration appends
 to the selected draw list (`0x00632aa0`), and the draw pass walks each
 list from its head (`0x00631760`). Recycling only changes the task's
 fade-rank vector (`0x006219b3` onward), not the manager's draw list.
-The ordinary class passes draw Clump before Billboard, Strip and
-Cylinder, in that order. `Attr_Render_Last` routes an object to a
+The ordinary class passes run the direct Clump list before Billboard,
+Strip and Cylinder, in that order. `Attr_Render_Last` routes an object to a
 shared final list before class dispatch (`0x0062f686`), so classes are
 interleaved there by registration order. The Billboard and Strip
 readers default this flag on and enable it only for a positive value
@@ -13585,6 +13586,29 @@ construction; the copies receive theirs at task Start and retain them
 as the samples recycle. Regressions verify that other classes can draw
 between a trail's source and copies in the shared final list without
 changing the depth sort for ordinary scene transparency.
+Loaded Clumps in active field and battle groups normally take a
+different route. Their Show adapter (`0x00609f00`) calls the group
+virtual `+0x1c`. Field (`0x004bfbd0`) and battle (`0x0053dc10`) both
+register the model with the live world via `0x006608e0`. When that
+succeeds and world membership is present (`0x006b5780`), Show disables
+only the direct Clump draw. Hide removes the model from the world
+(`0x00609ff6..0x0060a00a`). The base group declines world registration;
+it retains the direct draw. Clump afterimage slots inherit the group
+and run the same Show adapter at task Start (`0x0060aae2`,
+`0x006218c6..0x006218ee`).
+
+World atomics enter the group's queue through `0x0065ed50`, keyed by
+squared distance from the active camera to the transformed atomic
+sphere center (`0x0065ef90`). The group drains that queue after
+Cylinder and before DynamicStrip (`0x00631866` → `0x00631a67`).
+Executing the drain in both dumps, with render callbacks intercepted,
+submitted squared distances 25, 9, then 4 and emptied the queue.
+Yaobow keeps loaded Clumps and their copies in that pass, using their
+DFF sphere centers and registration as a deterministic tie breaker.
+This models the order within the EFT pass, not RenderWare's world
+visibility or equal-distance order for larger queues. Live mixed
+field/battle ordering remains unverified.
+
 Nested models and quads participate in the same global lists.
 `EffectObject` attaches the child group to the parent manager and
 prepares it during wrapper initialization (`0x0060f86e..0x0060f883`).

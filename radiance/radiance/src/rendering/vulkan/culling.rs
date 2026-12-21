@@ -43,6 +43,7 @@ struct TransparentDrawKey {
     render_last: bool,
     after_water: bool,
     order: Option<(u8, u64)>,
+    distance_sorted_effect: bool,
     distance_sq: f32,
     entity: usize,
     object: usize,
@@ -55,6 +56,22 @@ impl TransparentDrawKey {
             .cmp(&self.depth_writing)
             .then(self.render_last.cmp(&other.render_last))
             .then(self.after_water.cmp(&other.after_water))
+            .then(
+                self.order
+                    .map(|(pass, _)| pass)
+                    .cmp(&other.order.map(|(pass, _)| pass)),
+            )
+            .then(
+                self.distance_sorted_effect
+                    .cmp(&other.distance_sorted_effect),
+            )
+            .then_with(|| {
+                if self.distance_sorted_effect && other.distance_sorted_effect {
+                    other.distance_sq.total_cmp(&self.distance_sq)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
             .then(self.order.cmp(&other.order))
             .then_with(|| {
                 if !self.depth_writing && self.order.is_none() && other.order.is_none() {
@@ -69,6 +86,16 @@ impl TransparentDrawKey {
             .then(self.entity.cmp(&other.entity))
             .then(self.object.cmp(&other.object))
     }
+}
+
+fn world_point(world: &Mat44, local: [f32; 3]) -> [f32; 3] {
+    let m = world.floats();
+    [0, 1, 2].map(|i| m[i][0] * local[0] + m[i][1] * local[1] + m[i][2] * local[2] + m[i][3])
+}
+
+fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (x - eye_x, y - eye_y, z - eye_z);
+    dx * dx + dy * dy + dz * dz
 }
 
 /// Per-frame scratch storage hoisted onto `VulkanRenderingEngine` so each pass
@@ -238,8 +265,7 @@ impl FrameScratch {
                     }
                     self.reflection_sun.push(vro.clone());
                 }
-                let order = rendering.transparent_order(ro_idx);
-                if order.is_some() {
+                if let Some((order, center)) = rendering.transparent_order_and_center(ro_idx) {
                     if visible {
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
@@ -248,8 +274,11 @@ impl FrameScratch {
                                 depth_writing: false,
                                 render_last: true,
                                 after_water: false,
-                                order,
-                                distance_sq: 0.0,
+                                order: Some(order),
+                                distance_sorted_effect: center.is_some(),
+                                distance_sq: center.map_or(0.0, |center| {
+                                    distance_sq(world_point(&world, center), camera_world)
+                                }),
                                 entity: entity_idx,
                                 object: ro_idx,
                             },
@@ -311,15 +340,8 @@ impl FrameScratch {
                         if !visible {
                             continue;
                         }
-                        let c = vro.local_centroid();
-                        let m = world.floats();
-                        let wx = m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2] + m[0][3];
-                        let wy = m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2] + m[1][3];
-                        let wz = m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2] + m[2][3];
-                        let dx = wx - camera_world[0];
-                        let dy = wy - camera_world[1];
-                        let dz = wz - camera_world[2];
-                        let dist_sq = dx * dx + dy * dy + dz * dz;
+                        let center = world_point(&world, vro.local_centroid());
+                        let dist_sq = distance_sq(center, camera_world);
                         if vro.material().key().program
                             == crate::rendering::ShaderProgram::Pal5Water
                             && dist_sq < nearest_water_dist_sq
@@ -343,6 +365,7 @@ impl FrameScratch {
                                 render_last: material.params().render_last,
                                 after_water: material.params().after_water,
                                 order: None,
+                                distance_sorted_effect: false,
                                 distance_sq: dist_sq,
                                 entity: entity_idx,
                                 object: ro_idx,
@@ -575,6 +598,7 @@ mod tests {
             render_last,
             after_water: false,
             order,
+            distance_sorted_effect: false,
         };
         let mut draws = [
             ("trail source", key(0, 0, 10.0, true, Some((255, 0)))),
@@ -629,6 +653,40 @@ mod tests {
                 "slot 0",
                 "slot 1"
             ]
+        );
+    }
+
+    #[test]
+    fn distance_sorted_effect_draws_resort_with_the_camera_inside_their_pass() {
+        let mut frame = Mat44::new_identity();
+        frame[0][3] = 10.0;
+        let keys = |eye| {
+            let key = |pass, registration, center: Option<[f32; 3]>| TransparentDrawKey {
+                depth_writing: false,
+                render_last: true,
+                order: Some((pass, registration)),
+                distance_sorted_effect: center.is_some(),
+                distance_sq: center
+                    .map_or(0.0, |center| distance_sq(world_point(&frame, center), eye)),
+                entity: 0,
+                object: 0,
+            };
+            let mut draws = [
+                ("near model", key(8, 0, Some([1.0, 0.0, 0.0]))),
+                ("far model", key(8, 1, Some([4.0, 0.0, 0.0]))),
+                ("cylinder", key(7, 2, None)),
+                ("dynamic strip", key(9, 3, None)),
+            ];
+            draws.sort_by(|a, b| a.1.compare(&b.1));
+            draws.map(|draw| draw.0)
+        };
+        assert_eq!(
+            keys([0.0, 0.0, 0.0]),
+            ["cylinder", "far model", "near model", "dynamic strip"]
+        );
+        assert_eq!(
+            keys([20.0, 0.0, 0.0]),
+            ["cylinder", "near model", "far model", "dynamic strip"]
         );
     }
 

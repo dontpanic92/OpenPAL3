@@ -19,8 +19,15 @@ use fileformats::pal4::eft::{
 };
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec},
-    comdef::{IArmatureComponent, IEntity, IEntityExt, IScene, ISceneExt},
-    components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimKeyFrame},
+    comdef::{
+        IArmatureComponent, IEntity, IEntityExt, IScene, ISceneExt, ISkinnedMeshComponent,
+        IStaticMeshComponent,
+    },
+    components::mesh::{
+        StaticMeshComponent,
+        armature::ArmatureComponent,
+        skinned_mesh::{AnimKeyFrame, SkinnedMeshComponent},
+    },
     math::{Mat44, Quaternion, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
@@ -6213,8 +6220,9 @@ fn strip_cull_mode(spec: &EftStrip) -> CullMode {
     }
 }
 
-pub(in crate::openpal4) const PARTICLE_PASS: u8 = 9;
+pub(in crate::openpal4) const PARTICLE_PASS: u8 = 10;
 pub(in crate::openpal4) const CYLINDER_PASS: u8 = 7;
+const WORLD_CLUMP_PASS: u8 = 8;
 pub(in crate::openpal4) const FINAL_PASS: u8 = u8::MAX;
 
 fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
@@ -6223,7 +6231,7 @@ fn eft_draw_pass(kind: &EftObjectKind) -> Option<u8> {
     const SEQUENCE_ANIM_PASS: u8 = 4;
     const PARTICLE_BEFORE_CLUMP_PASS: u8 = 5;
     const STRIP_PASS: u8 = 6;
-    const DYNAMIC_STRIP_PASS: u8 = 8;
+    const DYNAMIC_STRIP_PASS: u8 = 9;
     let (ordinary, render_last) = match kind {
         EftObjectKind::Thunder(_) => (THUNDER_PASS, false),
         EftObjectKind::Billboard(spec) => (BILLBOARD_PASS, spec.render_last),
@@ -6266,12 +6274,34 @@ fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
 }
 
 fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
-    const CLUMP_PASS: u8 = 1;
     if let Some(rendering) = entity.get_rendering_component() {
-        for index in 0..rendering.render_objects().len() {
-            if let Some(order) = order {
-                rendering.set_transparent_order(index, (CLUMP_PASS, order));
-            } else {
+        if let Some(order) = order {
+            let center = entity
+                .get_component(IStaticMeshComponent::uuid())
+                .and_then(|component| {
+                    component
+                        .inner::<StaticMeshComponent>()
+                        .model_sphere_center()
+                })
+                .or_else(|| {
+                    entity
+                        .get_component(ISkinnedMeshComponent::uuid())
+                        .and_then(|component| {
+                            component
+                                .inner::<SkinnedMeshComponent>()
+                                .model_sphere_center()
+                        })
+                })
+                .unwrap_or_default();
+            for index in 0..rendering.render_objects().len() {
+                rendering.set_distance_sorted_transparent_order(
+                    index,
+                    (WORLD_CLUMP_PASS, order),
+                    center,
+                );
+            }
+        } else {
+            for index in 0..rendering.render_objects().len() {
                 rendering.clear_transparent_order(index);
             }
         }
@@ -15572,7 +15602,15 @@ mod tests {
         fn mesh_order(entity: &ComRc<IEntity>) -> Option<(u8, u64)> {
             entity
                 .get_rendering_component()
-                .and_then(|c| c.transparent_order(0))
+                .and_then(|c| c.transparent_order_and_center(0))
+                .map(|(key, center)| {
+                    assert_eq!(
+                        center.unwrap().map(f32::to_bits),
+                        [0, 0xb6800000, 0xb61c0000]
+                    );
+                    assert_eq!(key.0, WORLD_CLUMP_PASS);
+                    key
+                })
                 .or_else(|| entity.children().iter().find_map(mesh_order))
         }
 
@@ -16974,8 +17012,8 @@ mod tests {
                 (5, 3),
                 (6, 2),
                 (7, 1),
-                (8, 0),
-                (9, 20)
+                (9, 0),
+                (10, 20)
             ]
         );
     }

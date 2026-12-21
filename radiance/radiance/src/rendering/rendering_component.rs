@@ -2,6 +2,12 @@ use std::cell::RefCell;
 
 use super::RenderObjectHandle;
 
+#[derive(Clone, Copy)]
+struct TransparentOrder {
+    key: (u8, u64),
+    local_sort_center: Option<[f32; 3]>,
+}
+
 /// Per-entity collection of render objects, owned by an `IEntity` and
 /// consumed by the active rendering engine each frame.
 ///
@@ -18,7 +24,7 @@ use super::RenderObjectHandle;
 ///   non-Vulkan backends and on the cfg path where vulkan isn't compiled.
 pub struct RenderingComponent {
     objects: Vec<RenderObjectHandle>,
-    transparent_order: RefCell<Vec<Option<(u8, u64)>>>,
+    transparent_order: RefCell<Vec<Option<TransparentOrder>>>,
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
@@ -55,20 +61,50 @@ impl RenderingComponent {
 
     /// Places participating draws in the ordered effect pass, preserving their material.
     pub fn set_transparent_order(&self, index: usize, order: (u8, u64)) {
+        self.set_transparent_order_inner(index, order, None);
+    }
+
+    /// Sorts this draw farthest first within its effect pass, using registration to break ties.
+    pub fn set_distance_sorted_transparent_order(
+        &self,
+        index: usize,
+        order: (u8, u64),
+        local_sort_center: [f32; 3],
+    ) {
+        self.set_transparent_order_inner(index, order, Some(local_sort_center));
+    }
+
+    fn set_transparent_order_inner(
+        &self,
+        index: usize,
+        key: (u8, u64),
+        local_sort_center: Option<[f32; 3]>,
+    ) {
         assert!(index < self.objects.len());
         let mut orders = self.transparent_order.borrow_mut();
         if index >= orders.len() {
             orders.resize(index + 1, None);
         }
-        orders[index] = Some(order);
+        orders[index] = Some(TransparentOrder {
+            key,
+            local_sort_center,
+        });
     }
 
     pub fn transparent_order(&self, index: usize) -> Option<(u8, u64)> {
+        self.transparent_order_and_center(index).map(|(key, _)| key)
+    }
+
+    pub fn transparent_order_and_center(
+        &self,
+        index: usize,
+    ) -> Option<((u8, u64), Option<[f32; 3]>)> {
         self.transparent_order
             .borrow()
             .get(index)
             .copied()
             .flatten()
+            .map(|order| (order.key, order.local_sort_center))
     }
 
     pub fn clear_transparent_order(&self, index: usize) {
