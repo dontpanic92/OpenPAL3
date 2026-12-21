@@ -737,6 +737,7 @@ impl SceState {
             self.hockshop_dealin = !self.hockshop_dealin;
             self.hockshop_melon = false;
             self.hockshop_exhibit = false;
+            self.play_hockshop_settings_sound();
         }
     }
     fn hockshop_operating(&self) -> bool {
@@ -747,6 +748,7 @@ impl SceState {
             if self.hockshop_strategy != strategy { self.hockshop_buy_items = None; }
             self.hockshop_strategy = strategy;
             self.hockshop_dealin = false;
+            self.play_hockshop_settings_sound();
         }
     }
     pub(crate) fn select_hockshop_modifier(&mut self, modifier: i32) {
@@ -755,7 +757,13 @@ impl SceState {
             0 => self.hockshop_period = (self.hockshop_period + 1) % 3,
             1 => self.hockshop_interest = (self.hockshop_interest + 1) % 3,
             2 => self.hockshop_redemption = (self.hockshop_redemption + 1) % 3,
-            _ => {}
+            _ => return,
+        }
+        self.play_hockshop_settings_sound();
+    }
+    fn play_hockshop_settings_sound(&mut self) {
+        if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+            log::warn!("Cannot play HockShop settings sound wa001: {error}");
         }
     }
     pub(crate) fn finish_hockshop_chat(&mut self) {

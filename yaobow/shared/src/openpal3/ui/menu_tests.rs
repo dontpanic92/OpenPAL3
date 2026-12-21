@@ -889,7 +889,7 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         native.recorder.mouse_pos.replace((x, y));
         native.renderer.render_hockshop(
             native.ui.clone(), i32::from(levels.0[grade].flags),
-            0, panel, "灵丹妙药", 0, 0, 0,
+            0, panel, "灵丹妙药\n南北杂货\n奇珍异宝\n来者不拒\nPeriod\nInterest\nRedemption", 0, 0, 0,
         )
     };
     for grade in 0..5 {
@@ -898,7 +898,11 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         assert_eq!(click(grade, 0, 180., 198.), if grade >= 2 { 3 } else { -1 });
     }
     assert_eq!(click(2, 3, 180., 198.), 3, "the inline settings toggle can close itself");
-    assert_eq!(click(2, 3, 300., 330.), 500, "strategy click is not Chat");
+    for row in 0..7 {
+        let y = 330. + 22. * f32::from(row as u8);
+        assert_eq!(click(2, 3, 300., y), 500 + row, "admitted strategy or modifier");
+        assert_eq!(click(2, 0, 300., y), -1, "closed settings cannot change options");
+    }
     for (x, y) in [(180., 303.), (180., 120.), (180., 145.), (180., 225.)] {
         assert_eq!(click(2, 3, x, y), -1, "main action blocked by operating settings");
     }
