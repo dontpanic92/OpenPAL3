@@ -155,6 +155,9 @@ pub struct Pal4VmContext {
     /// dropping the handle stops the voice immediately, so
     /// fast-forwarding through a dialog run can't stack voice samples.
     voice_source: Option<Box<dyn AudioMemorySource>>,
+    // Field arena entry reselects the same logical MainCamera, even though
+    // each CoreScene supplies a new render camera.
+    main_camera_clip: super::scene::FieldCameraClip,
     camera_data: Option<CameraDataFile>,
     camera_run: Option<CameraRun>,
     camera_queue: Option<CameraQueue>,
@@ -458,6 +461,7 @@ impl Pal4VmContext {
             sound_id: 0,
             actdrop: ActDrop::new(),
             voice_source: None,
+            main_camera_clip: Default::default(),
             camera_data: None,
             camera_run: None,
             camera_queue: None,
@@ -2242,6 +2246,7 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        self.main_camera_clip.project(&self.scene.borrow());
         self.field_fast_effect_owner = None;
         if let Some(mut effects) = self.field_effects.take() {
             effects.release_group();
@@ -3948,6 +3953,39 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    fn sky_camera_clip_survives_field_loads_without_leaking_to_another_camera() {
+        use super::{ISceneExt, Pal4Scene};
+        use crate::openpal4::scene::FieldCameraClip;
+
+        fn clips(scene: &Pal4Scene) -> (f32, f32) {
+            let camera = scene.scene.camera();
+            (camera.near_clip(), camera.far_clip())
+        }
+
+        let mut main = FieldCameraClip::default();
+        let mut script = FieldCameraClip::default();
+        let mut sky = Pal4Scene::new_empty();
+        sky.sky_radius = Some(2000.);
+        main.project(&sky);
+        assert_eq!(clips(&sky), (5., 4000.));
+
+        let mut next = Pal4Scene::new_empty();
+        main.project(&next);
+        assert_eq!(clips(&next), (5., 4000.));
+        script.project(&next);
+        assert_eq!(clips(&next), (5., 45000.));
+        next.sky_radius = Some(3000.);
+        script.project(&next);
+        assert_eq!(clips(&next), (5., 6000.));
+
+        let no_sky = Pal4Scene::new_empty();
+        main.project(&no_sky);
+        assert_eq!(clips(&no_sky), (5., 4000.));
+        FieldCameraClip::default().project(&no_sky);
+        assert_eq!(clips(&no_sky), (5., 45000.));
+    }
 
     #[test]
     fn gob_facing_yaw_uses_native_full_direction_and_x_sign() {

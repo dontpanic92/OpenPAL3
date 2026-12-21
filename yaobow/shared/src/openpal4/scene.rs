@@ -305,6 +305,7 @@ pub(super) type PlayerEntities = Rc<RefCell<[ComRc<IEntity>; 4]>>;
 
 pub struct Pal4Scene {
     pub(crate) scene: ComRc<IScene>,
+    pub(super) sky_radius: Option<f32>,
     pub(crate) scene_name: String,
     pub(crate) block_name: String,
     players: PlayerEntities,
@@ -332,6 +333,30 @@ pub struct Pal4Scene {
     field_weapons: RefCell<[Vec<FieldWeapon>; 4]>,
     effect_playback_seq: Rc<Cell<u64>>,
     applied_clip_distance: Cell<f32>,
+}
+
+pub(super) struct FieldCameraClip {
+    far: f32,
+}
+
+impl Default for FieldCameraClip {
+    fn default() -> Self {
+        Self { far: 45000. }
+    }
+}
+
+impl FieldCameraClip {
+    pub(super) const NEAR: f32 = 5.;
+
+    pub(super) fn project(&mut self, scene: &Pal4Scene) {
+        if let Some(radius) = scene.sky_radius {
+            self.far = 2. * radius;
+        }
+        scene
+            .scene
+            .camera_mut()
+            .set_clip_planes(Self::NEAR, self.far);
+    }
 }
 
 struct FieldWeapon {
@@ -680,6 +705,7 @@ impl Pal4Scene {
             field_weapons: RefCell::default(),
             effect_playback_seq: Rc::new(Cell::new(0)),
             applied_clip_distance: Cell::new(1200.),
+            sky_radius: None,
         }
     }
 
@@ -778,6 +804,7 @@ pub struct Pal4SceneLoader {
     // Accumulated state. `Option<T>` slots are populated by the
     // stage that produces them and consumed by the finaliser.
     scene: Option<ComRc<IScene>>,
+    sky_radius: Option<f32>,
     camera_collision: CameraCollision,
     players: Option<PlayerEntities>,
     party_root: Option<ComRc<IEntity>>,
@@ -894,6 +921,7 @@ impl Pal4SceneLoader {
             next_stage: 0,
             scene: None,
             camera_collision: CameraCollision::default(),
+            sky_radius: None,
             players: None,
             party_root: None,
             events: Vec::new(),
@@ -1052,8 +1080,9 @@ impl Pal4SceneLoader {
         let skybox = self
             .asset_loader
             .try_load_scene_sky(&self.scene_name, &self.block_name);
-        if let Some(skybox) = skybox {
+        if let Some((skybox, radius)) = skybox {
             scene.add_entity(skybox);
+            self.sky_radius = radius;
         }
 
         // Optional water surface (PAL4 scenes that ship a `_water.dff`,
@@ -1942,6 +1971,7 @@ impl Pal4SceneLoader {
             field_weapons: RefCell::default(),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
+            sky_radius: self.sky_radius,
         })
     }
 }

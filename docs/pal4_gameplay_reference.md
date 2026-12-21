@@ -14473,11 +14473,23 @@ arena branch wrote a far plane of `11278.1767578125` in both dumps.
 This is the override for the selected camera, not an observation of
 which clip planes were active in the retail renderer at shot `001`.
 The 51/87 queue comparison above still uses the fixture's `1/1500`.
-Yaobow creates a new `CoreScene` camera per field load (engine defaults
-`10/100000`) and loads the sky as geometry without a clip setter.
-Applying the stock sky radius directly to each new scene camera would
-miss the original carry and camera isolation, so no projection-clip
-change or native EFT sort eligibility change is made here.
+OpenPAL4 now retains the field `MainCamera` clip in the gameplay VM,
+not in the arena or the save. Both field load paths apply it to the
+new `CoreScene` camera; a successfully bounded sky replaces the far
+clip, a no-sky load keeps it, and replacing the gameplay VM starts
+at `5/45000`. Arena entry selects `MainCamera` before the only direct
+sky far-clip setter call (`0x005193d4`). The port's ordinary scripted
+shots animate that same field camera; they do not prove or emulate a
+separate `ScriptCamera` selection. Battle and UI clips are unchanged.
+
+The sky bound uses authored atomic spheres, in reverse streamed order
+(`0x006b6ed7`–`0x006b6ef6`), with centers transformed relative to the
+clump root and radii unchanged (`0x006615d0`, `0x00693fe0`). A controlled
+retail replay confirmed that the accumulator ignores an incoming sphere
+contained by the prior sphere, but still merges when the incoming sphere
+contains the prior one. Unsupported or invalid bounds keep the previous
+clip without dropping the sky geometry. No change to native EFT sort
+eligibility or claim about the post-movie Q09Y camera is made here.
 
 **Stock route to the Q09Y shot.** At progress `90100`, `worldMap.csb::Q09`
 requests `giArenaLoad("Q09", "Q09", "")` at `0x011a`. The shipped

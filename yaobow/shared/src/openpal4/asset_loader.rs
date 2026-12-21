@@ -20,7 +20,7 @@ use fileformats::{
         gob::GobFile,
         ltmap::LtMapCfg,
     },
-    rwbs::{clump::Clump, read_anm, read_dff, uva::UvAnimDict},
+    rwbs::{clump::Clump, extension::Extension, read_anm, read_dff, uva::UvAnimDict},
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -42,9 +42,9 @@ use crate::{
         anm::{load_amf, load_anm, load_anm_action},
         bsp::{create_entity_from_bsp_model, create_entity_from_bsp_world, load_bsp_model},
         dff::{
-            DffLoaderConfig, create_entity_from_dff_model,
+            DffLoaderConfig, create_entity_from_dff_chunks_ref, create_entity_from_dff_model,
             create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
-            create_pal4_object_entity_from_dff_chunks,
+            create_pal4_object_entity_from_dff_chunks, frame_transform,
         },
         smp::load_smp,
     },
@@ -58,6 +58,88 @@ use super::{
     gameplay::GameplayCatalog,
     uv_anim::attach_uv_anim,
 };
+
+fn sky_clump_radius(clump: &Clump) -> anyhow::Result<f32> {
+    let mut sphere: Option<(Vec3, f32)> = None;
+    // The retail clump reader inserts each streamed atomic at the list head.
+    for atomic in clump.atomics.iter().rev() {
+        let geometry = clump
+            .geometries
+            .get(atomic.geometry as usize)
+            .context("sky atomic references a missing geometry")?;
+        anyhow::ensure!(
+            !geometry.extensions.iter().any(|extension| {
+                let Extension::UserDataPlugin(data) = extension else {
+                    return false;
+                };
+                data.data().values().any(|values| {
+                    values.iter().any(|value| {
+                        value
+                            .get_string()
+                            .is_some_and(|s| s.len() > 5 && s.starts_with("hook_"))
+                    })
+                })
+            }),
+            "sky has hook geometry whose native user-data array order is not represented"
+        );
+        let bound = geometry
+            .morph_targets
+            .first()
+            .context("sky atomic has no bounding sphere")?;
+        let mut center = [
+            bound.bounding_sphere_x,
+            bound.bounding_sphere_y,
+            bound.bounding_sphere_z,
+        ];
+        let mut index = atomic.frame as usize;
+        // The native sky query is clump-relative, and transforms only the center.
+        for _ in 0..clump.frames.len() {
+            let frame = clump.frames.get(index).context("missing sky frame")?;
+            if frame.parent < 0 {
+                break;
+            }
+            center = frame_transform(frame).transform_renderware_point(center);
+            index = frame.parent as usize;
+        }
+        anyhow::ensure!(
+            index == 0 && clump.frames[0].parent < 0,
+            "sky atomic is outside the clump root frame"
+        );
+        let radius = bound.radius;
+        anyhow::ensure!(
+            center.iter().all(|v| v.is_finite()) && radius.is_finite() && radius >= 0.,
+            "invalid sky bounding sphere"
+        );
+        let center = Vec3::new(center[0], center[1], center[2]);
+        sphere = Some(match sphere {
+            Some((prior, prior_radius)) => {
+                let delta = Vec3::sub(&center, &prior);
+                let distance = delta.norm();
+                if distance + radius <= prior_radius {
+                    (prior, prior_radius)
+                } else {
+                    let offset = if distance > 0. {
+                        (radius - prior_radius) / distance
+                    } else {
+                        0.
+                    };
+                    (
+                        Vec3::new(
+                            (center.x + prior.x + delta.x * offset) * 0.5,
+                            (center.y + prior.y + delta.y * offset) * 0.5,
+                            (center.z + prior.z + delta.z * offset) * 0.5,
+                        ),
+                        (distance + prior_radius + radius) * 0.5,
+                    )
+                }
+            }
+            None => (center, radius),
+        });
+    }
+    sphere
+        .map(|(_, radius)| radius)
+        .context("sky has no bounded atomics")
+}
 
 fn eft_script_name(name: &str) -> Option<String> {
     let path = name.replace('\\', "/");
@@ -1398,13 +1480,48 @@ impl AssetLoader {
         }
     }
 
-    pub fn try_load_scene_sky(&self, scene_name: &str, block_name: &str) -> Option<ComRc<IEntity>> {
+    pub(super) fn try_load_scene_sky(
+        &self,
+        scene_name: &str,
+        block_name: &str,
+    ) -> Option<(ComRc<IEntity>, Option<f32>)> {
         let path = format!(
             "/gamedata/PALWorld/{}/{}/{}_sky.dff",
             scene_name, block_name, block_name,
         );
 
-        self.try_load_dff(path, "sky".to_string())
+        let chunks = match self.vfs.read_to_end(&path) {
+            Ok(data) => read_dff(&data),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => Err(error.into()),
+        }
+        .map_err(|error| log::warn!("Failed to load PAL4 field sky {path}: {error:#}"))
+        .ok()?;
+        let radius = (|| {
+            let [clump] = chunks.as_slice() else {
+                anyhow::bail!("expected a single sky clump");
+            };
+            let radius = sky_clump_radius(clump)?;
+            anyhow::ensure!(
+                (2. * radius).is_finite() && 2. * radius > super::scene::FieldCameraClip::NEAR,
+                "sky far plane is invalid"
+            );
+            Ok(radius)
+        })()
+        .map_err(|error: anyhow::Error| {
+            log::warn!("Failed to bound PAL4 field sky {path}: {error:#}")
+        })
+        .ok();
+        let entity = create_entity_from_dff_chunks_ref(
+            &self.component_factory,
+            &self.vfs,
+            Path::new(&path),
+            "sky".to_string(),
+            true,
+            &self.aux_dff_config(false),
+            &chunks,
+        );
+        Some((entity, radius))
     }
 
     pub fn try_load_scene_clip(
@@ -1584,26 +1701,29 @@ impl AssetLoader {
                 path.clone(),
                 object_name,
                 true,
-                &DffLoaderConfig {
-                    texture_resolver: &self.texture_resolver,
-                    keep_right_to_render_only: false,
-                    hide_tagged_part_meshes: false,
-                    pal5_material_rules: false,
-                    force_unique_materials: false,
-                    ignore_root_frame_translation: false,
-                    bsp_lightmap_tint: None,
-                    dynamic_lighting: false,
-                    normal_maps: false,
-                    pal5_clump_pipeline: false,
-                    billboard_lighting: None,
-                    fog_exempt,
-                    foliage_resolver: None,
-                },
+                &self.aux_dff_config(fog_exempt),
             )
             .map_err(|e| log::warn!("try_load_dff: failed to load {}: {:#}", path, e))
             .ok()
         } else {
             None
+        }
+    }
+
+    fn aux_dff_config(&self, fog_exempt: bool) -> DffLoaderConfig<'_> {
+        DffLoaderConfig {
+            texture_resolver: &self.texture_resolver,
+            keep_right_to_render_only: false,
+            hide_tagged_part_meshes: false,
+            force_unique_materials: false,
+            ignore_root_frame_translation: false,
+            bsp_lightmap_tint: None,
+            dynamic_lighting: false,
+            normal_maps: false,
+            gloss_lighting: Default::default(),
+            billboard_lighting: None,
+            fog_exempt,
+            foliage_resolver: None,
         }
     }
 
@@ -1834,5 +1954,46 @@ mod tests {
             !suffixes.contains(&"floor"),
             "_floor.dff is collision-only and must not be rendered as a visible layer"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_q09y_sky_camera_clip_uses_the_authored_sphere() {
+        use super::{StoreExt2, read_dff, sky_clump_radius};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let data = vfs
+            .read_to_end("/gamedata/PALWorld/Q09/Q09Y/Q09Y_sky.dff")
+            .unwrap();
+        let mut chunks = read_dff(&data).unwrap();
+        assert_eq!(chunks.len(), 1);
+        let mut clump = chunks.pop().unwrap();
+        assert_eq!(2. * sky_clump_radius(&clump).unwrap(), 11278.177);
+
+        let mut fixture = read_dff(&data).unwrap().pop().unwrap();
+        let mut child = fixture.frames.pop().unwrap();
+        child.parent = 0;
+        child.pos.x = 1.;
+        child.pos.y = 0.;
+        child.pos.z = 0.;
+        let mut atomic = fixture.atomics.pop().unwrap();
+        atomic.frame = clump.frames.len() as u32;
+        atomic.geometry = 1;
+        clump.frames.push(child);
+        clump.atomics[0].frame = 0;
+        clump.atomics.insert(0, atomic);
+        clump.geometries.push(fixture.geometries.pop().unwrap());
+        for (geometry, radius) in clump.geometries.iter_mut().zip([2., 4.]) {
+            let sphere = &mut geometry.morph_targets[0];
+            sphere.bounding_sphere_x = 0.;
+            sphere.bounding_sphere_y = 0.;
+            sphere.bounding_sphere_z = 0.;
+            sphere.radius = radius;
+        }
+        assert_eq!(sky_clump_radius(&clump).unwrap(), 3.5);
+        clump.atomics.reverse();
+        assert_eq!(sky_clump_radius(&clump).unwrap(), 4.);
     }
 }
