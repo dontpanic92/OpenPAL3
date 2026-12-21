@@ -1830,14 +1830,15 @@ impl EftCombatPlayer {
             scene: scene.clone(),
         };
         particle.refresh_pool();
+        let random = loader.crt_random();
         if particle.spec.pre_render_time > 0.0 {
             let dt = f64::from(particle.spec.pre_render_time * 0.002_f32);
-            let random = loader.crt_random();
             let mut seed = random.state();
             for _ in 0..500 {
                 particle.step(dt, &mut seed);
             }
         }
+        self.shared_random = Some(random);
         self.field_hef_particles.push(particle);
         true
     }
@@ -8239,6 +8240,8 @@ mod tests {
         use radiance::scene::CoreScene;
 
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false));
+        let random = loader.crt_random();
+        random.set_seed_override(Some(1));
         let scene = CoreScene::create();
         let model = CoreEntity::create("model".into(), true);
         let hook = CoreEntity::create("hook".into(), true);
@@ -8276,10 +8279,23 @@ mod tests {
             let runtime = &player.field_hef_particles[0].runtime;
             assert_eq!(runtime.emit_accum, 0.0);
             assert_eq!(runtime.particle_emission.next_gap(), 0.0);
+            assert_eq!(random.script_integer(0, 32768), 41);
             player.update(0.0);
             let effect = &player.field_hef_particles[0];
             let pos = effect.runtime.particles[0].pos;
             assert_eq!([pos.x, pos.y, pos.z], [11.0, 22.0, 33.0]);
+            let mut expected = 1;
+            // One script draw, then gap, life, speed, direction and position.
+            for _ in 0..10 {
+                next_effect_rand(&mut expected);
+            }
+            assert_eq!(*random.state(), expected);
+            player.retire_field_hef("hef", &model);
+            player.update(0.25);
+            assert_eq!(
+                random.script_integer(0, 32768),
+                next_effect_rand(&mut expected) as i32
+            );
             player.release_group();
         }
     }

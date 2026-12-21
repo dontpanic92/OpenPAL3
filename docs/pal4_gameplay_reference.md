@@ -15189,6 +15189,11 @@ before material splitting and reads skinned influences in the original
 HAnim index space, using the scene-published bone world frames rather than
 the renderer's normalized skinning output. It refreshes the world-space
 pool while attached and pre-rolls the emitter for 500 substeps when requested.
+The HEF birth routine uses the same CRT random stream as standard EFT
+and field scripts. Yaobow binds it when the HEF registers, even if the
+group has never played a standard EFT. A standalone point/PTank fixture
+interleaves script draws with a live singleton birth and its non-emitting
+retirement.
 Particle retirement (`0x63a3a0`) captures the world transform before
 unparenting the emitter and returns `PrtLife + PrtLifeBias` as its
 deadline. Yaobow freezes that frame, stops sampling and emitting, and
