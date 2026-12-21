@@ -14175,8 +14175,13 @@ sectors, other dirty roots, or the complete deferred draw queue.
 Yaobow retains explicit frame rebuilds for Position, Rotate, nonzero
 Scale, Revolute, Show and skeletal ticks, including unchanged outputs.
 Ordinary unchanged matrix publication no longer invalidates a
-stationary Clump. This feeds scene transform versions, not yet the
-native ordered dirty-root queue.
+stationary Clump. The EFT player also marks tracked model roots at those
+callbacks and on afterimage placement/capture. The scene coalesces their
+first writes until Vulkan camera begin, then issues root sync serials in
+reverse mark order. The stock `H_070` regression drives task order
+independently of object publication order. These are root serials only;
+the renderer still needs the streamed atomic attachment callbacks and
+camera-visible tie ranks before replacing its deterministic draw order.
 
 The camera's world sync first uses the frustum AABB against the split
 thresholds, then tests candidate leaves against the six planes. When both

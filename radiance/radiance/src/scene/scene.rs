@@ -11,7 +11,10 @@ use crate::{
     math::Transform,
     scene::SceneLight,
 };
-use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::{
+    cell::{Cell, Ref, RefCell, RefMut},
+    rc::Rc,
+};
 
 enum ScenePendingChange {
     AddEntity(ComRc<IEntity>),
@@ -28,6 +31,7 @@ pub struct CoreScene {
     camera: RefCell<Camera>,
     camera_distance_opt_enabled: Cell<bool>,
     bsp_visibility: RefCell<Option<BspVisibility>>,
+    deferred_frames: Rc<super::deferred_frame::DeferredFrameQueue>,
     lighting: RefCell<crate::scene::SceneLighting>,
     water_time: Cell<Option<f32>>,
     anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
@@ -47,6 +51,7 @@ impl CoreScene {
             camera: RefCell::new(Camera::new()),
             camera_distance_opt_enabled: Cell::new(true),
             bsp_visibility: RefCell::new(None),
+            deferred_frames: Rc::default(),
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
             water_time: Cell::new(None),
             anchored_light: RefCell::new(None),
@@ -74,6 +79,17 @@ impl CoreScene {
 
     pub(crate) fn bsp_visibility(&self) -> Ref<'_, Option<BspVisibility>> {
         self.bsp_visibility.borrow()
+    }
+
+    /// Track a RenderWare frame root independently of its draw entities.
+    pub fn track_deferred_frame(&self, root: &ComRc<IEntity>) {
+        root.inner::<super::CoreEntity>()
+            .track_deferred_frame(&self.deferred_frames);
+    }
+
+    /// Drain first-write marks in reverse order when a camera begins.
+    pub fn sync_deferred_frames(&self) {
+        self.deferred_frames.drain();
     }
 
     /// Pause/resume per-frame entity updates for this scene. While

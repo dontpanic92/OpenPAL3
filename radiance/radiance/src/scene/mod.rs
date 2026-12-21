@@ -1,5 +1,6 @@
 mod bsp_visibility;
 mod camera;
+mod deferred_frame;
 mod entity;
 mod light;
 pub(crate) mod mutation;

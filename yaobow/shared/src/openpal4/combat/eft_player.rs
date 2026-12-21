@@ -38,7 +38,7 @@ use radiance::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
         ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
     },
-    scene::{CoreEntity, ISceneExt},
+    scene::{CoreEntity, CoreScene, ISceneExt},
 };
 
 use crate::openpal4::hef_geometry::HefVertexSource;
@@ -174,6 +174,7 @@ impl EftClumpAnimation {
             elapsed: 0.0,
         };
         animation.rewind();
+        entity.inner::<CoreEntity>().mark_deferred_frame();
         Ok(Some(animation))
     }
 
@@ -2779,6 +2780,7 @@ impl EftCombatPlayer {
                         && let Some(armature) = EftClumpAnimation::armature(&entity)
                     {
                         animation.publish_at(&armature, 0.0);
+                        mark_clump_frame(Some(&entity));
                     }
                     rump.clumps.push(EftRumpClump {
                         entity,
@@ -3508,9 +3510,11 @@ impl EftCombatPlayer {
             pool.iter_mut().enumerate().find(|(_, (_, used))| !*used)
         {
             *in_use = true;
+            scene.inner::<CoreScene>().track_deferred_frame(entity);
             return Some((entity.clone(), key, idx));
         }
         let entity = loader.load_effect_clump_rel(file_name)?;
+        scene.inner::<CoreScene>().track_deferred_frame(&entity);
         entity.set_visible(false);
         // Register model draws even if the scene defers adding the entity.
         entity.load();
@@ -3736,6 +3740,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         if matches!(&def.kind, EftObjectKind::Clump(_)) {
             if let Some(animation) = &mut obj.clump_animation {
                 animation.rewind();
+                mark_clump_frame(obj.entity.as_ref());
             }
             // Reset writes the backing material, not the clump color getter's cache.
             publish_clump_color(obj, &def.label, obj.base_color);
@@ -4408,6 +4413,7 @@ fn update_instance_tasks(
                             set_clump_draw_order(entity, take_eft_draw_order(out.next_draw_order));
                         }
                         obj_rt.clump_frame_written = true;
+                        mark_clump_frame(Some(entity));
                     }
                     obj_rt.visible = true;
                 }
@@ -4562,6 +4568,9 @@ fn update_instance_tasks(
                             if state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed)
                             {
                                 obj_rt.clump_frame_written |= is_clump;
+                                if is_clump {
+                                    mark_clump_frame(obj_rt.entity.as_ref());
+                                }
                                 obj_rt.clump_retained_scale = None;
                                 if can_face && !params.absolute {
                                     facing_target = Some(state.velocity.map(|axis| axis * 100.0));
@@ -4571,6 +4580,9 @@ fn update_instance_tasks(
                         if just_completed && params.absolute {
                             obj_rt.cur_pos = vec3_from(params.stop_target);
                             obj_rt.clump_frame_written |= is_clump;
+                            if is_clump {
+                                mark_clump_frame(obj_rt.entity.as_ref());
+                            }
                             obj_rt.clump_retained_scale = None;
                         }
                     }
@@ -4587,6 +4599,7 @@ fn update_instance_tasks(
                         if is_clump {
                             obj_rt.cur_rot = wrap_clump_rotation(obj_rt.cur_rot);
                             obj_rt.clump_frame_written = true;
+                            mark_clump_frame(obj_rt.entity.as_ref());
                         }
                         obj_rt.clump_retained_scale = None;
                     }
@@ -4838,13 +4851,20 @@ fn update_instance_tasks(
                             value.z = 0.0;
                         }
                         if is_clump && is_scale {
-                            obj_rt.clump_frame_written |= write_clump_task_scale(
+                            let wrote = write_clump_task_scale(
                                 current,
                                 &mut obj_rt.clump_retained_scale,
                                 value,
                             );
+                            obj_rt.clump_frame_written |= wrote;
+                            if wrote {
+                                mark_clump_frame(obj_rt.entity.as_ref());
+                            }
                         } else {
                             obj_rt.clump_frame_written |= is_clump;
+                            if is_clump {
+                                mark_clump_frame(obj_rt.entity.as_ref());
+                            }
                             *current = if is_clump {
                                 wrap_clump_rotation(value)
                             } else if clamp_scale {
@@ -4937,6 +4957,7 @@ fn update_instance_tasks(
                         EftObjectKind::Clump(_) => {
                             // The Clump adapter ends with an absolute Position write.
                             obj_rt.clump_frame_written = true;
+                            mark_clump_frame(obj_rt.entity.as_ref());
                             obj_rt.clump_retained_scale = None;
                             &mut obj_rt.cur_pos
                         }
@@ -5238,13 +5259,11 @@ fn update_instance_tasks(
                                     obj_rt.cur_rot,
                                     obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale),
                                 ),
-                                EftObjectKind::Cylinder(_) => {
-                                    particle_emitter_matrix(
-                                        obj_rt.cur_pos,
-                                        obj_rt.cur_rot,
-                                        obj_rt.cur_scale,
-                                    )
-                                }
+                                EftObjectKind::Cylinder(_) => particle_emitter_matrix(
+                                    obj_rt.cur_pos,
+                                    obj_rt.cur_rot,
+                                    obj_rt.cur_scale,
+                                ),
                                 // The billboard's control frame contains position, not draw roll or scale.
                                 _ => *Transform::new().translate(&obj_rt.cur_pos).matrix(),
                             };
@@ -5395,6 +5414,9 @@ fn update_instance_objects(
                         .all(|(old, new)| old.to_bits() == new.to_bits())
                 {
                     transform.set_matrix(object_frame);
+                    if is_clump {
+                        mark_clump_frame(Some(entity));
+                    }
                 }
                 drop(transform);
                 if let Some(animation) = &mut obj_rt.clump_animation {
@@ -6578,6 +6600,7 @@ impl EftRumpTrail {
                 .transform()
                 .borrow_mut()
                 .set_matrix(authored_frame);
+            mark_clump_frame(Some(&copy.entity));
             if copy.color.set_color(Some([r, g, b, 0])) {
                 set_clump_draw_order(&copy.entity, take_eft_draw_order(order));
                 copy.entity.set_visible(true);
@@ -6655,6 +6678,7 @@ impl EftRumpTrail {
             self.next_slot = slot;
             if let Some(copy) = self.clumps.get(slot) {
                 copy.entity.transform().borrow_mut().set_matrix(frame);
+                mark_clump_frame(Some(&copy.entity));
             }
             if self.samples.len() == capacity {
                 self.samples.pop();
@@ -6740,6 +6764,12 @@ fn take_eft_draw_order(next_order: &Cell<u64>) -> u64 {
 
 fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
     update_clump_draw_order(entity, Some(order));
+}
+
+fn mark_clump_frame(entity: Option<&ComRc<IEntity>>) {
+    if let Some(entity) = entity {
+        entity.inner::<CoreEntity>().mark_deferred_frame();
+    }
 }
 
 fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
@@ -12671,7 +12701,11 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let data = std::fs::read(root.join("gamedata/effect/Effect/script/H_200.eft")).unwrap();
         let authored = EftFile::read(&data).unwrap().decode();
-        let index = authored.objects.iter().position(|o| o.label == "rq").unwrap();
+        let index = authored
+            .objects
+            .iter()
+            .position(|o| o.label == "rq")
+            .unwrap();
         let EftObjectKind::SubEffect(spec) = &authored.objects[index].kind else {
             panic!("rq must be a child group");
         };
@@ -15512,7 +15546,11 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let data = std::fs::read(root.join("gamedata/effect/Effect/script/H_XS028.eft")).unwrap();
         let authored = EftFile::read(&data).unwrap().decode();
-        let index = authored.objects.iter().position(|o| o.label == "lzh").unwrap();
+        let index = authored
+            .objects
+            .iter()
+            .position(|o| o.label == "lzh")
+            .unwrap();
         let EftObjectKind::Particle(spec) = &authored.objects[index].kind else {
             panic!("lzh must be a particle emitter");
         };
@@ -16495,6 +16533,74 @@ mod tests {
                 .matrix()
                 .floats()
         );
+    }
+
+    #[test]
+    #[ignore = "requires original H_070.eft and hd.dff; set PAL4_ASSET_ROOT"]
+    fn eft_deferred_roots_drain_in_first_task_write_order() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let original = loader.load_effect_script("H_070").unwrap();
+        let (index, object) = original.objects.iter().enumerate().find(|(_, object)| {
+            matches!(&object.kind, EftObjectKind::Clump(clump) if clump.file_name.eq_ignore_ascii_case(r"HY\hd\hd"))
+        }).unwrap();
+        let show = original
+            .tasks
+            .iter()
+            .find(|task| task.object_index == index && matches!(task.kind, EftTaskKind::ShowObj))
+            .unwrap();
+        let effect = Rc::new(EftEffect {
+            objects: vec![object.clone(), object.clone()],
+            tasks: [1, 0, 1]
+                .into_iter()
+                .map(|object_index| EftTask {
+                    object_index,
+                    wait_mode: 3,
+                    ..show.clone()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let scene = CoreScene::create();
+        let core = scene.inner::<CoreScene>();
+        let zero = Vec3::new_zeros();
+        let mut player = EftCombatPlayer::new();
+        let instance = player
+            .build_instance(
+                None,
+                effect,
+                zero,
+                zero,
+                0.0,
+                Vec3::new(1.0, 1.0, 1.0),
+                false,
+                false,
+                &scene,
+                &loader,
+                0,
+                false,
+            )
+            .unwrap();
+        let [a, b] = [0, 1].map(|i| instance.objects[i].entity.clone().unwrap());
+        let serials =
+            || [&a, &b].map(|entity| entity.inner::<CoreEntity>().deferred_frame_sync_serial());
+        player.active.push(instance);
+
+        player.update(0.);
+        assert!(a.visible() && b.visible());
+        assert_eq!(serials(), [None, None]);
+        core.sync_deferred_frames();
+        assert_eq!(serials(), [Some(1), Some(2)]);
+
+        player.update(0.);
+        core.sync_deferred_frames();
+        assert_eq!(serials(), [Some(1), Some(2)]);
     }
 
     #[test]
@@ -19245,7 +19351,10 @@ mod tests {
             ),
             (
                 "dtd",
-                [[12.604986, -99.3884, 34.46827], [31.400074, -197.75816, 31.755785]],
+                [
+                    [12.604986, -99.3884, 34.46827],
+                    [31.400074, -197.75816, 31.755785],
+                ],
             ),
         ] {
             let index = authored
@@ -19280,7 +19389,9 @@ mod tests {
 
             player.update(0.0);
             let components = |v: Vec3| [v.x, v.y, v.z];
-            let first = player.active[0].objects[0].trail.samples[0].0.map(components);
+            let first = player.active[0].objects[0].trail.samples[0]
+                .0
+                .map(components);
             for (i, position) in expected.into_iter().enumerate() {
                 player.update(0.125);
                 let trail = &player.active[0].objects[0].trail.samples;

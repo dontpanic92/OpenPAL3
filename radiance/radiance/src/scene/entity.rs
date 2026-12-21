@@ -40,6 +40,7 @@ pub struct CoreEntityProps {
     enabled: bool,
 
     rendering_component: Option<Rc<RenderingComponent>>,
+    deferred_frame: Option<Rc<super::deferred_frame::DeferredFrame>>,
 }
 
 ComObject_Entity!(super::CoreEntity);
@@ -70,6 +71,7 @@ impl CoreEntity {
                 enabled: true,
 
                 rendering_component: None,
+                deferred_frame: None,
             }),
         }
     }
@@ -255,6 +257,30 @@ impl CoreEntity {
 
     pub fn world_transform(&self) -> Transform {
         self.props().world_transform.clone()
+    }
+
+    pub(super) fn track_deferred_frame(
+        &self,
+        queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
+    ) {
+        let mut props = self.props_mut();
+        if !props
+            .deferred_frame
+            .as_ref()
+            .is_some_and(|root| root.tracks(queue))
+        {
+            props.deferred_frame = Some(queue.track());
+        }
+    }
+
+    pub fn mark_deferred_frame(&self) {
+        if let Some(root) = &self.props().deferred_frame {
+            root.mark();
+        }
+    }
+
+    pub fn deferred_frame_sync_serial(&self) -> Option<u64> {
+        self.props().deferred_frame.as_ref()?.last_sync()
     }
 
     /// Publishes a loaded scene root's detached pose and socket transforms before
