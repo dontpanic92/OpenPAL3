@@ -573,7 +573,7 @@ fn load_clump(
                     "{PAL4_EFT_HOOK_TAG}{clump_index}:{atomic_index}:{name}"
                 ));
                 #[cfg(feature = "pal4")]
-                if name == "hook_effect" {
+                if name.starts_with("hook_effect") {
                     use crate::openpal4::hef_geometry::{
                         HEF_BONE_TAG, HefHookGeometry, HefHookSkin, Pal4HefHookGeometry,
                     };

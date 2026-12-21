@@ -15081,7 +15081,7 @@ The explicit spawn-list branch (`0x646951..0x646a5e`) belongs to the
 model-hook `.hef` loader, not the standard `.eft` reader. Group
 registration `0x6306a0` reaches `0x6305e0`, which first tries a model-hook
 emitter (`0x63a330`, `0x63a410`, `0x6443e0`) and then a strip (`0x63ba40`,
-strip reader `0x63bb68`). The former looks for `hook_effect` on the model
+strip reader `0x63bb68`). The former looks for the `hook_effect` prefix on the model
 and accepts `Hook_Tag` zero, including an absent tag; the latter accepts
 exactly one. Running both native tag branches with property access
 substituted confirmed missing, negative, zero, one, and two.
@@ -15178,7 +15178,9 @@ without parenting the root. HEF strips (`Hook_Tag=1`) bind A/B and
 optionally C/D (`0x648860`, `0x63bd80..0x63be06`), ignoring the EFT
 repeat argument. Field DFFs resolve each endpoint from the geometry's
 atomic name via the `0x662f60` path, not from a similarly named frame.
-The comparator at `0x406260` requires matching bytes and length.
+The callback at `0x663072..0x66312a` trims the candidate to the query
+length before the byte comparator. Both builds accept `hook_effectShape`
+and `hook_effect`, but reject a shorter name or a capitalization change.
 Field fixtures exercise tagged atomics on differently named frames
 and reject name-only frames. While the field HEF handle is live, both
 native ribbon wrappers (`0x63be80`, `0x63bec0`) check registration flags,
@@ -15192,7 +15194,12 @@ registration on the deadline (`0x630d3c..0x630d6c`). Yaobow plays and
 retires these ribbons through the same mesh path as weapon trails.
 
 Yaobow also plays point and PTank HEFs on static and skinned
-`hook_effect` atomics. It retains the ordered morph-target vertices
+`hook_effect` atomics. A scan of 1,724 packed DFF entries across all
+85 local CPKs found 62 candidates by literal search. The shipped
+`JQ02` prop in `palobject.cpk` has a `hook_effectShape` geometry with
+138 vertices; the lifecycle fixture loads it through the field DFF
+loader and plays both a point and a PTank HEF. This is a controlled
+pairing, not a confirmed stock script call. The loader retains the ordered morph-target vertices
 before material splitting and reads skinned influences in the original
 HAnim index space, using the scene-published bone world frames rather than
 the renderer's normalized skinning output. It refreshes the world-space

@@ -5743,7 +5743,7 @@ type EftHookOrder = (usize, Reverse<usize>);
 pub(in crate::openpal4) fn find_hef_particle_hook(
     model: &ComRc<IEntity>,
 ) -> Option<ComRc<IEntity>> {
-    find_eft_atomic_hook(model, &|name| name == "hook_effect").map(|(_, entity)| entity)
+    find_eft_atomic_hook(model, &|name| name.starts_with("hook_effect")).map(|(_, entity)| entity)
 }
 
 fn find_eft_atomic_hook(
@@ -5792,7 +5792,7 @@ pub(in crate::openpal4) fn weapon_blade_pairs(
 ) -> Vec<WeaponBladeSockets> {
     let socket = |model: &ComRc<IEntity>, bind: &str| {
         if model.has_tag(PAL4_EFT_HOOK_MODEL_TAG) {
-            find_eft_atomic_hook(model, &|name| name == bind).map(|(_, entity)| entity)
+            find_eft_atomic_hook(model, &|name| name.starts_with(bind)).map(|(_, entity)| entity)
         } else {
             find_named_child(model, bind)
         }

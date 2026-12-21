@@ -4887,7 +4887,7 @@ mod tests {
         .enumerate()
         {
             let socket = CoreEntity::create(format!("blade-frame-{index}"), true);
-            socket.add_tag(&format!("{PAL4_EFT_HOOK_TAG}0:{index}:{hook}"));
+            socket.add_tag(&format!("{PAL4_EFT_HOOK_TAG}0:{index}:{hook}Shape"));
             socket.set_position(x, 0., 0.);
             owner.attach(socket);
         }
@@ -4928,7 +4928,7 @@ mod tests {
 
     #[test]
     #[cfg(not(vita))]
-    #[ignore = "requires extracted original HEF assets; set PAL4_ASSET_ROOT"]
+    #[ignore = "requires original HEF assets and palobject.cpk; set PAL4_ASSET_ROOT"]
     fn field_object_hef_particle_replacement_and_stop_are_owner_scoped() {
         for is_point in [false, true] {
             check_field_object_hef_particle_lifecycle(is_point);
@@ -4937,10 +4937,7 @@ mod tests {
 
     #[cfg(not(vita))]
     fn check_field_object_hef_particle_lifecycle(is_point: bool) {
-        use super::super::{
-            hef_geometry::{HefHookGeometry, Pal4HefHookGeometry},
-            object_blend::tests::eft_fixture_loader,
-        };
+        use super::super::object_blend::tests::eft_fixture_loader;
 
         let gamedata =
             std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
@@ -4950,6 +4947,10 @@ mod tests {
                 .mount(
                     "/gamedata/effect",
                     packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
+                )
+                .mount(
+                    "/gamedata/PALObject",
+                    packfs::cpk::CpkFs::new(gamedata.join("palobject.cpk")).unwrap(),
                 )
                 .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&directory)),
         );
@@ -4979,17 +4980,9 @@ mod tests {
         let life = spec.prt_life + spec.prt_life_bias;
         let scene = Pal4Scene::new_empty();
         for name in ["first", "other"] {
-            let owner = CoreEntity::create(name.into(), true);
-            let hook = CoreEntity::create("model geometry".into(), true);
-            hook.add_tag("pal4_eft_hook:0:0:hook_effect");
-            Pal4HefHookGeometry::set(
-                &hook,
-                Some(HefHookGeometry {
-                    positions: Box::new([Vec3::new(1., 2., 3.)]),
-                    skin: None,
-                }),
-            );
-            owner.attach(hook);
+            let owner = loader
+                .load_object(name, "gamedata/PALObject/JQ02/", "JQ02")
+                .expect("shipped field object with a hook_effectShape atomic");
             add_test_object(&scene, owner, Mat44::new_identity());
         }
         scene.scene.load();
