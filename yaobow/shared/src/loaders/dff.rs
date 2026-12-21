@@ -356,6 +356,7 @@ fn create_dff_entity(
             config,
             clump_index,
             hooks,
+            chunks.len() == 1,
         );
     }
 
@@ -398,6 +399,38 @@ fn frame_attachment(parent: i32, index: usize) -> FrameAttachment {
     }
 }
 
+fn deferred_atomic_ordinals(chunk: &Clump) -> Option<Vec<u32>> {
+    let parents = &chunk.frames;
+    if parents.first()?.parent >= 0 {
+        return None;
+    }
+    let mut children = vec![Vec::new(); parents.len()];
+    let mut objects = vec![Vec::new(); parents.len()];
+    for (i, frame) in parents.iter().enumerate().skip(1) {
+        let FrameAttachment::Child(parent) = frame_attachment(frame.parent, i) else {
+            return None;
+        };
+        children.get_mut(parent)?.push(i);
+    }
+    for (i, atomic) in chunk.atomics.iter().enumerate() {
+        objects.get_mut(atomic.frame as usize)?.push(i);
+    }
+    let mut ordinals = vec![0; chunk.atomics.len()];
+    let mut stack = vec![0];
+    let (mut frames_seen, mut next) = (0, 0);
+    while let Some(frame) = stack.pop() {
+        frames_seen += 1;
+        for &atomic in objects[frame].iter().rev() {
+            ordinals[atomic] = next;
+            next += 1;
+        }
+        // The native frame loader prepends children. Pushing forward
+        // stream order onto the stack visits the newest child first.
+        stack.extend(children[frame].iter().copied());
+    }
+    (frames_seen == parents.len()).then_some(ordinals)
+}
+
 pub(crate) struct SkinnedMeshInfo {
     armature: ComRc<IArmatureComponent>,
     keep_atomic: bool,
@@ -421,7 +454,13 @@ fn load_clump(
     config: &DffLoaderConfig,
     clump_index: usize,
     hooks: DffHooks,
+    single_clump: bool,
 ) {
+    let atomic_ordinals = if hooks.uses_eft_bin_mesh() && single_clump {
+        deferred_atomic_ordinals(chunk)
+    } else {
+        None
+    };
     let mut root_bone = None;
     let mut root_bone_frame_idx: Option<usize> = None;
     let mut bone_id_map: HashMap<u32, ComRc<IEntity>> = HashMap::new();
@@ -622,13 +661,15 @@ fn load_clump(
     // already expressed in `root_bone`'s parent space (the clump root). Attach
     // skinned atomics there rather than under `entities[atomic.frame].0` so
     // non-root `atomic.frame` transforms are not applied a second time.
-    let skin_root_entity = root_bone_frame_idx
-        .and_then(
+    let skin_root_frame =
+        root_bone_frame_idx.and_then(
             |idx| match frame_attachment(chunk.frames[idx].parent, idx) {
-                FrameAttachment::Child(parent_id) => Some(entities[parent_id].0.clone()),
+                FrameAttachment::Child(parent_id) => Some(parent_id),
                 _ => None,
             },
-        )
+        );
+    let skin_root_entity = skin_root_frame
+        .map(|idx| entities[idx].0.clone())
         .unwrap_or_else(|| parent.clone());
 
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
@@ -761,7 +802,8 @@ fn load_clump(
         if !is_skinned && !atomic.contains_right_to_render() && is_prt_socket_box(frame, geometry) {
             continue;
         }
-        let entity = if is_skinned && hanim_bone.is_some() {
+        let skinned_draw = is_skinned && hanim_bone.is_some();
+        let entity = if skinned_draw {
             skin_root_entity.clone()
         } else {
             entities[atomic.frame as usize].0.clone()
@@ -826,11 +868,22 @@ fn load_clump(
             }
         }
 
+        // The atomic sphere must use the streamed attachment's world
+        // transform, not a synthetic skin root or a camera-facing matrix.
+        let ordinal = (!billboard
+            && (!skinned_draw || skin_root_frame == Some(atomic.frame as usize)))
+        .then(|| {
+            atomic_ordinals
+                .as_ref()
+                .map(|ordinals| ordinals[atomic_index])
+        })
+        .flatten();
         create_geometry(
             entity.clone(),
             component_factory,
             geometry,
             hooks.uses_eft_bin_mesh(),
+            ordinal,
             hanim_bone.as_ref(),
             armature.clone(),
             vfs,
@@ -1202,6 +1255,7 @@ fn create_geometry(
     component_factory: &Rc<dyn ComponentFactory>,
     geometry: &fileformats::rwbs::geometry::Geometry,
     use_eft_bin_mesh: bool,
+    atomic_ordinal: Option<u32>,
     hanim_bone: Option<&HAnimBone>,
     armature: Option<ComRc<IArmatureComponent>>,
     vfs: &MiniFs,
@@ -1369,6 +1423,9 @@ fn create_geometry(
         .flags
         .contains(fileformats::rwbs::FormatFlag::LIGHT);
     let children_before = entity.children().len();
+    let is_rigid = skin_info.is_none();
+    let replaces_atomic =
+        use_eft_bin_mesh && entity.get_component(IStaticMeshComponent::uuid()).is_some();
     create_geometry_internal(
         entity.clone(),
         component_factory,
@@ -1411,11 +1468,16 @@ fn create_geometry(
         ],
         radius: target.radius,
     };
-    if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+    if is_rigid && let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
         let mesh = component.inner::<StaticMeshComponent>();
         mesh.set_model_sphere(sphere);
         if let Some(prelight) = geometry.prelit.as_deref() {
             mesh.set_collision_prelight(prelight);
+        }
+        if use_eft_bin_mesh {
+            entity
+                .inner::<CoreEntity>()
+                .set_deferred_atomic_ordinal(atomic_ordinal.filter(|_| !replaces_atomic));
         }
     }
     for child in entity.children().into_iter().skip(children_before) {
@@ -1423,6 +1485,11 @@ fn create_geometry(
             component
                 .inner::<SkinnedMeshComponent>()
                 .set_model_sphere(sphere);
+            if use_eft_bin_mesh {
+                child
+                    .inner::<CoreEntity>()
+                    .set_deferred_atomic_ordinal(atomic_ordinal);
+            }
         }
     }
 }
@@ -3353,6 +3420,7 @@ mod lightmap_cache_key_tests {
                 &factory,
                 &geometry,
                 false,
+                None,
                 None,
                 None,
                 &vfs,

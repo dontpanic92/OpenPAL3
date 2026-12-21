@@ -16604,6 +16604,61 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original hd, hd2, and hudie models; set PAL4_ASSET_ROOT"]
+    fn eft_deferred_draws_keep_streamed_atomic_callback_ordinals() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        fn collect(entity: &ComRc<IEntity>, keys: &mut Vec<(u64, u32)>) {
+            if entity.get_component(IStaticMeshComponent::uuid()).is_some()
+                || entity
+                    .get_component(ISkinnedMeshComponent::uuid())
+                    .is_some()
+            {
+                keys.push(
+                    entity
+                        .inner::<CoreEntity>()
+                        .deferred_atomic_sync_key()
+                        .unwrap(),
+                );
+            }
+            for child in entity.children() {
+                collect(&child, keys);
+            }
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let core = scene.inner::<CoreScene>();
+        let mut player = EftCombatPlayer::new();
+        let models = [
+            (r"HY\hd\hd", 17),
+            (r"HY\hd2\hd2", 16),
+            (r"HY\hudie\hudie", 8),
+        ];
+        let entities = models.map(|(path, _)| {
+            player
+                .acquire_clump(path, &scene, &loader, false)
+                .unwrap()
+                .0
+        });
+        for entity in &entities {
+            mark_clump_frame(Some(entity));
+        }
+        core.sync_deferred_frames();
+        for (i, ((_, count), entity)) in models.iter().zip(&entities).enumerate() {
+            let mut keys = Vec::new();
+            collect(entity, &mut keys);
+            let expected: Vec<_> = (0..*count).rev().map(|rank| (3 - i as u64, rank)).collect();
+            assert_eq!(keys, expected);
+        }
+    }
+
+    #[test]
     #[ignore = "requires original H_068.eft and OQ18.dff; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_morph_track_does_not_change_culling_sphere() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;

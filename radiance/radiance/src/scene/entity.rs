@@ -9,7 +9,7 @@ use crate::math::{Mat44, Transform, Vec3};
 use crate::rendering::RenderingComponent;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::mutation::{ComponentBag, MutationQueue};
 
@@ -41,6 +41,12 @@ pub struct CoreEntityProps {
 
     rendering_component: Option<Rc<RenderingComponent>>,
     deferred_frame: Option<Rc<super::deferred_frame::DeferredFrame>>,
+    deferred_atomic: Option<Box<DeferredAtomicAttachment>>,
+}
+
+struct DeferredAtomicAttachment {
+    ordinal: u32,
+    frame: Weak<super::deferred_frame::DeferredFrame>,
 }
 
 ComObject_Entity!(super::CoreEntity);
@@ -72,6 +78,7 @@ impl CoreEntity {
 
                 rendering_component: None,
                 deferred_frame: None,
+                deferred_atomic: None,
             }),
         }
     }
@@ -264,13 +271,44 @@ impl CoreEntity {
         queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
     ) {
         let mut props = self.props_mut();
-        if !props
+        if props
             .deferred_frame
             .as_ref()
             .is_some_and(|root| root.tracks(queue))
         {
-            props.deferred_frame = Some(queue.track());
+            return;
         }
+        let root = queue.track();
+        props.deferred_frame = Some(root.clone());
+        drop(props);
+        self.bind_deferred_atomics(&root);
+    }
+
+    fn bind_deferred_atomics(&self, root: &Rc<super::deferred_frame::DeferredFrame>) {
+        let mut props = self.props_mut();
+        if let Some(attachment) = &mut props.deferred_atomic {
+            attachment.frame = Rc::downgrade(root);
+        }
+        for child in &props.children {
+            child.inner::<CoreEntity>().bind_deferred_atomics(root);
+        }
+    }
+
+    /// Record the native frame-object callback ordinal from the DFF stream.
+    pub fn set_deferred_atomic_ordinal(&self, ordinal: Option<u32>) {
+        self.props_mut().deferred_atomic = ordinal.map(|ordinal| {
+            Box::new(DeferredAtomicAttachment {
+                ordinal,
+                frame: Weak::new(),
+            })
+        });
+    }
+
+    /// Atomic sync order is the scene's root drain order, then frame callback order.
+    pub fn deferred_atomic_sync_key(&self) -> Option<(u64, u32)> {
+        let props = self.props();
+        let attachment = props.deferred_atomic.as_ref()?;
+        Some((attachment.frame.upgrade()?.last_sync()?, attachment.ordinal))
     }
 
     pub fn mark_deferred_frame(&self) {
