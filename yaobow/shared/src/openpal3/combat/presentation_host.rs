@@ -2673,7 +2673,9 @@ impl BattlePresentationHost {
                     .activate_five_wheel_petal(source, slot)
                 {
                     let element = self.commands.battle().five_lineup_element();
-                    self.trigger_five_lineup_forbid_presentation(source, element, self.time);
+                    self.show_five_lineup_forbid_banner(source, element, self.time);
+                    self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
+                    self.enemy_lineup_pulse = Some(FiveLineupPulse::show(2.0));
                 }
             }
             BattleUiCommand::FiveWheelTransform { source } => {
@@ -3107,9 +3109,8 @@ impl BattlePresentationHost {
         self.action_banners = active_banners;
     }
 
-    /// Native PAL3A `CCBStage::ProcShowForbidName` (`0x4ef20d`, `1.8s` at `0x55e76c`) +
-    /// `ProcShowFiveLineup` (`0x4ee3d5`, `2.0s` at `0x5586fc`).
-    fn trigger_five_lineup_forbid_presentation(&mut self, source: usize, element: u8, now: f32) {
+    /// Native PAL3A `CCBStage::ProcShowForbidName` (`0x4ef20d`, `1.8s` at `0x55e76c`).
+    fn show_five_lineup_forbid_banner(&mut self, source: usize, element: u8, now: f32) {
         let Some(elem_idx) = element.checked_sub(1).map(usize::from).filter(|&i| i < 5) else {
             return;
         };
@@ -3119,8 +3120,6 @@ impl BattlePresentationHost {
             self.forbid_labels.1[elem_idx].clone()
         };
         self.show_action_banner(source, label, now, 1.8, true, false);
-        self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
-        self.enemy_lineup_pulse = Some(FiveLineupPulse::show(2.0));
     }
 
     fn show_action_banner(
@@ -3304,7 +3303,14 @@ impl BattlePresentationHost {
                     }
                 };
                 if let Some(element) = forbid_element {
-                    self.trigger_five_lineup_forbid_presentation(source, element, now);
+                    self.show_five_lineup_forbid_banner(source, element, now);
+                    // PAL3A 0x509046 chooses one ground array by caster slot.
+                    let pulse = if source < 5 {
+                        &mut self.party_lineup_pulse
+                    } else {
+                        &mut self.enemy_lineup_pulse
+                    };
+                    *pulse = Some(FiveLineupPulse::show(2.0));
                 }
                 self.casts[source] = Some(cast);
                 self.queued[source] = None;

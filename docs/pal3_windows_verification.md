@@ -250,6 +250,10 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 
     The scalar is covered by CPU regressions but is not wired into the live melee scheduler: applying its snap or completion would change movement or timing, and applying opacity alone would visibly fade an actor that still walks. The retail fallback pose and Windows model/attachment compositing remain unverified. The existing approach and return bursts, PAL3 behavior, and renderer are unchanged.
 
+46. **PAL3A field-spell ground arrays:** The ordinary field-spell callback (`0x508fa8`) branches on the caster slot at `0x509046`. Isolated execution for slots 0, 4, 5 and 10 registered exactly one ground-array callback per cast, with zero delay and a two-second duration: `0x4ee3d5` for the party, `0x4ee4f4` for enemies. These submit separate native draw commands (`0x4d36fc` and `0x4d3795`, types 5 and 6). The ground pulse is separate from the linked spell effect and forbid-name banner.
+
+    The host had started both pulses for each ordinary field spell. It now starts only the caster-side pulse at the existing dispatch point. Shipped `B05` (role `705`) carries spell `266` with linked effect `104`; the regression verifies that the enemy's shipped `fivelineup.tga` quad becomes visible and expires after two seconds, the two party quads remain hidden, and the enemy-owned field still takes effect. Wheel commands, linked effects, banners, cast timing, and PAL3 are unchanged. This verifies routing and CPU visibility, not native scheduler timing or Windows blending.
+
 ### SwitchRS factory audit
 
 These are factory selectors, not a list of direct opcode 102 callers. A recognized native selector can be reached through a dedicated opcode or the retail UI without having a direct shipped `SwitchRS` call.

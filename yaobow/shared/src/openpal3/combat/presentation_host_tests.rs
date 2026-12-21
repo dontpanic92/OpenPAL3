@@ -10699,6 +10699,125 @@ fn shipped_pal3a_wang_pengxu_activation_pulse_and_revert_artwork() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_enemy_field_spell_pulses_only_enemy_lineup() {
+    use super::super::{arena::ArenaConfig, battle::PhysicalActor};
+    use crate::openpal3::states::stats::{Attributes, Resources};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let role = data.combat_role(705).unwrap();
+    let profile = EnemyAiProfile::from_role(role);
+    let spell = 266;
+    assert!(profile.spells.contains(&spell));
+    assert_eq!(
+        assets.combat_effect_links().get(spell).unwrap().stages[0].effect_id,
+        104
+    );
+    let mut actors = std::array::from_fn(|_| None);
+    let mut formation = [None; ACTOR_SLOTS];
+    for (slot, role_id) in [(0, 101), (5, role.id)] {
+        let mut actor = PhysicalActor::new(
+            30,
+            Attributes {
+                hp: 1000,
+                mp: 1000,
+                speed: 20,
+                ..Default::default()
+            },
+            Resources {
+                hp: 1000,
+                mp: 1000,
+                ..Default::default()
+            },
+        );
+        actor.role_id = Some(role_id);
+        actor.formation = 1;
+        actors[slot] = Some(actor);
+        formation[slot] = Some(1);
+    }
+    let config = ArenaConfig::load(&assets).unwrap();
+    let (mut arena, entry) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "q01", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    for (slot, model) in [(0, "101"), (5, role.model.as_str())] {
+        arena
+            .add_actor(
+                slot,
+                assets.load_role(model, "z1", model.into(), true).unwrap(),
+            )
+            .unwrap();
+    }
+    let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut host = BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap();
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+    host.enable_trial_casting(&assets).unwrap();
+    for _ in 0..180 {
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        if host.entry_finished() {
+            break;
+        }
+    }
+    assert!(host.entry_finished());
+    host.advance_five_lineup_pulses(FiveLineupPulse::BATTLE_ENTRY_DURATION);
+    let party = host.arena.five_lineup_quads().map(Option::unwrap);
+    let enemy = host.arena.enemy_five_lineup_quad().unwrap();
+    assert!(party.iter().all(|quad| !quad.visible()) && !enemy.visible());
+
+    let mut targets = [false; ACTOR_SLOTS];
+    targets[0] = true;
+    let cast = host
+        .commands
+        .queue_enemy_spell(5, &profile, spell, SpellTargets::Group(targets), &data)
+        .unwrap();
+    host.queued[5] = Some(cast);
+    let mut began = None;
+    let mut saw_enemy = false;
+    let mut expired = false;
+    for _ in 0..480 {
+        host.arena.scene.update(1. / 60.);
+        host.advance(1. / 60.).unwrap();
+        assert!(host.blocked().is_none(), "{:?}", host.blocked());
+        assert!(
+            party.iter().all(|quad| !quad.visible()),
+            "enemy spell pulsed the party array"
+        );
+        if host.enemy_lineup_pulse.is_some() {
+            assert!(!expired, "enemy pulse restarted");
+            began.get_or_insert(host.time);
+            saw_enemy |= enemy.visible();
+        } else if let Some(began) = began.take() {
+            assert!((host.time - began - 2.).abs() <= 1. / 60. + 0.0001);
+            assert!(!enemy.visible());
+            expired = true;
+        }
+        if expired && host.commands.battle().five_lineup_owner() == 2 {
+            break;
+        }
+    }
+    assert!(saw_enemy, "the shipped enemy ring must become visible");
+    assert!(expired && host.enemy_lineup_pulse.is_none());
+    assert_eq!(host.commands.battle().five_lineup_owner(), 2);
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
     use super::super::{arena::ArenaConfig, battle::PhysicalActor};
     use crate::openpal3::states::stats::{Attributes, Resources};
