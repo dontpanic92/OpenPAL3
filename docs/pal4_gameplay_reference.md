@@ -14214,6 +14214,19 @@ This reconstructs the shot pose independently of the live cutscene;
 the fixture still does not establish which effects are active at that
 cut, the live projection, or intervening frame writes.
 
+The same block also has 15 initially active, looping `H_069` GOBs.
+Their root `mx` shows the `HY/OQ19/OQ19` Clump at local `(0.7,53,0)`,
+independently of the nested task group. Adding those placements to the
+same native field queue increased shot `001`'s tied candidates from 352
+to 366, but its final 51 entries were unchanged: none of the new spheres
+passed that view. In three injected perspective views, the two effects
+respectively queued `94/14`, `64/28`, and `48/14` atomics. Both builds
+agreed on their combined enqueue and draw order. Sequential same-value
+root writes in those views did not reverse any pair drawn from different
+effects. This compares two stock deferred contributors with reconstructed
+frames and the native admission, not a live mix of scene meshes,
+billboards, particles, or original GOB update timings.
+
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
 `T06`, leaves `EFFECT` empty, and sets `TARGET_EF=H_TM06.2` and
