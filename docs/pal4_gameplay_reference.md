@@ -13724,9 +13724,14 @@ and rejected spheres strictly outside.
 Yaobow now uses the DFF atomic sphere for visibility of deferred Clump
 draws instead of each material subset's AABB. Like the native sphere
 getter (`0x006b5a80`), it transforms the center and scales the radius
-by the longest world basis axis. This uses the engine's floating-point
-square root and the loaded DFF sphere; it does not reproduce the
-native square-root table rounding or its optional morph-sphere update.
+by the longest world basis axis. For positive normal squared lengths
+that round to a finite value, adding `0x800` to the input's float
+bits and clearing the low 12 bits before taking the square root
+reproduces the native table (`0x006943e0`). Emulation in both dumps
+matched the rounded-input result on 4,113 samples including exponent
+rollovers. The frustum regression checks tangency and the next float
+outside it for scales that round in either direction. Yaobow uses
+the loaded DFF sphere and does not apply the optional morph update.
 The unpacked corpus has 724 atomics across 51 Clump DFFs, all with
 Ordinary meshes keep their AABB culling. Yaobow does not reconstruct the
 original sector ties, and the instruction probes do not identify their

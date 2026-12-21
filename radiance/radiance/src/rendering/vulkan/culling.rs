@@ -99,6 +99,18 @@ fn world_atomic_sphere(world: &Mat44, local: BoundingSphere) -> BoundingSphere {
     let scale_sq = (0..3)
         .map(|axis| m[0][axis].powi(2) + m[1][axis].powi(2) + m[2][axis].powi(2))
         .fold(0.0, f32::max);
+    // The RenderWare sqrt table first rounds a normal input to the nearest
+    // float with its low 12 mantissa bits clear, rounding ties up.
+    let scale_sq = if scale_sq.is_normal() {
+        let rounded = f32::from_bits((scale_sq.to_bits() + 0x800) & !0xfff);
+        if rounded.is_finite() {
+            rounded
+        } else {
+            scale_sq
+        }
+    } else {
+        scale_sq
+    };
     BoundingSphere {
         center: world_point(world, local.center),
         radius: local.radius * scale_sq.sqrt(),
@@ -646,6 +658,32 @@ mod tests {
             world_atomic_sphere(&world, local),
             &frustum
         ));
+    }
+
+    #[test]
+    fn clump_atomic_sphere_uses_renderware_scale_at_the_frustum_edge() {
+        let local = BoundingSphere {
+            center: [0.0; 3],
+            radius: 1.0,
+        };
+        let frustum = Frustum {
+            planes: [[-1.0, 0.0, 0.0, 0.0]; 6],
+        };
+        for (axis_scale, native_radius_bits) in [(1.05, 0x3f866702), (1.1, 0x3f8ccc38)] {
+            let mut world = Mat44::new_identity();
+            world[1][1] = axis_scale;
+            world[0][3] = f32::from_bits(native_radius_bits);
+            assert!(atomic_sphere_visible(
+                world_atomic_sphere(&world, local),
+                &frustum
+            ));
+
+            world[0][3] = f32::from_bits(native_radius_bits + 1);
+            assert!(!atomic_sphere_visible(
+                world_atomic_sphere(&world, local),
+                &frustum
+            ));
+        }
     }
 
     #[test]
