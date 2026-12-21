@@ -7314,6 +7314,14 @@ and wait semantics across all three PAL4 animation lifecycles:
   completes the sync wait on hold); `play_times == 0` (or `< -1`) loops
   indefinitely. The 4th `bool` parameter (`sync`) blocks script execution until
   completion when nonzero on finite or `-1` actions.
+  In a `101/C02` instruction probe in both originals, a one-cycle action
+  (automatic rewind disabled by the script setup) stayed at the endpoint,
+  while a two-cycle action rewound on each cycle, including the last.
+  Equality and overshoot both raised model completion. The task poll that
+  counted the final cycle did not signal completion; the next poll requested
+  `C01`, tried `Z01` if that failed, then signaled completion. The probe
+  substitutes the action-selection callback, so it establishes the ordering
+  and fallback names, not the resulting pose or live frame scheduling.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and
