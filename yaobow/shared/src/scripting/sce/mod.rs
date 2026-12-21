@@ -1244,12 +1244,8 @@ impl SceState {
         let Some(map) = self.world_map.as_mut() else {
             return Err("PAL3 world map is not open".into());
         };
-        let flags = (0..38)
-            .map(|id| self.global_state.persistent_state().big_map_flag(id))
-            .collect::<Vec<_>>();
-        map.choose(selection, |id| {
-            flags.get(id as usize).copied().unwrap_or(false)
-        })
+        let state = self.global_state.persistent_state();
+        map.choose(selection, |id| state.big_map_option(id))
     }
 
     pub(crate) fn update_world_map(&mut self) {
@@ -1257,12 +1253,11 @@ impl SceState {
             return;
         };
         map.render_artwork(&self.ui, &self.asset_mgr);
-        let flags = (0..38)
-            .map(|id| self.global_state.persistent_state().big_map_flag(id))
-            .collect::<Vec<_>>();
-        let Some(choice) = map.advance(self.ui.ui(), |id| {
-            flags.get(id as usize).copied().unwrap_or(false)
-        }) else {
+        let choice = {
+            let state = self.global_state.persistent_state();
+            map.advance(self.ui.ui(), |id| state.big_map_option(id))
+        };
+        let Some(choice) = choice else {
             return;
         };
         match choice {

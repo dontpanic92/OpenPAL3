@@ -20,6 +20,24 @@ struct Destination {
     name: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Hidden,
+    ViewOnly,
+    Travel,
+}
+
+impl Access {
+    fn from_option(option: Option<i32>) -> Self {
+        // PAL3 0x4499a0 and PAL3A 0x44ec73 set visibility and travel separately.
+        match option {
+            Some(1) => Self::ViewOnly,
+            Some(2) => Self::Travel,
+            _ => Self::Hidden,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Element {
     rect: [i32; 4],
@@ -316,8 +334,9 @@ pub(super) struct WorldMapState {
 impl WorldMapState {
     pub(super) fn new(sce: SceFile, game: GameType) -> Self {
         let mut destinations = Vec::new();
+        let routes = 100..100 + elements(game).len() as u32;
         for header in &sce.proc_headers {
-            if !(100..=137).contains(&header.id) {
+            if !routes.contains(&header.id) {
                 continue;
             }
             if !sce
@@ -431,7 +450,7 @@ impl WorldMapState {
     pub(super) fn choose(
         &mut self,
         selection: &str,
-        enabled: impl Fn(i32) -> bool,
+        option: impl Fn(i32) -> Option<i32>,
     ) -> Result<(), String> {
         if selection.eq_ignore_ascii_case("cancel") || selection.eq_ignore_ascii_case("exit") {
             self.pending = Some(WorldMapChoice::Cancel);
@@ -445,7 +464,7 @@ impl WorldMapState {
         let Some(destination) = destination else {
             return Err(format!("unknown PAL3 world-map destination {selection}"));
         };
-        if !enabled(destination.id) {
+        if Access::from_option(option(destination.id)) != Access::Travel {
             return Err(format!(
                 "PAL3 world-map destination {selection} is not enabled"
             ));
@@ -454,12 +473,26 @@ impl WorldMapState {
         Ok(())
     }
 
+    fn take_pending(&mut self, option: &impl Fn(i32) -> Option<i32>) -> Option<WorldMapChoice> {
+        let choice = self.pending.take()?;
+        if let WorldMapChoice::Destination(proc) = choice
+            && !self.destinations.iter().any(|destination| {
+                destination.proc == proc
+                    && Access::from_option(option(destination.id)) == Access::Travel
+            })
+        {
+            log::warn!("PAL3-family world-map destination {proc} is no longer enabled");
+            return None;
+        }
+        Some(choice)
+    }
+
     pub(super) fn advance(
         &mut self,
         ui: &Ui,
-        enabled: impl Fn(i32) -> bool,
+        option: impl Fn(i32) -> Option<i32>,
     ) -> Option<WorldMapChoice> {
-        if let Some(choice) = self.pending.take() {
+        if let Some(choice) = self.take_pending(&option) {
             return Some(choice);
         }
         let mut choice = None;
@@ -482,7 +515,7 @@ impl WorldMapState {
                     [sprite.width() as f32, sprite.height() as f32],
                     mouse,
                 )
-                && enabled(id)
+                && Access::from_option(option(id)) == Access::Travel
                 && let Some(destination) = self
                     .destinations
                     .iter()
@@ -497,14 +530,19 @@ impl WorldMapState {
             .build(|| {
                 let mut available = false;
                 for destination in &self.destinations {
-                    if enabled(destination.id) {
-                        available = true;
-                        if ui.button(format!(
-                            "{}##world-map-{}",
-                            destination.name, destination.id
-                        )) {
-                            choice = Some(WorldMapChoice::Destination(destination.proc));
-                        }
+                    let access = Access::from_option(option(destination.id));
+                    if access == Access::Hidden {
+                        continue;
+                    }
+                    let can_travel = access == Access::Travel;
+                    available |= can_travel;
+                    let _disabled = ui.begin_disabled(!can_travel);
+                    if ui.button(format!(
+                        "{}##world-map-{}",
+                        destination.name, destination.id
+                    )) && can_travel
+                    {
+                        choice = Some(WorldMapChoice::Destination(destination.proc));
                     }
                 }
                 if !available {
@@ -593,14 +631,14 @@ mod tests {
     fn world_map_filters_empty_native_procs_and_accepts_id_name_or_cancel() {
         let mut map = WorldMapState::new(file(), GameType::PAL3);
         assert_eq!(map.destinations.len(), 2);
-        assert!(map.choose("101", |_| true).is_err());
-        assert!(map.choose("2", |_| false).is_err());
-        assert!(map.choose("蜀山", |id| id == 2).is_ok());
-        assert_eq!(map.pending, Some(WorldMapChoice::Destination(102)));
-        assert!(map.choose("100", |_| true).is_ok());
+        assert!(map.choose("101", |_| Some(2)).is_err());
+        assert!(map.choose("2", |_| Some(0)).is_err());
+        assert!(map.choose("蜀山", |id| (id == 2).then_some(2)).is_ok());
+        assert_eq!(map.take_pending(&|_| Some(1)), None);
+        assert!(map.choose("100", |_| Some(2)).is_ok());
         assert_eq!(map.pending, Some(WorldMapChoice::Destination(100)));
-        assert!(map.choose("cancel", |_| false).is_ok());
-        assert_eq!(map.pending, Some(WorldMapChoice::Cancel));
+        assert!(map.choose("cancel", |_| None).is_ok());
+        assert_eq!(map.take_pending(&|_| None), Some(WorldMapChoice::Cancel));
     }
 
     #[test]
@@ -686,14 +724,16 @@ mod tests {
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_world_map_scripts_supply_native_destination_procedures() {
-        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
-        for (variable, game, count, id, name, dimensions) in [
+        use crate::openpal3::{
+            loaders::sce_loader::sce_load_from_file, states::persistent_state::PersistentState,
+        };
+        for (variable, game, count, proc, point, dimensions) in [
             (
                 "PAL3_ASSET_PATH",
                 GameType::PAL3,
                 38,
                 131,
-                "唐家堡",
+                [650., 530.],
                 (1536, 1024),
             ),
             (
@@ -701,7 +741,7 @@ mod tests {
                 GameType::PAL3A,
                 11,
                 100,
-                "唐家堡",
+                [380., 510.],
                 (1024, 1024),
             ),
         ] {
@@ -709,8 +749,30 @@ mod tests {
             let sce = sce_load_from_file(&vfs, "/basedata/basedata/ui/bigmap/bigmap.sce");
             let mut map = WorldMapState::new(sce, game);
             assert_eq!(map.destinations.len(), count);
-            assert!(map.choose(name, |_| true).is_ok());
-            assert_eq!(map.pending, Some(WorldMapChoice::Destination(id)));
+            let canvas = [dimensions.0 as f32, dimensions.1 as f32];
+            let id = hit_element(game, [0., 0., canvas[0], canvas[1]], canvas, point).unwrap();
+            assert_eq!(id + 100, proc as i32);
+            let mut state = PersistentState::new(game.config_key().into());
+            for selection in [id.to_string(), proc.to_string(), "唐家堡".into()] {
+                for option in [0, 1, 2] {
+                    assert!(state.set_big_map_element(game, id, option));
+                    let current = |element| state.big_map_option(element);
+                    assert_eq!(map.choose(&selection, current).is_ok(), option == 2);
+                    assert_eq!(
+                        map.take_pending(&current),
+                        (option == 2).then_some(WorldMapChoice::Destination(proc))
+                    );
+                }
+            }
+            if game == GameType::PAL3A {
+                for unavailable in [103, 106, 109, 112, 115] {
+                    assert!(state.set_big_map_element(game, unavailable - 100, 2));
+                    assert!(
+                        map.choose(&unavailable.to_string(), |id| state.big_map_option(id))
+                            .is_err()
+                    );
+                }
+            }
             assert_eq!(load_artwork(&vfs, game).unwrap().dimensions(), dimensions);
             for (index, element) in elements(game).iter().enumerate() {
                 if game == GameType::PAL3A && index == 3 {

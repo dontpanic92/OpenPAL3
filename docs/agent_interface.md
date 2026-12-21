@@ -717,16 +717,19 @@ selects the native hidden Sword subpage when allowed. Native `wa002` plays on
 rejection and `wa001` on acceptance. The native notices are `Lang373`
 (`迷宫中不可使用`) in scene mode 2 and `Lang108` (`不可使用`) in Q14;
 downstream progression is Tab; the native action index 11 maps to `0x09`.
-`SetBigMapElement` (125) now stores each world-map option and sets its runtime
-flag for every nonzero value in both titles. PAL3 has 38 entries; PAL3A has 16.
-Native saves retain only each option's low byte; the runtime flags are not
-serialized. `SwitchRS` mode 13 now opens a destination list from the shipped
-`ui/bigmap/bigmap.sce`; enabled entries call their native `100 + id` procedure.
+`SetBigMapElement` (125) stores the world-map option; native saves retain
+its low byte. PAL3 has 38 element IDs and PAL3A has 16.
+`SwitchRS` mode 13 opens a destination list from shipped `ui/bigmap/bigmap.sce`.
+Option `1` shows a disabled list entry; only option `2` can dispatch the
+element's native `100 + id` procedure. Option `0` omits it from the list,
+and missing or empty routes cannot be selected regardless of the option.
 The list uses native procedure labels and a host UI over the shipped artwork:
 PAL3 stitches its 6×4 native 256-pixel tiles; PAL3A uses `dadituditu-d.tga`
 with `dadituditu-x.tga` as fallback. Native clickable artwork coordinates are
-now wired from each title's native element rectangles, and enabled destinations
-can be clicked on the artwork or chosen from the destination list.
+now wired from each title's native element rectangles. Artwork clicks, the
+destination list and automation use the same travel gate. The host still
+selects permitted routes directly rather than reproducing the native
+confirmation and unavailable notices.
 The agent endpoint accepts a zero-based element ID, native procedure ID, label,
 or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0
