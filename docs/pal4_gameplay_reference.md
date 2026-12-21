@@ -14204,6 +14204,12 @@ roots (zero-based placement indices 34, 35, 55, 56 among the 60) never
 changed the 51 distance keys. The write to placement 55 did change both
 enqueue and final draw order. Thus an authored view orientation can
 expose the same order dependency without admitting the full world.
+The partial placement, `effect095`, is a one-shot. Removing all five
+one-shot Clumps with native Hide (`0x00609f90`) left 48 entries from
+the three looping placements. After restoring a common pending-root
+order for those survivors, a same-value write to looping `effect092`
+(index 55) still changed both enqueue and final draw order without
+changing a key. This is a removal control, not a replay of expiry time.
 This reconstructs the shot pose independently of the live cutscene;
 the fixture still does not establish which effects are active at that
 cut, the live projection, or intervening frame writes.
