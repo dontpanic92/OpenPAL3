@@ -183,9 +183,13 @@ fn pal3_screen_gpu_matches_native_bump_seed_and_uv_order() {
                 .layers(1),
         )
         .unwrap();
+    let descriptors = Rc::new(
+        DescriptorManager::new(device.clone(), &instance, physical, &allocator, &runner).unwrap(),
+    );
     let pass = BloomPass::new(
         device.clone(),
         &allocator,
+        &descriptors,
         output.vk_format(),
         depth.vk_format(),
         extent,
