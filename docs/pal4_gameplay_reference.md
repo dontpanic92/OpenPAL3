@@ -14110,6 +14110,35 @@ in that order. The replay used procedural draw markers instead of
 submitting their geometry and seeded the neighboring queues; it does
 not yet establish stock multi-queue membership at a live draw.
 
+Both dumps also executed the EFFECT8 registration block (`0x0059bc34`),
+the Move and MoveAndSelfRot task registration blocks (`0x00595280`,
+`0x00595cb8`), and the field and active-battle draw dispatch blocks with
+allocation, resource loading, and draw endpoints substituted. All three
+field callers used the same `0x00522460` singleton that the field draws
+after draining its scene. Move passed the GOB position at `+0xac`;
+MoveAndSelfRot attached its returned handle to the projectile frame
+through `0x00639710`. Active battle instead read the group at battle
+`+0x1a8` after its own scene drain. The shipped warning `H_167` and
+projectile trail `H_168` reference only Strip objects; lava `H_187`
+references three standard particle objects. Its unreferenced Clump
+definition does not put an atomic in the deferred Clump queue. The
+separate Yaobow lava playback host therefore does not split a deferred
+Clump queue for this stock case; this does not prove class update or
+particle draw order across those hosts.
+
+`Q09/Q09Y` is a stock field case for the next membership check. Its GOB
+data has 60 initially active EFFECT8 records referencing `H_008` (55
+looping and five one-shot), which binds `mx` to the 16-atomic `HY/hd2/hd2`
+model. That count is authored placements, not a simultaneous queue
+count. Replaying the native BSP loader continuation, camera binding,
+camera begin, and scene draw entry on the shipped 227-leaf BSP agreed
+in both dumps: mode 2 stayed selected, and visible-leaf order matched
+far-side-first traversal with the fixture's broad frustum and three
+camera positions around the root split. The replay did not stream live
+scene Clumps or instantiate the 60 effects. The unpacked `105/T06.amd`
+cue names `H_TM06.1`, not `H_TM06.2`; the 23-atomic replay of `.2`
+is not evidence that that battle action starts `.2`.
+
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
 17- and 16-entry queues. The tied `hd` pair no longer flipped after the
