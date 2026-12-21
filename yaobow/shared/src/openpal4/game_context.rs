@@ -700,27 +700,29 @@ impl IPal4GameContextImpl for Pal4GameContext {
         };
         let mut camera = self.scene.camera_mut();
         let transform = camera.transform_mut();
-        if !super::vm_context::camera_faces_target(transform, target) {
+        let (rotated, horizontal) = if super::vm_context::camera_faces_target(transform, target) {
+            let offset = Vec3::sub(&transform.position(), &target);
+            let horizontal = offset.x.hypot(offset.z);
+            if !horizontal.is_finite() || horizontal <= radiance::math::Transform::EPS {
+                return;
+            }
+            let (sin, cos) = delta_degrees.to_radians().sin_cos();
+            let rotated = Vec3::new(
+                cos * offset.x + sin * offset.z,
+                offset.y,
+                -sin * offset.x + cos * offset.z,
+            );
+            transform
+                .set_position(&Vec3::add(&target, &rotated))
+                .look_at(&target);
+            (rotated, horizontal)
+        } else if let Some(rotated) =
+            super::vm_context::turn_rolled_camera_yaw(transform, target, delta_degrees)
+        {
+            (rotated, rotated.x.hypot(rotated.z))
+        } else {
             return;
-        }
-        let offset = Vec3::sub(&transform.position(), &target);
-        let horizontal = offset.x.hypot(offset.z);
-        if !horizontal.is_finite() || horizontal <= radiance::math::Transform::EPS {
-            return;
-        }
-        let (sin, cos) = delta_degrees.to_radians().sin_cos();
-        let rotated = Vec3::new(
-            cos * offset.x + sin * offset.z,
-            offset.y,
-            -sin * offset.x + cos * offset.z,
-        );
-        transform
-            .set_position(&Vec3::new(
-                target.x + rotated.x,
-                target.y + rotated.y,
-                target.z + rotated.z,
-            ))
-            .look_at(&target);
+        };
         session.state_mut().set_camera_orbit(
             (rotated.x.atan2(rotated.z) - FRAC_PI_4).rem_euclid(TAU),
             rotated.y,
@@ -1241,7 +1243,59 @@ mod tests {
     }
 
     #[test]
-    fn fixed_camera_yaw_rejects_unknown_rolled_and_input_owned_views() {
+    fn fixed_camera_yaw_preserves_retail_euler_pitch_and_roll() {
+        use radiance::math::Mat44;
+
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let scene = CoreScene::create();
+        let context = Pal4GameContext::create(scene.clone());
+        context
+            .inner::<Pal4GameContext>()
+            .set_session(Rc::downgrade(&session));
+        {
+            let mut session = session.borrow_mut();
+            session.state_mut().set_player_locked(false);
+            session.state_mut().set_camera_auto_seek(false);
+            session
+                .state_mut()
+                .set_camera_target(Some(Vec3::new(10., 20., 30.)));
+        }
+        let mut matrix = Mat44::new_identity();
+        for (row, values) in [
+            [0.6123725, -0.7178434, 0.3312111, 188.19154],
+            [0.3535534, 0.6233909, 0.6974122, 395.20776],
+            [-0.7071067, -0.3099752, 0.6355434, 371.92236],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (col, value) in values.into_iter().enumerate() {
+                matrix[row][col] = value;
+            }
+        }
+        scene.camera_mut().transform_mut().set_matrix(matrix);
+
+        context.rotate_fixed_camera_yaw(25.);
+
+        let camera = scene.camera();
+        let matrix = camera.transform().matrix();
+        for (row, expected) in [
+            [0.2961980, -0.8061424, 0.5122510, 285.59100],
+            [0.1710100, 0.5724114, 0.8019356, 451.44135],
+            [-0.9396927, -0.1499317, 0.3074056, 195.38419],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (col, value) in expected.into_iter().enumerate() {
+                let tolerance = if col == 3 { 0.001 } else { 1e-5 };
+                assert!((matrix[row][col] - value).abs() < tolerance, "{row}, {col}");
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_camera_yaw_rejects_unknown_invalid_and_input_owned_views() {
         use radiance::math::Transform;
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         let scene = CoreScene::create();
@@ -1278,10 +1332,10 @@ mod tests {
                 }
             }
             if case == 2 {
-                scene
-                    .camera_mut()
-                    .transform_mut()
-                    .rotate_axis_angle_local(&Vec3::new(0., 0., 1.), 0.3);
+                let mut matrix = *initial.matrix();
+                matrix[0][0] *= 2.;
+                matrix[2][0] *= 2.;
+                scene.camera_mut().transform_mut().set_matrix(matrix);
             }
             input.set(case == 6);
             let before = *scene.camera().transform().matrix();

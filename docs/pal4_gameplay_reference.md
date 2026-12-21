@@ -6258,7 +6258,7 @@ controllers and M14 mixed task11-14 programs remain gated.
 
 ## Fixed-pivot keyboard camera orbit
 
-The existing Q/E bindings can now turn a known, unrolled fixed camera without
+The existing Q/E bindings can now turn a known fixed camera without
 following or recentering on the leader. This is a bounded keyboard-action
 implementation, not a claim that the original physical key mapping or all
 native manual camera controls have been reproduced.
@@ -6289,23 +6289,28 @@ Fixed-pivot gamepad/mouse/wheel input remains gated pending its own native contr
 
 The session now owns the explicit current camera target as well as orbit
 settings. Following-camera placement, presets, seeks and every script-camera
-update publish the point actually used to compose the view. Fixed yaw rotates
-the actual eye around that point, preserving current height and radius rather
-than applying stale gameplay offsets. It updates the shared orbit so a later
-follow/seek can retain those angles and distance. No manual height clamp is
-applied just because a low-angle authored view is being turned.
+update publish the point actually used to compose the view. Fixed yaw
+recomposes the live view around that point, preserving radius, native pitch
+and native roll rather than applying stale gameplay offsets.
+With nonzero roll, changing yaw can change eye height: with target `(10,20,30)`,
+pitch 26, roll 30 and radius 538, retail's 225-to-250-degree yaw step moved
+eye Y from `395.20776` to `451.44135`. The shared gameplay orbit records the
+resulting eye offset. Turning an authored view does not apply the manual
+height clamp.
 
 Save snapshots restore the target with the exact camera matrix; controller
 replacement keeps the same session state. Ordinary scene replacement clears
 the old target. This replaces the VM's separate transient pose cache, so
-script and party cameras no longer have different target ownership. Unknown,
-nonfacing, rolled and degenerate views do not acquire a guessed pivot.
+script and party cameras no longer have different target ownership.
+Unknown, nonfacing and degenerate views do not acquire a guessed pivot.
+A rolled view also requires a recoverable native Euler basis.
 Durable script locks, menus/dialogs and task11 input ownership suppress fixed
 yaw without changing their locks or follow flags.
 
-Two focused regressions cover nonleader pivots, actual geometry versus stale
+Focused regressions cover nonleader pivots, actual geometry versus stale
 orbit settings, both yaw directions, JSON/runtime-snapshot restoration,
-controller replacement, invalid/rolled/unknown views and input ownership.
+controller replacement, a rolled retail pose, invalid/unknown views and
+input ownership.
 All16 shared camera-related tests, PAL4-only all-target checks, formatting
 and release build pass using the existing prebuilt native dependencies.
 

@@ -3431,6 +3431,35 @@ pub(super) fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
     })
 }
 
+pub(super) fn turn_rolled_camera_yaw(
+    transform: &mut Transform,
+    target: Vec3,
+    delta_degrees: f32,
+) -> Option<Vec3> {
+    let m = transform.matrix();
+    // At the Euler singularity the matrix cannot distinguish authored pitch from roll.
+    if m[0][0].hypot(m[1][0]) <= 1e-5 || !camera_forward_faces_target(transform, target) {
+        return None;
+    }
+    let eye = transform.position();
+    let (yaw, pitch, roll) = camera_ypr_deg(transform);
+    let (original, _) = camera_matrix_from_ypr(yaw, pitch, roll, eye);
+    if !(0..3)
+        .all(|row| (0..3).all(|col| (m[row][col] - original[row][col]).abs() <= Transform::EPS))
+    {
+        return None;
+    }
+    let yaw = normalize_camera_angle_deg(yaw + delta_degrees);
+    let (mut matrix, at) = camera_matrix_from_ypr(yaw, pitch, roll, eye);
+    let offset = Vec3::scalar_mul(-Vec3::sub(&eye, &target).norm(), &at);
+    let eye = Vec3::add(&target, &offset);
+    matrix[0][3] = eye.x;
+    matrix[1][3] = eye.y;
+    matrix[2][3] = eye.z;
+    transform.set_matrix(matrix);
+    Some(offset)
+}
+
 /// Wrap an angular delta in degrees into the (-180, 180] range so we always
 /// rotate via the shortest arc.
 pub(crate) fn wrap_deg(mut d: f32) -> f32 {
