@@ -779,11 +779,14 @@ stale inventory or out-of-range totals before making any change.
 Buy unlocks at D and above, samples stock using HSL level/strategy weights,
 and opens its own screen. Players can stage one unit per offer. Yes on a
 nonempty affordable cart deducts the sum of the discounted row prices,
-adds the items through the standard 99-unit stack merge, marks those
-offers sold, and returns to the operating shop. With insufficient funds,
-Yes leaves the draft and inventory intact; empty Yes also stays in Buy.
-No clears the draft and stays, while Exit or the host Escape shortcut
-discards it and returns. Neither return invokes opcode 103's continuation.
+adds the items through the standard 99-unit stack merge, and returns to the
+operating shop. A nonempty Yes records the attempted rows before checking
+funds. With insufficient funds, Yes stays in Buy without charging or
+granting items. A later nonempty retry replaces those marks. No clears only
+the draft, and empty Yes stays without replacing the marks. On return via
+checkout, Exit, or the host Escape shortcut, the last marked rows become
+unavailable, even after an unaffordable attempt. Exit never charges or
+grants items. Returning to the shop does not invoke opcode 103's continuation.
 DealIn now selects the four shipped HSL strategies, regenerates Buy stock
 when changed, and invokes opcode 103's continuation on confirmation;
 MelonCutting previews the native dividend formula and payout

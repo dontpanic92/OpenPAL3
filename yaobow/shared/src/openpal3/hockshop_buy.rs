@@ -31,6 +31,7 @@ pub(crate) struct BuyDraft {
     pub selected: Option<u32>,
     pub insufficient_funds: bool,
     staged: BTreeSet<u32>,
+    sold_on_return: BTreeSet<u32>,
 }
 
 impl BuyDraft {
@@ -40,6 +41,7 @@ impl BuyDraft {
             offers,
             insufficient_funds: false,
             staged: BTreeSet::new(),
+            sold_on_return: BTreeSet::new(),
         }
     }
 
@@ -90,6 +92,9 @@ impl BuyDraft {
                     self.staged.iter().all(|id| stock.contains(id)),
                     "HockShop Buy offer is no longer available"
                 );
+                // Retail 0x46ed16 marks the latest checkout rows before the wallet check.
+                // Neither No nor Exit clears these marks before the parent reads them.
+                self.sold_on_return.clone_from(&self.staged);
                 if state.money() < total {
                     self.insufficient_funds = true;
                     return Ok(Transition::Stay);
@@ -99,17 +104,19 @@ impl BuyDraft {
                     // Retail 0x40ccf0 uses the standard inventory merge (99 cap).
                     state.inventory_mut().add_stack(offer.id, 1);
                 }
-                stock.retain(|id| !self.staged.contains(id));
-                self.staged.clear();
-                return Ok(Transition::ReturnToShop);
+                return Ok(self.return_to_shop(stock));
             }
             Action::Checkout => {}
-            Action::Exit => {
-                self.staged.clear();
-                return Ok(Transition::ReturnToShop);
-            }
+            Action::Exit => return Ok(self.return_to_shop(stock)),
         }
         Ok(Transition::Stay)
+    }
+
+    fn return_to_shop(&mut self, stock: &mut Vec<u32>) -> Transition {
+        stock.retain(|id| !self.sold_on_return.contains(id));
+        self.staged.clear();
+        self.sold_on_return.clear();
+        Transition::ReturnToShop
     }
 }
 
@@ -241,7 +248,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
-    fn shipped_pal3_hockshop_buy_settles_two_retail_offers_at_the_shipped_discount() {
+    fn shipped_pal3_hockshop_buy_matches_last_attempt_on_return_to_shop() {
         use crate::scripting::sce::commands::HockShopLevels;
         use common::store_ext::StoreExt2;
         use fileformats::pal3::gdb::read_items;
@@ -256,34 +263,99 @@ mod tests {
             .unwrap();
         let items = read_items(&bytes).unwrap();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        let mut stock = levels.buy_items(4, 0, &items.iter().collect::<Vec<_>>(), &mut rng);
-        let ids = [stock[0], stock[1]];
-        let offers = ids.map(|id| {
-            let item = items.iter().find(|item| item.id == id).unwrap();
-            Offer {
-                id,
-                price: levels.buy_price(4, item.price).unwrap(),
+        let initial_stock = levels.buy_items(4, 0, &items.iter().collect::<Vec<_>>(), &mut rng);
+        let offers = initial_stock
+            .iter()
+            .filter_map(|&id| {
+                let price = levels.buy_price(4, items.iter().find(|item| item.id == id)?.price)?;
+                (price > 0).then_some(Offer { id, price })
+            })
+            .take(2)
+            .collect::<Vec<_>>();
+        let first = offers[0];
+        let second = offers[1];
+        let total = first.price + second.price;
+
+        // The native handler at 0x46f650 and parent sold-flag writeback at 0x521872
+        // were exercised with UI and inventory I/O stubbed.
+        use Action::{Add, Checkout, Clear, Exit, Select, Subtract};
+        for (wallet, actions, remaining_money, awarded, sold) in [
+            (total, vec![Checkout], 0, [1, 1], [true, true]),
+            (
+                first.price,
+                vec![Checkout, Exit],
+                first.price,
+                [0, 0],
+                [true, true],
+            ),
+            (
+                first.price,
+                vec![Checkout, Clear, Checkout, Exit],
+                first.price,
+                [0, 0],
+                [true, true],
+            ),
+            (
+                first.price,
+                vec![Checkout, Subtract, Checkout],
+                0,
+                [1, 0],
+                [true, false],
+            ),
+            (
+                0,
+                vec![Checkout, Clear, Select(second.id), Add, Checkout, Exit],
+                0,
+                [0, 0],
+                [false, true],
+            ),
+        ] {
+            let mut stock = initial_stock.clone();
+            let mut state = PersistentState::new("pal3".to_owned());
+            state.add_money(wallet - state.money());
+            state.inventory_mut().add_stack(first.id, 98);
+            let mut draft = BuyDraft::new(offers.clone());
+            for offer in &offers {
+                stage(&mut draft, &mut state, &mut stock, offer.id);
             }
-        });
-        let total = offers[0].price + offers[1].price;
-        assert!(total > 0);
-        let mut state = PersistentState::new("pal3".to_owned());
-        state.add_money(total - state.money());
-        state.inventory_mut().add_stack(ids[0], 98);
-        let mut draft = BuyDraft::new(offers.to_vec());
-        for id in ids {
-            stage(&mut draft, &mut state, &mut stock, id);
+            assert_eq!(draft.total(), Some(total));
+            let (last, preceding) = actions.split_last().unwrap();
+            for &action in preceding {
+                assert_eq!(
+                    draft.apply(action, &mut state, &mut stock).unwrap(),
+                    Transition::Stay,
+                    "{actions:?}"
+                );
+                assert_eq!(stock, initial_stock, "{actions:?}");
+                assert_eq!(state.money(), wallet, "{actions:?}");
+                assert_eq!(state.inventory().quantity(first.id), 98, "{actions:?}");
+                assert_eq!(state.inventory().quantity(second.id), 0, "{actions:?}");
+            }
+            assert_eq!(
+                draft.apply(*last, &mut state, &mut stock).unwrap(),
+                Transition::ReturnToShop,
+                "{actions:?}"
+            );
+            assert_eq!(state.money(), remaining_money, "{actions:?}");
+            assert_eq!(
+                state.inventory().quantity(first.id),
+                98 + awarded[0],
+                "{actions:?}"
+            );
+            assert_eq!(
+                state.inventory().quantity(second.id),
+                awarded[1],
+                "{actions:?}"
+            );
+            assert_eq!(
+                stock,
+                initial_stock
+                    .iter()
+                    .copied()
+                    .filter(|&id| { !(sold[0] && id == first.id || sold[1] && id == second.id) })
+                    .collect::<Vec<_>>(),
+                "{actions:?}"
+            );
         }
-        assert_eq!(draft.total(), Some(total));
-        assert_eq!(
-            draft
-                .apply(Action::Checkout, &mut state, &mut stock)
-                .unwrap(),
-            Transition::ReturnToShop
-        );
-        assert_eq!(state.money(), 0);
-        assert_eq!(state.inventory().quantity(ids[0]), 99);
-        assert_eq!(state.inventory().quantity(ids[1]), 1);
-        assert!(ids.iter().all(|id| !stock.contains(id)));
     }
 }
