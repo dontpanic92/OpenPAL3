@@ -17562,18 +17562,6 @@ mod tests {
         }));
         player.update(0.0);
 
-        fn count_deferred_atomics(entity: &ComRc<IEntity>) -> usize {
-            usize::from(
-                entity
-                    .get_rendering_component()
-                    .and_then(|rendering| rendering.deferred_atomic())
-                    .is_some(),
-            ) + entity
-                .children()
-                .iter()
-                .map(count_deferred_atomics)
-                .sum::<usize>()
-        }
         for inst in &player.active {
             let i = inst
                 .effect
@@ -17592,6 +17580,19 @@ mod tests {
             );
             assert_eq!(count_deferred_atomics(entity), 16);
         }
+    }
+
+    fn count_deferred_atomics(entity: &ComRc<IEntity>) -> usize {
+        usize::from(
+            entity
+                .get_rendering_component()
+                .and_then(|rendering| rendering.deferred_atomic())
+                .is_some(),
+        ) + entity
+            .children()
+            .iter()
+            .map(count_deferred_atomics)
+            .sum::<usize>()
     }
 
     #[test]
@@ -22530,24 +22531,40 @@ mod tests {
                 &scene,
                 &loader,
             ));
-            let mut shows = [None; 3];
-            let mut rumps = [None; 3];
-            for frame in 1..=140 {
+            for frame in 1..=*rump_frames.iter().max().unwrap() {
                 player.update(dt);
-                for (i, source) in sources(&player.active[0]).into_iter().enumerate() {
-                    if source.entity.as_ref().unwrap().visible() {
-                        shows[i].get_or_insert(frame);
+                for (i, (source, copy_count)) in sources(&player.active[0])
+                    .into_iter()
+                    .zip([8, 8, 4])
+                    .enumerate()
+                {
+                    let entity = source.entity.as_ref().unwrap();
+                    if entity.visible() {
+                        assert_eq!(count_deferred_atomics(entity), 1);
                     }
-                    if source.rump.clumps.iter().any(|copy| copy.entity.visible()) {
-                        rumps[i].get_or_insert(frame);
+                    let mut visible_copies = 0;
+                    for copy in &source.rump.clumps {
+                        if copy.entity.visible() {
+                            visible_copies += 1;
+                            assert_eq!(count_deferred_atomics(&copy.entity), 1);
+                        }
                     }
-                }
-                if rumps.iter().all(Option::is_some) {
-                    break;
+                    assert_eq!(
+                        entity.visible(),
+                        frame >= show_frames[i],
+                        "{dt}: {frame}, source {i}"
+                    );
+                    assert_eq!(
+                        visible_copies,
+                        if frame >= rump_frames[i] {
+                            copy_count
+                        } else {
+                            0
+                        },
+                        "{dt}: {frame}, Rump {i}"
+                    );
                 }
             }
-            assert_eq!(shows, show_frames.map(Some), "delta {dt}");
-            assert_eq!(rumps, rump_frames.map(Some), "delta {dt}");
         }
     }
 

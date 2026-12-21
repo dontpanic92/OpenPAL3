@@ -14202,7 +14202,8 @@ Clump atomics to the deferred queue next to `H_TM06.2`. Other live
 battle effects and scene queues are still outside this fixture.
 
 For `.2` itself, both dumps ran the native `PlayEffectTask` and
-wrapper update on the decoded `rq` path and its `rq`/`rq2` children.
+wrapper update on the decoded `rq` path and its `rq`/`rq2` children,
+using the native pointer-tree traversal at `0x00631650`.
 The fixture logged when `Show` and Rump Start became runnable instead
 of executing their draw endpoints, and replayed all six relative
 wrapper visit orders. With the parent first, at delta 0.05 the source
@@ -14215,6 +14216,21 @@ its parent delays only that branch's onsets by one frame, in both
 native dumps. This isolates an allocator-order dependency; it does not
 establish which branch order a live retail battle takes or capture
 the resulting BSP tie order.
+
+A second replay fed those onset events into the native Clump Show
+(`0x00609f00`) and Rump Start (`0x006218a0`), with each source and slot
+contributing one stock `SJ` atomic. Nothing enqueued before Show.
+For parent-first visits, the BSP drain submitted **1, 19, 23** atomics
+at polls **16, 19, 42** at 20 Hz and **1, 10, 19, 23** at polls
+**49, 60, 62, 127** at 60 Hz. With both leaves visited before the
+parent, the same stages shifted one poll later. The two dumps agreed
+on first-leaf admission and final permutation at each stage. The
+stock Yaobow regression checks per-poll visibility and one deferred
+registration per visible source or copy. This verifies admission,
+not retail draw order: the queue replay freezes the earlier Yaobow
+2.30-second pose snapshot, uses a broad fixture frustum and isolated
+EFT owner, and does not run intervening transform or Rump capture
+writes. Native sorting for nested effects remains gated.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
