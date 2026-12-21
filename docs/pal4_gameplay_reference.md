@@ -9043,6 +9043,37 @@ is not an admitted link target until the linked launch, effect, and player
 contact cycle is verified. Standalone obstacle and projectile admission
 is unchanged.
 
+**M17/1 linked-cycle fixture and remaining evidence.** The original
+`GameObjs.gob` has eleven nonwaiting task-17 links on `ctrlr`, starting
+with `cookie01_1`. That target has tasks `16,22,6`, a fixed 3-second
+launch interval and warning `H_167`. Its linked `cookie01_2` has a single
+task 22: `direct=1`, distance 350, duration 0.4 seconds, and `H_168` with
+count `-1`. The launcher has zero thrust; a launcher overlap is not a
+positive damage fixture. The projectile authors thrust 30, trigger radius
+56 and a type-2 damage effect.
+
+The decoded `M17.csb` sends `M17_1_init` to `func2001` at progress
+`131300`. That branch references `MC001` and track `001` at offsets
+`0x0322` and `0x0392`. The packed `MC001.cam` decodes to tracks
+`001`, `002`, `003`, `004`, `005`, `007`, and `008`; `001` is instant.
+The separate `1.evf` script hooks are `ev_M17_1_2` → `func1001` and
+`ev_M17_1_3` → `func1009`. These establish authored story inputs, not
+camera ownership or leader controller activity during a launcher scan.
+
+No live retail field replay is available for this fixture. A matched
+capture needs per-scan deltas, story/camera phase, and the bound leader's
+pose and active/lock state, starting before `ctrlr` touches `cookie01_1`.
+It must show the launcher pose and countdown through outbound and
+rollback; `H_167` attachment and retirement relative to projectile
+property read, relocation and touch; `H_168` startup and drain; and the
+projectile pose actually used for range/latch evaluation, including a
+positive contact with its status/HP event. Continue through projectile
+settlement and the launcher's generated reset, cleanup, and first
+re-armed primary scan. The existing original-asset tests establish
+isolated task-22/rollback behavior and the closed link gate, not that
+interleaved sequence. Until it can be matched against the port, both
+`ctrlr` controllers remain gated.
+
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
   enabled (`lava*`, `gravitation*`, `burning*`, `patch*`, `cookie*_2`).
