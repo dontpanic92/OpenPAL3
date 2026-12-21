@@ -9084,6 +9084,22 @@ fn shipped_combined_skill_506_presents_with_both_speed_buffs() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_spell_507_presents_with_three_dying_partners() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        507,
+        0,
+        [101, 104, 106, 0, 102],
+        "z06",
+        444,
+        9.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9156,6 +9172,9 @@ fn verify_shipped_combined_presentation(
             (4201, 3, 6)
         );
     }
+    if move_id == 507 {
+        assert_eq!((rule.action, rule.target_mode), (309, 2));
+    }
     let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
@@ -9180,12 +9199,15 @@ fn verify_shipped_combined_presentation(
         assert!(enemy10.set_barrier_condition(slot, 1, true));
     }
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
-    let mut dying_partner = None;
+    let mut dying_partners = Vec::new();
     for (slot, &role) in party.iter().enumerate().filter(|(_, role)| **role != 0) {
         let mut actor = player.clone();
         actor.role_id = Some(role);
         if let Some(index) = rule.roles.iter().position(|&id| role == id) {
-            actor.formation = rule.formations[index].into();
+            actor.formation = match rule.formations[index] {
+                7 if move_id == 507 => index as i32 + 1,
+                formation => formation.into(),
+            };
             actor.weapon_subtype = rule.weapons[index];
             if index != 0 {
                 match rule.conditions[index] {
@@ -9202,7 +9224,7 @@ fn verify_shipped_combined_presentation(
                     }
                     23 => {
                         actor.vitals.current.hp = actor.vitals.maximum.hp / 10 - 1;
-                        dying_partner = Some(slot);
+                        dying_partners.push(slot);
                     }
                     26 => actor.poison.active[index] = true,
                     selector => panic!("unexpected combo {move_id} selector {selector}"),
@@ -9230,8 +9252,9 @@ fn verify_shipped_combined_presentation(
         .with_combined_actions(&data)
         .with_party_magic(magic);
     battle.set_game(game);
-    if move_id == 502 {
-        assert_eq!(dying_partner, Some(2));
+    if matches!(move_id, 502 | 507) {
+        let expected = if move_id == 502 { &[2][..] } else { &[1, 2, 4] };
+        assert_eq!(dying_partners, expected);
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             None
@@ -9345,12 +9368,14 @@ fn verify_shipped_combined_presentation(
             || (enemy5_rest.z - enemy_center.z).abs() > 1.0
     );
     assert!(host.arena.actor(10).unwrap().visible());
-    if let Some(slot) = dying_partner {
+    if !dying_partners.is_empty() {
         let battle = host.commands.battle();
-        let actor = battle.actor(slot).unwrap();
-        assert_eq!(actor.native_condition(24), Some(true));
-        assert!(actor.vitals.enabled);
-        assert_eq!(actor.vitals.current.hp, actor.vitals.maximum.hp / 10 - 1);
+        for &slot in &dying_partners {
+            let actor = battle.actor(slot).unwrap();
+            assert_eq!(actor.native_condition(24), Some(true));
+            assert!(actor.vitals.enabled);
+            assert_eq!(actor.vitals.current.hp, actor.vitals.maximum.hp / 10 - 1);
+        }
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             Some(move_id)
@@ -9379,6 +9404,11 @@ fn verify_shipped_combined_presentation(
                     )
                 });
         }
+        Some(def) if move_id == 507 => {
+            assert_eq!(def.target_mode, 3);
+            host.queue_player_spell_command(source, rule.action, SpellTargets::Single(5))
+                .unwrap();
+        }
         Some(_) => {
             host.queued[source] = Some(
                 host.commands
@@ -9406,6 +9436,8 @@ fn verify_shipped_combined_presentation(
     let mut saw_pose = [false; 5];
     let mut saw_group = false;
     #[cfg(not(vita))]
+    let expect_quads = !single_enemy || move_id == 507;
+    #[cfg(not(vita))]
     let mut drew_before_impact = false;
     let mut impact_at = None;
     let mut settled = None;
@@ -9414,6 +9446,12 @@ fn verify_shipped_combined_presentation(
     let mut draws = QuadSink::default();
     for _ in 0..1800 {
         let _ = host.advance(1. / 60.).unwrap();
+        if move_id == 507 {
+            assert!(
+                host.casts[source].is_none(),
+                "{path}: ordinary spell started"
+            );
+        }
         for (slot, saw) in saw_pose
             .iter_mut()
             .enumerate()
@@ -9458,7 +9496,7 @@ fn verify_shipped_combined_presentation(
             }
             saw_layout |= layout_matches;
             #[cfg(not(vita))]
-            if !single_enemy
+            if expect_quads
                 && saw_group
                 && !drew_before_impact
                 && impact_at.is_some_and(|at| host.time < at)
@@ -9507,7 +9545,7 @@ fn verify_shipped_combined_presentation(
     assert!(saw_group, "{path}: linked effect group {effect}");
     #[cfg(not(vita))]
     assert!(
-        single_enemy || (drew_before_impact && !draws.batches.is_empty()),
+        !expect_quads || (drew_before_impact && !draws.batches.is_empty()),
         "{path}: no CPU quad submission from group {effect}"
     );
     for (slot, role) in party.into_iter().enumerate() {
