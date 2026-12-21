@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::loaders::stats::StatsData;
 use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
+use crate::openpal3::task_journal::TaskJournal;
 use crate::openpal3::ui::minimap::MapExploration;
 use crate::ydirs;
 use crosscom::ComRc;
@@ -283,6 +284,8 @@ pub struct PersistentState {
     sword_cultivation_count: i32,
     #[serde(default, deserialize_with = "deserialize_composition_skills")]
     composition_skills: [u8; 5],
+    #[serde(default, skip_serializing_if = "TaskJournal::is_empty")]
+    task_journal: TaskJournal,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -380,6 +383,7 @@ impl PersistentState {
             sword_cultivation: [[false; 3]; 5],
             sword_cultivation_count: 0,
             composition_skills: [0; 5],
+            task_journal: TaskJournal::default(),
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),
             minigame_unlocks: [false; 3],
@@ -679,6 +683,14 @@ impl PersistentState {
     pub fn composition_skill(&self, role: i32, category: i32) -> bool {
         (0..8).contains(&category)
             && self.composition_skills.get(role as usize).is_some_and(|mask| mask & (1 << category) != 0)
+    }
+
+    pub(crate) fn task_journal(&self) -> &TaskJournal {
+        &self.task_journal
+    }
+
+    pub(crate) fn task_journal_mut(&mut self) -> &mut TaskJournal {
+        &mut self.task_journal
     }
 
     pub fn set_composition_skill(&mut self, role: i32, category: i32) -> bool {

@@ -191,10 +191,21 @@ impl AssetManager {
                     .vfs
                     .read_to_end_from_gbk(self.basedata_path.join("datascript/combat.ini"))
                     .expect("Cannot read PAL3 EXP table");
-                Rc::new(
-                    StatsData::load_for_game(&database, &combat, self.game)
-                        .expect("Invalid PAL3-family stat data"),
-                )
+                let mut stats = StatsData::load_for_game(&database, &combat, self.game)
+                    .expect("Invalid PAL3-family stat data");
+                if self.game == GameType::PAL3A {
+                    let result = (|| -> anyhow::Result<()> {
+                        let text = self
+                            .vfs
+                            .read_to_end_from_gbk(self.basedata_path.join("datascript/task.txt"))
+                            .map_err(|error| anyhow::anyhow!("{error}"))?;
+                        stats.load_tasks(&text)
+                    })();
+                    if let Err(error) = result {
+                        log::warn!("Cannot load PAL3A task journal: {error:#}");
+                    }
+                }
+                Rc::new(stats)
             })
             .clone()
     }

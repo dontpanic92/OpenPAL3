@@ -1461,6 +1461,10 @@ impl SceProcContext {
                     start, end, strength, red, green, blue, alpha,
                 )))
             }
+            169 | 170 if pal3a => Some(Box::new(SceCommandPal3aTask {
+                id: data_read::string(self),
+                finish: cmd == 170,
+            })),
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -3556,6 +3560,28 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_journal_opcodes_decode_consecutive_literal_tasks() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(crate::openpal3::loaders::sce_loader::sce_load_from_file(
+            &vfs,
+            "/scene/sce/Sce/m14.sce",
+        ));
+        let mut context = SceProcContext::new_from_id(sce, 1006);
+        context.program_counter = 7489;
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandPal3aTask { id: \"152\", finish: false }"
+        );
+        assert_eq!(context.program_counter, 7499);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandPal3aTask { id: \"151\", finish: true }"
+        );
+        assert_eq!(context.program_counter, 7509);
+    }
 
     #[test]
     fn combat_commands_decode_all_six_slots_and_mark_story_handoff_as_blocking() {

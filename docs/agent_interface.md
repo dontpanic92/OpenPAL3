@@ -695,6 +695,21 @@ independent flags; nonzero enables a tab and zero disables it. PAL3A retains
 its RWTS tab and does not gate it: the corresponding native flags have no save
 or menu consumers. PAL3 uses the native `NoSword` / `NoJusticeBook` artwork
 for disabled tabs.
+
+PAL3A's RWTS is the **task journal**, separate from the JusticeBook. The
+journal loads the retail task titles and descriptions from `datascript/task.txt`.
+PAL3A SCE opcodes 169 and 170 append/update and finish tasks respectively.
+Only script-revealed groups are shown: the current main task is first and side
+tasks appear newest group first. Updating a stage preserves the group's position
+and completion state; finishing requires a final-stage definition and an
+already revealed group. Save files persist the live entries; old OpenPAL3 saves
+start with an empty journal rather than guessing task history.
+
+The read-only menu has nine list rows; select with the pointer or Up/Down.
+Scroll the list with the wheel or the arrow buttons, and scroll longer
+descriptions with the wheel over the detail pane. The app does not import the
+original Windows registry selection, and optional per-stage JPEGs, exact fonts,
+sound and transitions are not reproduced here.
 `Enable_SwordSkill` (138) now decodes literals and variables in both titles.
 PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
 helper is a no-op. PAL3's button now handles the native scene/status gate and

@@ -7,6 +7,8 @@ use fileformats::pal3::gdb::{
 };
 use ini::Ini;
 
+use crate::openpal3::task_journal::{TaskDefinition, read_tasks};
+
 pub struct StatsData {
     game: crate::GameType,
     experience: [i32; 100],
@@ -15,6 +17,7 @@ pub struct StatsData {
     combat_roles: BTreeMap<u32, RoleDefinition>,
     combined_actions: Vec<CombinedActionDefinition>,
     combat_dialogs: [HashMap<String, String>; 5],
+    tasks: BTreeMap<u32, TaskDefinition>,
 }
 
 impl StatsData {
@@ -77,7 +80,17 @@ impl StatsData {
             combat_roles,
             combined_actions: read_combined_actions(database, game == crate::GameType::PAL3A)?,
             combat_dialogs,
+            tasks: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn load_tasks(&mut self, text: &str) -> Result<()> {
+        self.tasks = read_tasks(text)?;
+        Ok(())
+    }
+
+    pub(crate) fn task(&self, id: u32) -> Option<&TaskDefinition> {
+        self.tasks.get(&id)
     }
 
     /// Native PAL3 `0x4fa560` and PAL3A `combat.ini` role short names for `[<Role>-CombatDialog]`.
@@ -235,6 +248,7 @@ pub(crate) fn test_data() -> StatsData {
         magic: BTreeMap::new(),
         combat_roles: BTreeMap::new(),
         combined_actions: Vec::new(),
+        tasks: BTreeMap::new(),
         combat_dialogs: std::array::from_fn(|_| HashMap::new()),
     }
 }

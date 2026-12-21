@@ -18,6 +18,8 @@ mod entry_row;
 mod composition;
 mod deal;
 mod hockshop;
+mod pal3a_task;
+pub(crate) use pal3a_task::SceCommandPal3aTask;
 mod fade_in;
 mod fade_in_white;
 mod fade_out;

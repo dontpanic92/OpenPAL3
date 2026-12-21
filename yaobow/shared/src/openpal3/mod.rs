@@ -23,5 +23,6 @@ pub mod save_slots;
 pub mod scene;
 pub mod states;
 mod sword_visuals;
+pub(crate) mod task_journal;
 pub mod ui;
 pub mod ui_atlas;

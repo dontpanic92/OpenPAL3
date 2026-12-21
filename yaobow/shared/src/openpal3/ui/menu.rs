@@ -211,12 +211,8 @@ impl Menu {
 
     fn enter_panel(&mut self, game: &ComRc<IPal3MenuState>) {
         self.reset_panel();
-        if matches!(self.tab, 1..=3) || (self.tab == 5 && game.is_pal3a()) {
-            self.role = if self.tab == 5 && game.is_pal3a() {
-                game.member_role(0).max(0)
-            } else {
-                game.member_role(0)
-            };
+        if matches!(self.tab, 1..=3) {
+            self.role = game.member_role(0);
             self.party_page = 0;
         }
         match self.tab {
@@ -226,6 +222,7 @@ impl Menu {
                 self.equipment_slot = 5;
             }
             3 => self.magic_category = 0,
+            5 if game.is_pal3a() && game.journal_count() > 0 => self.list_cursor = 0,
             _ => {}
         }
     }
@@ -278,9 +275,11 @@ impl Menu {
             return true;
         }
         if self.tab == 5 && game.is_pal3a() {
-            if keys.left || keys.right || keys.up || keys.down {
-                let step = if keys.left || keys.up { 4 } else { 1 };
-                self.role = (self.role.max(0) + step) % 5;
+            let count = game.journal_count();
+            if count > 0 && (keys.up || keys.down) {
+                self.list_cursor = (self.list_cursor + if keys.up { -1 } else { 1 }).clamp(0, count - 1);
+                self.page = self.page.min(self.list_cursor).max(self.list_cursor - 8);
+                self.description_first = 0;
                 self.held = -1;
                 return true;
             }
@@ -1874,41 +1873,71 @@ impl Menu {
         ] {
             c.blit(&format!("{ROOT}RWTS/{name}.tga"), x, y, w, h);
         }
-        c.menu_text(450., 105., "人物图释", true);
-        for role in 0..5 {
-            let y = 110. + role as f64 * 40.;
-            let selected = self.role == role;
-            let over = p.over(130., y, 140., 32.);
-            c.menu_text(130., y + 8., role_name(role, true), selected);
-            if self.button(500 + role, over, p) {
-                self.role = role;
-            }
+        c.menu_text(450., 105., "任务记录", true);
+        let count = game.journal_count();
+        let wheel = c.ui.mouse_wheel();
+        let last_page = (count - 9).max(0);
+        if p.over(443., 129., 335., 326.) && wheel != 0. {
+            self.page -= wheel.signum() as i32;
         }
-        c.blit(
-            &format!(
-                "{ROOT}RWTS/rw{}.tga",
-                if p.over(444., 270., 302., 37.) { 1 } else { 0 }
-            ),
-            444.,
-            270.,
-            302.,
-            37.,
-        );
-        if (0..5).contains(&self.role) {
-            c.blit(
-                &format!("{COMMON}AttFrameHead{}.tga", self.role),
-                300.,
-                100.,
-                64.,
-                85.,
-            );
-            c.menu_text(300., 210., role_name(self.role, true), true);
-            c.menu_text(
-                300.,
-                250.,
-                &format!("等级 {}", game.role_value(self.role, 0)),
-                false,
-            );
+        if last_page > 0 {
+            let up = p.over(749., 146., 22., 26.);
+            let down = p.over(749., 416., 22., 26.);
+            if self.button(510, up, p) {
+                self.page -= 1;
+            }
+            if self.button(511, down, p) {
+                self.page += 1;
+            }
+            self.page = self.page.clamp(0, last_page);
+            let thumb_y = 172. + 218. * f64::from(self.page) / f64::from(last_page);
+            for (art, y) in [
+                (if up && p.down { 6 } else if up { 5 } else { 4 }, 146.),
+                (0, thumb_y),
+                (if down && p.down { 9 } else if down { 8 } else { 7 }, 416.),
+            ] {
+                c.blit(&format!("{COMMON}Scroll/scrollbar{art}.tga"), 749., y, 22., 26.);
+            }
+        } else {
+            self.page = 0;
+        }
+        if count == 0 {
+            c.menu_text(453., 145., "暂无任务", false);
+        }
+        for row in 0..9 {
+            let index = self.page + row;
+            if index >= count { break; }
+            let y = 135. + f64::from(row) * 34.;
+            let over = p.over(443., y, 298., 34.);
+            if self.button(500 + row, over, p) {
+                self.list_cursor = index;
+                self.description_first = 0;
+            }
+            let selected = self.list_cursor == index;
+            let frame = if selected { 2 } else if over { 1 } else { 0 };
+            c.blit(&format!("{ROOT}RWTS/rw{frame}.tga"), 443., y, 298., 37.);
+            let id = game.journal_task(index);
+            c.menu_text(453., y + 8., game.journal_title(id), selected || game.journal_kind(index) == 0);
+        }
+        if (0..count).contains(&self.list_cursor) {
+            let id = game.journal_task(self.list_cursor);
+            c.menu_text(148., 290., game.journal_title(id), true);
+            let lines = wrap_description(game.journal_description(id), 20);
+            if p.over(142., 326., 170., 160.) && wheel != 0. {
+                self.description_first -= wheel.signum() as i32;
+            }
+            self.description_first = self.description_first.clamp(0, (lines.len() as i32 - 8).max(0));
+            c.clip([142., 326., 312., 486.], |c| {
+                for (row, line) in lines.iter().skip(self.description_first as usize).take(8).enumerate() {
+                    c.small_text(142., 326. + row as f64 * 19., line);
+                }
+            });
+            let kind = match game.journal_kind(self.list_cursor) {
+                0 => "主线任务",
+                2 => "支线任务 · 已完成",
+                _ => "支线任务",
+            };
+            c.small_text(189., 494., kind);
         }
     }
 }

@@ -4238,6 +4238,68 @@ fn shipped_magic_composition_catalog_is_role_specific_and_read_only() {
 }
 
 #[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_journal_scrolls_nine_revealed_tasks_without_mutating_save() {
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb").unwrap();
+    let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
+    let mut data = StatsData::load_for_game(&bytes, &combat, crate::GameType::PAL3A).unwrap();
+    data.load_tasks(&vfs.read_to_end_from_gbk("/basedata/basedata/datascript/task.txt").unwrap()).unwrap();
+    let data = Rc::new(data);
+    let native = StatusHarness::new(Some(data.clone()), &[]);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    native.recorder.set_display_size(800, 600);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+    let has = |text: &str| native.recorder.calls.borrow().iter()
+        .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == text));
+    let mut menu = Menu::default();
+    menu.select_page(&native.game, 5);
+    menu.paint(&c, &native.game, idle);
+    assert!(has("暂无任务"));
+    assert!(!has(&data.task(179).unwrap().title));
+    {
+        let mut state = native.state.borrow_mut();
+        let journal = state.task_journal_mut();
+        let mut seen = std::collections::BTreeSet::new();
+        for task in (1..=210).filter_map(|id| data.task(id)) {
+            if task.group != 0 && seen.insert(task.group) && seen.len() <= 10 {
+                journal.append(task);
+            }
+        }
+        journal.append(data.task(179).unwrap());
+        journal.finish(data.task(3).unwrap());
+    }
+    let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+    menu.select_page(&native.game, 5);
+    native.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(native.game.journal_count(), 11);
+    assert!(has(&data.task(179).unwrap().title));
+    assert!(!has(&data.task(1).unwrap().title));
+    for _ in 0..10 {
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+    }
+    assert_eq!((menu.list_cursor, menu.page), (10, 2));
+    native.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &native.game, idle);
+    assert!(has(&data.task(1).unwrap().title));
+    assert!(has("支线任务 · 已完成"));
+    assert!(!has(&data.task(179).unwrap().title));
+    let row = Pointer { x: 470., y: 140., ..idle };
+    native.recorder.set_mouse_wheel(1.);
+    menu.paint(&c, &native.game, row);
+    native.recorder.set_mouse_wheel(0.);
+    assert_eq!(menu.page, 1);
+    menu.paint(&c, &native.game, Pointer { press: true, down: true, ..row });
+    menu.paint(&c, &native.game, Pointer { release: true, ..row });
+    assert_eq!(menu.list_cursor, 1);
+    assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+}
+
+#[test]
 fn item_descriptions_wrap_for_the_narrow_native_panel_without_splitting_unicode() {
     for (text, expected) in [
         ("".to_string(), vec![]),

@@ -351,6 +351,12 @@ interface IPal3MenuState: IUnknown {
     bool save_audio_settings();
     // Queued until the host's pre-update hook, outside the UI/engine borrow.
     bool request_return_to_menu();
+    int journal_count();
+    int journal_task(int index);
+    &str journal_title(int id);
+    &str journal_description(int id);
+    // 0 main story, 1 active side task, 2 finished side task.
+    int journal_kind(int index);
 }
 
 [uuid(367cc58a-61c5-447e-bd05-d855e637bfeb)]

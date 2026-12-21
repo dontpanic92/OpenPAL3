@@ -1090,6 +1090,47 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             .map_or(0, |&rate| (f64::from(rate) * 100.) as i32)
     }
 
+    fn journal_count(&self) -> i32 {
+        if self.is_pal3a() {
+            self.state.borrow().task_journal().len() as i32
+        } else {
+            0
+        }
+    }
+
+    fn journal_task(&self, index: i32) -> i32 {
+        if !self.is_pal3a() {
+            return 0;
+        }
+        self.state
+            .borrow()
+            .task_journal()
+            .display_entry(index as usize)
+            .map_or(0, |entry| entry.id as i32)
+    }
+
+    fn journal_title(&self, id: i32) -> &str {
+        self.data
+            .as_ref()
+            .and_then(|data| data.task(id as u32))
+            .map_or("", |task| task.title.as_str())
+    }
+
+    fn journal_description(&self, id: i32) -> &str {
+        self.data
+            .as_ref()
+            .and_then(|data| data.task(id as u32))
+            .map_or("", |task| task.description.as_str())
+    }
+
+    fn journal_kind(&self, index: i32) -> i32 {
+        match self.state.borrow().task_journal().display_entry(index as usize) {
+            Some(entry) if entry.group != 0 && entry.finished => 2,
+            Some(entry) if entry.group != 0 => 1,
+            _ => 0,
+        }
+    }
+
     fn magic_name(&self, id: i32) -> &str {
         self.data
             .as_ref()
