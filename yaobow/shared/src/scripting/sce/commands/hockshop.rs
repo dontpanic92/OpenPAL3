@@ -1,7 +1,7 @@
 use common::store_ext::StoreExt2;
 use fileformats::pal3::gdb::ItemDefinition;
 use rand::Rng;
-use crate::openpal3::states::persistent_state::PersistentState;
+use crate::openpal3::states::{inventory::InventoryState, persistent_state::PersistentState};
 
 // init.scs record 49; native 0x523bc1 checks it on parent activation.
 const HOCKSHOP_GUT: i16 = -32719;
@@ -59,7 +59,14 @@ impl HockShopLevels {
         rng.gen_range(min..max) as usize
     }
 
-    pub fn buy_items(&self, level: usize, strategy: usize, items: &[&ItemDefinition], rng: &mut impl Rng) -> Vec<u32> {
+    pub fn buy_items(
+        &self,
+        level: usize,
+        strategy: usize,
+        items: &[&ItemDefinition],
+        bag: &InventoryState,
+        rng: &mut impl Rng,
+    ) -> Vec<u32> {
         let Some(level) = self.0.get(level) else { return vec![]; };
         if level.flags & (1 << 1) == 0 { return vec![]; }
         let Some(weights) = level.item_weights.get(strategy) else { return vec![]; };
@@ -69,7 +76,7 @@ impl HockShopLevels {
             let category = match item.category {
                 1 if item.price > 0 => 0,
                 2 | 3 if item.price > 0 && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427) => 1,
-                4 if !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026) => 2,
+                4 if !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026) && !bag.contains(item.id) => 2,
                 _ => continue,
             };
             pools[category].push(item.id);
@@ -221,13 +228,14 @@ mod tests {
         assert_eq!(levels.buy_price(0, 100), Some(100));
         assert_eq!(levels.display_count(0, &mut rand::rngs::mock::StepRng::new(0, 1)), 0);
         let make = |id, category| ItemDefinition { id, category, price: 100, ..ItemDefinition::default() };
-        let items = [make(6119, 3), make(6409, 4), make(1, 1), make(2, 1), make(3, 1), make(4, 1)];
+        let items = [make(6119, 3), make(6409, 3), make(1, 1), make(2, 1), make(3, 1), make(4, 1)];
         let items = items.iter().collect::<Vec<_>>();
+        let bag = InventoryState::default();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        assert_eq!(levels.buy_items(1, 0, &items, &mut rng), [1, 2, 3]);
+        assert_eq!(levels.buy_items(1, 0, &items, &bag, &mut rng), [1, 2, 3]);
         let levels = HockShopLevels::parse("HL_D\nBuy $1&\nPropNum $2&\nCATHOLICON\nRESUME $0&\nATTACK $1&\nANCIENT $0&\n&\n#");
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        assert!(levels.buy_items(1, 0, &items, &mut rng).is_empty());
+        assert!(levels.buy_items(1, 0, &items, &bag, &mut rng).is_empty());
     }
 
     #[test]
@@ -247,8 +255,31 @@ mod tests {
         let items = items.iter().collect::<Vec<_>>();
         for (strategy, expected) in [(0, 2), (1, 4), (2, 6002)] {
             let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-            assert_eq!(levels.buy_items(1, strategy, &items, &mut rng), [expected]);
+            assert_eq!(levels.buy_items(1, strategy, &items, &InventoryState::default(), &mut rng), [expected]);
         }
+    }
+
+    #[test]
+    fn hockshop_buy_excludes_held_curio_records_only_when_generating_stock() {
+        let levels = HockShopLevels::parse(
+            "HL_D\nBuy $1&\nPropNum $8&\nANY\nATTACK $0.5&\nANCIENT $0.5&\n&\n#",
+        );
+        let make = |id, category| ItemDefinition { id, category, price: 100, ..Default::default() };
+        let items = [make(6002, 4), make(6003, 4), make(6004, 4), make(6005, 4), make(6414, 3)];
+        let items = items.iter().collect::<Vec<_>>();
+        let mut bag = InventoryState::default();
+        let mut stock = crate::openpal3::hockshop_buy::BuyStock::default();
+        let generate = |bag: &InventoryState| {
+            let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+            levels.buy_items(1, 3, &items, bag, &mut rng)
+        };
+        assert!(stock.get_or_generate(3, || generate(&bag)).contains(&6002));
+
+        for (id, count) in [(6002, 1), (6003, 0), (6004, -2), (6414, 1)] {
+            bag.add_stack(id, count);
+        }
+        assert!(stock.get_or_generate(3, || panic!("existing stock should not be regenerated")).contains(&6002));
+        assert_eq!(generate(&bag), [6414, 6005]);
     }
 
     #[test]
@@ -315,8 +346,9 @@ mod tests {
         let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
         let data = assets.stats_data();
         let items = data.items().collect::<Vec<_>>();
+        let bag = InventoryState::default();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        let buy = levels.buy_items(1, 0, &items, &mut rng);
+        let buy = levels.buy_items(1, 0, &items, &bag, &mut rng);
         assert_eq!(buy.len(), 10);
         assert_eq!(buy.iter().collect::<std::collections::HashSet<_>>().len(), 10);
         assert!(buy.iter().all(|id| data.item(*id).is_some_and(|item| matches!(item.category, 1..=4) && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427))));
@@ -339,7 +371,12 @@ mod tests {
             }).unwrap();
             candidates.push(control);
             let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-            assert_eq!(stock_filters.buy_items(1, strategy, &candidates, &mut rng), [control.id]);
+            assert_eq!(stock_filters.buy_items(1, strategy, &candidates, &bag, &mut rng), [control.id]);
+            if category == 4 {
+                let mut bag = InventoryState::default();
+                bag.add_stack(control.id, 1);
+                assert!(stock_filters.buy_items(1, strategy, &candidates, &bag, &mut rng).is_empty());
+            }
         }
     }
 }

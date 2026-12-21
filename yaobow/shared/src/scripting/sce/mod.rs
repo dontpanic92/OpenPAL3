@@ -654,7 +654,7 @@ impl SceState {
         let mut display = self.hockshop_buy_stock.get_or_generate(strategy, || {
             let data = self.asset_mgr.stats_data();
             let items = data.items().collect::<Vec<_>>();
-            levels.buy_items(grade, strategy, &items, &mut rng)
+            levels.buy_items(grade, strategy, &items, self.global_state.persistent_state().inventory(), &mut rng)
         }).to_vec();
         let count = levels.display_count(grade, &mut rng);
         if display.len() > count {

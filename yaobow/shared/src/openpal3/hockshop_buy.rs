@@ -334,7 +334,8 @@ mod tests {
             .unwrap();
         let items = read_items(&bytes).unwrap();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        let initial_stock = levels.buy_items(4, 0, &items.iter().collect::<Vec<_>>(), &mut rng);
+        let state = PersistentState::new("pal3".to_owned());
+        let initial_stock = levels.buy_items(4, 0, &items.iter().collect::<Vec<_>>(), state.inventory(), &mut rng);
         let offers = initial_stock
             .iter()
             .filter_map(|&id| {

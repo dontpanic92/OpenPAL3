@@ -822,7 +822,10 @@ and opens its own screen. The displayed count includes `DisMinNum` but
 excludes `DisMaxNum`: with enough eligible stock, grade D offers 2–3 rows
 and grade A offers 6–9. The stock sampler excludes nonpositive-price
 supplies and equipment, as well as retail's fixed equipment and curio
-exclusions. Players can stage one unit per offer. Yes on a
+exclusions. When a strategy's stock is generated, any curio already
+recorded in the party bag is excluded, even if its stack count is zero.
+This does not remove a curio from stock that was already generated.
+Players can stage one unit per offer. Yes on a
 nonempty affordable cart deducts the sum of the discounted row prices,
 adds the items through the standard 99-unit stack merge, and returns to the
 operating shop. A nonempty Yes records the attempted rows before checking
