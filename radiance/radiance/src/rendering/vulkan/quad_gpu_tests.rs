@@ -17,7 +17,7 @@ use crate::rendering::{
         render_object::VulkanRenderObject,
         render_pass::RenderPass,
         shader_cache::VulkanShaderCache,
-        texture::VulkanTextureStore,
+        texture::{VulkanTexture, VulkanTextureStore},
         uniform_buffers::{
             DynamicUniformBufferManager, PerFrameUniformBuffer, PerInstanceUniformBuffer,
         },
@@ -102,6 +102,204 @@ fn expected_pixel(blends: impl IntoIterator<Item = bool>) -> [u8; 4] {
 #[ignore = "requires a working Vulkan loader and ICD"]
 fn native_quad_gpu_preserves_argb_blending_depth_projection_and_linear_wrap_sampling() {
     check_quad_gpu(None, None);
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal3_screen_gpu_matches_native_bump_seed_and_uv_order() {
+    use crate::rendering::vulkan::bloom::BloomPass;
+
+    let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
+    let instance = Rc::new(Instance::new(entry));
+    let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
+    let family = unsafe {
+        instance
+            .vk_instance()
+            .get_physical_device_queue_family_properties(physical)
+    }
+    .iter()
+    .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+    .unwrap() as u32;
+    let device = Rc::new(Device::new(instance.clone(), physical, family));
+    let allocator = Rc::new(unsafe {
+        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
+            instance.vk_instance(),
+            device.vk_device(),
+            physical,
+        ))
+        .unwrap()
+    });
+    let pool = device
+        .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
+        .unwrap();
+    let runner = Rc::new(AdhocCommandRunner::new(
+        device.clone(),
+        pool,
+        device.get_device_queue(family, 0),
+    ));
+    let extent = vk::Extent2D {
+        width: 256,
+        height: 256,
+    };
+    let pixels: Vec<u8> = (0..256)
+        .flat_map(|y| (0..256).flat_map(move |x| [x as u8, y as u8, 0, 255]))
+        .collect();
+    let source =
+        VulkanTexture::from_buffer(&pixels, 256, 256, 256, &device, &allocator, &runner).unwrap();
+    let source_view = ImageView::new_color_image_view(
+        device.clone(),
+        source.image().vk_image(),
+        vk::Format::R8G8B8A8_UNORM,
+        1,
+    )
+    .unwrap();
+    let source_views = [source_view];
+    let depth =
+        Image::new_depth_image(instance.vk_instance(), physical, &allocator, 256, 256).unwrap();
+    let depth_view =
+        ImageView::new_depth_image_view(device.clone(), depth.vk_image(), depth.vk_format())
+            .unwrap();
+    let output = Image::new_color_attachment_image_with(
+        &allocator,
+        256,
+        256,
+        vk::Format::R8G8B8A8_UNORM,
+        vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+    )
+    .unwrap();
+    let output_view =
+        ImageView::new_color_image_view(device.clone(), output.vk_image(), output.vk_format(), 1)
+            .unwrap();
+    let render_pass =
+        RenderPass::new_offscreen_blit_src(device.clone(), output.vk_format(), depth.vk_format());
+    let attachments = [output_view.vk_image_view(), depth_view.vk_image_view()];
+    let framebuffer = device
+        .create_framebuffer(
+            &vk::FramebufferCreateInfo::default()
+                .render_pass(render_pass.vk_render_pass())
+                .attachments(&attachments)
+                .width(256)
+                .height(256)
+                .layers(1),
+        )
+        .unwrap();
+    let pass = BloomPass::new(
+        device.clone(),
+        &allocator,
+        output.vk_format(),
+        depth.vk_format(),
+        extent,
+        render_pass.vk_render_pass(),
+        Some(&source_views),
+        &[],
+    )
+    .unwrap();
+    let mut readback = Buffer::new_staging_dst(&allocator, 256 * 256 * 4).unwrap();
+    let mut previous: Option<Vec<u8>> = None;
+    let mut differing = 0;
+    for seed in [0u32, 1, 0x12345678] {
+        runner
+            .run_commands_one_shot(|dev, cb| unsafe {
+                let clear = [
+                    vk::ClearValue {
+                        color: vk::ClearColorValue { float32: [0.; 4] },
+                    },
+                    vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 1.,
+                            stencil: 0,
+                        },
+                    },
+                ];
+                dev.vk_device().cmd_begin_render_pass(
+                    *cb,
+                    &vk::RenderPassBeginInfo::default()
+                        .render_pass(render_pass.vk_render_pass())
+                        .framebuffer(framebuffer)
+                        .render_area(vk::Rect2D {
+                            offset: vk::Offset2D::default(),
+                            extent,
+                        })
+                        .clear_values(&clear),
+                    vk::SubpassContents::INLINE,
+                );
+                pass.record_scene_present(*cb, 0, Some(seed));
+                dev.vk_device().cmd_end_render_pass(*cb);
+                dev.vk_device().cmd_pipeline_barrier(
+                    *cb,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                    &[],
+                    &[],
+                );
+                dev.vk_device().cmd_copy_image_to_buffer(
+                    *cb,
+                    output.vk_image(),
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    readback.vk_buffer(),
+                    &[vk::BufferImageCopy::default()
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: 256,
+                            height: 256,
+                            depth: 1,
+                        })],
+                );
+            })
+            .unwrap();
+        let actual = readback.read_into_vec(256 * 256 * 4);
+        for y in (32..224).step_by(13) {
+            for x in (32..224).step_by(13) {
+                let (dx, dy) = native_screen_displacement(seed, x, y);
+                let index = (y * 256 + x) * 4;
+                for (channel, expected) in [(0, x as f32 + dx), (1, y as f32 + dy)] {
+                    let observed = actual[index + channel] as f32;
+                    assert!(
+                        (observed - expected).abs() <= 1.1,
+                        "seed={seed:#x} ({x},{y}) channel={channel}: {observed} != {expected}"
+                    );
+                }
+                assert_eq!(&actual[index + 2..index + 4], &[0, 255]);
+            }
+        }
+        if let Some(previous) = &previous {
+            differing += (32..224)
+                .step_by(13)
+                .flat_map(|y| (32..224).step_by(13).map(move |x| (y * 256 + x) * 4))
+                .filter(|&index| actual[index..index + 2] != previous[index..index + 2])
+                .count();
+        }
+        previous = Some(actual);
+    }
+    assert!(differing > 20);
+    device.destroy_framebuffer(framebuffer);
+    device.destroy_command_pool(pool);
+}
+
+fn native_screen_displacement(mut state: u32, x: usize, y: usize) -> (f32, f32) {
+    fn rand(state: &mut u32) -> f32 {
+        *state = state.wrapping_mul(214013).wrapping_add(2531011);
+        ((*state >> 16) & 15) as f32
+    }
+    for _ in 0..(y * 256 + x) * 2 {
+        rand(&mut state);
+    }
+    let first = rand(&mut state);
+    let second = rand(&mut state);
+    let angle = ((x as f32 / 256. - 1.) + (y as f32 / 256. - 1.)) * 12.566370964;
+    let a = first + angle.cos() * 48.;
+    let b = second + angle.sin() * 48.;
+    let u = (a - b).trunc();
+    let v = ((a + b) * 0.5).trunc();
+    (u * 0.01 * 2., v * 0.01 * 2.)
 }
 
 fn check_quad_fog(

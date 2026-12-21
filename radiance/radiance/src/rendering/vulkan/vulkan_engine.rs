@@ -95,6 +95,7 @@ pub struct VulkanRenderingEngine {
     pending_quads: Vec<crate::rendering::Pal3QuadDraw>,
     pending_color_visibility: Option<super::color_visibility::ColorVisibilityRequest>,
     pal3_screen_effect: bool,
+    pal3_screen_seed: u32,
     adhoc_command_runner: Rc<AdhocCommandRunner>,
 
     /// Directional shadow map, allocated once and shared with the swapchain.
@@ -727,6 +728,11 @@ impl VulkanRenderingEngine {
             pending_quads: Vec::new(),
             pending_color_visibility: None,
             pal3_screen_effect: false,
+            // Both originals seed the bump map once with WinMM timeGetTime at graphics init.
+            pal3_screen_seed: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_else(|error| error.duration())
+                .as_millis() as u32,
             adhoc_command_runner,
             shadow_map,
             component_factory,
@@ -1121,7 +1127,7 @@ impl VulkanRenderingEngine {
                 ui_frame,
                 shadow_data.map(|_| tile_size),
                 lighting.5,
-                self.pal3_screen_effect,
+                self.pal3_screen_effect.then_some(self.pal3_screen_seed),
                 water_reflection_ubo.as_ref(),
                 &self.scratch.reflection_sun,
                 &self.scratch.reflection_only,

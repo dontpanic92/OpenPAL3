@@ -421,7 +421,7 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         shadow_tile_size: Option<u32>,
         bloom: Option<Bloom>,
-        pal3_screen_effect: bool,
+        pal3_screen_effect: Option<u32>,
         water_reflection_ubo: Option<&super::water_reflection::ReflectionCameras>,
         reflection_sun: &[Rc<VulkanRenderObject>],
         reflection_only: &[Rc<VulkanRenderObject>],
@@ -444,7 +444,7 @@ impl SwapChain {
                 .contains(vk::ImageUsageFlags::TRANSFER_SRC);
         // Lazily allocate bloom resources on the first frame that requests
         // bloom; if allocation fails, log and fall back to non-bloom rendering.
-        let bloom = if bloom.is_some() || pal3_screen_effect || scatter_needs_offscreen {
+        let bloom = if bloom.is_some() || pal3_screen_effect.is_some() || scatter_needs_offscreen {
             if self.bloom.is_none() {
                 let composite_rp = self.imgui_render_pass();
                 let external_views = self
@@ -475,7 +475,7 @@ impl SwapChain {
         } else {
             None
         };
-        let pal3_screen_effect = pal3_screen_effect && self.bloom.is_some();
+        let pal3_screen_effect = pal3_screen_effect.filter(|_| self.bloom.is_some());
 
         let command_buffer = self.command_buffers[image_index];
         let per_frame_descriptor_set = self.per_frame_descriptor_sets[image_index];
@@ -741,7 +741,7 @@ impl SwapChain {
         }
 
         let fullscreen_composite = bloom.is_some()
-            || pal3_screen_effect
+            || pal3_screen_effect.is_some()
             || (scatter_needs_offscreen && self.bloom.is_some());
         let native_scatter = self.logical.is_none() && !fullscreen_composite;
         let scatter = scatter
@@ -923,7 +923,7 @@ impl SwapChain {
                 &render_pass_begin_info,
                 vk::SubpassContents::INLINE,
             );
-            if let Some(bloom_cfg) = bloom.filter(|_| !pal3_screen_effect) {
+            if let Some(bloom_cfg) = bloom.filter(|_| pal3_screen_effect.is_none()) {
                 self.bloom.as_ref().unwrap().record_composite(
                     command_buffer,
                     image_index,
@@ -1315,7 +1315,7 @@ impl SwapChain {
         ui_frame: ImguiFrame,
         clear_values: &[vk::ClearValue],
         bloom: Option<Bloom>,
-        pal3_screen_effect: bool,
+        pal3_screen_effect: Option<u32>,
         scatter: Option<([f32; 8], PerFrameUniformBuffer)>,
         scatter_sun: &[Rc<VulkanRenderObject>],
         snapshot: Option<(usize, vk::DescriptorSet)>,
@@ -1370,7 +1370,7 @@ impl SwapChain {
             .base_array_layer(0)
             .layer_count(1);
 
-        if bloom.is_some() || pal3_screen_effect {
+        if bloom.is_some() || pal3_screen_effect.is_some() {
             // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
             // bloom bright-pass and composite can sample it.
             let scene_to_read = vk::ImageMemoryBarrier::default()
@@ -1437,11 +1437,11 @@ impl SwapChain {
                 &imgui_begin,
                 vk::SubpassContents::INLINE,
             );
-            if pal3_screen_effect {
+            if let Some(seed) = pal3_screen_effect {
                 self.bloom.as_ref().unwrap().record_scene_present(
                     command_buffer,
                     image_index,
-                    true,
+                    Some(seed),
                 );
             } else if let Some(bloom_cfg) = bloom {
                 self.bloom.as_ref().unwrap().record_composite(

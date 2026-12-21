@@ -653,7 +653,12 @@ across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
 resource (shipped as `frame.dds` in PAL3); PAL3A's archive lacks it, so its
 flag persists without drawing. Vulkan now captures the scene and applies the
 native 256×256 signed bump-map distortion before UI; non-Vulkan backends do not
-render this postprocess.
+render this postprocess. Both originals seed the bump map once at graphics
+initialization (`timeGetTime` → `srand`, PAL3 `0x4bf87a`, PAL3A `0x4af6a0`);
+each texel consumes two `rand()` calls and stores V then U as signed bytes.
+The Vulkan implementation retains the process seed across effect toggles and
+swapchain recreation; its fullscreen shader consumes the native random sequence
+and applies `du` to U and `dv` to V with the native `0.01` matrix.
 `Enable_Sword` (109) and opcode 110 (Handbook) now decode literals and SCE
 variables in both titles. PAL3 starts both menu tabs disabled and persists their
 independent flags; nonzero enables a tab and zero disables it. PAL3A retains
@@ -848,6 +853,11 @@ in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
 no-ops/fallbacks, not missing implementations. The menu Formation panel now
 supports leader/slot editing in both titles; Magic remains browse-only.
+PAL3 F world interaction now checks the native 435-unit outer range, facing
+cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
+approach; live mutable NAV connectivity and detours gate pickups, chests,
+switches and transports (`a37baa6c`). The shipped 璧山 `XA` pickup near the
+jump zone is outside eligibility, so F does not walk toward it or consume it.
 PAL3A Earth Pearl now permits M02 unless shipped `init.scs` global `g_story`
 (index 0 / SCE `-32768`) equals native `0x29b94`; M08/M10/M11/M18 remain
 excluded. Native lookups `0x496763`, `0x4969f3`, and `0x4972b9` all use that

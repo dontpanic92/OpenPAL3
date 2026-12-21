@@ -325,7 +325,7 @@ impl BloomPass {
             vert_module,
             pal3_frag_module,
             single_tex_layout,
-            4,
+            8,
             composite_render_pass,
             swapchain_extent,
             false,
@@ -512,7 +512,7 @@ impl BloomPass {
         &self,
         command_buffer: vk::CommandBuffer,
         image_index: usize,
-        pal3_effect: bool,
+        pal3_seed: Option<u32>,
     ) {
         self.device.cmd_bind_pipeline(
             command_buffer,
@@ -532,7 +532,7 @@ impl BloomPass {
             self.pal3_pipeline_layout,
             vk::ShaderStageFlags::FRAGMENT,
             0,
-            as_bytes(&u32::from(pal3_effect)),
+            as_bytes(&[u32::from(pal3_seed.is_some()), pal3_seed.unwrap_or_default()]),
         );
         unsafe {
             self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);
