@@ -2600,6 +2600,14 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn interrupt_field_monster_pursuit(&mut self) {
+        for monster in &mut self.field_monsters {
+            if monster.ai_state == FieldMonsterAiState::Chasing {
+                monster.ai_state = FieldMonsterAiState::Returning;
+            }
+        }
+    }
+
     /// Advances field monster patrol, sight-cone detection, pursuit/return-home
     /// AI, and checks contact encounter triggers (including PAL4 sneak-attack
     /// `偷袭` / ambush `被偷袭` classification and nearby-group chain battles
@@ -2643,6 +2651,7 @@ impl Pal4Scene {
             let monster_dot = monster_fwd_x * to_leader_x + monster_fwd_z * to_leader_z;
 
             if !m.pursuit_suppressed
+                && (can_trigger_encounter || m.ai_state != FieldMonsterAiState::Returning)
                 && dist <= FIELD_MONSTER_CONTACT_RADIUS
                 && (leader_pos.y - cur_pos.y).abs() <= FIELD_MONSTER_HEIGHT_TOLERANCE
             {
@@ -5184,11 +5193,28 @@ mod tests {
         );
         assert_eq!(armature.animation_tick(), 0.125);
 
-        scene.update_field_monsters(1., nearby, None, false, None);
+        let contact = monster.transform().borrow().position();
+        scene.interrupt_field_monster_pursuit();
+        assert_eq!(
+            scene
+                .field_monsters
+                .iter()
+                .find(|m| m.name == "cloud01")
+                .unwrap()
+                .ai_state,
+            FieldMonsterAiState::Returning,
+        );
+        assert!(
+            scene
+                .update_field_monsters(0.125, contact, None, false, None)
+                .is_none()
+        );
+        assert!(monster.transform().borrow().position().x < contact.x);
         assert_eq!(controller.current(), Pal4ActorAnimation::Run);
         assert_eq!(armature.animation_tick(), 0.125);
         assert_hook_frame();
-        scene.update_field_monsters(0.125, nearby, None, false, None);
+        scene.update_field_monsters(1., contact, None, false, None);
+        scene.update_field_monsters(0.125, contact, None, false, None);
         assert_eq!(controller.current(), Pal4ActorAnimation::Idle);
         assert_eq!(armature.animation_length(), idle_length);
         assert_eq!(armature.animation_tick(), 0.);

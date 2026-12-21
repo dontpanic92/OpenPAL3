@@ -533,6 +533,7 @@ impl Pal4VmContext {
         }
         drop(touch);
         drop(session);
+        self.scene.borrow_mut().interrupt_field_monster_pursuit();
         if mode == Mode::Click {
             use super::obstacle::ObstacleEffectSpec;
             {

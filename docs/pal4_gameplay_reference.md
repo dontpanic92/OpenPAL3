@@ -15263,6 +15263,16 @@ Yaobow keeps this separation. Event-driven closure is still read by
 the field poll without waiting for the GUI clock. Exact delivery of
 Windows input messages still needs live comparison.
 
+All three modes notify `palMonsterManager` on modal entry
+(`0x00437630`). In both binaries, `0x00433040` suppresses new chases
+and sends an ordinary chasing monster through the return-home setup
+(`0x00433bd0`); it does not freeze every monster animation. Closure
+clears the suppression (`0x00437690`). Yaobow hands existing pursuits
+to its return path immediately and lets returning monsters move even
+inside contact range while encounters are blocked. The shipped
+`M09/1` cloud-monster fixture checks that the `491` bottom effect
+stays registered and follows its socket across the return.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
