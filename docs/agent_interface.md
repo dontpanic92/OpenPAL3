@@ -872,7 +872,9 @@ delivered while settings are open requests `wa004` without closing or
 invoking anything, but the host keeps the visible button disabled in that state.
 The host's MelonCutting panel is a dividend preview, not a retail action.
 Retail checks `HockShop_Gut` (SCS global 49) on shop activation and pays
-automatically when the check yields a positive dividend.
+automatically when the check yields a positive dividend. Opening that
+dividend notice requests the shipped `wa003` cue once; an activation
+without a payout does not request it.
 The payout (`0x51f130`, shop activation `0x523b90`) truncates
 `principal * BaseDividend` before applying `(1 + modifiers)`, clears
 the cadence global only on positive payout, and adds that total to money.

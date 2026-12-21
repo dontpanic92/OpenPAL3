@@ -102,6 +102,27 @@ mod native_feedback_tests {
     }
 
     #[test]
+    fn hockshop_dividend_requests_sound_once_after_the_notice() {
+        use HockShopDividendEvent::{Notice, Sound};
+        use crate::openpal3::states::persistent_state::PersistentState;
+
+        let levels = commands::HockShopLevels::parse("HL_D\nBaseDividend $0.2&\n#");
+        let mut state = PersistentState::new("PAL3".into());
+        state.add_money(6_667);
+        assert!(state.invest_hockshop(6_667));
+        let collect = |levels: &commands::HockShopLevels, state: &mut PersistentState| {
+            let mut events = Vec::new();
+            dispatch_hockshop_dividend(levels.claim_payout(state, 0, 0, 0, 0), |event| events.push(event));
+            events
+        };
+        assert!(collect(&levels, &mut state).is_empty());
+        state.set_global(-32719, 1);
+        assert!(collect(&commands::HockShopLevels::default(), &mut state).is_empty());
+        assert_eq!(collect(&levels, &mut state), [Notice(1333), Sound("wa003")]);
+        assert!(collect(&levels, &mut state).is_empty());
+    }
+
+    #[test]
     fn scripted_notice_restarts_four_second_timer_and_expires_at_the_native_boundary() {
         let mut notice = None;
         replace_notice(&mut notice, "first".into());
@@ -187,6 +208,19 @@ fn dispatch_hockshop_chat(
         emit(HockShopChatEvent::Invoke(proc as u32));
     }
     emit(HockShopChatEvent::Sound("wa001"));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HockShopDividendEvent {
+    Notice(i32),
+    Sound(&'static str),
+}
+
+fn dispatch_hockshop_dividend(payout: Option<i32>, mut emit: impl FnMut(HockShopDividendEvent)) {
+    if let Some(amount) = payout {
+        emit(HockShopDividendEvent::Notice(amount));
+        emit(HockShopDividendEvent::Sound("wa003"));
+    }
 }
 
 pub struct SceState {
@@ -495,11 +529,20 @@ impl SceState {
             self.open_hockshop_investment();
         }
         self.hockshop = active;
-        if active && let Some(amount) = self.claim_hockshop_dividend() {
-            match commands::HockShopLevels::payout_notice(self.asset_mgr.vfs()) {
-                Ok(notice) => self.show_reward_notices(vec![format!("{notice}: {amount}")]),
-                Err(error) => log::warn!("Cannot load PAL3 HockShop payout notice: {error:#}"),
-            }
+        if active {
+            dispatch_hockshop_dividend(self.claim_hockshop_dividend(), |event| match event {
+                HockShopDividendEvent::Notice(amount) => {
+                    match commands::HockShopLevels::payout_notice(self.asset_mgr.vfs()) {
+                        Ok(notice) => self.show_reward_notices(vec![format!("{notice}: {amount}")]),
+                        Err(error) => log::warn!("Cannot load PAL3 HockShop payout notice: {error:#}"),
+                    }
+                }
+                HockShopDividendEvent::Sound(sound) => {
+                    if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+                        log::warn!("Cannot play PAL3 HockShop dividend sound {sound}: {error}");
+                    }
+                }
+            });
         }
     }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
