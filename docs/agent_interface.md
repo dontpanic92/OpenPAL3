@@ -914,7 +914,7 @@ Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
 no-ops/fallbacks, not missing implementations. The menu Formation panel now
-supports leader/slot editing in both titles; Magic supports ordinary field HP healing.
+supports leader/slot editing in both titles; Magic supports ordinary field HP healing and poison cures.
 PAL3 F world interaction now checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
 approach. Colored chests, switches and transports retain live mutable NAV
@@ -945,9 +945,9 @@ absence of that tab.
 
 #### Field Magic
 
-In both titles, select a learned heal and press Enter or click Cast. For a
-single-target heal, select an injured party member with Page Up/Page Down
-or the mouse. Press Space or click Confirm Cast to apply the heal; Escape
+In both titles, select a learned heal or poison cure and press Enter or click
+Cast. For a single-target spell, select an eligible party member with
+Page Up/Page Down or the mouse. Press Space or click Confirm Cast; Escape
 or right-click cancels without spending resources. Party heals affect all
 eligible allies and charge the caster once. The confirmation controls are
 OpenPAL3's; original Windows visuals, sound, and timing remain unverified.
@@ -975,9 +975,19 @@ and tie-spread cases and both sides of the sign boundary (`511`/`512`).
 The retail databases share
 single-target healing spell `302` and group heals `320` and `324`;
 the Qi-based group-heal records `4102` (PAL3) and `4106` (PAL3A)
-have different costs and both set prerequisite `10`. Pure healing is
-the first implementation slice; revive, poison-only spells, and
-prerequisite-driven casts need their own verified admission and effects.
+have different costs and both set prerequisite `10`. Those casts and
+explicit revive remain gated.
+
+The shipped 五毒归元 cures wind, thunder, water, fire, and earth on one
+ally. PAL3 uses spell `4203` (15 Qi); PAL3A uses `4105` (12 Qi). Neither
+spends MP. A cure requires a matching nonzero poison counter, not an HP
+deficit; the menu recommends an ally with the highest sum of matching
+counters. Settlement zeros cured counters (PAL3 `0x489511..0x489656`,
+PAL3A `0x486367..0x48649f`). The leader's native callback also cancels
+terrain poison; curing another member leaves the leader's effect active.
+The spell has no resource effects, so no recovery RNG is drawn. A confirmed
+cure records one use; cancellation or rejection leaves costs, counters,
+proficiency, and RNG unchanged.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

@@ -1091,20 +1091,29 @@ impl IPal3MenuStateImpl for Pal3MenuState {
 
     fn field_magic_scope(&self, id: i32) -> i32 {
         self.data.as_ref().and_then(|data| data.magic(id as u32))
-            .map_or(0, PersistentState::field_heal_scope)
+            .map_or(0, PersistentState::field_magic_scope)
     }
 
     fn field_magic_targets(&self, caster: i32, id: i32) -> i32 {
         let Some(data) = self.data.as_deref() else { return 0 };
         data.magic(id as u32).map_or(0, |spell| {
-            self.state.borrow().field_heal_targets(caster, spell, data)
+            self.state.borrow().field_magic_targets(caster, spell, data)
         })
+    }
+
+    fn field_magic_target(&self, caster: i32, id: i32) -> i32 {
+        self.data
+            .as_ref()
+            .and_then(|data| {
+                self.state.borrow().field_magic_target(caster, data.magic(id as u32)?, data)
+            })
+            .unwrap_or(-2)
     }
 
     fn cast_field_magic(&self, caster: i32, id: i32, target: i32) -> bool {
         let Some(data) = self.data.as_deref() else { return false };
         data.magic(id as u32).is_some_and(|spell| {
-            self.state.borrow_mut().cast_field_heal(caster, target, spell, data, || {
+            self.state.borrow_mut().cast_field_magic(caster, target, spell, data, || {
                 GlobalState::draw_adventure_rng(&self.adventure_rng)
             })
         })

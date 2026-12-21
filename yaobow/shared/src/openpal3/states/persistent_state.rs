@@ -843,16 +843,23 @@ impl PersistentState {
         &mut self.magic
     }
 
-    pub(crate) fn field_heal_scope(spell: &MagicDefinition) -> i32 {
+    pub(crate) fn field_magic_scope(spell: &MagicDefinition) -> i32 {
         if spell.kind > 3
             || spell.spec_effect != 0
             || spell.prerequisite != -1
             || spell.qi_cost < 0
             || spell.mp_cost < 0
-            || spell.resource_amounts[0] <= 0
-            || spell.resource_amounts[1..].iter().any(|&amount| amount != 0)
-            || spell.conditions.iter().any(|&condition| condition != 0)
         {
+            return 0;
+        }
+        let hp_heal = spell.resource_amounts[0] > 0
+            && spell.resource_amounts[1..].iter().all(|&amount| amount == 0)
+            && spell.conditions.iter().all(|&condition| condition == 0);
+        let poison_cure = spell.resource_amounts.iter().all(|&amount| amount == 0)
+            && spell.conditions[..5].iter().any(|&condition| condition >= 2)
+            && spell.conditions[..5].iter().all(|&condition| condition == 0 || condition >= 2)
+            && spell.conditions[5..].iter().all(|&condition| condition == 0);
+        if !hp_heal && !poison_cure {
             return 0;
         }
         match spell.target_mode {
@@ -861,31 +868,56 @@ impl PersistentState {
         }
     }
 
-    pub(crate) fn field_heal_targets(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> i32 {
-        if Self::field_heal_scope(spell) == 0
+    fn field_magic_scores(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> [i32; 5] {
+        let mut scores = [0; 5];
+        if Self::field_magic_scope(spell) == 0
             || !self.party.contains(caster)
             || spell.usable_by.get(caster as usize) != Some(&true)
             || self.magic.progress(caster, spell.id).is_none()
         {
-            return 0;
+            return scores;
         }
-        let Some(character) = self.stats.character(caster) else { return 0 };
+        let Some(character) = self.stats.character(caster) else {
+            return scores;
+        };
         let current = character.current();
         if current.qi < spell.qi_cost || current.mp < spell.mp_cost {
-            return 0;
+            return scores;
         }
-        let mut mask = 0;
         for role in self.party.members() {
-            if let Some((character, max)) = self.stats.character(role).zip(self.stats.attributes(role, data))
-                && character.current().hp < max.hp
-            {
-                mask |= 1 << role;
-            }
+            let character = self.stats.character(role).unwrap();
+            scores[role as usize] = if spell.resource_amounts[0] > 0 {
+                self.stats.attributes(role, data).unwrap().hp - character.current().hp
+            } else {
+                // Native eligibility sums the matching counters, not missing HP.
+                spell.conditions[..5]
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &condition)| condition >= 2)
+                    .map(|(index, _)| character.menu_poison(index))
+                    .sum()
+            };
         }
-        mask
+        scores
     }
 
-    pub(crate) fn cast_field_heal(
+    pub(crate) fn field_magic_targets(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> i32 {
+        self.field_magic_scores(caster, spell, data)
+            .into_iter()
+            .enumerate()
+            .fold(0, |mask, (role, score)| if score > 0 { mask | (1 << role) } else { mask })
+    }
+
+    pub(crate) fn field_magic_target(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> Option<i32> {
+        self.field_magic_scores(caster, spell, data)
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, score)| score > 0)
+            .max_by_key(|&(role, score)| (score, -(role as i32)))
+            .map(|(role, _)| if spell.target_mode == 2 { -1 } else { role as i32 })
+    }
+
+    pub(crate) fn cast_field_magic(
         &mut self,
         caster: i32,
         target: i32,
@@ -893,8 +925,8 @@ impl PersistentState {
         data: &StatsData,
         mut draw: impl FnMut() -> u16,
     ) -> bool {
-        let eligible = self.field_heal_targets(caster, spell, data);
-        let mask = match (Self::field_heal_scope(spell), target) {
+        let eligible = self.field_magic_targets(caster, spell, data);
+        let mask = match (Self::field_magic_scope(spell), target) {
             (1, 0..=4) => eligible & (1 << target),
             (2, -1) => eligible,
             _ => 0,
@@ -910,9 +942,28 @@ impl PersistentState {
             * f64::from(spell.resource_amounts[0]) * 1.5) as i32;
         for role in 0..5 {
             if mask & (1 << role) != 0 {
-                let hp = self.stats.character(role).unwrap().current().hp;
-                let heal = field_heal_variance(base, &mut draw);
-                self.stats.set_resource(role, Resource::Hp, hp.saturating_add(heal), data);
+                if spell.resource_amounts[0] > 0 {
+                    let hp = self.stats.character(role).unwrap().current().hp;
+                    let heal = field_heal_variance(base, &mut draw);
+                    self.stats.set_resource(role, Resource::Hp, hp.saturating_add(heal), data);
+                } else {
+                    // The native leader callback resets the active terrain event and all five bytes.
+                    let leader = role == self.role_controlled;
+                    for (index, &condition) in spell.conditions[..5].iter().enumerate() {
+                        if leader || condition >= 2 {
+                            self.stats.set_poison(role, index, 0);
+                        }
+                    }
+                    if leader
+                        || self.stats.character(role).and_then(|c| c.field_poison())
+                            .is_some_and(|mode| spell.conditions[mode as usize] >= 2)
+                    {
+                        self.stats.set_field_poison(role, None);
+                    }
+                    if leader {
+                        self.field_poison = None;
+                    }
+                }
             }
         }
         self.stats.set_resource(caster, Resource::Qi, current.qi - spell.qi_cost, data);

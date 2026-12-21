@@ -239,7 +239,7 @@ impl CharacterStats {
         self.field_poison
     }
 
-    fn menu_poison(&self, index: usize) -> i32 {
+    pub(super) fn menu_poison(&self, index: usize) -> i32 {
         self.poisons[index].max(u8::from(
             self.field_poison.is_some_and(|mode| mode as usize == index),
         )) as i32

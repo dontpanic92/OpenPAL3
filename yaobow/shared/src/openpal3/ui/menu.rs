@@ -473,19 +473,11 @@ impl Menu {
     }
 
     fn arm_magic(&mut self, game: &ComRc<IPal3MenuState>, spell: i32) {
-        let mask = game.field_magic_targets(self.role, spell);
-        if mask == 0 {
+        let role = game.field_magic_target(self.role, spell);
+        if role == -2 {
             self.feedback = "此仙术当前无法施放".into();
             return;
         }
-        let role = if game.field_magic_scope(spell) == 2 {
-            -1
-        } else {
-            (0..5)
-                .filter(|&role| mask & (1 << role) != 0)
-                .max_by_key(|&role| (game.role_value(role, 6) - game.role_value(role, 3), -role))
-                .expect("field heal mask contains an eligible party role")
-        };
         if role >= 0 {
             self.show_magic_target_page(game, role);
         }

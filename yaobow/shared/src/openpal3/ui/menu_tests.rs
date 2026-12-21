@@ -520,6 +520,68 @@ fn deal_cart_controls_stage_equipment_and_only_offer_affordable_checkout() {
 }
 
 #[test]
+fn field_magic_poison_menu_recommends_matching_counter_and_cancels_without_casting() {
+    use crate::openpal3::loaders::stats::test_data_with_magic;
+    use fileformats::pal3::gdb::MagicDefinition;
+
+    for title in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let mut conditions = [0; 25];
+        conditions[0] = 2;
+        let data = Rc::new(
+            test_data_with_magic(&[MagicDefinition {
+                id: 4101,
+                name: "Field cure".into(),
+                target_mode: 1,
+                qi_cost: 1,
+                prerequisite: -1,
+                conditions,
+                usable_by: [true; 5],
+                ..Default::default()
+            }])
+            .with_game_for_test(title),
+        );
+        let native = StatusHarness::new(Some(data.clone()), &[]);
+        native.recorder.set_display_size(800, 600);
+        {
+            let mut state = native.state.borrow_mut();
+            state.stats_mut().fill_all_resources(&data);
+            state.stats_mut().set_resource(1, Resource::Hp, 1, &data);
+            state.stats_mut().set_poison(1, 0, 1);
+            state.stats_mut().set_poison(2, 0, 3);
+            state.stats_mut().set_poison(2, 1, 1);
+            assert!(state.magic_mut().learn(0, 4101, &data));
+        }
+        let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+        let qi = native.game.role_value(0, 4);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+        let mut menu = Menu { tab: 3, ..Default::default() };
+        menu.on_open(&native.game);
+        let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+
+        menu.keys.down = true;
+        menu.keys.confirm = true;
+        menu.keys.space = true;
+        assert!(menu.paint(&c, &native.game, idle));
+        assert_eq!(menu.magic_target.as_ref().map(|target| target.role), Some(2));
+        menu.keys.cancel = true;
+        menu.keys.space = true;
+        assert!(menu.paint(&c, &native.game, idle));
+        assert!(menu.magic_target.is_none());
+        assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+
+        menu.keys.confirm = true;
+        menu.paint(&c, &native.game, idle);
+        menu.keys.space = true;
+        menu.paint(&c, &native.game, idle);
+        let state = native.state.borrow();
+        assert_eq!(state.stats().character(1).unwrap().poisons(), &[1, 0, 0, 0, 0]);
+        assert_eq!(state.stats().character(2).unwrap().poisons(), &[0, 1, 0, 0, 0]);
+        assert_eq!(native.game.role_value(0, 4), qi - 1);
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn deal_shipped_art_is_available_in_both_titles() {
     use super::super::deal::FOOTER_ART;
@@ -1098,11 +1160,11 @@ fn field_magic_menu_requires_selection_and_confirmation_and_can_cancel() {
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
-fn field_magic_shipped_heals_charge_once_and_reject_unimplemented_prerequisites() {
+fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
     use common::store_ext::StoreExt2;
-    for (title, var, database, special) in [
-        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "PAL3_Softstar.gdb", 4102),
-        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "PAL3A_Softstar.gdb", 4106),
+    for (title, var, database, special, cure_id, qi_cost) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "PAL3_Softstar.gdb", 4102, 4203, 15),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "PAL3A_Softstar.gdb", 4106, 4105, 12),
     ] {
         let vfs = packfs::init_virtual_fs(std::env::var(var).unwrap(), None);
         let bytes = vfs.read_to_end(format!("/basedata/basedata/cbdata/{database}")).unwrap();
@@ -1122,28 +1184,69 @@ fn field_magic_shipped_heals_charge_once_and_reject_unimplemented_prerequisites(
         state.stats_mut().set_resource(1, Resource::Hp, max_hp - 1, &data);
         state.stats_mut().set_resource(2, Resource::Hp, 1, &data);
         let mp = state.stats().character(caster).unwrap().current().mp;
-        assert_eq!(PersistentState::field_heal_scope(data.magic(302).unwrap()), 1);
-        assert_eq!(PersistentState::field_heal_scope(data.magic(special).unwrap()), 0);
+        assert_eq!(PersistentState::field_magic_scope(data.magic(302).unwrap()), 1);
+        assert_eq!(PersistentState::field_magic_scope(data.magic(special).unwrap()), 0);
         let before = serde_json::to_value(&state).unwrap();
-        assert!(!state.cast_field_heal(caster, -1, spell, &data, || panic!("unlearned spell drew RNG")));
+        assert!(!state.cast_field_magic(caster, -1, spell, &data, || panic!("unlearned spell drew RNG")));
         assert_eq!(serde_json::to_value(&state).unwrap(), before);
         assert!(state.magic_mut().learn(caster, 324, &data));
-        assert_eq!(state.field_heal_targets(caster, spell, &data), 0b110);
+        assert_eq!(state.field_magic_targets(caster, spell, &data), 0b110);
         state.party_mut().set_in_team(caster, false);
-        assert_eq!(state.field_heal_targets(caster, spell, &data), 0);
+        assert_eq!(state.field_magic_targets(caster, spell, &data), 0);
         state.party_mut().set_in_team(caster, true);
-        assert!(!state.cast_field_heal(caster, 1, spell, &data, || panic!("invalid group target drew RNG")));
+        assert!(!state.cast_field_magic(caster, 1, spell, &data, || panic!("invalid group target drew RNG")));
         let level = state.stats().character(caster).unwrap().level();
         let base = (f64::from(level) * f64::from(0.05_f32) * 100. * 1.5) as i32;
         let mut draws = [1, 511, 2, 512].into_iter();
-        assert!(state.cast_field_heal(caster, -1, spell, &data, || draws.next().unwrap()));
+        assert!(state.cast_field_magic(caster, -1, spell, &data, || draws.next().unwrap()));
         assert_eq!(draws.next(), None);
         assert_eq!(state.stats().character(1).unwrap().current().hp, max_hp);
         assert_eq!(state.stats().character(2).unwrap().current().hp, 1 + base + 2);
         assert_eq!(state.stats().character(caster).unwrap().current().mp, mp - spell.mp_cost);
         assert_eq!(state.magic().progress(caster, 324).unwrap().uses, 1);
         state.stats_mut().set_resource(caster, Resource::Mp, 0, &data);
-        assert!(!state.cast_field_heal(caster, -1, spell, &data, || panic!("unaffordable spell drew RNG")));
+        assert!(!state.cast_field_magic(caster, -1, spell, &data, || panic!("unaffordable spell drew RNG")));
+
+        let cure = data.magic(cure_id).unwrap();
+        let caster = cure.usable_by.iter().position(|&usable| usable).unwrap() as i32;
+        assert_eq!(PersistentState::field_magic_scope(cure), 1);
+        assert_eq!(PersistentState::field_magic_scope(data.magic(901).unwrap()), 0);
+        assert_eq!(cure.qi_cost, qi_cost);
+        assert_eq!(cure.mp_cost, 0);
+        assert!(state.magic_mut().learn(caster, cure_id, &data));
+        state.stats_mut().fill_all_resources(&data);
+        state.stats_mut().set_resource(3, Resource::Hp, 1, &data);
+        let no_draw = || panic!("a pure poison cure drew RNG");
+        for index in 0..5 {
+            state.stats_mut().set_poison(2, index, 3);
+            assert_eq!(state.field_magic_targets(caster, cure, &data), 1 << 2);
+            state.stats_mut().set_poison(2, index, 0);
+        }
+        assert_eq!(state.field_magic_targets(caster, cure, &data), 0);
+
+        state.arm_field_poison(10, radiance::math::Vec3::new(0., 0., 0.)).unwrap();
+        let qi = state.stats().character(caster).unwrap().current().qi;
+        let before = serde_json::to_value(&state).unwrap();
+        assert!(!state.cast_field_magic(caster, 3, cure, &data, no_draw));
+        assert!(!state.cast_field_magic(caster, -1, cure, &data, no_draw));
+        assert_eq!(serde_json::to_value(&state).unwrap(), before);
+        for index in 0..5 {
+            state.stats_mut().set_poison(2, index, 1);
+        }
+        assert_eq!(state.field_magic_targets(caster, cure, &data), 0b101);
+        assert_eq!(state.field_magic_target(caster, cure, &data), Some(2));
+        assert!(state.cast_field_magic(caster, 2, cure, &data, no_draw));
+        assert_eq!(state.stats().character(2).unwrap().poisons(), &[0; 5]);
+        assert!(state.has_field_poison());
+        assert_eq!(state.stats().character(caster).unwrap().current().qi, qi - qi_cost);
+        assert_eq!(state.magic().progress(caster, cure_id).unwrap().uses, 1);
+        state.stats_mut().set_resource(caster, Resource::Qi, qi_cost - 1, &data);
+        assert!(!state.cast_field_magic(caster, 0, cure, &data, no_draw));
+        assert!(state.has_field_poison());
+        state.stats_mut().set_resource(caster, Resource::Qi, qi_cost, &data);
+        assert!(state.cast_field_magic(caster, 0, cure, &data, no_draw));
+        assert!(!state.has_field_poison());
+        assert_eq!(state.field_magic_targets(caster, cure, &data), 0);
     }
 }
 
