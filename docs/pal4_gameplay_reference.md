@@ -13494,8 +13494,18 @@ differed by at most 0.000009 degrees, and the translations by less than
 0.000002 per component. The native quaternion components are not
 bit-identical: its output is not normalized and the largest component
 difference before normalization was about 0.00022. This comparison
-does not check live rendered matrices or justify changing the shared
-armature sampler.
+does not check live rendering. Running the type-1 apply callback
+(`0x00794150`) separately confirmed that it uses the raw quaternion:
+the diagonal is one minus twice the sum of the other two squared
+vector components. At the sampled points the normalized sampler
+differed by up to about 0.00085 in a local matrix entry. EFT type-1
+companions now publish that raw-matrix convention, using linear weights
+at an absolute dot of at least 0.999 and spherical weights otherwise.
+Asset-backed local-matrix fixtures from both dumps cover the positive
+linear branch, a flipped-endpoint linear branch, and the spherical
+branch. The spherical branch uses standard trigonometry rather than
+the native approximation, and the shared scene-ticked armature sampler
+is unchanged.
 
 The generic model tick at `0x00609d41` resolves through vtable
 `0x0084c8c0` to `0x006668d0` in both dumps. Its direct branches

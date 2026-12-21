@@ -10,12 +10,12 @@ use crate::{
         IAnimationEventObserver, IArmatureComponentImpl, IComponentImpl, IEntity, IEntityExt,
         IHAnimBoneComponent,
     },
-    math::Transform,
+    math::{Mat44, Transform},
 };
 
 use super::{
     event::{AnimationEvent, AnimationEventManager},
-    hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt, publish_pose, sample_pose},
+    hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt, sample_frames, sample_pose},
     skinned_mesh::{AnimKeyFrame, AnimationState},
 };
 
@@ -367,10 +367,17 @@ impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
 
 impl ArmatureComponent {
     /// Publish an externally clocked clip without installing scene-ticked tracks.
-    pub fn publish_sampled_pose(&self, tracks: &[Vec<AnimKeyFrame>], time: f32) {
+    pub fn publish_sampled_pose(
+        &self,
+        tracks: &[Vec<AnimKeyFrame>],
+        time: f32,
+        sample_matrix: impl Fn(&AnimKeyFrame, &AnimKeyFrame, f32) -> Mat44,
+    ) {
         for (bone, frames) in self.bones.iter().zip(tracks) {
-            if let Some(pose) = sample_pose(frames, time) {
-                publish_pose(bone, &pose, None);
+            let (from, to, weight) = sample_frames(frames, time);
+            if let Some(from) = frames.get(from) {
+                let matrix = sample_matrix(from, &frames[to], weight);
+                bone.transform().borrow_mut().set_matrix(matrix);
             }
         }
         if !self.frame_driven {

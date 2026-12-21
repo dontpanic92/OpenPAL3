@@ -21,7 +21,7 @@ use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec},
     comdef::{IArmatureComponent, IEntity, IEntityExt, IScene, ISceneExt},
     components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimKeyFrame},
-    math::{Mat44, Transform, Vec2, Vec3},
+    math::{Mat44, Quaternion, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
         ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
@@ -127,6 +127,7 @@ struct EftCameraRuntime {
 struct EftClumpAnimation {
     armature: ComRc<IArmatureComponent>,
     tracks: Vec<Vec<AnimKeyFrame>>,
+    keyframe_type: u32,
     duration: f32,
     elapsed: f32,
 }
@@ -137,7 +138,8 @@ impl EftClumpAnimation {
         name: &str,
         entity: &ComRc<IEntity>,
     ) -> anyhow::Result<Option<Self>> {
-        let Some((duration, tracks)) = loader.load_effect_clump_animation(name)? else {
+        let Some((keyframe_type, duration, tracks)) = loader.load_effect_clump_animation(name)?
+        else {
             return Ok(None);
         };
         let armature = Self::armature(entity)
@@ -152,6 +154,7 @@ impl EftClumpAnimation {
         let mut animation = Self {
             armature,
             tracks,
+            keyframe_type,
             duration,
             elapsed: 0.0,
         };
@@ -178,9 +181,77 @@ impl EftClumpAnimation {
     }
 
     fn publish(&self) {
-        self.armature
-            .inner::<ArmatureComponent>()
-            .publish_sampled_pose(&self.tracks, self.elapsed);
+        self.publish_at(&self.armature, self.elapsed);
+    }
+
+    fn publish_at(&self, armature: &ComRc<IArmatureComponent>, time: f32) {
+        armature.inner::<ArmatureComponent>().publish_sampled_pose(
+            &self.tracks,
+            time,
+            |from, to, weight| {
+                if self.keyframe_type == 1 {
+                    return Self::type_one_matrix(from, to, weight);
+                }
+                let mut matrix =
+                    Quaternion::slerp(&from.rotation, &to.rotation, weight).to_rotate_matrix();
+                let position = Vec3::lerp(&from.position, &to.position, weight);
+                matrix[0][3] = position.x;
+                matrix[1][3] = position.y;
+                matrix[2][3] = position.z;
+                matrix
+            },
+        );
+    }
+
+    fn type_one_matrix(from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) -> Mat44 {
+        let a = from.rotation;
+        let b = to.rotation;
+        let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+        let (wa, wb) = if dot.abs() >= 0.999 {
+            (1.0 - weight, weight)
+        } else {
+            let angle = dot.abs().acos();
+            let inv_sin = 1.0 / angle.sin();
+            (
+                ((1.0 - weight) * angle).sin() * inv_sin,
+                (weight * angle).sin() * inv_sin,
+            )
+        };
+        let wb = if dot < 0.0 { -wb } else { wb };
+        let x = wa * a.x + wb * b.x;
+        let y = wa * a.y + wb * b.y;
+        let z = wa * a.z + wb * b.z;
+        let w = wa * a.w + wb * b.w;
+        let xx = x * x;
+        let yy = y * y;
+        let zz = z * z;
+        let xy = x * y;
+        let xz = x * z;
+        let yz = y * z;
+        let wx = w * x;
+        let wy = w * y;
+        let wz = w * z;
+        // Type 1 applies the raw interpolant, including its non-unit length.
+        let mut matrix = Mat44::new_identity();
+        matrix[0] = [
+            1.0 - 2.0 * (yy + zz),
+            2.0 * (xy - wz),
+            2.0 * (xz + wy),
+            from.position.x + (to.position.x - from.position.x) * weight,
+        ];
+        matrix[1] = [
+            2.0 * (xy + wz),
+            1.0 - 2.0 * (xx + zz),
+            2.0 * (yz - wx),
+            from.position.y + (to.position.y - from.position.y) * weight,
+        ];
+        matrix[2] = [
+            2.0 * (xz - wy),
+            2.0 * (yz + wx),
+            1.0 - 2.0 * (xx + yy),
+            from.position.z + (to.position.z - from.position.z) * weight,
+        ];
+        matrix
     }
 }
 
@@ -2475,9 +2546,7 @@ impl EftCombatPlayer {
                     if let Some(animation) = &clump_animation
                         && let Some(armature) = EftClumpAnimation::armature(&entity)
                     {
-                        armature
-                            .inner::<ArmatureComponent>()
-                            .publish_sampled_pose(&animation.tracks, 0.0);
+                        animation.publish_at(&armature, 0.0);
                     }
                     rump.clumps.push(EftRumpClump {
                         entity,
@@ -15340,6 +15409,51 @@ mod tests {
             };
             let initial_pose = pose(instance, animation_index);
             assert_eq!(pose(other, second_index), initial_pose);
+            // Both native type-1 callbacks agree on these local bone matrices.
+            let (time, bone, expected) = match effect {
+                "M_011" => (
+                    0.94566667,
+                    34,
+                    [
+                        [-0.13825226, 0.8869886, -0.43949127, 0.057824008],
+                        [0.26686376, 0.46128637, 0.8458915, -0.44739476],
+                        [0.9532497, 0.000028163, -0.30031598, 3.7499988],
+                    ],
+                ),
+                "H_213" => (
+                    0.64566666,
+                    7,
+                    [
+                        [-0.57042706, 0.56973827, 0.59036356, -1.578431],
+                        [0.7373369, 0.6721816, 0.06478399, 11.133982],
+                        [-0.3598128, 0.47250485, -0.8034748, 1.4851267],
+                    ],
+                ),
+                "OM03" => (
+                    0.94566667,
+                    2,
+                    [
+                        [-0.90433, -0.4266551, 0.0, 0.0],
+                        [0.4266551, -0.90433, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 18.83712],
+                    ],
+                ),
+                _ => unreachable!(),
+            };
+            instance.objects[animation_index].visible = true;
+            update_instance_objects(instance, time, Vec3::EAST, Vec3::UP, None, None);
+            let sampled = pose(instance, animation_index);
+            for (row, entries) in expected.iter().enumerate() {
+                for (column, expected) in entries.iter().enumerate() {
+                    let actual = sampled[bone][row][column];
+                    assert!(
+                        (actual - expected).abs() < 0.00001,
+                        "{effect} bone {bone} [{row}][{column}]: {actual} vs {expected}"
+                    );
+                }
+            }
+            restart_instance(instance);
+            assert_eq!(pose(instance, animation_index), initial_pose);
             let object = &mut instance.objects[animation_index];
             let duration = object.clump_animation.as_ref().unwrap().duration;
             object.visible = true;

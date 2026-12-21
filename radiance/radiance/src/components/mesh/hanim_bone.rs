@@ -75,7 +75,7 @@ fn blend_pose(from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) -> AnimKeyFra
     }
 }
 
-pub(super) fn publish_pose(entity: &ComRc<IEntity>, pose: &AnimKeyFrame, offset: Option<&Mat44>) {
+fn publish_pose(entity: &ComRc<IEntity>, pose: &AnimKeyFrame, offset: Option<&Mat44>) {
     let mut mat = pose.rotation.to_rotate_matrix();
     if let Some(offset) = offset {
         mat.multiply(offset);

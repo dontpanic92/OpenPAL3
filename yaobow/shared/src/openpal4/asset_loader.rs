@@ -1203,7 +1203,7 @@ impl AssetLoader {
     pub(super) fn load_effect_clump_animation(
         &self,
         rel_path: &str,
-    ) -> anyhow::Result<Option<(f32, Vec<Vec<AnimKeyFrame>>)>> {
+    ) -> anyhow::Result<Option<(u32, f32, Vec<Vec<AnimKeyFrame>>)>> {
         let normalized = rel_path.trim().replace('\\', "/");
         let stem = normalized.trim_start_matches('/');
         let path = format!("/gamedata/effect/Effect/clump/{stem}.anm");
@@ -1225,7 +1225,7 @@ impl AssetLoader {
                 && clip.keyframes[0].ts == 0.0,
             "invalid animation duration or tracks in {path}"
         );
-        Ok(Some((clip.duration, load_anm_action(clip))))
+        Ok(Some((clip.kf_type, clip.duration, load_anm_action(clip))))
     }
 
     /// Loads and decodes a PAL4 `.eft` effect script from
