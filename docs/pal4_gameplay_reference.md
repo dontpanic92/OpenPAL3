@@ -6529,6 +6529,15 @@ Native evidence from the original executable:
   existing look-at, pitch and radius. The positive action wins when both
   actions are held. Neither the helper nor the setter seeks the player or
   changes the follow mask.
+- The stock physical keys are comma and period, not the port's Q/E aliases.
+  Scan codes `0x33` and `0x34` map to internal codes `0x2c` and `0x2e`
+  (`0x00407d59`, `0x00407d63`). The input table at `0x008a2788` and the
+  reducer's 16-byte stride map those codes to records `+0x1978` and
+  `+0x1998`. An isolated run of the yaw helper from 225 degrees at 125 ms
+  passed 250 and 200 degrees respectively to the target-preserving setter.
+  These records establish keyboard input only, not a right-stick or wheel
+  mapping. The current engine key enum and input bridge do not expose
+  comma or period, so the existing Q/E aliases are unchanged.
 - The temporary mouse peek at `0x004246aa` through `0x004248e0` accepts
   either Ctrl key. Scan codes `0x1d`/`0x9d` map to internal codes
   `0x82`/`0x83` (`0x00407c7d`, `0x00407ec1`) and action records
@@ -6559,9 +6568,17 @@ Native evidence from the original executable:
   The arena entry is the first matching `Pal4db.Scene` row selected at
   `0x00519343`–`0x0051936a`; a missing row stores null. Its `+0x34` is
   `Scene.TYPE`, not the live controller's interior/exterior override.
-  The other transition lookup at `0x00519746`–`0x00519777` reads the
-  matched type to update the control-mode switch but does not publish that
-  row to `+0x108` there. Do not equate the switch with peek eligibility.
+  The arena constructor zeroes the cache (`0x00518283`). `LoadGameplayData`
+  (`0x00518eb0`) replaces it; `PostLoad` (`0x00519500`) reads its own
+  lookup result to update the control-mode switch without replacing the cache.
+  The loading state (`0x0058e93e`/`0x0058e94a`) and the wrapper at
+  `0x0051ad2e`/`0x0051ad35` call these stages consecutively, in that order.
+  Isolated execution of both lookup tails with an existing cached row
+  confirmed that a null match clears it in `LoadGameplayData`, but preserves
+  it in `PostLoad`. Matching types 0 and 1 both replace the row in
+  `LoadGameplayData` and preserve it in `PostLoad`, while either stage
+  sets exterior for type 0 or interior for type 1. Do not equate the
+  switch with peek eligibility.
   An isolated retail branch replay with an injected arena getter verified
   that null and `TYPE=1` skip both the ordinary peek and the keyboard-yaw
   helper (`0x00424497`–`0x004244c5`); types 0 and 2 reach both.
@@ -6574,10 +6591,20 @@ Native evidence from the original executable:
   and pitch and seeks before continuing. Both clear the active flag and
   stored angles at `+0x38..+0x48`; isolated execution confirmed the order
   with substituted camera callbacks. Neither route tests the ordinary
-  peek's scene gate before restoring. The missing port integration is
-  the cached row lifetime across the alternate transition and an
-  equivalent pre-peek controller result, not a generic input or accepted
-  displacement flag. No peek runtime or keyboard-yaw behavior changes here.
+  peek's scene gate before restoring. The normal movement virtual
+  (`0x004272a0`) clears result field `+0x10`, dispatches one of two input
+  handlers based on `+0x14`, then returns the field. Isolated execution
+  of its ordinary direction handler (`0x00427ff0`) returned zero at idle,
+  one with forward held even when the movement callback returned zero,
+  and one with all four directions held, dispatching forward then action
+  3. The other handler (`0x00428270`) can set the same result after
+  recording a camera-derived direction rather than moving the actor.
+  The port currently sums opposing directions before testing for movement,
+  so its input vector is zero for all four directions held. Neither that
+  vector nor accepted displacement can substitute for the native result.
+  Safe integration still needs the controller-state mapping for the two
+  handlers and their priority relative to leap/interaction ownership in the
+  port. No peek runtime or keyboard-yaw behavior changes here.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
