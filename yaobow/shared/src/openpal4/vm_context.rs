@@ -375,12 +375,16 @@ impl ScriptVm<Pal4VmContext> {
         let app = self.vm_context_mut();
         // The adventure callback scans shared playback before the ordered GOB pass.
         app.tick_camera_run(delta_sec);
+        let quake_sampled = app.sample_camera_quake(delta_sec);
         let world_dt = app.begin_world_update(delta_sec);
         if let Some(world_dt) = world_dt {
             self.tick_world_gobs(world_dt, delta_sec, task_dt, script_present);
         }
         let app = self.vm_context_mut();
         app.finish_world_update(delta_sec, world_dt.is_some());
+        if quake_sampled {
+            app.publish_camera_quake_sample();
+        }
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
         // The native GUI pulse follows the field update, including the EFT
@@ -699,7 +703,6 @@ impl Pal4VmContext {
         // (it owns the authoritative `Rc<RefCell<_>>` cells and can call
         // back into `Pal4VmContext` for the `*_play_animation` completion
         // hooks).
-        self.tick_camera_quake(delta_sec);
     }
 
     fn tick_world_effects(&mut self, delta_sec: f32) {

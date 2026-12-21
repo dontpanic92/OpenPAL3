@@ -7597,10 +7597,16 @@ starting at seed 1, an interleaved script returned 41, the quake used the
 second draw, and the next script returned 6334. Natural expiry consumed
 one more draw even though it applied the base height; an already
 disabled tick did not. Yaobow uses the loader's shared CRT stream for
-the quake, before field EFT advancement. This does not establish exact
-same-frame ordering with every GOB consumer: the original field tick
-enters the camera update at `0x0058e109` before the scene update at
-`0x0058e13f`, while Yaobow composes the quake after its GOB task pass.
+the quake. Executing the original field and scene dispatchers in both
+builds confirmed the order: existing script tick (`0x0058e0e4`), quake
+(`0x0058e109`), GOB (`0x00519930`), then EFT (`0x005199a8`). With one
+real CRT draw in each substituted script/GOB/EFT body, seed 1 yielded
+41, 18467, 6334 and 26500 respectively; the native quake wrote height
+bits `0x43fca7c6`. The scene skip flag bypassed GOB and EFT without
+bypassing the quake. Yaobow now samples before its GOB pass and publishes
+the held height after its ordinary camera composition, without a second
+draw. This verifies phase order in the exercised dispatch paths, not a
+live stock frame or the mapping of every native pause/menu flag.
 
 Saves retain enabled state, parameters, captured/current heights, elapsed
 time, phase and the held-sample marker. A resumed quake uses the live

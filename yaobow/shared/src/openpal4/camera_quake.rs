@@ -583,20 +583,37 @@ impl Pal4VmContext {
         }
     }
 
-    pub(crate) fn tick_camera_quake(&mut self, delta: f32) {
+    pub(super) fn sample_camera_quake(&mut self, delta: f32) -> bool {
         if self.session().menu_tab().is_some() {
-            return;
+            return false;
         }
         let mut quake = match self.persistent_state().camera_quake().cloned() {
             Some(quake) if quake.valid() => quake,
-            _ => return,
+            _ => return false,
         };
         // Keep the final sample through scene composition, including paused frames.
         if !quake.enabled && quake.held && delta.is_finite() && delta > 0. {
             quake.held = false;
             self.persistent_state_mut().set_camera_quake(Some(quake));
-            return;
+            return false;
         }
+        if !quake.enabled
+            || !self.quake_camera_ready()
+            || quake.advance(delta, &self.loader.crt_random()).is_none()
+        {
+            return false;
+        }
+        self.persistent_state_mut().set_camera_quake(Some(quake))
+    }
+
+    pub(super) fn publish_camera_quake_sample(&mut self) {
+        let Some(height) = self
+            .persistent_state()
+            .camera_quake()
+            .and_then(CameraQuake::active_height)
+        else {
+            return;
+        };
         let Some(scene) = self.scene_manager.scene() else {
             return;
         };
@@ -604,20 +621,9 @@ impl Pal4VmContext {
             .persistent_state()
             .camera_target()
             .unwrap_or_else(|| self.leader_pos());
-        if !valid_camera(scene.camera().transform(), target) {
-            return;
-        }
-        let Some(height) = quake.advance(delta, &self.loader.crt_random()) else {
-            return;
-        };
-        let applied = {
-            let mut camera = scene.camera_mut();
-            let mut state = self.persistent_state_mut();
-            apply_height(camera.transform_mut(), &mut state, target, height)
-        };
-        if applied {
-            self.persistent_state_mut().set_camera_quake(Some(quake));
-        }
+        let mut camera = scene.camera_mut();
+        let mut state = self.persistent_state_mut();
+        apply_height(camera.transform_mut(), &mut state, target, height);
     }
 }
 
@@ -644,17 +650,20 @@ mod tests {
     }
 
     #[test]
-    fn quake_interleaves_with_script_draws_and_consumes_one_at_expiry() {
+    fn quake_samples_between_script_and_world_draws_and_consumes_one_at_expiry() {
         let random = Pal4CrtRandom::new();
         let mut params = parameters();
         params.duration = 0.25;
         let mut quake = CameraQuake::start(params, 500.).unwrap();
+        // The native field dispatcher reaches script, quake, GOB, then EFT.
         assert_eq!(random.script_integer(0, 32768), 41);
         assert_eq!(quake.advance(0.1, &random).unwrap().to_bits(), 0x43fca7c6);
-        assert_eq!(random.script_integer(0, 32768), 6334);
+        assert_eq!(next_effect_rand(&mut random.state()), 6334);
+        assert_eq!(next_effect_rand(&mut random.state()), 26500);
+        assert_eq!(random.script_integer(0, 32768), 19169);
         assert_eq!(quake.advance(0.15, &random), Some(500.));
         assert_eq!(quake.advance(0.1, &random), None);
-        assert_eq!(random.script_integer(0, 32768), 19169);
+        assert_eq!(random.script_integer(0, 32768), 11478);
     }
 
     #[test]
