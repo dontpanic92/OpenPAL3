@@ -13766,6 +13766,25 @@ radius when given distinct active indices and weight, but this does not
 establish that `H_068` ever supplies them. Yaobow keeps the target-zero
 sphere pending a verified playback path or a live original capture.
 
+In both dumps, a bounded fixture passed the three original `0x105`
+streams through the stock reader with a seeded allocator. It ran the
+atomic plugin constructor, clone, world-sphere getter and plane test
+with a prebuilt frame (scale `2,3,1`, translation `10,20,30`). All
+three returned target-zero bounds after load and an inactive clone.
+As a positive control, seeding a source plugin with a geometry-matched
+segment pointer and half its duration made the native clone publish
+the indices and elapsed time and set the sphere dirty bit. The world
+getter cleared the dirty bit after rebuilding both bounds. With
+`OQ18` segment `10/11`, the world center moved from approximately
+`(10.0014, 80.6761, 30.0460)` to `(-2.6706, 84.2762, 30.0460)`,
+the radius grew from `52.6596` to `53.4405`, and a test plane changed
+admission. The two constant-sphere assets did not change admission
+even with the same forced setup. A geometry mismatch cleared the
+destination's plugin state instead of transferring it. This verifies
+the animated bounds positive control, not a stock `H_068` activation.
+The owned-asset regression checks that `H_068` publishes the original
+target-zero culling sphere on Show and keeps it through timed updates.
+
 Nested models and quads participate in the same global lists.
 `EffectObject` attaches the child group to the parent manager and
 prepares it during wrapper initialization (`0x0060f86e..0x0060f883`).

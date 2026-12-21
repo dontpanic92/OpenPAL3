@@ -16143,6 +16143,81 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original H_068.eft and OQ18.dff; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_clump_morph_track_does_not_change_culling_sphere() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn ordered_spheres(
+            entity: &ComRc<IEntity>,
+            result: &mut Vec<radiance::math::BoundingSphere>,
+        ) {
+            if let Some(rendering) = entity.get_rendering_component() {
+                for index in 0..rendering.render_objects().len() {
+                    if let Some(((pass, _), sphere)) = rendering.transparent_order_and_sphere(index)
+                    {
+                        assert_eq!(pass, WORLD_CLUMP_PASS);
+                        result.push(sphere.expect("ordered Clump should use atomic culling"));
+                    }
+                }
+            }
+            for child in entity.children() {
+                ordered_spheres(&child, result);
+            }
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new_zeros();
+        assert!(
+            player.play_owner_managed_tagged("morph", "H_068", origin, origin, &scene, &loader)
+        );
+        let instance = &player.active[0];
+        let index = instance
+            .effect
+            .objects
+            .iter()
+            .position(|object| {
+                matches!(&object.kind, EftObjectKind::Clump(clump) if clump.file_name.eq_ignore_ascii_case(r"HY\OQ18\OQ18"))
+            })
+            .unwrap();
+        let show_time = instance
+            .effect
+            .tasks
+            .iter()
+            .find(|task| task.object_index == index && matches!(task.kind, EftTaskKind::ShowObj))
+            .unwrap()
+            .wait_time;
+        let entity = instance.objects[index].entity.as_ref().unwrap().clone();
+        let mut initial = Vec::new();
+        ordered_spheres(&entity, &mut initial);
+        assert!(initial.is_empty());
+
+        // Target zero from both native probes. The same geometry's segment
+        // 10/11 has a substantially different center in the forced case.
+        player.update(show_time);
+        for dt in [0.0, 0.35, 0.35] {
+            player.update(dt);
+            let mut spheres = Vec::new();
+            ordered_spheres(&entity, &mut spheres);
+            assert!(!spheres.is_empty());
+            for sphere in spheres {
+                assert_eq!(
+                    sphere.center.map(f32::to_bits),
+                    [0x3a36c000, 0x41a1cd95, 0x3d3c6d80]
+                );
+                assert_eq!(sphere.radius.to_bits(), 0x418c6cfc);
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original effect companions; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_companions_publish_and_rewind_independent_poses() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
