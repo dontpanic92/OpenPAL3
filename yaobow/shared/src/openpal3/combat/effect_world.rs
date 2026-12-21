@@ -175,6 +175,7 @@ impl PlannedObject {
 pub struct EffectPlan {
     root: i32,
     effects: BTreeMap<i32, Vec<PlannedObject>>,
+    defer_explosive_start: bool,
 }
 
 impl EffectPlan {
@@ -203,7 +204,7 @@ impl EffectPlan {
     }
 
     pub fn prepare(catalog: &EffectCatalog, root: i32) -> Result<Self, EffectWorldError> {
-        Self::prepare_with(root, |id| {
+        let mut plan = Self::prepare_with(root, |id| {
             catalog
                 .effect(id)
                 .ok_or(EffectWorldError::UnknownEffect(id))?
@@ -219,7 +220,9 @@ impl EffectPlan {
                     })
                 })
                 .collect()
-        })
+        })?;
+        plan.defer_explosive_start = catalog.is_pal3a() && root == 470;
+        Ok(plan)
     }
 
     #[cfg(not(vita))]
@@ -283,7 +286,11 @@ impl EffectPlan {
         }
         let mut effects = BTreeMap::new();
         visit(root, &mut effects, &mut BTreeSet::new(), &mut resolve)?;
-        Ok(Self { root, effects })
+        Ok(Self {
+            root,
+            effects,
+            defer_explosive_start: false,
+        })
     }
 
     #[cfg(not(vita))]
@@ -731,6 +738,9 @@ impl EffectWorld {
                         .instantiate(origin, group, clock)
                         .map_err(|_| InstanceError::Initialization)?
                 };
+                if plan.defer_explosive_start && let Playback::Explosive(explosive) = &mut playback {
+                    explosive.defer_task_start();
+                }
                 #[cfg(not(vita))]
                 if let Playback::Particle(particle) = &mut playback {
                     if object.template.kind == EffectKind::SParticle {

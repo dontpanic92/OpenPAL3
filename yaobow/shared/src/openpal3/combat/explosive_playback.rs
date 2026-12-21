@@ -234,6 +234,13 @@ pub fn build_explosive_tiles(template: &ExplosiveTemplate) -> Vec<QuadDraw> {
     quads
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaskClock {
+    Legacy,
+    AwaitingFirstScan,
+    Scanned,
+}
+
 /// Runtime playback for `EffectKind::Explosive` (`CEffExplosive`, `PAL3unpacked.exe:0x4c6960..0x4c863e`).
 pub struct ExplosivePlayback {
     template: Rc<ExplosiveTemplate>,
@@ -252,6 +259,7 @@ pub struct ExplosivePlayback {
     motion: Vec<ExplosiveTileMotion>,
     tasks: Vec<ExplosiveTask>,
     clock: f32,
+    task_clock: TaskClock,
     age: f32,
 }
 
@@ -286,6 +294,7 @@ impl ExplosivePlayback {
             exploded: false,
             tasks: Vec::new(),
             clock: now,
+            task_clock: TaskClock::Legacy,
             age: 0.0,
             template,
         };
@@ -299,6 +308,7 @@ impl ExplosivePlayback {
         }
         self.origin = origin;
         self.clock = now;
+        self.task_clock = TaskClock::Legacy;
         self.age = 0.0;
         self.tasks.clear();
         self.reset_state(origin);
@@ -338,6 +348,10 @@ impl ExplosivePlayback {
         Ok(())
     }
 
+    pub(super) fn defer_task_start(&mut self) {
+        self.task_clock = TaskClock::AwaitingFirstScan;
+    }
+
     pub fn texture_name(&self) -> &str {
         &self.template.texture_name
     }
@@ -360,6 +374,16 @@ impl ExplosivePlayback {
         }
         let dt = now - self.clock;
         self.clock = now;
+        // PAL3A 0x4b7e75 queues two barriers before the payload; even with zero
+        // authored delay, 0x4c3833 waits for a later scan before starting it.
+        if self.task_clock == TaskClock::AwaitingFirstScan {
+            self.task_clock = TaskClock::Scanned;
+            return Ok(());
+        }
+        let scheduled_start = self.task_clock == TaskClock::Scanned;
+        if scheduled_start && dt == 0.0 {
+            return Ok(());
+        }
         self.age += dt;
 
         let mut trigger_explode = false;
@@ -369,7 +393,8 @@ impl ExplosivePlayback {
             if task.finished {
                 continue;
             }
-            if !task.started {
+            let first_step = !task.started;
+            if first_step {
                 if self.age < task.delay {
                     continue;
                 }
@@ -383,9 +408,15 @@ impl ExplosivePlayback {
             } else {
                 0.0
             };
-            task.elapsed += step_dt;
+            // The start scan animates by its frame delta, but timestamps the task at now.
+            if !scheduled_start || !first_step {
+                task.elapsed += step_dt;
+            }
 
-            if !self.exploded && task.elapsed >= task.explode_delay {
+            if !self.exploded
+                && (task.elapsed > task.explode_delay
+                    || (!scheduled_start && task.elapsed == task.explode_delay))
+            {
                 trigger_explode = true;
             }
 

@@ -10956,6 +10956,7 @@ fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
             }
         }
         let impact = impact.expect("shipped melee must reach its hit marker");
+        assert!(impact > 0.3, "impact must occur after the debris duration");
         let mut reference = EffectRuntime::new(
             catalog.clone(),
             assets.vfs_rc(),
@@ -10995,6 +10996,30 @@ fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
                     .collect::<Vec<_>>()
             };
             let expected = packets(&expected);
+            let debris = actual.batches.iter().flatten().find(|draw| {
+                draw.material().textures()[0]
+                    .name()
+                    .to_ascii_lowercase()
+                    .ends_with("/effect/yunshi1.tga")
+            });
+            match frame {
+                0 | 21 => assert!(
+                    debris.is_none(),
+                    "debris outside its lifetime at frame {frame}"
+                ),
+                1 | 10 if critical && lands => {
+                    let vertices = debris
+                        .expect("missing debris during its lifetime")
+                        .vertices();
+                    assert_eq!(vertices.count(), 20 * 20 * 6);
+                    let alpha = i32::from(vertices.data()[15]);
+                    assert!(
+                        (alpha - (255 - frame * 15)).abs() <= 1,
+                        "alpha at frame {frame}: {alpha}"
+                    );
+                }
+                _ => {}
+            }
             if critical && lands {
                 assert!(
                     packets(&actual) == expected,
@@ -11005,7 +11030,7 @@ fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
             }
             textures.extend(expected.into_iter().map(|(texture, _, _)| texture));
         }
-        for texture in ["boom5.tga", "guang1.tga"] {
+        for texture in ["boom5.tga", "guang1.tga", "yunshi1.tga"] {
             assert!(
                 textures.iter().any(|name| name.ends_with(texture)),
                 "{texture}: {textures:?}"

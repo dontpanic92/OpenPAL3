@@ -96,6 +96,10 @@ pub struct EffectCatalog {
 }
 
 impl EffectCatalog {
+    pub fn is_pal3a(&self) -> bool {
+        self.effects.len() == PAL3A_EFFECT_COUNT
+    }
+
     /// Native 0x4ce110 unpacks only the first 0x2c047 bytes. The shipped file
     /// contains unrelated serialized scratch after that compressed stream.
     pub fn read(bytes: &[u8]) -> io::Result<Self> {
