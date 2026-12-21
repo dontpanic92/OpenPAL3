@@ -632,14 +632,15 @@ archive lacks it, so its native wait still completes without drawing a sprite.
 `Snow` (140) and `Rain` (151) now decode literals and SCE variables in both
 titles; a nonzero operand enables only that weather flag, and the two flags
 can coexist. They persist across scene transitions and save/load. Both native
-titles allocate 500 drops for each effect and pass `effect\snow.tga` for snow;
-the renderer uses a fallback snow sprite or simple particles when that texture
-is absent, and draws rain streaks without a texture. The screen-space fallback
-is used only when no GPU scene camera is available. Vulkan now submits native
-camera-space quads with depth testing, additive blending, 500-unit capacity,
-authored spawn/lifetime/velocity ranges, and snow drift. Rain quads connect
-the previous and current positions; snow uses its shipped sprite or a white
-quad fallback.
+titles keep independent 500-slot pools. They spawn 200 snowflakes or 500
+raindrops per second at camera-space Z −100 to −50, with a 0.2-second maximum
+step; disabling an effect preserves its pool until it resumes. Vulkan applies
+the scene projection once and submits depth-tested, non-depth-writing
+`p_add` quads (ONE/ONE). Rain streaks connect the previous and current positions
+and use the white texture; snow uses PAL3's shipped `effect\snow.tga` or a white
+quad fallback when missing, as in the surveyed PAL3A assets. The screen-space
+approximation remains for backends without scene-camera quad submission.
+An empty native-style frame is not replaced with screen-space drops.
 `WaterMagic` (152) now enables or disables the shared `slht.par` particle
 effect in both titles. It persists across save/load, follows the controlled
 role 40 units above its position, and removes the effect when disabled. Native

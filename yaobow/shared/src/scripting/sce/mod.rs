@@ -1382,7 +1382,7 @@ impl SceState {
         #[cfg(not(vita))]
         if let (Some(camera), Some(engine)) = (camera, self.global_state.rendering_engine()) {
             let draws = self.weather.gpu_draws(&self.asset_mgr, camera, flags);
-            gpu = !draws.is_empty() && engine.borrow_mut().submit_quads(draws).is_ok();
+            gpu = engine.borrow_mut().submit_quads(draws).is_ok();
         }
         if !gpu {
             self.weather.render(&self.ui, &self.asset_mgr, flags);

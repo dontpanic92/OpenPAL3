@@ -2,8 +2,8 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 #[cfg(not(vita))]
 use radiance::rendering::{
-    BlendMode, CullMode, DepthMode, MaterialDef, Pal3QuadDraw, ShaderProgram, TextureDef,
-    TextureStore, VertexBuffer, VertexComponents,
+    BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, Pal3QuadDraw, ShaderProgram,
+    TextureDef, TextureStore, VertexBuffer, VertexComponents,
 };
 use radiance::{
     math::{Mat44, Vec3},
@@ -22,7 +22,7 @@ const DROPS: usize = 500;
 
 #[derive(Default)]
 pub(super) struct WeatherOverlay {
-    time: f32,
+    time: f64,
     rng: Option<u32>,
     groups: [Option<DropGroup>; 2],
     uploader: Option<SpriteUploader>,
@@ -55,6 +55,7 @@ struct DropGroup {
     snow: bool,
     units: Vec<Unit>,
     accumulator: f32,
+    last_render: f64,
 }
 
 impl DropGroup {
@@ -63,11 +64,13 @@ impl DropGroup {
             snow,
             units: vec![Unit::default(); DROPS],
             accumulator: 0.,
+            last_render: 0.,
         }
     }
 
-    fn advance(&mut self, delta: f32, rng: &mut Option<u32>) {
-        let dt = if delta <= 0.2 { 0.2 } else { delta };
+    fn advance(&mut self, now: f64, rng: &mut Option<u32>) {
+        let dt = (now - self.last_render).min(f64::from(0.2_f32)) as f32;
+        self.last_render = now;
         let rate = if self.snow { 200. } else { 500. };
         self.accumulator += dt;
         let count = (self.accumulator * rate) as usize;
@@ -81,7 +84,7 @@ impl DropGroup {
                 continue;
             }
             let x = random_range(rng, -50., 50.);
-            let z = random_range(rng, -100., 100.);
+            let z = random_range(rng, -100., -50.);
             let y = random_range(rng, -10., 50.);
             let life = if self.snow {
                 random_range(rng, 1., 3.)
@@ -106,7 +109,7 @@ impl DropGroup {
             unit.previous = unit.position;
             unit.position = Vec3::add(&unit.position, &Vec3::scalar_mul(dt, &unit.velocity));
             unit.life -= dt;
-            if self.snow && (unit.life * 15.) as i32 & 1 != 0 {
+            if self.snow && (unit.life * 15.) as i32 & 1 == 0 {
                 unit.velocity.x = random_range(rng, -2., 2.);
                 unit.velocity.z = random_range(rng, -2., 2.);
             }
@@ -121,45 +124,28 @@ impl DropGroup {
             if unit.life <= 0. {
                 continue;
             }
-            let p = unit.position;
-            let vertices: [(Vec3, [f32; 2]); 6] = if self.snow {
-                [
-                    (Vec3::new(p.x - half, p.y + half, p.z), [0., 0.]),
-                    (Vec3::new(p.x - half, p.y - half, p.z), [0., 1.]),
-                    (Vec3::new(p.x + half, p.y + half, p.z), [1., 0.]),
-                    (Vec3::new(p.x + half, p.y + half, p.z), [1., 0.]),
-                    (Vec3::new(p.x - half, p.y - half, p.z), [0., 1.]),
-                    (Vec3::new(p.x + half, p.y - half, p.z), [1., 1.]),
-                ]
+            let (top, bottom, top_alpha, bottom_alpha) = if self.snow {
+                let p = unit.position;
+                (
+                    Vec3::new(p.x, p.y + half, p.z),
+                    Vec3::new(p.x, p.y - half, p.z),
+                    0xff,
+                    0xff,
+                )
             } else {
-                let previous = unit.previous;
-                [
-                    (
-                        Vec3::new(previous.x - half, previous.y, previous.z),
-                        [0., 0.],
-                    ),
-                    (Vec3::new(p.x - half, p.y, p.z), [0., 1.]),
-                    (
-                        Vec3::new(previous.x + half, previous.y, previous.z),
-                        [1., 0.],
-                    ),
-                    (
-                        Vec3::new(previous.x + half, previous.y, previous.z),
-                        [1., 0.],
-                    ),
-                    (Vec3::new(p.x - half, p.y, p.z), [0., 1.]),
-                    (Vec3::new(p.x + half, p.y, p.z), [1., 1.]),
-                ]
+                (unit.previous, unit.position, 0x80, 0x96)
             };
-            for (index, (position, uv)) in vertices.into_iter().enumerate() {
-                for value in [position.x, position.y, position.z] {
+            let corners = [
+                (top, -half, [0_f32, 1.], top_alpha),
+                (bottom, -half, [0., 0.], bottom_alpha),
+                (bottom, half, [1., 0.], bottom_alpha),
+                (top, half, [1., 1.], top_alpha),
+            ];
+            for index in [0, 1, 2, 0, 2, 3] {
+                let (p, x, uv, alpha) = corners[index];
+                for value in [p.x + x, p.y, p.z] {
                     bytes.extend(value.to_le_bytes());
                 }
-                let alpha = if self.snow || matches!(index, 0 | 3 | 5) {
-                    if self.snow { 0xff } else { 0x80 }
-                } else {
-                    0x96
-                };
                 bytes.extend(((alpha << 24) | 0x00ffffffu32).to_le_bytes());
                 for value in uv {
                     bytes.extend(value.to_le_bytes());
@@ -169,12 +155,17 @@ impl DropGroup {
         if bytes.is_empty() {
             return None;
         }
-        let material = MaterialDef::builder(ShaderProgram::Pal3Quad)
+        // Both retail draw routines use p_add.gbf (ONE/ONE, depth test only).
+        let material = MaterialDef::builder(ShaderProgram::Pal3Particle)
             .debug_name(if self.snow { "PAL3 snow" } else { "PAL3 rain" })
             .textures(vec![texture])
             .blend(BlendMode::Additive)
             .depth(DepthMode::TestOnly)
             .cull(CullMode::None)
+            .params(MaterialParams {
+                alpha_ref: -1.,
+                ..MaterialParams::default()
+            })
             .build();
         Pal3QuadDraw::new(
             VertexBuffer::new_with_data_blob(
@@ -213,16 +204,15 @@ impl WeatherOverlay {
     }
 
     pub(super) fn advance(&mut self, delta: f32, weather: Weather) {
-        if delta.is_finite() && delta > 0. {
-            self.time = (self.time + delta) % 60_000.;
+        if !delta.is_finite() || delta < 0. {
+            return;
         }
-        if delta.is_finite() && delta >= 0. {
-            for (index, enabled) in [weather.snow, weather.rain].into_iter().enumerate() {
-                if enabled {
-                    self.groups[index]
-                        .get_or_insert_with(|| DropGroup::new(index == 0))
-                        .advance(delta, &mut self.rng);
-                }
+        self.time += f64::from(delta);
+        for (index, enabled) in [weather.snow, weather.rain].into_iter().enumerate() {
+            if enabled {
+                self.groups[index]
+                    .get_or_insert_with(|| DropGroup::new(index == 0))
+                    .advance(self.time, &mut self.rng);
             }
         }
     }
@@ -281,6 +271,7 @@ impl WeatherOverlay {
             self.snow_checked = true;
             self.snow_sprite = load_snow_sprite(assets, uploader);
         }
+        let time = (self.time % 60_000.) as f32;
         ui.with_ui_host(|host| {
             let width = host.display_size_x() as f32;
             let height = host.display_size_y() as f32;
@@ -289,7 +280,7 @@ impl WeatherOverlay {
             }
             if weather.snow {
                 for i in 0..DROPS {
-                    let drop = sample(i, true, self.time);
+                    let drop = sample(i, true, time);
                     let x = drop.x * width;
                     let y = drop.y * height;
                     let size = drop.size;
@@ -316,7 +307,7 @@ impl WeatherOverlay {
             }
             if weather.rain {
                 for i in 0..DROPS {
-                    let drop = sample(i, false, self.time);
+                    let drop = sample(i, false, time);
                     let x = drop.x * width;
                     let y = drop.y * height;
                     for segment in 0..3 {
@@ -440,53 +431,142 @@ mod tests {
         overlay.advance(-1., Weather::default());
         assert_eq!(overlay.time, 2.);
         overlay.advance(60_000., Weather::default());
-        assert_eq!(overlay.time, 2.);
+        assert_eq!(overlay.time % 60_000., 2.);
     }
 
     #[test]
-    fn native_weather_spawns_at_authored_rates_and_uses_native_lifetime_velocity_and_drift() {
-        let mut rng = Some(1);
-        let mut snow = DropGroup::new(true);
-        snow.advance(0.016, &mut rng);
-        assert_eq!(snow.units.iter().filter(|unit| unit.life > 0.).count(), 40);
-        assert!(snow.units.iter().take(40).all(|unit| {
-            (-50. ..=50.).contains(&unit.previous.x)
-                && (-100. ..=100.).contains(&unit.previous.z)
-                && (-10. ..=50.).contains(&unit.previous.y)
-                && (-10. ..=-6.).contains(&unit.velocity.y)
-        }));
-        let mut rain = DropGroup::new(false);
-        rain.advance(0.016, &mut rng);
-        assert_eq!(rain.units.iter().filter(|unit| unit.life > 0.).count(), 100);
-        assert!(rain.units.iter().take(100).all(|unit| {
-            (-40. ..=-20.).contains(&unit.velocity.y)
-                && unit.velocity.x == 0.
-                && unit.velocity.z == 0.
-                && unit.previous.y > unit.position.y
-        }));
-        assert!((snow.accumulator).abs() < 0.0001);
-        assert!((rain.accumulator).abs() < 0.0001);
+    fn weather_motion_matches_both_retail_cpu_traces() {
+        let close = |actual: f32, expected: f32| {
+            assert!(
+                (actual - expected).abs() < 0.00002,
+                "{actual} != {expected}"
+            );
+        };
+        for (snow, counts, end) in [
+            (
+                true,
+                [3, 6, 46],
+                [2.385481, -49.914242, -0.336635, -71.939034],
+            ),
+            (
+                false,
+                [8, 16, 116],
+                [1.461985, -49.874874, -5.756189, -71.820732],
+            ),
+        ] {
+            let mut rng = Some(1);
+            let mut group = DropGroup::new(snow);
+            // Both DLLs were run with these game-clock samples and RNG seed 1.
+            for (now, count) in [0.016, 0.032, 2.].into_iter().zip(counts) {
+                group.advance(now, &mut rng);
+                assert_eq!(group.units.iter().filter(|u| u.life > 0.).count(), count);
+                assert!(group.units.iter().filter(|u| u.life > 0.).all(|u| {
+                    if snow {
+                        (-100.4..=-49.6).contains(&u.position.z)
+                    } else {
+                        (-100. ..=-50.).contains(&u.position.z)
+                    }
+                }));
+            }
+            let first = group.units[0];
+            for (actual, expected) in [
+                first.life,
+                first.position.x,
+                first.position.y,
+                first.position.z,
+            ]
+            .into_iter()
+            .zip(end)
+            {
+                close(actual, expected);
+            }
+            if snow {
+                close(first.velocity.x, -0.196844);
+                close(first.velocity.z, -0.59151);
+            } else {
+                close(first.previous.y, 0.583848);
+            }
+        }
+    }
+
+    #[test]
+    fn weather_disable_preserves_the_pool_and_resume_clamps_its_elapsed_time() {
+        let rain = Weather {
+            snow: false,
+            rain: true,
+        };
+        let mut overlay = WeatherOverlay::default();
+        overlay.advance(0.0005, rain);
+        assert!(
+            overlay.groups[1]
+                .as_ref()
+                .unwrap()
+                .units
+                .iter()
+                .all(|u| u.life == 0.)
+        );
+        overlay.advance(0.016, rain);
+        let initial = overlay.groups[1].as_ref().unwrap().units[0];
+        overlay.advance(5., Weather::default());
+        assert_eq!(
+            overlay.groups[1].as_ref().unwrap().units[0].life,
+            initial.life
+        );
+        overlay.advance(0.016, rain);
+        let resumed = overlay.groups[1].as_ref().unwrap().units[0];
+        assert_eq!(
+            [resumed.previous.x, resumed.previous.y, resumed.previous.z],
+            [initial.position.x, initial.position.y, initial.position.z],
+        );
+        assert!((resumed.life - (initial.life - 0.2)).abs() < 0.00001);
+        assert!(overlay.groups[0].is_none());
     }
 
     #[cfg(not(vita))]
     #[test]
-    fn native_weather_gpu_quads_are_additive_depth_tested_and_keep_native_size() {
-        let mut rng = Some(1);
-        let mut snow = DropGroup::new(true);
-        snow.advance(0.2, &mut rng);
+    fn weather_packets_match_retail_billboards_and_p_add_state() {
         let texture = TextureStore::get_or_update_straight("pal3::weather::test", || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
         });
-        let draw = snow
-            .draw(texture.clone(), *Mat44::new_identity().floats())
-            .unwrap();
-        assert_eq!(draw.vertices().count(), 40 * 6);
-        assert_eq!(draw.material().depth(), DepthMode::TestOnly);
-        assert_eq!(draw.material().blend(), BlendMode::Additive);
-        assert_eq!(draw.material().cull(), CullMode::None);
-        let mut rain = DropGroup::new(false);
-        rain.advance(0.2, &mut rng);
-        let draw = rain.draw(texture, *Mat44::new_identity().floats()).unwrap();
-        assert_eq!(draw.vertices().count(), 100 * 6);
+        for snow in [true, false] {
+            let mut group = DropGroup::new(snow);
+            let transform = *Mat44::new_identity().floats();
+            assert!(group.draw(texture.clone(), transform).is_none());
+            group.units[0] = Unit {
+                life: 1.,
+                position: Vec3::new(0., 0., -70.),
+                previous: Vec3::new(0., 0.5, -70.),
+                velocity: Vec3::new_zeros(),
+            };
+            let draw = group.draw(texture.clone(), transform).unwrap();
+            assert_eq!(draw.vertices().count(), 6);
+            assert_eq!(draw.material().program(), ShaderProgram::Pal3Particle);
+            assert_eq!(draw.material().depth(), DepthMode::TestOnly);
+            assert_eq!(draw.material().blend(), BlendMode::Additive);
+            assert_eq!(draw.material().params().alpha_ref, -1.);
+            let (half, top, bottom, top_argb, bottom_argb) = if snow {
+                (0.25, 0.25, -0.25, 0xffffffff, 0xffffffff)
+            } else {
+                (0.04, 0.5, 0., 0x80ffffff, 0x96ffffff)
+            };
+            let vertices: Vec<_> = draw
+                .vertices()
+                .data()
+                .chunks_exact(24)
+                .map(|v| {
+                    let f32_at = |i| f32::from_le_bytes(v[i..i + 4].try_into().unwrap());
+                    (
+                        [f32_at(0), f32_at(4), f32_at(8)],
+                        u32::from_le_bytes(v[12..16].try_into().unwrap()),
+                        [f32_at(16), f32_at(20)],
+                    )
+                })
+                .collect();
+            let tl = ([-half, top, -70.], top_argb, [0., 1.]);
+            let bl = ([-half, bottom, -70.], bottom_argb, [0., 0.]);
+            let br = ([half, bottom, -70.], bottom_argb, [1., 0.]);
+            let tr = ([half, top, -70.], top_argb, [1., 1.]);
+            assert_eq!(vertices, [tl, bl, br, tl, br, tr]);
+        }
     }
 }
