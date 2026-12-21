@@ -53,7 +53,7 @@ impl SaleKeys {
         } else if self.page_down {
             Some(SaleShortcut::Quantity(Action::Subtract))
         } else if self.space {
-            // Retail dispatches the text-panel event before checking the arrows.
+            // Retail dismisses the notice before checking arrows. Sale has no host notice to dismiss.
             None
         } else if self.left {
             Some(SaleShortcut::CategoryStep(-1))
@@ -338,6 +338,30 @@ mod tests {
         assert_eq!(keys.shortcut(), Some(SaleShortcut::CategoryStep(-1)));
         keys.left = false;
         assert_eq!(keys.shortcut(), Some(SaleShortcut::CategoryStep(1)));
+    }
+
+    #[test]
+    fn hockshop_sale_space_keeps_the_draft_and_allows_pointer_input() {
+        let (data, mut state) = fixture();
+        let money = state.money();
+        let mut draft = SaleDraft::new(state.inventory(), &data);
+        draft.apply(Action::Add, &mut state, &data).unwrap();
+        let keys = SaleKeys {
+            space: true,
+            right: true,
+            ..SaleKeys::default()
+        };
+
+        assert_eq!(keys.shortcut(), None);
+        assert_eq!(draft.selected(), Some(1));
+        assert_eq!(draft.quantity(1), 1);
+        assert_eq!(state.money(), money);
+        assert_eq!(state.inventory().quantity(1), 3);
+
+        let action = Action::for_frame(false, keys.enter, || Some(Action::Clear)).unwrap();
+        assert_eq!(draft.apply(action, &mut state, &data).unwrap(), Transition::Stay);
+        assert_eq!(draft.selected(), None);
+        assert_eq!(draft.quantity(1), 0);
     }
 
     #[test]
