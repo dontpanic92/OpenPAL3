@@ -153,7 +153,7 @@ impl ImguiRenderer {
     }
 
     pub fn record_command_buffer(&mut self, frame: ImguiFrame, command_buffer: vk::CommandBuffer) {
-        let images = crate::imgui::additive::take_images();
+        let [background, foreground] = crate::imgui::additive::take_images();
         if !frame.frame_begun {
             return;
         }
@@ -163,6 +163,8 @@ impl ImguiRenderer {
             &*(sys::igGetDrawData() as *mut DrawData)
         };
 
+        self.additive.begin_frame();
+        self.draw_overlays(command_buffer, draw_data, &background, true);
         if draw_data.total_idx_count > 0 {
             #[cfg(target_os = "ios")]
             if draw_data.draw_lists_count() > 1 && draw_data.total_vtx_count <= u16::MAX as i32 {
@@ -173,6 +175,16 @@ impl ImguiRenderer {
             #[cfg(not(target_os = "ios"))]
             self.renderer.cmd_draw(command_buffer, draw_data).unwrap();
         }
+        self.draw_overlays(command_buffer, draw_data, &foreground, false);
+    }
+
+    fn draw_overlays(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        draw_data: &DrawData,
+        images: &[crate::imgui::additive::OverlayImage],
+        background: bool,
+    ) {
         let descriptors = images
             .iter()
             .map(|image| {
@@ -186,7 +198,7 @@ impl ImguiRenderer {
             })
             .collect::<Vec<_>>();
         self.additive
-            .draw(command_buffer, draw_data, &images, &descriptors);
+            .draw(command_buffer, draw_data, images, &descriptors, background);
     }
 
     /// Flatten multiple ImGui draw lists into a single temporary `ImDrawList`

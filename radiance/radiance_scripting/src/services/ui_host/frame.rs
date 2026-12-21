@@ -283,8 +283,11 @@ pub fn draw_overlay_image(
     color: [f32; 4],
     rotation: f32,
     blend: radiance::imgui::additive::OverlayBlend<i32>,
+    background: bool,
 ) {
-    use radiance::imgui::additive::{OverlayBlend, OverlayImage, OverlayMask, add_image};
+    use radiance::imgui::additive::{
+        OverlayBlend, OverlayImage, OverlayMask, add_background_image, add_image,
+    };
 
     with_frame("draw_overlay_image", |frame| {
         let mut textures = frame.textures.borrow_mut();
@@ -315,14 +318,19 @@ pub fn draw_overlay_image(
         } else {
             1.0
         };
-        add_image(OverlayImage {
+        let image = OverlayImage {
             texture,
             rect: rect.map(|v| v * scale),
             uv,
             color,
             rotation,
             blend,
-        });
+        };
+        if background {
+            add_background_image(image);
+        } else {
+            add_image(image);
+        }
     });
 }
 

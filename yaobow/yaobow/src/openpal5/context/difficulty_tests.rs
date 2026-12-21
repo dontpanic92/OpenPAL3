@@ -75,20 +75,24 @@ fn installed_new_game_prompts_for_difficulty_then_plays_intro() {
         }
         let imgui = engine.ui_manager().imgui_context();
         let mouse = imgui.mouse_input();
-        let click = |index: usize| {
+        let mouse_button = |index: Option<usize>, down: bool| {
             let context = context.borrow();
             let picker = context.difficulty_picker.as_ref().unwrap();
             let imgui = imgui.context_mut();
             let io = imgui.io();
-            let rect = picker.fit(picker.buttons[index].rect, io.display_size);
+            let position = index.map_or([0.0, 0.0], |index| {
+                let rect = picker.fit(picker.buttons[index].rect, io.display_size);
+                [
+                    (rect.x + rect.width * 0.5) * io.display_framebuffer_scale[0],
+                    (rect.y + rect.height * 0.5) * io.display_framebuffer_scale[1],
+                ]
+            });
             mouse
                 .borrow_mut()
-                .enqueue(MouseInput::Click {
+                .enqueue(MouseInput::Button {
                     button: MouseButton::Left,
-                    position: Some([
-                        (rect.x + rect.width * 0.5) * io.display_framebuffer_scale[0],
-                        (rect.y + rect.height * 0.5) * io.display_framebuffer_scale[1],
-                    ]),
+                    down,
+                    position: Some(position),
                 })
                 .unwrap();
         };
@@ -128,8 +132,47 @@ fn installed_new_game_prompts_for_difficulty_then_plays_intro() {
             )
             .unwrap();
         }
-        click(2);
+        let sounds_before = context.borrow().sounds.len();
+        mouse_button(Some(1), true);
         tick();
+        mouse_button(Some(1), false);
+        tick();
+        assert_eq!(
+            context.borrow().sounds.len(),
+            sounds_before,
+            "clicking the selected difficulty must be silent"
+        );
+        mouse_button(Some(2), true);
+        tick();
+        assert_eq!(
+            context.borrow().sounds.len(),
+            sounds_before + 1,
+            "pressing an enabled difficulty must play its sound immediately"
+        );
+        assert_eq!(
+            context
+                .borrow()
+                .difficulty_picker
+                .as_ref()
+                .unwrap()
+                .selected,
+            Difficulty::Normal
+        );
+        mouse_button(None, false);
+        tick();
+        assert_eq!(
+            context
+                .borrow()
+                .difficulty_picker
+                .as_ref()
+                .unwrap()
+                .selected,
+            Difficulty::Normal,
+            "releasing off the pressed difficulty must not select it"
+        );
+        mouse_button(Some(2), true);
+        tick();
+        mouse_button(Some(2), false);
         tick();
         assert_eq!(
             context
@@ -142,8 +185,11 @@ fn installed_new_game_prompts_for_difficulty_then_plays_intro() {
         );
         assert_eq!(context.borrow_mut().global_get_game_mode(), 2.0);
         assert!(!context.borrow().is_movie_playing());
-        click(START);
+        mouse_button(Some(START), true);
         tick();
+        assert!(context.borrow().is_difficulty_picker_active());
+        assert_eq!(context.borrow_mut().global_get_game_mode(), 2.0);
+        mouse_button(Some(START), false);
         tick();
         assert!(!context.borrow().is_difficulty_picker_active());
         assert_eq!(context.borrow_mut().global_get_game_mode(), 3.0);

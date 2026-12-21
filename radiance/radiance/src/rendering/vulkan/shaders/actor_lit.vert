@@ -23,12 +23,21 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 lightViewProj[3];
     vec4 cascadeSplits;
     vec4 shadowParams;
+    vec4 fogColor;
+    vec4 fogParams;
+    vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
+    vec4 waterTime;
+    vec4 pal5StaticGlossLift;
 } perFrameUbo;
 
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;
     vec4 uv_xform;
+    vec4 skinAmbient;
 } mat;
 
 layout(location = 0) in vec3 position;
@@ -60,13 +69,20 @@ void main() {
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
 
     if (VERTEX_GLOSS || PAL5_SKIN) {
-        vec3 base = perFrameUbo.ambient.rgb;
+        bool shadowed = perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5;
+        bool authoredHarborGloss = VERTEX_GLOSS && perFrameUbo.pal5StaticGlossLift.w > 0.5;
+        bool harborSkinAmbient = PAL5_SKIN && mat.skinAmbient.w < 0.0;
+        vec3 base = harborSkinAmbient ? mat.skinAmbient.rgb : perFrameUbo.ambient.rgb;
+        if (authoredHarborGloss) {
+            // The harbor vertex programs use raw ambient whether or not an atlas is bound.
+            base += perFrameUbo.pal5StaticGlossLift.rgb;
+        }
         float ndl = 0.0;
         float phong = 0.0;
         if (perFrameUbo.sunDir.w > 0.5) {
             vec3 sun = normalize(perFrameUbo.sunDir.xyz);
             ndl = dot(fragNormal, sun);
-            base += perFrameUbo.sunColor.rgb * (0.6 * max(ndl, 0.0));
+            base += perFrameUbo.sunColor.rgb * ((authoredHarborGloss ? 1.0 : 0.6) * max(ndl, 0.0));
             if (VERTEX_GLOSS && ndl > 0.0) {
                 vec3 viewPos = (world * perFrameUbo.view).xyz;
                 vec3 reflected = reflect(-sun, fragNormal) * mat3(perFrameUbo.view);
@@ -80,7 +96,6 @@ void main() {
             points += pal5PointLight(fragNormal, world.xyz, perFrameUbo.lightPos[i], perFrameUbo.lightColor[i].rgb);
         }
 
-        bool shadowed = perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5;
         fragPointAndNdl = vec4(points, ndl);
         if (PAL5_SKIN) {
             // The unshadowed skin pass clamps the tinted sum at each vertex.
@@ -91,7 +106,7 @@ void main() {
         // The unshadowed point-light variant takes overbright from the
         // point sum; the no-point and CSM variants use ambient plus sun.
         vec3 excess = max((count > 0 && !shadowed ? points : base) - vec3(1.0), vec3(0.0));
-        vec3 gloss = (excess + phong) * perFrameUbo.sunColor.rgb * 0.3;
+        vec3 gloss = (excess + phong) * perFrameUbo.sunColor.rgb * (authoredHarborGloss ? 0.5 : 0.3);
         fragGloss = shadowed ? gloss : clamp(gloss, 0.0, 1.0);
         fragDiffuse = clamp(base * mat.tint.rgb, 0.0, 1.0);
     } else if (mat.misc.z > 0.5) {

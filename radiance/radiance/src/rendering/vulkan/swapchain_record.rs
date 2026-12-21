@@ -165,23 +165,6 @@ impl SwapChain {
     ///
     /// If every bucket is empty we skip the bind entirely — there's
     /// nothing to draw and no pipeline layout to borrow.
-    pub(super) fn bind_per_frame_set_if_any(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        per_frame_descriptor_set: vk::DescriptorSet,
-        opaque: &[Rc<VulkanRenderObject>],
-        cutout: &[Rc<VulkanRenderObject>],
-        transparent: &[Rc<VulkanRenderObject>],
-    ) {
-        Self::bind_scene_set(
-            &self.device,
-            &mut self.pipeline_manager,
-            command_buffer,
-            per_frame_descriptor_set,
-            [opaque, cutout, transparent],
-        );
-    }
-
     pub(super) fn bind_scene_set(
         device: &super::device::Device,
         pipelines: &mut super::pipeline_manager::PipelineManager,
@@ -210,32 +193,8 @@ impl SwapChain {
         );
     }
 
-    pub(super) fn draw_bucket_grouped(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        objects: &[Rc<VulkanRenderObject>],
-        dub_manager: &DrawFrame,
-    ) {
-        // Opaque and cutout buckets are pre-sorted by `(MaterialKey,
-        // material_ptr)` in `FrameScratch::bucketize_visible`, so a single
-        // zero-allocation linear pass minimizes both pipeline and Set-3
-        // material-params rebinds without allocating temporary HashMaps/Vecs.
-        self.draw_bucket_slice(command_buffer, objects, dub_manager);
-    }
-
-    pub(super) fn draw_bucket_ordered(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        objects: &[Rc<VulkanRenderObject>],
-        dub_manager: &DrawFrame,
-    ) {
-        // Preserve caller-supplied back-to-front order for translucent
-        // geometry, consolidating consecutive identical pipelines/materials.
-        self.draw_bucket_slice(command_buffer, objects, dub_manager);
-    }
-
     /// Zero-allocation inner-loop draw helper. Assumes set 0 (per-frame) has
-    /// already been bound by `bind_per_frame_set_if_any` and remains valid for
+    /// already been bound by `bind_scene_set` and remains valid for
     /// the whole render pass.
     ///
     /// Rebind cadence:
@@ -247,21 +206,6 @@ impl SwapChain {
     ///     offset.
     ///   - **Vertex / index buffers**: skipped when the previous object used
     ///     the same `vk::Buffer` handle.
-    fn draw_bucket_slice(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        objects: &[Rc<VulkanRenderObject>],
-        dub_manager: &DrawFrame,
-    ) {
-        Self::draw_bucket(
-            &self.device,
-            &mut self.pipeline_manager,
-            command_buffer,
-            objects.iter(),
-            dub_manager,
-        );
-    }
-
     pub(super) fn draw_bucket<'a>(
         device: &super::device::Device,
         pipelines: &mut super::pipeline_manager::PipelineManager,

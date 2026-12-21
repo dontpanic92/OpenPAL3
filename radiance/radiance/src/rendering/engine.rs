@@ -77,6 +77,16 @@ pub trait RenderingEngine {
     /// pass observes finished offscreen content.
     fn render_scene_to_target(&mut self, scene: ComRc<IScene>, target: &mut dyn RenderTarget);
 
+    /// Render a one-off scene image without presenting or drawing UI.
+    fn capture_scene(
+        &mut self,
+        _scene: ComRc<IScene>,
+        _width: u32,
+        _height: u32,
+    ) -> Option<CapturedFrame> {
+        None
+    }
+
     /// Read back the most recently *presented* swapchain image into a
     /// CPU-mapped RGBA buffer. Returns `None` when no frame has been
     /// presented yet, the backend lacks a presentable surface

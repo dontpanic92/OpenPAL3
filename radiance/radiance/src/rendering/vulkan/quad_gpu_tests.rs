@@ -116,7 +116,11 @@ fn check_quad_fog(
 ) {
     use crate::rendering::MaterialParams;
     let texture = TextureStore::get_or_update_straight("test::pal3-quad-fog", || {
-        Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])))
+        Some(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 0, 0, 255]),
+        ))
     });
     for program in [ShaderProgram::Pal3Quad, ShaderProgram::Pal3Particle] {
         for exempt in [false, true] {
@@ -132,7 +136,13 @@ fn check_quad_fog(
                 })
                 .build();
             let material = Rc::new(VulkanMaterial::new(
-                &def, device, allocator, runner, textures, shaders, descriptors,
+                &def,
+                device,
+                allocator,
+                runner,
+                textures,
+                shaders,
+                descriptors,
             ));
             let mut native = *crate::math::Mat44::new_identity().floats();
             native[2][2] = -0.5;
@@ -149,9 +159,15 @@ fn check_quad_fog(
             target.fog = true;
             let pixels = target.render(&frame, 1.);
             let pixel = &pixels[(1 * 4 + 1) * 4..(1 * 4 + 2) * 4];
-            let expected = if exempt { [255, 0, 0, 255] } else { [128, 128, 0, 255] };
-            assert!(pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
-                "{program:?} exempt={exempt}: {pixel:?}");
+            let expected = if exempt {
+                [255, 0, 0, 255]
+            } else {
+                [128, 128, 0, 255]
+            };
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "{program:?} exempt={exempt}: {pixel:?}"
+            );
         }
     }
     target.fog = false;
@@ -344,11 +360,16 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         fog.set_fog(Some(([0., 1., 0.], 1., 2.)));
         let frame_ubos = [
             Buffer::new_dynamic_buffer_with_data(
-                &allocator, BufferType::Uniform, &[PerFrameUniformBuffer::new(&identity, &identity)]
-            ).unwrap(),
+                &allocator,
+                BufferType::Uniform,
+                &[PerFrameUniformBuffer::new(&identity, &identity)],
+            )
+            .unwrap(),
             Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Uniform, &[fog]).unwrap(),
         ];
-        let frame_sets = descriptors.allocate_per_frame_descriptor_sets(&frame_ubos).unwrap();
+        let frame_sets = descriptors
+            .allocate_per_frame_descriptor_sets(&frame_ubos)
+            .unwrap();
         let mut target = QuadReadback {
             runner: &runner,
             render_pass: &render_pass,
@@ -366,8 +387,35 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
         assert!(bounded.try_copy_memory_from(&[9u8; 17]).is_err());
         assert_eq!(bounded.read_into_vec(16), [7u8; 16]);
         if opacity.is_none() && authored.is_none() {
+            let shadow = super::super::shadow_map::ShadowMap::new(
+                device.clone(),
+                &instance,
+                physical,
+                &allocator,
+            )
+            .unwrap();
+            check_scatter_retained_depth(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
+                &depth_view,
+                depth.vk_format(),
+                &shadow,
+            );
             check_quad_fog(
-                &device, &allocator, &runner, &descriptors, &manager, &shaders, &mut textures, &mut target,
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
             );
             let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
             let unchanged = target.render(&frame, 1.0);
@@ -1493,6 +1541,163 @@ fn check_particles(
     eprintln!("PASS: {cases} particle Vulkan blend/alpha/depth/cull/projection readbacks");
 }
 
+fn check_scatter_retained_depth(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+    depth_view: &ImageView,
+    depth_format: vk::Format,
+    shadow: &super::super::shadow_map::ShadowMap,
+) {
+    use super::super::light_scatter::LightScatterPass;
+    use super::super::render_pass::SceneSplit;
+    use crate::{
+        math::{Mat44, Rect},
+        rendering::SimpleMaterialDef,
+        scene::Camera,
+    };
+
+    let def = SimpleMaterialDef::create_with_image(
+        "test::scatter_sky",
+        Some(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 0, 0, 255]),
+        )),
+    )
+    .with_depth(DepthMode::Skybox)
+    .with_cull(CullMode::None);
+    let material = Rc::new(VulkanMaterial::new(
+        &def,
+        device,
+        allocator,
+        runner,
+        textures,
+        shaders,
+        descriptors,
+    ));
+    let vertices = [
+        (-1., -1.),
+        (1., -1.),
+        (-1., 1.),
+        (-1., 1.),
+        (1., -1.),
+        (1., 1.),
+    ]
+    .into_iter()
+    .flat_map(|(x, y)| {
+        [x * 10_000., y * 10_000., -10_000_f32, 0.5, 0.5]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+    })
+    .collect();
+    let sky = Rc::new(
+        VulkanRenderObject::new(
+            VertexBuffer::new_with_data_blob(
+                VertexComponents::POSITION | VertexComponents::TEXCOORD,
+                vertices,
+            ),
+            (0..6).collect(),
+            material,
+            false,
+            allocator,
+            runner,
+            manager,
+            descriptors,
+        )
+        .unwrap(),
+    );
+    let identity = Mat44::new_identity();
+    let mut draws = DrawFrame::new(allocator, descriptors, manager);
+    draws.prepare_visible_with_quads(
+        &[(sky.clone(), PerInstanceUniformBuffer::_new(&identity))],
+        &[],
+        &[],
+        &[],
+    );
+    let camera = Camera::new_with_params(0.5, 1.0, 10.0, 5000.0);
+    let frame = PerFrameUniformBuffer::new(&identity, camera.projection_matrix())
+        .for_harbor_scatter(camera.near_clip());
+    let mut scatter = LightScatterPass::new(
+        device.clone(),
+        allocator,
+        descriptors,
+        vk::Format::R8G8B8A8_UNORM,
+        depth_format,
+        std::slice::from_ref(depth_view),
+        shadow,
+        target.extent,
+        target.extent,
+        target.render_pass.vk_render_pass(),
+    )
+    .unwrap();
+    let rect = Rect::new(
+        0.0,
+        0.0,
+        target.extent.width as f32,
+        target.extent.height as f32,
+    );
+    let clear = [vk::ClearValue {
+        color: vk::ClearColorValue { float32: [0.; 4] },
+    }];
+    let split_pass = |split| {
+        RenderPass::for_scene_split(
+            device.clone(),
+            vk::Format::R8G8B8A8_UNORM,
+            depth_format,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            split,
+        )
+        .unwrap()
+    };
+    let capture = split_pass(SceneSplit::Capture);
+    let composite = split_pass(SceneSplit::Composite);
+    let framebuffer = target.framebuffer;
+    let extent = target.extent;
+    let record_scatter = |scatter: &mut LightScatterPass, cb| {
+        scatter.record(
+            cb,
+            0,
+            rect,
+            &[0.5, 0.5, 0.9, 0.12, 0., 0., 1., 1.],
+            &frame,
+            std::slice::from_ref(&sky),
+            &[],
+            &draws,
+            &clear,
+        )
+    };
+    for (depth, expected_red) in [(0.9, 20u8), (1.0, 96u8)] {
+        target.render_with(depth, |_, _, _| {});
+        runner
+            .run_commands_one_shot(|_, cb| record_scatter(&mut scatter, *cb))
+            .unwrap();
+        let pixels = target.render_with(1., |_, cb, _| scatter.composite(cb, 0));
+        let in_place = target.render_with_pass(depth, capture.vk_render_pass(), |dev, cb, _| {
+            unsafe { dev.vk_device().cmd_end_render_pass(cb) };
+            record_scatter(&mut scatter, cb);
+            composite.begin_scene_composite(cb, framebuffer, extent);
+            scatter.composite(cb, 0);
+        });
+        assert_eq!(
+            in_place, pixels,
+            "in-place scatter differs at depth {depth}"
+        );
+        for pixel in pixels.chunks_exact(4) {
+            assert!(
+                pixel[0].abs_diff(expected_red) <= 1,
+                "depth={depth}: {pixel:?}"
+            );
+            assert_eq!(pixel[1..3], [40, 60]);
+        }
+    }
+}
+
 impl QuadReadback<'_> {
     fn render(&mut self, frame: &DrawFrame, depth: f32) -> Vec<u8> {
         let frame_set = self.frame_sets[usize::from(self.fog)];
@@ -1504,6 +1709,15 @@ impl QuadReadback<'_> {
     fn render_with(
         &mut self,
         depth: f32,
+        record: impl FnMut(&Device, vk::CommandBuffer, &mut PipelineManager),
+    ) -> Vec<u8> {
+        self.render_with_pass(depth, self.render_pass.vk_render_pass(), record)
+    }
+
+    fn render_with_pass(
+        &mut self,
+        depth: f32,
+        pass: vk::RenderPass,
         mut record: impl FnMut(&Device, vk::CommandBuffer, &mut PipelineManager),
     ) -> Vec<u8> {
         self.runner
@@ -1522,7 +1736,7 @@ impl QuadReadback<'_> {
                 device.cmd_begin_render_pass(
                     *cb,
                     &vk::RenderPassBeginInfo::default()
-                        .render_pass(self.render_pass.vk_render_pass())
+                        .render_pass(pass)
                         .framebuffer(self.framebuffer)
                         .render_area(vk::Rect2D {
                             offset: vk::Offset2D::default(),
@@ -2742,6 +2956,73 @@ fn check_vertex_lighting(
     let foliage = program == ShaderProgram::TexturedDynamicLit;
     let skin = program == ShaderProgram::Pal5SkinLit;
     let skin_normal = program == ShaderProgram::Pal5SkinNormalLit;
+    if skin {
+        use crate::math::Transform;
+        use crate::rendering::vulkan::culling::FrameScratch;
+        use crate::scene::Camera;
+
+        let mut entity = |program, position, profile| {
+            let material = MaterialDef::builder(program)
+                .blend(BlendMode::AlphaBlend)
+                .params(MaterialParams {
+                    emissive: [0.0, 0.0, 0.0, profile],
+                    ..Default::default()
+                })
+                .build();
+            let object = Rc::new(
+                VulkanRenderObject::new(
+                    vertices(0.0),
+                    (0..6).collect(),
+                    Rc::new(VulkanMaterial::new(
+                        &material,
+                        device,
+                        allocator,
+                        runner,
+                        textures,
+                        shaders,
+                        descriptors,
+                    )),
+                    false,
+                    allocator,
+                    runner,
+                    manager,
+                    descriptors,
+                )
+                .unwrap(),
+            );
+            let entity = CoreEntity::create("harbor reflection culling GPU".into(), true);
+            let mut rendering = RenderingComponent::new();
+            rendering.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+            entity.set_rendering_component(Some(Rc::new(rendering)));
+            entity.transform().borrow_mut().set_position(&position);
+            entity.update_world_transform(&Transform::new());
+            (entity, object)
+        };
+        let mut camera = Camera::new_with_params(0.5, 4.0 / 3.0, 0.1, 100.0);
+        camera
+            .transform_mut()
+            .set_position(&Vec3::new(0.0, 3.0, 0.0))
+            .look_at(&Vec3::new(0.0, -2.0, -10.0));
+        let behind_main = Vec3::new(0.0, 3.0, -10.0);
+        let (npc, npc_draw) = entity(program, behind_main, 0.0);
+        let (other, _) = entity(ShaderProgram::TexturedNoLight, behind_main, 0.0);
+        let (water, _) = entity(ShaderProgram::Pal5Water, Vec3::new(0.0, 0.0, -6.0), 3.0);
+        let mut frame = FrameScratch::new();
+        frame.bucketize_visible(&[npc, other, water], &camera, None);
+        assert_eq!(
+            frame.transparent_ordered.len(),
+            1,
+            "only water in main view"
+        );
+        assert_eq!(frame.reflection_only.len(), 1, "only the NPC in reflection");
+        assert!(Rc::ptr_eq(&frame.reflection_only[0], &npc_draw));
+        assert!(
+            frame
+                .visible_for_prepare
+                .iter()
+                .any(|(obj, _)| Rc::ptr_eq(obj, &npc_draw))
+        );
+    }
     let solid_texture = |name, rgba| {
         TextureStore::get_or_update_raw(name, || {
             Some(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
@@ -2851,7 +3132,7 @@ fn check_vertex_lighting(
     component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
     entity.set_rendering_component(Some(Rc::new(component)));
     let mut frame = DrawFrame::new(allocator, descriptors, manager);
-    frame.prepare(&[entity]);
+    frame.prepare(std::slice::from_ref(&entity));
 
     let mut projection = Mat44::new_identity();
     projection[0][0] = 100.0;
@@ -2930,10 +3211,12 @@ fn check_vertex_lighting(
             Some((0.3125, true, [0.59375, 0.59375])),
         ),
     ] {
+        let authored_depth_probe = program == ShaderProgram::StaticVertexGloss
+            && projected.is_some_and(|(u, _, _)| u > 1.0);
         if foliage && point_radius.is_some()
             || (tree_lod || tree_wind) && !foliage
             || beyond_range && skin_normal
-            || projected.is_some() && !(terrain || skin)
+            || projected.is_some() && !(terrain || skin || authored_depth_probe)
         {
             continue;
         }
@@ -3047,7 +3330,7 @@ fn check_vertex_lighting(
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
         descriptors.write_shadow_map_binding(&sets, shadow_map.image_view(), shadow_map.sampler());
-        let draw = |target: &mut QuadReadback<'_>| {
+        let draw = |target: &mut QuadReadback<'_>, frame: &DrawFrame| {
             target.render_with(1., |device, cb, pipelines| {
                 let pipeline = pipelines.create_pipeline_if_not_exist(&material);
                 device.cmd_bind_pipeline(
@@ -3072,18 +3355,176 @@ fn check_vertex_lighting(
                 unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
             })
         };
-        let pixels = draw(target);
-        if (terrain || skin || skin_normal || program == ShaderProgram::StaticVertexGloss)
-            && !shadow_path
-            && point_radius.is_none()
-        {
-            per_frame.set_harbor_reflection_world_clip(0.0);
+        if authored_depth_probe {
+            let mut probe = |depth, gloss_lift, far| {
+                let mut light = Mat44::new_identity();
+                light[0][0] = 0.0;
+                light[1][1] = 0.0;
+                light[1][3] = -0.375;
+                light[2][2] = 0.0;
+                light[2][3] = depth;
+                let mut outside = light;
+                outside[0][3] = 1.2;
+                per_frame.set_shadow(Some((
+                    [outside, light, outside],
+                    [0.9 * far, far, 2.],
+                    [1., 0., 0.25, 1.],
+                )));
+                per_frame.use_projected_shadow_regions();
+                per_frame.set_pal5_static_gloss_lift(gloss_lift);
+                ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+                draw(target, &frame)
+            };
+            assert!(
+                probe(1.0, None, 2000.) != probe(1.25, None, 2000.),
+                "control must see the cleared atlas"
+            );
+            let lift = Some([0.05, 0.1, 0.15]);
+            assert!(
+                probe(1.0, lift, 2000.) == probe(1.25, lift, 2000.),
+                "authored gloss must saturate projected depth at the far plane"
+            );
+            // Hold the view at depth 1100 with unchanged screen coverage and atlas taps.
+            view[2][3] = -1100.5;
+            proj[2][3] = 1100.5;
+            let mut light = Mat44::new_identity();
+            light[0][0] = 0.0;
+            light[1][1] = 0.0;
+            light[1][3] = -0.375;
+            let mut fade_probe = |far, gloss_lift| {
+                let mut ubo = PerFrameUniformBuffer::new(&view, &proj);
+                ubo.set_lighting([ambient; 3], &[]);
+                ubo.set_sun(Some(([0., 0., -1.], sun)));
+                ubo.set_shadow(Some(([light; 3], [0.9 * far, far, 1.], [1., 0., 0.25, 1.])));
+                ubo.use_projected_shadow_regions();
+                ubo.set_pal5_static_gloss_lift(gloss_lift);
+                ubos[0].copy_memory_from(std::slice::from_ref(&ubo));
+                draw(target, &frame)
+            };
+            for (gloss_lift, fraction) in [(lift, 0.5), (None, 1.0 / 6.0)] {
+                let shadowed = fade_probe(2000., gloss_lift);
+                let fading = fade_probe(1200., gloss_lift);
+                let lit = fade_probe(1000., gloss_lift);
+                assert_ne!(shadowed, lit, "fade probe must sample a shadow");
+                for ((&a, &b), &actual) in shadowed.iter().zip(&lit).zip(&fading) {
+                    let expected =
+                        (f32::from(a) * (1.0 - fraction) + f32::from(b) * fraction).round() as u8;
+                    assert!(actual.abs_diff(expected) <= 1, "{actual} != {expected}");
+                }
+            }
+            descriptors.free_per_frame_descriptor_sets(&sets);
+            continue;
+        }
+        let pixels = draw(target, &frame);
+        if skin && projected.is_none() && point_radius.is_none() && !beyond_range {
+            let original = material.params();
+            let override_rgb = [4.117647, 0.5, 0.3];
+            material.update_params(MaterialParams {
+                pal5_skin_ambient: Some(override_rgb),
+                ..original
+            });
+            let mut override_frame = DrawFrame::new(allocator, descriptors, manager);
+            override_frame.prepare(std::slice::from_ref(&entity));
+            let overridden = draw(target, &override_frame);
+            for (i, pixel) in overridden.chunks_exact(4).enumerate() {
+                let t =
+                    ((i % target.extent.width as usize) as f32 + 0.5) / target.extent.width as f32;
+                for c in 0..3 {
+                    let factor = if shadow_path {
+                        let ndl = if occluded {
+                            0.0
+                        } else {
+                            (1.0 - 2.0 * t).max(0.0)
+                        };
+                        (override_rgb[c] + sun[c] * ndl).min(1.0) * tint[c]
+                    } else {
+                        let front = (override_rgb[c] + 0.6 * sun[c]) * tint[c];
+                        let back = override_rgb[c] * tint[c];
+                        front.min(1.0) * (1.0 - t) + back.min(1.0) * t
+                    };
+                    let expected = ([100., 60., 30.][c] * factor).round() as u8;
+                    assert!(
+                        pixel[c].abs_diff(expected) <= 1,
+                        "harbor skin shadow={shadow_path} occluded={occluded} pixel={i} channel={c}: got {}, expected {expected}",
+                        pixel[c]
+                    );
+                }
+                assert_eq!(pixel[3], 255);
+            }
+            if !shadow_path {
+                let mut mirror = PerFrameUniformBuffer::new(&view, &proj);
+                mirror.set_lighting([ambient; 3], &[]);
+                mirror.set_sun(Some(([0., 0., -1.], sun)));
+                mirror.set_harbor_reflection_world_clip(-2.0);
+                ubos[0].copy_memory_from(std::slice::from_ref(&mirror));
+                assert_eq!(draw(target, &override_frame), overridden);
+                ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            }
+            material.update_params(original);
+        }
+        let authored_lift = [0.05, 0.1, 0.15];
+        let authored = (program == ShaderProgram::StaticVertexGloss
+            && shadow_path
+            && !beyond_range
+            && point_radius.is_none())
+        .then(|| {
+            per_frame.set_pal5_static_gloss_lift(Some(authored_lift));
             ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
-            let clipped = draw(target);
-            let bottom = (target.extent.height as usize - 1) * target.extent.width as usize * 4;
-            assert_ne!(&pixels[bottom..bottom + 4], &[20, 40, 60, 80]);
-            assert_eq!(&clipped[bottom..bottom + 4], &[20, 40, 60, 80]);
-            assert_eq!(&clipped[..4], &pixels[..4]);
+            draw(target, &frame)
+        });
+        let reflected =
+            (program == ShaderProgram::StaticVertexGloss && !shadow_path && point_radius.is_none())
+                .then(|| {
+                    per_frame.set_pal5_static_gloss_lift(Some(authored_lift));
+                    ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+                    let main = draw(target, &frame);
+                    per_frame.set_harbor_reflection_world_clip(-2.0);
+                    ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+                    let reflected = draw(target, &frame);
+                    assert!(
+                        main == reflected,
+                        "without an atlas, the main and mirrored harbor must use the same lighting"
+                    );
+                    reflected
+                });
+        if authored.is_some() || reflected.is_some() {
+            per_frame.set_pal5_shadowed_world_fog(crate::scene::Fog::new(
+                [0.2, 0.4, 0.6],
+                -100.,
+                -50.,
+            ));
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            let fogged = draw(target, &frame);
+            if let Some(reflected) = &reflected {
+                assert_eq!(&fogged, reflected, "unshadowed reflection must not fog");
+            } else {
+                assert_eq!(&fogged[..4], &[51, 102, 153, 255]);
+            }
+        }
+        if terrain && projected.is_none() && point_radius.is_none() && !occluded && !beyond_range {
+            let fog_rgb = [51, 102, 153];
+            per_frame.set_pal5_shadowed_world_fog(crate::scene::Fog::new(
+                fog_rgb.map(|channel| f32::from(channel) / 255.0),
+                -1.0,
+                0.0,
+            ));
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            let fogged = draw(target, &frame);
+            for (before, after) in pixels.chunks_exact(4).zip(fogged.chunks_exact(4)) {
+                for (i, &color) in fog_rgb.iter().enumerate() {
+                    let expected = if shadow_path {
+                        before[i].midpoint(color)
+                    } else {
+                        before[i]
+                    };
+                    assert!(
+                        after[i].abs_diff(expected) <= 1,
+                        "terrain local fog: shadow={shadow_path} channel={i} actual={} expected={expected}",
+                        after[i],
+                    );
+                }
+                assert_eq!(after[3], 255);
+            }
         }
         if tree_wind {
             let bottom_left =
@@ -3177,8 +3618,49 @@ fn check_vertex_lighting(
                     "{program:?} shadow={shadow_path} occluded={occluded} point_radius={point_radius:?} pixel={i} channel={c}: got {}, expected {expected}",
                     pixel[c]
                 );
+                if let Some(authored) = &authored {
+                    let ndl = (1.0 - 2.0 * t).max(0.0);
+                    let extra = if occluded {
+                        0.0
+                    } else {
+                        sun[c] * ndl + authored_lift[c] * (5.0 * ndl).min(1.0)
+                    };
+                    let front = ambient + authored_lift[c] + sun[c];
+                    let gloss = ((front - 1.0).max(0.0) * 0.5 * (1.0 - t) + spec) * sun[c];
+                    let expected =
+                        ([100., 60., 30.][c] * (ambient + extra) * tint[c] * (1.0 + gloss)).round()
+                            as u8;
+                    assert!(
+                        authored[i * 4 + c].abs_diff(expected) <= 1,
+                        "authored gloss occluded={occluded} pixel={i} channel={c}: got {}, expected {expected}",
+                        authored[i * 4 + c]
+                    );
+                }
+                if let Some(reflected) = &reflected {
+                    let raw_ambient = ambient + authored_lift[c];
+                    let front = raw_ambient + sun[c];
+                    let diffuse =
+                        (front * tint[c]).min(1.0) * (1.0 - t) + raw_ambient * tint[c] * t;
+                    let gloss = ((front - 1.0).max(0.0) * 0.5 * (1.0 - t) + spec) * sun[c];
+                    let expected = ([100., 60., 30.][c] * (diffuse + gloss)).round() as u8;
+                    assert!(
+                        reflected[i * 4 + c].abs_diff(expected) <= 1,
+                        "reflected gloss pixel={i} channel={c}: got {}, expected {expected}",
+                        reflected[i * 4 + c]
+                    );
+                }
             }
             assert_eq!(pixel[3], 255);
+        }
+        if !shadow_path && point_radius.is_none() {
+            per_frame.set_pal5_static_gloss_lift(None);
+            per_frame.set_harbor_reflection_world_clip(0.0);
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            let clipped = draw(target, &frame);
+            let bottom = (target.extent.height as usize - 1) * target.extent.width as usize * 4;
+            assert_ne!(&pixels[bottom..bottom + 4], &[20, 40, 60, 80]);
+            assert_eq!(&clipped[bottom..bottom + 4], &[20, 40, 60, 80]);
+            assert_eq!(&clipped[..4], &pixels[..4]);
         }
         descriptors.free_per_frame_descriptor_sets(&sets);
     }
@@ -3313,7 +3795,11 @@ fn check_title_lighting(
         let draw = |target: &mut QuadReadback<'_>| {
             target.render_with(1., |device, cb, pipelines| {
                 let pipeline = pipelines.create_pipeline_if_not_exist(&material);
-                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
+                device.cmd_bind_pipeline(
+                    cb,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    pipeline.vk_pipeline(),
+                );
                 device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
                 device.cmd_bind_descriptor_sets(
                     cb,

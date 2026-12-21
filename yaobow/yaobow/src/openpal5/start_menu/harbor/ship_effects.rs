@@ -259,13 +259,21 @@ impl Instance {
     }
 
     fn show(&mut self, spec: &ModelEffectChild, spawn: usize, age: f32) {
-        if self.spawn != Some(spawn) {
+        let spawning = self.spawn != Some(spawn);
+        if spawning {
             if let Some(uv) = self
                 .entity
                 .get_component(IUvAnimationComponent::uuid())
                 .and_then(|component| component.query_interface::<IUvAnimationComponent>())
             {
-                uv.inner::<UvAnimationComponent>().restart();
+                let uv = uv.inner::<UvAnimationComponent>();
+                if spec.model_id == 13570 {
+                    // The retail sailing wake starts at key zero even when its
+                    // first model update has a nonzero delta.
+                    uv.restart_on_spawn();
+                } else {
+                    uv.restart();
+                }
             }
             self.entity.set_enabled(true);
             self.entity.set_visible(true);
@@ -284,12 +292,20 @@ impl Instance {
             lerp(from.translation, to.translation, t)
         };
         let mut pose = self.base_basis.clone();
+        let translation = Vec3::new(tx, ty, tz);
+        // Socket updates reapply translation on the restored clump basis before
+        // the keyed rotation and scale. The spawn path applies it last.
+        if !spawning {
+            pose.translate_local(&translation);
+        }
         // Retail takes each rotation axis from the already-rotated model basis.
         pose.rotate_axis_angle_local(&Vec3::BACK, z)
             .rotate_axis_angle_local(&Vec3::EAST, x)
             .rotate_axis_angle_local(&Vec3::UP, y)
-            .scale_local(&Vec3::new(sx, sy, sz))
-            .translate_local(&Vec3::new(tx, ty, tz));
+            .scale_local(&Vec3::new(sx, sy, sz));
+        if spawning {
+            pose.translate_local(&translation);
+        }
         self.entity
             .transform()
             .borrow_mut()
@@ -386,6 +402,16 @@ pub(super) fn assert_installed_playback(
         assert_eq!(models.len(), count);
         assert_eq!(active(&effects.wake[0]), 1);
         assert_eq!(active(&effects.wake[1]), 0);
+        if let Some(bandit) = effects
+            .passengers
+            .iter()
+            .flat_map(|effect| &effect.0)
+            .find(|child| child.spec.model_id == 13591)
+        {
+            let spawn = bandit.instances[0].entity.transform().borrow().position();
+            let expected = Vec3::new(2.7, 0., -2.7 * 3_f32.sqrt());
+            assert!(Vec3::sub(&spawn, &expected).norm() < 0.001);
+        }
         effects.update(ShipPhase::Docked, 1.4);
         assert_eq!(active(&effects.wake[0]), 2);
         if let Some(passengers) = &effects.passengers {
@@ -393,15 +419,14 @@ pub(super) fn assert_installed_playback(
                 let transform = child.instances[0].entity.transform();
                 let transform = transform.borrow();
                 if child.spec.model_id == 13593 {
-                    let yaw = 40_f32.to_radians();
-                    let expected = Vec3::new(54. * yaw.cos(), 0., 54. * yaw.sin());
+                    let expected = Vec3::new(200., 0., 0.);
                     assert!(Vec3::sub(&transform.position(), &expected).norm() < 0.001);
                 } else if child.spec.model_id == 13591 {
-                    let expected = Vec3::new(2.7, 0., -2.7 * 3_f32.sqrt());
+                    let expected = Vec3::new(0., 0., -20.);
                     let actual = transform.position();
                     assert!(
                         Vec3::sub(&actual, &expected).norm() < 0.001,
-                        "13591 offset {actual:?} should use the rolled clump basis"
+                        "13591 offset {actual:?} should use the authored clump basis before the keyed roll and scale"
                     );
                 }
                 let matrix = transform.matrix();
@@ -485,6 +510,47 @@ pub(super) fn assert_installed_playback(
         assert_world_offset(sailing, 45.);
         assert_eq!(passenger_models(&effects), models);
         assert_eq!(effects.passengers.as_ref().map_or(0, active), count);
+        if cast == 3 {
+            assert_sailing_wake_uv(&sailing.instances[0].entity);
+        }
+
+        #[cfg(all(test, windows))]
+        fn assert_sailing_wake_uv(wake: &ComRc<IEntity>) {
+            let assert_draw_uv = |expected_u: f32| {
+                let mut entities = vec![wake.clone()];
+                let mut draws = 0;
+                while let Some(entity) = entities.pop() {
+                    entities.extend(entity.children());
+                    if let Some(rendering) = entity.get_rendering_component() {
+                        for object in rendering.render_objects() {
+                            let material = object.as_vulkan().unwrap().material();
+                            if material.debug_name() == "[C$*)]SADSADQWE" {
+                                let params = material.params();
+                                assert_eq!(params.uv_scale, [1., 1.]);
+                                assert_eq!(params.uv_offset[1], 0.);
+                                assert!(
+                                    (params.uv_offset[0] - expected_u).abs() < 0.000_1,
+                                    "sailing wake draw U: {:?}, expected {expected_u}",
+                                    params.uv_offset
+                                );
+                                draws += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(draws > 0, "missing the sampled sailing wake material");
+            };
+
+            // The cast-4 run starts on a 41.943 ms model update, but phase is zero.
+            wake.update(0.041_943_04);
+            assert_draw_uv(0.);
+            // At title time 52.000877, the cached matrix represents the phase before
+            // that frame's 10.486 ms increment; the interpolator has already advanced.
+            wake.update(7.644_053_5);
+            assert_draw_uv(-4.046_851_6);
+            wake.update(0.010_485_76);
+            assert_draw_uv(-4.052_403);
+        }
         effects.restart(ShipPhase::Docked);
         assert_eq!(active(&effects.wake[0]), 1);
         assert_eq!(active(&effects.wake[1]), 0);

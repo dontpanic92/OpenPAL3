@@ -70,15 +70,12 @@ impl PipelineManager {
     }
 
     pub(super) fn pipeline_key(&self, material: &VulkanMaterial) -> (MaterialKey, bool, bool) {
-        let occluder = self.scatter_source
-            && material.key().depth != crate::rendering::DepthMode::Skybox
-            && !material.params().visibility_background;
-        (*material.key(), occluder, is_harbor_water(material))
+        (*material.key(), self.scatter_source, is_harbor_water(material))
     }
 
     pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {
         let key = self.pipeline_key(material);
-        let (_, occluder, _) = key;
+        let (_, scatter_source, _) = key;
         if !self.pipelines.contains_key(&key) {
             self.pipelines.insert(
                 key,
@@ -88,7 +85,7 @@ impl PipelineManager {
                     &self.render_pass,
                     material,
                     self.extent,
-                    occluder,
+                    scatter_source,
                     self.water_mask,
                 ),
             );
@@ -99,5 +96,12 @@ impl PipelineManager {
 
     pub fn render_pass(&self) -> &RenderPass {
         &self.render_pass
+    }
+
+    pub(super) fn set_extent(&mut self, extent: vk::Extent2D) {
+        if self.extent != extent {
+            self.pipelines.clear();
+            self.extent = extent;
+        }
     }
 }

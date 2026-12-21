@@ -233,7 +233,7 @@ pub fn build_water_entities(
             .textures_with_samplers(
                 vec![bump_tex.clone(), mask.unwrap_or(bump_tex)],
                 if authored_mesh.is_some() {
-                    // waterX2 sets linear min/mag on both; only the wave map wraps.
+                    // The title's waterX2 uses linear min/mag without mip filtering.
                     vec![
                         SamplerDef {
                             anisotropy: false,
@@ -242,6 +242,7 @@ pub fn build_water_entities(
                         SamplerDef {
                             address_u: AddressMode::Clamp,
                             address_v: AddressMode::Clamp,
+                            mipmap_mode: MipmapMode::Disabled,
                             anisotropy: false,
                             ..SamplerDef::default()
                         },

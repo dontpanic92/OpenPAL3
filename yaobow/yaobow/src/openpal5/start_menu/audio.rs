@@ -18,29 +18,15 @@ enum HarborWaveCue {
     StopLast,
 }
 
-struct HarborWaveTimer {
-    remaining: f32,
-    phase: u8,
-}
+#[derive(Default)]
+struct HarborWavePhase(u8);
 
-impl HarborWaveTimer {
-    fn new() -> Self {
-        Self {
-            remaining: 1.0,
-            phase: 0,
-        }
-    }
-
-    fn update(&mut self, delta_sec: f32, music: Option<u32>) -> Option<HarborWaveCue> {
-        self.remaining -= delta_sec.max(0.0);
-        if self.remaining > 0.0 {
-            return None;
-        }
-        self.remaining = 1.0;
-        let phase = self.phase;
+impl HarborWavePhase {
+    fn tick(&mut self, music: Option<u32>) -> Option<HarborWaveCue> {
+        let phase = self.0;
         // Flag writes are queued: the callback increments the value it read
         // before the earlier reset takes effect, keeping the five-tick phase.
-        self.phase = (phase + 1) % 5;
+        self.0 = (phase + 1) % 5;
         match music {
             Some(PREQUEL_TITLE_TRACK) if phase == 1 => Some(HarborWaveCue::Play),
             Some(PREQUEL_TITLE_TRACK) => None,
@@ -50,7 +36,7 @@ impl HarborWaveTimer {
 }
 
 struct HarborAmbience {
-    timer: HarborWaveTimer,
+    phase: HarborWavePhase,
     waves: Vec<Box<dyn AudioMemorySource>>,
 }
 
@@ -60,6 +46,8 @@ pub struct MenuAudio {
     sound_paths: HashMap<u32, String>,
     music_paths: HashMap<u32, String>,
     sounds: RefCell<Vec<Box<dyn AudioMemorySource>>>,
+    #[cfg(all(test, windows))]
+    ui_sound_starts: Cell<usize>,
     bgm: RefCell<Option<Box<dyn AudioMemorySource>>>,
     music_id: Cell<Option<u32>>,
     harbor: RefCell<Option<HarborAmbience>>,
@@ -73,10 +61,12 @@ impl MenuAudio {
             vfs,
             engine,
             sounds: RefCell::new(Vec::new()),
+            #[cfg(all(test, windows))]
+            ui_sound_starts: Cell::new(0),
             bgm: RefCell::new(None),
             music_id: Cell::new(None),
             harbor: RefCell::new(has_prequel_harbor.then(|| HarborAmbience {
-                timer: HarborWaveTimer::new(),
+                phase: HarborWavePhase::default(),
                 waves: Vec::new(),
             })),
         }
@@ -86,6 +76,8 @@ impl MenuAudio {
         if let Some(mut source) = self.sound_source(id) {
             source.play(false);
             self.sounds.borrow_mut().push(source);
+            #[cfg(all(test, windows))]
+            self.ui_sound_starts.set(self.ui_sound_starts.get() + 1);
         }
     }
 
@@ -125,6 +117,12 @@ impl MenuAudio {
         log::debug!("PAL5 start menu: playing music {id}");
     }
 
+    pub(super) fn play_music_if_changed(&self, id: u32) {
+        if self.music_id.get() != Some(id) {
+            self.play_music(id);
+        }
+    }
+
     pub fn stop_music(&self) {
         self.music_id.set(None);
         if let Some(source) = self.bgm.borrow_mut().as_mut() {
@@ -150,7 +148,27 @@ impl MenuAudio {
     }
 
     pub fn has_music(&self, id: u32) -> bool {
-        self.music_paths.contains_key(&id)
+        self.music_paths
+            .get(&id)
+            .is_some_and(|path| self.vfs.exists(&format!("/Music/{path}")))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn music_id(&self) -> Option<u32> {
+        self.music_id.get()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn music_source_address(&self) -> Option<*const ()> {
+        self.bgm
+            .borrow()
+            .as_deref()
+            .map(|source| std::ptr::from_ref(source).cast())
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn ui_sound_starts(&self) -> usize {
+        self.ui_sound_starts.get()
     }
 
     pub fn take_music(&self) -> Option<Box<dyn AudioMemorySource>> {
@@ -163,30 +181,37 @@ impl MenuAudio {
         *self.bgm.borrow_mut() = Some(source);
     }
 
-    pub fn update(&self, title_delta: Option<f32>) {
+    pub fn update(&self) {
         update_sounds(&mut self.sounds.borrow_mut());
         if let Some(source) = self.bgm.borrow_mut().as_mut() {
             source.update();
         }
         if let Some(harbor) = self.harbor.borrow_mut().as_mut() {
             update_sounds(&mut harbor.waves);
-            match title_delta.and_then(|dt| harbor.timer.update(dt, self.music_id.get())) {
-                Some(HarborWaveCue::Play) => {
-                    if let Some(mut wave) = self.sound_source(HARBOR_WAVE_SOUND) {
-                        wave.set_gain(HARBOR_WAVE_GAIN);
-                        wave.play(false);
-                        harbor.waves.push(wave);
-                        log::debug!("PAL5Q title harbor: playing wave sound {HARBOR_WAVE_SOUND}");
-                    }
+        }
+    }
+
+    pub(super) fn tick_harbor_wave(&self) {
+        let mut harbor = self.harbor.borrow_mut();
+        let Some(harbor) = harbor.as_mut() else {
+            return;
+        };
+        match harbor.phase.tick(self.music_id.get()) {
+            Some(HarborWaveCue::Play) => {
+                if let Some(mut wave) = self.sound_source(HARBOR_WAVE_SOUND) {
+                    wave.set_gain(HARBOR_WAVE_GAIN);
+                    wave.play(false);
+                    harbor.waves.push(wave);
+                    log::debug!("PAL5Q title harbor: playing wave sound {HARBOR_WAVE_SOUND}");
                 }
-                Some(HarborWaveCue::StopLast) => {
-                    if let Some(mut wave) = harbor.waves.pop() {
-                        wave.stop();
-                        log::debug!("PAL5Q title harbor: stopped latest wave sound");
-                    }
-                }
-                None => {}
             }
+            Some(HarborWaveCue::StopLast) => {
+                if let Some(mut wave) = harbor.waves.pop() {
+                    wave.stop();
+                    log::debug!("PAL5Q title harbor: stopped latest wave sound");
+                }
+            }
+            None => {}
         }
     }
 
@@ -199,7 +224,7 @@ impl MenuAudio {
             for mut wave in harbor.waves.drain(..) {
                 wave.stop();
             }
-            harbor.timer = HarborWaveTimer::new();
+            harbor.phase = HarborWavePhase::default();
         }
         self.stop_music();
         self.bgm.borrow_mut().take();
@@ -232,28 +257,27 @@ mod tests {
 
     #[test]
     fn harbor_plays_on_the_second_tick_and_every_five_ticks_after() {
-        let mut timer = HarborWaveTimer::new();
+        let mut phase = HarborWavePhase::default();
         let music = Some(PREQUEL_TITLE_TRACK);
-        assert_eq!(timer.update(0.75, music), None);
-        assert_eq!(timer.update(0.25, music), None);
-        assert_eq!(timer.update(1.0, music), Some(HarborWaveCue::Play));
+        assert_eq!(phase.tick(music), None);
+        assert_eq!(phase.tick(music), Some(HarborWaveCue::Play));
         for _ in 0..4 {
-            assert_eq!(timer.update(1.0, music), None);
+            assert_eq!(phase.tick(music), None);
         }
-        assert_eq!(timer.update(1.0, music), Some(HarborWaveCue::Play));
+        assert_eq!(phase.tick(music), Some(HarborWaveCue::Play));
     }
 
     #[test]
     fn alternate_tracks_stop_waves_without_resetting_the_timer_phase() {
-        let mut timer = HarborWaveTimer::new();
+        let mut phase = HarborWavePhase::default();
         let music = Some(PREQUEL_TITLE_TRACK);
-        assert_eq!(timer.update(1.0, music), None);
-        assert_eq!(timer.update(1.0, Some(151)), Some(HarborWaveCue::StopLast));
-        assert_eq!(timer.update(1.0, None), Some(HarborWaveCue::StopLast));
+        assert_eq!(phase.tick(music), None);
+        assert_eq!(phase.tick(Some(151)), Some(HarborWaveCue::StopLast));
+        assert_eq!(phase.tick(None), Some(HarborWaveCue::StopLast));
         for _ in 0..3 {
-            assert_eq!(timer.update(1.0, music), None);
+            assert_eq!(phase.tick(music), None);
         }
-        assert_eq!(timer.update(1.0, music), Some(HarborWaveCue::Play));
+        assert_eq!(phase.tick(music), Some(HarborWaveCue::Play));
     }
 
     #[test]

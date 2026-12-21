@@ -4,9 +4,9 @@ use ash::vk;
 
 use super::{
     bloom::BloomPass, descriptor_managers::DescriptorManager, device::Device,
-    draw_frame::DrawFrame, image::Image, image_view::ImageView, instance::Instance,
-    pipeline_manager::PipelineManager, render_object::VulkanRenderObject, render_pass::RenderPass,
-    swapchain::SwapChain,
+    draw_frame::DrawFrame, image::Image, image_view::ImageView, pipeline_manager::PipelineManager,
+    render_object::VulkanRenderObject, render_pass::RenderPass, shadow_map::ShadowMap,
+    swapchain::SwapChain, uniform_buffers::PerFrameUniformBuffer, water_reflection::WaterCameraFrames,
 };
 use crate::{
     math::{Rect, Vec3},
@@ -14,38 +14,38 @@ use crate::{
     scene::Camera,
 };
 
-fn source_draw_is_background(
-    depth: DepthMode,
-    background: bool,
-    render_last: bool,
-) -> Option<bool> {
-    if render_last {
-        None
-    } else if background || depth == DepthMode::Skybox {
-        Some(true)
-    } else if matches!(depth, DepthMode::TestWrite | DepthMode::TestWriteLessEqual) {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 pub(super) fn scatter_constants(
     camera: &Camera,
-    offset: Vec3,
+    position: Vec3,
     exposure: f32,
     rect: Rect,
     extent: vk::Extent2D,
 ) -> Option<[f32; 8]> {
     let matrix = camera.transform().matrix();
     let axis = |c| Vec3::new(matrix[0][c], matrix[1][c], matrix[2][c]);
-    let depth = -Vec3::dot(&offset, &axis(2));
-    if depth <= 0.0 || !depth.is_finite() || !(exposure > 0.0 && exposure.is_finite()) {
+    if !(exposure > 0.0 && exposure.is_finite()) {
+        return None;
+    }
+    let eye = camera.transform().position();
+    let offset = Vec3::sub(&position, &eye);
+    if !offset.norm2().is_finite() {
         return None;
     }
     let projection = camera.projection_matrix();
-    let x = Vec3::dot(&offset, &axis(0)) * projection[0][0] / depth;
-    let y = Vec3::dot(&offset, &axis(1)) * projection[1][1] / depth;
+    let project = |offset: Vec3| {
+        let depth = -Vec3::dot(&offset, &axis(2));
+        if depth == 0.0 {
+            return (false, [0.0; 2]);
+        }
+        let x = Vec3::dot(&offset, &axis(0)) * projection[0][0] / depth;
+        let y = Vec3::dot(&offset, &axis(1)) * projection[1][1] / depth;
+        let in_front = depth.trunc() > 0.0;
+        let sign = if in_front { 1.0 } else { -1.0 };
+        (in_front, [
+            (rect.width * (0.5 + 0.5 * x)).trunc() * sign,
+            (rect.height * (0.5 - 0.5 * y)).trunc() * sign,
+        ])
+    };
     let [min_x, min_y, max_x, max_y] = [
         rect.x / extent.width as f32,
         rect.y / extent.height as f32,
@@ -55,11 +55,21 @@ pub(super) fn scatter_constants(
     let forward = axis(2);
     let horizontal = |v: Vec3| Vec3::normalized(&Vec3::new(v.x, 0.0, v.z));
     let dot = Vec3::dot(&horizontal(forward), &horizontal(offset)).clamp(-1.0, 1.0);
-    let degrees = dot.acos().to_degrees().trunc();
-    let decay = 0.9 + ((degrees / 180.0 - 0.5) / 5.0).max(0.0);
+    const RETAIL_PI: f32 = 314_160.0 / 100_000.0;
+    let degrees = (dot.acos() * 180.0 / RETAIL_PI).trunc();
+    let mut decay = 0.9 + ((degrees / 180.0 - 0.5) / 5.0).max(0.0);
+    let (in_front, mut anchor) = project(offset);
+    if !in_front {
+        let opposite = Vec3::new(-position.x, position.y, -position.z);
+        let (in_front, retry) = project(Vec3::sub(&opposite, &eye));
+        anchor = retry;
+        if !in_front {
+            decay = 0.9;
+        }
+    }
     Some([
-        min_x + (max_x - min_x) * (0.5 + 0.5 * x).clamp(0.0, 1.0),
-        min_y + (max_y - min_y) * (0.5 - 0.5 * y).clamp(0.0, 1.0),
+        (rect.x + anchor[0].clamp(0.0, rect.width)) / extent.width as f32,
+        (rect.y + anchor[1].clamp(0.0, rect.height)) / extent.height as f32,
         decay,
         exposure,
         min_x,
@@ -82,8 +92,9 @@ struct Target {
 pub(super) struct LightScatterPass {
     device: Rc<Device>,
     pipelines: PipelineManager,
+    camera_frames: WaterCameraFrames,
     radial_extent: vk::Extent2D,
-    output_extent: vk::Extent2D,
+    source_extent: vk::Extent2D,
     targets: Vec<Target>,
     radial_pass: vk::RenderPass,
     sampler: vk::Sampler,
@@ -96,46 +107,40 @@ pub(super) struct LightScatterPass {
 
 impl LightScatterPass {
     pub fn new(
-        instance: &Instance,
-        physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
         allocator: &Rc<vk_mem::Allocator>,
         descriptors: &Rc<DescriptorManager>,
         format: vk::Format,
+        depth_format: vk::Format,
+        depth_views: &[ImageView],
+        shadow_map: &ShadowMap,
+        source_extent: vk::Extent2D,
         output_extent: vk::Extent2D,
         output_pass: vk::RenderPass,
-        image_count: usize,
     ) -> Result<Self, Box<dyn Error>> {
+        let image_count = depth_views.len();
         let radial_extent = vk::Extent2D {
-            width: (output_extent.width / 4).max(1),
-            height: (output_extent.height / 4).max(1),
+            width: (source_extent.width / 4).max(1),
+            height: (source_extent.height / 4).max(1),
         };
-        let make_depth = || {
-            Image::new_depth_image(
-                instance.vk_instance(),
-                physical_device,
-                allocator,
-                output_extent.width,
-                output_extent.height,
-            )
-        };
-        let depth = make_depth()?;
-        let depth_format = depth.vk_format();
-        let pass = RenderPass::new_offscreen(device.clone(), format, depth_format);
+        let pass = RenderPass::for_scatter_source(device.clone(), format, depth_format)?;
         let pipelines = PipelineManager::with_render_pass(
             device.clone(),
             descriptors,
             format,
             depth_format,
-            output_extent,
+            source_extent,
             pass,
         )
         .for_scatter_source();
+        let camera_frames =
+            WaterCameraFrames::new(allocator, descriptors.clone(), shadow_map, image_count)?;
         let mut this = Self {
             device,
             pipelines,
+            camera_frames,
             radial_extent,
-            output_extent,
+            source_extent,
             targets: Vec::with_capacity(image_count),
             radial_pass: vk::RenderPass::null(),
             sampler: vk::Sampler::null(),
@@ -178,25 +183,16 @@ impl LightScatterPass {
                 .descriptor_pool(this.pool)
                 .set_layouts(&layouts),
         )?;
-        let mut first_depth = Some(depth);
-        for pair in sets.chunks_exact(2) {
+        for (pair, depth_view) in sets.chunks_exact(2).zip(depth_views) {
             this.targets.push(Target {
                 source_set: pair[0],
                 radial_set: pair[1],
                 ..Target::default()
             });
             let target = this.targets.last_mut().unwrap();
-            let depth = match first_depth.take() {
-                Some(depth) => depth,
-                None => make_depth()?,
-            };
-            let depth_view =
-                ImageView::new_depth_image_view(device.clone(), depth.vk_image(), depth_format)?;
             let depth_handle = depth_view.vk_image_view();
-            target.images.push(depth);
-            target.views.push(depth_view);
             for (source, set) in [(true, target.source_set), (false, target.radial_set)] {
-                let extent = if source { output_extent } else { radial_extent };
+                let extent = if source { source_extent } else { radial_extent };
                 let color = Image::new_color_attachment_image_with(
                     allocator,
                     extent.width,
@@ -267,49 +263,60 @@ impl LightScatterPass {
         index: usize,
         rect: Rect,
         constants: &[f32; 8],
-        set: vk::DescriptorSet,
-        buckets: [&[Rc<VulkanRenderObject>]; 3],
+        camera: &PerFrameUniformBuffer,
+        opaque: &[Rc<VulkanRenderObject>],
+        sun: &[Rc<VulkanRenderObject>],
         frame: &DrawFrame,
         clear: &[vk::ClearValue],
     ) {
         let target = &self.targets[index];
+        let set = self.camera_frames.write(index, camera);
+        let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        let depth_access = vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        let depth_barrier = vk::MemoryBarrier::default()
+            .src_access_mask(depth_access)
+            .dst_access_mask(depth_access);
+        self.device.cmd_pipeline_barrier(
+            cmd, depth_stages, depth_stages, vk::DependencyFlags::BY_REGION,
+            &[depth_barrier], &[], &[],
+        );
         self.device.cmd_begin_render_pass(
             cmd,
             &vk::RenderPassBeginInfo::default()
                 .render_pass(self.pipelines.render_pass().vk_render_pass())
                 .framebuffer(target.source_fb)
-                .render_area(vk::Rect2D::default().extent(self.output_extent))
-                .clear_values(clear),
+                .render_area(vk::Rect2D::default().extent(self.source_extent))
+                .clear_values(&clear[..1]),
             vk::SubpassContents::INLINE,
         );
         self.device.cmd_set_viewport(cmd, rect);
-        for background in [true, false] {
-            let draws = buckets.into_iter().flatten().filter(|object| {
-                let material = object.material();
-                source_draw_is_background(
-                    material.key().depth,
-                    material.params().visibility_background,
-                    material.params().render_last,
-                ) == Some(background)
-            });
-            if let Some(first) = draws.clone().next() {
-                let layout = self
-                    .pipelines
-                    .create_pipeline_if_not_exist(first.material())
-                    .pipeline_layout()
-                    .vk_pipeline_layout();
-                self.device.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    layout,
-                    0,
-                    &[set],
-                    &[],
-                );
-                SwapChain::draw_bucket(&self.device, &mut self.pipelines, cmd, draws, frame);
-            }
+        let draws = opaque
+            .iter()
+            .filter(|object| object.material().key().depth == DepthMode::Skybox)
+            .chain(sun.iter());
+        if let Some(first) = draws.clone().next() {
+            let layout = self
+                .pipelines
+                .create_pipeline_if_not_exist(first.material())
+                .pipeline_layout()
+                .vk_pipeline_layout();
+            self.device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                layout,
+                0,
+                &[set],
+                &[],
+            );
+            SwapChain::draw_bucket(&self.device, &mut self.pipelines, cmd, draws, frame);
         }
         self.device.cmd_end_render_pass(cmd);
+        self.device.cmd_pipeline_barrier(
+            cmd, depth_stages, depth_stages, vk::DependencyFlags::BY_REGION,
+            &[depth_barrier], &[], &[],
+        );
         self.device.cmd_begin_render_pass(
             cmd,
             &vk::RenderPassBeginInfo::default()
@@ -389,25 +396,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scatter_only_masks_with_scene_depth_writers() {
-        for depth in [
-            DepthMode::TestOnly,
-            DepthMode::TestOnlyLessEqual,
-            DepthMode::Disabled,
-        ] {
-            assert_eq!(source_draw_is_background(depth, false, false), None);
-        }
-        for depth in [DepthMode::TestWrite, DepthMode::TestWriteLessEqual] {
-            assert_eq!(source_draw_is_background(depth, false, false), Some(false));
-        }
-        assert_eq!(
-            source_draw_is_background(DepthMode::TestOnly, true, false),
-            Some(true),
-            "a read-only sun is a light source, not a foreground occluder"
-        );
-        assert_eq!(
-            source_draw_is_background(DepthMode::TestWrite, false, true),
-            None
-        );
+    fn scatter_retries_behind_camera_sun_and_clamps_offscreen_anchors() {
+        let mut camera = Camera::new();
+        camera.transform_mut().set_position(&Vec3::new(1.0, 0.0, 1.0));
+        let rect = Rect::new(7.0, 9.0, 101.0, 81.0);
+        let extent = vk::Extent2D { width: 120, height: 100 };
+        let constants = |position| scatter_constants(&camera, position, 0.12, rect, extent).unwrap();
+        let front = constants(Vec3::new(0.0, 0.0, -100.0));
+        let retry = constants(Vec3::new(0.0, 0.0, 100.0));
+        assert_eq!(retry[..2], front[..2]);
+        assert!(front[2] > retry[2]);
+        assert_eq!(constants(Vec3::new(1000.0, 0.0, -20.0))[0], 108.0 / 120.0);
+        assert_eq!(front[1], 49.0 / 100.0);
+
+        camera.transform_mut().set_position(&Vec3::new(0.0, 0.0, -100.0));
+        let missed = scatter_constants(&camera, Vec3::new(0.0, 0.0, 10.0), 0.12, rect, extent)
+            .unwrap();
+        assert_eq!(missed[..3], [7.0 / 120.0, 9.0 / 100.0, 0.9]);
     }
 }

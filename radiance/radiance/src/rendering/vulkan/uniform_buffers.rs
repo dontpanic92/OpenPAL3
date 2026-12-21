@@ -222,7 +222,7 @@ pub struct PerFrameUniformBuffer {
     fog_params: [f32; 4],
     /// Animation clock: `x` = elapsed time in seconds since engine start
     /// (monotonic, wrapped to a large period to keep precision), `y` = PAL3
-    /// emissive factor, `z` = harbor reflection mode (1 = finite-depth sky,
+    /// emissive factor, `z` = harbor pass mode (1 = finite-depth sky,
     /// 2 = clip terrain), `w` = terrain clip height when `z` is 2.
     /// Appended so the std140 offsets of every
     /// pre-existing field — which the lit/terrain/simple shaders declare up
@@ -231,6 +231,8 @@ pub struct PerFrameUniformBuffer {
     pal3_fog_params: [f32; 4],
     pal3_fog_color: [f32; 4],
     grass_color: [f32; 4],
+    water_time: [f32; 4],
+    pal5_static_gloss_lift: [f32; 4],
 }
 
 /// Maximum point lights exposed through the generic per-frame array. PAL3's
@@ -239,6 +241,10 @@ pub const MAX_SCENE_LIGHTS: usize = 16;
 
 impl PerFrameUniformBuffer {
     pub(super) fn for_harbor_reflection_sky(view: &Mat44, projection: &Mat44, near: f32) -> Self {
+        Self::for_harbor_background(view, projection, near)
+    }
+
+    fn for_harbor_background(view: &Mat44, projection: &Mat44, near: f32) -> Self {
         let far = 50_000.0;
         let mut projection = *projection;
         projection[2][2] = -(far + near) / (far - near);
@@ -246,6 +252,10 @@ impl PerFrameUniformBuffer {
         let mut frame = Self::new(view, &projection);
         frame.time_params[2] = 1.0;
         frame
+    }
+
+    pub(super) fn for_harbor_scatter(&self, near: f32) -> Self {
+        Self::for_harbor_background(&self.view, &self.projection, near)
     }
 
     pub(super) fn set_harbor_reflection_world_clip(&mut self, water_y: f32) {
@@ -271,7 +281,13 @@ impl PerFrameUniformBuffer {
             pal3_fog_params: [0.0; 4],
             pal3_fog_color: [0.0; 4],
             grass_color: [1.0; 4],
+            water_time: [0.0; 4],
+            pal5_static_gloss_lift: [0.0; 4],
         }
+    }
+
+    pub(super) fn set_pal5_static_gloss_lift(&mut self, lift: Option<[f32; 3]>) {
+        self.pal5_static_gloss_lift = lift.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
     }
 
     /// Stamp the ambient term and up to [`MAX_SCENE_LIGHTS`] point lights
@@ -357,11 +373,21 @@ impl PerFrameUniformBuffer {
         }
     }
 
+    pub(super) fn set_pal5_shadowed_world_fog(&mut self, fog: crate::scene::Fog) {
+        self.fog_color = [fog.color[0], fog.color[1], fog.color[2], 0.0];
+        self.fog_params = [0.0, fog.start, fog.end, 1.0];
+    }
+
     /// Stamp the animation clock (elapsed seconds since engine start) into the
     /// per-frame UBO `time_params.x`. Time-driven vertex shaders (e.g. the
     /// PAL5 grass-wind shader) read this to phase their animation.
     pub fn set_time(&mut self, seconds: f32) {
         self.time_params[0] = seconds;
+        self.set_water_time(seconds);
+    }
+
+    pub(super) fn set_water_time(&mut self, seconds: f32) {
+        self.water_time[0] = seconds;
     }
 
     pub fn set_pal3_emissive_factor(&mut self, factor: f32) {
@@ -413,6 +439,7 @@ impl PerFrameUniformBuffer {
 /// - `misc.z`   — `ambient_floor` (lightmap additive term)
 /// - `misc.w`   — `fog_exempt` flag (`1.0` = skip scene fog for this material)
 /// - `uv_xform` — primary-UV affine: xy = scale, zw = offset
+/// - `ambient` — reflectance, or plain PAL5 harbor skin ambient when w is negative
 /// - `shadow.x` — shadow-only alpha cutoff (zero = default)
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -442,7 +469,9 @@ impl MaterialParamsGpu {
                 if p.fog_exempt { 1.0 } else { 0.0 },
             ],
             uv_xform: [p.uv_scale[0], p.uv_scale[1], p.uv_offset[0], p.uv_offset[1]],
-            ambient: p.ambient,
+            ambient: p
+                .pal5_skin_ambient
+                .map_or(p.ambient, |[r, g, b]| [r, g, b, -1.0]),
             emissive: p.emissive,
             light_positions: p.light_positions,
             light_colors: p.light_colors,

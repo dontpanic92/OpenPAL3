@@ -106,19 +106,28 @@ impl Picker {
         )
     }
 
-    fn pointer(&mut self, hit: Option<usize>, clicked: bool, released: bool) -> Option<usize> {
-        if clicked {
+    fn pointer(
+        &mut self,
+        hit: Option<usize>,
+        clicked: bool,
+        released: bool,
+    ) -> (Option<u32>, Option<usize>) {
+        let hit = hit.filter(|&index| MODES.get(index) != Some(&self.selected));
+        let sound = if clicked {
             self.pressed = hit;
-        }
+            hit.map(|index| self.buttons[index].sound)
+        } else {
+            None
+        };
         if !released {
-            return None;
+            return (sound, None);
         }
         let pressed = self.pressed.take();
-        let activated = hit.filter(|&index| pressed == Some(index))?;
-        if let Some(&mode) = MODES.get(activated) {
+        let activated = hit.filter(|&index| pressed == Some(index));
+        if let Some(&mode) = activated.and_then(|index| MODES.get(index)) {
             self.selected = mode;
         }
-        Some(activated)
+        (sound, activated)
     }
 }
 
@@ -165,7 +174,7 @@ impl Pal5ScriptContext {
             .each_ref()
             .map(|button| picker.fit(button.rect, display));
         let hit = rects.iter().position(|rect| rect.contains(x, y));
-        let activated = picker.pointer(
+        let (sound, activated) = picker.pointer(
             hit,
             ui.is_mouse_clicked(MouseButton::Left),
             ui.is_mouse_released(MouseButton::Left),
@@ -206,14 +215,15 @@ impl Pal5ScriptContext {
             log::error!("PAL5Q: missing difficulty picker sprite {picture}");
             self.difficulty_picker = None;
             self.mark_finished();
-        } else if let Some(index) = activated {
-            let sound = picker.buttons[index].sound;
-            if index == START {
-                self.difficulty = picker.selected;
-                self.difficulty_picker = None;
-                ui.set_mouse_cursor(None);
-                log::debug!("PAL5Q: starting with {:?} difficulty", self.difficulty);
-            }
+            return;
+        }
+        if activated == Some(START) {
+            self.difficulty = picker.selected;
+            self.difficulty_picker = None;
+            ui.set_mouse_cursor(None);
+            log::debug!("PAL5Q: starting with {:?} difficulty", self.difficulty);
+        }
+        if let Some(sound) = sound {
             self.global_play_sound(sound.into(), 100.0);
         }
     }

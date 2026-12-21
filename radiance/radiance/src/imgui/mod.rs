@@ -59,7 +59,7 @@ pub struct ImguiContext {
     /// applying it immediately would re-enter that borrow and panic
     /// ("RefCell already borrowed"). Mirrors `pending_theme`.
     pending_game_font: RefCell<Option<(Vec<u8>, f32)>>,
-    pending_native_game_fonts: RefCell<Vec<(usize, Vec<u8>, f32)>>,
+    pending_native_game_fonts: RefCell<Vec<(usize, Vec<u8>, f32, Option<&'static [u32]>)>>,
     mouse_input: Rc<RefCell<SyntheticMouseInput>>,
 }
 
@@ -186,9 +186,30 @@ impl ImguiContext {
 
     #[cfg(not(vita))]
     pub fn add_native_game_font_at(&self, slot: usize, data: &[u8], pixel_size: f32) {
+        self.queue_native_game_font(slot, data, pixel_size, None);
+    }
+
+    #[cfg(not(vita))]
+    pub fn add_native_game_font_with_ranges(
+        &self,
+        data: &[u8],
+        pixel_size: f32,
+        ranges: &'static [u32],
+    ) {
+        self.queue_native_game_font(0, data, pixel_size, Some(ranges));
+    }
+
+    #[cfg(not(vita))]
+    fn queue_native_game_font(
+        &self,
+        slot: usize,
+        data: &[u8],
+        pixel_size: f32,
+        ranges: Option<&'static [u32]>,
+    ) {
         let mut pending = self.pending_native_game_fonts.borrow_mut();
-        pending.retain(|(index, _, _)| *index != slot);
-        pending.push((slot, data.to_vec(), pixel_size));
+        pending.retain(|(index, ..)| *index != slot);
+        pending.push((slot, data.to_vec(), pixel_size, ranges));
     }
 
     /// Apply a deferred [`add_game_font`] request, if any, into the
@@ -214,9 +235,9 @@ impl ImguiContext {
             NATIVE_GAME_FONTS.with(|f| f.borrow_mut().clear());
             self.atlas_dirty.set(true);
         }
-        for (slot, data, pixel_size) in self.pending_native_game_fonts.take() {
+        for (slot, data, pixel_size, ranges) in self.pending_native_game_fonts.take() {
             let mut context = self.context.borrow_mut();
-            match add_native_game_font_face(&mut context, &data, pixel_size) {
+            match add_native_game_font_face(&mut context, &data, pixel_size, ranges) {
                 Some(font) => {
                     log::info!("Registering native game UI font ({pixel_size}px em)");
                     NATIVE_GAME_FONTS.with(|f| {
@@ -443,6 +464,7 @@ fn add_native_game_font_face(
     context: &mut Context,
     data: &[u8],
     pixel_size: f32,
+    ranges: Option<&'static [u32]>,
 ) -> Option<(imgui::FontId, f32, f32)> {
     let face = ttf_parser::Face::parse(data, 0).ok()?;
     if !pixel_size.is_finite() || pixel_size <= 0. {
@@ -455,6 +477,12 @@ fn add_native_game_font_face(
     if size <= 0. {
         return None;
     }
+    let glyph_ranges = ranges.map(FontGlyphRanges::from_slice).unwrap_or_else(|| {
+        #[cfg(target_os = "ios")]
+        return FontGlyphRanges::chinese_simplified_common();
+        #[cfg(not(target_os = "ios"))]
+        FontGlyphRanges::chinese_full()
+    });
     let id = context.fonts().add_font(&[FontSource::TtfData {
         data,
         size_pixels: size,
@@ -462,10 +490,7 @@ fn add_native_game_font_face(
             oversample_h: 1,
             oversample_v: 1,
             pixel_snap_h: true,
-            #[cfg(target_os = "ios")]
-            glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
-            #[cfg(not(target_os = "ios"))]
-            glyph_ranges: FontGlyphRanges::chinese_full(),
+            glyph_ranges,
             glyph_offset: [0., ascent - ascent.ceil()],
             ..FontConfig::default()
         }),
@@ -488,9 +513,9 @@ mod native_font_tests {
         let data = std::fs::read(std::env::var("NATIVE_GAME_FONT_TEST_PATH").unwrap()).unwrap();
         let system = std::fs::read(std::env::var("NATIVE_SYSTEM_FONT_TEST_PATH").unwrap()).unwrap();
         let mut context = Context::create();
-        let (id, size, _) = add_native_game_font_face(&mut context, &data, 13.).unwrap();
+        let (id, size, _) = add_native_game_font_face(&mut context, &data, 13., None).unwrap();
         let (system_id, system_size, line_height) =
-            add_native_game_font_face(&mut context, &system, 13.).unwrap();
+            add_native_game_font_face(&mut context, &system, 13., None).unwrap();
         context.fonts().build_rgba32_texture();
         let font = context.fonts().get_font(id).unwrap();
         for (text, expected) in [

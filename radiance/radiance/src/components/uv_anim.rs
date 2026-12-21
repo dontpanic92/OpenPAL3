@@ -86,6 +86,7 @@ pub struct UvAnimationComponent {
     entity: ComRc<IEntity>,
     anims_by_material: HashMap<String, MaterialUvAnim>,
     elapsed: Cell<f32>,
+    skip_next_update: Cell<bool>,
 }
 
 ComObject_UvAnimationComponent!(super::UvAnimationComponent);
@@ -93,7 +94,13 @@ ComObject_UvAnimationComponent!(super::UvAnimationComponent);
 impl UvAnimationComponent {
     pub fn restart(&self) {
         self.elapsed.set(0.);
+        self.skip_next_update.set(false);
         apply_uv_xform_recursive(&self.entity, 0., &self.anims_by_material);
+    }
+
+    pub fn restart_on_spawn(&self) {
+        self.restart();
+        self.skip_next_update.set(true);
     }
 
     pub fn create(
@@ -104,6 +111,7 @@ impl UvAnimationComponent {
             entity,
             anims_by_material,
             elapsed: Cell::new(0.0),
+            skip_next_update: Cell::new(false),
         })
     }
 }
@@ -112,7 +120,7 @@ impl IComponentImpl for UvAnimationComponent {
     fn on_loading(&self) -> crosscom::Void {}
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
-        if self.anims_by_material.is_empty() {
+        if self.skip_next_update.replace(false) || self.anims_by_material.is_empty() {
             return;
         }
         let t = self.elapsed.get() + delta_sec;

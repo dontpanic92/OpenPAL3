@@ -190,17 +190,21 @@ pub struct SceneLighting {
     pub projected_sun_shadows: Option<ProjectedSunShadows>,
     /// Optional linear distance fog. When present, world geometry shaders
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
-    /// (the default) disables fog entirely, leaving PAL3/PAL4 unchanged.
+    /// disables this general fog path.
     pub fog: Option<Fog>,
+    /// Shader-local fog for the Prequel harbor's shadowed terrain and static gloss.
+    pub pal5_shadowed_world_fog: Option<Fog>,
     pub pal3_fog: Option<Pal3Fog>,
     /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
     pub bloom: Option<Bloom>,
-    /// Camera-relative vector to the scatter source and its additive exposure.
+    /// World position of the scatter source and its additive exposure.
     pub light_scatter: Option<(Vec3, f32)>,
     /// Scene-wide grass tint; absent means the atlas colors are unmodified.
     pub grass_color: Option<[f32; 3]>,
     /// Fraction of grass color retained in full shadow, defaulting to one.
     pub grass_shadow_ambient: Option<f32>,
+    /// Extra ambient for authored PAL5 static gloss, beyond the map-scaled value in `ambient`.
+    pub pal5_static_gloss_lift: Option<[f32; 3]>,
 }
 
 impl SceneLighting {
@@ -218,6 +222,8 @@ impl SceneLighting {
             light_scatter: None,
             grass_color: None,
             grass_shadow_ambient: None,
+            pal5_static_gloss_lift: None,
+            pal5_shadowed_world_fog: None,
         }
     }
 
@@ -237,6 +243,8 @@ impl SceneLighting {
             light_scatter: None,
             grass_color: None,
             grass_shadow_ambient: None,
+            pal5_static_gloss_lift: None,
+            pal5_shadowed_world_fog: None,
         }
     }
 

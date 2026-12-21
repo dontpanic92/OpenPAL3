@@ -33,6 +33,10 @@ pub struct MapSun {
     pub direction: Option<[f32; 3]>,
     /// Fixed position of the visible sun model when all three coordinates are nonzero.
     pub position: Option<[f32; 3]>,
+    /// Scale of the environment ambient color (`Ambient`).
+    pub ambient_scale: f32,
+    /// Scale of the environment directional light color (`DLit`).
+    pub sun_scale: f32,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
     pub grass_shadow_ambient: f32,
     /// Base visibility distance before applying the user's `VisibleRange` percentage.
@@ -44,34 +48,41 @@ pub struct MapSun {
     pub scatter_exposure: f32,
 }
 
-/// Parsed `MapInfo.ini`: per-map name -> sun config.
+/// Parsed `MapInfo.ini`: sun config by internal name and display names by map ID.
 pub struct MapInfoFile {
     maps: HashMap<String, MapSun>,
+    display_names: HashMap<i32, String>,
 }
 
 impl MapInfoFile {
-    /// Parse the whole `MapInfo.ini` (GBK/ASCII; only ASCII keys/numbers are
-    /// read so lossy UTF-8 is fine). Sections are `[N]`; the map is keyed by
-    /// its `Name=` value.
+    /// Parse decoded `MapInfo.ini` text. Decode as GBK to retain localized labels.
     pub fn parse(text: &str) -> Self {
         let mut maps = HashMap::new();
+        let mut display_names = HashMap::new();
         let mut name: Option<String> = None;
+        let mut display = (None, None);
         let mut sun = [None, None, None];
         let mut center = (2560.0f32, 2560.0f32);
-        let mut grass_shadow_ambient = 1.0;
+        let mut ambient_scale = 1.0;
+        let mut sun_scale = 1.0;
         let mut underwater = false;
         let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
         let mut use_fog = None;
         let mut scatter_exp = 0;
 
         let mut flush = |name: &mut Option<String>,
+                         display: &mut (Option<i32>, Option<&str>),
                          sun: &mut [Option<f32>; 3],
                          center: (f32, f32),
-                         grass_shadow_ambient,
+                         ambient_scale,
+                         sun_scale,
                          underwater,
                          vis_len_scale,
                          use_fog,
                          scatter_exp: i32| {
+            if let (Some(id), Some(label)) = std::mem::take(display) {
+                display_names.insert(id, label.to_owned());
+            }
             if let Some(n) = name.take() {
                 let position = match *sun {
                     [Some(x), Some(y), Some(z)]
@@ -98,11 +109,9 @@ impl MapInfoFile {
                     MapSun {
                         direction,
                         position,
-                        grass_shadow_ambient: if underwater {
-                            1.0
-                        } else {
-                            grass_shadow_ambient
-                        },
+                        ambient_scale,
+                        sun_scale,
+                        grass_shadow_ambient: if underwater { 1.0 } else { ambient_scale },
                         vis_len_scale,
                         use_fog,
                         scatter_exposure: if scatter_exp == 0 {
@@ -121,16 +130,19 @@ impl MapInfoFile {
             if line.starts_with('[') {
                 flush(
                     &mut name,
+                    &mut display,
                     &mut sun,
                     center,
-                    grass_shadow_ambient,
+                    ambient_scale,
+                    sun_scale,
                     underwater,
                     vis_len_scale,
                     use_fog,
                     scatter_exp,
                 );
                 center = (2560.0, 2560.0);
-                grass_shadow_ambient = 1.0;
+                ambient_scale = 1.0;
+                sun_scale = 1.0;
                 underwater = false;
                 vis_len_scale = DEFAULT_VIS_LEN_SCALE;
                 use_fog = None;
@@ -142,6 +154,8 @@ impl MapInfoFile {
             };
             let (k, v) = (k.trim(), v.trim());
             match k {
+                "ID" => display.0 = v.parse().ok(),
+                "DesTxt" => display.1 = (!v.is_empty()).then_some(v),
                 "Name" => name = Some(v.to_string()),
                 "sunX" => sun[0] = v.parse().ok(),
                 "sunY" => sun[1] = v.parse().ok(),
@@ -150,7 +164,14 @@ impl MapInfoFile {
                     if let Ok(value) = v.parse::<f32>()
                         && value.is_finite()
                     {
-                        grass_shadow_ambient = value;
+                        ambient_scale = value;
+                    }
+                }
+                "DLit" => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        sun_scale = value;
                     }
                 }
                 "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
@@ -176,26 +197,61 @@ impl MapInfoFile {
         }
         flush(
             &mut name,
+            &mut display,
             &mut sun,
             center,
-            grass_shadow_ambient,
+            ambient_scale,
+            sun_scale,
             underwater,
             vis_len_scale,
             use_fog,
             scatter_exp,
         );
-        Self { maps }
+        Self {
+            maps,
+            display_names,
+        }
     }
 
     /// Sun config for a map by `Name`, if listed.
     pub fn sun(&self, map_name: &str) -> Option<&MapSun> {
         self.maps.get(map_name)
     }
+
+    pub fn display_name(&self, map_id: i32) -> Option<&str> {
+        self.display_names.get(&map_id).map(String::as_str)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_name_uses_map_id_without_leaking_across_sections() {
+        let maps = MapInfoFile::parse(
+            "[6]\nID=7\nDesTxt=猿啼峰\nName=test\n\
+             [8]\nID=9\nName=unlabeled\n\
+             [10]\nDesTxt=仙竹林\nID=11",
+        );
+        assert_eq!(maps.display_name(7), Some("猿啼峰"));
+        assert_eq!(maps.display_name(6), None);
+        assert_eq!(maps.display_name(9), None);
+        assert_eq!(maps.display_name(11), Some("仙竹林"));
+    }
+
+    #[test]
+    fn map_light_scales_reset_and_underwater_only_overrides_grass() {
+        let maps = MapInfoFile::parse(
+            "[9998]\nName=jiemian\nAmbient=0.8\nDLit=1.3\n\
+             [1]\nName=underwater\nAmbient=0.4\nDLit=NaN\nUnderWater=1\n",
+        );
+        let harbor = maps.sun("jiemian").unwrap();
+        assert_eq!((harbor.ambient_scale, harbor.sun_scale), (0.8, 1.3));
+        let underwater = maps.sun("underwater").unwrap();
+        assert_eq!((underwater.ambient_scale, underwater.sun_scale), (0.4, 1.0));
+        assert_eq!(underwater.grass_shadow_ambient, 1.0);
+    }
 
     #[test]
     fn distance_fog_override_does_not_leak_between_maps() {

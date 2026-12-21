@@ -19,6 +19,10 @@ uint randomAt(uint index) {
 }
 
 void main() {
+    if (pc.seed == 0u) {
+        outColor = vec4(texture(uScene, vUv).rgb, 1.0);
+        return;
+    }
     uvec2 pixel = min(uvec2(vUv * 256.0), uvec2(255u));
     uint state = randomAt((pixel.y * 256u + pixel.x) * 2u);
     float first = float((state >> 16u) & 15u);

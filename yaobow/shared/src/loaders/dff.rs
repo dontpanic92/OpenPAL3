@@ -1089,6 +1089,7 @@ struct HarborSkinState {
     no_cull: bool,
     alpha_test: bool,
     no_depth_write: bool,
+    use_first_material_ambient: bool,
 }
 
 fn harbor_skin_state(materials: &[Material]) -> HarborSkinState {
@@ -1098,11 +1099,21 @@ fn harbor_skin_state(materials: &[Material]) -> HarborSkinState {
         state.no_cull |= flags.contains(['$', 'x', 'X']);
         state.alpha_test |= flags.contains('(');
         state.no_depth_write |= flags.contains('*');
+        state.use_first_material_ambient |= flags.contains(['m', 'M']);
     }
     state
 }
 
 impl HarborSkinState {
+    fn plain_ambient(self, materials: &[Material]) -> Option<[f32; 3]> {
+        if !self.use_first_material_ambient {
+            return None;
+        }
+        // The captured main-view SceneLit is 7, so the residual map ambient is zero.
+        let [r, g, b, _] = materials.first()?.color.to_le_bytes();
+        Some([r, g, b].map(|channel| (channel as f32 / 255.0) * 7.0))
+    }
+
     fn apply(self, mut material: MaterialDef) -> MaterialDef {
         use radiance::rendering::DepthMode;
 
@@ -1161,7 +1172,8 @@ pub(crate) fn create_geometry_internal(
     // *and* the caller opts into dynamic lighting; otherwise the mesh stays
     // on the unlit/baked path and the normal attribute is omitted.
     let prelit = prelit.filter(|colors| colors.len() == vertices.len());
-    let has_normals = prelit.is_none()
+    let harbor_skin = gloss_lighting == DffGlossLighting::Pal5HarborSkin && skin_info.is_some();
+    let has_normals = (prelit.is_none() || harbor_skin)
         && dynamic_lighting
         && normals.map_or(false, |n| n.len() == vertices.len());
     let mut r_normals: Vec<Vec3> = vec![];
@@ -1188,9 +1200,11 @@ pub(crate) fn create_geometry_internal(
         gloss_lighting,
         DffGlossLighting::Pal5Skin | DffGlossLighting::Pal5HarborSkin
     ) && skin_info.is_some();
-    let harbor_skin = gloss_lighting == DffGlossLighting::Pal5HarborSkin && pal5_skin;
     let harbor_state = (harbor_skin || gloss_lighting == DffGlossLighting::Pal5HarborGull)
         .then(|| harbor_skin_state(materials));
+    let harbor_skin_ambient = harbor_state
+        .filter(|_| harbor_skin)
+        .and_then(|state| state.plain_ambient(materials));
 
     struct MaterialGroupedIndices {
         material: MaterialDef,
@@ -1284,7 +1298,9 @@ pub(crate) fn create_geometry_internal(
                 let md = material
                     .texture
                     .as_ref()
-                    .filter(|_| prelit.is_some())
+                    // Matched harbor skin draws use PAL5's skin shaders even with
+                    // PRELIT set and LIGHT clear; other meshes keep baked colors.
+                    .filter(|_| prelit.is_some() && !(harbor_skin && has_normals))
                     .map(|texture| {
                         use radiance::rendering::{ShaderProgram, TextureStore};
                         // PAL5 unlit prelit meshes share the straight-RGBA effect path.
@@ -1363,12 +1379,17 @@ pub(crate) fn create_geometry_internal(
                     // on character DFFs like `JYF.dff`). Only `material.color`
                     // (`tint`) modulates lighting; specular intensity uses
                     // PAL5's `c5.x` scale.
-                    let spec_scale = if material.specular > 0.0 {
-                        (material.specular * 2.0).clamp(0.15, 0.7)
+                    let (spec_scale, shininess) = if harbor_skin {
+                        (
+                            material.specular * 10.0,
+                            (1.0 - material.ambient.min(0.99)) * 100.0,
+                        )
+                    } else if material.specular > 0.0 {
+                        ((material.specular * 2.0).clamp(0.15, 0.7), 32.0)
                     } else {
-                        0.7
+                        (0.7, 32.0)
                     };
-                    p.ambient = [1.0, 1.0, spec_scale, 32.0];
+                    p.ambient = [1.0, 1.0, spec_scale, shininess];
                     md = md.with_params(p);
                     #[cfg(not(vita))]
                     if pal5_skin {
@@ -1393,6 +1414,9 @@ pub(crate) fn create_geometry_internal(
                         params.tint = std::array::from_fn(|i| {
                             ((material.color >> (i * 8)) & 0xff) as f32 / 255.0
                         });
+                        if program == ShaderProgram::Pal5SkinLit {
+                            params.pal5_skin_ambient = harbor_skin_ambient;
+                        }
                         md = md.with_program(program).with_params(params);
                     }
                 }
@@ -2473,6 +2497,31 @@ fn apply_mask_alpha(main: &mut image::RgbaImage, mask: &image::RgbaImage) {
 mod harbor_skin_tests {
     use super::*;
     use radiance::rendering::{DepthMode, ShaderProgram};
+
+    #[test]
+    fn harbor_skin_reads_first_material_color_when_a_later_group_has_the_tag() {
+        let mut materials = [
+            Material {
+                color: u32::from_le_bytes([150, 100, 50, 255]),
+                ..Default::default()
+            },
+            Material {
+                color: u32::MAX,
+                prt: Some("[M*]".into()),
+                ..Default::default()
+            },
+        ];
+        let ambient = harbor_skin_state(&materials)
+            .plain_ambient(&materials)
+            .unwrap();
+        for (actual, channel) in ambient.into_iter().zip([150.0, 100.0, 50.0]) {
+            assert!((actual - 7.0 * channel / 255.0).abs() < 0.000001);
+        }
+        materials[1].prt = Some("name[M*]".into());
+        assert_eq!(harbor_skin_state(&materials).plain_ambient(&materials), None);
+        materials[1].prt = Some("[=]".into());
+        assert_eq!(harbor_skin_state(&materials).plain_ambient(&materials), None);
+    }
 
     #[test]
     fn harbor_skin_combines_render_flags_across_the_atomic() {

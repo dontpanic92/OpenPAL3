@@ -22,6 +22,7 @@ pub struct Pal5TransitionDirector {
     asset_path: String,
     game: GameType,
     texture_cache: Option<TitleTextureCache>,
+    title_water_time: Cell<Option<f32>>,
     action: RefCell<Option<TransitionAction>>,
     painted: Cell<bool>,
     failed: Cell<bool>,
@@ -42,10 +43,16 @@ impl Pal5TransitionDirector {
             asset_path: asset_path.to_string(),
             game,
             texture_cache,
+            title_water_time: Cell::new(None),
             action: RefCell::new(Some(action)),
             painted: Cell::new(false),
             failed: Cell::new(false),
         }
+    }
+
+    pub(super) fn with_title_water_time(self, seconds: Option<f32>) -> Self {
+        self.title_water_time.set(seconds);
+        self
     }
 
     fn build_story(&self) -> Option<ComRc<IDirector>> {
@@ -56,7 +63,7 @@ impl Pal5TransitionDirector {
             TransitionAction::LoadSlot(slot) => (Some(slot), None, None, false),
             TransitionAction::Dlc(script, music) => (None, music, Some(script), false),
         };
-        super::create_story_director_with_slot(
+        let story = super::create_story_director_with_slot(
             self.app.clone(),
             &self.asset_path,
             self.game,
@@ -67,14 +74,23 @@ impl Pal5TransitionDirector {
             script,
             title_fade_complete,
             self.texture_cache.clone(),
-        )
+        )?;
+        if let Some(seconds) = self.title_water_time.get() {
+            story
+                .inner::<super::Pal5StoryDirector>()
+                .set_title_water_time(seconds);
+        }
+        Some(story)
     }
 }
 
 impl IDirectorImpl for Pal5TransitionDirector {
     fn activate(&self) {}
 
-    fn update(&self, _delta_sec: f32) -> Option<ComRc<IDirector>> {
+    fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        if let Some(seconds) = self.title_water_time.get() {
+            self.title_water_time.set(Some(seconds + delta_sec));
+        }
         if !self.painted.get() || self.failed.get() {
             return None;
         }

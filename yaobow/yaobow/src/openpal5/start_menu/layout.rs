@@ -69,6 +69,7 @@ pub enum PanelKind {
     History,
     Info,
     Music,
+    LoadConfirm,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +93,17 @@ pub struct PanelControl {
     pub text: Option<String>,
     pub text_size: f32,
     pub text_centered: bool,
+    pub text_color: Option<[f32; 4]>,
     pub scrollbar: Option<Scrollbar>,
+    pub music_row: Option<MusicRowStyle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MusicRowStyle {
+    pub highlight: u32,
+    pub color: [f32; 4],
+    pub hover_color: [f32; 4],
+    pub sound: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -234,6 +245,27 @@ pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
     parse_panel(node, PanelKind::Music, &root)
 }
 
+pub fn parse_load_confirmation(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
+    let text = encoding::all::GBK
+        .decode(bytes, DecoderTrap::Replace)
+        .map_err(|_| anyhow!("AskBox is not valid GBK"))?;
+    let doc = roxmltree::Document::parse(&text)?;
+    let root = doc.root_element();
+    let node = root
+        .children()
+        .find(|node| node.has_tag_name("Plane"))
+        .ok_or_else(|| anyhow!("AskBox has no plane"))?;
+    let panel = parse_panel(node, PanelKind::LoadConfirm, &root)?;
+    if ["LabelInfo", "ButtonOK", "ButtonCancel"].iter().any(|name| {
+        !panel.controls.iter().any(|control| {
+            control.name == *name && (*name == "LabelInfo" || control.pictures.is_some())
+        })
+    }) {
+        bail!("AskBox is missing a label or button");
+    }
+    Ok(panel)
+}
+
 fn parse_panel(
     node: roxmltree::Node,
     kind: PanelKind,
@@ -251,6 +283,21 @@ fn parse_panel(
                     down: panel_pictures(&child, "Btn2")?,
                     end_size: required_f32(&child, "SideSize")?,
                     thumb_size: required_f32(&child, "MidSize")?,
+                })
+            } else {
+                None
+            };
+            let music_row = if kind == PanelKind::Music
+                && matches!(child.tag_name().name(), "ListBoxlLeft" | "ListBoxlRight")
+            {
+                let color = |attribute| {
+                    required_attr::<i32>(&child, attribute).map(argb_color)
+                };
+                Some(MusicRowStyle {
+                    highlight: panel_picture_id(required_u32(&child, "InBPic")?),
+                    color: color("NormalCapFontFColor")?,
+                    hover_color: color("MouseInCapFontFColor")?,
+                    sound: required_u32(&child, "MouseDownSound")?,
                 })
             } else {
                 None
@@ -281,7 +328,12 @@ fn parse_panel(
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(20.0),
                 text_centered: child.attribute("ALignH") == Some("1"),
+                text_color: child
+                    .attribute("NormalCapFontFColor")
+                    .map(|_| required_attr::<i32>(&child, "NormalCapFontFColor").map(argb_color))
+                    .transpose()?,
                 scrollbar,
+                music_row,
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -291,6 +343,11 @@ fn parse_panel(
         picture: panel_picture_id(required_u32(&node, "NormalPic")?),
         controls,
     })
+}
+
+fn argb_color(argb: i32) -> [f32; 4] {
+    let [a, r, g, b] = argb.to_be_bytes();
+    [r, g, b, a].map(|channel| f32::from(channel) / 255.0)
 }
 
 pub fn panel_picture_id(id: u32) -> u32 {
@@ -402,16 +459,17 @@ fn sort_in_original_order(buttons: &mut [MenuButton]) {
 }
 
 fn required_f32(node: &roxmltree::Node, attribute: &str) -> anyhow::Result<f32> {
-    node.attribute(attribute)
-        .ok_or_else(|| anyhow!("{} lacks {attribute}", node.tag_name().name()))
-        .and_then(|value| {
-            value
-                .parse()
-                .map_err(|_| anyhow!("invalid {attribute} on {}", node.tag_name().name()))
-        })
+    required_attr(node, attribute)
 }
 
 fn required_u32(node: &roxmltree::Node, attribute: &str) -> anyhow::Result<u32> {
+    required_attr(node, attribute)
+}
+
+fn required_attr<T: std::str::FromStr>(
+    node: &roxmltree::Node,
+    attribute: &str,
+) -> anyhow::Result<T> {
     node.attribute(attribute)
         .ok_or_else(|| anyhow!("{} lacks {attribute}", node.tag_name().name()))
         .and_then(|value| {

@@ -3,7 +3,7 @@
 
 // PAL5 animated water plane — vertex stage (`Shader/waterX2.vsh`).
 //
-// Computes four scrolling world-XZ UV octaves from `perFrameUbo.timeParams.x`,
+// Computes four scrolling world-XZ UV octaves from `perFrameUbo.waterTime.x`,
 // `wave_uv_scale = mat.uv_xform.x`, and `wave_speed = mat.uv_xform.y`.
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -20,6 +20,10 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
     vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
+    vec4 waterTime;
 } perFrameUbo;
 
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
@@ -67,7 +71,7 @@ void main() {
     float speed = mat.uv_xform.y;
     // Match `waterX2.vsh`: world XZ * wave_uv_scale (e.g. 0.01 -> 1 tile per
     // 100 world units) with 4 scrolling octaves (1x, 2x, 4x, 8x).
-    float t = perFrameUbo.timeParams.x * speed;
+    float t = perFrameUbo.waterTime.x * speed;
     vec2 baseUv = (mat.emissive.w > 2.5 ? position.xz : world.xz) * uvScale;
     if (mat.emissive.w > 0.5) {
         // Retail scales seconds by 0.01, then multiplies by 200/400/200/100.

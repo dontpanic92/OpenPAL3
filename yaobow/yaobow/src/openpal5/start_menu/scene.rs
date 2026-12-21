@@ -49,9 +49,10 @@ impl TitleScene {
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
+        asset_path: &str,
     ) -> Option<Self> {
         if game == GameType::PAL5Q {
-            return Self::load_prequel(vfs, component_factory)
+            return Self::load_prequel(vfs, component_factory, asset_path)
                 .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
                 .ok();
         }
@@ -249,6 +250,7 @@ impl TitleScene {
     fn load_prequel(
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
+        asset_path: &str,
     ) -> anyhow::Result<Self> {
         let loader = AssetLoader::new(component_factory, vfs.clone(), GameType::PAL5Q);
         let map_name = loader
@@ -256,7 +258,7 @@ impl TitleScene {
             .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
         let (camera_parent, camera_tracks) = load_prequel_camera(&vfs)?;
         let map = Pal5Scene::load(&loader, map_name)?;
-        let cycle = super::super::profile::game_cycle(GameType::PAL5Q);
+        let cycle = super::super::profile::game_cycle(GameType::PAL5Q, asset_path);
         let actors = super::harbor::stage(&loader, &map, cycle);
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
@@ -274,12 +276,13 @@ impl TitleScene {
             .find(|entity| entity.get_component(ISkyboxComponent::uuid()).is_some());
         if let Some(skybox) = &skybox {
             // This dome's authored clump offset places the eye at its cap.
-            // Recenter the clump before the skybox component follows the eye.
+            // Replace the authored clump translation with the retail harbor's
+            // offset from the eye tracked by the skybox component.
             match model_root(skybox) {
                 Ok(root) => {
                     root.transform()
                         .borrow_mut()
-                        .set_position(&Vec3::new_zeros());
+                        .set_position(&Vec3::new(0.0, -500.0, 0.0));
                 }
                 Err(error) => log::warn!("PAL5Q title scene: cannot center skybox: {error}"),
             }
@@ -300,7 +303,7 @@ impl TitleScene {
         title.update(0.0);
         let camera = title.scene.camera();
         log::info!(
-            "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, fog off",
+            "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, general fog off",
             camera.transform().position(),
             camera.projection_matrix()[1][1].abs().recip(),
             camera.near_clip(),
@@ -320,13 +323,6 @@ impl TitleScene {
                 true
             }
         });
-        if let Some(skybox) = &self.skybox {
-            let radians = title_sky_yaw_delta(delta_sec);
-            skybox
-                .transform()
-                .borrow_mut()
-                .rotate_axis_angle(&Vec3::UP, radians);
-        }
         if let Some(prequel) = &mut self.prequel {
             let transform =
                 prequel_camera_matrix(&self.camera_parent, &prequel.camera_tracks, self.elapsed);
@@ -338,6 +334,7 @@ impl TitleScene {
                 .set_matrix(transform);
             return;
         }
+        self.advance_sky(delta_sec);
         let Some(last) = self.camera.last() else {
             return;
         };
@@ -359,10 +356,29 @@ impl TitleScene {
         }
     }
 
-    pub fn update_harbor(&mut self, delta_sec: f32) {
-        if let Some(prequel) = &mut self.prequel {
-            prequel.actors.update(delta_sec);
+    pub fn advance_sky(&self, delta_sec: f32) {
+        if let Some(skybox) = &self.skybox {
+            skybox
+                .transform()
+                .borrow_mut()
+                .rotate_axis_angle(&Vec3::UP, title_sky_yaw_delta(delta_sec));
         }
+    }
+
+    pub(super) fn update_harbor(
+        &mut self,
+        delta_sec: f32,
+        ship_phase: Option<super::harbor::ShipPhase>,
+    ) {
+        if let Some(prequel) = &mut self.prequel {
+            prequel.actors.update(delta_sec, ship_phase);
+        }
+    }
+
+    pub fn advance_water_time(&self, delta_sec: f32) {
+        let scene = self.scene.inner::<CoreScene>();
+        // The retail water manager ticks even while the harbor is hidden.
+        scene.set_water_time(scene.water_time().map_or(0.0, |time| time + delta_sec));
     }
 
     fn camera_matrix(parent: Mat44, position: Vec3, rotation: Quaternion) -> Mat44 {
@@ -729,6 +745,10 @@ mod tests {
         }
         let env = EnvFile::read(&vfs.read_to_end("/Map/jiemian/envinfo.env").unwrap()).unwrap();
         assert_eq!(env.skybox_asset_id(), Some(28001));
+        let bloom = env.bloom.expect("Prequel harbor Glow");
+        assert_eq!(bloom.blur_iterations, 5);
+        assert_eq!(bloom.blend_color, [170., 102., 11.].map(|n| n / 255.));
+        assert_eq!(bloom.threshold, [13. / 255.; 3]);
         assert!(vfs.exists(&"/Model/BuildingP5W/sky/_skybox_mingzhouhh.dff"));
         for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             assert!(vfs.exists(&format!("/Map/jiemian/jiemian_{x}_{z}.mp")));
@@ -739,19 +759,98 @@ mod tests {
     #[test]
     #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
     fn installed_prequel_title_loads_camera_gulls_and_water() {
+        use crate::openpal5::profile::{TEST_PROFILE_DIR, retail_cycle_fixture};
+
         let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
         let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
         let mut platform = radiance::application::Platform::new();
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
             .expect("hidden title rendering engine");
-        let mut title = TitleScene::load(
+        let profile_root = std::env::temp_dir()
+            .join(format!("yaobow-pal5q-harbor-profile-{}", std::process::id()));
+        std::fs::create_dir(&profile_root).unwrap();
+        let save_dir = profile_root.join("Save");
+        std::fs::create_dir(&save_dir).unwrap();
+        let retail_profile = save_dir.join("global.sav");
+        std::fs::write(&retail_profile, retail_cycle_fixture(2)).unwrap();
+        let previous_profile = TEST_PROFILE_DIR.replace(Some(profile_root.clone()));
+        let title = TitleScene::load(
             Rc::new(vfs),
             engine.rendering_component_factory(),
             GameType::PAL5Q,
-        )
-        .unwrap();
+            profile_root.to_str().unwrap(),
+        );
+        TEST_PROFILE_DIR.set(previous_profile);
+        std::fs::remove_file(retail_profile).unwrap();
+        std::fs::remove_dir(save_dir).unwrap();
+        std::fs::remove_dir(profile_root).unwrap();
+        let mut title = title.unwrap();
+        let cast_positions = [
+            [8092., 3445.],
+            [7864., 3153.],
+            [7936., 3107.],
+            [7985., 3122.],
+            [7760., 3202.],
+            [7679., 3217.],
+            [8133., 3470.],
+        ];
+        let positions: Vec<_> = title
+            .scene
+            .entities()
+            .iter()
+            .map(|entity| {
+                let p = entity.transform().borrow().position();
+                [p.x, p.z]
+            })
+            .collect();
+        assert!(cast_positions.iter().any(|point| positions.contains(point)));
+        assert!(
+            !positions.contains(&[7384., 3364.]),
+            "an imported later cycle must not stage the first-cycle dock worker"
+        );
+        let sky = model_root(title.skybox.as_ref().unwrap()).unwrap();
+        let offset = sky.transform().borrow().position();
+        assert_eq!([offset.x, offset.y, offset.z], [0.0, -500.0, 0.0]);
         assert!(title.scene.lighting().fog.is_none());
-        assert!(title.scene.lighting().projected_sun_shadows.is_some());
+        let fog = title
+            .scene
+            .lighting()
+            .pal5_shadowed_world_fog
+            .expect("shadowed harbor world fog");
+        assert_eq!((fog.start, fog.end), (1100., 5000.));
+        for (actual, native) in fog.color.into_iter().zip([0.47824, 0.30576, 0.42336]) {
+            assert!((actual - native).abs() < 0.00001);
+        }
+        {
+            let lighting = title.scene.lighting();
+            let sun = lighting.sun.unwrap();
+            let shadow = lighting
+                .projected_sun_shadows
+                .and_then(|profile| profile.direction)
+                .expect("separate retail harbor shadow direction");
+            for (actual, expected) in [shadow.x, shadow.y, shadow.z].into_iter().zip([
+                0.4731468,
+                std::f32::consts::FRAC_1_SQRT_2,
+                0.52548275,
+            ]) {
+                assert!((actual - expected).abs() < 0.00001);
+            }
+            for (actual, expected) in lighting
+                .ambient
+                .into_iter()
+                .chain(sun.color)
+                .zip([0.527059, 0.476863, 0.307451, 0.927843, 0.846274, 0.601569])
+            {
+                assert!((actual - expected).abs() < 0.00001);
+            }
+            // Retail static gloss negates its incoming-light vertex constant c11.
+            for (actual, incoming) in [sun.direction.x, sun.direction.y, sun.direction.z]
+                .into_iter()
+                .zip([-0.59080726, -0.46947157, -0.65615797])
+            {
+                assert!((actual + incoming).abs() < 0.00001);
+            }
+        }
         for aspect in [4.0 / 3.0, 16.0 / 9.0] {
             title.scene.camera_mut().set_aspect(aspect);
             title.update(1.0);
@@ -762,6 +861,33 @@ mod tests {
             assert_eq!(camera.near_clip(), 10.0);
             assert_eq!(camera.far_clip(), 5000.0);
         }
+        let pier = title
+            .scene
+            .entities()
+            .into_iter()
+            .find(|entity| {
+                entity
+                    .name()
+                    .to_ascii_lowercase()
+                    .ends_with("/jz_mingzhou_matou.dff")
+            })
+            .expect("Prequel title pier");
+        let mut pier_entities = vec![pier];
+        let mut has_static_gloss = false;
+        while let Some(entity) = pier_entities.pop() {
+            pier_entities.extend(entity.children());
+            if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                has_static_gloss |= mesh
+                    .inner::<radiance::components::mesh::StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                    .any(|geometry| {
+                        geometry.material.program()
+                            == radiance::rendering::ShaderProgram::StaticVertexGloss
+                    });
+            }
+        }
+        assert!(has_static_gloss, "Prequel pier must use static gloss");
         let water = title
             .scene
             .entities()
@@ -862,6 +988,7 @@ mod tests {
             Rc::new(vfs),
             engine.rendering_component_factory(),
             GameType::PAL5,
+            &root,
         )
         .unwrap();
         let fog = title.scene.lighting().fog.expect("native title fog");

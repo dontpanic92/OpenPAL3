@@ -24,7 +24,7 @@ pub(super) struct AdditiveUi {
     layout: vk::PipelineLayout,
     descriptor_layout: vk::DescriptorSetLayout,
     pipelines: [vk::Pipeline; 2],
-    buffers: Vec<Option<Buffer>>,
+    buffers: Vec<[Option<Buffer>; 2]>,
     frame: usize,
 }
 
@@ -62,7 +62,7 @@ impl AdditiveUi {
             descriptor_layout,
             pipelines: [vk::Pipeline::null(); 2],
             buffers: (0..vulkan_engine::MAX_FRAMES_IN_FLIGHT)
-                .map(|_| None)
+                .map(|_| [None, None])
                 .collect(),
             frame: 0,
         };
@@ -172,14 +172,18 @@ impl AdditiveUi {
         }
     }
 
+    pub fn begin_frame(&mut self) {
+        self.frame = (self.frame + 1) % self.buffers.len();
+    }
+
     pub fn draw(
         &mut self,
         command: vk::CommandBuffer,
         data: &imgui::DrawData,
         images: &[OverlayImage],
         descriptors: &[Option<[vk::DescriptorSet; 2]>],
+        background: bool,
     ) {
-        self.frame = (self.frame + 1) % self.buffers.len();
         if images.is_empty() || data.display_size[0] <= 0. || data.display_size[1] <= 0. {
             return;
         }
@@ -216,7 +220,7 @@ impl AdditiveUi {
                 });
             }
         }
-        let buffer = &mut self.buffers[self.frame];
+        let buffer = &mut self.buffers[self.frame][usize::from(!background)];
         if buffer
             .as_ref()
             .is_none_or(|buffer| buffer.element_count() < vertices.len() as u32)

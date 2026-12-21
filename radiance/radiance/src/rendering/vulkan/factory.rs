@@ -260,24 +260,33 @@ impl ComponentFactory for VulkanComponentFactory {
         height: u32,
     ) -> Box<dyn crate::rendering::RenderTarget> {
         Box::new(
-            super::render_target::VulkanRenderTarget::new(
-                width,
-                height,
-                &self.instance,
-                self.physical_device,
-                self.device.clone(),
-                self.allocator.clone(),
-                self.descriptor_manager.clone(),
-                self.dub_manager.clone(),
-                self.command_runner.clone(),
-                self.imgui.clone(),
-            )
-            .expect("failed to allocate VulkanRenderTarget"),
+            self.try_create_render_target(width, height, true)
+                .expect("failed to allocate VulkanRenderTarget"),
         )
     }
 }
 
 impl VulkanComponentFactory {
+    pub(super) fn try_create_render_target(
+        &self,
+        width: u32,
+        height: u32,
+        preview: bool,
+    ) -> Result<super::render_target::VulkanRenderTarget, Box<dyn std::error::Error>> {
+        super::render_target::VulkanRenderTarget::new(
+            width,
+            height,
+            &self.instance,
+            self.physical_device,
+            self.device.clone(),
+            self.allocator.clone(),
+            self.descriptor_manager.clone(),
+            self.dub_manager.clone(),
+            self.command_runner.clone(),
+            preview.then(|| self.imgui.clone()),
+        )
+    }
+
     pub fn new(
         instance: Rc<super::instance::Instance>,
         physical_device: ash::vk::PhysicalDevice,

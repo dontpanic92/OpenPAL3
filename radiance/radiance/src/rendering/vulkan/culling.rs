@@ -257,7 +257,8 @@ impl FrameScratch {
                 }
                 if !visible
                     && !billboard_caster
-                    && matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest)
+                    && (matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest)
+                        || super::water_reflection::is_harbor_deferred_skin(vro))
                 {
                     self.reflection_candidates
                         .push((vro.clone(), world_aabb, instance));

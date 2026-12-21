@@ -20,7 +20,7 @@ use super::image::Image;
 use super::image_view::ImageView;
 use super::instance::Instance;
 use super::pipeline_manager::PipelineManager;
-use super::render_pass::{RefractionSplit, RenderPass};
+use super::render_pass::{RenderPass, SceneSplit};
 use super::shadow_map::ShadowMap;
 use super::uniform_buffers::PerFrameUniformBuffer;
 
@@ -66,7 +66,7 @@ impl HarborRefractionSnapshot {
         final_layout: vk::ImageLayout,
     ) -> Result<Self, vk::Result> {
         let render_pass = |split| {
-            RenderPass::for_refraction_split(
+            RenderPass::for_scene_split(
                 device.clone(),
                 color_format,
                 depth_format,
@@ -81,13 +81,13 @@ impl HarborRefractionSnapshot {
                 color_format,
                 depth_format,
                 extent,
-                render_pass(RefractionSplit::Capture)?,
+                render_pass(SceneSplit::Capture)?,
             ))
         };
         Ok(Self {
             scene: pipelines()?,
             mask: pipelines()?.for_water_mask(),
-            resume: render_pass(RefractionSplit::Resume)?,
+            resume: render_pass(SceneSplit::Resume)?,
             final_layout,
         })
     }
@@ -106,7 +106,7 @@ pub(super) struct WaterCameraFrames {
 }
 
 impl WaterCameraFrames {
-    fn new(
+    pub(super) fn new(
         allocator: &Rc<vk_mem::Allocator>,
         descriptor_manager: Rc<DescriptorManager>,
         shadow_map: &ShadowMap,
@@ -155,6 +155,12 @@ impl Drop for WaterCameraFrames {
 
 pub(super) fn uses_harbor_refraction(object: &super::render_object::VulkanRenderObject) -> bool {
     is_harbor_water(object.material())
+}
+
+pub(super) fn is_harbor_deferred_skin(object: &super::render_object::VulkanRenderObject) -> bool {
+    let key = object.material().key();
+    key.program == crate::rendering::ShaderProgram::Pal5SkinLit
+        && key.blend == crate::rendering::BlendMode::AlphaBlend
 }
 
 pub(super) fn is_harbor_water(material: &super::material::VulkanMaterial) -> bool {
@@ -337,7 +343,8 @@ impl HarborWaterPass {
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::AccessFlags::TRANSFER_READ,
-                    vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                 ),
                 barrier(
                     dest,

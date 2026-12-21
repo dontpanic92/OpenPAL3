@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{
     any::{Any, TypeId},
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
 };
@@ -35,6 +35,7 @@ pub struct CoreRadianceEngine {
     /// Per-frame UI renderer that drives the registered UI layers inside
     /// the imgui frame scope. See [`UiFrameRenderer`].
     ui_renderer: RefCell<Option<Rc<dyn UiFrameRenderer>>>,
+    skip_scene_draw: Cell<bool>,
 }
 
 impl CoreRadianceEngine {
@@ -55,6 +56,7 @@ impl CoreRadianceEngine {
             task_manager: Rc::new(TaskManager::new()),
             services: RefCell::new(HashMap::new()),
             ui_renderer: RefCell::new(None),
+            skip_scene_draw: Cell::new(false),
         }
     }
 
@@ -114,6 +116,11 @@ impl CoreRadianceEngine {
     /// Clear the previously-installed UI renderer.
     pub fn clear_ui_frame_renderer(&self) {
         *self.ui_renderer.borrow_mut() = None;
+    }
+
+    /// Present only UI this frame without changing the loaded scene or its updates.
+    pub fn skip_scene_draw_this_frame(&self) {
+        self.skip_scene_draw.set(true);
     }
 
     pub fn set_service<T: Any>(&self, service: Rc<T>) -> Option<Rc<T>> {
@@ -253,7 +260,11 @@ impl CoreRadianceEngine {
 
         use crate::{math::Rect, scene::Viewport};
         let phase_start = std::time::Instant::now();
-        let scene = self.scene_manager.scene();
+        let scene = if self.skip_scene_draw.replace(false) {
+            None
+        } else {
+            self.scene_manager.scene()
+        };
         let mut rendering_engine = self.rendering_engine.as_ref().borrow_mut();
         let viewport = match scene.as_ref() {
             Some(s) => {

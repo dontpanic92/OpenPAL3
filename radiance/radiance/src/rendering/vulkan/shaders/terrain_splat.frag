@@ -142,7 +142,8 @@ void main() {
     vec4 blended = t0 * w.r + t1 * w.g + t2 * w.b + t3 * w.a;
     vec3 lit = fragDiffuseSpec.rgb;
     vec3 specular = perFrameUbo.sunColor.rgb * (0.5 * fragDiffuseSpec.w);
-    if (perFrameUbo.sunDir.w > 0.5 && perFrameUbo.shadowParams.x > 0.5) {
+    bool shadowed = perFrameUbo.sunDir.w > 0.5 && perFrameUbo.shadowParams.x > 0.5;
+    if (shadowed) {
         float ndl = max(fragPrelightNdl.w, 0.0);
         vec3 ambient = perFrameUbo.ambient.rgb;
         // Retail terra4_sm4p: c2 = 0.65 * ambient, c7 = 0.35 * ambient,
@@ -162,7 +163,8 @@ void main() {
     // Linear distance fog (gated). Terrain is opaque (alpha 1), so this is a
     // plain blend toward the fog color by view-space depth. Mirrors
     // `actor_lit.frag`.
-    if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
+    bool terrainFog = shadowed && perFrameUbo.fogParams.w > 0.5;
+    if ((perFrameUbo.fogParams.x > 0.5 || terrainFog) && mat.misc.w < 0.5) {
         float d = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;

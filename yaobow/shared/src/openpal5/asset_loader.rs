@@ -159,6 +159,7 @@ impl AssetLoader {
         let video_options = match options.as_ref().map(|text| VideoOptions::read(text)) {
             Some(options) if retail_pal5_scene => options,
             Some(options) => VideoOptions {
+                glow: options.glow,
                 shadow_quality: options.shadow_quality,
                 ..VideoOptions::default()
             },
@@ -223,6 +224,10 @@ impl AssetLoader {
 
     pub(super) fn light_scatter_enabled(&self) -> bool {
         self.light_scatter
+    }
+
+    pub(super) fn harbor_glow_enabled(&self) -> bool {
+        self.video_options.glow
     }
 
     pub(super) fn sun_shadows_enabled(&self, map: &str) -> bool {
@@ -509,14 +514,19 @@ impl AssetLoader {
             .map(|(model, _)| model)
     }
 
-    pub fn load_harbor_pedestrian(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+    pub fn load_harbor_pedestrian(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        let asset = self
+            .index
+            .get(&model_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown harbor pedestrian model {model_id}"))?;
+        let folder = asset.folder_folder.to_string();
         self.load_model_ex(
-            model_path,
+            &asset.file_path.to_string(),
             false,
             false,
             1.0,
             Some(DffGlossLighting::Pal5HarborSkin),
-            &self.texture_resolver,
+            &Pal5RoleTextureResolver(&folder),
         )
         .map(|(model, _)| model)
     }
@@ -596,11 +606,12 @@ impl AssetLoader {
         &self,
         model_path: &str,
         placement_height_scale: f32,
+        prequel_harbor_gloss: bool,
     ) -> anyhow::Result<(ComRc<IEntity>, Rc<Vec<Clump>>)> {
         self.load_model_ex(
             model_path,
             false,
-            self.retail_pal5_scene,
+            self.retail_pal5_scene || prequel_harbor_gloss,
             placement_height_scale,
             None,
             &self.texture_resolver,
@@ -1076,6 +1087,7 @@ struct VideoOptions {
     terrain_quality: u32,
     grass_dist: u32,
     visible_range: u32,
+    glow: bool,
     shadow_quality: Option<u32>,
     particle_effect: u32,
 }
@@ -1086,6 +1098,7 @@ impl Default for VideoOptions {
             terrain_quality: 3,
             grass_dist: 10,
             visible_range: 100,
+            glow: true,
             shadow_quality: None,
             particle_effect: 3,
         }
@@ -1110,6 +1123,8 @@ impl VideoOptions {
                     result.grass_dist = value;
                 } else if key.eq_ignore_ascii_case("VisibleRange") {
                     result.visible_range = value;
+                } else if key.eq_ignore_ascii_case("Glow") {
+                    result.glow = value == 1;
                 } else if key.eq_ignore_ascii_case("ShadowQuality") && value <= 3 {
                     result.shadow_quality = Some(value);
                 } else if key.eq_ignore_ascii_case("ParticleEffect") {
@@ -1235,6 +1250,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prequel_glow_uses_the_video_option() {
+        assert!(VideoOptions::read("[system]\nGlow=0").glow);
+        assert!(!VideoOptions::read("[video]\nGlow=0").glow);
+        assert!(VideoOptions::read("[video]\nGlow=1").glow);
+    }
+
+    #[test]
     fn prequel_light_scatter_is_a_system_setting_independent_of_hdr() {
         assert!(read_light_scatter_option(
             "[system]\nHDR=0\nlightscatter=1\n[video]\nLightScatter=0"
@@ -1246,6 +1268,124 @@ mod tests {
     }
     use fileformats::pal5::env::EnvFile;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_harbor_prelit_pedestrians_use_plain_skin_lighting() {
+        use radiance::rendering::ShaderProgram;
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let game = crate::GameType::PAL5Q;
+        let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden title rendering engine");
+        let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+        for (id, diffuse) in [
+            (516, "NPC_237_D"),
+            (524, "NPC_231_D"),
+            (532, "NPC_219_D"),
+            (112, "NPC_OuyangQian_1_d"),
+        ] {
+            let actor = loader.load_harbor_pedestrian(id).unwrap();
+            actor.load();
+            let mut entities = vec![actor.clone()];
+            let mut matched = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(component) = entity.get_rendering_component() {
+                    for object in component.render_objects() {
+                        let material = object.as_vulkan().unwrap().material();
+                        assert_ne!(
+                            material.key().program,
+                            ShaderProgram::Pal4Effect,
+                            "model {id}"
+                        );
+                        if material
+                            .texture_names()
+                            .first()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(diffuse))
+                        {
+                            assert_eq!(
+                                material.key().program,
+                                ShaderProgram::Pal5SkinLit,
+                                "model {id}, {diffuse}"
+                            );
+                            if id != 112 {
+                                let gray = 150.0 / 255.0;
+                                assert_eq!(material.params().tint, [gray, gray, gray, 1.0]);
+                            }
+                            let ambient = material.params().pal5_skin_ambient.unwrap();
+                            assert!(
+                                ambient.iter().all(|value| (*value - 4.117647).abs() < 0.00001),
+                                "model {id}: {ambient:?}"
+                            );
+                            matched += 1;
+                        }
+                    }
+                }
+            }
+            actor.unload();
+            assert!(
+                matched > 0,
+                "missing plain skin surface {diffuse} on model {id}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_harbor_normal_maps_use_retail_specular_parameters() {
+        use radiance::rendering::ShaderProgram;
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let game = crate::GameType::PAL5Q;
+        let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden title rendering engine");
+        let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+        for (id, diffuse, exponent) in [
+            (8, "NPC_102_body_D", 10.0),
+            (104, "NPC_143_body_D", 10.0),
+            (105, "NPC_ouyangying", 20.0),
+            (110, "NPC_Ouyangfuren", 10.0),
+            (112, "NPC_OuyangQian_2_d", 10.0),
+        ] {
+            let actor = loader.load_harbor_pedestrian(id).unwrap();
+            actor.load();
+            let mut entities = vec![actor.clone()];
+            let mut matched = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(component) = entity.get_rendering_component() {
+                    for object in component.render_objects() {
+                        let material = object.as_vulkan().unwrap().material();
+                        if material.key().program != ShaderProgram::Pal5SkinNormalLit
+                            || !material
+                                .texture_names()
+                                .first()
+                                .is_some_and(|name| name.eq_ignore_ascii_case(diffuse))
+                        {
+                            continue;
+                        }
+                        let [_, _, gain, power] = material.params().ambient;
+                        assert_eq!(material.params().pal5_skin_ambient, None);
+                        assert!((gain - 0.5).abs() < 0.00001, "model {id}: gain {gain}");
+                        assert!((power - exponent).abs() < 0.00001, "model {id}: exponent {power}");
+                        matched += 1;
+                    }
+                }
+            }
+            actor.unload();
+            assert!(
+                matched > 0,
+                "missing retail normal-mapped surface for model {id}"
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]

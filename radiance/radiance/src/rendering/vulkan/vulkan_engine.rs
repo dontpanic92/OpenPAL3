@@ -214,6 +214,15 @@ impl RenderingEngine for VulkanRenderingEngine {
             Some(s) => Self::collect_scene_lights(s),
             None => SceneLightsSnapshot::default(),
         };
+        let water_time = scene
+            .as_ref()
+            .and_then(|s| s.inner::<CoreScene>().water_time());
+        let pal5_static_gloss_lift = scene
+            .as_ref()
+            .and_then(|s| s.lighting().pal5_static_gloss_lift);
+        let pal5_shadowed_world_fog = scene
+            .as_ref()
+            .and_then(|s| s.lighting().pal5_shadowed_world_fog);
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
         crate::perf::gauge(
@@ -226,6 +235,9 @@ impl RenderingEngine for VulkanRenderingEngine {
                 camera.as_ref().map(|c| &**c),
                 entities,
                 lighting,
+                water_time,
+                pal5_static_gloss_lift,
+                pal5_shadowed_world_fog,
                 viewport,
                 ui_frame,
             )
@@ -303,19 +315,75 @@ impl RenderingEngine for VulkanRenderingEngine {
                 return;
             }
         };
+        self.submit_offscreen(scene, target, true);
+    }
 
+    fn capture_scene(
+        &mut self,
+        scene: ComRc<IScene>,
+        width: u32,
+        height: u32,
+    ) -> Option<crate::rendering::CapturedFrame> {
+        let mut target = self
+            .component_factory
+            .try_create_render_target(width, height, false)
+            .map_err(|error| log::warn!("scene capture target allocation failed: {error}"))
+            .ok()?;
+        if !self.submit_offscreen(scene, &mut target, false) {
+            return None;
+        }
+        super::readback::capture_color_image(
+            &self.device,
+            self.allocator.as_ref()?,
+            &self.adhoc_command_runner,
+            target.color_image(),
+            target.vk_extent(),
+            super::render_target::COLOR_FORMAT,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        )
+    }
+
+    fn update_imgui_font_atlas(&mut self, context: &crate::imgui::ImguiContext) {
+        let queue = self.queue;
+        let command_pool = self.command_pool;
+        self.imgui
+            .borrow_mut()
+            .rebuild_font_atlas(queue, command_pool, context);
+    }
+
+    fn capture_last_frame(&mut self) -> Option<crate::rendering::CapturedFrame> {
+        let image_index = self.last_presented_image_index?;
+        let swapchain = self.swapchain.as_ref()?;
+        let allocator = self.allocator.as_ref()?;
+        super::readback::capture_swapchain_image(
+            &self.device,
+            allocator,
+            &self.adhoc_command_runner,
+            swapchain,
+            image_index,
+        )
+    }
+}
+
+impl VulkanRenderingEngine {
+    fn submit_offscreen(
+        &mut self,
+        scene: ComRc<IScene>,
+        target: &mut super::render_target::VulkanRenderTarget,
+        present_dependency: bool,
+    ) -> bool {
         if self.swapchain.is_none() {
             // No swapchain yet means no command pool / pipeline cache
             // wired up; defer until the first `render` call recreates
             // the swapchain. The script-level previewer will retry on
             // the next frame.
-            return;
+            return false;
         }
 
         let target_fence = target.vk_in_flight_fence();
         if let Err(e) = self.device.wait_for_fences(&[target_fence], true, u64::MAX) {
             log::warn!("offscreen fence wait failed: {:?}", e);
-            return;
+            return false;
         }
         let entities = scene.visible_entities();
 
@@ -369,76 +437,57 @@ impl RenderingEngine for VulkanRenderingEngine {
 
         // Record + submit the offscreen pass.
         let target_cmd = target.vk_command_buffer();
-        let target_rp = target.vk_render_pass();
         let target_fb = target.vk_framebuffer();
         let target_extent = target.vk_extent();
         let target_descriptor = target.per_frame_descriptor_set();
         let target_semaphore = target.vk_render_finished_semaphore();
+        let clear_color = target.clear_color();
+        let (pipelines, draw_frame) = target.draw_resources();
 
         let swapchain = self.swapchain.as_mut().unwrap();
         if let Err(e) = swapchain.record_to_external_framebuffer(
             target_cmd,
-            target_rp,
+            pipelines,
             target_fb,
             target_extent,
             target_descriptor,
-            target.clear_color(),
+            clear_color,
             &self.scratch.opaque,
             &self.scratch.cutout,
             &self.scratch.transparent_ordered,
-            target.draw_frame(),
+            draw_frame,
         ) {
             // Fence is still signaled (we never reset it), so the next
             // frame's `wait_for_fences` won't deadlock.
             log::warn!("offscreen record failed: {:?}", e);
-            return;
+            return false;
         }
 
-        let signal = [target_semaphore];
+        let signal = present_dependency.then_some(target_semaphore);
         let commands = [target_cmd];
         let submit = vk::SubmitInfo::default()
             .command_buffers(&commands)
-            .signal_semaphores(&signal);
+            .signal_semaphores(signal.as_slice());
         // Reset the fence only now that we're certain to submit, so every
         // early-return path above leaves it signaled.
         if let Err(e) = self.device.reset_fences(&[target_fence]) {
             log::warn!("offscreen fence reset failed: {:?}", e);
-            return;
+            return false;
         }
         if let Err(e) = self
             .device
             .queue_submit(self.queue, &[submit], target_fence)
         {
             log::warn!("offscreen submit failed: {:?}", e);
-            return;
+            return false;
         }
 
-        self.pending_offscreen_waits.push(target_semaphore);
+        if present_dependency {
+            self.pending_offscreen_waits.push(target_semaphore);
+        }
+        true
     }
 
-    fn update_imgui_font_atlas(&mut self, context: &crate::imgui::ImguiContext) {
-        let queue = self.queue;
-        let command_pool = self.command_pool;
-        self.imgui
-            .borrow_mut()
-            .rebuild_font_atlas(queue, command_pool, context);
-    }
-
-    fn capture_last_frame(&mut self) -> Option<crate::rendering::CapturedFrame> {
-        let image_index = self.last_presented_image_index?;
-        let swapchain = self.swapchain.as_ref()?;
-        let allocator = self.allocator.as_ref()?;
-        super::readback::capture_swapchain_image(
-            &self.device,
-            allocator,
-            &self.adhoc_command_runner,
-            swapchain,
-            image_index,
-        )
-    }
-}
-
-impl VulkanRenderingEngine {
     pub fn new(
         window: &Window,
         imgui_context: &ImguiContext,
@@ -828,6 +877,9 @@ impl VulkanRenderingEngine {
         camera: Option<&Camera>,
         entities: Vec<ComRc<IEntity>>,
         lighting: SceneLightsSnapshot,
+        water_time: Option<f32>,
+        pal5_static_gloss_lift: Option<[f32; 3]>,
+        pal5_shadowed_world_fog: Option<crate::scene::Fog>,
         viewport: Viewport,
         ui_frame: ImguiFrame,
     ) -> Result<(), Box<dyn Error>> {
@@ -972,10 +1024,17 @@ impl VulkanRenderingEngine {
                 ubo.set_lighting(lighting.0, &lighting.1);
                 ubo.set_sun(lighting.2);
                 ubo.set_fog(lighting.3);
+                if let Some(fog) = pal5_shadowed_world_fog {
+                    ubo.set_pal5_shadowed_world_fog(fog);
+                }
                 ubo.set_pal3_fog(lighting.8);
                 ubo.set_pal3_emissive_factor(lighting.7);
                 ubo.set_time(time_s);
+                if let Some(seconds) = water_time {
+                    ubo.set_water_time(seconds);
+                }
                 ubo.set_grass_lighting(lighting.9);
+                ubo.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
                     if projected.is_some() {
@@ -993,7 +1052,8 @@ impl VulkanRenderingEngine {
                     r.set_pal3_emissive_factor(lighting.7);
                     r.set_time(time_s);
                     r.set_grass_lighting(lighting.9);
-                    if let Some(s) = shadow_tuple {
+                    // The Prequel harbor reflection runs before retail publishes the shadow atlas.
+                    if !harbor && let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));
                         if projected.is_some() {
                             r.use_projected_shadow_regions();
@@ -1001,6 +1061,7 @@ impl VulkanRenderingEngine {
                     }
                     if harbor {
                         r.set_harbor_reflection_world_clip(water_y);
+                        r.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
                     }
                     let sky = PerFrameUniformBuffer::for_harbor_reflection_sky(
                         &refl_view,

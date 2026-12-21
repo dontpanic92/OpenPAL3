@@ -6,8 +6,7 @@
 //!   3. Fullscreen composite (`bloom_composite.frag`):
 //!      `scene + bloom * strength`, drawn into the swapchain before ImGui.
 //!
-//! Lazily allocated on the first frame whose `SceneLighting::bloom` is `Some`,
-//! so games without bloom pay zero memory and zero CPU cost.
+//! Lazily allocated when a scene requests fullscreen post-processing.
 
 use std::ffi::CString;
 use std::rc::Rc;
@@ -16,9 +15,11 @@ use ash::vk;
 
 use crate::scene::Bloom;
 
+use super::descriptor_managers::DescriptorManager;
 use super::device::Device;
 use super::image::Image;
 use super::image_view::ImageView;
+use super::pipeline_manager::PipelineManager;
 use super::render_pass::RenderPass;
 
 /// Square resolution of the bloom ping-pong targets (matches PAL5's 512×512).
@@ -56,7 +57,7 @@ pub(super) struct BloomPass {
 
     // Native-mode offscreen scene target (None in Logical mode, which reuses
     // LogicalRenderPath's offscreen color images).
-    scene_render_pass: Option<RenderPass>,
+    pub(super) scene_pipelines: Option<PipelineManager>,
     scene_images: Vec<Image>,
     _scene_views: Vec<ImageView>,
     scene_framebuffers: Vec<vk::Framebuffer>,
@@ -101,6 +102,7 @@ impl BloomPass {
     pub(super) fn new(
         device: Rc<Device>,
         allocator: &Rc<vk_mem::Allocator>,
+        descriptors: &Rc<DescriptorManager>,
         color_format: vk::Format,
         depth_format: vk::Format,
         swapchain_extent: vk::Extent2D,
@@ -116,7 +118,8 @@ impl BloomPass {
         // 1. Optional Native-mode offscreen scene color target.
         let (scene_render_pass, scene_images, scene_views, scene_framebuffers) =
             if external_scene_views.is_none() {
-                let rp = RenderPass::new_offscreen(device.clone(), color_format, depth_format);
+                let rp =
+                    RenderPass::new_offscreen_scene(device.clone(), color_format, depth_format);
                 let mut imgs = Vec::with_capacity(image_count);
                 let mut views = Vec::with_capacity(image_count);
                 let mut fbs = Vec::with_capacity(image_count);
@@ -329,8 +332,17 @@ impl BloomPass {
         )?;
 
         Ok(Self {
+            scene_pipelines: scene_render_pass.map(|pass| {
+                PipelineManager::with_render_pass(
+                    device.clone(),
+                    descriptors,
+                    color_format,
+                    depth_format,
+                    swapchain_extent,
+                    pass,
+                )
+            }),
             device,
-            scene_render_pass,
             scene_images,
             _scene_views: scene_views,
             scene_framebuffers,
@@ -366,9 +378,10 @@ impl BloomPass {
     }
 
     pub(super) fn scene_render_pass(&self) -> vk::RenderPass {
-        self.scene_render_pass
+        self.scene_pipelines
             .as_ref()
             .expect("scene_render_pass only exists in Native mode")
+            .render_pass()
             .vk_render_pass()
     }
 
@@ -495,7 +508,12 @@ impl BloomPass {
         }
     }
 
-    pub(super) fn record_pal3_effect(&self, command_buffer: vk::CommandBuffer, image_index: usize) {
+    pub(super) fn record_scene_present(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        image_index: usize,
+        pal3_effect: bool,
+    ) {
         self.device.cmd_bind_pipeline(
             command_buffer,
             vk::PipelineBindPoint::GRAPHICS,
@@ -514,7 +532,7 @@ impl BloomPass {
             self.pal3_pipeline_layout,
             vk::ShaderStageFlags::FRAGMENT,
             0,
-            as_bytes(&1u32),
+            as_bytes(&u32::from(pal3_effect)),
         );
         unsafe {
             self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);

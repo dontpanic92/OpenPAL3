@@ -4,10 +4,12 @@ use ash::vk;
 
 use super::adhoc_command_runner::AdhocCommandRunner;
 use super::creation_helpers;
+use super::descriptor_managers::DescriptorManager;
 use super::device::Device;
 use super::image::Image;
 use super::image_view::ImageView;
 use super::instance::Instance;
+use super::pipeline_manager::PipelineManager;
 use super::render_pass::RenderPass;
 
 /// Optional auxiliary render path that draws the 3D scene at a lower
@@ -22,11 +24,12 @@ pub(super) struct LogicalRenderPath {
     device: Rc<Device>,
     pub(super) logical_extent: vk::Extent2D,
 
-    /// Offscreen scene render pass. Final layout for the color
+    /// Scene pipelines with scissors sized to the logical target, not the swapchain.
+    /// Their render pass's final layout for the color
     /// attachment is `TRANSFER_SRC_OPTIMAL` so the immediate next
     /// command can blit it into the swapchain image without a manual
     /// barrier.
-    pub(super) offscreen_render_pass: RenderPass,
+    pub(super) scene_pipelines: PipelineManager,
     /// Imgui-only render pass that draws on top of the
     /// already-populated swapchain image. Color attachment uses
     /// `LOAD` op (preserve blit result), `initial_layout =
@@ -38,7 +41,7 @@ pub(super) struct LogicalRenderPath {
     _offscreen_color_images: Vec<Image>,
     pub(super) offscreen_color_views: Vec<ImageView>,
     _offscreen_depth_images: Vec<Image>,
-    _offscreen_depth_views: Vec<ImageView>,
+    pub(super) offscreen_depth_views: Vec<ImageView>,
 
     /// Framebuffers for the offscreen scene pass — one per swapchain
     /// image. Sized at `logical_extent`.
@@ -54,6 +57,7 @@ impl LogicalRenderPath {
     pub(super) fn new(
         instance: &Rc<Instance>,
         device: Rc<Device>,
+        descriptor_manager: &Rc<DescriptorManager>,
         allocator: &Rc<vk_mem::Allocator>,
         physical_device: vk::PhysicalDevice,
         swapchain_format: vk::Format,
@@ -156,16 +160,24 @@ impl LogicalRenderPath {
             &swapchain_extent,
             imgui_render_pass.vk_render_pass(),
         )?;
+        let scene_pipelines = PipelineManager::with_render_pass(
+            device.clone(),
+            descriptor_manager,
+            swapchain_format,
+            depth_format,
+            logical_extent,
+            offscreen_render_pass,
+        );
 
         Ok(Self {
             device,
             logical_extent,
-            offscreen_render_pass,
+            scene_pipelines,
             imgui_render_pass,
             _offscreen_color_images: offscreen_color_images,
             offscreen_color_views,
             _offscreen_depth_images: offscreen_depth_images,
-            _offscreen_depth_views: offscreen_depth_views,
+            offscreen_depth_views,
             offscreen_framebuffers,
             offscreen_color_image_handles,
             imgui_framebuffers,

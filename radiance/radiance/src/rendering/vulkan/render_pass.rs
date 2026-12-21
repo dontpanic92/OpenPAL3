@@ -9,9 +9,10 @@ pub struct RenderPass {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RefractionSplit {
+pub(super) enum SceneSplit {
     Capture,
     Resume,
+    Composite,
 }
 
 impl RenderPass {
@@ -21,6 +22,7 @@ impl RenderPass {
             color_format,
             depth_format,
             vk::ImageLayout::PRESENT_SRC_KHR,
+            false,
         )
     }
 
@@ -37,6 +39,21 @@ impl RenderPass {
             color_format,
             depth_format,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            false,
+        )
+    }
+
+    pub(super) fn new_offscreen_scene(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+    ) -> Self {
+        Self::new_with_color_final_layout(
+            device,
+            color_format,
+            depth_format,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            true,
         )
     }
 
@@ -56,6 +73,7 @@ impl RenderPass {
             color_format,
             depth_format,
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            true,
         )
     }
 
@@ -71,6 +89,8 @@ impl RenderPass {
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             true,
             None,
+            false,
+            false,
         )?;
         Ok(Self {
             device,
@@ -78,12 +98,12 @@ impl RenderPass {
         })
     }
 
-    pub(super) fn for_refraction_split(
+    pub(super) fn for_scene_split(
         device: Rc<Device>,
         color_format: vk::Format,
         depth_format: vk::Format,
         final_layout: vk::ImageLayout,
-        split: RefractionSplit,
+        split: SceneSplit,
     ) -> VkResult<Self> {
         let render_pass = Self::create_render_pass(
             &device,
@@ -92,8 +112,71 @@ impl RenderPass {
             final_layout,
             false,
             Some(split),
+            false,
+            split == SceneSplit::Resume,
         )?;
-        Ok(Self { device, render_pass })
+        Ok(Self {
+            device,
+            render_pass,
+        })
+    }
+
+    pub(super) fn for_scatter_source(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+    ) -> VkResult<Self> {
+        let render_pass = Self::create_render_pass(
+            &device,
+            color_format,
+            depth_format,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            false,
+            None,
+            true,
+            false,
+        )?;
+        Ok(Self {
+            device,
+            render_pass,
+        })
+    }
+
+    pub(super) fn begin_scene_composite(
+        &self,
+        command: vk::CommandBuffer,
+        framebuffer: vk::Framebuffer,
+        extent: vk::Extent2D,
+    ) {
+        let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        self.device.cmd_pipeline_barrier(
+            command,
+            stages,
+            stages,
+            vk::DependencyFlags::BY_REGION,
+            &[vk::MemoryBarrier::default()
+                .src_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                )
+                .dst_access_mask(
+                    vk::AccessFlags::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                        | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                )],
+            &[],
+            &[],
+        );
+        self.device.cmd_begin_render_pass(
+            command,
+            &vk::RenderPassBeginInfo::default()
+                .render_pass(self.render_pass)
+                .framebuffer(framebuffer)
+                .render_area(vk::Rect2D::default().extent(extent)),
+            vk::SubpassContents::INLINE,
+        );
     }
 
     /// Render pass for an imgui-only pass that draws on top of an
@@ -120,6 +203,7 @@ impl RenderPass {
         color_format: vk::Format,
         depth_format: vk::Format,
         color_final_layout: vk::ImageLayout,
+        store_depth: bool,
     ) -> Self {
         let render_pass = Self::create_render_pass(
             &device,
@@ -128,6 +212,8 @@ impl RenderPass {
             color_final_layout,
             false,
             None,
+            false,
+            store_depth,
         )
         .unwrap();
         Self {
@@ -189,11 +275,14 @@ impl RenderPass {
         depth_format: vk::Format,
         color_final_layout: vk::ImageLayout,
         color_visibility: bool,
-        split: Option<RefractionSplit>,
+        split: Option<SceneSplit>,
+        load_depth: bool,
+        store_depth: bool,
     ) -> VkResult<vk::RenderPass> {
-        let resume = split == Some(RefractionSplit::Resume);
-        let capture = split == Some(RefractionSplit::Capture);
-        let load = if resume {
+        let resume = split == Some(SceneSplit::Resume);
+        let capture = split == Some(SceneSplit::Capture);
+        let composite = split == Some(SceneSplit::Composite);
+        let load = if resume || composite {
             vk::AttachmentLoadOp::LOAD
         } else {
             vk::AttachmentLoadOp::CLEAR
@@ -205,7 +294,7 @@ impl RenderPass {
             .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(if resume {
+            .initial_layout(if resume || composite {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
             } else {
                 vk::ImageLayout::UNDEFINED
@@ -219,15 +308,21 @@ impl RenderPass {
         let depth_attachment = vk::AttachmentDescription::default()
             .format(depth_format)
             .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(load)
-            .store_op(if capture {
+            .load_op(if composite {
+                vk::AttachmentLoadOp::DONT_CARE
+            } else if load_depth {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                load
+            })
+            .store_op(if capture || store_depth {
                 vk::AttachmentStoreOp::STORE
             } else {
                 vk::AttachmentStoreOp::DONT_CARE
             })
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(if resume {
+            .initial_layout(if resume || composite || load_depth {
                 vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             } else {
                 vk::ImageLayout::UNDEFINED

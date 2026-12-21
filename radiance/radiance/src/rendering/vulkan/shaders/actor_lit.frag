@@ -27,8 +27,13 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 cascadeSplits;      // xyz = view-space far depth of cascades 0..2
     vec4 shadowParams;       // x = enabled, y = bias, z = 1/size, w = pcf radius
     vec4 fogColor;           // rgb = linear fog color
-    vec4 fogParams;          // x = enabled, y = start depth, z = end depth
+    vec4 fogParams;          // x = enabled, y = start depth, z = end depth, w = static gloss only
     vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
+    vec4 waterTime;
+    vec4 pal5StaticGlossLift; // rgb = extra lit-side ambient, w = enabled
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -37,6 +42,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;               // x = alpha_ref (only when ALPHA_TEST), w = fog_exempt
     vec4 uv_xform;
+    vec4 skinAmbient;
 } mat;
 
 layout(location = 0) in vec2 fragTexCoord;
@@ -92,7 +98,10 @@ float sunVisibility(vec3 worldPos) {
         return 1.0;
     }
     float viewZ = -(vec4(worldPos, 1.0) * perFrameUbo.view).z;
-    if (perFrameUbo.cascadeSplits.w == 0.0) return projectedSunVisibility(worldPos, viewZ, false);
+    if (perFrameUbo.cascadeSplits.w == 0.0) {
+        bool harborGloss = VERTEX_GLOSS && perFrameUbo.pal5StaticGlossLift.w > 0.5;
+        return projectedSunVisibility(worldPos, viewZ, false, harborGloss);
+    }
     if (viewZ > perFrameUbo.cascadeSplits.z) return 1.0;
     int cascade = selectCascade(worldPos);
     float vis = sampleCascadeBilinearPcf(worldPos, cascade);
@@ -109,8 +118,7 @@ float sunVisibility(vec3 worldPos) {
 }
 
 void main() {
-    if ((VERTEX_GLOSS || PAL5_SKIN) && perFrameUbo.timeParams.z == 2.0 &&
-            fragWorldPos.y < perFrameUbo.timeParams.w) {
+    if (perFrameUbo.timeParams.z == 2.0 && fragWorldPos.y < perFrameUbo.timeParams.w) {
         discard;
     }
     vec4 sampled = texture(texSampler, fragTexCoord);
@@ -127,10 +135,12 @@ void main() {
     if (PAL5_SKIN) {
         if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
             float ndl = max(fragPointAndNdl.w, 0.0);
-            vec3 sun = perFrameUbo.sunColor.rgb * (0.6 * ndl)
-                + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
-            vec3 lit = perFrameUbo.ambient.rgb * 0.62 + sun * sunVisibility(fragWorldPos)
-                + fragPointAndNdl.rgb;
+            bool harborSkinAmbient = mat.skinAmbient.w < 0.0;
+            vec3 sun = harborSkinAmbient ? perFrameUbo.sunColor.rgb * ndl
+                : perFrameUbo.sunColor.rgb * (0.6 * ndl)
+                    + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
+            vec3 ambient = harborSkinAmbient ? mat.skinAmbient.rgb : perFrameUbo.ambient.rgb * 0.62;
+            vec3 lit = ambient + sun * sunVisibility(fragWorldPos) + fragPointAndNdl.rgb;
             diffLit = min(lit, vec3(1.0)) * mat.tint.rgb;
         } else {
             diffLit = fragDiffuse;
@@ -139,9 +149,14 @@ void main() {
         vec3 points = fragPointAndNdl.rgb;
         if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
             float ndl = max(fragPointAndNdl.w, 0.0);
-            vec3 direct = perFrameUbo.sunColor.rgb * (0.6 * ndl)
-                + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
-            vec3 diffuse = perFrameUbo.ambient.rgb * 0.62 + direct * sunVisibility(fragWorldPos);
+            vec3 ambient = perFrameUbo.ambient.rgb;
+            vec3 sun = perFrameUbo.sunColor.rgb;
+            bool authored = perFrameUbo.pal5StaticGlossLift.w > 0.5;
+            vec3 direct = authored
+                ? sun * ndl + perFrameUbo.pal5StaticGlossLift.rgb * min(ndl * 5.0, 1.0)
+                : sun * (0.6 * ndl) + ambient * (0.38 * min(ndl * 4.0, 1.0));
+            vec3 diffuse = (authored ? ambient : ambient * 0.62)
+                + direct * sunVisibility(fragWorldPos);
             diffLit = (diffuse + points) * mat.tint.rgb * (vec3(1.0) + fragGloss);
         } else {
             diffLit = fragDiffuse + points + fragGloss;
@@ -220,7 +235,9 @@ void main() {
     // the (premultiplied) output toward the fog color by view-space depth so
     // distant geometry fades out; `fogColor * outColor.a` keeps the result
     // premultiplied. Matches PAL5's D3D9 linear eye-space fog.
-    if (perFrameUbo.fogParams.x > 0.5 && mat.misc.w < 0.5) {
+    bool glossFog = VERTEX_GLOSS && perFrameUbo.shadowParams.x > 0.5 &&
+        perFrameUbo.fogParams.w > 0.5;
+    if ((perFrameUbo.fogParams.x > 0.5 || glossFog) && mat.misc.w < 0.5) {
         float d = -(vec4(fragWorldPos, 1.0) * perFrameUbo.view).z;
         float fStart = perFrameUbo.fogParams.y;
         float fEnd = perFrameUbo.fogParams.z;

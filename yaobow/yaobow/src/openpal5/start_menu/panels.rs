@@ -8,6 +8,9 @@ pub(super) mod music;
 const DLC_PAGE_SIZE: usize = 3;
 const SAVE_ROWS: usize = 10;
 const LOCKED_CG_PICTURE: u32 = 2822;
+pub(super) const PREQUEL_CG_FRAME: u32 = 2654;
+
+mod save_cards;
 
 #[derive(Debug)]
 pub(super) struct DlcChapter {
@@ -69,7 +72,11 @@ pub(super) fn load_dlc(vfs: &MiniFs) -> Vec<DlcChapter> {
     chapters.into_iter().map(|(_, chapter)| chapter).collect()
 }
 
-pub(super) fn picture_ids(panel: &MenuPanel, chapters: &[DlcChapter]) -> impl Iterator<Item = u32> {
+pub(super) fn picture_ids(
+    panel: &MenuPanel,
+    chapters: &[DlcChapter],
+    game: GameType,
+) -> impl Iterator<Item = u32> {
     let states = |pictures: PictureStates| {
         [
             pictures.normal,
@@ -83,11 +90,14 @@ pub(super) fn picture_ids(panel: &MenuPanel, chapters: &[DlcChapter]) -> impl It
         .iter()
         .filter(|control| control.visible)
         .flat_map(move |control| {
-            control.pictures.into_iter().flat_map(states).chain(
-                control.scrollbar.into_iter().flat_map(move |bar| {
+            control
+                .pictures
+                .into_iter()
+                .flat_map(states)
+                .chain(control.scrollbar.into_iter().flat_map(move |bar| {
                     [bar.up, bar.thumb, bar.down].into_iter().flat_map(states)
-                }),
-            )
+                }))
+                .chain(control.music_row.map(|style| style.highlight))
         })
         .chain(
             (panel.kind == PanelKind::Dlc)
@@ -97,6 +107,17 @@ pub(super) fn picture_ids(panel: &MenuPanel, chapters: &[DlcChapter]) -> impl It
                 .flat_map(move |chapter| states(chapter.pictures)),
         )
         .chain((panel.kind == PanelKind::CgReplay).then_some(LOCKED_CG_PICTURE))
+        .chain(
+            (panel.kind == PanelKind::CgReplay && game == GameType::PAL5Q)
+                .then_some(PREQUEL_CG_FRAME),
+        )
+        .chain((panel.kind == PanelKind::Music).then_some(music::LIST_BACKING))
+        .chain(
+            (panel.kind == PanelKind::Load && game == GameType::PAL5Q)
+                .then(save_cards::picture_ids)
+                .into_iter()
+                .flatten(),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,13 +125,14 @@ enum Target {
     Close,
     Movie(i32),
     Load(i32),
+    ConfirmLoad,
+    CancelLoad,
     Dlc(u32),
     DlcPage(i32),
     ScrollBy(i32),
     ScrollPage(i32),
     ScrollThumb,
     MusicPage(usize),
-    MusicTrack(u32),
     MusicPlay,
 }
 
@@ -118,9 +140,68 @@ enum Target {
 pub(super) struct PanelState {
     pressed: Option<Target>,
     scroll: f32,
+    scroll_repeat: f32,
     thumb_grab: f32,
+    thumb_start: (f32, f32),
     cg_focus: Option<i32>,
     dlc_page: usize,
+    confirming_slot: Option<i32>,
+}
+
+impl PanelState {
+    fn scroll_control(
+        &mut self,
+        pointer: &mut Pointer,
+        rect: Rect,
+        target: Target,
+        enabled: bool,
+        sound: u32,
+        repeat_delta: Option<f32>,
+    ) -> (bool, bool) {
+        let Some(delta) = repeat_delta else {
+            let hovered = pointer.button(rect, target, enabled, sound);
+            let step = pointer
+                .activated
+                .is_some_and(|(active, _)| active == target);
+            return (hovered, step);
+        };
+        let hovered = pointer.press(rect, target, enabled);
+        if !enabled || !pointer.down || pointer.pressed != Some(target) {
+            return (hovered, false);
+        }
+        if pointer.clicked {
+            self.scroll_repeat = 0.3;
+            if matches!(target, Target::ScrollBy(_)) {
+                pointer.activated = Some((target, sound));
+            }
+            return (hovered, true);
+        }
+        if matches!(target, Target::ScrollPage(_)) && !hovered {
+            return (hovered, false);
+        }
+        self.scroll_repeat -= delta;
+        if self.scroll_repeat > 0.0 {
+            return (hovered, false);
+        }
+        // Keep the 100 ms cadence without replaying missed steps after a stall.
+        self.scroll_repeat = 0.1 - (-self.scroll_repeat).rem_euclid(0.1);
+        (hovered, true)
+    }
+}
+
+#[cfg(test)]
+impl PanelState {
+    pub(super) fn at_start(&self) -> bool {
+        self.scroll == 0.0
+    }
+
+    pub(super) fn scroll_offset(&self) -> f32 {
+        self.scroll
+    }
+
+    pub(super) fn confirming_slot(&self) -> Option<i32> {
+        self.confirming_slot
+    }
 }
 
 struct Pointer {
@@ -148,11 +229,16 @@ impl Pointer {
         rect.contains(self.x, self.y)
     }
 
-    fn button(&mut self, rect: Rect, target: Target, enabled: bool, sound: u32) -> bool {
+    fn press(&mut self, rect: Rect, target: Target, enabled: bool) -> bool {
         let hovered = enabled && self.over(rect);
         if hovered && self.clicked {
             self.pressed = Some(target);
         }
+        hovered
+    }
+
+    fn button(&mut self, rect: Rect, target: Target, enabled: bool, sound: u32) -> bool {
+        let hovered = self.press(rect, target, enabled);
         if hovered && !self.down && self.pressed == Some(target) {
             self.activated = Some((target, sound));
         }
@@ -176,9 +262,51 @@ impl Pointer {
             pictures.normal
         }
     }
+
+    fn scrollbar_picture(
+        &self,
+        pictures: PictureStates,
+        enabled: bool,
+        hovered: bool,
+        target: Target,
+        prequel: bool,
+    ) -> u32 {
+        let hovered = if prequel
+            && self.down
+            && matches!(
+                self.pressed,
+                Some(Target::ScrollThumb | Target::ScrollBy(_) | Target::ScrollPage(_))
+            ) {
+            self.pressed == Some(target)
+        } else {
+            hovered
+        };
+        self.picture(pictures, enabled, hovered, target)
+    }
 }
 
 impl Pal5StartMenuDirector {
+    fn panel_button(
+        &self,
+        pointer: &mut Pointer,
+        rect: Rect,
+        target: Target,
+        enabled: bool,
+        sound: u32,
+    ) -> bool {
+        let sound_on_press = self.game == GameType::PAL5Q;
+        let hovered = pointer.button(
+            rect,
+            target,
+            enabled,
+            if sound_on_press { 0 } else { sound },
+        );
+        if sound_on_press && hovered && pointer.clicked && sound != 0 {
+            self.audio.play_sound(sound);
+        }
+        hovered
+    }
+
     pub(super) fn render_panel(
         &self,
         ui: &ComRc<IUiHost>,
@@ -186,23 +314,46 @@ impl Pal5StartMenuDirector {
         scale: f32,
         offset_x: f32,
         offset_y: f32,
+        load_confirmation: Option<&MenuPanel>,
     ) {
         let fit = |rect: Rect| rect.scaled(scale, offset_x, offset_y);
         let mut state = self.panel_state.borrow_mut();
+        let confirming = state.confirming_slot.is_some();
         let mut pointer = Pointer::new(ui, state.pressed);
         let input = self.input.borrow();
-        let key = |k| input.get_key_state(k).pressed();
-        if key(Key::Escape) || key(Key::GamePadEast) {
+        let back = input.get_key_state(Key::GamePadEast).pressed();
+        let accept = input.get_key_state(Key::GamePadSouth).pressed();
+        let key = |k| !confirming && input.get_key_state(k).pressed();
+        if (self.game != GameType::PAL5Q && key(Key::Escape)) || key(Key::GamePadEast) {
             self.screen.set(MenuScreen::Root);
             self.audio.play_sound(1205);
             return;
         }
-        let up = key(Key::Up) || key(Key::GamePadDPadUp);
-        let down = key(Key::Down) || key(Key::GamePadDPadDown);
-        let left = key(Key::Left) || key(Key::GamePadDPadLeft);
-        let right = key(Key::Right) || key(Key::GamePadDPadRight);
-        let confirm = key(Key::Enter) || key(Key::Space) || key(Key::GamePadSouth);
+        let pad_up = key(Key::GamePadDPadUp);
+        let pad_down = key(Key::GamePadDPadDown);
+        let pad_left = key(Key::GamePadDPadLeft);
+        let pad_right = key(Key::GamePadDPadRight);
+        let up = key(Key::Up) || pad_up;
+        let down = key(Key::Down) || pad_down;
+        let left = key(Key::Left) || pad_left;
+        let right = key(Key::Right) || pad_right;
+        let cg_confirm = key(Key::GamePadSouth)
+            || (self.game != GameType::PAL5Q && (key(Key::Enter) || key(Key::Space)));
         drop(input);
+        let mut confirmation_pointer = confirming.then(|| {
+            std::mem::replace(
+                &mut pointer,
+                Pointer {
+                    x: f32::NEG_INFINITY,
+                    y: f32::NEG_INFINITY,
+                    clicked: false,
+                    down: false,
+                    pressed: None,
+                    activated: None,
+                },
+            )
+        });
+        let cg_available = self.cg_available.get();
 
         self.draw_sprite_id(ui, panel.picture, fit(panel.rect));
         for control in &panel.controls {
@@ -218,18 +369,23 @@ impl Pal5StartMenuDirector {
             }
         }
         if panel.kind == PanelKind::CgReplay {
+            let [up, down, left, right] = if self.game == GameType::PAL5Q {
+                [pad_up, pad_down, pad_left, pad_right]
+            } else {
+                [up, down, left, right]
+            };
             if let Some(step) = up
                 .then_some(-5)
                 .or(down.then_some(5))
                 .or(left.then_some(-1))
                 .or(right.then_some(1))
             {
-                state.cg_focus = next_movie(&self.cg_available, state.cg_focus, step);
+                state.cg_focus = next_movie(&cg_available, state.cg_focus, step);
             }
             if pointer.clicked {
                 state.cg_focus = None;
             }
-            if confirm && let Some(movie) = state.cg_focus {
+            if cg_confirm && let Some(movie) = state.cg_focus {
                 pointer.activated = Some((Target::Movie(movie), 1001));
             }
         }
@@ -267,7 +423,13 @@ impl Pal5StartMenuDirector {
                 continue;
             } else if control.closes_panel {
                 let enabled = control.enabled;
-                let hovered = pointer.button(rect, Target::Close, enabled, control.down_sound);
+                let hovered = self.panel_button(
+                    &mut pointer,
+                    rect,
+                    Target::Close,
+                    enabled,
+                    control.down_sound,
+                );
                 if let Some(pictures) = control.pictures {
                     self.draw_sprite_id(
                         ui,
@@ -276,9 +438,10 @@ impl Pal5StartMenuDirector {
                     );
                 }
             } else if let Some(movie) = control.cg_movie {
-                let enabled = control.enabled && self.cg_available[movie as usize];
+                let enabled = control.enabled && cg_available[movie as usize];
                 let target = Target::Movie(movie);
-                let hovered = pointer.button(rect, target, enabled, control.down_sound);
+                let hovered =
+                    self.panel_button(&mut pointer, rect, target, enabled, control.down_sound);
                 if let Some(pictures) = control.pictures {
                     let id = if enabled {
                         pointer.picture(
@@ -291,11 +454,14 @@ impl Pal5StartMenuDirector {
                         LOCKED_CG_PICTURE
                     };
                     self.draw_sprite_id(ui, id, rect);
+                    if self.game == GameType::PAL5Q {
+                        self.draw_sprite_id(ui, PREQUEL_CG_FRAME, rect);
+                    }
                 }
             } else if panel.kind == PanelKind::CgReplay
                 && (name.starts_with("ButtonCg") || name == "Button")
             {
-                // The native dialog only instantiates ten gallery buttons.
+                // The Prequel's card frames are drawn with their movie buttons above.
                 continue;
             } else if let Some(index) = numbered("ButtonDLC") {
                 if let Some(chapter) = dlc.get(index) {
@@ -337,23 +503,59 @@ impl Pal5StartMenuDirector {
                     None,
                 );
             } else if name == "ButtonLoadContent" {
-                self.render_load_slots(ui, rect, scale, &mut pointer, &mut state, up, down);
+                if self.game == GameType::PAL5Q {
+                    self.render_save_cards(
+                        ui,
+                        rect,
+                        scale,
+                        &mut pointer,
+                        &mut state,
+                        i32::from(pad_down) - i32::from(pad_up),
+                    );
+                } else {
+                    self.render_load_slots(ui, rect, scale, &mut pointer, &mut state, up, down);
+                }
             } else if let Some(text) = &control.text {
                 let bar = panel.controls.iter().find_map(|control| {
                     control
                         .scrollbar
                         .map(|bar| (fit(control.rect), bar, control.down_sound))
                 });
+                let prequel_caption = self.game == GameType::PAL5Q
+                    && matches!(panel.kind, PanelKind::History | PanelKind::Info);
                 let size = control.text_size * scale;
-                let max = (self.panel_text_height(text, rect.width, size) - rect.height).max(0.0);
-                let wheel = if pointer.over(fit(panel.rect)) {
-                    ui.mouse_wheel()
+                let size = if prequel_caption {
+                    caption_pixel_size(size, self.ui.dpi_scale())
                 } else {
-                    0.0
+                    size
                 };
-                state.scroll = (state.scroll
-                    + (i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel) * size)
-                    .clamp(0.0, max);
+                let (lines, max, step, page, steps) = if prequel_caption {
+                    let lines = self.prequel_caption_lines(text, rect.width, size, panel.kind);
+                    let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
+                    (
+                        lines,
+                        max as f32,
+                        1.0,
+                        page as f32,
+                        (i32::from(pad_down) - i32::from(pad_up)) as f32,
+                    )
+                } else {
+                    let lines: Vec<_> = text.split('\n').collect();
+                    let height = self.panel_text_height(&lines, rect.width, size);
+                    let wheel = if pointer.over(fit(panel.rect)) {
+                        ui.mouse_wheel()
+                    } else {
+                        0.0
+                    };
+                    (
+                        lines,
+                        (height - rect.height).max(0.0),
+                        size,
+                        rect.height,
+                        i32::from(down) as f32 - i32::from(up) as f32 - 3.0 * wheel,
+                    )
+                };
+                state.scroll = (state.scroll + steps * step).clamp(0.0, max);
                 if let Some((bar_rect, bar, sound)) = bar {
                     self.panel_scrollbar(
                         ui,
@@ -363,14 +565,57 @@ impl Pal5StartMenuDirector {
                         &mut state,
                         &mut pointer,
                         max,
-                        [size, rect.height],
+                        [step, page],
                         sound,
                     );
                 }
-                self.draw_panel_text(rect, text, size, control.text_centered, state.scroll, None);
+                let color = if self.game == GameType::PAL5Q {
+                    control.text_color
+                } else {
+                    None
+                };
+                if prequel_caption {
+                    self.draw_prequel_caption(
+                        rect,
+                        lines
+                            .into_iter()
+                            .skip(state.scroll as usize)
+                            .take(page as usize),
+                        size,
+                        panel.kind,
+                        control.text_centered,
+                        color,
+                    );
+                } else {
+                    self.draw_panel_text_lines(
+                        rect,
+                        lines,
+                        size,
+                        control.text_centered,
+                        state.scroll,
+                        color,
+                        rect.width,
+                    );
+                }
             } else if let Some(pictures) = control.pictures {
                 self.draw_sprite_id(ui, pictures.normal, rect);
             }
+        }
+        if let Some(pointer) = confirmation_pointer.as_mut()
+            && let Some(panel) = load_confirmation
+        {
+            self.render_load_confirmation(ui, panel, fit, scale, pointer);
+            let target = pointer.activated.map(|(target, _)| target);
+            if back || target == Some(Target::CancelLoad) {
+                state.confirming_slot = None;
+                state.pressed = None;
+            } else if accept || target == Some(Target::ConfirmLoad) {
+                self.pending_load_slot.set(state.confirming_slot.take());
+                state.pressed = None;
+            } else {
+                state.pressed = if pointer.down { pointer.pressed } else { None };
+            }
+            return;
         }
         state.pressed = if pointer.down { pointer.pressed } else { None };
         if let Some((target, sound)) = pointer.activated {
@@ -380,6 +625,12 @@ impl Pal5StartMenuDirector {
             match target {
                 Target::Close => self.screen.set(MenuScreen::Root),
                 Target::Movie(movie) => self.play_cg(movie),
+                Target::Load(slot) if self.game == GameType::PAL5Q => {
+                    if load_confirmation.is_some() {
+                        state.confirming_slot = Some(slot);
+                        self.audio.play_sound(1003);
+                    }
+                }
                 Target::Load(slot) => self.pending_load_slot.set(Some(slot)),
                 Target::Dlc(script) => self.pending_dlc.set(Some(script)),
                 Target::DlcPage(step) => {
@@ -391,8 +642,9 @@ impl Pal5StartMenuDirector {
                 | Target::ScrollPage(_)
                 | Target::ScrollThumb
                 | Target::MusicPage(_)
-                | Target::MusicTrack(_)
-                | Target::MusicPlay => {}
+                | Target::MusicPlay
+                | Target::ConfirmLoad
+                | Target::CancelLoad => {}
             }
         }
     }
@@ -495,13 +747,15 @@ impl Pal5StartMenuDirector {
         let thumb_size = bar.thumb_size * scale;
         let travel = (rect.height - 2.0 * end - thumb_size).max(0.0);
         let start = rect.y + end;
-        let y = if max > 0.0 {
-            start + state.scroll / max * travel
-        } else {
-            start
+        let thumb_y = |scroll| {
+            if max > 0.0 {
+                start + scroll / max * travel
+            } else {
+                start
+            }
         };
         let thumb = Rect {
-            y,
+            y: thumb_y(state.scroll),
             height: thumb_size,
             ..rect
         };
@@ -514,32 +768,48 @@ impl Pal5StartMenuDirector {
             ..up
         };
         let enabled = max > 0.0 && travel > 0.0;
-        let hovered = pointer.button(thumb, Target::ScrollThumb, enabled, 0);
+        let repeat_delta = (self.game == GameType::PAL5Q).then(|| self.ui.ui().io().delta_time);
+        let thumb_sound = if repeat_delta.is_some() { sound } else { 0 };
+        let hovered = self.panel_button(pointer, thumb, Target::ScrollThumb, enabled, thumb_sound);
         if hovered && pointer.clicked {
             state.thumb_grab = pointer.y - thumb.y;
+            state.thumb_start = (pointer.y, state.scroll);
         }
         if enabled && pointer.down && pointer.pressed == Some(Target::ScrollThumb) {
-            state.scroll = ((pointer.y - start - state.thumb_grab) / travel).clamp(0.0, 1.0) * max;
+            state.scroll = if repeat_delta.is_some() {
+                let (grab_y, first_row) = state.thumb_start;
+                let rows = f64::from(pointer.y - grab_y) * f64::from(max) / f64::from(travel);
+                (f64::from(first_row) + rows)
+                    .ceil()
+                    .clamp(0.0, f64::from(max)) as f32
+            } else {
+                ((pointer.y - start - state.thumb_grab) / travel).clamp(0.0, 1.0) * max
+            };
         }
         for (direction, rect, pictures) in [(-1, up, bar.up), (1, down, bar.down)] {
             let target = Target::ScrollBy(direction);
-            let hovered = pointer.button(rect, target, enabled, sound);
-            if pointer
-                .activated
-                .is_some_and(|(active, _)| active == target)
-            {
+            let (hovered, moved) =
+                state.scroll_control(pointer, rect, target, enabled, sound, repeat_delta);
+            if moved {
                 state.scroll = (state.scroll + direction as f32 * step).clamp(0.0, max);
             }
             self.draw_sprite_id(
                 ui,
-                pointer.picture(pictures, enabled, hovered, target),
+                pointer.scrollbar_picture(
+                    pictures,
+                    enabled,
+                    hovered,
+                    target,
+                    repeat_delta.is_some(),
+                ),
                 rect,
             );
         }
         for (direction, top, bottom) in [(-1, start, thumb.y), (1, thumb.y + thumb.height, down.y)]
         {
             let target = Target::ScrollPage(direction);
-            pointer.button(
+            let (_, moved) = state.scroll_control(
+                pointer,
                 Rect {
                     y: top,
                     height: bottom - top,
@@ -548,27 +818,106 @@ impl Pal5StartMenuDirector {
                 target,
                 enabled,
                 sound,
+                repeat_delta,
             );
-            if pointer
-                .activated
-                .is_some_and(|(active, _)| active == target)
-            {
+            if moved {
                 state.scroll = (state.scroll + direction as f32 * page).clamp(0.0, max);
             }
         }
         self.draw_sprite_id(
             ui,
-            pointer.picture(bar.thumb, enabled, hovered, Target::ScrollThumb),
-            thumb,
+            pointer.scrollbar_picture(
+                bar.thumb,
+                enabled,
+                hovered,
+                Target::ScrollThumb,
+                repeat_delta.is_some(),
+            ),
+            if repeat_delta.is_some() {
+                Rect {
+                    y: thumb_y(state.scroll),
+                    ..thumb
+                }
+            } else {
+                thumb
+            },
         );
     }
 
-    fn panel_text_height(&self, text: &str, width: f32, size: f32) -> f32 {
+    fn panel_text_height(&self, lines: &[&str], width: f32, size: f32) -> f32 {
         let raw = self.ui.ui();
         let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
-        text.split('\n')
+        lines
+            .iter()
             .map(|line| text_bounds(line, size, width).y.max(size))
             .sum()
+    }
+
+    fn prequel_caption_lines<'a>(
+        &self,
+        text: &'a str,
+        width: f32,
+        size: f32,
+        kind: PanelKind,
+    ) -> Vec<&'a str> {
+        let raw = self.ui.ui();
+        let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
+        let font = unsafe { imgui::sys::igGetFont() };
+        let dpi = self.ui.dpi_scale();
+        let advance = caption_advances(font, size * dpi, kind);
+        wrap_caption(text, width * dpi, advance)
+    }
+
+    fn draw_prequel_caption<'a>(
+        &self,
+        rect: Rect,
+        lines: impl Iterator<Item = &'a str>,
+        size: f32,
+        kind: PanelKind,
+        centered: bool,
+        color: Option<[f32; 4]>,
+    ) {
+        let raw = self.ui.ui();
+        let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
+        let font = unsafe { imgui::sys::igGetFont() };
+        let dpi = self.ui.dpi_scale();
+        let size = size * dpi;
+        let advance = caption_advances(font, size, kind);
+        let clip = imgui::sys::ImVec4 {
+            x: rect.x * dpi,
+            y: rect.y * dpi,
+            z: (rect.x + rect.width) * dpi,
+            w: (rect.y + rect.height) * dpi,
+        };
+        let [r, g, b, a] = color.unwrap_or([0.03, 0.03, 0.03, 1.0]);
+        let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
+        let draw = unsafe { imgui::sys::igGetBackgroundDrawList_Nil() };
+        for (row, line) in lines.enumerate() {
+            let y = clip.y + row as f32 * size;
+            let mut x = clip.x;
+            if centered {
+                let width: f32 = line.chars().map(&advance).sum();
+                x += ((clip.z - clip.x - width) * 0.5).max(0.0);
+            }
+            for (start, ch) in line.char_indices() {
+                if !ch.is_whitespace() {
+                    unsafe {
+                        imgui::sys::ImDrawList_AddText_FontPtr(
+                            draw,
+                            font,
+                            size,
+                            imgui::sys::ImVec2 { x, y },
+                            color,
+                            line.as_ptr().add(start).cast(),
+                            line.as_ptr().add(start + ch.len_utf8()).cast(),
+                            0.0,
+                            &clip,
+                        );
+                    }
+                }
+                x += advance(ch);
+            }
+        }
     }
 
     fn draw_panel_text(
@@ -579,6 +928,27 @@ impl Pal5StartMenuDirector {
         centered: bool,
         scroll: f32,
         color: Option<[f32; 4]>,
+    ) {
+        self.draw_panel_text_lines(
+            rect,
+            text.split('\n'),
+            size,
+            centered,
+            scroll,
+            color,
+            rect.width,
+        );
+    }
+
+    fn draw_panel_text_lines<'a>(
+        &self,
+        rect: Rect,
+        lines: impl IntoIterator<Item = &'a str>,
+        size: f32,
+        centered: bool,
+        scroll: f32,
+        color: Option<[f32; 4]>,
+        wrap_width: f32,
     ) {
         let raw = self.ui.ui();
         let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
@@ -592,10 +962,13 @@ impl Pal5StartMenuDirector {
         let [r, g, b, a] = color.unwrap_or([0.03, 0.03, 0.03, 1.0]);
         let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
         let mut y = rect.y - scroll;
-        for line in text.split('\n') {
-            let bounds = text_bounds(line, size, rect.width);
+        for line in lines {
+            if y >= rect.y + rect.height {
+                break;
+            }
+            let bounds = text_bounds(line, size, wrap_width);
             let height = bounds.y.max(size);
-            if !line.is_empty() && y + height > rect.y && y < rect.y + rect.height {
+            if !line.is_empty() && y + height > rect.y {
                 let x = if centered {
                     rect.x + ((rect.width - bounds.x) * 0.5).max(0.0)
                 } else {
@@ -613,7 +986,7 @@ impl Pal5StartMenuDirector {
                         color,
                         line.as_ptr().cast(),
                         line.as_ptr().add(line.len()).cast(),
-                        rect.width * dpi,
+                        wrap_width * dpi,
                         &clip,
                     );
                 }
@@ -621,6 +994,59 @@ impl Pal5StartMenuDirector {
             y += height;
         }
     }
+}
+
+fn caption_pixel_size(size: f32, dpi: f32) -> f32 {
+    // cEdit uses an integer raster size for both glyphs and row placement.
+    (size * dpi).floor().max(1.0) / dpi
+}
+
+fn caption_advances(
+    font: *mut imgui::sys::ImFont,
+    size: f32,
+    kind: PanelKind,
+) -> impl Fn(char) -> f32 {
+    let scale = size / unsafe { (*font).FontSize };
+    let hinted_info = kind == PanelKind::Info
+        && size.round() == 19.0
+        && radiance::imgui::native_game_font().is_some();
+    move |ch| {
+        if hinted_info {
+            // Retail Info's 19 px advances, including tracking, at the differing breaks.
+            match ch {
+                'i' => return 7.0,
+                'o' => return 11.0,
+                _ => {}
+            }
+        }
+        let atlas_advance = unsafe { imgui::sys::ImFont_GetCharAdvance(font, ch.into()) };
+        // Approximate the original hinted advance, then apply its one-pixel tracking.
+        (atlas_advance * scale).round() + 1.0
+    }
+}
+
+fn caption_scroll_range(row_count: usize, height: f32, row_step: f32) -> (usize, usize) {
+    let page = (height / row_step) as usize;
+    (page, row_count.saturating_sub(page))
+}
+
+fn wrap_caption(text: &str, width: f32, advance: impl Fn(char) -> f32) -> Vec<&str> {
+    let mut rows = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut start = 0;
+        let mut used = 0.0;
+        for (index, ch) in paragraph.char_indices() {
+            let step = advance(ch);
+            if index != start && used + step > width {
+                rows.push(&paragraph[start..index]);
+                start = index;
+                used = 0.0;
+            }
+            used += step;
+        }
+        rows.push(&paragraph[start..]);
+    }
+    rows
 }
 
 fn text_bounds(text: &str, size: f32, wrap: f32) -> imgui::sys::ImVec2 {
@@ -668,6 +1094,257 @@ fn next_movie(available: &[bool; 10], focus: Option<i32>, step: i32) -> Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prequel_scrollbar_keeps_pressed_art_until_capture_is_released() {
+        let art = PictureStates {
+            normal: 1,
+            hover: 2,
+            down: 3,
+            disabled: 4,
+        };
+        let arrow = Target::ScrollBy(1);
+        let thumb = Target::ScrollThumb;
+        let mut pointer = Pointer {
+            x: 0.0,
+            y: 0.0,
+            clicked: false,
+            down: true,
+            pressed: Some(thumb),
+            activated: None,
+        };
+        assert_eq!(
+            pointer.scrollbar_picture(art, true, false, thumb, true),
+            art.down
+        );
+        assert_eq!(
+            pointer.scrollbar_picture(art, true, true, arrow, true),
+            art.normal
+        );
+        assert_eq!(
+            pointer.scrollbar_picture(art, true, true, arrow, false),
+            art.hover
+        );
+        pointer.pressed = Some(arrow);
+        assert_eq!(
+            pointer.scrollbar_picture(art, true, false, arrow, true),
+            art.down
+        );
+        pointer.down = false;
+        assert_eq!(
+            pointer.scrollbar_picture(art, true, true, thumb, true),
+            art.hover
+        );
+    }
+
+    #[test]
+    fn prequel_scroll_arrow_steps_on_press_and_repeats_until_release() {
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 20.0,
+        };
+        let target = Target::ScrollBy(1);
+        let mut state = PanelState::default();
+        let mut pointer = Pointer {
+            x: 10.0,
+            y: 10.0,
+            clicked: true,
+            down: true,
+            pressed: None,
+            activated: None,
+        };
+        let mut update = |pointer: &mut Pointer, delta| {
+            state.scroll_control(pointer, rect, target, true, 1210, Some(delta))
+        };
+        assert_eq!(update(&mut pointer, 0.016), (true, true));
+        assert!(matches!(
+            pointer.activated.take(),
+            Some((Target::ScrollBy(1), 1210))
+        ));
+        pointer.clicked = false;
+        pointer.x = 40.0;
+        assert_eq!(update(&mut pointer, 0.29), (false, false));
+        assert_eq!(update(&mut pointer, 0.02), (false, true));
+        assert_eq!(update(&mut pointer, 0.08), (false, false));
+        assert_eq!(update(&mut pointer, 0.02), (false, true));
+        assert!(pointer.activated.is_none());
+        pointer.down = false;
+        pointer.x = 10.0;
+        assert_eq!(update(&mut pointer, 0.2), (true, false));
+        assert!(pointer.activated.is_none());
+    }
+
+    #[test]
+    fn prequel_track_stops_paging_when_the_thumb_reaches_the_pointer() {
+        let mut track_below_thumb = Rect {
+            x: 0.0,
+            y: 30.0,
+            width: 20.0,
+            height: 100.0,
+        };
+        let target = Target::ScrollPage(1);
+        let mut state = PanelState::default();
+        let mut pointer = Pointer {
+            x: 10.0,
+            y: 45.0,
+            clicked: true,
+            down: true,
+            pressed: None,
+            activated: None,
+        };
+        assert_eq!(
+            state.scroll_control(
+                &mut pointer,
+                track_below_thumb,
+                target,
+                true,
+                1210,
+                Some(0.016)
+            ),
+            (true, true)
+        );
+        assert!(pointer.activated.is_none(), "bare track presses are silent");
+        pointer.clicked = false;
+        assert_eq!(
+            state.scroll_control(&mut pointer, track_below_thumb, target, true, 0, Some(0.32)),
+            (true, true)
+        );
+        track_below_thumb.y = 50.0;
+        assert_eq!(
+            state.scroll_control(&mut pointer, track_below_thumb, target, true, 0, Some(0.5)),
+            (false, false)
+        );
+        assert!(pointer.activated.is_none());
+    }
+
+    #[test]
+    fn prequel_caption_scroll_ends_at_the_start_of_the_last_page() {
+        let history = caption_pixel_size(22.0 * 720.0 / 900.0, 1.0);
+        let info = caption_pixel_size(24.0 * 720.0 / 900.0, 1.0);
+        assert_eq!((history, info), (17.0, 19.0));
+        assert_eq!(caption_scroll_range(35, 230.0, history), (13, 22));
+        assert_eq!(caption_scroll_range(369, 230.0, info), (12, 357));
+        assert_eq!(caption_scroll_range(2, 230.0, info), (12, 0));
+        assert_eq!(caption_scroll_range(35, 221.0, history), (13, 22));
+        assert_eq!(caption_scroll_range(35, 220.0, history), (12, 23));
+        assert_eq!(caption_scroll_range(35, 16.0, history), (0, 35));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH and Vulkan; opens an owned window"]
+    fn installed_prequel_caption_layout_metrics() {
+        use radiance::application::Application;
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let vfs = create_menu_vfs(&root, GameType::PAL5Q);
+        let hook = std::panic::take_hook();
+        let app = ComRc::<IApplication>::from_object(Application::with_options(Default::default()));
+        std::panic::set_hook(hook);
+        let callback_app = app.clone();
+        app.add_engine_ready_callback(Box::new(move || {
+            let engine = callback_app.engine();
+            let ui = engine.borrow().ui_manager();
+            super::super::super::register_ui_font(&ui, &vfs, GameType::PAL5Q);
+            ui.imgui_context().apply_pending_game_font();
+            ui.imgui_context()
+                .context_mut()
+                .fonts()
+                .build_rgba32_texture();
+            ui.update(0.0, |raw| {
+                let _font = raw.push_font(radiance::imgui::native_game_font().unwrap().0);
+                let font = unsafe { imgui::sys::igGetFont() };
+                for (file, scale) in [("1440", 0.8), ("1280", 1.0)] {
+                    let bytes = vfs
+                        .read_to_end(&format!("/UI/StartMenuDlg{file}.xml"))
+                        .unwrap();
+                    let layout = layout::parse_layout(&bytes).unwrap();
+                    for kind in [PanelKind::History, PanelKind::Info] {
+                        let control = layout
+                            .panels
+                            .iter()
+                            .find(|panel| panel.kind == kind)
+                            .unwrap()
+                            .controls
+                            .iter()
+                            .find(|control| control.text.is_some())
+                            .unwrap();
+                        let text = control.text.as_deref().unwrap();
+                        let size = caption_pixel_size(control.text_size * scale, 1.0);
+                        let advance = caption_advances(font, size, kind);
+                        let rows = wrap_caption(text, control.rect.width * scale, &advance);
+                        let (start, expected, signature): (usize, &[usize], u64) =
+                            match (file, kind) {
+                                ("1440", PanelKind::Info) => {
+                                    assert_eq!((advance('i'), advance('o')), (7.0, 11.0));
+                                    (357, &[0, 57, 60, 56, 17, 0], 0x8ea5_fbf2_4ea6_6716)
+                                }
+                                ("1440", PanelKind::History) => {
+                                    (23, &[0, 36, 19, 0, 36, 26], 0x0a80_30a8_0cbd_f8d3)
+                                }
+                                (_, PanelKind::Info) => {
+                                    (357, &[0, 57, 61, 57, 15, 0], 0xb908_8870_94bc_6a16)
+                                }
+                                _ => (5, &[40, 32, 2], 0x45b6_1608_11ce_ecd3),
+                            };
+                        let row_lengths: Vec<_> =
+                            rows.iter().map(|row| row.encode_utf16().count()).collect();
+                        assert_eq!(&row_lengths[start..start + expected.len()], expected);
+                        // Fingerprint every break without embedding the shipped caption text.
+                        assert_eq!(
+                            row_lengths.iter().fold(0u64, |sum, &len| {
+                                sum.wrapping_mul(257).wrapping_add(len as u64 + 1)
+                            }),
+                            signature,
+                            "{file} {kind:?} caption breaks"
+                        );
+                        let (page, bottom) =
+                            caption_scroll_range(rows.len(), control.rect.height * scale, size);
+                        assert_eq!(
+                            (rows.len(), page, bottom),
+                            match (file, kind) {
+                                (_, PanelKind::History) => (35, 13, 22),
+                                ("1440", PanelKind::Info) => (369, 12, 357),
+                                _ => (369, 11, 358),
+                            }
+                        );
+                        assert_eq!(
+                            rows.iter().filter(|row| row.is_empty()).count(),
+                            text.split('\n').filter(|line| line.is_empty()).count()
+                        );
+                        if kind == PanelKind::Info {
+                            let bopomofo = '\u{3126}';
+                            assert!(rows.iter().any(|row| row.contains(bopomofo)));
+                            let glyph = unsafe {
+                                imgui::sys::ImFont_FindGlyphNoFallback(font, bopomofo.into())
+                                    .as_ref()
+                                    .expect("the credits must not draw a replacement glyph")
+                            };
+                            assert!(glyph.X1 > glyph.X0 && glyph.Y1 > glyph.Y0);
+                            assert_eq!(advance(bopomofo), size + 1.0);
+                        }
+                    }
+                }
+            });
+            callback_app.request_exit();
+        }));
+        app.initialize();
+        app.run();
+    }
+
+    #[test]
+    fn prequel_caption_wrap_preserves_paragraph_indent_and_blank_lines() {
+        assert_eq!(
+            wrap_caption("  仙剑传奇\n\n  仙剑", 5.0, |ch| if ch == ' ' {
+                1.0
+            } else {
+                2.0
+            }),
+            ["  仙", "剑传", "奇", "", "  仙", "剑"]
+        );
+    }
 
     #[test]
     fn cg_release_survives_other_controls_but_does_not_activate_them() {

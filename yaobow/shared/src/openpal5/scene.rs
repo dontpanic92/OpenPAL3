@@ -76,9 +76,19 @@ impl Pal5Scene {
                     .and_then(|map| map.direction)
                     .or_else(|| env.sun_direction())
                     .unwrap_or([0.3, 1.0, 0.3]);
+                let prequel_harbor = asset_loader.game == crate::GameType::PAL5Q
+                    && scene_name.eq_ignore_ascii_case("jiemian");
+                let harbor_lighting = map_lighting.as_ref().filter(|_| prequel_harbor);
+                let (ambient, sun_color) =
+                    harbor_lighting.map_or((env.ambient, env.sun_color), |map| {
+                        (
+                            env.ambient.map(|channel| channel * map.ambient_scale),
+                            env.sun_color.map(|channel| channel * map.sun_scale),
+                        )
+                    });
                 let sun = radiance::scene::DirectionalLight::new(
                     Vec3::new(dir[0], dir[1], dir[2]),
-                    env.sun_color,
+                    sun_color,
                 );
 
                 // Per-map linear distance fog. PAL5's original engine uses
@@ -114,16 +124,26 @@ impl Pal5Scene {
                 };
 
                 let sun_shadows = asset_loader.sun_shadows_enabled(scene_name);
-                let mut lighting =
-                    radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
-                        .with_sun_shadows(sun_shadows);
+                let mut lighting = radiance::scene::SceneLighting::with_sun(ambient, vec![], sun)
+                    .with_sun_shadows(sun_shadows);
+                lighting.pal5_static_gloss_lift = harbor_lighting.map(|map| {
+                    env.ambient
+                        .map(|channel| channel * (1.0 - map.ambient_scale))
+                });
                 lighting.projected_sun_shadows = asset_loader
                     .projected_sun_shadows(scene_name)
                     .map(|mut profile| {
-                        if scene_name.eq_ignore_ascii_case("kuangfengzhai") {
-                            // Retail uses a separate 76-degree shadow camera,
-                            // preserving the sun's azimuth but not its elevation.
-                            let (y, horizontal) = 76.0_f32.to_radians().sin_cos();
+                        // Retail shadow cameras preserve the sun's azimuth,
+                        // but can use a separate elevation for the atlas.
+                        let elevation = if harbor_lighting.is_some() {
+                            Some(45.0_f32)
+                        } else if scene_name.eq_ignore_ascii_case("kuangfengzhai") {
+                            Some(76.0)
+                        } else {
+                            None
+                        };
+                        if let Some(elevation) = elevation {
+                            let (y, horizontal) = elevation.to_radians().sin_cos();
                             let azimuth = Vec3::normalized(&Vec3::new(dir[0], 0.0, dir[2]));
                             profile.direction =
                                 Some(Vec3::new(azimuth.x * horizontal, y, azimuth.z * horizontal));
@@ -131,12 +151,29 @@ impl Pal5Scene {
                         profile
                     });
                 lighting.fog = fog;
+                if harbor_lighting.is_some() && !use_fog {
+                    // The title's shadowed terrain and static gloss still use the
+                    // 5000-unit camera's range with general distance fog disabled.
+                    let start = env.fog_param_a * far as f32;
+                    let end = env.fog_param_b * far as f32;
+                    if end > start {
+                        let [r, g, b, _] = env.fog_color;
+                        lighting.pal5_shadowed_world_fog = Some(radiance::scene::Fog::new(
+                            [r, g, b].map(|channel| channel * (255.0 * 0.00392)),
+                            start,
+                            end,
+                        ));
+                    }
+                }
                 if scene_name.eq_ignore_ascii_case("jiemian")
                     && asset_loader.light_scatter_enabled()
                     && let Some(map) = &map_lighting
                     && map.scatter_exposure > 0.0
                 {
-                    lighting.light_scatter = Some((sun.direction, map.scatter_exposure));
+                    lighting.light_scatter = Some((
+                        Vec3::scalar_mul(10_000.0, &sun.direction),
+                        map.scatter_exposure,
+                    ));
                 }
                 lighting.grass_color = Some(env.grass_color);
                 lighting.grass_shadow_ambient =
@@ -144,22 +181,23 @@ impl Pal5Scene {
                 let bloom_disabled = std::env::var("PAL5_NO_BLOOM")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
-                if !bloom_disabled {
-                    if let Some(b) = env.bloom {
-                        lighting.bloom = Some(radiance::scene::Bloom::new(
-                            b.threshold,
-                            b.blend_color,
-                            b.blur_iterations,
-                        ));
-                    }
+                if !bloom_disabled
+                    && (!prequel_harbor || asset_loader.harbor_glow_enabled())
+                    && let Some(b) = env.bloom
+                {
+                    lighting.bloom = Some(radiance::scene::Bloom::new(
+                        b.threshold,
+                        b.blend_color,
+                        b.blur_iterations,
+                    ));
                 }
                 scene.set_lighting(lighting);
 
                 log::info!(
                     "Pal5Scene '{}': atmosphere ambient {:?} sun {:?} dir {:?} shadows={} | fog {:?} a={} b={} -> eye[{:.0}..{:.0}] enabled={} | bloom={:?} skybox={:?}",
                     scene_name,
-                    env.ambient,
-                    env.sun_color,
+                    ambient,
+                    sun_color,
                     dir,
                     sun_shadows,
                     env.fog_color,
@@ -279,7 +317,15 @@ impl Pal5Scene {
             // model must not abort the whole scene (foliage is
             // interleaved with buildings, so an early `?` would hide
             // everything after the first bad node).
-            let (model, clumps) = match asset_loader.load_static_prop(&file_path, node.scale[1]) {
+            // Retail selects the static-gloss pipeline for the Prequel title pier.
+            let prequel_harbor_gloss = asset_loader.game == crate::GameType::PAL5Q
+                && scene_name.eq_ignore_ascii_case("jiemian")
+                && node.asset_id == 21121;
+            let (model, clumps) = match asset_loader.load_static_prop(
+                &file_path,
+                node.scale[1],
+                prequel_harbor_gloss,
+            ) {
                 Ok(model) => model,
                 Err(err) => {
                     failed += 1;
@@ -429,11 +475,12 @@ impl Pal5Scene {
     ) {
         let camera = self.scene.camera();
         if let Some(sun) = &self.sun {
-            let offset = sun.update(camera.transform().position());
+            let eye = camera.transform().position();
+            let offset = sun.update(eye);
             let scatter = self.scene.lighting().light_scatter;
             if let Some((_, exposure)) = scatter {
                 let mut lighting = self.scene.lighting().clone();
-                lighting.light_scatter = Some((offset, exposure));
+                lighting.light_scatter = Some((Vec3::add(&eye, &offset), exposure));
                 self.scene.set_lighting(lighting);
             }
             if let Some(flare) = &mut self.lens_flare {

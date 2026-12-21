@@ -49,6 +49,16 @@ fn read_ui_font(vfs: &MiniFs, game: GameType) -> std::io::Result<Vec<u8>> {
 
 fn register_ui_font(ui: &UiManager, vfs: &MiniFs, game: GameType) {
     match read_ui_font(vfs, game) {
+        #[cfg(not(any(vita, target_os = "ios")))]
+        Ok(font) if game == GameType::PAL5Q => {
+            // ImGui's full Chinese range skips Bopomofo, used by the Prequel credits.
+            const RANGES: &[u32] = &[
+                0x20, 0xff, 0x2000, 0x206f, 0x3000, 0x312f, 0x31f0, 0x31ff, 0x4e00, 0x9faf,
+                0xff00, 0xffef, 0xfffd, 0xfffd, 0,
+            ];
+            ui.imgui_context()
+                .add_native_game_font_with_ranges(&font, 25.0, RANGES);
+        }
         Ok(font) => ui.add_native_game_font(&font, 25.0),
         Err(error) => log::warn!("PAL5: native UI font unavailable: {error}"),
     }
@@ -186,6 +196,7 @@ fn create_story_director_with_slot(
 
     let mut context = Pal5ScriptContext::new(
         game,
+        profile::game_cycle(game, asset_path),
         asset_loader,
         script_index,
         scene_manager.clone(),
@@ -220,12 +231,13 @@ fn create_story_director_with_slot(
             }
             if game == GameType::PAL5Q {
                 let asset_path = asset_path.to_owned();
-                director.set_harbor_return(move || {
+                director.set_harbor_return(move |water_time| {
                     ComRc::<IDirector>::from_object(
                         start_menu::Pal5StartMenuDirector::return_to_harbor(
                             app.clone(),
                             &asset_path,
                             title_texture_cache.clone(),
+                            water_time,
                         ),
                     )
                 });

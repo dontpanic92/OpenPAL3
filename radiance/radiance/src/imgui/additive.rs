@@ -37,13 +37,17 @@ impl<T: Copy> OverlayBlend<T> {
 }
 
 thread_local! {
-    static IMAGES: RefCell<Vec<OverlayImage>> = const { RefCell::new(Vec::new()) };
+    static IMAGES: RefCell<[Vec<OverlayImage>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
 }
 
 pub fn add_image(image: OverlayImage) {
-    IMAGES.with(|images| images.borrow_mut().push(image));
+    IMAGES.with(|images| images.borrow_mut()[1].push(image));
 }
 
-pub fn take_images() -> Vec<OverlayImage> {
+pub fn add_background_image(image: OverlayImage) {
+    IMAGES.with(|images| images.borrow_mut()[0].push(image));
+}
+
+pub fn take_images() -> [Vec<OverlayImage>; 2] {
     IMAGES.with(|images| std::mem::take(&mut *images.borrow_mut()))
 }

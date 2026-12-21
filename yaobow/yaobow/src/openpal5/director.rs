@@ -69,7 +69,8 @@ pub struct Pal5StoryDirector {
     input: Rc<RefCell<dyn InputEngine>>,
     scene_manager: ComRc<ISceneManager>,
     ui: Rc<UiManager>,
-    return_to_harbor: Option<Box<dyn Fn() -> ComRc<IDirector>>>,
+    return_to_harbor: Option<Box<dyn Fn(f32) -> ComRc<IDirector>>>,
+    title_water_time: Cell<f32>,
 }
 
 ComObject_Pal5StoryDirector!(super::Pal5StoryDirector);
@@ -138,11 +139,21 @@ impl Pal5StoryDirector {
             scene_manager,
             ui,
             return_to_harbor: None,
+            title_water_time: Cell::new(0.0),
         })
     }
 
-    pub(super) fn set_harbor_return(&mut self, create: impl Fn() -> ComRc<IDirector> + 'static) {
+    pub(super) fn set_harbor_return(&mut self, create: impl Fn(f32) -> ComRc<IDirector> + 'static) {
         self.return_to_harbor = Some(Box::new(create));
+    }
+
+    pub(super) fn set_title_water_time(&self, seconds: f32) {
+        self.title_water_time.set(seconds);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn title_water_time(&self) -> f32 {
+        self.title_water_time.get()
     }
 
     #[cfg(all(test, windows))]
@@ -260,6 +271,11 @@ impl IDirectorImpl for Pal5StoryDirector {
         #[cfg(not(feature = "agent"))]
         let (advance, effective_dt) = (true, delta_sec);
 
+        if self.return_to_harbor.is_some() {
+            self.title_water_time
+                .set(self.title_water_time.get() + effective_dt);
+        }
+
         // Per-frame visuals (camera lerp, fades, dialog, audio) always
         // advance, even while the script is sleeping or finished.
         self.context.borrow_mut().update(effective_dt);
@@ -322,7 +338,7 @@ impl IDirectorImpl for Pal5StoryDirector {
         context.stop_presentation_for_title();
         drop(context);
         self.scene_manager.unload_all_scenes();
-        Some(create())
+        Some(create(self.title_water_time.get()))
     }
 
     fn deactivate(&self) {}

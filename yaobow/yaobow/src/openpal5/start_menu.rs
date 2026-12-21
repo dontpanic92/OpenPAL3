@@ -20,12 +20,15 @@ use radiance::imgui::additive::{OverlayBlend, OverlayMask};
 use radiance::input::{InputEngine, Key};
 use radiance::radiance::UiManager;
 use radiance::rendering::{ComponentFactory, VideoPlayer};
+use radiance::scene::CoreScene;
 use radiance::video::VideoStreamState;
+use radiance_scripting::comdef::services::ISprite;
 use radiance_scripting::services::{
-    ImguiTextureCache, texture_cache::next_handle_com_id, ui_host::draw_overlay_image,
+    ImguiTextureCache, sprite::SpriteUploader, texture_cache::next_handle_com_id,
+    ui_host::draw_overlay_image,
 };
 
-use super::context::{Pal5SaveData, Pal5ScriptContext};
+use super::context::{Pal5SaveData, Pal5ScriptContext, SAVE_THUMBNAIL_SIZE};
 use super::transition::{Pal5TransitionDirector, TransitionAction};
 use shared::GameType;
 
@@ -37,7 +40,11 @@ mod panels;
 mod scene;
 
 use audio::{MenuAudio, PREQUEL_TITLE_TRACK};
-use flash::{DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, StartupSplash};
+use flash::{
+    DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelButtonFade, PrequelDissolves,
+    StartupSplash,
+};
+use harbor::{HarborTimerEvent, HarborTimers};
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use panels::music;
 use scene::TitleScene;
@@ -120,10 +127,12 @@ impl ButtonHitMask {
     }
 }
 
-#[derive(Clone, Debug)]
 struct SaveSlot {
     slot: i32,
     summary: String,
+    play_time_seconds: Option<f32>,
+    portraits: [Option<u32>; 4],
+    thumbnail: Option<ComRc<ISprite>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -193,6 +202,7 @@ pub struct Pal5StartMenuDirector {
     standard_layout: MenuLayout,
     widescreen_layout: MenuLayout,
     title_scene: RefCell<Option<TitleScene>>,
+    harbor_timers: RefCell<HarborTimers>,
     harbor_return: bool,
     texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
@@ -206,9 +216,11 @@ pub struct Pal5StartMenuDirector {
     sprites: HashMap<u32, SpriteSequence>,
     _textures: Vec<UploadedTexture>,
     button_runtime: RefCell<Vec<ButtonRuntime>>,
+    prequel_button_fade: Cell<PrequelButtonFade>,
+    prequel_dissolves: RefCell<PrequelDissolves>,
     pressed_action: Cell<Option<MenuAction>>,
     panel_state: RefCell<panels::PanelState>,
-    cg_available: [bool; 10],
+    cg_available: Cell<[bool; 10]>,
     dlc_chapters: Vec<panels::DlcChapter>,
     focused_button: Cell<usize>,
     keyboard_focus: Cell<bool>,
@@ -217,6 +229,8 @@ pub struct Pal5StartMenuDirector {
     pending_load_slot: Cell<Option<i32>>,
     music_gallery: Option<music::MusicGallery>,
     save_slots: RefCell<Vec<SaveSlot>>,
+    save_portraits: HashMap<i32, u32>,
+    save_thumbnail_uploader: Option<SpriteUploader>,
     new_game: Cell<bool>,
     new_game_fade: Cell<Option<f32>>,
 }
@@ -237,8 +251,20 @@ impl Pal5StartMenuDirector {
         app: ComRc<IApplication>,
         asset_path: &str,
         texture_cache: Option<super::TitleTextureCache>,
+        water_time: f32,
     ) -> Self {
-        Self::with_entry(app, asset_path, GameType::PAL5Q, texture_cache, true)
+        let title = Self::with_entry(app, asset_path, GameType::PAL5Q, texture_cache, true);
+        if let Some(scene) = title.title_scene.borrow().as_ref() {
+            scene.scene.inner::<CoreScene>().set_water_time(water_time);
+        }
+        title
+    }
+
+    fn title_water_time(&self) -> Option<f32> {
+        self.title_scene
+            .borrow()
+            .as_ref()
+            .and_then(|scene| scene.scene.inner::<CoreScene>().water_time())
     }
 
     fn with_entry(
@@ -260,7 +286,8 @@ impl Pal5StartMenuDirector {
                 engine.scene_manager().clone(),
             )
         };
-        let title_scene = TitleScene::load(vfs.clone(), component_factory.clone(), game);
+        let title_scene =
+            TitleScene::load(vfs.clone(), component_factory.clone(), game, asset_path);
         let standard_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Standard);
         let widescreen_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Widescreen);
         let uvlist = match vfs.read_to_end("/Config/uvlist.tb") {
@@ -294,16 +321,33 @@ impl Pal5StartMenuDirector {
             None
         } else {
             StartupSplash::load(&vfs, game)
-                .map_err(|error| log::debug!("PAL5 start menu: startup splash unavailable: {error}"))
+                .map_err(|error| {
+                    log::debug!("PAL5 start menu: startup splash unavailable: {error}")
+                })
                 .ok()
         };
-        let cg_available = std::array::from_fn(|id| vfs.open(&format!("/Movie/{id}.bik")).is_ok());
+        let cg_available = if game == GameType::PAL5Q {
+            [false; 10]
+        } else {
+            available_cg_movies(&vfs, |_| true)
+        };
         let dlc_chapters = if game == GameType::PAL5Q {
             Vec::new()
         } else {
             panels::load_dlc(&vfs)
         };
         let music_gallery = (game == GameType::PAL5Q).then(|| music::MusicGallery::load(&vfs));
+        let save_portraits = if game == GameType::PAL5Q {
+            load_save_portraits(&vfs)
+                .map_err(|error| log::warn!("PAL5Q save cards: cannot read portraits: {error:#}"))
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        let save_thumbnail_uploader = texture_cache
+            .as_ref()
+            .filter(|_| game == GameType::PAL5Q)
+            .map(|cache| SpriteUploader::new(&cache.borrow()));
         super::register_ui_font(&ui, &vfs, game);
         let (logo, sprites, mut textures, button_masks) =
             match (uvlist.as_ref(), texture_cache.as_ref()) {
@@ -311,10 +355,12 @@ impl Pal5StartMenuDirector {
                     &vfs,
                     uvlist,
                     cache,
+                    game,
                     [&standard_layout, &widescreen_layout],
                     flash.as_ref(),
                     splash.as_ref(),
                     &dlc_chapters,
+                    &save_portraits,
                 ),
                 _ => (None, HashMap::new(), Vec::new(), HashMap::new()),
             };
@@ -381,6 +427,7 @@ impl Pal5StartMenuDirector {
             standard_layout,
             widescreen_layout,
             title_scene: RefCell::new(title_scene),
+            harbor_timers: RefCell::new(HarborTimers::new()),
             harbor_return,
             texture_cache,
             scene_pushed: Cell::new(false),
@@ -398,9 +445,11 @@ impl Pal5StartMenuDirector {
                     .map(|_| ButtonRuntime::default())
                     .collect(),
             ),
+            prequel_button_fade: Cell::default(),
+            prequel_dissolves: RefCell::default(),
             pressed_action: Cell::new(None),
             panel_state: RefCell::default(),
-            cg_available,
+            cg_available: Cell::new(cg_available),
             dlc_chapters,
             focused_button: Cell::new(focused_button),
             keyboard_focus: Cell::new(false),
@@ -409,6 +458,8 @@ impl Pal5StartMenuDirector {
             pending_load_slot: Cell::new(None),
             music_gallery,
             save_slots: RefCell::new(Vec::new()),
+            save_portraits,
+            save_thumbnail_uploader,
             new_game: Cell::new(false),
             new_game_fade: Cell::new(None),
         }
@@ -507,6 +558,7 @@ impl Pal5StartMenuDirector {
         scale: f32,
         timeline: &FlashTimeline,
         elapsed: f32,
+        background: bool,
     ) {
         let center_x = ui.display_size_x() as f32 * 0.5;
         let center_y = ui.display_size_y() as f32 * 0.5;
@@ -517,7 +569,9 @@ impl Pal5StartMenuDirector {
                 .and_then(|id| self.sprites.get(&id))?
                 .first()
         };
-        for (track, frame, threshold) in timeline.sample_prequel(elapsed) {
+        for (track, frame, threshold) in
+            timeline.sample_prequel(elapsed, &self.prequel_dissolves.borrow())
+        {
             let Some(source) = sprite(track.sprite_id) else {
                 continue;
             };
@@ -549,6 +603,7 @@ impl Pal5StartMenuDirector {
                 [1.0, 1.0, 1.0, frame.alpha],
                 frame.rotation,
                 blend,
+                background,
             );
         }
     }
@@ -588,30 +643,37 @@ impl Pal5StartMenuDirector {
             elapsed = ready;
         }
         self.intro_elapsed.set(Some(elapsed));
+        let prequel_intro = self.game == GameType::PAL5Q && self.flash.is_some();
+        let root_was_open = previous.is_some_and(|time| time >= ready);
+        if prequel_intro {
+            if root_was_open {
+                let fade = self.prequel_button_fade.get();
+                self.prequel_button_fade.set(fade.advance(delta_sec));
+            } else {
+                self.prequel_button_fade.set(PrequelButtonFade::default());
+            }
+        }
+        let mut modal_panel = None;
         if let MenuScreen::Panel(kind) = self.screen.get() {
             if let Some(panel) = layout.panels.iter().find(|panel| panel.kind == kind) {
-                if let Some(gallery) = self
-                    .music_gallery
-                    .as_ref()
-                    .filter(|_| kind == PanelKind::Music)
-                {
-                    gallery.render(
-                        self,
-                        ui,
-                        panel,
-                        |rect| rect.scaled(scale, offset_x, offset_y),
-                        scale,
-                    );
+                if self.game == GameType::PAL5Q {
+                    modal_panel = Some(panel);
                 } else {
-                    self.render_panel(ui, panel, scale, offset_x, offset_y);
+                    self.render_panel(ui, panel, scale, offset_x, offset_y, None);
+                    return;
                 }
-                return;
+            } else {
+                self.screen.set(MenuScreen::Root);
             }
-            self.screen.set(MenuScreen::Root);
         }
         if let Some(flash) = &self.flash {
             if self.game == GameType::PAL5Q {
-                self.draw_prequel_flash(ui, scale, flash, elapsed);
+                flash.advance_prequel_dissolves(
+                    &mut self.prequel_dissolves.borrow_mut(),
+                    elapsed,
+                    if previous.is_some() { delta_sec } else { 0. },
+                );
+                self.draw_prequel_flash(ui, scale, flash, elapsed, modal_panel.is_some());
             } else {
                 self.draw_flash(ui, scale, flash.sample(elapsed));
             }
@@ -640,16 +702,22 @@ impl Pal5StartMenuDirector {
         }
         let mouse_x = ui.mouse_pos_x();
         let mouse_y = ui.mouse_pos_y();
-        let menu_ready = elapsed >= ready && self.new_game_fade.get().is_none();
+        let menu_ready =
+            elapsed >= ready && self.new_game_fade.get().is_none() && modal_panel.is_none();
+        // Retail dispatches queued mouse edges before the effect opens the root.
+        let pointer_ready = menu_ready && (!prequel_intro || root_was_open);
         let clicked = ui.mouse_clicked(0);
         let mouse_down = ui.mouse_down(0);
         let input = self.input.borrow();
-        let previous = input.get_key_state(Key::Left).pressed()
-            || input.get_key_state(Key::Up).pressed()
+        let keyboard_navigation = self.game != GameType::PAL5Q;
+        let previous = (keyboard_navigation
+            && (input.get_key_state(Key::Left).pressed()
+                || input.get_key_state(Key::Up).pressed()))
             || input.get_key_state(Key::GamePadDPadLeft).pressed()
             || input.get_key_state(Key::GamePadDPadUp).pressed();
-        let next = input.get_key_state(Key::Right).pressed()
-            || input.get_key_state(Key::Down).pressed()
+        let next = (keyboard_navigation
+            && (input.get_key_state(Key::Right).pressed()
+                || input.get_key_state(Key::Down).pressed()))
             || input.get_key_state(Key::GamePadDPadRight).pressed()
             || input.get_key_state(Key::GamePadDPadDown).pressed();
         if menu_ready && (previous || next) {
@@ -657,12 +725,13 @@ impl Pal5StartMenuDirector {
             self.keyboard_focus.set(true);
         }
         let keyboard_confirm = menu_ready
-            && (input.get_key_state(Key::Enter).pressed()
-                || input.get_key_state(Key::Space).pressed()
+            && ((keyboard_navigation
+                && (input.get_key_state(Key::Enter).pressed()
+                    || input.get_key_state(Key::Space).pressed()))
                 || input.get_key_state(Key::GamePadSouth).pressed());
         let mut pressed_action = self.pressed_action.get();
         let mut runtimes = self.button_runtime.borrow_mut();
-        let pointer_focus = if menu_ready {
+        let pointer_focus = if pointer_ready {
             layout.buttons.iter().position(|button| {
                 let rect = button.rect.scaled(scale, offset_x, offset_y);
                 button.enabled
@@ -686,9 +755,22 @@ impl Pal5StartMenuDirector {
             let runtime = &mut runtimes[index];
             runtime.advance(hovered || focused, delta_sec);
             let (alpha, reveal_scale) = self.flash.as_ref().map_or((1.0, 1.0), |flash| {
-                flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
+                if self.game == GameType::PAL5Q {
+                    (self.prequel_button_fade.get().alpha(), 1.0)
+                } else {
+                    flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
+                }
             });
-            let pressed = (hovered && mouse_down) || (focused && keyboard_confirm);
+            if button.enabled && hovered && clicked {
+                pressed_action = Some(button.action);
+                if self.game == GameType::PAL5Q && button.down_sound != 0 {
+                    self.audio.play_sound(button.down_sound);
+                }
+            }
+            let pressed = (hovered
+                && mouse_down
+                && (self.game != GameType::PAL5Q || pressed_action == Some(button.action)))
+                || (focused && keyboard_confirm);
             if alpha > 0.0
                 && let Some(frame) =
                     runtime.frame(&self.sprites, button.pictures, button.enabled, pressed)
@@ -710,6 +792,7 @@ impl Pal5StartMenuDirector {
                         [1.0, 1.0, 1.0, alpha],
                         0.0,
                         OverlayBlend::Alpha,
+                        modal_panel.is_some(),
                     );
                 } else {
                     ui.image_rect_tinted(
@@ -730,11 +813,13 @@ impl Pal5StartMenuDirector {
                 }
             }
 
-            if button.enabled && hovered && clicked {
-                pressed_action = Some(button.action);
-            }
             if !mouse_down && pressed_action == Some(button.action) && hovered {
-                self.activate_action(button.action, button.down_sound);
+                let sound = if self.game == GameType::PAL5Q {
+                    0
+                } else {
+                    button.down_sound
+                };
+                self.activate_action(button.action, sound);
                 pressed_action = None;
             }
         }
@@ -751,6 +836,27 @@ impl Pal5StartMenuDirector {
             pressed_action = None;
         }
         self.pressed_action.set(pressed_action);
+        if let Some(panel) = modal_panel {
+            if let Some(gallery) = self
+                .music_gallery
+                .as_ref()
+                .filter(|_| panel.kind == PanelKind::Music)
+            {
+                gallery.render(
+                    self,
+                    ui,
+                    panel,
+                    |rect| rect.scaled(scale, offset_x, offset_y),
+                    scale,
+                );
+            } else {
+                let load_confirmation = layout
+                    .panels
+                    .iter()
+                    .find(|panel| panel.kind == PanelKind::LoadConfirm);
+                self.render_panel(ui, panel, scale, offset_x, offset_y, load_confirmation);
+            }
+        }
     }
 
     fn move_focus(&self, layout: &MenuLayout, direction: i32) {
@@ -777,14 +883,26 @@ impl Pal5StartMenuDirector {
             MenuAction::Quit => return self.app.request_exit(),
             MenuAction::Dlc => PanelKind::Dlc,
             MenuAction::LoadGame => {
-                *self.save_slots.borrow_mut() = load_save_slots(self.game);
+                *self.save_slots.borrow_mut() = load_save_slots(
+                    self.game,
+                    &self.vfs,
+                    &self.save_portraits,
+                    self.save_thumbnail_uploader.as_ref(),
+                );
                 PanelKind::Load
             }
-            MenuAction::CgReplay => PanelKind::CgReplay,
+            MenuAction::CgReplay => {
+                if self.game == GameType::PAL5Q {
+                    let unlocked = super::profile::unlocked_cg();
+                    self.cg_available
+                        .set(available_cg_movies(&self.vfs, |id| unlocked.contains(&id)));
+                }
+                PanelKind::CgReplay
+            }
             MenuAction::History => PanelKind::History,
             MenuAction::Music => {
                 if let Some(gallery) = &self.music_gallery {
-                    gallery.open();
+                    gallery.open(&self.audio);
                 }
                 PanelKind::Music
             }
@@ -844,23 +962,114 @@ impl Pal5StartMenuDirector {
     }
 }
 
-fn load_save_slots(game: GameType) -> Vec<SaveSlot> {
-    (1..=100)
+fn available_cg_movies(vfs: &MiniFs, is_unlocked: impl Fn(u32) -> bool) -> [bool; 10] {
+    std::array::from_fn(|id| is_unlocked(id as u32) && vfs.open(format!("/Movie/{id}.bik")).is_ok())
+}
+
+fn load_save_slots(
+    game: GameType,
+    vfs: &MiniFs,
+    save_portraits: &HashMap<i32, u32>,
+    uploader: Option<&SpriteUploader>,
+) -> Vec<SaveSlot> {
+    let prequel_maps = if game == GameType::PAL5Q {
+        load_save_map_info(vfs)
+            .map_err(|error| log::warn!("PAL5Q save cards: cannot read map names: {error:#}"))
+            .ok()
+    } else {
+        None
+    };
+    (i32::from(game != GameType::PAL5Q)..=100)
         .filter_map(|slot| {
             let raw =
                 std::fs::read_to_string(Pal5ScriptContext::save_slot_path(game, slot)).ok()?;
             let save: Pal5SaveData = serde_json::from_str(&raw).ok()?;
-            Some(SaveSlot {
-                slot,
-                summary: format!(
+            let summary = if game == GameType::PAL5Q {
+                prequel_maps
+                    .as_ref()
+                    .and_then(|maps| maps.display_name(save.map_id))
+                    .map_or_else(|| format!("地图 {}", save.map_id), str::to_owned)
+            } else {
+                format!(
                     "地图 {}  进度 {}  {} 文",
                     save.map_id,
                     save.flags.get(&5001).copied().unwrap_or(0),
                     save.money,
-                ),
+                )
+            };
+            Some(SaveSlot {
+                slot,
+                summary,
+                play_time_seconds: save.play_time_seconds,
+                portraits: save_party_portraits(&save.party, save_portraits),
+                thumbnail: uploader.and_then(|uploader| {
+                    let png = save.thumbnail_png.as_deref()?;
+                    save_thumbnail_sprite(uploader, png)
+                        .map_err(|error| {
+                            log::warn!("PAL5Q: invalid thumbnail in slot {slot}: {error:#}")
+                        })
+                        .ok()
+                }),
             })
         })
         .collect()
+}
+
+fn save_thumbnail_sprite(uploader: &SpriteUploader, png: &[u8]) -> anyhow::Result<ComRc<ISprite>> {
+    let (width, height) = SAVE_THUMBNAIL_SIZE;
+    let rgba = decode_save_thumbnail(png)?;
+    uploader
+        .upload(rgba.into_raw(), width, height)
+        .ok_or_else(|| anyhow::anyhow!("could not queue thumbnail pixels"))
+}
+
+fn decode_save_thumbnail(png: &[u8]) -> anyhow::Result<image::RgbaImage> {
+    anyhow::ensure!(png.len() <= 32 * 1024, "oversized thumbnail");
+    let reader =
+        || image::io::Reader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    anyhow::ensure!(
+        reader().into_dimensions()? == SAVE_THUMBNAIL_SIZE,
+        "unexpected thumbnail dimensions"
+    );
+    Ok(reader().decode()?.to_rgba8())
+}
+
+fn save_party_portraits(party: &[i32], portraits: &HashMap<i32, u32>) -> [Option<u32>; 4] {
+    std::array::from_fn(|index| party.get(index).and_then(|id| portraits.get(id)).copied())
+}
+
+fn load_save_portraits(vfs: &MiniFs) -> anyhow::Result<HashMap<i32, u32>> {
+    use encoding::{DecoderTrap, Encoding};
+
+    let bytes = vfs.read_to_end("/Config/Data/cdata.xml")?;
+    let text = encoding::all::GBK
+        .decode(&bytes, DecoderTrap::Strict)
+        .map_err(|error| anyhow::anyhow!("could not decode cdata.xml: {error}"))?;
+    let xml = roxmltree::Document::parse(&text)?;
+    Ok(xml
+        .descendants()
+        .filter(|node| node.has_tag_name("row"))
+        .filter_map(|row| {
+            let role = row.attribute("编号")?.parse().ok()?;
+            let picture = row
+                .attribute("存档头像")?
+                .parse::<u32>()
+                .ok()?
+                .checked_sub(1)?;
+            Some((role, picture))
+        })
+        .collect())
+}
+
+fn load_save_map_info(vfs: &MiniFs) -> anyhow::Result<fileformats::pal5::mapinfo::MapInfoFile> {
+    use encoding::{DecoderTrap, Encoding};
+    use fileformats::pal5::mapinfo::MapInfoFile;
+
+    let bytes = vfs.read_to_end("/Config/Data/MapInfo.ini")?;
+    let decoded = encoding::all::GBK
+        .decode(&bytes, DecoderTrap::Replace)
+        .map_err(|error| anyhow::anyhow!("could not decode MapInfo.ini: {error}"))?;
+    Ok(MapInfoFile::parse(&decoded))
 }
 
 fn create_menu_vfs(asset_path: &str, game: GameType) -> MiniFs {
@@ -895,6 +1104,20 @@ fn create_menu_vfs(asset_path: &str, game: GameType) -> MiniFs {
     vfs
 }
 
+fn read_title_atlas(vfs: &MiniFs, stem: &str) -> anyhow::Result<image::RgbaImage> {
+    let (bytes, format) = match vfs.read_to_end(&format!("{stem}.dds")) {
+        Ok(bytes) => (bytes, image::ImageFormat::Dds),
+        Err(dds_error) => (
+            vfs.read_to_end(&format!("{stem}.tga"))
+                .map_err(|tga_error| {
+                    anyhow::anyhow!("could not read DDS ({dds_error}) or TGA ({tga_error})")
+                })?,
+            image::ImageFormat::Tga,
+        ),
+    };
+    Ok(image::load_from_memory_with_format(&bytes, format)?.to_rgba8())
+}
+
 fn load_frame(
     vfs: &MiniFs,
     uvlist: &UvListFile,
@@ -907,20 +1130,15 @@ fn load_frame(
     let mut sequence = Vec::with_capacity(entry.frames.len());
     for frame in &entry.frames {
         let atlas = format!(
-            "/Texture/{}.dds",
+            "/Texture/{}",
             frame.atlas.replace('\\', "/").trim_start_matches('/')
         );
         let texture_com_id = if let Some(texture_com_id) = uploaded.get(&atlas).copied() {
             texture_com_id
         } else {
-            let raw = vfs
-                .read_to_end(&atlas)
-                .map_err(|error| log::warn!("PAL5 start menu: failed to read {atlas}: {error}"))
+            let image = read_title_atlas(vfs, &atlas)
+                .map_err(|error| log::warn!("PAL5 start menu: failed to load {atlas}: {error:#}"))
                 .ok()?;
-            let image = image::load_from_memory_with_format(&raw, image::ImageFormat::Dds)
-                .map_err(|error| log::warn!("PAL5 start menu: failed to decode {atlas}: {error}"))
-                .ok()?
-                .to_rgba8();
             let (width, height) = image.dimensions();
             let com_id = next_handle_com_id();
             let pending_forgets = {
@@ -955,18 +1173,14 @@ pub(super) fn sprite_pixels(
 ) -> Option<image::RgbaImage> {
     let frame = uvlist.entries.get(&id)?.frames.first()?;
     let path = format!(
-        "/Texture/{}.dds",
+        "/Texture/{}",
         frame.atlas.replace('\\', "/").trim_start_matches('/')
     );
     let image = match decoded.entry(path) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => {
-            let raw = vfs.read_to_end(entry.key()).ok()?;
-            entry.insert(
-                image::load_from_memory_with_format(&raw, image::ImageFormat::Dds)
-                    .ok()?
-                    .to_rgba8(),
-            )
+            let image = read_title_atlas(vfs, entry.key()).ok()?;
+            entry.insert(image)
         }
     };
     let x = (frame.u0 * image.width() as f32).round() as u32;
@@ -1027,10 +1241,12 @@ fn load_assets(
     vfs: &MiniFs,
     uvlist: &UvListFile,
     cache: &Rc<std::cell::RefCell<ImguiTextureCache>>,
+    game: GameType,
     layouts: [&MenuLayout; 2],
     flash: Option<&FlashTimeline>,
     splash: Option<&StartupSplash>,
     dlc_chapters: &[panels::DlcChapter],
+    save_portraits: &HashMap<i32, u32>,
 ) -> (
     Option<SpriteFrame>,
     HashMap<u32, SpriteSequence>,
@@ -1146,7 +1362,7 @@ fn load_assets(
                 &mut textures,
                 &mut sprites,
             );
-            for id in panels::picture_ids(panel, dlc_chapters) {
+            for id in panels::picture_ids(panel, dlc_chapters, game) {
                 ensure_sprite(
                     id,
                     vfs,
@@ -1158,6 +1374,17 @@ fn load_assets(
                 );
             }
         }
+    }
+    for &id in save_portraits.values() {
+        ensure_sprite(
+            id,
+            vfs,
+            uvlist,
+            cache,
+            &mut uploaded,
+            &mut textures,
+            &mut sprites,
+        );
     }
     (logo, sprites, textures, button_masks)
 }
@@ -1198,6 +1425,14 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
         menu.buttons
             .retain(|button| button.action != MenuAction::Dlc);
         menu.panels.retain(|panel| panel.kind != PanelKind::Dlc);
+        match vfs
+            .read_to_end("/UI/AskBox.xml")
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| layout::parse_load_confirmation(&bytes))
+        {
+            Ok(panel) => menu.panels.push(panel),
+            Err(error) => log::warn!("PAL5Q start menu: load confirmation unavailable: {error}"),
+        }
         match vfs
             .read_to_end(variant.music_path())
             .map_err(anyhow::Error::from)
@@ -1305,6 +1540,13 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     }
 
     fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        // The first update's delta includes asset loading, not visible animation time.
+        if self.game == GameType::PAL5Q
+            && (!self.harbor_return || self.scene_frame_started.get())
+            && let Some(title_scene) = self.title_scene.borrow().as_ref()
+        {
+            title_scene.advance_water_time(delta_sec);
+        }
         let new_game = self.new_game.replace(false);
         if self.game == GameType::PAL5Q && new_game {
             self.new_game_fade.set(Some(0.0));
@@ -1321,22 +1563,36 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                         self.game,
                         TransitionAction::PrequelNewGame,
                         self.texture_cache.clone(),
-                    ),
+                    )
+                    .with_title_water_time(self.title_water_time()),
                 ));
             }
         }
-        // The first update's delta includes asset loading, not visible animation time.
         let intro_elapsed = self.intro_elapsed.get();
         let scene_ready = intro_elapsed.is_some_and(|elapsed| {
             self.game != GameType::PAL5Q
                 || elapsed >= self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal)
         });
-        if self.game == GameType::PAL5Q
-            && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0)
-            && self.new_game_fade.get().is_none()
-        {
+        if self.game == GameType::PAL5Q && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0) {
+            let harbor_running = self.new_game_fade.get().is_none();
+            let ship_phase = if harbor_running {
+                match self.harbor_timers.borrow_mut().update(delta_sec) {
+                    Some(HarborTimerEvent::Wave) => {
+                        self.audio.tick_harbor_wave();
+                        None
+                    }
+                    Some(HarborTimerEvent::Ship(phase)) => Some(phase),
+                    None => None,
+                }
+            } else {
+                None
+            };
             if let Some(title_scene) = self.title_scene.borrow_mut().as_mut() {
-                title_scene.update_harbor(delta_sec);
+                // The first logo frame still carries the preceding splash or load delta.
+                title_scene.advance_sky(delta_sec);
+                if harbor_running {
+                    title_scene.update_harbor(delta_sec, ship_phase);
+                }
             }
         }
         if scene_ready && self.scene_frame_started.replace(true) {
@@ -1362,7 +1618,8 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                 self.game,
                 TransitionAction::LoadSlot(slot),
                 self.texture_cache.clone(),
-            );
+            )
+            .with_title_water_time(self.title_water_time());
             return Some(ComRc::<IDirector>::from_object(transition));
         }
         if let Some(script) = self.pending_dlc.take() {
@@ -1402,31 +1659,40 @@ impl IDirectorImpl for Pal5StartMenuDirector {
 
 impl IUiLayerImpl for Pal5StartMenuDirector {
     fn render(&self, ui: ComRc<IUiHost>, delta_sec: f32) {
-        self.audio.update(
-            self.intro_elapsed
-                .get()
-                .filter(|_| self.new_game_fade.get().is_none())
-                .map(|_| delta_sec),
-        );
+        self.audio.update();
         if self.video_player.borrow().get_state() == VideoStreamState::Playing {
             let input = self.input.borrow();
-            if input.get_key_state(Key::Space).pressed()
-                || input.get_key_state(Key::Escape).pressed()
-                || input.get_key_state(Key::GamePadEast).pressed()
+            let escape = input.get_key_state(Key::Escape).pressed();
+            let controller_back = input.get_key_state(Key::GamePadEast).pressed();
+            if escape
+                || (self.game != GameType::PAL5Q && input.get_key_state(Key::Space).pressed())
+                || controller_back
             {
                 self.video_player.borrow_mut().stop();
-                return;
+                if self.game != GameType::PAL5Q || controller_back {
+                    return;
+                }
             } else {
+                if self.game == GameType::PAL5Q {
+                    self.app.engine().borrow().skip_scene_draw_this_frame();
+                }
                 let source_size = self.video_player.borrow().get_source_size();
                 if let Some(source_size) = source_size {
                     let texture = *self.movie_texture.borrow();
-                    let next = shared::utils::play_movie(
-                        self.ui.ui(),
-                        &mut self.video_player.borrow_mut(),
-                        texture,
-                        source_size,
-                        false,
-                    );
+                    let ui = self.ui.ui();
+                    let mut player = self.video_player.borrow_mut();
+                    let next = if self.game == GameType::PAL5Q {
+                        let viewport = ui.io().display_size;
+                        shared::utils::show_video_window(
+                            ui,
+                            &mut player,
+                            texture,
+                            viewport,
+                            viewport,
+                        )
+                    } else {
+                        shared::utils::play_movie(ui, &mut player, texture, source_size, false)
+                    };
                     *self.movie_texture.borrow_mut() = next;
                 }
                 let cursor = match self.screen.get() {
@@ -1459,6 +1725,7 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
                     [1.0, 1.0, 1.0, alpha],
                     0.0,
                     OverlayBlend::Alpha,
+                    false,
                 );
             } else {
                 let frame = self.ui.ui();
@@ -1486,10 +1753,12 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
         vfs,
         &uvlist,
         &cache,
+        GameType::PAL5,
         [&standard, &widescreen],
         Some(&flash),
         Some(&splash),
         &dlc,
+        &HashMap::new(),
     );
     assert!(logo.is_some());
     for (track, _, _) in flash.sample(10.0) {
@@ -1520,14 +1789,30 @@ fn verify_installed_menu_uploads(vfs: &MiniFs, factory: Rc<dyn ComponentFactory>
 mod tests {
     use super::*;
 
+    #[test]
+    fn save_thumbnail_rejects_bad_data_and_unexpected_dimensions() {
+        assert!(decode_save_thumbnail(b"invalid image").is_err());
+        assert!(decode_save_thumbnail(&vec![0; 32 * 1024 + 1]).is_err());
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+            .write_to(&mut png, image::ImageOutputFormat::Png)
+            .unwrap();
+        assert!(decode_save_thumbnail(&png).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL; opens an owned window"]
+    #[ignore = "requires PAL5Q_ASSET_PATH, a Bink decoder, Vulkan and OpenAL; opens an owned window"]
     fn installed_prequel_logo_flash_hands_off_to_the_harbor() {
+        use crate::openpal5::profile;
         use radiance::application::Application;
         use radiance::comdef::{IEntityExt, ISceneExt};
+        use radiance::imgui::MouseInput;
+        use radiance::input::SyntheticInputBridge;
         use radiance::rendering::{RenderingEngineOptions, SceneScaleMode};
+        use radiance_scripting::UiManagerImmediateExt;
 
+        shared::video::register_opengb_video_decoders();
         let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
         let options = if std::env::var_os("PAL5_TITLE_LOGICAL").is_some() {
             RenderingEngineOptions {
@@ -1537,7 +1822,9 @@ mod tests {
         } else {
             RenderingEngineOptions::default()
         };
+        let test_panic_hook = std::panic::take_hook();
         let app = ComRc::<IApplication>::from_object(Application::with_options(options));
+        std::panic::set_hook(test_panic_hook);
         let callback_app = app.clone();
         app.add_engine_ready_callback(Box::new(move || {
             let app = callback_app;
@@ -1545,28 +1832,44 @@ mod tests {
             let engine = app.engine();
             let engine = engine.borrow();
             let manager = engine.scene_manager();
-            let director = ComRc::<IDirector>::from_object(Pal5StartMenuDirector::new(
+            let mut title = Pal5StartMenuDirector::new(
                 app.clone(),
                 &root,
                 GameType::PAL5Q,
                 Some(cache),
-            ));
+            );
+            let input = Rc::new(RefCell::new(SyntheticInputBridge::new(title.input.clone())));
+            title.input = input.clone();
+            let director = ComRc::<IDirector>::from_object(title);
             manager.set_director(director.clone());
             let title = director.inner::<Pal5StartMenuDirector>();
             assert!(
                 title.splash.is_some(),
                 "all five startup sprites must upload"
             );
+            let load_panel = title
+                .widescreen_layout
+                .panels
+                .iter()
+                .find(|panel| panel.kind == PanelKind::Load)
+                .unwrap();
+            for id in panels::picture_ids(load_panel, &[], GameType::PAL5Q) {
+                assert!(title.sprites.contains_key(&id), "missing Load sprite {id}");
+            }
+            assert!(
+                title.sprites.contains_key(&panels::PREQUEL_CG_FRAME),
+                "missing Prequel CG card frame"
+            );
             {
-                use radiance::comdef::IArmatureComponent;
+                use radiance::comdef::{IArmatureComponent, ISkyboxComponent};
                 use radiance::components::mesh::skinned_mesh::ArmatureComponent;
 
                 let scene = title.title_scene.borrow().as_ref().unwrap().scene.clone();
-                if std::env::var_os("PAL5_TITLE_BLOOM").is_some() {
-                    let mut lighting = scene.lighting().clone();
-                    lighting.bloom = Some(radiance::scene::Bloom::new([1.0; 3], [0.0; 3], 1));
-                    scene.set_lighting(lighting);
-                }
+                let sky = scene
+                    .entities()
+                    .into_iter()
+                    .find(|entity| entity.get_component(ISkyboxComponent::uuid()).is_some())
+                    .unwrap();
                 let ship = scene
                     .entities()
                     .into_iter()
@@ -1580,14 +1883,50 @@ mod tests {
                     .unwrap()
                     .query_interface::<IArmatureComponent>()
                     .unwrap();
-                title.intro_elapsed.set(Some(0.0));
                 assert!(title.update(32.0).is_none());
+                let world = scene.inner::<radiance::scene::CoreScene>();
+                assert_eq!(world.water_time(), Some(0.0));
+                assert!(title.update(0.125).is_none());
+                assert_eq!(world.water_time(), Some(0.125));
+                let initial_sky = *sky.transform().borrow().matrix();
+                assert_eq!(initial_sky[0][2], 0.0);
+                title.intro_elapsed.set(Some(0.0));
+                assert!(title.update(1.0).is_none());
+                assert_eq!(sky.transform().borrow().matrix()[0][2], 0.0);
+                title.intro_elapsed.set(Some(10.0));
+                assert!(title.update(10.0).is_none());
+                let yaw = sky.transform().borrow().matrix()[0][2].asin().to_degrees();
+                assert!((yaw - 2.0).abs() < 1e-5, "retail sky rotates during the logo");
+                sky.transform().borrow_mut().set_matrix(initial_sky);
+                world.set_water_time(0.125);
+                title.intro_elapsed.set(None);
+                assert!(!title.scene_pushed.get());
                 assert!(
                     armature.inner::<ArmatureComponent>().animation_looping(),
                     "the title's startup delta must not start the sailing clip"
                 );
             }
             let capture_dir = std::env::var_os("PAL5_TITLE_CAPTURE_DIR");
+            let seek_title = |before_render: f32| {
+                title.intro_elapsed.set(Some(before_render));
+                let mut playback = title.prequel_dissolves.borrow_mut();
+                *playback = PrequelDissolves::default();
+                let flash = title.flash.as_ref().unwrap();
+                let step = 1.0 / 60.0;
+                let mut elapsed = 0.0;
+                flash.advance_prequel_dissolves(&mut playback, elapsed, 0.);
+                while elapsed < before_render {
+                    let next = (elapsed + step).min(before_render);
+                    flash.advance_prequel_dissolves(&mut playback, next, next - elapsed);
+                    elapsed = next;
+                }
+                let open = title.flash.as_ref().unwrap().menu_ready();
+                let ticks = ((before_render - open).max(0.0) * 60.0).floor() as usize;
+                let fade = (0..ticks).fold(PrequelButtonFade::default(), |fade, _| {
+                    fade.advance(1.0 / 60.0)
+                });
+                title.prequel_button_fade.set(fade);
+            };
             if radiance::perf::enabled() {
                 let frames = std::env::var("PAL5_TITLE_PROFILE_FRAMES")
                     .ok()
@@ -1595,7 +1934,7 @@ mod tests {
                     .filter(|&value| value != 0)
                     .unwrap_or(60);
                 for _ in 0..10 {
-                    title.intro_elapsed.set(Some(21.1));
+                    seek_title(21.1);
                     engine.update(1.0 / 60.0);
                 }
                 let before = std::time::Instant::now();
@@ -1619,10 +1958,21 @@ mod tests {
                         !metrics.iter().any(|(name, _)| *name == "vulkan.harbor_refraction_replay"),
                         "supported harbor targets must not replay pre-water geometry"
                     );
+                    assert!(metrics.iter().any(|(name, value)| {
+                        *name == "vulkan.harbor_reflection_blended_skin"
+                            && matches!(value, radiance::perf::MetricSnapshot::Counter { total, .. } if *total >= u64::from(frames))
+                    }), "the reflected harbor must submit the title's blended skin draws");
                 }
             }
+            let open = title.flash.as_ref().unwrap().menu_ready();
+            seek_title(open - 1.0 / 120.0);
+            engine.update(1.0 / 60.0);
+            assert!(title.intro_elapsed.get().unwrap() >= open);
+            assert_eq!(title.prequel_button_fade.get().alpha(), 0.0);
+            engine.update(1.0 / 60.0);
+            assert_eq!(title.prequel_button_fade.get().alpha(), 4.0 / 255.0);
             for time in [6.52, 7.5, 11.3, 15.9, 16.75, 18.3, 19.45, 20.2, 20.5, 21.1] {
-                title.intro_elapsed.set(Some(time - 1.0 / 60.0));
+                seek_title(time - 1.0 / 60.0);
                 engine.update(1.0 / 60.0);
                 let frame = engine
                     .rendering_engine()
@@ -1674,7 +2024,10 @@ mod tests {
                     20.5 => {
                         let colored = pixels
                             .skip((frame.height * 2 / 3 * frame.width) as usize)
-                            .filter(|p| p[0].abs_diff(p[2]) > 25)
+                            .filter(|p| {
+                                let [r, g, b] = [p[0], p[1], p[2]];
+                                r.max(g).max(b) - r.min(g).min(b) > 16
+                            })
                             .count();
                         assert!(colored > area / 12, "the settled harbor is obscured");
                     }
@@ -1707,6 +2060,789 @@ mod tests {
                             dark > radius * radius,
                             "logo glow washed out the New Game button plate ({dark} dark pixels)"
                         );
+                        {
+                            let mouse = engine.ui_manager().imgui_context().mouse_input();
+                            let edge = |down, position| {
+                                mouse
+                                    .borrow_mut()
+                                    .enqueue(MouseInput::Button {
+                                        button: imgui::MouseButton::Left,
+                                        down,
+                                        position: Some(position),
+                                    })
+                                    .unwrap();
+                                engine.update(0.0);
+                            };
+                            let at_button = [x as f32, y as f32];
+                            for (dt, fade_step) in [(0.01, 2.0), (0.05, 12.0)] {
+                                let queue_edge = |down| {
+                                    mouse
+                                        .borrow_mut()
+                                        .enqueue(MouseInput::Button {
+                                            button: imgui::MouseButton::Left,
+                                            down,
+                                            position: Some(at_button),
+                                        })
+                                        .unwrap();
+                                };
+
+                                seek_title(open - 2.5 * dt);
+                                queue_edge(true);
+                                engine.update(dt);
+                                for _ in 0..2 {
+                                    assert_eq!(title.pressed_action.get(), None);
+                                    engine.update(dt);
+                                }
+                                assert!(title.intro_elapsed.get().unwrap() >= open);
+                                assert_eq!(title.prequel_button_fade.get().alpha(), 0.0);
+                                queue_edge(false);
+                                engine.update(dt);
+                                assert!(
+                                    title.new_game_fade.get().is_none(),
+                                    "a pre-cue press must not activate"
+                                );
+
+                                for press_before_cue in [true, false] {
+                                    seek_title(open - 0.5 * dt);
+                                    if press_before_cue {
+                                        queue_edge(true);
+                                    }
+                                    engine.update(dt);
+                                    assert_eq!(title.prequel_button_fade.get().alpha(), 0.0);
+                                    assert_eq!(
+                                        title.pressed_action.get(),
+                                        None,
+                                        "input dispatched before the cue must not capture"
+                                    );
+                                    if !press_before_cue {
+                                        queue_edge(true);
+                                    }
+                                    engine.update(dt);
+                                    assert_eq!(
+                                        title.prequel_button_fade.get().alpha(),
+                                        fade_step / 255.0
+                                    );
+                                    assert_eq!(
+                                        title.pressed_action.get(),
+                                        (!press_before_cue).then_some(MenuAction::NewGame)
+                                    );
+                                    assert!(
+                                        title.new_game_fade.get().is_none(),
+                                        "press must wait for release"
+                                    );
+                                    queue_edge(false);
+                                    engine.update(dt);
+                                    assert_eq!(
+                                        title.new_game_fade.take().is_some(),
+                                        !press_before_cue
+                                    );
+                                }
+                            }
+                            seek_title(time - 1.0 / 60.0);
+                            engine.update(1.0 / 60.0);
+                            let pixels = || {
+                                let frame = engine
+                                    .rendering_engine()
+                                    .borrow_mut()
+                                    .capture_last_frame()
+                                    .unwrap();
+                                let left = rect.x.max(0.0) as usize;
+                                let right = (rect.x + rect.width).min(width) as usize;
+                                let top = rect.y.max(0.0) as usize;
+                                let bottom = (rect.y + rect.height).min(height) as usize;
+                                (top..bottom)
+                                    .flat_map(|row| {
+                                        let start = (row * frame.width as usize + left) * 4;
+                                        frame.rgba[start..start + (right - left) * 4]
+                                            .iter()
+                                            .copied()
+                                    })
+                                    .collect::<Vec<_>>()
+                            };
+                            let changed = |a: &[u8], b: &[u8]| {
+                                a.iter()
+                                    .zip(b)
+                                    .filter(|&(&a, &b)| a.abs_diff(b) > 8)
+                                    .count()
+                            };
+                            edge(true, [0.0, 0.0]);
+                            mouse
+                                .borrow_mut()
+                                .enqueue(MouseInput::Move(at_button))
+                                .unwrap();
+                            engine.update(0.0);
+                            let held_outside = pixels();
+                            edge(false, at_button);
+                            let hovered = pixels();
+                            assert!(!title.new_game.get(), "drag-in release must not activate");
+                            let before = title.audio.ui_sound_starts();
+                            edge(true, at_button);
+                            assert_eq!(title.audio.ui_sound_starts(), before + 1);
+                            let pressed = pixels();
+                            let pressed_difference = changed(&hovered, &pressed);
+                            assert!(pressed_difference > 100, "pressed art must visibly differ");
+                            assert!(
+                                changed(&hovered, &held_outside) < pressed_difference / 4,
+                                "dragging onto an uncaptured button must show hover, not pressed art"
+                            );
+                            assert!(!title.new_game.get(), "press must not activate New Game");
+                            edge(false, [0.0, 0.0]);
+                            assert!(!title.new_game.get(), "drag-off release must not activate");
+                            assert!(title.screen.get() == MenuScreen::Root);
+                            mouse.borrow_mut().enqueue(MouseInput::Reset).unwrap();
+                        }
+                        for (action, kind, name) in [
+                            (MenuAction::Music, PanelKind::Music, "music"),
+                            (MenuAction::LoadGame, PanelKind::Load, "load"),
+                            (MenuAction::CgReplay, PanelKind::CgReplay, "cg"),
+                            (MenuAction::History, PanelKind::History, "history"),
+                            (MenuAction::Info, PanelKind::Info, "info"),
+                        ] {
+                            if kind == PanelKind::Music {
+                                let profile_dir = std::env::temp_dir().join(format!(
+                                    "yaobow-pal5q-gallery-{}",
+                                    std::process::id()
+                                ));
+                                std::fs::create_dir(&profile_dir).unwrap();
+                                profile::TEST_PROFILE_DIR.set(Some(profile_dir.clone()));
+                                profile::unlock_soundtrack(151);
+                                title.activate_action(action, 0);
+                                profile::TEST_PROFILE_DIR.set(None);
+                                std::fs::remove_file(profile_dir.join("soundtrack.json")).unwrap();
+                                std::fs::remove_dir(profile_dir).unwrap();
+                            } else {
+                                title.activate_action(action, 0);
+                            }
+                            if kind == PanelKind::Load {
+                                let mouse = engine.ui_manager().imgui_context().mouse_input();
+                                let fit = |rect: Rect| {
+                                    rect.scaled(
+                                        scale,
+                                        (width - layout.width * scale) * 0.5,
+                                        (height - layout.height * scale) * 0.5,
+                                    )
+                                };
+                                let point = |rect: Rect| {
+                                    let rect = fit(rect);
+                                    [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
+                                };
+                                let control = |kind, name| {
+                                    layout
+                                        .panels
+                                        .iter()
+                                        .find(|panel| panel.kind == kind)
+                                        .unwrap()
+                                        .controls
+                                        .iter()
+                                        .find(|control| control.name == name)
+                                        .unwrap()
+                                        .rect
+                                };
+                                let list = control(PanelKind::Load, "ButtonLoadContent");
+                                let slot = |row| {
+                                    point(Rect {
+                                        x: list.x + 100.0,
+                                        y: list.y + 13.0 + row as f32 * 84.0,
+                                        width: 150.0,
+                                        height: 78.0,
+                                    })
+                                };
+                                let cancel = point(control(PanelKind::LoadConfirm, "ButtonCancel"));
+                                let ok = point(control(PanelKind::LoadConfirm, "ButtonOK"));
+                                let queue = |down, position| {
+                                    mouse
+                                        .borrow_mut()
+                                        .enqueue(MouseInput::Button {
+                                            button: imgui::MouseButton::Left,
+                                            down,
+                                            position: Some(position),
+                                        })
+                                        .unwrap();
+                                };
+                                let button = |down, position| {
+                                    queue(down, position);
+                                    engine.update(0.0);
+                                };
+                                // Exercise the UI without handing a synthetic save to the story loader.
+                                let ui_button = |down, position| {
+                                    queue(down, position);
+                                    engine.ui_manager().update(0.0, |_| {
+                                        engine
+                                            .ui_manager()
+                                            .with_ui_host(|ui| title.render_menu(ui, 0.0))
+                                            .unwrap();
+                                    });
+                                };
+                                let (thumb_width, thumb_height) = SAVE_THUMBNAIL_SIZE;
+                                let mut thumbnail_png = Vec::new();
+                                image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                                    thumb_width,
+                                    thumb_height,
+                                    image::Rgba([255, 0, 254, 255]),
+                                ))
+                                .write_to(&mut thumbnail_png, image::ImageOutputFormat::Png)
+                                .unwrap();
+                                let thumbnail = save_thumbnail_sprite(
+                                    title.save_thumbnail_uploader.as_ref().unwrap(),
+                                    &thumbnail_png,
+                                )
+                                .unwrap();
+                                title.save_slots.replace(vec![SaveSlot {
+                                    slot: 1,
+                                    summary: "In-memory confirmation fixture".to_owned(),
+                                    play_time_seconds: Some(3723.75),
+                                    portraits: save_party_portraits(
+                                        &[1, -1, 16, 512, 2],
+                                        &title.save_portraits,
+                                    ),
+                                    thumbnail: Some(thumbnail),
+                                }]);
+                                let expected_portraits =
+                                    [Some(13308), None, Some(13316), Some(13312)];
+                                assert_eq!(
+                                    title.save_slots.borrow()[0].portraits,
+                                    expected_portraits
+                                );
+                                for id in expected_portraits.into_iter().flatten() {
+                                    assert!(title.sprites.contains_key(&id));
+                                }
+                                let screen = point(Rect {
+                                    x: list.x + 489.0,
+                                    y: list.y + 13.0 + 84.0 + 10.0,
+                                    width: 80.0,
+                                    height: 60.0,
+                                });
+                                let capture = || {
+                                    engine.update(0.0);
+                                    engine
+                                        .rendering_engine()
+                                        .borrow_mut()
+                                        .capture_last_frame()
+                                        .unwrap()
+                                };
+                                let frame_with_portraits = (0..3)
+                                    .map(|_| capture())
+                                    .find(|frame| {
+                                        let x = (screen[0] * frame.width as f32 / width) as usize;
+                                        let y = (screen[1] * frame.height as f32 / height) as usize;
+                                        let offset = (y * frame.width as usize + x) * 4;
+                                        let pixel = &frame.rgba[offset..offset + 4];
+                                        pixel[0] >= 240 && pixel[1] < 16 && pixel[2] >= 240
+                                    })
+                                    .expect("saved image must fill the thumbnail cell");
+                                let (summary, play_time) = {
+                                    let mut slots = title.save_slots.borrow_mut();
+                                    let slot = &mut slots[0];
+                                    slot.portraits = [None; 4];
+                                    (
+                                        std::mem::take(&mut slot.summary),
+                                        slot.play_time_seconds.take(),
+                                    )
+                                };
+                                let blank = capture();
+                                {
+                                    let mut slots = title.save_slots.borrow_mut();
+                                    let slot = &mut slots[0];
+                                    slot.portraits = expected_portraits;
+                                    slot.summary = summary;
+                                    slot.play_time_seconds = play_time;
+                                }
+                                assert_eq!(
+                                    (blank.width, blank.height),
+                                    (frame_with_portraits.width, frame_with_portraits.height)
+                                );
+                                for (column, portrait) in expected_portraits.iter().enumerate() {
+                                    let cell = fit(Rect {
+                                        x: list.x + 67.0 + column as f32 * 62.0 + 5.0,
+                                        y: list.y + 13.0 + 84.0 + 7.0 + 5.0,
+                                        width: 40.0,
+                                        height: 50.0,
+                                    });
+                                    let x = |v| (v * blank.width as f32 / width) as usize;
+                                    let y = |v| (v * blank.height as f32 / height) as usize;
+                                    let xs = x(cell.x)..x(cell.x + cell.width);
+                                    let ys = y(cell.y)..y(cell.y + cell.height);
+                                    let pixels = xs.len() * ys.len();
+                                    let changed = ys
+                                        .flat_map(|y| {
+                                            xs.clone().map(move |x| (y * blank.width as usize + x) * 4)
+                                        })
+                                        .filter(|&i| {
+                                            blank.rgba[i..i + 3]
+                                                .iter()
+                                                .zip(&frame_with_portraits.rgba[i..i + 3])
+                                                .any(|(&a, &b)| a.abs_diff(b) >= 24)
+                                        })
+                                        .count();
+                                    if portrait.is_some() {
+                                        assert!(
+                                            changed > pixels / 4,
+                                            "portrait cell {column} did not draw: {changed}/{pixels}"
+                                        );
+                                    } else {
+                                        assert!(
+                                            changed < pixels / 20,
+                                            "empty portrait cell {column} changed: {changed}/{pixels}"
+                                        );
+                                    }
+                                }
+                                for (label, top, label_width) in
+                                    [("map", 12.0, 155.0), ("play time", 39.0, 150.0)]
+                                {
+                                    let field = fit(Rect {
+                                        x: list.x + 332.0,
+                                        y: list.y + 13.0 + 84.0 + top,
+                                        width: label_width,
+                                        height: 26.0,
+                                    });
+                                    let mut rows = (field.y.ceil() as usize
+                                        ..(field.y + field.height).floor() as usize)
+                                        .filter(|&y| {
+                                            (field.x.ceil() as usize
+                                                ..(field.x + field.width).floor() as usize)
+                                                .any(|x| {
+                                                    let i = (y * blank.width as usize + x) * 4;
+                                                    let before = &blank.rgba[i..i + 3];
+                                                    let after = &frame_with_portraits.rgba[i..i + 3];
+                                                    after.iter().zip(before).all(|(&a, &b)| {
+                                                        a > 180 && a.saturating_sub(b) > 40
+                                                    })
+                                                })
+                                        });
+                                    let first = rows
+                                        .next()
+                                        .unwrap_or_else(|| panic!("missing {label} caption ink"));
+                                    let last = rows.next_back().unwrap_or(first);
+                                    let ink_mid = (first + last) as f32 * 0.5;
+                                    let field_mid = field.y + field.height * 0.5;
+                                    assert!(
+                                        (ink_mid - field_mid).abs() <= field.height * 0.12,
+                                        "{label} caption must be centered: ink {first}..{last}, field {field:?}"
+                                    );
+                                }
+                                let selected = || title.panel_state.borrow().confirming_slot();
+                                button(true, slot(0));
+                                button(false, slot(0));
+                                assert_eq!(selected(), None, "empty cards must not open AskBox");
+                                button(true, slot(1));
+                                assert_eq!(selected(), None, "press must not open AskBox");
+                                button(false, [0.0, 0.0]);
+                                assert_eq!(selected(), None, "drag-off must not open AskBox");
+                                button(true, slot(1));
+                                button(false, slot(1));
+                                assert_eq!(selected(), Some(1));
+                                assert!(title.pending_load_slot.get().is_none());
+                                input.borrow().tap(Key::GamePadDPadDown);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert!(title.panel_state.borrow().at_start());
+                                button(true, cancel);
+                                assert_eq!(selected(), Some(1), "Cancel must wait for release");
+                                button(false, cancel);
+                                assert_eq!(selected(), None);
+                                assert!(manager.director().is_some_and(|active| {
+                                    std::ptr::eq(active.inner::<Pal5StartMenuDirector>(), title)
+                                }));
+                                assert!(title.screen.get() == MenuScreen::Panel(PanelKind::Load));
+                                button(true, slot(1));
+                                button(false, slot(1));
+                                let sounds = title.audio.ui_sound_starts();
+                                ui_button(true, ok);
+                                assert_eq!(title.audio.ui_sound_starts(), sounds + 1);
+                                assert_eq!(selected(), Some(1), "OK must wait for release");
+                                ui_button(false, ok);
+                                assert_eq!(title.pending_load_slot.take(), Some(1));
+                                assert_eq!(selected(), None);
+                                let scrollbar = |y| {
+                                    point(Rect {
+                                        x: list.x + 599.0,
+                                        y: list.y + y,
+                                        width: 30.0,
+                                        height: 30.0,
+                                    })
+                                };
+                                let sounds = title.audio.ui_sound_starts();
+                                ui_button(true, scrollbar(40.0));
+                                assert_eq!(title.audio.ui_sound_starts(), sounds + 1);
+                                ui_button(false, scrollbar(40.0));
+                                ui_button(true, scrollbar(120.0));
+                                assert!(!title.panel_state.borrow().at_start());
+                                assert_eq!(title.audio.ui_sound_starts(), sounds + 1);
+                                ui_button(false, scrollbar(120.0));
+                                *title.panel_state.borrow_mut() = Default::default();
+                                mouse.borrow_mut().enqueue(MouseInput::Reset).unwrap();
+                            }
+                            if kind == PanelKind::CgReplay {
+                                title.cg_available.set([false; 10]);
+                            }
+                            if kind == PanelKind::Music {
+                                input.borrow().tap(Key::Right);
+                            } else if matches!(
+                                kind,
+                                PanelKind::Load | PanelKind::History | PanelKind::Info
+                            ) {
+                                input.borrow().tap(Key::Down);
+                            }
+                            input.borrow().tap(Key::Escape);
+                            engine.update(0.0);
+                            input.borrow().end_frame();
+                            assert!(title.screen.get() == MenuScreen::Panel(kind),
+                                "Escape must leave the {kind:?} dialog open");
+                            if kind == PanelKind::Music {
+                                assert_eq!(title.music_gallery.as_ref().unwrap().selected_tab(), 0);
+                            } else if kind == PanelKind::Load {
+                                assert!(title.panel_state.borrow().at_start());
+                                assert!(title.pending_load_slot.get().is_none());
+                            } else if matches!(kind, PanelKind::History | PanelKind::Info) {
+                                assert!(title.panel_state.borrow().at_start(),
+                                    "{kind:?} must ignore keyboard Down");
+                            }
+                            let dialog = engine
+                                .rendering_engine()
+                                .borrow_mut()
+                                .capture_last_frame()
+                                .expect("presented PAL5Q title dialog");
+                            assert_eq!((dialog.width, dialog.height), (frame.width, frame.height));
+                            let retained_logo = frame
+                                .rgba
+                                .chunks_exact(4)
+                                .zip(dialog.rgba.chunks_exact(4))
+                                .take(area / 4)
+                                .filter(|(root, panel)| {
+                                    root[0] > 170
+                                        && root[1] > 185
+                                        && root[2] > 235
+                                        && root[..3] == panel[..3]
+                                })
+                                .count();
+                            assert!(
+                                retained_logo > area / 1_000,
+                                "{kind:?} must retain the title crystal above its dialog"
+                            );
+                            if let Some(directory) = &capture_dir {
+                                image::save_buffer(
+                                    std::path::Path::new(directory)
+                                        .join(format!("prequel-title-{name}.png")),
+                                    &dialog.rgba,
+                                    dialog.width,
+                                    dialog.height,
+                                    image::ColorType::Rgba8,
+                                )
+                                .unwrap();
+                            }
+                            if kind == PanelKind::CgReplay {
+                                let mut availability = [false; 10];
+                                availability[0] = true;
+                                title.cg_available.set(availability);
+                                engine.update(0.0);
+                                let unlocked = engine
+                                    .rendering_engine()
+                                    .borrow_mut()
+                                    .capture_last_frame()
+                                    .unwrap();
+                                let card = layout
+                                    .panels
+                                    .iter()
+                                    .find(|panel| panel.kind == kind)
+                                    .unwrap()
+                                    .controls
+                                    .iter()
+                                    .find(|control| control.cg_movie == Some(0))
+                                    .unwrap();
+                                let card = card.rect.scaled(
+                                    scale,
+                                    (width - layout.width * scale) * 0.5,
+                                    (height - layout.height * scale) * 0.5,
+                                );
+                                let different = |x: usize, y: usize| {
+                                    let i = (y * dialog.width as usize + x) * 4;
+                                    dialog.rgba[i..i + 3]
+                                        .iter()
+                                        .zip(&unlocked.rgba[i..i + 3])
+                                        .any(|(&locked, &unlocked)| locked.abs_diff(unlocked) > 8)
+                                };
+                                let x = card.x.ceil() as usize;
+                                let y = card.y.ceil() as usize;
+                                let w = card.width.floor() as usize - 1;
+                                let h = card.height.floor() as usize - 1;
+                                let same_edge = (y + h / 4..y + 3 * h / 4)
+                                    .flat_map(|row| {
+                                        (x - 2..x + 3)
+                                            .chain(x + w - 3..x + w + 3)
+                                            .map(move |col| (col, row))
+                                    })
+                                    .filter(|&(col, row)| {
+                                        let i = (row * dialog.width as usize + col) * 4;
+                                        dialog.rgba[i..i + 3].iter().all(|&c| c < 165)
+                                            && !different(col, row)
+                                    })
+                                    .count();
+                                assert!(same_edge > h / 3, "the unlocked card lost its frame");
+                                assert!((x + w / 4..x + 3 * w / 4)
+                                    .any(|x| different(x, y + h / 2)));
+                                let mouse = engine.ui_manager().imgui_context().mouse_input();
+                                let edge = |down, position| {
+                                    mouse
+                                        .borrow_mut()
+                                        .enqueue(MouseInput::Button {
+                                            button: imgui::MouseButton::Left,
+                                            down,
+                                            position: Some(position),
+                                        })
+                                        .unwrap();
+                                    engine.update(0.0);
+                                };
+                                let center = [
+                                    card.x + card.width * 0.5,
+                                    card.y + card.height * 0.5,
+                                ];
+                                title.cg_available.set([false; 10]);
+                                let before = title.audio.ui_sound_starts();
+                                edge(true, center);
+                                assert_eq!(title.audio.ui_sound_starts(), before);
+                                edge(false, center);
+                                title.cg_available.set(availability);
+                                let before = title.audio.ui_sound_starts();
+                                edge(true, center);
+                                assert_eq!(title.audio.ui_sound_starts(), before + 1);
+                                edge(false, [0.0, 0.0]);
+                                assert_ne!(
+                                    title.video_player.borrow().get_state(),
+                                    VideoStreamState::Playing
+                                );
+                                mouse.borrow_mut().enqueue(MouseInput::Reset).unwrap();
+                            }
+                            if kind == PanelKind::Music {
+                                let gallery = title.music_gallery.as_ref().unwrap();
+                                let panel = layout.panels.iter().find(|p| p.kind == kind).unwrap();
+                                let position = |name, fraction| {
+                                    let control =
+                                        panel.controls.iter().find(|c| c.name == name).unwrap();
+                                    let rect = control.rect.scaled(
+                                        scale,
+                                        (width - layout.width * scale) * 0.5,
+                                        (height - layout.height * scale) * 0.5,
+                                    );
+                                    [rect.x + rect.width * 0.5, rect.y + rect.height * fraction]
+                                };
+                                let mouse = engine.ui_manager().imgui_context().mouse_input();
+                                let button = |down, position| {
+                                    mouse
+                                        .borrow_mut()
+                                        .enqueue(MouseInput::Button {
+                                            button: imgui::MouseButton::Left,
+                                            down,
+                                            position: Some(position),
+                                        })
+                                        .unwrap();
+                                    engine.update(0.0);
+                                };
+                                let left = position("ListBoxlLeft", 0.08);
+                                let sixth = position("ListBoxlLeft", 0.95);
+                                let right = position("ListBoxlRight", 0.08);
+                                for key in [Key::Down, Key::Up, Key::PageDown] {
+                                    input.borrow().tap(key);
+                                    engine.update(0.0);
+                                    input.borrow().end_frame();
+                                    assert_eq!(gallery.selected_track(), None);
+                                }
+                                mouse
+                                    .borrow_mut()
+                                    .enqueue(MouseInput::Scroll {
+                                        delta: [0.0, -1.0],
+                                        position: Some(left),
+                                    })
+                                    .unwrap();
+                                engine.update(0.0);
+                                button(true, left);
+                                engine.update(0.0);
+                                assert_eq!(gallery.selected_track(), Some(151));
+                                button(false, right);
+                                assert_eq!(gallery.selected_track(), Some(151));
+                                let active_tab = position("Button1", 0.5);
+                                let before_click = title.audio.ui_sound_starts();
+                                button(true, active_tab);
+                                assert_eq!(title.audio.ui_sound_starts(), before_click);
+                                button(false, active_tab);
+                                assert_eq!(title.audio.ui_sound_starts(), before_click);
+                                assert_eq!(gallery.selected_track(), Some(151));
+                                let before_play = title.audio.music_id();
+                                assert_ne!(before_play, Some(151));
+                                for key in [Key::Enter, Key::Space] {
+                                    input.borrow().tap(key);
+                                    engine.update(0.0);
+                                    input.borrow().end_frame();
+                                    assert_eq!(
+                                        title.audio.music_id(),
+                                        before_play,
+                                        "{key:?} must not start a soundtrack preview"
+                                    );
+                                }
+                                input.borrow().tap(Key::GamePadSouth);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert_eq!(title.audio.music_id(), Some(151));
+                                let preview_source = title.audio.music_source_address().unwrap();
+                                let play = position("ButtonPlay", 0.5);
+                                button(true, play);
+                                button(false, play);
+                                assert_eq!(
+                                    title.audio.music_source_address(),
+                                    Some(preview_source),
+                                    "replaying the active preview must not rewind the track",
+                                );
+                                button(true, sixth);
+                                assert_eq!(gallery.selected_track(), Some(156));
+                                button(false, right);
+                                assert_eq!(gallery.selected_track(), Some(156));
+                                button(true, right);
+                                assert_eq!(gallery.selected_track(), Some(157));
+                                button(false, right);
+                                button(true, play);
+                                button(false, play);
+                                input.borrow().tap(Key::GamePadSouth);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert_eq!(title.audio.music_id(), Some(151));
+                                input.borrow().tap(Key::GamePadDPadDown);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert_eq!(gallery.selected_track(), Some(151));
+                                let next_tab = position("Button2", 0.5);
+                                let before_click = title.audio.ui_sound_starts();
+                                button(true, next_tab);
+                                assert_eq!(title.audio.ui_sound_starts(), before_click + 1);
+                                assert_eq!(gallery.selected_tab(), 0);
+                                button(false, next_tab);
+                                assert_eq!(title.audio.ui_sound_starts(), before_click + 1);
+                                assert_eq!(gallery.selected_tab(), 1);
+                                assert_eq!(gallery.selected_track(), None);
+                                input.borrow().tap(Key::GamePadDPadRight);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert_eq!(gallery.selected_tab(), 2);
+                                assert_eq!(gallery.selected_track(), None);
+                                mouse.borrow_mut().enqueue(MouseInput::Reset).unwrap();
+                            }
+                            if kind == PanelKind::History {
+                                let bar = layout
+                                    .panels
+                                    .iter()
+                                    .find(|panel| panel.kind == kind)
+                                    .unwrap()
+                                    .controls
+                                    .iter()
+                                    .find(|control| control.scrollbar.is_some())
+                                    .unwrap();
+                                let scrollbar = bar.scrollbar.unwrap();
+                                let rect = bar.rect.scaled(
+                                    scale,
+                                    (width - layout.width * scale) * 0.5,
+                                    (height - layout.height * scale) * 0.5,
+                                );
+                                let [x, y] = [
+                                    (rect.x + rect.width * 0.5).floor(),
+                                    (rect.y
+                                        + (scrollbar.end_size + scrollbar.thumb_size * 0.5) * scale)
+                                        .floor(),
+                                ];
+                                let mouse = engine.ui_manager().imgui_context().mouse_input();
+                                let button = |down, position| {
+                                    mouse
+                                        .borrow_mut()
+                                        .enqueue(MouseInput::Button {
+                                            button: imgui::MouseButton::Left,
+                                            down,
+                                            position: Some(position),
+                                        })
+                                        .unwrap();
+                                    engine.update(0.0);
+                                };
+                                let move_pointer = |position| {
+                                    mouse
+                                        .borrow_mut()
+                                        .enqueue(MouseInput::Move(position))
+                                        .unwrap();
+                                    engine.update(0.0);
+                                };
+                                let thumb_pixels = || {
+                                    let frame = engine
+                                        .rendering_engine()
+                                        .borrow_mut()
+                                        .capture_last_frame()
+                                        .unwrap();
+                                    let left = rect.x.ceil() as usize;
+                                    let right = (rect.x + rect.width).floor() as usize;
+                                    let top = rect.y + scrollbar.end_size * scale;
+                                    let bottom = top + scrollbar.thumb_size * scale;
+                                    (top.ceil() as usize..bottom.floor() as usize)
+                                        .flat_map(|row| {
+                                            let start = row * frame.width as usize;
+                                            frame.rgba[(start + left) * 4..(start + right) * 4]
+                                                .iter()
+                                                .copied()
+                                        })
+                                        .collect::<Vec<_>>()
+                                };
+                                button(true, [x, y]);
+                                assert!(title.panel_state.borrow().at_start());
+                                let pressed = thumb_pixels();
+                                for (drag_y, row) in [(y + 1.0, 1.0), (y, 0.0)] {
+                                    move_pointer([x, drag_y]);
+                                    assert_eq!(
+                                        title.panel_state.borrow().scroll_offset(),
+                                        row,
+                                        "History rounds fractional drag positions up"
+                                    );
+                                }
+                                let outside = [rect.x - rect.width, y];
+                                move_pointer(outside);
+                                assert!(title.panel_state.borrow().at_start());
+                                let dragging = thumb_pixels();
+                                button(false, outside);
+                                let released = thumb_pixels();
+                                let distinct_pixels = pressed
+                                    .chunks_exact(4)
+                                    .zip(dragging.chunks_exact(4))
+                                    .zip(released.chunks_exact(4))
+                                    .filter(|&((pressed, dragging), released)| {
+                                        pressed == dragging && pressed != released
+                                    })
+                                    .count();
+                                assert!(
+                                    distinct_pixels > pressed.len() / 40,
+                                    "History must retain its pressed thumb artwork outside its hit area"
+                                );
+                                mouse.borrow_mut().enqueue(MouseInput::Reset).unwrap();
+                            }
+                            if matches!(kind, PanelKind::History | PanelKind::Info) {
+                                input.borrow().tap(Key::GamePadDPadDown);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert!(!title.panel_state.borrow().at_start(),
+                                    "{kind:?} must retain Yaobow D-pad scrolling");
+                            }
+                            input.borrow().tap(Key::GamePadEast);
+                            engine.update(0.0);
+                            input.borrow().end_frame();
+                            assert!(title.screen.get() == MenuScreen::Root,
+                                "controller back must close the {kind:?} dialog");
+                            if kind == PanelKind::Music {
+                                assert_eq!(title.audio.music_id(), Some(PREQUEL_TITLE_TRACK));
+                                let theme_source = title.audio.music_source_address().unwrap();
+                                title.activate_action(action, 0);
+                                assert!(title.screen.get() == MenuScreen::Panel(PanelKind::Music));
+                                input.borrow().tap(Key::GamePadEast);
+                                engine.update(0.0);
+                                input.borrow().end_frame();
+                                assert!(title.screen.get() == MenuScreen::Root);
+                                assert_eq!(
+                                    title.audio.music_source_address(),
+                                    Some(theme_source),
+                                    "closing an unused gallery must not rewind the title theme",
+                                );
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -1795,6 +2931,8 @@ mod tests {
                 // Isolate the actual glint contribution from the reflected scenery.
                 let mut params = *original.params();
                 params.uv_scale[1] = 0.0;
+                // Leave headroom for red glints over the bright sunset reflection.
+                params.ambient[0] = 0.6;
                 let with = capture(original.clone().with_params(params));
                 params.tint[..3].fill(0.0);
                 params.emissive[..3].fill(0.0);
@@ -1874,6 +3012,21 @@ mod tests {
                 }
             };
             let dual = capture_water();
+            let world = harbor.inner::<radiance::scene::CoreScene>();
+            let phase = world.water_time().unwrap();
+            world.set_water_time(phase + 20.0);
+            let shifted = capture_water();
+            world.set_water_time(phase);
+            let water_rows = (dual.width * (dual.height * 2 / 3) * 4) as usize;
+            let phase_pixels = dual.rgba[water_rows..]
+                .chunks_exact(4)
+                .zip(shifted.rgba[water_rows..].chunks_exact(4))
+                .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
+                .count();
+            assert!(
+                phase_pixels > (dual.width * dual.height) as usize / 1000,
+                "changing only the water clock must move the harbor waves"
+            );
             profile_water("dual");
             water.set_visible(false);
             harbor.add_entity(fallback[0].clone());
@@ -1898,7 +3051,15 @@ mod tests {
                 "the two-input water path did not change the rendered harbor"
             );
             let sky_end = (dual.width * (dual.height / 4) * 4) as usize;
-            assert_eq!(dual.rgba[..sky_end], single.rgba[..sky_end]);
+            let changed_sky_pixels = dual.rgba[..sky_end]
+                .chunks_exact(4)
+                .zip(single.rgba[..sky_end].chunks_exact(4))
+                .filter(|(dual, single)| dual != single)
+                .count();
+            assert_eq!(
+                changed_sky_pixels, 0,
+                "changing water must not affect the sky"
+            );
             if let Some(directory) = &capture_dir {
                 for (label, frame) in [("dual", dual), ("single", single)] {
                     image::save_buffer(
@@ -1912,6 +3073,26 @@ mod tests {
                 }
             }
             let active = harbor.lighting().clone();
+            if std::env::var_os("PAL5_TITLE_BLOOM").is_some() {
+                assert!(active.bloom.is_some(), "missing authored harbor Glow");
+                let with = capture_water();
+                let mut disabled = active.clone();
+                disabled.bloom = None;
+                harbor.set_lighting(disabled);
+                let without = capture_water();
+                harbor.set_lighting(active.clone());
+                assert_eq!((with.width, with.height), (without.width, without.height));
+                let brightened = with
+                    .rgba
+                    .chunks_exact(4)
+                    .zip(without.rgba.chunks_exact(4))
+                    .filter(|(on, off)| on[0] > off[0].saturating_add(12))
+                    .count();
+                assert!(
+                    brightened > (with.width * with.height) as usize / 8,
+                    "authored Glow did not brighten the harbor: {brightened} red pixels"
+                );
+            }
             if active.light_scatter.is_some() {
                 let mut disabled = active.clone();
                 disabled.light_scatter = None;
@@ -1952,6 +3133,135 @@ mod tests {
                     }
                 }
             }
+            assert!(title.intro_elapsed.get().unwrap() >= title.flash.as_ref().unwrap().menu_ready());
+            for key in [Key::Enter, Key::Space, Key::Right, Key::Down, Key::Left, Key::Up] {
+                input.borrow().tap(key);
+                engine.update(0.0);
+                input.borrow().end_frame();
+                assert!(title.new_game_fade.get().is_none(), "{key:?} started New Game");
+                assert!(matches!(title.screen.get(), MenuScreen::Root), "{key:?} opened a panel");
+                assert!(!title.keyboard_focus.get(), "{key:?} changed menu focus");
+            }
+            let capture = || {
+                engine
+                    .rendering_engine()
+                    .borrow_mut()
+                    .capture_last_frame()
+                    .unwrap()
+            };
+            title.activate_action(MenuAction::CgReplay, 0);
+            engine.update(0.0);
+            let visible_entities = || {
+                radiance::perf::snapshot().into_iter().find_map(|(name, metric)| {
+                    if name == "vulkan.render.visible_entities"
+                        && let radiance::perf::MetricSnapshot::Gauge { last, .. } = metric
+                    {
+                        Some(last)
+                    } else {
+                        None
+                    }
+                })
+            };
+            if radiance::perf::enabled() {
+                assert!(visible_entities().is_some_and(|count| count > 0));
+            }
+            let mut availability = [false; 10];
+            availability[0] = true;
+            title.cg_available.set(availability);
+            let tap = |key| {
+                input.borrow().tap(key);
+                engine.update(0.0);
+                input.borrow().end_frame();
+            };
+            for key in [Key::Up, Key::Left, Key::Down, Key::Right, Key::GamePadSouth] {
+                tap(key);
+                assert_ne!(
+                    title.video_player.borrow().get_state(),
+                    VideoStreamState::Playing,
+                    "{key:?} started a CG without controller navigation or a mouse click"
+                );
+            }
+            tap(Key::GamePadDPadRight);
+            for key in [Key::Enter, Key::Space] {
+                tap(key);
+                assert_ne!(
+                    title.video_player.borrow().get_state(),
+                    VideoStreamState::Playing,
+                    "{key:?} started a controller-focused CG"
+                );
+            }
+            tap(Key::GamePadSouth);
+            assert_eq!(
+                title.video_player.borrow().get_state(),
+                VideoStreamState::Playing
+            );
+            title.video_player.borrow_mut().seek_ms(5000);
+            let decoded = (0..60).any(|_| {
+                engine.update(0.0);
+                if title.movie_texture.borrow().is_some() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                false
+            });
+            assert!(decoded, "the first CG frame did not decode");
+            let world = harbor.inner::<radiance::scene::CoreScene>();
+            let water_time = world.water_time().unwrap();
+            engine.update(1.0 / 60.0);
+            assert!(world.water_time().unwrap() > water_time);
+            if radiance::perf::enabled() {
+                assert_eq!(
+                    visible_entities(),
+                    Some(0),
+                    "CG playback must not submit the hidden harbor"
+                );
+            }
+            let movie = capture();
+            let (width, height) = (movie.width as usize, movie.height as usize);
+            let vertical_bar = height.saturating_sub(width * 9 / 16) / 2;
+            if vertical_bar > 8 {
+                // This shot has warm clouds at the top, where aspect fit leaves a bar.
+                let region = (width / 4..3 * width / 4, vertical_bar / 4..vertical_bar / 2);
+                let area = region.0.len() * region.1.len();
+                let clouds = region
+                    .1
+                    .flat_map(|y| region.0.clone().map(move |x| (y * width + x) * 4))
+                    .filter(|&i| movie.rgba[i] > movie.rgba[i + 2].saturating_add(16))
+                    .count();
+                assert!(
+                    clouds > area / 2,
+                    "CG replay must cover the viewport: {clouds}/{area}"
+                );
+            }
+            input.borrow().tap(Key::Space);
+            engine.update(0.0);
+            input.borrow().end_frame();
+            assert_eq!(
+                title.video_player.borrow().get_state(),
+                VideoStreamState::Playing,
+                "Space must not cancel Prequel CG replay"
+            );
+            input.borrow().tap(Key::Escape);
+            engine.update(0.0);
+            input.borrow().end_frame();
+            assert_ne!(
+                title.video_player.borrow().get_state(),
+                VideoStreamState::Playing,
+                "Escape must cancel Prequel CG replay"
+            );
+            assert!(title.screen.get() == MenuScreen::Panel(PanelKind::CgReplay));
+            assert_eq!(
+                title.audio.music_id(),
+                Some(299),
+                "Escape must restore the gallery and title music on the cancellation frame"
+            );
+            if radiance::perf::enabled() {
+                assert!(visible_entities().is_some_and(|count| count > 0));
+            }
+            input.borrow().tap(Key::GamePadEast);
+            engine.update(0.0);
+            input.borrow().end_frame();
+
             title.activate_action(MenuAction::NewGame, 0);
             engine.update(0.0);
             engine.update(0.5);
@@ -1960,13 +3270,6 @@ mod tests {
                 title.scene_pushed.get(),
                 "the harbor must remain during the fade"
             );
-            let capture = || {
-                engine
-                    .rendering_engine()
-                    .borrow_mut()
-                    .capture_last_frame()
-                    .unwrap()
-            };
             let mid_fade = capture();
             assert!(
                 mid_fade.rgba.chunks_exact(4).any(|pixel| pixel[2] > 45),
@@ -1990,9 +3293,29 @@ mod tests {
                 !title.scene_pushed.get(),
                 "the harbor did not close after the authored wait"
             );
+            let last_harbor_phase = world.water_time().unwrap();
+            engine.update(0.125);
             for _ in 0..4 {
                 engine.update(0.0);
             }
+            let story = manager.director().expect("story successor");
+            assert!(
+                story
+                    .query_interface::<crate::comdef::IPal5StoryDirector>()
+                    .is_some()
+            );
+            assert_eq!(
+                story
+                    .inner::<super::super::Pal5StoryDirector>()
+                    .title_water_time(),
+                last_harbor_phase + 0.125,
+                "story must inherit the harbor phase plus the transition frame"
+            );
+            assert_eq!(
+                manager.scene().unwrap().inner::<CoreScene>().water_time(),
+                None,
+                "the title clock must not override gameplay water"
+            );
             let picker = capture();
             assert!(
                 picker
@@ -2018,18 +3341,18 @@ mod tests {
     fn installed_prequel_story_restart_starts_fresh_harbor_title() {
         use super::super::profile;
         use radiance::application::Application;
-        use radiance::comdef::{IEntityExt, ISceneExt};
+        use radiance::comdef::{IEntityExt, ISceneExt, ISkyboxComponent};
         use radiance::scene::ISceneManagerExt;
 
         let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let test_panic_hook = std::panic::take_hook();
         let app = ComRc::<IApplication>::from_object(Application::new());
+        std::panic::set_hook(test_panic_hook);
         let callback_app = app.clone();
         app.add_engine_ready_callback(Box::new(move || {
             let app = callback_app;
-            let profile_dir = std::env::temp_dir().join(format!(
-                "yaobow-pal5q-ending-test-{}",
-                std::process::id()
-            ));
+            let profile_dir = std::env::temp_dir()
+                .join(format!("yaobow-pal5q-ending-test-{}", std::process::id()));
             std::fs::create_dir(&profile_dir).unwrap();
             profile::TEST_PROFILE_DIR.set(Some(profile_dir.clone()));
 
@@ -2047,6 +3370,13 @@ mod tests {
                 Some(cache.clone()),
             )
             .expect("installed Prequel story");
+            let story_director = story.inner::<super::super::Pal5StoryDirector>();
+            story_director.set_title_water_time(42.0);
+            let context = story_director.context();
+            assert_eq!(
+                context.borrow().snapshot_save_data().play_time_seconds,
+                Some(0.0)
+            );
             let track_ids = [170, 223, 224, 221, 222];
             let music_calls = track_ids
                 .iter()
@@ -2068,6 +3398,10 @@ mod tests {
             assert_eq!(manager.scenes().len(), 2);
 
             engine.update(1.0 / 60.0);
+            assert_eq!(
+                context.borrow().snapshot_save_data().play_time_seconds,
+                Some(1.0 / 60.0),
+            );
             let director = manager.director().expect("title successor");
             assert!(
                 director
@@ -2075,9 +3409,11 @@ mod tests {
                     .is_none()
             );
             let title = director.inner::<Pal5StartMenuDirector>();
+            let returned_water_time = 42.0 + 1.0 / 60.0;
+            assert_eq!(title.title_water_time(), Some(returned_water_time));
             assert!(title.scene_pushed.get());
             assert_eq!(manager.scenes().len(), 1);
-            assert_eq!(profile::game_cycle(GameType::PAL5Q), 2);
+            assert_eq!(profile::game_cycle(GameType::PAL5Q, &root), 2);
             assert!(
                 !manager.scene().unwrap().entities().iter().any(|entity| {
                     let position = entity.transform().borrow().position();
@@ -2087,25 +3423,103 @@ mod tests {
             );
             assert!(title.splash.is_none());
             assert!(title.intro_elapsed.get().is_none());
+            let sky = manager
+                .scene()
+                .unwrap()
+                .entities()
+                .into_iter()
+                .find(|entity| entity.get_component(ISkyboxComponent::uuid()).is_some())
+                .unwrap();
             assert!(Rc::ptr_eq(title.texture_cache.as_ref().unwrap(), &cache));
             let flash = title.flash.as_ref().expect("authored effect 944");
             assert_eq!(flash.scene_reveal(), 0.0);
             assert!(flash.menu_ready() > 0.0);
-            assert!(flash.tracks.iter().all(|track| title
-                .sprites
-                .contains_key(&(track.sprite_id - 1))));
+            assert!(
+                flash
+                    .tracks
+                    .iter()
+                    .all(|track| title.sprites.contains_key(&(track.sprite_id - 1)))
+            );
 
             engine.update(1.0 / 60.0);
             assert_eq!(title.intro_elapsed.get(), Some(0.0));
+            assert_eq!(title.title_water_time(), Some(returned_water_time));
+            assert_eq!(sky.transform().borrow().matrix()[0][2], 0.0);
+            engine.update(1.0 / 60.0);
+            assert_eq!(
+                title.title_water_time(),
+                Some(returned_water_time + 1.0 / 60.0)
+            );
+            let yaw = sky.transform().borrow().matrix()[0][2].asin().to_degrees();
+            assert!((yaw - 0.2 / 60.0).abs() < 1e-6);
             assert_eq!(manager.scenes().len(), 1);
             title.activate_action(MenuAction::Music, 0);
             assert_eq!(
                 title.music_gallery.as_ref().unwrap().unlocked(),
                 track_ids.into_iter().collect()
             );
+
+            let mut save = context.borrow().snapshot_save_data();
+            save.map_id = 7;
+            save.play_time_seconds = Some(3723.75);
+            let load_slot = 1;
+            let fixture = Pal5ScriptContext::save_slot_path(GameType::PAL5Q, load_slot);
+            assert_eq!(fixture.parent(), Some(profile_dir.as_path()));
+            std::fs::write(&fixture, serde_json::to_vec(&save).unwrap()).unwrap();
+
+            let phase_before_load = title.title_water_time().unwrap();
+            title.pending_load_slot.set(Some(load_slot));
+            engine.update(0.125);
+            engine.update(0.25);
+            let loaded_director = manager.director().expect("loaded story");
+            assert!(
+                loaded_director
+                    .query_interface::<crate::comdef::IPal5StoryDirector>()
+                    .is_some()
+            );
+            let loaded_story = loaded_director.inner::<super::super::Pal5StoryDirector>();
+            assert_eq!(
+                loaded_story.title_water_time(),
+                phase_before_load + 0.125 + 0.25
+            );
+            let loaded_context = loaded_story.context();
+            assert_eq!(loaded_context.borrow().snapshot_save_data().map_id, 7);
+            assert_eq!(
+                loaded_context
+                    .borrow()
+                    .snapshot_save_data()
+                    .play_time_seconds,
+                Some(3723.75)
+            );
+            assert_eq!(
+                manager.scene().unwrap().inner::<CoreScene>().water_time(),
+                None,
+                "loading from the harbor must not override gameplay water"
+            );
             engine
                 .ui_manager()
-                .update(1.0 / 60.0, |_| manager.unset_director());
+                .update(0.25, |_| loaded_context.borrow_mut().update(0.25));
+            assert_eq!(
+                loaded_context
+                    .borrow()
+                    .snapshot_save_data()
+                    .play_time_seconds,
+                Some(3724.0)
+            );
+            let path = profile_dir.join("thumbnail-fixture.json");
+            loaded_context.borrow().write_save(&path).unwrap();
+            let saved: Pal5SaveData =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let image = decode_save_thumbnail(saved.thumbnail_png.as_deref().unwrap()).unwrap();
+            let corner = image.get_pixel(0, 0);
+            assert!(image.pixels().any(|pixel| pixel != corner));
+            assert!(image.pixels().all(|pixel| pixel[3] == 255));
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_file(fixture).unwrap();
+            engine.ui_manager().update(0.0, |_| {
+                manager.unset_director();
+                manager.unload_all_scenes();
+            });
             assert!(manager.scenes().is_empty());
             profile::TEST_PROFILE_DIR.set(None);
             std::fs::remove_file(profile_dir.join("game_cycle.json")).unwrap();
@@ -2125,11 +3539,104 @@ mod tests {
         let vfs = create_menu_vfs(&root, game);
         let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
         let mut pixels = HashMap::new();
+        let maps = load_save_map_info(&vfs).unwrap();
+        assert_eq!(maps.display_name(7), Some("猿啼峰"));
+        let portraits = load_save_portraits(&vfs).unwrap();
+        assert_eq!(
+            save_party_portraits(&[1, -1, 16, 512, 2], &portraits),
+            [Some(13308), None, Some(13316), Some(13312)]
+        );
+        for id in portraits.values() {
+            let portrait = sprite_pixels(&vfs, &uvlist, *id, &mut pixels).unwrap();
+            assert!(portrait.pixels().any(|pixel| pixel[3] > 0));
+        }
+        for path in ["/UI/OptionDlg1280.xml", "/UI/OptionDlg1440.xml"] {
+            use encoding::{DecoderTrap, Encoding};
+
+            let bytes = vfs.read_to_end(path).unwrap();
+            let text = encoding::all::GBK
+                .decode(&bytes, DecoderTrap::Strict)
+                .unwrap();
+            let xml = roxmltree::Document::parse(&text).unwrap();
+            for (name, top, width) in [("LabelMapName1", "12", "155"), ("LabelTime1", "39", "150")]
+            {
+                let label = xml
+                    .descendants()
+                    .find(|node| node.has_tag_name(name))
+                    .unwrap();
+                for (key, value) in [
+                    ("Left", "332"),
+                    ("Top", top),
+                    ("Width", width),
+                    ("Height", "26"),
+                    ("CapFontSize", "20"),
+                    ("ALignH", "0"),
+                    ("ALignV", "3"),
+                ] {
+                    assert_eq!(label.attribute(key), Some(value), "{path}: {name} {key}");
+                }
+            }
+            let thumbnail = xml
+                .descendants()
+                .find(|node| node.has_tag_name("LabelScreen1"))
+                .unwrap();
+            for (key, value) in [
+                ("Left", "489"),
+                ("Top", "10"),
+                ("Width", "80"),
+                ("Height", "60"),
+            ] {
+                assert_eq!(thumbnail.attribute(key), Some(value), "{path}: {key}");
+            }
+            for (column, left) in ["67", "129", "191", "253"].into_iter().enumerate() {
+                let tag = format!("LabelCh1{}", column + 1);
+                let portrait = xml
+                    .descendants()
+                    .find(|node| node.has_tag_name(tag.as_str()))
+                    .unwrap();
+                for (key, value) in [
+                    ("Left", left),
+                    ("Top", "7"),
+                    ("Width", "50"),
+                    ("Height", "60"),
+                ] {
+                    assert_eq!(portrait.attribute(key), Some(value), "{path}: {tag} {key}");
+                }
+            }
+        }
+        assert_eq!(available_cg_movies(&vfs, |_| false), [false; 10]);
+        let mut watched = [false; 10];
+        watched[0] = true;
+        watched[9] = true;
+        assert_eq!(
+            available_cg_movies(&vfs, |id| watched[id as usize]),
+            watched
+        );
+        assert_eq!(
+            available_cg_movies(&MiniFs::new(false), |_| true),
+            [false; 10],
+            "an unlock without its movie must not enable a card"
+        );
         for variant in [
             layout::LayoutVariant::Standard,
             layout::LayoutVariant::Widescreen,
         ] {
             let menu = load_game_layout(&vfs, game, variant);
+            for kind in [PanelKind::History, PanelKind::Info] {
+                let text = menu
+                    .panels
+                    .iter()
+                    .find(|panel| panel.kind == kind)
+                    .unwrap()
+                    .controls
+                    .iter()
+                    .find(|control| control.text.is_some())
+                    .unwrap();
+                assert_eq!(
+                    text.text_color,
+                    Some([0.0, 60.0 / 255.0, 128.0 / 255.0, 1.0])
+                );
+            }
             assert_eq!(
                 menu.buttons
                     .iter()
@@ -2184,8 +3691,9 @@ mod tests {
             }
         }
         let logo = FlashTimeline::load(&vfs, game).unwrap();
+        let fresh = PrequelDissolves::default();
         let visible = |time| {
-            logo.sample_prequel(time)
+            logo.sample_prequel(time, &fresh)
                 .into_iter()
                 .map(|(track, _, _)| track.effect_id)
                 .collect::<Vec<_>>()
@@ -2194,18 +3702,43 @@ mod tests {
         assert_eq!(visible(1.0), [27, 271]);
         assert!(!visible(5.99).contains(&278));
         assert!(visible(6.0).contains(&278));
-        let threshold = |time, effect| {
-            logo.sample_prequel(time)
-                .into_iter()
-                .find(|(track, _, _)| track.effect_id == effect)
-                .unwrap()
-                .2
-        };
-        assert_eq!(threshold(1.0, 271), 1.0);
-        assert!((0.79..0.83).contains(&threshold(1.4, 271)));
-        assert_eq!(threshold(2.0, 271), 0.0);
-        assert!(threshold(7.5, 280) > 0.49);
-        assert_eq!(threshold(9.2, 280), 0.0);
+        for (step_ms, samples) in [
+            (
+                10,
+                &[(400, 0.871_372_6), (1120, 0.007_372_553), (1130, 0.)][..],
+            ),
+            (
+                50,
+                &[(400, 0.971_764_7), (2450, 0.039_215_71), (2550, 0.)][..],
+            ),
+        ] {
+            let mut playback = PrequelDissolves::default();
+            let threshold = |elapsed, playback: &PrequelDissolves| {
+                logo.sample_prequel(elapsed, playback)
+                    .into_iter()
+                    .find(|(track, _, _)| track.effect_id == 271 && track.sprite_id == 10771)
+                    .unwrap()
+                    .2
+            };
+            let delta = step_ms as f32 / 1000.;
+            logo.advance_prequel_dissolves(&mut playback, 1., delta);
+            assert_eq!(threshold(1., &playback), 1.);
+            for age_ms in (step_ms..=samples.last().unwrap().0).step_by(step_ms as usize) {
+                let elapsed = 1. + age_ms as f32 / 1000.;
+                logo.advance_prequel_dissolves(&mut playback, elapsed, delta);
+                if let Some((_, expected)) = samples.iter().find(|(age, _)| *age == age_ms) {
+                    let actual = threshold(elapsed, &playback);
+                    if *expected == 0. {
+                        assert_eq!(actual, 0., "{step_ms} ms steps, clip age {age_ms} ms");
+                        continue;
+                    }
+                    assert!(
+                        (actual - expected).abs() < 0.000_001,
+                        "{step_ms} ms steps, clip age {age_ms} ms: {actual} instead of {expected}"
+                    );
+                }
+            }
+        }
         let opening = visible(7.5);
         let matte = opening.iter().rposition(|&id| id == 279).unwrap();
         let lettering = opening.iter().position(|&id| id == 280).unwrap();
@@ -2213,16 +3746,9 @@ mod tests {
         assert_eq!(logo.scene_reveal(), 16.0);
         assert_eq!(logo.menu_ready(), 19.55);
         let fade_end = 20.9;
-        for index in 0..7 {
-            assert_eq!(logo.button_reveal(index, false, 19.45), (0.0, 1.0));
-            let (alpha, scale) = logo.button_reveal(index, false, 20.2);
-            assert!((alpha - 0.5).abs() < 0.001);
-            assert_eq!(scale, 1.0);
-            assert_eq!(logo.button_reveal(index, false, fade_end), (1.0, 1.0));
-        }
         assert!(visible(15.9).contains(&30));
         assert!(!visible(16.0).contains(&27));
-        let settled = logo.sample_prequel(fade_end);
+        let settled = logo.sample_prequel(fade_end, &fresh);
         assert!(settled.iter().any(|(track, _, _)| track.effect_id == 286));
         assert!(!settled.iter().any(|(track, _, _)| track.effect_id == 284));
         assert_eq!(visible(fade_end), [286, 288, 287, 285]);

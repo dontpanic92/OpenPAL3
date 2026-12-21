@@ -30,7 +30,7 @@ float projectedShadowFilter(vec3 uvz, int region, int count, bool wide) {
     return wide ? visible * 0.25 : visible;
 }
 
-float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain) {
+float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain, bool harborGloss) {
     vec3 profile = perFrameUbo.cascadeSplits.xyz;
     if (viewZ >= profile.y) return 1.0;
     int count = int(profile.z);
@@ -57,10 +57,18 @@ float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain) {
             break;
         }
         // Object and grass receivers use the wide filter in both regions.
+        if (harborGloss) uvz.z = clamp(uvz.z, 0.0, 1.0);
         visible = mix(visible, projectedShadowFilter(uvz, region, count, true), blend);
         blend = nextBlend;
         if (++sampled == 2 || blend <= 0.0) break;
     }
-    float fade = clamp((viewZ - profile.x) / (profile.y - profile.x), 0.0, 1.0);
+
+    // Retail harbor gloss fades over the final 200 units at every atlas quality.
+    float fadeStart = harborGloss ? profile.y - 200.0 : profile.x;
+    float fade = clamp((viewZ - fadeStart) / (profile.y - fadeStart), 0.0, 1.0);
     return mix(visible, 1.0, fade);
+}
+
+float projectedSunVisibility(vec3 worldPos, float viewZ, bool terrain) {
+    return projectedSunVisibility(worldPos, viewZ, terrain, false);
 }

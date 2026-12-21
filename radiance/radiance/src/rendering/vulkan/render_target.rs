@@ -5,11 +5,8 @@
 //! swapchain. Registers its color image with `imgui-rs-vulkan-renderer`
 //! so the editor can sample it via `ui.image(...)` inside a tab body.
 //!
-//! Pipelines created against the swapchain's `PipelineManager` are reused
-//! here because the offscreen render pass is *render-pass compatible*
-//! with the swapchain one (same color/depth formats, same subpass
-//! structure — only final layouts differ, which doesn't affect
-//! compatibility per the Vulkan spec).
+//! Offscreen pipelines use this target's render pass and extent, since the
+//! swapchain can have a different color format or scissor.
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -30,14 +27,12 @@ use super::image::Image;
 use super::image_view::ImageView;
 use super::imgui::ImguiRenderer;
 use super::instance::Instance;
+use super::pipeline_manager::PipelineManager;
 use super::render_pass::RenderPass;
 use super::uniform_buffers::{DynamicUniformBufferManager, PerFrameUniformBuffer};
 
-/// Color attachment format used for offscreen targets. Matches what
-/// `Image::new_color_attachment_image` produces and what the swapchain's
-/// `PipelineManager` is configured with (via `swapchain.format.format`),
-/// so render-pass compatibility — and pipeline reuse — is guaranteed.
-const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+/// Color attachment format used for offscreen previews and readback.
+pub(super) const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
 /// Resources that get recreated on every `resize`. Kept in their own
 /// struct so we can swap them out atomically and so `Drop` doesn't need
@@ -47,8 +42,8 @@ const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// script code holding the id stays valid without having to re-fetch
 /// it through the texture cache after every resize.
 struct Attachments {
-    _color_image: Image,
-    _color_view: ImageView,
+    color_image: Image,
+    color_view: ImageView,
     _depth_image: Image,
     _depth_view: ImageView,
     framebuffer: vk::Framebuffer,
@@ -60,7 +55,6 @@ pub struct VulkanRenderTarget {
     allocator: Rc<vk_mem::Allocator>,
     _dub_manager: Arc<DynamicUniformBufferManager>,
     _command_runner: Rc<AdhocCommandRunner>,
-    imgui: Rc<RefCell<ImguiRenderer>>,
     command_pool: vk::CommandPool,
 
     instance: Rc<Instance>,
@@ -70,7 +64,7 @@ pub struct VulkanRenderTarget {
     height: u32,
     clear_color: [f32; 4],
 
-    render_pass: RenderPass,
+    pipelines: PipelineManager,
     attachments: Option<Attachments>,
 
     /// Stable for the target's whole lifetime. Allocated once in `new`
@@ -80,7 +74,7 @@ pub struct VulkanRenderTarget {
     /// `ImguiTextureCache` entry routing that com_id to this id) stay
     /// valid through resizes, and `resize` itself does not need to
     /// reach for the texture cache.
-    imgui_texture_id: TextureId,
+    preview_texture: Option<(Rc<RefCell<ImguiRenderer>>, TextureId)>,
 
     uniform_buffer: Buffer,
     draw_frame: DrawFrame,
@@ -110,7 +104,7 @@ impl VulkanRenderTarget {
         descriptor_manager: Rc<DescriptorManager>,
         dub_manager: Arc<DynamicUniformBufferManager>,
         command_runner: Rc<AdhocCommandRunner>,
-        imgui: Rc<RefCell<ImguiRenderer>>,
+        imgui: Option<Rc<RefCell<ImguiRenderer>>>,
     ) -> Result<Self, Box<dyn Error>> {
         let command_pool = command_runner.command_pool();
         let depth_fmt = probe_depth_format(&instance.vk_instance(), physical_device, &allocator)?;
@@ -139,19 +133,33 @@ impl VulkanRenderTarget {
 
         let w = width.max(1);
         let h = height.max(1);
-        let (attachments, imgui_texture_id) = build_attachments(
+        let attachments = build_attachments(
             &device,
-            &descriptor_manager,
             &allocator,
             &instance.vk_instance(),
             physical_device,
             &render_pass,
-            &imgui,
-            None,
             w,
             h,
         )?;
+        let preview_texture = imgui.map(|imgui| {
+            let set = descriptor_manager
+                .create_image_view_descriptor_set(attachments.color_view.vk_image_view());
+            let id = imgui.borrow_mut().upsert_texture(None, set);
+            (imgui, id)
+        });
         let draw_frame = DrawFrame::new(&allocator, &descriptor_manager, &dub_manager);
+        let pipelines = PipelineManager::with_render_pass(
+            device.clone(),
+            &descriptor_manager,
+            COLOR_FORMAT,
+            depth_fmt,
+            vk::Extent2D {
+                width: w,
+                height: h,
+            },
+            render_pass,
+        );
 
         Ok(Self {
             device,
@@ -159,16 +167,15 @@ impl VulkanRenderTarget {
             allocator,
             _dub_manager: dub_manager,
             _command_runner: command_runner,
-            imgui,
             command_pool,
             instance: Rc::clone(instance),
             physical_device,
             width: w,
             height: h,
             clear_color: [0., 0., 0., 1.],
-            render_pass,
+            pipelines,
             attachments: Some(attachments),
-            imgui_texture_id,
+            preview_texture,
             uniform_buffer,
             draw_frame,
             per_frame_descriptor_set,
@@ -176,10 +183,6 @@ impl VulkanRenderTarget {
             render_finished_semaphore,
             in_flight_fence,
         })
-    }
-
-    pub fn vk_render_pass(&self) -> vk::RenderPass {
-        self.render_pass.vk_render_pass()
     }
 
     pub fn clear_color(&self) -> [f32; 4] {
@@ -191,6 +194,10 @@ impl VulkanRenderTarget {
             .as_ref()
             .map(|a| a.framebuffer)
             .unwrap_or_else(vk::Framebuffer::null)
+    }
+
+    pub(super) fn color_image(&self) -> vk::Image {
+        self.attachments.as_ref().unwrap().color_image.vk_image()
     }
 
     pub fn vk_command_buffer(&self) -> vk::CommandBuffer {
@@ -213,8 +220,8 @@ impl VulkanRenderTarget {
         &mut self.uniform_buffer
     }
 
-    pub(super) fn draw_frame(&self) -> &DrawFrame {
-        &self.draw_frame
+    pub(super) fn draw_resources(&mut self) -> (&mut PipelineManager, &DrawFrame) {
+        (&mut self.pipelines, &self.draw_frame)
     }
 
     pub(super) fn draw_frame_mut(&mut self) -> &mut DrawFrame {
@@ -258,27 +265,35 @@ impl RenderTarget for VulkanRenderTarget {
             self.device.destroy_framebuffer(old.framebuffer);
         }
 
-        let (new_attachments, _new_id) = build_attachments(
+        let new_attachments = build_attachments(
             &self.device,
-            &self.descriptor_manager,
             &self.allocator,
             &self.instance.vk_instance(),
             self.physical_device,
-            &self.render_pass,
-            &self.imgui,
-            Some(self.imgui_texture_id),
+            self.pipelines.render_pass(),
             w,
             h,
         )
         .expect("VulkanRenderTarget: failed to recreate attachments on resize");
+        if let Some((imgui, id)) = &self.preview_texture {
+            let set = self
+                .descriptor_manager
+                .create_image_view_descriptor_set(new_attachments.color_view.vk_image_view());
+            imgui.borrow_mut().upsert_texture(Some(*id), set);
+        }
 
         self.attachments = Some(new_attachments);
         self.width = w;
         self.height = h;
+        self.pipelines.set_extent(self.vk_extent());
     }
 
     fn imgui_texture_id(&self) -> u64 {
-        self.imgui_texture_id.id() as u64
+        self.preview_texture
+            .as_ref()
+            .expect("only preview targets have an ImGui texture")
+            .1
+            .id() as u64
     }
 
     fn as_vulkan_mut(&mut self) -> Option<&mut VulkanRenderTarget> {
@@ -289,10 +304,9 @@ impl RenderTarget for VulkanRenderTarget {
 impl Drop for VulkanRenderTarget {
     fn drop(&mut self) {
         self.device.wait_idle();
-        // Now we DO release the texture id, since this target owns it.
-        self.imgui
-            .borrow_mut()
-            .remove_texture(Some(self.imgui_texture_id));
+        if let Some((imgui, id)) = &self.preview_texture {
+            imgui.borrow_mut().remove_texture(Some(*id));
+        }
         if let Some(old) = self.attachments.take() {
             self.device.destroy_framebuffer(old.framebuffer);
         }
@@ -328,17 +342,22 @@ fn probe_depth_format(
 #[allow(clippy::too_many_arguments)]
 fn build_attachments(
     device: &Rc<Device>,
-    descriptor_manager: &Rc<DescriptorManager>,
     allocator: &Rc<vk_mem::Allocator>,
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     render_pass: &RenderPass,
-    imgui: &Rc<RefCell<ImguiRenderer>>,
-    existing_texture_id: Option<TextureId>,
     width: u32,
     height: u32,
-) -> Result<(Attachments, TextureId), Box<dyn Error>> {
-    let color_image = Image::new_color_attachment_image(allocator, width, height)?;
+) -> Result<Attachments, Box<dyn Error>> {
+    let color_image = Image::new_color_attachment_image_with(
+        allocator,
+        width,
+        height,
+        COLOR_FORMAT,
+        vk::ImageUsageFlags::COLOR_ATTACHMENT
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_SRC,
+    )?;
     let color_view = ImageView::new_color_image_view(
         device.clone(),
         color_image.vk_image(),
@@ -361,25 +380,11 @@ fn build_attachments(
         .height(height);
     let framebuffer = device.create_framebuffer(&create_info)?;
 
-    let descriptor_set =
-        descriptor_manager.create_image_view_descriptor_set(color_view.vk_image_view());
-    // When `existing_texture_id` is `Some(id)`, `upsert_texture` swaps
-    // the descriptor bound to that id and frees the old one — keeping
-    // the id stable across resizes (critical: the texture cache, which
-    // is held in `borrow_mut()` for the whole imgui frame, must not be
-    // re-bound from within a script-triggered `resize`).
-    let texture_id = imgui
-        .borrow_mut()
-        .upsert_texture(existing_texture_id, descriptor_set);
-
-    Ok((
-        Attachments {
-            _color_image: color_image,
-            _color_view: color_view,
-            _depth_image: depth_image,
-            _depth_view: depth_view,
-            framebuffer,
-        },
-        texture_id,
-    ))
+    Ok(Attachments {
+        color_image,
+        color_view,
+        _depth_image: depth_image,
+        _depth_view: depth_view,
+        framebuffer,
+    })
 }

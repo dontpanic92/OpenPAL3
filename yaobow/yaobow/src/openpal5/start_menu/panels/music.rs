@@ -11,7 +11,10 @@ const TABS: [(u32, u32, usize); 5] = [
     (113, 213, 8),
     (221, 321, 4),
 ];
-const ROWS_PER_COLUMN: usize = 6;
+const TRACKS_PER_COLUMN: usize = 6;
+const VISIBLE_ROWS: usize = 5;
+const ROW_PITCH: f32 = 46.25;
+pub(super) const LIST_BACKING: u32 = 2801;
 
 #[derive(Default)]
 struct State {
@@ -19,6 +22,50 @@ struct State {
     selected: Option<u32>,
     pressed: Option<Target>,
     unlocked: BTreeSet<u32>,
+    playable: BTreeSet<u32>,
+    first_rows: [usize; 2],
+}
+
+impl State {
+    fn select_tab(&mut self, tab: usize) {
+        self.tab = tab;
+        self.selected = None;
+        self.first_rows = [0; 2];
+    }
+
+    fn visible_tracks(&self, column: usize) -> std::ops::Range<usize> {
+        let start = column * TRACKS_PER_COLUMN + self.first_rows[column];
+        start
+            ..(start + VISIBLE_ROWS)
+                .min(self.column_end(column))
+                .max(start)
+    }
+
+    fn track_at(
+        &self,
+        column: usize,
+        rect: Rect,
+        row_height: f32,
+        pointer: &Pointer,
+    ) -> Option<usize> {
+        if !pointer.over(rect) {
+            return None;
+        }
+        let row = ((pointer.y - rect.y) / row_height) as usize;
+        let index = column * TRACKS_PER_COLUMN + self.first_rows[column] + row;
+        (index < self.column_end(column)).then_some(index)
+    }
+
+    fn column_end(&self, column: usize) -> usize {
+        TABS[self.tab].2.min((column + 1) * TRACKS_PER_COLUMN)
+    }
+
+    fn reveal_track(&mut self, index: usize) {
+        let column = index / TRACKS_PER_COLUMN;
+        let row = index % TRACKS_PER_COLUMN;
+        let first = &mut self.first_rows[column];
+        *first = (*first).clamp((row + 1).saturating_sub(VISIBLE_ROWS), row);
+    }
 }
 
 pub(in crate::openpal5::start_menu) struct MusicGallery {
@@ -51,9 +98,20 @@ impl MusicGallery {
         }
     }
 
-    pub(in crate::openpal5::start_menu) fn open(&self) {
+    pub(super) fn system_label(&self, id: u32) -> Option<&str> {
+        self.labels.get(&id).map(String::as_str)
+    }
+
+    pub(in crate::openpal5::start_menu) fn open(&self, audio: &audio::MenuAudio) {
+        let unlocked = profile::unlocked_soundtrack();
+        let playable = unlocked
+            .iter()
+            .copied()
+            .filter(|&id| audio.has_music(id))
+            .collect();
         *self.state.borrow_mut() = State {
-            unlocked: profile::unlocked_soundtrack(),
+            unlocked,
+            playable,
             ..State::default()
         };
     }
@@ -61,6 +119,16 @@ impl MusicGallery {
     #[cfg(all(test, windows))]
     pub(in crate::openpal5::start_menu) fn unlocked(&self) -> BTreeSet<u32> {
         self.state.borrow().unlocked.clone()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::openpal5::start_menu) fn selected_tab(&self) -> usize {
+        self.state.borrow().tab
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::openpal5::start_menu) fn selected_track(&self) -> Option<u32> {
+        self.state.borrow().selected
     }
 
     pub(in crate::openpal5::start_menu) fn render(
@@ -75,23 +143,23 @@ impl MusicGallery {
         let mut pointer = Pointer::new(ui, state.pressed);
         let input = menu.input.borrow();
         let key = |k| input.get_key_state(k).pressed();
-        let back = key(Key::Escape) || key(Key::GamePadEast);
-        let confirm = key(Key::Enter) || key(Key::Space) || key(Key::GamePadSouth);
-        let next = key(Key::Down) || key(Key::GamePadDPadDown);
-        let previous = key(Key::Up) || key(Key::GamePadDPadUp);
-        let right = key(Key::Right) || key(Key::GamePadDPadRight);
-        let left = key(Key::Left) || key(Key::GamePadDPadLeft);
+        let back = key(Key::GamePadEast);
+        let confirm = key(Key::GamePadSouth);
+        let next = key(Key::GamePadDPadDown);
+        let previous = key(Key::GamePadDPadUp);
+        let right = key(Key::GamePadDPadRight);
+        let left = key(Key::GamePadDPadLeft);
         drop(input);
 
         if left || right {
-            state.tab = (state.tab as isize + if right { 1 } else { -1 })
+            let tab = (state.tab as isize + if right { 1 } else { -1 })
                 .rem_euclid(TABS.len() as isize) as usize;
-            state.selected = None;
+            state.select_tab(tab);
         }
         let (first, first_label, count) = TABS[state.tab];
         if next || previous {
             let tracks = (first..first + count as u32)
-                .filter(|id| state.unlocked.contains(id) && menu.audio.has_music(*id))
+                .filter(|id| state.playable.contains(id))
                 .collect::<Vec<_>>();
             if !tracks.is_empty() {
                 let position = tracks.iter().position(|&id| Some(id) == state.selected);
@@ -102,8 +170,28 @@ impl MusicGallery {
                     (None, false) => tracks.len() - 1,
                 };
                 state.selected = Some(tracks[index]);
+                state.reveal_track((tracks[index] - first) as usize);
             }
         }
+
+        let height = ROW_PITCH * scale;
+        for control in panel.controls.iter().filter(|control| control.visible) {
+            let Some(style) = control.music_row else {
+                continue;
+            };
+            let column = usize::from(control.name == "ListBoxlRight");
+            let rect = fit(control.rect);
+            if pointer.clicked
+                && let Some(index) = state.track_at(column, rect, height, &pointer)
+            {
+                state.selected = Some(first + index as u32);
+                pointer.clicked = false;
+                if style.sound != 0 {
+                    menu.audio.play_sound(style.sound);
+                }
+            }
+        }
+        let playable_selection = state.selected.filter(|id| state.playable.contains(id));
 
         menu.draw_sprite_id(ui, panel.picture, fit(panel.rect));
         if let Some(background) = panel
@@ -114,46 +202,87 @@ impl MusicGallery {
         {
             menu.draw_sprite_id(ui, pictures.normal, fit(background.rect));
         }
+        let backing = fit(Rect {
+            x: panel.rect.x + 19.0,
+            y: panel.rect.y + 39.0,
+            width: 754.0,
+            height: 300.0,
+        });
+        menu.draw_sprite_id(ui, LIST_BACKING, backing);
+        for (index, [r, g, b]) in [[122, 123, 140], [105, 105, 124], [68, 72, 74]]
+            .into_iter()
+            .enumerate()
+        {
+            let x = backing.x + backing.width * 0.5 + (index as f32 - 1.5) * 1.25 * scale;
+            ui.fill_rect(
+                x,
+                backing.y + 9.0 * scale,
+                x + 1.25 * scale,
+                backing.y + backing.height - 9.0 * scale,
+                r as f32 / 255.0,
+                g as f32 / 255.0,
+                b as f32 / 255.0,
+                1.0,
+            );
+        }
         for control in panel.controls.iter().filter(|control| control.visible) {
             let rect = fit(control.rect);
             let target = match control.name.as_str() {
                 "Planeditu" => continue,
                 "ListBoxlLeft" | "ListBoxlRight" => {
-                    let start = if control.name == "ListBoxlLeft" {
-                        0
-                    } else {
-                        ROWS_PER_COLUMN
+                    let Some(style) = control.music_row else {
+                        continue;
                     };
-                    let height = rect.height / ROWS_PER_COLUMN as f32;
-                    for index in start..count.min(start + ROWS_PER_COLUMN) {
+                    let column = usize::from(control.name == "ListBoxlRight");
+                    let hovered = state.track_at(column, rect, height, &pointer);
+                    for (row_index, index) in state.visible_tracks(column).enumerate() {
                         let id = first + index as u32;
-                        let playable = state.unlocked.contains(&id) && menu.audio.has_music(id);
+                        let unlocked = state.unlocked.contains(&id);
                         let row = Rect {
-                            y: rect.y + height * (index - start) as f32,
+                            y: rect.y + height * row_index as f32,
                             height,
                             ..rect
                         };
-                        let hovered = pointer.button(row, Target::MusicTrack(id), playable, 1201);
-                        let label_id = if playable {
+                        let highlighted = hovered == Some(index) || state.selected == Some(id);
+                        if highlighted {
+                            menu.draw_sprite_id(
+                                ui,
+                                style.highlight,
+                                Rect {
+                                    y: row.y + 2.0 * scale,
+                                    height: row.height - 8.0 * scale,
+                                    ..row
+                                },
+                            );
+                        }
+                        let label_id = if unlocked {
                             first_label + index as u32
                         } else {
                             70
                         };
                         let fallback = id.to_string();
-                        let fallback = if playable {
+                        let fallback = if unlocked {
                             fallback.as_str()
                         } else {
                             "（未开启）"
                         };
                         let text = self.labels.get(&label_id).map_or(fallback, String::as_str);
                         menu.draw_panel_text(
-                            row,
+                            Rect {
+                                x: row.x + 12.0 * scale,
+                                y: row.y + 18.0 * scale,
+                                width: row.width - 12.0 * scale,
+                                height: row.height - 18.0 * scale,
+                            },
                             text,
                             control.text_size * scale,
                             false,
                             0.0,
-                            (hovered || state.selected == Some(id))
-                                .then_some([0.0, 0.36, 0.65, 1.0]),
+                            Some(if highlighted {
+                                style.hover_color
+                            } else {
+                                style.color
+                            }),
                         );
                     }
                     continue;
@@ -167,17 +296,14 @@ impl MusicGallery {
                     .filter(|&index| index < TABS.len())
                     .map(Target::MusicPage),
             };
-            let enabled =
-                control.enabled && (target != Some(Target::MusicPlay) || state.selected.is_some());
+            let enabled = control.enabled
+                && target != Some(Target::MusicPage(state.tab))
+                && (target != Some(Target::MusicPlay) || playable_selection.is_some());
             let id = control.pictures.map(|pictures| {
                 if let Some(target) = target {
-                    let hovered = pointer.button(rect, target, enabled, control.down_sound);
-                    pointer.picture(
-                        pictures,
-                        enabled,
-                        hovered || target == Target::MusicPage(state.tab),
-                        target,
-                    )
+                    let hovered =
+                        menu.panel_button(&mut pointer, rect, target, enabled, control.down_sound);
+                    pointer.picture(pictures, enabled, hovered, target)
                 } else {
                     pictures.normal
                 }
@@ -200,21 +326,41 @@ impl MusicGallery {
             }
             match target {
                 Target::Close => {
-                    menu.audio.play_music(menu.theme_music());
+                    menu.audio.play_music_if_changed(menu.theme_music());
                     menu.screen.set(MenuScreen::Root);
                 }
-                Target::MusicPage(tab) => {
-                    state.tab = tab;
-                    state.selected = None;
-                }
-                Target::MusicTrack(id) => state.selected = Some(id),
+                Target::MusicPage(tab) => state.select_tab(tab),
                 Target::MusicPlay => {
-                    if let Some(id) = state.selected {
-                        menu.audio.play_music(id);
+                    if let Some(id) = playable_selection {
+                        menu.audio.play_music_if_changed(id);
                     }
                 }
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_row_viewports_preserve_the_six_track_column_split() {
+        let mut state = State::default();
+        for (tab, bounds) in [[5, 11], [5, 8], [5, 11], [5, 8], [4, 6]]
+            .into_iter()
+            .enumerate()
+        {
+            state.select_tab(tab);
+            assert_eq!(state.visible_tracks(0), 0..bounds[0]);
+            assert_eq!(state.visible_tracks(1), 6..bounds[1]);
+        }
+        state.select_tab(0);
+        state.reveal_track(11);
+        assert_eq!(state.visible_tracks(0), 0..5);
+        assert_eq!(state.visible_tracks(1), 7..12);
+        state.reveal_track(6);
+        assert_eq!(state.visible_tracks(1), 6..11);
     }
 }

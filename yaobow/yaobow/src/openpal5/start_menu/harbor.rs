@@ -98,7 +98,7 @@ const DOCK_MODEL: &str = "/Model/BuildingP5W/jianzhu/jz_mingzhou_matou.dff";
 const DOCK_RAY_START: f32 = 200.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShipPhase {
+pub(super) enum ShipPhase {
     Docked,
     Sailing,
 }
@@ -119,31 +119,63 @@ impl ShipPhase {
     }
 }
 
-struct ShipTimer {
-    phase: ShipPhase,
-    remaining: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HarborTimerEvent {
+    Wave,
+    Ship(ShipPhase),
 }
 
-impl ShipTimer {
-    fn new() -> Self {
-        Self {
-            phase: ShipPhase::Docked,
-            remaining: ShipPhase::Docked.delay(),
-        }
+struct HarborTimer {
+    event: HarborTimerEvent,
+    elapsed: f32,
+}
+
+impl HarborTimer {
+    fn new(event: HarborTimerEvent) -> Self {
+        Self { event, elapsed: 0. }
     }
 
-    fn update(&mut self, dt: f32) -> Option<ShipPhase> {
-        self.remaining -= dt.max(0.);
-        if self.remaining > 0. {
-            return None;
-        }
-        self.phase = match self.phase {
-            ShipPhase::Docked => ShipPhase::Sailing,
-            ShipPhase::Sailing => ShipPhase::Docked,
+    fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed += dt;
+        let delay = match self.event {
+            HarborTimerEvent::Wave => 1.,
+            HarborTimerEvent::Ship(phase) => phase.delay(),
         };
-        // The script re-arms a one-shot timer after the queued flag write.
-        self.remaining = self.phase.delay();
-        Some(self.phase)
+        self.elapsed >= delay
+    }
+
+    fn rearm(&mut self) -> HarborTimerEvent {
+        self.elapsed = 0.;
+        self.event = match self.event {
+            HarborTimerEvent::Ship(ShipPhase::Docked) => HarborTimerEvent::Ship(ShipPhase::Sailing),
+            HarborTimerEvent::Ship(ShipPhase::Sailing) => HarborTimerEvent::Ship(ShipPhase::Docked),
+            HarborTimerEvent::Wave => HarborTimerEvent::Wave,
+        };
+        self.event
+    }
+}
+
+pub(super) struct HarborTimers([HarborTimer; 2]);
+
+impl HarborTimers {
+    pub(super) fn new() -> Self {
+        Self([
+            HarborTimer::new(HarborTimerEvent::Wave),
+            HarborTimer::new(HarborTimerEvent::Ship(ShipPhase::Docked)),
+        ])
+    }
+
+    pub(super) fn update(&mut self, dt: f32) -> Option<HarborTimerEvent> {
+        // The native scan ends at the first expiry; its callback re-arms at the tail.
+        let index = self
+            .0
+            .iter_mut()
+            .position(|timer| timer.advance(dt.max(0.)))?;
+        let event = self.0[index].rearm();
+        if index == 0 {
+            self.0.swap(0, 1);
+        }
+        Some(event)
     }
 }
 
@@ -151,7 +183,7 @@ struct HarborShip {
     armature: ComRc<IArmatureComponent>,
     docked: Vec<Vec<AnimKeyFrame>>,
     sailing: Vec<Vec<AnimKeyFrame>>,
-    timer: ShipTimer,
+    phase: ShipPhase,
     effects: Option<ship_effects::ShipEffects>,
 }
 
@@ -172,13 +204,14 @@ impl HarborShip {
             armature: actor_armature(entity).context("ship model has no armature")?,
             docked: clip(ShipPhase::Docked)?,
             sailing: clip(ShipPhase::Sailing)?,
-            timer: ShipTimer::new(),
+            phase: ShipPhase::Docked,
             effects: None,
         })
     }
 
-    fn update(&mut self, dt: f32) {
-        if let Some(phase) = self.timer.update(dt) {
+    fn update(&mut self, dt: f32, switch_to: Option<ShipPhase>) {
+        if let Some(phase) = switch_to {
+            self.phase = phase;
             let clip = match phase {
                 ShipPhase::Docked => &self.docked,
                 ShipPhase::Sailing => &self.sailing,
@@ -192,7 +225,7 @@ impl HarborShip {
                 phase.animation()
             );
         } else if let Some(effects) = &mut self.effects {
-            effects.update(self.timer.phase, dt);
+            effects.update(self.phase, dt);
         }
     }
 }
@@ -222,10 +255,10 @@ pub(super) struct HarborActors {
 }
 
 impl HarborActors {
-    pub(super) fn update(&mut self, dt: f32) {
+    pub(super) fn update(&mut self, dt: f32, ship_phase: Option<ShipPhase>) {
         self.head_turns.retain_mut(|turn| !turn.update(dt));
         if let Some(ship) = &mut self.ship {
-            ship.update(dt);
+            ship.update(dt, ship_phase);
         }
         if let Some(patrol) = &mut self.patrol
             && let Err(error) = patrol.update(dt)
@@ -329,12 +362,6 @@ fn load_actor(
     let (model_id, scale) = loader
         .npc_model(placement.npc)
         .context("missing NPC model")?;
-    let path = loader
-        .index
-        .get(&(model_id as u32))
-        .with_context(|| format!("missing role model {model_id}"))?
-        .file_path
-        .to_string();
     let [x, z] = placement.xz;
     let y = placement
         .height
@@ -342,9 +369,15 @@ fn load_actor(
         .with_context(|| format!("no dock surface at {x}, {z}"))?;
     let is_ship = placement.npc == SHIPS[0].npc;
     let entity = if is_ship {
+        let path = loader
+            .index
+            .get(&(model_id as u32))
+            .with_context(|| format!("missing role model {model_id}"))?
+            .file_path
+            .to_string();
         loader.load_model(&path)?
     } else {
-        loader.load_harbor_pedestrian(&path)?
+        loader.load_harbor_pedestrian(model_id as u32)?
     };
     {
         let transform = entity.transform();
@@ -360,7 +393,9 @@ fn load_actor(
     let animation_id = placement.animation.unwrap_or(200);
     if let Some(animation) = load_animation(loader, model_id, animation_id)? {
         let armature = actor_armature(&entity)
-            .with_context(|| format!("no armature for animation {animation_id} ({path})"))?;
+            .with_context(|| {
+                format!("no armature for animation {animation_id} on model {model_id}")
+            })?;
         // The ship's role record repeats clip 0 indefinitely, but plays clip 1 once.
         let looping = placement.animation.is_none()
             || (is_ship && animation_id == ShipPhase::Docked.animation());
@@ -421,20 +456,45 @@ mod tests {
 
     #[test]
     fn ship_departs_after_eighteen_seconds_then_returns_after_168() {
-        let mut timer = ShipTimer::new();
-        assert_eq!(timer.update(17.75), None);
-        assert_eq!(timer.update(0.25), Some(ShipPhase::Sailing));
-        assert_eq!(timer.update(167.75), None);
-        assert_eq!(timer.update(0.25), Some(ShipPhase::Docked));
-        assert_eq!(timer.update(18.), Some(ShipPhase::Sailing));
+        use HarborTimerEvent::{Ship, Wave};
+        let mut timers = HarborTimers::new();
+        assert_eq!(timers.update(1.), Some(Wave));
+        assert_eq!(timers.update(17.75), Some(Wave));
+        assert_eq!(timers.update(0.25), Some(Ship(ShipPhase::Sailing)));
+        assert_eq!(timers.update(1.), Some(Wave));
+        assert_eq!(timers.update(167.75), Some(Wave));
+        assert_eq!(timers.update(0.25), Some(Ship(ShipPhase::Docked)));
     }
 
     #[test]
-    fn ship_timer_rearms_once_instead_of_catching_up_through_callbacks() {
-        let mut timer = ShipTimer::new();
-        assert_eq!(timer.update(190.), Some(ShipPhase::Sailing));
-        assert_eq!(timer.update(0.), None);
-        assert_eq!(timer.update(168.), Some(ShipPhase::Docked));
+    fn ship_timer_expires_on_the_retail_elapsed_time_boundary() {
+        let mut timer = HarborTimer::new(HarborTimerEvent::Ship(ShipPhase::Docked));
+        for _ in 0..1635 {
+            assert!(!timer.advance(0.011));
+        }
+        assert!(timer.advance(0.015_245_438));
+    }
+
+    #[test]
+    fn wave_timer_expires_on_the_retail_elapsed_time_boundary() {
+        let mut timers = HarborTimers::new();
+        for _ in 0..98 {
+            assert_eq!(timers.update(0.01), None);
+        }
+        assert_eq!(timers.update(0.020_000_637), Some(HarborTimerEvent::Wave));
+    }
+
+    #[test]
+    fn first_expiry_skips_later_timers_and_rearms_at_the_tail() {
+        use HarborTimerEvent::{Ship, Wave};
+        let mut timers = HarborTimers::new();
+        assert_eq!(timers.update(190.), Some(Wave));
+        assert_eq!(timers.update(0.), None);
+        assert_eq!(timers.update(190.), Some(Ship(ShipPhase::Sailing)));
+        assert_eq!(timers.update(0.), None);
+        assert_eq!(timers.update(190.), Some(Wave));
+        assert_eq!(timers.update(0.), None);
+        assert_eq!(timers.update(190.), Some(Ship(ShipPhase::Docked)));
     }
 
     #[cfg(windows)]
@@ -470,11 +530,20 @@ mod tests {
                 let armature = armature.inner::<ArmatureComponent>();
                 assert!((armature.animation_length() - 3.333).abs() < 0.001);
                 assert!(armature.animation_looping());
-                ship.update(18.);
-                assert!((armature.animation_length() - 156.2).abs() < 0.001);
-                assert_eq!(armature.animation_tick(), 0.);
-                assert!(!armature.animation_looping());
-                ship.update(168.);
+                let mut timers = HarborTimers::new();
+                for (delay, expected) in [(18., ShipPhase::Sailing), (168., ShipPhase::Docked)] {
+                    assert_eq!(timers.update(1.), Some(HarborTimerEvent::Wave));
+                    let Some(HarborTimerEvent::Ship(phase)) = timers.update(delay) else {
+                        panic!("expected the ship phase callback");
+                    };
+                    assert_eq!(phase, expected);
+                    ship.update(delay, Some(phase));
+                    if phase == ShipPhase::Sailing {
+                        assert!((armature.animation_length() - 156.2).abs() < 0.001);
+                        assert_eq!(armature.animation_tick(), 0.);
+                        assert!(!armature.animation_looping());
+                    }
+                }
                 assert!((armature.animation_length() - 3.333).abs() < 0.001);
                 assert!(armature.animation_looping());
             }
@@ -552,15 +621,25 @@ mod tests {
                 [p.x, p.z] == worker_xz
             })
             .expect("staged dock worker");
-        let mut farthest_x = f32::MIN;
-        let mut smallest_z = f32::MAX;
+        let dwell_points = [[7555., 3359.], [7384., 3359.]];
+        let mut dwell_frames = [0; 2];
+        let mut longest_dwell = [0; 2];
+        let mut reached_north_end = false;
         let mut eastbound_crossings = 0;
         let mut was_west = true;
         for _ in 0..500 {
-            harbor.update(0.1);
+            harbor.update(0.109, None);
             let position = worker.transform().borrow().position();
-            farthest_x = farthest_x.max(position.x);
-            smallest_z = smallest_z.min(position.z);
+            let xz = [position.x, position.z];
+            reached_north_end |= xz == [7555., 3247.];
+            for (index, point) in dwell_points.iter().enumerate() {
+                if xz == *point {
+                    dwell_frames[index] += 1;
+                    longest_dwell[index] = longest_dwell[index].max(dwell_frames[index]);
+                } else {
+                    dwell_frames[index] = 0;
+                }
+            }
             assert!((120.0..200.0).contains(&position.y), "{position:?}");
             if position.x < 7400. {
                 was_west = true;
@@ -570,7 +649,15 @@ mod tests {
             }
             assert!(harbor.patrol.is_some(), "dock worker stopped patrolling");
         }
-        assert!(farthest_x >= 7554. && smallest_z <= 3248.);
+        assert!(
+            reached_north_end,
+            "the zero-dwell waypoint must snap exactly"
+        );
+        assert_eq!(
+            longest_dwell,
+            [20, 20],
+            "each authored dwell must keep the worker on the exact waypoint"
+        );
         assert!(eastbound_crossings >= 2);
     }
 }

@@ -12,9 +12,6 @@ const STARTUP_EFFECT: u32 = 37;
 const STARTUP_HANDOFF_SEC: f32 = 20.6;
 const PREQUEL_STARTUP_COMPOSITE: u32 = 976;
 const TITLE_EFFECTS: &[u32] = &[20, 21, 22, 23, 25, 27, 28, 29, 30, 31, 32];
-const PREQUEL_MENU_READY_SEC: f32 = 3.55;
-const PREQUEL_BUTTON_FADE_START_SEC: f32 = 3.50;
-const PREQUEL_BUTTON_FADE_END_SEC: f32 = 4.90;
 pub const DISSOLVE_LEVELS: usize = 16;
 
 // Relative title-event times observed in the original, rounded to its update ticks.
@@ -66,6 +63,41 @@ struct PrequelEffects {
     reveal: f32,
     opening: Vec<(f32, u32)>,
     harbor: Vec<(f32, u32)>,
+    button_open: f32,
+}
+
+#[derive(Default)]
+pub(super) struct PrequelDissolves {
+    harbor: bool,
+    cues: Vec<Option<DissolveCue>>,
+}
+
+struct DissolveCue {
+    age_ms: u32,
+    thresholds: Vec<f32>,
+    active: bool,
+}
+
+struct PrequelComposite {
+    duration: f32,
+    flashes: Vec<(f32, u32)>,
+    button_open: Option<f32>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct PrequelButtonFade(u8);
+
+impl PrequelButtonFade {
+    const LIMIT: u8 = 254;
+
+    pub(super) fn advance(self, delta_sec: f32) -> Self {
+        let increment = (delta_sec * f32::from(Self::LIMIT)).max(1.0) as u8;
+        Self(self.0.saturating_add(increment).min(Self::LIMIT))
+    }
+
+    pub(super) fn alpha(self) -> f32 {
+        f32::from(self.0) / 255.0
+    }
 }
 
 pub struct StartupSplash {
@@ -146,18 +178,23 @@ impl FlashTimeline {
             let (reveal, opening) = if harbor_return {
                 (0.0, Vec::new())
             } else {
-                Self::prequel_effect(&table, 943)?
+                let effect = Self::prequel_effect(&table, 943)?;
+                (effect.duration, effect.flashes)
             };
-            let (_, harbor) = Self::prequel_effect(&table, 944)?;
+            let harbor = Self::prequel_effect(&table, 944)?;
+            let button_open = harbor.button_open.ok_or_else(|| {
+                anyhow::anyhow!("Prequel harbor effect 944 has no title-open cue")
+            })?;
             log::debug!(
-                "PAL5Q title effects: 943 has {} flash cues, harbor 944 starts at {reveal:.2}s with {} cues",
+                "PAL5Q title effects: 943 has {} flash cues, harbor 944 starts at {reveal:.2}s with {} flash cues and opens the title row after {button_open:.2}s",
                 opening.len(),
-                harbor.len(),
+                harbor.flashes.len(),
             );
             Some(PrequelEffects {
                 reveal,
                 opening,
-                harbor,
+                harbor: harbor.flashes,
+                button_open,
             })
         } else {
             None
@@ -208,30 +245,88 @@ impl FlashTimeline {
 
     pub fn menu_ready(&self) -> f32 {
         self.prequel.as_ref().map_or(MENU_READY_SEC, |prequel| {
-            prequel.reveal + PREQUEL_MENU_READY_SEC
+            prequel.reveal + prequel.button_open
         })
     }
 
-    pub fn sample_prequel(&self, elapsed: f32) -> Vec<(&FlashTrack, FlashFrame, f32)> {
-        let Some(prequel) = &self.prequel else {
+    fn prequel_cues(&self, elapsed: f32) -> Option<(bool, &[(f32, u32)], f32)> {
+        let prequel = self.prequel.as_ref()?;
+        Some(if elapsed < prequel.reveal {
+            (false, &prequel.opening, elapsed)
+        } else {
+            (true, &prequel.harbor, elapsed - prequel.reveal)
+        })
+    }
+
+    fn effect_tracks(&self, id: u32) -> impl Iterator<Item = &FlashTrack> {
+        self.tracks
+            .iter()
+            .rev()
+            .filter(move |track| track.effect_id == id)
+    }
+
+    pub(super) fn advance_prequel_dissolves(
+        &self,
+        state: &mut PrequelDissolves,
+        elapsed: f32,
+        delta_sec: f32,
+    ) {
+        let Some((harbor, events, time)) = self.prequel_cues(elapsed) else {
+            return;
+        };
+        if state.harbor != harbor {
+            state.cues.clear();
+            state.harbor = harbor;
+        }
+        state.cues.resize_with(events.len(), || None);
+        for (&(start, id), cue) in events.iter().zip(&mut state.cues) {
+            if time < start {
+                continue;
+            }
+            if let Some(cue) = cue {
+                if !cue.active {
+                    continue;
+                }
+                // Retail advances the integer clip age before subtracting it
+                // from each live threshold, even if the frame delta is zero.
+                cue.age_ms = (cue.age_ms as f32 + delta_sec.max(0.) * 1000.) as u32;
+                let step = cue.age_ms as f32 * 0.0001;
+                cue.active = false;
+                for (threshold, track) in cue.thresholds.iter_mut().zip(self.effect_tracks(id)) {
+                    if (track.cutout || track.mask_id.is_some()) && track.dissolve_rate > 0. {
+                        *threshold = (*threshold - step * track.dissolve_rate).max(0.);
+                        cue.active |= *threshold > 0.;
+                    }
+                }
+            } else {
+                *cue = Some(DissolveCue {
+                    age_ms: 0,
+                    thresholds: self.effect_tracks(id).map(|_| 1.).collect(),
+                    active: self.effect_tracks(id).any(|track| {
+                        (track.cutout || track.mask_id.is_some()) && track.dissolve_rate > 0.
+                    }),
+                });
+            }
+        }
+    }
+
+    pub(super) fn sample_prequel(
+        &self,
+        elapsed: f32,
+        state: &PrequelDissolves,
+    ) -> Vec<(&FlashTrack, FlashFrame, f32)> {
+        let Some((harbor, events, time)) = self.prequel_cues(elapsed) else {
             return Vec::new();
         };
-        let (events, time) = if elapsed < prequel.reveal {
-            (&prequel.opening, elapsed)
-        } else {
-            (&prequel.harbor, elapsed - prequel.reveal)
-        };
         let mut layers = Vec::new();
-        for &(start, id) in events.iter().filter(|&&(start, _)| start <= time) {
+        for (index, &(start, id)) in events.iter().enumerate() {
+            if time < start {
+                continue;
+            }
             let age = time - start;
             let frame = (age / FRAME_INTERVAL_SEC).round() + 1.0;
             let first = layers.len();
-            for track in self
-                .tracks
-                .iter()
-                .rev()
-                .filter(|track| track.effect_id == id)
-            {
+            for (track_index, track) in self.effect_tracks(id).enumerate() {
                 if track.frames.last().is_some_and(|last| frame <= last.frame)
                     && let Some(sample) = sample_track(track, frame)
                     && sample.alpha > 0.0
@@ -239,7 +334,12 @@ impl FlashTimeline {
                     layers.push((
                         track,
                         sample,
-                        prequel_dissolve_threshold(track.dissolve_rate, age),
+                        state
+                            .cues
+                            .get(index)
+                            .filter(|_| state.harbor == harbor)
+                            .and_then(Option::as_ref)
+                            .map_or(1., |cue| cue.thresholds[track_index]),
                     ));
                 }
             }
@@ -249,7 +349,7 @@ impl FlashTimeline {
         layers
     }
 
-    fn prequel_effect(table: &[u8], id: u32) -> anyhow::Result<(f32, Vec<(f32, u32)>)> {
+    fn prequel_effect(table: &[u8], id: u32) -> anyhow::Result<PrequelComposite> {
         fn word(bytes: &[u8], offset: usize) -> Option<u32> {
             Some(u32::from_le_bytes(
                 bytes.get(offset..offset + 4)?.try_into().ok()?,
@@ -273,8 +373,9 @@ impl FlashTimeline {
             }
             let duration = f32::from_bits(word(record, 8)?);
             let length = (word(record, 44)? as usize).checked_mul(24)?;
-            let children = record.get(48..48usize.checked_add(length)?)?;
-            let events = children
+            let flash_end = 48usize.checked_add(length)?;
+            let children = record.get(48..flash_end)?;
+            let flashes = children
                 .chunks_exact(24)
                 .map(|child| {
                     let delay = f32::from_bits(word(child, 20)?);
@@ -282,8 +383,34 @@ impl FlashTimeline {
                         .then_some((delay, word(child, 4)?))
                 })
                 .collect::<Option<Vec<_>>>()?;
-            (duration.is_finite() && duration > 0.0 && !events.is_empty())
-                .then_some((duration, events))
+            let button_open = if id == 944 {
+                // Type 9 with argument 0 opens the root; argument 1 takes a different path.
+                let command_start = flash_end.checked_add(4)?;
+                let length = (word(record, flash_end)? as usize).checked_mul(24)?;
+                let commands = record.get(command_start..command_start.checked_add(length)?)?;
+                let mut opens = commands
+                    .chunks_exact(24)
+                    .filter(|command| word(command, 0) == Some(9) && word(command, 4) == Some(0));
+                let delay = opens
+                    .next()
+                    .and_then(|command| word(command, 20))
+                    .map(f32::from_bits);
+                if delay.is_some_and(|delay| !(0.0..duration).contains(&delay))
+                    || opens.next().is_some()
+                {
+                    return None;
+                }
+                delay
+            } else {
+                None
+            };
+            (duration.is_finite() && duration > 0.0 && !flashes.is_empty()).then_some(
+                PrequelComposite {
+                    duration,
+                    flashes,
+                    button_open,
+                },
+            )
         };
         parse().ok_or_else(|| anyhow::anyhow!("invalid Prequel title composite {id}"))
     }
@@ -314,12 +441,6 @@ impl FlashTimeline {
     }
 
     pub fn button_reveal(&self, index: usize, has_dlc: bool, elapsed: f32) -> (f32, f32) {
-        if let Some(prequel) = &self.prequel {
-            // All seven retail buttons fade together at their final size.
-            let start = prequel.reveal + PREQUEL_BUTTON_FADE_START_SEC;
-            let end = prequel.reveal + PREQUEL_BUTTON_FADE_END_SEC;
-            return (((elapsed - start) / (end - start)).clamp(0.0, 1.0), 1.0);
-        }
         // The shipped six-button reveal has separate plate and glyph tracks.
         // Use the glyph timing with the live button artwork, including DLC.
         const GLYPHS: [u32; 6] = [10449, 10450, 10451, 10452, 10453, 10454];
@@ -381,15 +502,6 @@ fn dissolve_level(effect: u32, age: f32) -> usize {
         })
         .unwrap_or(0.0);
     (threshold * (DISSOLVE_LEVELS - 1) as f32).round() as usize
-}
-
-fn prequel_dissolve_threshold(rate: f32, age: f32) -> f32 {
-    // Retail subtracts 0.0001 * elapsed_ms * rate on every update. Sample
-    // that sum at the cadence measured from retail footage, not host FPS.
-    const REFERENCE_HZ: f32 = 144.0;
-    let ticks = age * REFERENCE_HZ;
-    let elapsed_ms_sum = (1000.0 / REFERENCE_HZ) * ticks * (ticks + 1.0) * 0.5;
-    (1.0 - 0.0001 * elapsed_ms_sum * rate).clamp(0.0, 1.0)
 }
 
 pub fn masked_alpha(source: u8, mask: u8, level: usize) -> u8 {
@@ -796,6 +908,20 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         assert!(timeline.button_reveal(1, true, time).0 > timeline.button_reveal(6, true, time).0);
         assert!(timeline.button_reveal(1, true, time).1 < 1.0);
         assert_eq!(timeline.button_reveal(6, true, MENU_READY_SEC), (1.0, 1.0));
+    }
+
+    #[test]
+    fn prequel_button_fade_truncates_each_update_and_caps_packed_alpha() {
+        let mut fade = PrequelButtonFade::default();
+        fade = fade
+            .advance(1.0 / 60.0)
+            .advance(1.0 / 60.0)
+            .advance(1.0 / 60.0);
+        assert_eq!(fade.alpha(), 12.0 / 255.0);
+        fade = fade.advance(1.0 / 300.0);
+        assert_eq!(fade.alpha(), 13.0 / 255.0);
+        fade = fade.advance(2.0);
+        assert_eq!(fade.advance(1.0 / 60.0).alpha(), 254.0 / 255.0);
     }
 
     #[test]

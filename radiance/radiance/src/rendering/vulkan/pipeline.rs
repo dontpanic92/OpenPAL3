@@ -22,7 +22,7 @@ impl Pipeline {
         render_pass: &RenderPass,
         material: &VulkanMaterial,
         extent: vk::Extent2D,
-        scatter_occluder: bool,
+        scatter_source: bool,
         water_mask: bool,
     ) -> Self {
         let descriptor_set_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
@@ -34,7 +34,7 @@ impl Pipeline {
             &extent,
             material.shader(),
             material.key(),
-            scatter_occluder,
+            scatter_source,
             water_mask,
             super::water_reflection::is_harbor_water(material),
         )
@@ -62,7 +62,7 @@ impl Pipeline {
         extent: &vk::Extent2D,
         shader: &VulkanShader,
         key: &MaterialKey,
-        scatter_occluder: bool,
+        scatter_source: bool,
         water_mask: bool,
         harbor_water: bool,
     ) -> Result<Vec<vk::Pipeline>, Box<dyn Error>> {
@@ -307,11 +307,6 @@ impl Pipeline {
                 ShaderProgram::Pal3Prop | ShaderProgram::Pal3Lightmap | ShaderProgram::Pal3Geom
             ) && key.blend == BlendMode::AlphaTest);
 
-        let (blend_enable, src_color, dst_color) = if scatter_occluder {
-            (true, vk::BlendFactor::ZERO, vk::BlendFactor::ZERO)
-        } else {
-            (blend_enable, src_color, dst_color)
-        };
         let mut pipeline_color_blend_attachment_state =
             vk::PipelineColorBlendAttachmentState::default()
                 .color_write_mask(
@@ -345,8 +340,8 @@ impl Pipeline {
             DepthMode::Disabled => (false, false),
         };
         let depth_stencil_state_create_info = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(depth_test || water_mask)
-            .depth_write_enable(depth_write && !water_mask)
+            .depth_test_enable(depth_test || water_mask || scatter_source)
+            .depth_write_enable(depth_write && !water_mask && !scatter_source)
             .depth_compare_op(
                 if water_mask
                     || matches!(

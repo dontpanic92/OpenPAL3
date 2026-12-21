@@ -78,6 +78,10 @@ struct Npc {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pal5SaveData {
     pub map_id: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_time_seconds: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_png: Option<Vec<u8>>,
     pub player_pos: [f32; 3],
     pub player_facing: [f32; 3],
     pub party: Vec<i32>,
@@ -90,6 +94,8 @@ pub struct Pal5SaveData {
     pub money: i32,
     pub magics: Vec<i32>,
 }
+
+pub(super) const SAVE_THUMBNAIL_SIZE: (u32, u32) = (80, 60);
 
 #[derive(Clone, Debug)]
 pub struct MapEvent {
@@ -161,6 +167,7 @@ pub struct Pal5ScriptContext {
     scene: Option<Pal5Scene>,
     scene_loaded: bool,
     current_map_id: Option<i32>,
+    play_time_seconds: Option<f32>,
 
     flags: HashMap<i32, i32>,
     inventory: HashMap<i32, i32>,
@@ -228,6 +235,7 @@ impl Pal5ScriptContext {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         game: shared::GameType,
+        game_cycle: u32,
         asset_loader: Rc<AssetLoader>,
         script_index: Rc<ScriptIndex>,
         scene_manager: ComRc<ISceneManager>,
@@ -243,7 +251,7 @@ impl Pal5ScriptContext {
         let ui_atlas = ui::UiAtlas::load(asset_loader.vfs());
         Self {
             game,
-            game_cycle: super::profile::game_cycle(game),
+            game_cycle,
             asset_loader,
             script_index,
             scene_manager,
@@ -255,6 +263,7 @@ impl Pal5ScriptContext {
             scene: None,
             scene_loaded: false,
             current_map_id: None,
+            play_time_seconds: (game == shared::GameType::PAL5Q).then_some(0.0),
             flags: HashMap::new(),
             inventory: HashMap::new(),
             money: 0,
@@ -410,6 +419,8 @@ impl Pal5ScriptContext {
     pub fn snapshot_save_data(&self) -> Pal5SaveData {
         Pal5SaveData {
             map_id: self.current_map_id.unwrap_or(14),
+            play_time_seconds: self.play_time_seconds,
+            thumbnail_png: None,
             player_pos: [self.player_pos.x, self.player_pos.y, self.player_pos.z],
             player_facing: [
                 self.player_facing.x,
@@ -431,6 +442,13 @@ impl Pal5ScriptContext {
     }
 
     pub fn save_slot_path(game: shared::GameType, slot: i32) -> std::path::PathBuf {
+        #[cfg(test)]
+        if game == shared::GameType::PAL5Q
+            && let Some(path) = super::profile::TEST_PROFILE_DIR
+                .with_borrow(|dir| dir.as_ref().map(|dir| dir.join(format!("{slot}.json"))))
+        {
+            return path;
+        }
         shared::ydirs::save_dir()
             .join(game.app_name())
             .join("Save")
@@ -439,13 +457,49 @@ impl Pal5ScriptContext {
 
     pub fn save_to_slot(&self, slot: i32) -> anyhow::Result<std::path::PathBuf> {
         let path = Self::save_slot_path(self.game, slot);
+        self.write_save(&path)?;
+        log::info!("PAL5: saved slot {} to {}", slot, path.display());
+        Ok(path)
+    }
+
+    pub(super) fn write_save(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(&self.snapshot_save_data())?;
-        std::fs::write(&path, json)?;
-        log::info!("PAL5: saved slot {} to {}", slot, path.display());
-        Ok(path)
+        let mut save = self.snapshot_save_data();
+        if self.game == shared::GameType::PAL5Q && self.scene.is_some() {
+            save.thumbnail_png = self
+                .capture_save_thumbnail()
+                .map_err(|error| log::warn!("PAL5Q: cannot capture save thumbnail: {error:#}"))
+                .ok();
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&save)?)?;
+        Ok(())
+    }
+
+    fn capture_save_thumbnail(&self) -> anyhow::Result<Vec<u8>> {
+        let scene = self
+            .scene
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no active scene"))?;
+        let (width, height) = SAVE_THUMBNAIL_SIZE;
+        let frame = self
+            .rendering_engine
+            .borrow_mut()
+            .capture_scene(scene.scene.clone(), width, height)
+            .ok_or_else(|| anyhow::anyhow!("offscreen readback unavailable"))?;
+        anyhow::ensure!(
+            (frame.width, frame.height) == (width, height),
+            "unexpected capture dimensions"
+        );
+        let mut rgba = image::RgbaImage::from_raw(width, height, frame.rgba)
+            .ok_or_else(|| anyhow::anyhow!("invalid capture pixels"))?;
+        for pixel in rgba.pixels_mut() {
+            pixel[3] = 255;
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(rgba).write_to(&mut png, image::ImageOutputFormat::Png)?;
+        Ok(png)
     }
 
     pub fn load_from_slot(&mut self, slot: i32) -> anyhow::Result<()> {
@@ -458,6 +512,13 @@ impl Pal5ScriptContext {
     }
 
     pub fn apply_save_data(&mut self, data: Pal5SaveData) {
+        if self.play_time_seconds.is_some() {
+            self.play_time_seconds = Some(
+                data.play_time_seconds
+                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                    .unwrap_or_default(),
+            );
+        }
         self.dismiss_dialog();
         self.scene_title = None;
         self.active_battle = None;
@@ -578,6 +639,12 @@ impl Pal5ScriptContext {
     }
 
     pub fn update(&mut self, delta_sec: f32) {
+        if let Some(seconds) = &mut self.play_time_seconds
+            && delta_sec.is_finite()
+            && delta_sec > 0.0
+        {
+            *seconds += delta_sec;
+        }
         self.anykey_latch = self.anykey_pressed()
             || (self.dialog.is_some() && self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left));
         if self.is_sleeping() {
@@ -883,13 +950,18 @@ impl Pal5ScriptContext {
         let cg_id = cg_id as i32;
         match self.asset_loader.load_movie(cg_id) {
             Ok(reader) => {
-                self.video_player.play(
+                let started = self.video_player.play(
                     self.component_factory.clone(),
                     self.audio_engine.clone(),
                     reader,
                     radiance::video::Codec::Bik,
                     false,
                 );
+                if started.is_none() {
+                    log::error!("PAL5: PlayCg({cg_id}) could not start playback");
+                } else if self.game == shared::GameType::PAL5Q {
+                    super::profile::unlock_cg(cg_id);
+                }
             }
             Err(e) => log::error!("PAL5: PlayCg({cg_id}) failed: {e}"),
         }
@@ -1075,8 +1147,10 @@ mod tests {
         flags.insert(5002, 1);
         let mut inventory = HashMap::new();
         inventory.insert(2001, 3);
-        let original = Pal5SaveData {
+        let mut original = Pal5SaveData {
             map_id: 70,
+            play_time_seconds: Some(3723.75),
+            thumbnail_png: Some(vec![1, 2, 3]),
             player_pos: [3218.0, 12.5, 1829.0],
             player_facing: [0.0, 0.0, -1.0],
             party: vec![1, 2],
@@ -1088,6 +1162,14 @@ mod tests {
             magics: vec![101, 102],
         };
         let json = serde_json::to_string(&original).expect("serialize");
+        let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored, original);
+
+        original.play_time_seconds = None;
+        original.thumbnail_png = None;
+        let json = serde_json::to_string(&original).expect("serialize PAL5-shaped save");
+        assert!(!json.contains("play_time_seconds"));
+        assert!(!json.contains("thumbnail_png"));
         let restored: Pal5SaveData = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored, original);
     }

@@ -26,6 +26,7 @@ pub struct CoreScene {
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
     lighting: RefCell<crate::scene::SceneLighting>,
+    water_time: Cell<Option<f32>>,
     anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
     components: ComponentBag,
     loaded: Cell<bool>,
@@ -42,6 +43,7 @@ impl CoreScene {
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
+            water_time: Cell::new(None),
             anchored_light: RefCell::new(None),
             components: ComponentBag::new(),
             loaded: Cell::new(false),
@@ -51,6 +53,14 @@ impl CoreScene {
 
     pub fn create() -> ComRc<IScene> {
         ComRc::from_object(Self::new())
+    }
+
+    pub fn water_time(&self) -> Option<f32> {
+        self.water_time.get()
+    }
+
+    pub fn set_water_time(&self, seconds: f32) {
+        self.water_time.set(Some(seconds));
     }
 
     /// Pause/resume per-frame entity updates for this scene. While
