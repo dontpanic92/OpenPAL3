@@ -6694,9 +6694,33 @@ Native evidence from the original executable:
   The port currently sums opposing directions before testing for movement,
   so its input vector is zero for all four directions held. Neither that
   vector nor accepted displacement can substitute for the native result.
-  Safe integration still needs the controller-state mapping for the two
-  handlers and their priority relative to leap/interaction ownership in the
-  port. No peek runtime or keyboard-yaw behavior changes here.
+  The port's `Pal4PartyController::on_updating` exposes three different
+  points in the walk path, none equivalent to the native result. Before
+  collision, `has_input` describes the already-summed camera-relative
+  direction, while `moving` describes ramped speed and can remain true
+  during deceleration with no request. The collision stage returns a
+  displacement, not an action result, and still runs at zero speed for
+  EVF processing. `movement_ground` returns a height only if support and
+  handoff allow it. The camera receives the accepted actor position (or
+  the old position when support rejects), not which branch ran.
+  `lock_control(true)` clears speed and the facing seed and can idle the
+  leader; unlocking does not publish an action. This reset is not
+  specific to a new special owner: `Pal4VmContext::lock_player` uses it
+  for script locks, and a traversal `Lock` event may immediately unlock
+  after resetting. Conversely, the local leap branch zeros speed and
+  updates the camera without that reset; the director's scene interaction
+  poll exposes no claim result to the party update. The port's debug
+  `control_mode` only changes field-foot visuals, not which movement
+  handler runs.
+  A faithful result needs to originate at a shared arbitration boundary
+  before peek and collision: a consumed special update (restore without
+  seek), an ordinary controller result (restore and seek), or neither.
+  Merely exposing a port movement or reset flag would misclassify opposed
+  directions, input-free deceleration, rejected steps and traversal/script
+  resets. No such arbitration boundary exists in the current update path;
+  adding it requires the port equivalents of the native movement and
+  interaction claims rather than a new enum over existing outcomes.
+  No peek runtime or keyboard-yaw behavior changes here.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
