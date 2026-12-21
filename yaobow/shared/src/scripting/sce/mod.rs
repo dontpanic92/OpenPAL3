@@ -1301,6 +1301,12 @@ impl SceState {
 
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {
         let Some(rest) = &mut self.chat_rest else { return };
+        if let Some(text) = rest.rest_dialogue() {
+            let renderer = &self.dialog_renderer;
+            self.ui.with_ui_host(|host| renderer.render_dialog(host.clone(), text, delta));
+            rest.advance_rest_dialogue(self.ui.ui(), || renderer.advance_page());
+            return;
+        }
         let context = &self.context;
         let event = rest.advance(
             self.ui.ui(),
@@ -1312,14 +1318,29 @@ impl SceState {
         );
         let Some(event) = event else { return };
         use commands::ChatRestEvent;
-        if matches!(event, ChatRestEvent::Chat(_)) {
-            // Both titles play this cue before dismissing the inn, even with no Chat procedure.
+        let chat = matches!(event, ChatRestEvent::Chat(_));
+        let pal3_answer = self.asset_mgr.game() == crate::GameType::PAL3
+            && matches!(
+                event,
+                ChatRestEvent::Declined | ChatRestEvent::Enough(_) | ChatRestEvent::NotEnough(_)
+            );
+        if chat || pal3_answer {
             if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
-                log::warn!("Cannot play inn Chat sound wa001: {error}");
+                log::warn!("Cannot play inn sound wa001: {error}");
             }
         }
         match event {
-            ChatRestEvent::Close => self.chat_rest = None,
+            ChatRestEvent::BeginRestDialogue => {
+                self.begin_dialog();
+                let text = self
+                    .chat_rest
+                    .as_ref()
+                    .and_then(|rest| rest.rest_dialogue())
+                    .unwrap();
+                let renderer = &self.dialog_renderer;
+                self.ui.with_ui_host(|host| renderer.render_dialog(host.clone(), text, 0.));
+            }
+            ChatRestEvent::Close | ChatRestEvent::Declined => self.chat_rest = None,
             ChatRestEvent::Chat(proc) | ChatRestEvent::NotEnough(proc) => {
                 if proc != 0 {
                     self.context.spawn_instance(proc, false, &mut self.global_state);

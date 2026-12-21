@@ -1026,16 +1026,20 @@ PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 rest and leave choices. Chat plays `wa001`, closes the panel, and dispatches
 the configured `M_ID` scene procedure if nonzero. The script owns story
 checks, dialogue and any state changes; the inn does not charge for Chat.
-Rest shows the innkeeper's prompt and the price before
-checking money. Cancel closes without spending, restoring resources, or running
-a continuation. Confirm runs the configured enough/not-enough script. The
+In PAL3, Rest opens the authored innkeeper dialogue. Advance it with Space or a
+left click; closing it opens the separate localized price prompt. The price
+prompt accepts a fresh Enter (Yes), Escape (No), or button click only after
+an update has passed the 600 ms guard, and plays `wa001` for either answer.
+PAL3A still shows the innkeeper's text and price together for ordinary Rest.
+Cancel closes without spending, restoring resources, or running a continuation.
+Confirm runs the configured enough/not-enough script. The
 host waits for the enough script, then after more than one second restores
 party HP/MP (not Qi) and deducts the price. Paid settlement then updates
 `g_story` from `11101` to `11200` or `120301` to `120302` before starting the
 after-rest script. In PAL3A `Q10/N02` at `g_story == 140300`, choosing Rest
 instead immediately starts scene procedure 2007, without a confirmation,
 charge, or ordinary rest settlement.
-The host dialog does not reproduce the retail transition visuals or other inn sounds.
+The host dialog does not reproduce the retail transition visuals.
 
 ### Current PAL3 / PAL3A parity disposition
 
