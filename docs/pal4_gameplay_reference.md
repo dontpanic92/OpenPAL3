@@ -15180,7 +15180,11 @@ repeat argument. Field DFFs resolve each endpoint from the geometry's
 atomic name via the `0x662f60` path, not from a similarly named frame.
 The comparator at `0x406260` requires matching bytes and length.
 Field fixtures exercise tagged atomics on differently named frames
-and reject name-only frames. Stop sets the shared non-emitting flag and starts a
+and reject name-only frames. While the field HEF handle is live, both
+native ribbon wrappers (`0x63be80`, `0x63bec0`) check registration flags,
+not the model's render visibility. A hidden model does not itself
+interrupt ribbon sampling or drawing. Equipment visibility changes
+instead stop and replace the handle. Stop sets the shared non-emitting flag and starts a
 retirement clock equal to the strip lifetime (`0x63bb10`, `0x63a28b`);
 existing samples keep aging, but no new segment is appended
 (`0x648a92..0x648b0a`). The manager updates the tail before expiring the

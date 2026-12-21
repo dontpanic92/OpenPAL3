@@ -3377,7 +3377,9 @@ impl EftCombatPlayer {
                             let revision = revision.get();
                             (std::mem::replace(last, revision) != revision).then_some(revision)
                         });
-                let visible = trail.owner.visible() && trail.blade.weapon.visible();
+                // Field HEFs have their own manager registration, independent of model draw.
+                let visible = trail.field.is_some()
+                    || (trail.owner.visible() && trail.blade.weapon.visible());
                 if visibility_change.is_some() || !visible {
                     if trail.field.is_none()
                         && let Some(tail) = trail.fork_visible_tail()

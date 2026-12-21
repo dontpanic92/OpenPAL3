@@ -4908,10 +4908,12 @@ mod tests {
         assert_eq!(first.len(), 2);
         owner.update_world_transform(&Transform::new());
         effects.player.borrow_mut().update(0.);
+        owner.set_visible(false);
         owner.set_position(0., 2., 0.);
         owner.update_world_transform(&Transform::new());
         effects.player.borrow_mut().update(life * 0.125);
         assert!(first.iter().all(|ribbon| ribbon.visible()));
+        owner.set_visible(true);
 
         scene.play_script_effect_with_object(&loader, name, 1, "owner");
         assert_eq!(ribbons().len(), 4);
