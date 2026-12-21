@@ -7047,20 +7047,21 @@ Native evidence from the original executable:
   value: a started reward or traversal can return `None`. The active
   scene's `PartyRoot` component runs later and has neither that decision
   nor the original climb attempt; the Q01 ladder exceptions are
-  scripted examines, not a local climb controller. Nor is the local
-  `LeapStep` an equivalent claim: the `Flying` branch already performs
-  collision and landing queries before returning, while a completed
-  landing can go back to `Walk` in the same call. The native dispatcher
-  instead restores on an existing leap owner before its update and
-  does not fall through to walk on the release tick.
+  scripted examines, not a local climb controller. The party now selects
+  `LeapFrame` before collision, support queries, or takeoff. Selection
+  distinguishes existing flight, hold and landing completion from a new
+  takeoff or a grounded preview. In particular, `FinishLanding` records
+  an existing owner before execution can return `LeapStep::Walk`.
+  The current walking fallthrough is unchanged while Ctrl-peek is gated.
+  Native arbitration restores on the existing owner and suppresses
+  ordinary movement on that release tick.
   Passing an enum between the director and `PartyRoot` would therefore
   either report a decision after its side effects or require changing
-  which updates run. A behavior-preserving implementation first needs
-  explicit claims from the interaction and movement producers and a
-  separation of leap ownership selection from its physics update. The
-  typed selector is a starting point for the existing examine route,
-  not a substitute for the retail cursor claim or its priority rules;
-  introducing a result type alone cannot supply those semantics.
+  which updates run. The separate leap selection is one producer;
+  explicit claims from the interaction and ordinary movement producers
+  are still needed. The typed selector is a starting point for the
+  existing examine route, not a substitute for the retail cursor claim or
+  its priority rules.
   An engine pre-director phase is also too early. `CoreEngine::update`
   has polled devices then, but the PAL4 director has not yet established
   the effective field/camera clocks or processed menu input, including a
@@ -14618,6 +14619,33 @@ camera handoff and identifies the draw camera in that composition.
 It does not establish exact intervening scene or effect state, or
 the first shot frame's visible leaves and deferred permutation.
 The older `1/1500` fixture queue counts are not that frame's counts.
+
+**Intervening night-shot state.** The shipped `func2005` does not jump from
+the movie continuation to `MC001/001`. Its straight-line bytecode turns on
+the type-3 `sound004` GOB at `0x1d4c` and calls `MC002/005` with nonzero
+sync at `0x1db2`. The shipped `005` record is an instant pose with a
+two-second duration, at a different target from `MC001/001`. After that
+call the script hides `MN001` and `MN002` (`0x1e1e`, `0x1e80`) and the
+type-0 GOBs `MO001` and `MO002` (`0x1ee2`, `0x1f44`, authored models
+`OJ25` and `OJ26`). It then places and shows all four party actors
+(`0x1fd2`–`0x212e`) and starts player 2's `C10` (`0x219a`) before
+preparing and running the final `001`. There is no explicit EFT
+create/stop or GOB transform write in this interval. That does not
+keep inherited roots, weather, actor effects, or the pending frame
+write list constant across those updates.
+
+The draw observing EOF still runs the normal arena draw before polling
+the movie. The first draw after movie cleanup is not sufficient to
+identify the first `MC001/001` draw: the intermediate synchronized
+`005` and the subsequent visibility/pose changes must run in between.
+To recover the exact queue, the offline runner still needs the live
+world at `arena+0x10` (`0x00660aec`) with dynamic atomic ties after
+those updates, the ordered pending frame roots at the world traversal
+boundary, and the active EFT class lists and object/task clocks reached
+from `0x0062f4c0` on that same frame. The old 60-placement fixture
+reconstructs only one EFT family with controlled insertion and dirty
+order; appending the other authored placements would not establish
+native registration, per-actor/effect lifetime, or tie order.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation

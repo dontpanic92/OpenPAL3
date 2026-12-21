@@ -235,16 +235,12 @@ impl IComponentImpl for Pal4PartyController {
                 None
             };
             drop(transform);
-            let step = leap.step(
-                game,
-                leader,
-                from,
-                facing,
-                flight_center,
-                field_dt,
-                input,
-                || anim.animation_completed(),
-            );
+            let frame =
+                leap.select_frame(game, leader, facing.norm2() != 0., field_dt, input, || {
+                    anim.animation_completed()
+                });
+            let step =
+                leap.advance_frame(game, leader, from, facing, flight_center, field_dt, frame);
             (step, leap.preview_ground())
         };
         self.update_leap_marker(preview, field_dt);

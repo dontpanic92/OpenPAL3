@@ -82,6 +82,21 @@ pub(super) enum LeapStep {
     Fall(Vec3),
 }
 
+pub(super) enum LeapFrame {
+    Skip,
+    Hold,
+    Fly,
+    Grounded(GroundLeap),
+    FinishLanding(GroundLeap),
+}
+
+pub(super) enum GroundLeap {
+    OutsideZone,
+    Preview(LeapInput),
+    EndPreview,
+    Takeoff(f32),
+}
+
 impl Leap {
     pub fn hud_preview(&self) -> (bool, Option<f32>) {
         (matches!(self.phase, Phase::Grounded), self.charge)
@@ -111,7 +126,70 @@ impl Leap {
         self.preview_ground = None;
     }
 
-    pub fn step(
+    pub fn select_frame(
+        &mut self,
+        game: &Pal4GameContext,
+        leader: usize,
+        has_facing: bool,
+        dt: f32,
+        input: LeapInput,
+        animation_done: impl FnOnce() -> bool,
+    ) -> LeapFrame {
+        if game.take_leap_preview_hide(leader) {
+            self.hide_preview();
+        }
+        self.decide_frame(
+            self.override_enabled || game.leap_zone_contact(leader),
+            has_facing,
+            dt,
+            input,
+            animation_done,
+        )
+    }
+
+    fn decide_frame(
+        &self,
+        admitted: bool,
+        has_facing: bool,
+        dt: f32,
+        input: LeapInput,
+        animation_done: impl FnOnce() -> bool,
+    ) -> LeapFrame {
+        if !dt.is_finite() || dt <= 0. {
+            return if matches!(self.phase, Phase::Grounded) {
+                LeapFrame::Skip
+            } else {
+                LeapFrame::Hold
+            };
+        }
+        let landed = match self.phase {
+            Phase::Flying(_) => return LeapFrame::Fly,
+            Phase::Landing if animation_done() => true,
+            Phase::Landing | Phase::Failed => return LeapFrame::Hold,
+            Phase::Grounded => false,
+        };
+        let ground = if !admitted {
+            GroundLeap::OutsideZone
+        } else if input == LeapInput::Release
+            && let Some(charge) = self.charge.or(self.prepared_charge)
+        {
+            if has_facing {
+                GroundLeap::Takeoff(charge)
+            } else {
+                GroundLeap::EndPreview
+            }
+        } else {
+            GroundLeap::Preview(input)
+        };
+        if landed {
+            // This frame began with an existing leap owner, even if execution resumes walking.
+            LeapFrame::FinishLanding(ground)
+        } else {
+            LeapFrame::Grounded(ground)
+        }
+    }
+
+    pub fn advance_frame(
         &mut self,
         game: &Pal4GameContext,
         leader: usize,
@@ -119,21 +197,15 @@ impl Leap {
         facing: Vec3,
         flight_center: Option<Vec3>,
         dt: f32,
-        input: LeapInput,
-        animation_done: impl FnOnce() -> bool,
+        frame: LeapFrame,
     ) -> LeapStep {
-        if game.take_leap_preview_hide(leader) {
-            self.hide_preview();
-        }
-        if !dt.is_finite() || dt <= 0. {
-            return if matches!(self.phase, Phase::Grounded) {
-                LeapStep::Walk
-            } else {
-                LeapStep::Hold
-            };
-        }
-        match &mut self.phase {
-            Phase::Flying(flight) => {
+        let ground = match frame {
+            LeapFrame::Skip => return LeapStep::Walk,
+            LeapFrame::Hold => return LeapStep::Hold,
+            LeapFrame::Fly => {
+                let Phase::Flying(flight) = &mut self.phase else {
+                    unreachable!("only a flying leap can select flight integration");
+                };
                 let origin = self.origin.unwrap_or(from);
                 let delta = flight.advance(dt);
                 flight.walls |= (from.x - origin.x).hypot(from.z - origin.z) > flight.range;
@@ -163,41 +235,50 @@ impl Leap {
                 }
                 return LeapStep::Airborne(to);
             }
-            Phase::Landing if animation_done() => self.phase = Phase::Grounded,
-            Phase::Landing | Phase::Failed => return LeapStep::Hold,
-            Phase::Grounded => {}
-        }
-
-        if !self.override_enabled && !game.leap_zone_contact(leader) {
-            self.hide_preview();
-            return LeapStep::Walk;
-        }
-        if let Some(charge) = self.charge {
-            self.prepared_charge = Some(charge);
-        }
-        if input == LeapInput::Held {
-            let charge = self.charge.get_or_insert(0.);
-            let prepared = *self.prepared_charge.get_or_insert(*charge);
-            let (range, _) = charge_tier(prepared);
-            self.preview_ground = if facing.norm2() > 0. {
-                game.leap_preview_ground(Vec3::add(&from, &Vec3::scalar_mul(range, &facing)))
-            } else {
-                None
-            };
-        } else if input == LeapInput::Release
-            && let Some(charge) = self.prepared_charge
-        {
-            self.cancel_preview();
-            let (range, height) = charge_tier(charge);
-            if facing.norm2() == 0. {
+            LeapFrame::Grounded(ground) => ground,
+            LeapFrame::FinishLanding(ground) => {
+                self.phase = Phase::Grounded;
+                ground
+            }
+        };
+        match ground {
+            GroundLeap::OutsideZone => {
+                self.hide_preview();
                 return LeapStep::Walk;
             }
-            self.origin = Some(from);
-            let platform = game.leap_start_support(leader);
-            let end = Vec3::add(&from, &Vec3::scalar_mul(range, &facing));
-            let walls = game.leap_needs_walls(platform.is_some(), end, height);
-            self.phase = Phase::Flying(Flight::new(from, facing, range, height, walls, platform));
-            return LeapStep::Takeoff;
+            GroundLeap::EndPreview => {
+                self.cancel_preview();
+                return LeapStep::Walk;
+            }
+            GroundLeap::Takeoff(charge) => {
+                self.cancel_preview();
+                self.origin = Some(from);
+                let (range, height) = charge_tier(charge);
+                let platform = game.leap_start_support(leader);
+                let end = Vec3::add(&from, &Vec3::scalar_mul(range, &facing));
+                let walls = game.leap_needs_walls(platform.is_some(), end, height);
+                self.phase =
+                    Phase::Flying(Flight::new(from, facing, range, height, walls, platform));
+                return LeapStep::Takeoff;
+            }
+            GroundLeap::Preview(input) => {
+                if let Some(charge) = self.charge {
+                    self.prepared_charge = Some(charge);
+                }
+                if input == LeapInput::Held {
+                    let charge = self.charge.get_or_insert(0.);
+                    let prepared = *self.prepared_charge.get_or_insert(*charge);
+                    let (range, _) = charge_tier(prepared);
+                    self.preview_ground = if facing.norm2() > 0. {
+                        game.leap_preview_ground(Vec3::add(
+                            &from,
+                            &Vec3::scalar_mul(range, &facing),
+                        ))
+                    } else {
+                        None
+                    };
+                }
+            }
         }
         if let Some(charge) = &mut self.charge {
             *charge += CHARGE_SPEED * dt;
@@ -206,6 +287,29 @@ impl Leap {
             }
         }
         LeapStep::Walk
+    }
+
+    #[cfg(test)]
+    pub fn step(
+        &mut self,
+        game: &Pal4GameContext,
+        leader: usize,
+        from: Vec3,
+        facing: Vec3,
+        flight_center: Option<Vec3>,
+        dt: f32,
+        input: LeapInput,
+        animation_done: impl FnOnce() -> bool,
+    ) -> LeapStep {
+        let frame = self.select_frame(
+            game,
+            leader,
+            facing.norm2() != 0.,
+            dt,
+            input,
+            animation_done,
+        );
+        self.advance_frame(game, leader, from, facing, flight_center, dt, frame)
     }
 }
 
@@ -413,6 +517,64 @@ mod tests {
         assert!((first.y - 13.28157).abs() < 0.00001);
         let second = flight.advance(0.05);
         assert!((first.y - second.y - 588. * 0.05 * 0.05).abs() < 0.00001);
+    }
+
+    #[test]
+    fn completed_landing_is_selected_as_an_existing_leap_before_walk_fallthrough() {
+        let context = Pal4GameContext::create(radiance::scene::CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        let mut leap = Leap {
+            phase: Phase::Landing,
+            ..Leap::default()
+        };
+        let held = leap.select_frame(game, 0, true, 0., LeapInput::Idle, || {
+            panic!("a stopped field clock must not retire the landing")
+        });
+        assert!(matches!(held, LeapFrame::Hold));
+        let selected = leap.select_frame(game, 0, true, 0.05, LeapInput::Idle, || true);
+        assert!(matches!(
+            selected,
+            LeapFrame::FinishLanding(GroundLeap::OutsideZone)
+        ));
+        assert!(matches!(leap.phase, Phase::Landing));
+        assert!(matches!(
+            leap.advance_frame(game, 0, Vec3::new_zeros(), Vec3::EAST, None, 0.05, selected),
+            LeapStep::Walk
+        ));
+        assert!(matches!(
+            leap.select_frame(game, 0, true, 0.05, LeapInput::Idle, || false),
+            LeapFrame::Grounded(GroundLeap::OutsideZone)
+        ));
+    }
+
+    #[test]
+    fn takeoff_selection_requires_zone_charge_and_facing_without_starting_motion() {
+        let context = Pal4GameContext::create(radiance::scene::CoreScene::create());
+        let game = context.inner::<Pal4GameContext>();
+        let mut leap = Leap {
+            prepared_charge: Some(0.5),
+            ..Leap::default()
+        };
+        assert!(matches!(
+            leap.select_frame(game, 0, true, 0.05, LeapInput::Release, || false),
+            LeapFrame::Grounded(GroundLeap::OutsideZone)
+        ));
+        leap.override_enabled = true;
+        assert!(matches!(
+            leap.select_frame(game, 0, false, 0.05, LeapInput::Release, || false),
+            LeapFrame::Grounded(GroundLeap::EndPreview)
+        ));
+        let frame = leap.select_frame(game, 0, true, 0.05, LeapInput::Release, || false);
+        assert!(matches!(
+            frame,
+            LeapFrame::Grounded(GroundLeap::Takeoff(0.5))
+        ));
+        assert!(matches!(leap.phase, Phase::Grounded) && leap.origin.is_none());
+        assert!(matches!(
+            leap.advance_frame(game, 0, Vec3::new_zeros(), Vec3::EAST, None, 0.05, frame),
+            LeapStep::Takeoff
+        ));
+        assert!(leap.in_flight());
     }
 
     #[test]
