@@ -14160,6 +14160,19 @@ tie reinsertion can independently affect the final permutation.
 Neither fixture captures the other deferred entries or dirty-root
 history in a live field or battle frame. Yaobow's tie order is unchanged.
 
+A replay of those two-model sequences reconstructed the attachment
+callback order from the streamed frames, drained pending roots in
+reverse mark order, and removed and prepended sector ties using the
+originals' world spheres. For both originals it matched all 84 leaf
+tie lists, each atomic's first visible sector, and the complete enqueue
+order across both traversal modes, the isolated resync, the narrow
+camera and the separated placement. Replacing the explicit per-leaf
+lists with each atomic's last sync serial gave the same enqueue order:
+first visible sector rank ascending, then sync serial descending.
+This replay consumes the fixture's known root marks, the original
+world spheres and the original camera's visible-sector array; it does
+not validate runtime production of those inputs in a live level.
+
 The three game-side load sites (`0x004449e5`, `0x00518755`,
 `0x0053e3eb`) call the same BSP wrapper loader `0x0065f9b0`.
 It calls `0x00661430` → `0x006b7b50` and stores the returned world
