@@ -228,7 +228,8 @@ fn property_base_order_and_recency_have_distinct_saved_stack_lifetimes() {
     }
     let mut state = Pal4PersistentState::new(PAL4_APP_NAME.into());
     for id in 3000..3008 {
-        state.add_property(id, 2, &catalog).unwrap();
+        let count = if id == 3000 { 99 } else { 2 };
+        state.add_property(id, count, &catalog).unwrap();
     }
     let original_order: Vec<_> = (3000..3008).rev().collect();
     assert_eq!(
@@ -277,6 +278,16 @@ fn property_base_order_and_recency_have_distinct_saved_stack_lifetimes() {
     assert!(restored.add_property(9999, 1, &catalog).is_err());
     restored.add_property(3003, 0, &catalog).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), unchanged);
+    assert_eq!(
+        restored.recent_inventory_ids(false),
+        [3003, 3007, 3006, 3005, 3004, 3002]
+    );
+    restored.add_property(3000, 1, &catalog).unwrap();
+    assert_eq!(restored.equipment_count(3000), 99);
+    assert_eq!(
+        restored.recent_inventory_ids(false),
+        [3000, 3003, 3007, 3006, 3005, 3004]
+    );
 }
 
 #[test]

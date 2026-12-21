@@ -464,6 +464,9 @@ and use DPI-aware coordinates, enabling physical OS mouse input.
 
 Property acquisition at `0x004c6860` maintains six recent stack references:
 an existing stack is moved to the newest end even when already capped at 99.
+An isolated replay of the native existing-stack branch (`0x004c6980`)
+confirmed that adding one to a capped stack outside the full recent list
+still evicts the oldest reference and appends the capped stack's reference.
 Exhausting a stack removes its reference (`0x004c6a30`). The menu shows recent
 owned properties newest-first; ordinary categories still include older stock.
 Equipment creation (`0x004c3d20`, recent-list handling at `0x004c3e0a`) similarly
@@ -3693,10 +3696,26 @@ Q03 `func5008` checks the inn result, the subsequent confirmation and the
 `0x005d6fd0` applies the same active-member HP/MP writes as `giSetFullHP` and
 `giSetFullMP`, then plays `WJ063.wav`; it does not debit money or refill rage.
 OpenPAL4 now performs that settlement at the rest call instead of waiting for
-the later script stat write. The inn presentation is still separate:
-`giGetInnDialogResult` returns a constant in the port, but native `0x005d6fc0`
-reads the inn window's result via `0x004bf480`. This change does not replace
-that gate or alter the authored payment and confirmation branches.
+the later script stat write.
+
+The original inn result is chosen **before** the rest call. `giShowInnDialog`
+(`0x005d6e70`) dispatches `show_settle_select` to `SettleSelectWindow`.
+Showing the window clears result `+0x70` (`0x0047d5a0`); the boolean controls
+whether `BtnDelegate` is included in the layout and button list
+(`0x0047d550`, `0x0047d400`). The callbacks for `BtnSettle`, `BtnDelegate`,
+and `BtnExit` publish 1, 2, and 0 respectively before hiding the window
+(`0x0047d610`, `0x0047d630`, `0x0047d650`); Escape publishes 0 as well
+(`0x0047d5e0`). The getter (`0x005d6fc0` via `0x004bf480`) reads without
+clearing it. An isolated x86 replay verified these writes and repeated reads
+with window lookup and hide supplied as callbacks.
+
+Q03 calls `giShowInnDialog(false)` and skips the complete payment/rest
+branch unless the result is 1. OpenPAL4 currently skips the first window and
+always supplies 1, so it offers the subsequent confirmation even on paths
+where retail would have exited. This is an admission difference, not just
+presentation, although the second confirmation and the funds check still
+protect the debit. No result-only replacement preserves admission without
+also providing the missing first choice; the behavior remains unchanged.
 
 Native hint sizing at `0x00549b30` measures the text and retains the original
 frame-to-text size difference. The text receives 7 extra pixels horizontally
