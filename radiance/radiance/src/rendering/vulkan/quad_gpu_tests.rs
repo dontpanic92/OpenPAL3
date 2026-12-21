@@ -4331,9 +4331,15 @@ fn check_actor_alpha(
         };
         update_clip(1175.);
         frames[1].prepare(&[entity.clone()]);
-        render(&frames[1], &translucent, quarter * 127. / 255., [1.; 4]);
+        let fade = 127. / 255.;
+        assert_eq!(
+            fading.material().params().tint,
+            [fade, fade, fade, quarter * fade]
+        );
+        render(&frames[1], &translucent, quarter * fade, [fade, fade, fade, 1.]);
         update_clip(1200.);
         assert!(!fading.camera_clipped());
+        assert_eq!(fading.material().params().tint, [0.; 4]);
         frames[1].prepare(&[entity.clone()]);
         render(&frames[1], &translucent, 0., [1.; 4]);
         update_clip(1201.);

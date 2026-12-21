@@ -91,31 +91,38 @@ pub trait RenderObject {
     }
 }
 
-pub(super) fn camera_clip_opacity(distance: f32, cutoff: f32) -> Option<f32> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CameraClipSample {
+    Near,
+    Fade(u8),
+    Culled,
+}
+
+pub(super) fn camera_clip_sample(distance: f32, cutoff: f32) -> CameraClipSample {
     let remaining = f64::from(cutoff) - f64::from(distance);
     if remaining < 0. {
-        return None;
+        return CameraClipSample::Culled;
     }
     if remaining > 50. {
-        return Some(1.);
+        return CameraClipSample::Near;
     }
     // Retail widens the stored 0.02f32 before multiplying and truncates after adding 0.5.
     let byte = (remaining * f64::from(0.02_f32) * 255. + 0.5) as u8;
-    Some(f32::from(byte) / 255.)
+    CameraClipSample::Fade(byte)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::camera_clip_opacity;
+    use super::{CameraClipSample::*, camera_clip_sample};
 
     #[test]
     fn camera_clip_uses_a_fifty_unit_quantized_ramp() {
         for cutoff in [1200., 1800.] {
-            assert_eq!(camera_clip_opacity(cutoff - 51., cutoff), Some(1.));
-            assert_eq!(camera_clip_opacity(cutoff - 50., cutoff), Some(1.));
-            assert_eq!(camera_clip_opacity(cutoff - 25., cutoff), Some(127. / 255.));
-            assert_eq!(camera_clip_opacity(cutoff, cutoff), Some(0.));
-            assert_eq!(camera_clip_opacity(cutoff + 0.001, cutoff), None);
+            assert_eq!(camera_clip_sample(cutoff - 51., cutoff), Near);
+            assert_eq!(camera_clip_sample(cutoff - 50., cutoff), Fade(255));
+            assert_eq!(camera_clip_sample(cutoff - 25., cutoff), Fade(127));
+            assert_eq!(camera_clip_sample(cutoff, cutoff), Fade(0));
+            assert_eq!(camera_clip_sample(cutoff + 0.001, cutoff), Culled);
         }
     }
 }

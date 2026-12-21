@@ -100,9 +100,18 @@ impl VulkanMaterial {
         self.update_params(params);
     }
 
-    pub(super) fn update_color(&self, mut params: MaterialParams, color: [u8; 4], opacity: f32) {
+    pub(super) fn update_color(
+        &self,
+        mut params: MaterialParams,
+        color: [u8; 4],
+        fade: Option<u8>,
+    ) {
         params.tint = color.map(|channel| channel as f32 / 255.);
-        params.tint[3] *= opacity;
+        if let Some(byte) = fade {
+            let gain = f32::from(byte) / 255.;
+            params.tint[..3].fill(gain);
+            params.tint[3] *= gain;
+        }
         self.update_params(params);
     }
 

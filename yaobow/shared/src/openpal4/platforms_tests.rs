@@ -217,7 +217,7 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
     use radiance::{
         comdef::{IEntityExt, IStaticMeshComponent},
         components::mesh::{Geometry, StaticMeshComponent},
-        rendering::{MaterialDef, ShaderProgram, VertexBuffer, VertexComponents},
+        rendering::{MaterialDef, ShaderProgram},
     };
     let mut state = Pal4PersistentState::new("OpenPAL4".into());
     assert_eq!(state.gameplay_setting(3), 1);
@@ -230,11 +230,17 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
     let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(true));
     let make_mesh = |name: &str, clipped: bool| {
         let entity = CoreEntity::create(name.into(), true);
-        let geometry = Geometry {
-            vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
-            indices: vec![0],
-            material: MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
-        };
+        let geometry = Geometry::new(
+            &[
+                Vec3::new(-4., 0., -4.),
+                Vec3::new(-4., 0., 4.),
+                Vec3::new(4., 0., 0.),
+            ],
+            None,
+            &[],
+            vec![0, 1, 2],
+            MaterialDef::builder(ShaderProgram::TexturedNoLight).build(),
+        );
         let mesh = StaticMeshComponent::new(entity.clone(), vec![geometry], factory.clone());
         mesh.set_model_sphere_center([1., 2., 3.]);
         let com = crosscom::ComRc::<IStaticMeshComponent>::from_object(mesh);
@@ -248,10 +254,20 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
     let (clipped_entity, clipped_mesh) = make_mesh("clipped", true);
     let (plain_entity, plain_mesh) = make_mesh("plain", false);
     let scene = Pal4Scene::new_empty();
-    scene.scene.add_entity(clipped_entity);
+    scene.scene.add_entity(clipped_entity.clone());
     scene.scene.add_entity(plain_entity);
+    let world = scene.scene.collision_world();
+    let world = world.inner::<CollisionWorldComponent>();
+    assert!(world.attach_dynamic_collider(&clipped_entity));
+    let support_depth = || {
+        world
+            .dynamic_floor_hit(&Vec3::new(0., 5., 0.))
+            .map(|(_, depth)| depth)
+    };
+    assert_eq!(support_depth(), Some(5.));
 
     scene.sync_camera_clip_distance(1800.);
+    assert_eq!(support_depth(), Some(5.));
     assert_eq!(
         clipped_mesh
             .inner::<StaticMeshComponent>()
@@ -265,6 +281,7 @@ fn camera_clip_setting_switches_scene_cutoff_between_1200_and_1800() {
         None
     );
     scene.sync_camera_clip_distance(1200.);
+    assert_eq!(support_depth(), Some(5.));
     assert_eq!(
         clipped_mesh
             .inner::<StaticMeshComponent>()

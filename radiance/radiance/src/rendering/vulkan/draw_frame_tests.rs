@@ -249,7 +249,12 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 .unwrap()
                 .read_into_vec(12)
         );
-        let clip_def = MaterialDef::builder(ShaderProgram::TexturedNoLight).build();
+        let clip_def = MaterialDef::builder(ShaderProgram::TexturedNoLight)
+            .params(crate::rendering::MaterialParams {
+                tint: [0.2, 0.4, 0.6, 1.],
+                ..Default::default()
+            })
+            .build();
         let clip_material = Rc::new(VulkanMaterial::new(
             &clip_def,
             &device,
@@ -295,10 +300,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             clipped.material().key().depth,
             crate::rendering::DepthMode::TestOnly
         );
-        assert!(
-            (clipped.material().params().tint[3] - base_params.tint[3] * 127. / 255.).abs()
-                < 0.0001
-        );
+        assert_eq!(clipped.material().params().tint, [127. / 255.; 4]);
         assert_eq!(sibling.material().params(), base_params);
         assert!(Rc::ptr_eq(sibling.material_rc(), &clip_material));
         let clip_entity = crate::scene::CoreEntity::create("camera clip snapshot".into(), true);
@@ -315,7 +317,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             .read_into_vec(std::mem::size_of::<MaterialParamsGpu>());
         clipped.update_camera_clip(world.matrix(), &camera_at(1200.));
         assert!(!clipped.camera_clipped());
-        assert_eq!(clipped.material().params().tint[3], 0.);
+        assert_eq!(clipped.material().params().tint, [0.; 4]);
         clipped.update_camera_clip(world.matrix(), &camera_at(1201.));
         assert!(clipped.camera_clipped());
         frames[1].prepare(&[clip_entity.clone()]);
@@ -330,7 +332,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         );
         clipped.update_camera_clip(world.matrix(), &camera_at(1150.));
         assert!(!clipped.camera_clipped());
-        assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));
+        assert_eq!(clipped.material().params().tint, [1.; 4]);
         assert_eq!(clipped.material().key(), clip_material.key());
         assert_eq!(clip_material.params(), base_params);
         clipped.update_camera_clip(world.matrix(), &camera_at(1250.));

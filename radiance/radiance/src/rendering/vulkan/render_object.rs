@@ -2,6 +2,7 @@ use super::buffer::{Buffer, BufferType};
 use super::material::VulkanMaterial;
 use super::uniform_buffers::DynamicUniformBufferManager;
 use crate::math::{Mat44, Vec3};
+use crate::rendering::render_object::{CameraClipSample, camera_clip_sample};
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
 use crate::rendering::{BlendMode, RenderObject, ShaderProgram, VertexBuffer};
@@ -47,9 +48,10 @@ pub struct VulkanRenderObject {
 struct CameraClip {
     center: [f32; 3],
     distance: Cell<f32>,
-    opacity: Cell<Option<f32>>,
+    sample: Cell<CameraClipSample>,
     enabled: Cell<bool>,
-    material: Rc<VulkanMaterial>,
+    translucent: Rc<VulkanMaterial>,
+    white: OnceCell<Rc<VulkanMaterial>>,
 }
 
 struct ActorOverride {
@@ -152,7 +154,7 @@ impl RenderObject for VulkanRenderObject {
         let Some((center, distance)) = clip else {
             if let Some(clip) = self.camera_clip.get() {
                 clip.enabled.set(false);
-                clip.opacity.set(Some(1.));
+                clip.sample.set(CameraClipSample::Near);
             }
             return true;
         };
@@ -171,9 +173,10 @@ impl RenderObject for VulkanRenderObject {
         let clip = self.camera_clip.get_or_init(|| CameraClip {
             center,
             distance: Cell::new(distance),
-            opacity: Cell::new(Some(1.)),
+            sample: Cell::new(CameraClipSample::Near),
             enabled: Cell::new(true),
-            material: Rc::new(self.material.alpha_blend_variant()),
+            translucent: Rc::new(self.material.alpha_blend_variant()),
+            white: OnceCell::new(),
         });
         if clip.center != center {
             return false;
@@ -310,22 +313,22 @@ impl VulkanRenderObject {
         if let Some(material) = self.pal3_node_material.get() {
             return material;
         }
+        let clip = self.camera_clip.get().filter(|clip| clip.enabled.get());
+        let fade = clip.and_then(|clip| match clip.sample.get() {
+            CameraClipSample::Fade(byte) => Some(byte),
+            _ => None,
+        });
         if let Some(state) = self.color_override.get()
             && let Some(color) = state.color.get()
         {
-            let opacity = self
-                .camera_clip
-                .get()
-                .and_then(|clip| clip.opacity.get())
-                .unwrap_or(1.);
             let material = if self.material.key().blend == BlendMode::Additive
-                || (color[3] == 255 && opacity == 1.)
+                || (color[3] == 255 && fade.unwrap_or(255) == 255)
             {
                 &state.material
             } else {
                 &state.translucent
             };
-            material.update_color(self.material.params(), color, opacity);
+            material.update_color(self.material.params(), color, fade);
             return material;
         }
         if let Some(state) = self.actor_override.get() {
@@ -348,15 +351,24 @@ impl VulkanRenderObject {
                 return &state.material;
             }
         }
-        if let Some(clip) = self
-            .camera_clip
-            .get()
-            .filter(|clip| clip.opacity.get().is_some_and(|opacity| opacity < 1.))
-        {
-            &clip.material
-        } else {
-            &self.material
+        if let Some(clip) = clip.filter(|clip| clip.sample.get() != CameraClipSample::Culled) {
+            let byte = fade.unwrap_or(255);
+            let gain = f32::from(byte) / 255.;
+            let mut params = self.material.params();
+            if byte < 255 {
+                params.tint[..3].fill(gain);
+                params.tint[3] *= gain;
+                clip.translucent.update_params(params);
+                return &clip.translucent;
+            }
+            if params.tint[..3] != [1.; 3] {
+                params.tint[..3].fill(1.);
+                let white = clip.white.get_or_init(|| Rc::new((*self.material).clone()));
+                white.update_params(params);
+                return white;
+            }
         }
+        &self.material
     }
 
     pub(super) fn update_camera_clip(&self, world: &Mat44, camera: &Vec3) {
@@ -377,20 +389,16 @@ impl VulkanRenderObject {
                 + world[2][2] * clip.center[2]
                 + world[2][3],
         );
-        let opacity = super::super::render_object::camera_clip_opacity(
+        clip.sample.set(camera_clip_sample(
             Vec3::sub(&center, camera).norm(),
             clip.distance.get(),
-        );
-        clip.opacity.set(opacity);
-        if let Some(opacity) = opacity {
-            clip.material.update_opacity(self.material.params(), opacity);
-        }
+        ));
     }
 
     pub(super) fn camera_clipped(&self) -> bool {
         self.camera_clip
             .get()
-            .is_some_and(|clip| clip.opacity.get().is_none())
+            .is_some_and(|clip| clip.sample.get() == CameraClipSample::Culled)
     }
 
     pub fn index_buffer(&self) -> &Buffer {

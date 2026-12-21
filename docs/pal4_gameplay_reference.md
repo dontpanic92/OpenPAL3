@@ -4780,10 +4780,15 @@ material color channels: truncate `(cutoff - distance) * 0.02f32 * 255 + 0.5`
 without rounding the intermediate values to binary32. A native replay with
 controlled distances and a counted downstream draw verified bytes 255, 127,
 and 0 at cutoff minus 50, cutoff minus 25, and cutoff itself, respectively, at
-both settings. Returning nearer than the ramp restores white.
-OpenPAL4 matches the far-side cutoff and alpha ramp; it still uses Radiance's
-distance calculation and preserves authored RGB. Entity visibility, actual-mesh
-collision, leader selection and movement remain independent.
+both settings. The callback overwrote two differently tinted materials with
+the same grayscale value, and returning nearer than the ramp restored white.
+OpenPAL4 uses the byte for all three material RGB channels in the ramp, not
+just alpha. The ordinary clipped material is white on the near side and keeps
+its original pipeline there. The change is instance-local: texture cutouts,
+unclipped siblings and existing model-alpha composition are preserved. Radiance
+still calculates the distance; the script override is not wired to rendering.
+Entity visibility, actual-mesh collision, leader selection and movement remain
+independent.
 
 The DFF loader preserves each static atomic's native sphere center. Clipping
 registration must happen before scene publication, when render objects do not
