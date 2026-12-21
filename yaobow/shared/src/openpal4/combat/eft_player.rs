@@ -4086,20 +4086,9 @@ fn update_instance_tasks(
             clock.elapsed = Some(0.0);
         } else if clock.finished_at.is_none() {
             let elapsed = clock.elapsed.as_mut().unwrap();
-            let next = *elapsed as f64 + dt as f64;
-            *elapsed = next as f32;
-            // Native smooth stop stores elapsed as f32 but compares the unrounded x87 sum.
-            let completion_elapsed =
-                if matches!(task.kind, EftTaskKind::StopEffect { smooth: true }) {
-                    next
-                } else {
-                    *elapsed as f64
-                };
+            *elapsed += dt;
             let duration = clock.stop_delay.unwrap_or(task.expect_time);
-            if !task_runs_until_stopped(task)
-                && duration >= 0.0
-                && completion_elapsed >= duration as f64
-            {
+            if !task_runs_until_stopped(task) && duration >= 0.0 && *elapsed >= duration {
                 clock.finished_at = Some(t);
                 just_completed = true;
             }
@@ -12671,7 +12660,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_smooth_stop_compares_the_unrounded_elapsed_sum() {
+    fn eft_smooth_stop_finishes_on_the_rounded_elapsed_deadline() {
         let mut player = nested_sub_effect_player();
         let parent = &mut player.active[0];
         parent.duration = 10.0;
@@ -12685,14 +12674,15 @@ mod tests {
         let duration = EFT_OBJECT_FADE_DURATION;
         let below = f32::from_bits(duration.to_bits() - 1);
         player.update(below);
-        player.update((duration - below) * 0.75);
+        player.update((duration - below) * 0.375);
         let parent = &player.active[0];
-        assert_eq!(parent.task_clocks[3].elapsed, Some(duration));
+        assert_eq!(parent.task_clocks[3].elapsed, Some(below));
         assert!(parent.task_clocks[3].finished_at.is_none());
         assert!(parent.objects[0].sub_playing);
 
-        player.update(0.0);
+        player.update((duration - below) * 0.75);
         let parent = &player.active[0];
+        assert_eq!(parent.task_clocks[3].elapsed, Some(duration));
         assert!(parent.task_clocks[3].finished_at.is_some());
         assert!(!parent.objects[0].sub_playing);
     }

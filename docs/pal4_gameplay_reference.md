@@ -9759,10 +9759,12 @@ Clean-room disassembly of the owned `pal4_dump.exe` establishes:
   update (`0x00623e30`) accumulates elapsed time and stops at or beyond that
   delay. Its completion getter (`0x00623dd0`) uses that stop-complete flag,
   rather than the ordinary task's authored expected duration. The update
-  stores elapsed time as f32 but compares the unrounded x87 sum. In a
-  native probe, the saved time rounded up to the 0.8-second delay without
-  triggering Stop; the following update with zero delta triggered it.
-  The combat player preserves that boundary for smooth stops.
+  stores and compares the same single-precision elapsed time after
+  RenderWare sets x87 precision to 24 bits. Both native builds call
+  Stop on the tick where the sum rounds up to the 0.8-second delay,
+  even though the same sum in the CRT's 53-bit mode would not yet
+  trigger Stop. The combat regression covers the adjacent hold and
+  completion cases.
   The hard variant still uses the ordinary authored expectation for
   completion (`0x623ddb`). The completion callback (`0x623e70`) calls
   the same hard-stop slot again and clears its interface pointer.
