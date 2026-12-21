@@ -15816,7 +15816,40 @@ size `(2,4)` and spin 30 degrees, the camera-facing quad's first
 matrix axis is `[0xc01c3b19, 0xbe08edc0, 0xbf817a73]`, not the
 CRT mode's `[0xc01c3ef7, 0xbe08c63a, 0xbf817578]`. The regression
 checks all four corners for that branch and both emitter-facing
-branches. Parented strip nodes and XZ locking are not covered.
+branches in the stock, non-XZ case.
+
+For `Axis_XZ=1`, both detached adapters use world Y instead of the
+camera's up vector or the recomputed up axis. The emitter adapter
+reverses the horizontal cross product and repeats normalization twice
+after frame conversion; the camera adapter normalizes its converted
+basis once. `Axis_FacePoint` selects which plane receives the quad:
+the XZ-locked camera branch uses positive forward for the rotated
+quad's Y axis, while the emitter branch uses negative forward inside
+its scale-then-spin sequence. With FacePoint clear, both branches use
+the native one-sided cull and triangle order. With the previous
+oblique direction, camera up, size and spin fixture, both dumps and
+both SSE vector backends returned first-axis bits
+`[0xbfd27fd3, 0x40000000, 0xbf0b4450]` for XZ camera-facing, and
+`[0x3fbba938, 0xbf52adfc, 0x3f8aac3a]` for XZ emitter-facing
+with FacePoint set. Synthetic quad regressions check both FacePoint
+values in each adapter. No extracted stock point node enables XZ.
+
+`Strip=1` instead dispatches to `0x641f80` before either facing
+adapter (`0x641eac..0x641eb5`). That routine does not fetch a camera
+or normalize any axes: it replaces the quad's local matrix with
+Z spin followed by XY size. Both dumps publish first and second axes
+`[0x3fddb3d7, 0x40000000, 0]` and `[0xbf800000, 0x405db3d7, 0]`
+for a 30-degree spin and size `(2,4)`, at both control words. This
+is a local matrix probe, not full strip playback. Point-strip
+initialization attaches each point frame to the emitter
+(`0x6455be..0x6455d6`); the publisher skips the ordinary inherited
+world transform (`0x645c04..0x645c47`). Birth, motion and radial-target
+publication additionally branch on the strip coordinate mode at
+emitter `+0x36`. The current combat standard particle adapter has
+no such parented storage mode. Rotating its existing world-space
+quad would not close strip playback; parity for those storage
+branches and rendered acceptance remain open, with no stock
+point-strip asset in the extracted corpus.
 
 ### Combat particle pre-render warm-up
 

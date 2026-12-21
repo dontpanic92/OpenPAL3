@@ -2321,14 +2321,14 @@ impl EftCombatPlayer {
             let (quad_entity, quad_capacity) = match &obj.kind {
                 EftObjectKind::Particle(p) => {
                     let cap = p.max_prt.max(0) as usize;
-                    let emitter_plane = PointParticleFacing::uses_emitter_plane(p);
+                    let one_sided = PointParticleFacing::is_one_sided(p);
                     let ent = build_texturable_eft_quad_entity(
                         loader,
                         &p.texture,
                         p.additive,
                         cap,
-                        emitter_plane,
-                        if emitter_plane {
+                        one_sided,
+                        if one_sided {
                             CullMode::Back
                         } else {
                             CullMode::None
@@ -5686,18 +5686,19 @@ fn clear_quad_vertices(vb: &mut VertexBuffer, quad_idx: usize) {
 }
 
 #[derive(Clone, Copy)]
-enum PointParticleFacing {
-    Emitter { origin: Vec3, face_point: bool },
-    Camera(Vec3),
+struct PointParticleFacing {
+    target: Vec3,
+    emitter: bool,
+    face_point: bool,
+    axis_xz: bool,
 }
 
 impl PointParticleFacing {
-    fn uses_emitter_plane(spec: &EftParticle) -> bool {
+    fn is_one_sided(spec: &EftParticle) -> bool {
         spec.is_point
-            && spec.is_billboard
-            && !spec.axis_face_point
-            && !spec.axis_xz
             && !spec.is_strip
+            && !spec.axis_face_point
+            && (spec.is_billboard || spec.axis_xz)
     }
 
     fn from_emitter(
@@ -5705,65 +5706,94 @@ impl PointParticleFacing {
         origin: Vec3,
         camera: Option<EftCameraPose>,
     ) -> Option<Self> {
-        if !spec.is_point || spec.axis_xz || spec.is_strip {
+        if !spec.is_point
+            || spec.is_strip
+            || !(spec.is_billboard || spec.axis_face_point || spec.axis_xz)
+        {
             return None;
         }
-        if spec.is_billboard {
-            Some(Self::Emitter {
-                origin,
-                face_point: spec.axis_face_point,
-            })
-        } else if spec.axis_face_point {
-            camera.map(|camera| Self::Camera(camera.eye))
-        } else {
-            None
-        }
+        Some(Self {
+            target: if spec.is_billboard {
+                origin
+            } else {
+                camera?.eye
+            },
+            emitter: spec.is_billboard,
+            face_point: spec.axis_face_point,
+            axis_xz: spec.axis_xz,
+        })
     }
 
     fn axes(self, center: Vec3, size: [f32; 2], spin: f32, camera_up: Vec3) -> (Vec3, Vec3) {
-        let (target, up_axis) = match self {
-            Self::Emitter { origin, .. } => (origin, Vec3::UP),
-            Self::Camera(eye) => (eye, camera_up),
-        };
-        let normalize = normalize_eft_direction_rounded;
-        let forward = normalize(Vec3::sub(&target, &center));
-        let right = normalize(Vec3::cross(&up_axis, &forward));
-        let up = normalize(Vec3::cross(&forward, &right));
-        // Non-strip point nodes are detached. Their frame conversion is identity,
-        // but the draw adapters still normalize the axes (forward twice more).
-        let (right, up, forward) = (
-            normalize(right),
-            normalize(up),
-            normalize(normalize(forward)),
-        );
         let (sin, cos) = spin.to_radians().sin_cos();
-        match self {
-            // 0x642630: scale, spin around Z, then lay the quad into XZ only for FacePoint.
-            Self::Emitter { face_point, .. } => {
-                let up = if face_point {
-                    Vec3::scalar_mul(-1.0, &forward)
-                } else {
-                    up
-                };
-                (
-                    Vec3::scalar_mul(
-                        size[0],
-                        &Vec3::add(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up)),
-                    ),
-                    Vec3::scalar_mul(
-                        size[1],
-                        &Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right)),
-                    ),
-                )
-            }
-            // 0x641fe0: lay the quad into XZ before spinning and scaling.
-            Self::Camera(_) => (
+        let normalize = normalize_eft_direction_rounded;
+        // XZ keeps world up even in the camera-facing adapter.
+        let up_axis = if self.emitter || self.axis_xz {
+            Vec3::UP
+        } else {
+            camera_up
+        };
+        let forward = normalize(Vec3::sub(&self.target, &center));
+        let right = normalize(if self.emitter && self.axis_xz {
+            Vec3::cross(&forward, &up_axis)
+        } else {
+            Vec3::cross(&up_axis, &forward)
+        });
+        let up = if self.axis_xz {
+            up_axis
+        } else {
+            normalize(normalize(Vec3::cross(&forward, &right)))
+        };
+        // The detached node's frame conversion is identity, but the draw adapters
+        // still normalize the axes after conversion.
+        let right = normalize(right);
+        let forward = normalize(forward);
+        let right = if self.emitter && self.axis_xz {
+            normalize(right)
+        } else {
+            right
+        };
+        let forward = if self.emitter || !self.axis_xz {
+            normalize(forward)
+        } else {
+            forward
+        };
+        if self.emitter {
+            // 0x642630 scales before spinning; 0x641fe0 scales afterward.
+            let up = if self.face_point {
+                Vec3::scalar_mul(-1.0, &forward)
+            } else {
+                up
+            };
+            (
+                Vec3::scalar_mul(
+                    size[0],
+                    &Vec3::add(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up)),
+                ),
+                Vec3::scalar_mul(
+                    size[1],
+                    &Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right)),
+                ),
+            )
+        } else {
+            (
                 Vec3::add(
                     &Vec3::scalar_mul(cos * size[0], &right),
                     &Vec3::scalar_mul(sin * size[1], &up),
                 ),
-                Vec3::scalar_mul(-1.0, &forward),
-            ),
+                if self.face_point {
+                    if self.axis_xz {
+                        forward
+                    } else {
+                        Vec3::scalar_mul(-1.0, &forward)
+                    }
+                } else {
+                    Vec3::sub(
+                        &Vec3::scalar_mul(cos * size[1], &up),
+                        &Vec3::scalar_mul(sin * size[0], &right),
+                    )
+                },
+            )
         }
     }
 }
@@ -19614,10 +19644,11 @@ mod tests {
         let center = Vec3::new_zeros();
         let [x, y, z] = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
         let origin = Vec3::new(x, y, z);
-        for (billboard, face_point, basis) in [
+        for (billboard, face_point, axis_xz, basis) in [
             (
                 false,
                 true,
+                false,
                 [
                     [0xc01c_3b19, 0xbe08_edc0, 0xbf81_7a73],
                     [0xbe36_b4d5, 0xbf52_adfc, 0x3f0a_1425],
@@ -19626,6 +19657,7 @@ mod tests {
             (
                 true,
                 true,
+                false,
                 [
                     [0xbfe9_566e, 0xbf52_adfc, 0xbb98_1580],
                     [0x3fa3_f312, 0xc036_7433, 0x401f_c854],
@@ -19634,9 +19666,46 @@ mod tests {
             (
                 true,
                 false,
+                false,
                 [
                     [0xbff3_94b8, 0x3f11_6e08, 0x3e72_f804],
                     [0x3f80_7732, 0x3ffb_e44e, 0x4055_6a72],
+                ],
+            ),
+            (
+                false,
+                true,
+                true,
+                [
+                    [0xbfd2_7fd3, 0x4000_0000, 0xbf0b_4450],
+                    [0x3e36_b4d5, 0x3f52_adfc, 0xbf0a_1425],
+                ],
+            ),
+            (
+                false,
+                false,
+                true,
+                [
+                    [0xbfd2_7fd3, 0x4000_0000, 0xbf0b_4450],
+                    [0x3f73_104d, 0x405d_b3d7, 0x3ea0_cfbf],
+                ],
+            ),
+            (
+                true,
+                true,
+                true,
+                [
+                    [0x3fbb_a938, 0xbf52_adfc, 0x3f8a_ac3a],
+                    [0xc021_16c4, 0xc036_7433, 0x3f9e_c0e8],
+                ],
+            ),
+            (
+                true,
+                false,
+                true,
+                [
+                    [0x3fd2_7fd3, 0x3f80_0000, 0x3f0b_4450],
+                    [0xbff3_104d, 0x405d_b3d7, 0xbf20_cfbf],
                 ],
             ),
         ] {
@@ -19654,7 +19723,8 @@ mod tests {
             spec.is_point = true;
             spec.axis_face_point = face_point;
             spec.is_billboard = billboard;
-            let one_sided = PointParticleFacing::uses_emitter_plane(spec);
+            spec.axis_xz = axis_xz;
+            let one_sided = PointParticleFacing::is_one_sided(spec);
             let object = &mut instance.objects[0];
             object.cur_pos = origin;
             object.base_pos = object.cur_pos;
@@ -19687,11 +19757,11 @@ mod tests {
                 let actual = vertices.position(index).unwrap();
                 assert!(
                     Vec3::sub(actual, &expected).norm2() < 1e-11,
-                    "billboard={billboard} face_point={face_point} corner {index}: {actual:?} != {expected:?}"
+                    "billboard={billboard} face_point={face_point} xz={axis_xz} corner {index}: {actual:?} != {expected:?}"
                 );
             }
             assert_eq!(one_sided, !face_point);
-            if one_sided {
+            if one_sided && !axis_xz {
                 let (_, indices) = eft_quad_geometry(1, one_sided);
                 for triangle in indices.chunks_exact(3) {
                     let [a, b, c] =
