@@ -31,6 +31,20 @@ pub(crate) enum Action {
 }
 
 impl Action {
+    pub(crate) fn for_frame(
+        escape: bool,
+        enter: bool,
+        pointer_action: impl FnOnce() -> Option<Self>,
+    ) -> Option<Self> {
+        if escape {
+            Some(Self::Exit)
+        } else if enter {
+            Some(Self::Checkout)
+        } else {
+            pointer_action()
+        }
+    }
+
     pub(crate) fn button_sound(self) -> Option<&'static str> {
         match self {
             Self::Checkout | Self::Clear | Self::Exit => Some(TRANSITION_SOUND),
@@ -238,6 +252,21 @@ mod tests {
             Transition::ReturnToShop
         );
         assert_eq!(state.money(), money + 10, "empty checkout never pays again");
+    }
+
+    #[test]
+    fn hockshop_sale_enter_checks_out_before_pointer_input_even_on_an_empty_cart() {
+        let (data, mut state) = fixture();
+        let money = state.money();
+        let mut draft = SaleDraft::new(state.inventory(), &data);
+
+        assert_eq!(Action::for_frame(false, false, || Some(Action::Clear)), Some(Action::Clear));
+        assert_eq!(Action::for_frame(true, true, || unreachable!()), Some(Action::Exit));
+        let checkout = Action::for_frame(false, true, || unreachable!()).unwrap();
+        assert_eq!(checkout.button_sound(), Some("wa001"));
+        assert_eq!(draft.apply(checkout, &mut state, &data).unwrap(), Transition::ReturnToShop);
+        assert_eq!(state.money(), money);
+        assert_eq!(state.inventory().quantity(1), 3);
     }
 
     #[test]

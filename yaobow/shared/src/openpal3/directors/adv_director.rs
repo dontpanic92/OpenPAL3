@@ -787,7 +787,7 @@ impl IDirectorImpl for AdventureDirector {
                     },
                 )
             };
-            let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape)
+            let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape, buy_keys.enter)
                 || props.sce_vm.state_mut().update_hockshop_buy(effective_dt, escape, buy_keys);
             let action = if escape || child_handled { -1 } else { props.sce_vm.state().render_hockshop() };
             match action {

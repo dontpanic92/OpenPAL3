@@ -699,19 +699,17 @@ impl SceState {
             self.play_hockshop_sale_sound(crate::openpal3::hockshop_sale::TRANSITION_SOUND);
         }
     }
-    pub(crate) fn update_hockshop_sale(&mut self, escape: bool) -> bool {
+    pub(crate) fn update_hockshop_sale(&mut self, escape: bool, enter: bool) -> bool {
         let Some(draft) = self.hockshop_sale.as_mut() else { return false; };
         let data = self.asset_mgr.stats_data();
-        let button_action = if escape {
-            None
-        } else {
+        let action = SaleAction::for_frame(escape, enter, || {
             let state = self.global_state.persistent_state();
             self.ui.with_ui_host(|ui| {
                 self.status_renderer.inner::<Pal3StatusRenderer>()
                     .render_hockshop_sale(ui, draft, &data, state.inventory(), state.money())
             }).flatten()
-        };
-        if let Some(action) = button_action.or(escape.then_some(SaleAction::Exit)) {
+        });
+        if let Some(action) = action {
             let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), &data);
             match result {
                 Ok(SaleTransition::ReturnToShop) => self.hockshop_sale = None,
@@ -721,7 +719,7 @@ impl SceState {
                     return true;
                 }
             }
-            if let Some(sound) = button_action.and_then(SaleAction::button_sound) {
+            if !escape && let Some(sound) = action.button_sound() {
                 self.play_hockshop_sale_sound(sound);
             }
         }

@@ -817,8 +817,9 @@ timer, and scrolling the selected row cancels capture.
 The projection uses `truncate(base price / 2)`
 per unit; adding or removing units from the draft never touches saved stock
 or money. No clears the draft and row selection without leaving Sale.
-Yes credits the projected total and removes the staged units, then returns
-to the operating shop (also on an empty checkout). Exit or the host Escape
+Yes or a fresh Enter press credits the projected total and removes the staged
+units, then returns to the operating shop and requests `wa001` (also on an
+empty checkout). Exit or the host Escape
 shortcut discards the draft and returns without settlement. Both returns
 keep opcode 103 waiting; neither invokes its continuation. The host rejects
 stale inventory or out-of-range totals before making any change.
