@@ -14240,7 +14240,8 @@ Clean-room inspection of the owned `pal4_dump.exe` establishes that
   (`0x6443e0`) from the separate model-hook HEF factory (`0x63b7fe`);
   the standard EFT reader calls the normal initializer (`0x61324b` →
   `0x644370`). Star reset is not an authored standard-EFT option.
-  General increase and model-hook star behavior remain unverified.
+  General increase behavior remains unverified. The separate HEF section
+  below covers observed star startup, playback, and retirement behavior.
 
 An inventory reproducing runtime label/index object binding and recursive
 bound `EffectObject` traversal across **499** owned EFT files found
@@ -15976,9 +15977,14 @@ child emitter. The start loop (`0x629880`, virtual call `0x6298b0`)
 invokes the particle's `0x610a00` adapter before enabling the task
 group. It tests successful emitter initialization (wrapper byte
 `+4`), not visibility (wrapper byte `+6`, checked by the normal
-update). A strictly positive duration runs 500 normal emitter steps,
-each a double product of the authored f32 duration and the native
-f32 `0.002` constant. It passes suppression flag zero, so births
+update). A strictly positive duration runs 500 normal emitter steps.
+The standard (`0x610a28..0x610a50`) and HEF (`0x63b827..0x63b850`)
+loops multiply the authored f32 duration by the native f32 `0.002`
+constant at the runtime's 24-bit precision, then pass the rounded result
+as a double. Both builds' standard loop passed the same rounded delta
+on all 500 calls for a 15-second warm-up. Accumulating those deltas
+gives age bits `0x416fffd8`, not the wider mode's `0x416fffda`.
+The loop passes suppression flag zero, so births
 and aging run normally. Zero and negative values do nothing.
 
 Combat applies the steps once at playback setup before task updates,

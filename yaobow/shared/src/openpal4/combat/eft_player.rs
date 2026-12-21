@@ -4121,7 +4121,7 @@ fn preroll_particles(inst: &mut ActiveEftInstance, world_frame: &Mat44, random_s
         {
             let local = particle_emitter_matrix(rt.cur_pos, rt.cur_rot, rt.cur_scale);
             let frame = Mat44::multiplied(world_frame, &local);
-            let step = f64::from(spec.pre_render_time) * f64::from(0.002_f32);
+            let step = f64::from(spec.pre_render_time * 0.002_f32);
             rt.emit_accum = rt.particle_emission.next_gap();
             for _ in 0..500 {
                 step_emitter(rt, spec, &frame, step, false, random_seed);
@@ -19048,7 +19048,12 @@ mod tests {
 
     #[test]
     fn eft_particle_preroll_runs_once_before_delayed_show_and_repeats_on_restart() {
-        for pre_render_time in [-1.0, 0.0, 4.5] {
+        for (pre_render_time, warmed_age) in [
+            (-1.0, None),
+            (0.0, None),
+            (4.5, Some(0x408ffffc)),
+            (15.0, Some(0x416fffd8)),
+        ] {
             let mut player = particle_color_task_player(false);
             let instance = &mut player.active[0];
             let effect = Rc::make_mut(&mut instance.effect);
@@ -19059,8 +19064,8 @@ mod tests {
                 unreachable!()
             };
             spec.pre_render_time = pre_render_time;
-            spec.prt_life = 10.0;
-            spec.emit_gap = 10.0;
+            spec.prt_life = 30.0;
+            spec.emit_gap = 30.0;
 
             for _ in 0..2 {
                 restart_instance(&mut player.active[0]);
@@ -19071,18 +19076,18 @@ mod tests {
                 assert_eq!(instance.task_clocks[0].elapsed, None);
                 assert!(!instance.objects[0].visible);
                 assert!(player.collect_sprites().is_empty());
-                if pre_render_time > 0.0 {
+                if let Some(warmed_age) = warmed_age {
                     let [particle] = instance.objects[0].particles.as_slice() else {
                         panic!("expected a single pre-aged particle");
                     };
-                    assert_eq!(particle.age.to_bits(), 0x408ffffc);
+                    assert_eq!(particle.age.to_bits(), warmed_age);
                     let warmed_seed = player.task_random_seed;
                     assert_ne!(warmed_seed, initial_seed);
                     player.update(0.25);
                     assert_eq!(player.task_random_seed, warmed_seed);
                     assert_eq!(
                         player.active[0].objects[0].particles[0].age,
-                        f32::from_bits(0x408ffffc) + 0.25
+                        f32::from_bits(warmed_age) + 0.25
                     );
                 } else {
                     assert_eq!(player.task_random_seed, initial_seed);
