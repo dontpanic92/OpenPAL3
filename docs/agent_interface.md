@@ -796,7 +796,10 @@ No (or OpenPAL3's Escape shortcut) returns there if already funded, or
 closes the shop without invoking the script continuation if unfunded.
 The native E/D/C/B/A grade thresholds and dividend formula are
 also implemented. Sale stages counts independently across the six item
-lists, bounded by owned stock. The projection uses `truncate(base price / 2)`
+lists, bounded by owned stock. The selected visible row shows the retail
+subtract and add sprites with their enabled and disabled states. Each
+captured click changes the draft by one unit; holding does not yet repeat.
+The projection uses `truncate(base price / 2)`
 per unit; adding or removing units from the draft never touches saved stock
 or money. No clears the draft and row selection without leaving Sale.
 Yes credits the projected total and removes the staged units, then returns

@@ -8,12 +8,15 @@ use super::canvas::{Canvas, Pointer, variant};
 
 const COMMON: &str = "ui/Assistant/Communal";
 const ROWS: usize = 12;
+const ROW_X: f64 = 472.;
+const ROW_Y: f64 = 106.;
+const ROW_HEIGHT: f64 = 23.;
 
 #[derive(Default)]
 pub(super) struct SaleWindow {
     tab: usize,
     first: usize,
-    captured: Option<Action>,
+    captured: Option<(Action, Option<u32>)>,
     scroll_drag: bool,
     art: HashMap<String, Option<ComRc<ISprite>>>,
 }
@@ -100,6 +103,7 @@ impl SaleWindow {
             .filter(|(item, _)| CATEGORIES[self.tab].contains(item, false))
             .collect();
         let last = rows.len().saturating_sub(ROWS);
+        let previous_first = self.first;
         self.first = self.first.min(last);
         if last > 0 {
             if p.over(472., 106., 298., 278.) {
@@ -128,15 +132,27 @@ impl SaleWindow {
                 c.fill([750., top, 770., top + 28.], [0.60, 0.38, 0.16, 1.]);
             }
         }
-        let mut quantity = None;
-        for (i, &(item, owned)) in rows.iter().skip(self.first).take(ROWS).enumerate() {
-            let y = 106. + i as f64 * 23.;
-            let selected = match action {
-                Some(Action::Select(id)) => id,
-                _ => draft.selected(),
-            } == Some(item.id);
-            let over = p.over(472., y, 237., 23.);
-            let rect = [472., y, 728., y + 23.];
+        if self.first != previous_first && self.captured.is_some_and(|(_, item)| item.is_some()) {
+            self.captured = None;
+        }
+        let selected = match action {
+            Some(Action::Select(id)) => id,
+            _ => draft.selected(),
+        };
+        let visible = rows.iter().skip(self.first).take(ROWS);
+        let quantity = visible
+            .clone()
+            .enumerate()
+            .find_map(|(row, &(item, owned))| {
+                (selected == Some(item.id)).then(|| (item.id, owned, quantity_rects(row)))
+            });
+        let hits_quantity =
+            quantity.is_some_and(|(_, _, rects)| rects.into_iter().any(|rect| inside(p, rect)));
+        for (i, &(item, owned)) in visible.enumerate() {
+            let y = ROW_Y + i as f64 * ROW_HEIGHT;
+            let selected = selected == Some(item.id);
+            let over = p.over(ROW_X, y, 237., ROW_HEIGHT) && !hits_quantity;
+            let rect = [ROW_X, y, 728., y + ROW_HEIGHT];
             c.fill(
                 rect,
                 if selected || over {
@@ -148,68 +164,74 @@ impl SaleWindow {
             art(&format!("{COMMON}/Sale_Grid.tga"), rect);
             if selected {
                 art(&format!("{COMMON}/ListBoxSelPic.tga"), rect);
-                quantity = Some((item, owned));
             }
             c.small_text(478., y + 3., &item.name);
             c.small_text(
-                618.,
+                588.,
                 y + 3.,
                 &format!("{}/{}", draft.quantity(item.id), owned),
             );
-            c.small_text(685., y + 3., &SaleDraft::unit_price(item).to_string());
+            c.small_text(705., y + 3., &SaleDraft::unit_price(item).to_string());
             if p.press && over {
                 action = Some(Action::Select(Some(item.id)));
             }
-        }
-        let captured = &mut self.captured;
-        let mut button = |target, rect: [f64; 4], prefix: Option<&str>, label, enabled| {
-            let over = p.over(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
-            if p.press && over && enabled {
-                *captured = Some(target);
-            }
-            let armed = *captured == Some(target);
-            if !prefix.is_some_and(|prefix| {
-                let state = variant(over, p.down && armed);
-                art(&format!("{prefix}{state}.tga"), rect)
-            }) {
-                c.fill(
-                    rect,
-                    if over && enabled {
-                        [0.38, 0.27, 0.14, 1.]
-                    } else {
-                        [0.20, 0.15, 0.10, 1.]
-                    },
-                );
-                c.menu_text(rect[0] + 8., rect[1] + 4., label, enabled);
-            }
-            (p.release && over && enabled && armed).then_some(target)
-        };
-        // The host keeps quantity controls below the list rather than overlaying rows.
-        if let Some((item, owned)) = quantity {
-            let staged = draft.quantity(item.id);
-            c.small_text(481., 430., &format!("{}  {staged}/{owned}", item.name));
-            action = button(
-                Action::Subtract,
-                [650., 428., 686., 454.],
-                None,
-                "-",
-                staged > 0,
-            )
-            .or(action);
-            action = button(
-                Action::Add,
-                [697., 428., 733., 454.],
-                None,
-                "+",
-                staged < owned,
-            )
-            .or(action);
         }
         c.small_text(478., 392., &format!("金钱：{money}"));
         let total = draft
             .total(data)
             .map_or_else(|| "-".into(), |total| total.to_string());
         c.small_text(638., 392., &format!("合计：{total}"));
+        let captured = &mut self.captured;
+        let mut button =
+            |target, item, rect: [f64; 4], prefix: &str, disabled: Option<&str>, label, enabled| {
+                let over = inside(p, rect);
+                let identity = Some((target, item));
+                if p.press && over && enabled {
+                    *captured = identity;
+                }
+                let armed = *captured == identity;
+                let drawn = if enabled {
+                    let state = variant(over, p.down && armed);
+                    art(&format!("{prefix}{state}.tga"), rect)
+                } else {
+                    disabled.is_some_and(|name| art(name, rect))
+                };
+                if !drawn {
+                    c.fill(
+                        rect,
+                        if over && enabled {
+                            [0.38, 0.27, 0.14, 1.]
+                        } else {
+                            [0.20, 0.15, 0.10, 1.]
+                        },
+                    );
+                    c.menu_text(rect[0] + 8., rect[1] + 4., label, enabled);
+                }
+                (p.release && over && enabled && armed).then_some(target)
+            };
+        if let Some((item, owned, [left, right])) = quantity {
+            let staged = draft.quantity(item);
+            action = button(
+                Action::Subtract,
+                Some(item),
+                left,
+                "ui/Assistant/Communal/Add",
+                Some("ui/Assistant/Communal/UnAdd.tga"),
+                "-",
+                staged > 0,
+            )
+            .or(action);
+            action = button(
+                Action::Add,
+                Some(item),
+                right,
+                "ui/Assistant/Communal/Sub",
+                Some("ui/Assistant/Communal/UnSub.tga"),
+                "+",
+                staged < owned,
+            )
+            .or(action);
+        }
         for (target, rect, prefix, label) in [
             (
                 Action::Checkout,
@@ -230,13 +252,25 @@ impl SaleWindow {
                 "返回",
             ),
         ] {
-            action = button(target, rect, Some(prefix), label, true).or(action);
+            action = button(target, None, rect, prefix, None, label, true).or(action);
         }
+
         if p.release {
             self.captured = None;
         }
         action
     }
+}
+
+fn quantity_rects(row: usize) -> [[f64; 4]; 2] {
+    // Sale's horizontal layout (0x47222a, 0x47853a) puts Subtract first.
+    let x = ROW_X + 162.;
+    let y = ROW_Y + row as f64 * ROW_HEIGHT - 4.;
+    [[x, y, x + 24., y + 40.], [x + 44., y, x + 68., y + 40.]]
+}
+
+fn inside(p: Pointer, rect: [f64; 4]) -> bool {
+    p.over(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1])
 }
 use std::collections::HashMap;
 

@@ -1013,6 +1013,71 @@ fn hockshop_sale_buttons_are_exclusive_and_require_a_captured_release() {
 }
 
 #[test]
+fn hockshop_sale_quantity_art_tracks_the_selected_visible_row_and_captures_it() {
+    use crate::openpal3::{
+        hockshop_sale::{Action, SaleDraft},
+        loaders::stats::test_data_with_items,
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let data = test_data_with_items(&(1..=14).map(|id| ItemDefinition {
+        id,
+        category: 1,
+        ..Default::default()
+    }).collect::<Vec<_>>());
+    let mut state = PersistentState::new("pal3".to_owned());
+    for id in 1..=14 {
+        state.inventory_mut().add_stack(id, 1);
+    }
+    let mut draft = SaleDraft::new(state.inventory(), &data);
+    let frame = |draft: &SaleDraft, state: &PersistentState, x, y, press, down, wheel| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.recorder.set_mouse_wheel(wheel);
+        native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_sale(
+            &native.ui, draft, &data, state.inventory(), 0,
+        )
+    };
+    let shows = |name, rect| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+        if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect));
+
+    assert_eq!(frame(&draft, &state, 645., 134., true, true, 0.), None);
+    assert!(shows("ui/Assistant/Communal/UnAdd.tga", [634., 102., 658., 142.]));
+    assert_eq!(frame(&draft, &state, 690., 134., true, true, 0.), None);
+    assert!(shows("ui/Assistant/Communal/Sub2.tga", [678., 102., 702., 142.]));
+    let add = frame(&draft, &state, 690., 134., false, false, 0.);
+    assert_eq!(add, Some(Action::Add));
+    draft.apply(add.unwrap(), &mut state, &data).unwrap();
+    assert_eq!(draft.quantity(1), 1);
+    assert_eq!(state.inventory().quantity(1), 1);
+    assert_eq!(frame(&draft, &state, 690., 134., false, false, 0.), None);
+    assert!(shows("ui/Assistant/Communal/UnSub.tga", [678., 102., 702., 142.]));
+    assert_eq!(frame(&draft, &state, 645., 134., true, true, 0.), None);
+    assert!(shows("ui/Assistant/Communal/Add2.tga", [634., 102., 658., 142.]));
+    let subtract = frame(&draft, &state, 645., 134., false, false, 0.);
+    assert_eq!(subtract, Some(Action::Subtract));
+    draft.apply(subtract.unwrap(), &mut state, &data).unwrap();
+    assert_eq!(draft.quantity(1), 0);
+
+    let select = frame(&draft, &state, 490., 134., true, true, 0.);
+    assert_eq!(select, Some(Action::Select(Some(2))));
+    draft.apply(select.unwrap(), &mut state, &data).unwrap();
+    assert_eq!(frame(&draft, &state, 690., 134., true, true, 0.), None);
+    assert!(shows("ui/Assistant/Communal/Sub2.tga", [678., 125., 702., 165.]));
+    assert_eq!(frame(&draft, &state, 690., 134., false, false, -1.), None,
+        "a scroll cannot release a captured quantity button on the shifted row");
+    assert!(shows("ui/Assistant/Communal/Sub1.tga", [678., 102., 702., 142.]));
+    assert_eq!(draft.quantity(2), 0);
+    assert_eq!(frame(&draft, &state, 690., 134., false, false, -1.), None);
+    assert!(!shows("ui/Assistant/Communal/Sub1.tga", [678., 102., 702., 142.]));
+}
+
+#[test]
 fn hockshop_sale_can_select_past_the_first_page_and_across_tabs() {
     use crate::openpal3::{
         hockshop_sale::{Action, SaleDraft},
@@ -1073,6 +1138,14 @@ fn shipped_pal3_hockshop_sale_art_matches_native_controls() {
         "ui/Assistant/Communal/Frame.tga",
         "ui/Assistant/Communal/Sale_Grid.tga",
         "ui/Assistant/Communal/ListBoxSelPic.tga",
+        "ui/Assistant/Communal/Add0.tga",
+        "ui/Assistant/Communal/Add1.tga",
+        "ui/Assistant/Communal/Add2.tga",
+        "ui/Assistant/Communal/Sub0.tga",
+        "ui/Assistant/Communal/Sub1.tga",
+        "ui/Assistant/Communal/Sub2.tga",
+        "ui/Assistant/Communal/UnAdd.tga",
+        "ui/Assistant/Communal/UnSub.tga",
         "ui/GameMainUI/Communal/Scroll/scrollbar0.tga",
         "ui/GameMainUI/Prop/Resume2.tga",
         "ui/GameMainUI/Prop/Treasure2.tga",
