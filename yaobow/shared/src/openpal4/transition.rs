@@ -249,6 +249,7 @@ pub(crate) struct Pal4SceneSwap {
     // `Pal4SceneLoader` so the new scene's player entities attach the
     // same scripted controller. `None` for editor/headless builds.
     factory: Option<ComRc<IPal4ScriptFactory>>,
+    preserve_costumes: bool,
 }
 
 impl Pal4SceneSwap {
@@ -269,7 +270,13 @@ impl Pal4SceneSwap {
             had_error: false,
             finished: false,
             factory,
+            preserve_costumes: false,
         }
+    }
+
+    fn preserving_player_costumes(mut self) -> Self {
+        self.preserve_costumes = true;
+        self
     }
 
     /// Step one stage of the swap. The first call builds the
@@ -299,19 +306,26 @@ impl Pal4SceneSwap {
         // Keep the outgoing scene loaded until commit: pop_scene unloads
         // and clears its entities, so pushing it again cannot roll back.
         if self.loader.is_none() {
-            let (asset_loader, input) = {
+            let (asset_loader, input, costumes) = {
                 let vm = self.vm.borrow();
                 let app = vm.vm_context();
-                (app.loader.clone(), app.input.clone())
+                (
+                    app.loader.clone(),
+                    app.input.clone(),
+                    field_costumes_for_load(&app.scene, self.preserve_costumes),
+                )
             };
-            self.loader = Some(Pal4SceneLoader::new(
-                asset_loader,
-                input,
-                self.scene_name.clone(),
-                self.block_name.clone(),
-                self.sub_block_name.clone(),
-                self.factory.clone(),
-            ));
+            self.loader = Some(
+                Pal4SceneLoader::new(
+                    asset_loader,
+                    input,
+                    self.scene_name.clone(),
+                    self.block_name.clone(),
+                    self.sub_block_name.clone(),
+                    self.factory.clone(),
+                )
+                .with_player_costumes(costumes),
+            );
             // Report native 0.10 milestone (pal4_dump.exe 0x518660) once
             // the loader is initialized after the initial 0.00 paint.
             return (0.10, false);
@@ -487,13 +501,16 @@ impl Pal4TransitionDirector {
                     .vm_context
                     .session()
                     .take_pending_scene_load();
-                *self.swap.borrow_mut() = Some(Pal4SceneSwap::new(
-                    self.vm.clone(),
-                    scene,
-                    block,
-                    sub_block,
-                    self.factory.clone(),
-                ));
+                *self.swap.borrow_mut() = Some(
+                    Pal4SceneSwap::new(
+                        self.vm.clone(),
+                        scene,
+                        block,
+                        sub_block,
+                        self.factory.clone(),
+                    )
+                    .preserving_player_costumes(),
+                );
                 *self.post_load.borrow_mut() = PostLoadFanout::BumpDeferredLoad;
             }
         }
@@ -562,6 +579,7 @@ impl Pal4TransitionDirector {
                         state.scene_name(),
                         state.block_name(),
                         state.sub_block_name(),
+                        false,
                     )
                     .is_err();
                 finish_menu_restore(&self.vm, *state, slot, failed);
@@ -593,6 +611,7 @@ impl Pal4TransitionDirector {
                     &snapshot.scene_name,
                     &snapshot.block_name,
                     &snapshot.sub_block_name,
+                    false,
                 ) {
                     Ok(()) => {
                         let mut vm = self.vm.borrow_mut();
@@ -626,7 +645,7 @@ impl Pal4TransitionDirector {
                     .vm_context
                     .session()
                     .take_pending_scene_load();
-                let succeeded = match self.swap_scene(&scene, &block, &sub_block) {
+                let succeeded = match self.swap_scene(&scene, &block, &sub_block, true) {
                     Ok(()) => true,
                     Err(err) => {
                         log::error!(
@@ -664,6 +683,7 @@ impl Pal4TransitionDirector {
         scene_name: &str,
         block_name: &str,
         sub_block_name: &str,
+        preserve_costumes: bool,
     ) -> anyhow::Result<()> {
         swap_pal4_scene(
             &self.vm,
@@ -671,6 +691,7 @@ impl Pal4TransitionDirector {
             block_name,
             sub_block_name,
             self.factory.clone(),
+            preserve_costumes,
         )
     }
 }
@@ -694,6 +715,7 @@ pub(crate) fn swap_pal4_scene(
     block_name: &str,
     sub_block_name: &str,
     factory: Option<ComRc<IPal4ScriptFactory>>,
+    preserve_costumes: bool,
 ) -> anyhow::Result<()> {
     // Collect the handles we need from the VM context. Each is
     // cheap to clone (Rc / ComRc / Rc<dyn>), so we don't hold a
@@ -722,6 +744,7 @@ pub(crate) fn swap_pal4_scene(
         block_name,
         sub_block_name,
         factory.as_ref(),
+        field_costumes_for_load(&scene_cell, preserve_costumes),
     )?;
     if let Some(context) = scene.game_context.as_ref() {
         context
@@ -758,6 +781,14 @@ pub(crate) fn swap_pal4_scene(
     app.note_block_loaded(scene_name);
     vm.publish_active_scene_events();
     Ok(())
+}
+
+fn field_costumes_for_load(scene: &RefCell<Pal4Scene>, preserve_costumes: bool) -> [bool; 3] {
+    if preserve_costumes {
+        scene.borrow().alternate_player_costumes()
+    } else {
+        [false; 3]
+    }
 }
 
 pub(super) fn install_field_scene(
@@ -928,6 +959,7 @@ pub fn build_in_game_transition(story: &OpenPAL4Director) -> ComRc<IDirector> {
                     &block,
                     &sub_block,
                     story.actor_controller_factory_template(),
+                    true,
                 )
                 .is_ok();
                 vm.borrow()

@@ -90,6 +90,15 @@ impl Player {
             Player::MurongZiying => "105",
         }
     }
+
+    fn costume_model(&self, alternate: bool) -> &str {
+        match (self, alternate) {
+            (Player::YunTianhe, true) => "102",
+            (Player::HanLingsha, true) => "104",
+            (Player::LiuMengli, true) => "107",
+            _ => self.actor_name(),
+        }
+    }
 }
 
 /// Field monster AI state (`[soMonster + 0x6e0]` in `pal4_dump.exe`):
@@ -643,6 +652,7 @@ impl Pal4Scene {
             block_name,
             sub_block_name,
             actor_controller_factory,
+            [false; 3],
         )?;
         scene.start_initial_field_effects();
         Ok(scene)
@@ -655,6 +665,7 @@ impl Pal4Scene {
         block_name: &str,
         sub_block_name: &str,
         actor_controller_factory: Option<&ComRc<IPal4ScriptFactory>>,
+        alternate_costumes: [bool; 3],
     ) -> anyhow::Result<Self> {
         let mut loader = Pal4SceneLoader::new(
             asset_loader.clone(),
@@ -663,7 +674,8 @@ impl Pal4Scene {
             block_name.to_string(),
             sub_block_name.to_string(),
             actor_controller_factory.cloned(),
-        );
+        )
+        .with_player_costumes(alternate_costumes);
         loop {
             let step = loader.step();
             if let Some(result) = step.done {
@@ -703,6 +715,7 @@ pub struct Pal4SceneLoader {
     /// plot state.
     sub_block_name: String,
     actor_controller_factory: Option<ComRc<IPal4ScriptFactory>>,
+    alternate_costumes: [bool; 3],
 
     // Stage cursor: index of the next stage to run. 0..=6 = pending,
     // 7 = done (the constructed scene was already returned).
@@ -823,6 +836,7 @@ impl Pal4SceneLoader {
             block_name,
             sub_block_name,
             actor_controller_factory,
+            alternate_costumes: [false; 3],
             next_stage: 0,
             scene: None,
             camera_collision: CameraCollision::default(),
@@ -838,6 +852,11 @@ impl Pal4SceneLoader {
             field_effects: None,
             effect_playback_seq: Rc::new(Cell::new(0)),
         }
+    }
+
+    pub(super) fn with_player_costumes(mut self, alternate_costumes: [bool; 3]) -> Self {
+        self.alternate_costumes = alternate_costumes;
+        self
     }
 
     /// Cumulative progress fraction reported after each stage completes,
@@ -1099,10 +1118,22 @@ impl Pal4SceneLoader {
         let scene = self.scene.as_ref().expect("stage_bsp must run first");
 
         let players = Rc::new(RefCell::new([
-            load_player(&self.asset_loader, Player::YunTianhe),
-            load_player(&self.asset_loader, Player::HanLingsha),
-            load_player(&self.asset_loader, Player::LiuMengli),
-            load_player(&self.asset_loader, Player::MurongZiying),
+            load_player(
+                &self.asset_loader,
+                Player::YunTianhe,
+                self.alternate_costumes[0],
+            )?,
+            load_player(
+                &self.asset_loader,
+                Player::HanLingsha,
+                self.alternate_costumes[1],
+            )?,
+            load_player(
+                &self.asset_loader,
+                Player::LiuMengli,
+                self.alternate_costumes[2],
+            )?,
+            load_player(&self.asset_loader, Player::MurongZiying, false)?,
         ]));
 
         // `<block>.evf` is optional on disk: several PAL4 blocks ship
@@ -1153,8 +1184,14 @@ impl Pal4SceneLoader {
         }
 
         let game = game_context.inner::<Pal4GameContext>();
-        let spheres =
-            ["101", "103", "106", "105"].map(|actor| self.asset_loader.actor_local_sphere(actor));
+        let spheres = std::array::from_fn(|slot| {
+            let controller = actor_animation_controller(&players.borrow()[slot])
+                .expect("loaded PAL4 player lacks an animation controller");
+            let (model, _) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .model_asset();
+            self.asset_loader.actor_local_sphere(model)
+        });
         let diameters = spheres.map(|sphere| sphere.map_or(0., |(_, radius)| radius * 2.));
         if diameters
             .iter()
@@ -2199,14 +2236,11 @@ impl Pal4Scene {
         slot: usize,
         alternate: bool,
     ) -> anyhow::Result<Option<ComRc<IEntity>>> {
-        let models = if alternate {
-            ["102", "104", "107"]
-        } else {
-            ["101", "103", "106"]
-        };
-        let Some(&model) = models.get(slot) else {
+        if slot >= 3 {
             return Ok(None);
-        };
+        }
+        let player = self.get_player_metadata(slot);
+        let model = player.costume_model(alternate);
         let outgoing = self.get_player(slot);
         let controller = actor_animation_controller(&outgoing)
             .ok_or_else(|| anyhow::anyhow!("No loaded PAL4 player in slot {slot}"))?;
@@ -2255,6 +2289,18 @@ impl Pal4Scene {
         }
         self.players.borrow_mut()[slot] = incoming;
         Ok(Some(outgoing))
+    }
+
+    pub(super) fn alternate_player_costumes(&self) -> [bool; 3] {
+        std::array::from_fn(|slot| {
+            self.get_player_controller(slot).is_some_and(|controller| {
+                controller
+                    .inner::<Pal4ActorAnimationController>()
+                    .model_asset()
+                    .0
+                    == self.get_player_metadata(slot).costume_model(true)
+            })
+        })
     }
 
     /// Single party-wide actor controller, or `None` for the empty
@@ -3305,15 +3351,27 @@ fn play_object_default_animation(
     }
 }
 
-fn load_player(asset_loader: &Rc<AssetLoader>, player: Player) -> ComRc<IEntity> {
-    let entity = asset_loader
-        .load_actor(player.name(), player.actor_name(), Some("C01"))
-        .unwrap();
+fn load_player(
+    asset_loader: &Rc<AssetLoader>,
+    player: Player,
+    alternate: bool,
+) -> anyhow::Result<ComRc<IEntity>> {
+    let entity = asset_loader.load_actor(
+        player.name(),
+        player.costume_model(alternate),
+        (!alternate).then_some("C01"),
+    )?;
+    if alternate {
+        actor_animation_controller(&entity)
+            .expect("loaded PAL4 actor lacks an animation controller")
+            .inner::<Pal4ActorAnimationController>()
+            .initialize_authored_default_animation()?;
+    }
 
     entity.set_visible(false);
     entity.set_enabled(false);
 
-    entity
+    Ok(entity)
 }
 
 /// Walk an entity and its children, returning the `(min, max)` world-Y
@@ -4458,27 +4516,25 @@ mod tests {
         eft_fixture_loader(vfs)
     }
 
+    struct StockFieldInput;
+    impl InputEngine for StockFieldInput {
+        fn get_key_state(&self, _: radiance::input::Key) -> radiance::input::KeyState {
+            Default::default()
+        }
+        fn get_axis_state(&self, _: radiance::input::Axis) -> radiance::input::AxisState {
+            Default::default()
+        }
+    }
+
     fn stage_stock_field_actors_with_loader(
         loader: Rc<AssetLoader>,
         scene_name: &str,
         block: &str,
     ) -> Pal4Scene {
-        use radiance::input::{Axis, AxisState, Key, KeyState};
-
-        struct NoInput;
-        impl InputEngine for NoInput {
-            fn get_key_state(&self, _: Key) -> KeyState {
-                KeyState::default()
-            }
-            fn get_axis_state(&self, _: Axis) -> AxisState {
-                AxisState::default()
-            }
-        }
-
         let mut scene = Pal4Scene::new_empty();
         let mut staging = Pal4SceneLoader::new(
             loader,
-            Rc::new(RefCell::new(NoInput)),
+            Rc::new(RefCell::new(StockFieldInput)),
             scene_name.into(),
             block.into(),
             String::new(),
@@ -4835,7 +4891,7 @@ mod tests {
                 ),
         );
         let mut scene = Pal4Scene::new_empty();
-        let original = load_player(&loader, Player::YunTianhe);
+        let original = load_player(&loader, Player::YunTianhe, false).unwrap();
         scene.players.borrow_mut()[0] = original.clone();
         let party_root = CoreEntity::create("PartyRoot".into(), true);
         let same_named_prop = CoreEntity::create(original.name(), true);
@@ -4920,6 +4976,45 @@ mod tests {
             restored.world_transform().matrix().floats(),
             original.world_transform().matrix().floats()
         );
+    }
+
+    #[test]
+    #[ignore = "requires original player costume models; set PAL4_ASSET_ROOT"]
+    fn stock_field_scene_stages_the_selected_player_costumes() {
+        let loader = stock_field_actor_loader();
+        let mut outgoing = Pal4Scene::new_empty();
+        let lingsha = load_player(&loader, Player::HanLingsha, false).unwrap();
+        outgoing.scene.add_entity(lingsha.clone());
+        outgoing.players.borrow_mut()[1] = lingsha;
+        outgoing
+            .reload_player_costume(&loader, 1, true)
+            .unwrap()
+            .unwrap();
+
+        let mut staging = Pal4SceneLoader::new(
+            loader,
+            Rc::new(RefCell::new(StockFieldInput)),
+            "M09".into(),
+            "1".into(),
+            String::new(),
+            None,
+        )
+        .with_player_costumes(outgoing.alternate_player_costumes());
+        staging.scene = Some(CoreScene::create());
+        staging.stage_players_events_controller().unwrap();
+        let players = staging.players.as_ref().unwrap().borrow();
+        let models = players.each_ref().map(|entity| {
+            assert!(!entity.visible());
+            assert!(!entity.enabled());
+            actor_animation_controller(entity)
+                .unwrap()
+                .inner::<Pal4ActorAnimationController>()
+                .model_asset()
+                .0
+                .to_owned()
+        });
+        assert_eq!(models, ["101", "104", "106", "105"]);
+        assert_ne!(players[1].ptr_value(), outgoing.get_player(1).ptr_value());
     }
 
     #[test]

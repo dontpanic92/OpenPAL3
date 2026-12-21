@@ -682,6 +682,7 @@ impl OpenPAL4Director {
             &snapshot.block_name,
             &snapshot.sub_block_name,
             self.actor_controller_factory_template(),
+            false,
         ) {
             log::error!(
                 "OpenPAL4Director::load_state: failed to load scene='{}' block='{}': {:?}; \

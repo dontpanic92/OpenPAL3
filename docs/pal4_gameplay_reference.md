@@ -14968,8 +14968,12 @@ stages the replacement model and initial pose before changing
 ownership, drains the previous sockets only on a successful model
 change, and preserves transform and visibility. Party control, field
 sound proximity and scripted actions read the replacement actor.
-Costume persistence across scene changes and save restoration is not
-covered by this live-reload path.
+Q06 `func2004` calls Garb2 at bytecode `0x1856` before `giArenaLoad`
+at `0x1ef0`; `func2025` also loads a scene before restoring slot 1.
+Ordinary Yaobow field transitions stage the incoming players with
+the current model selections, without carrying their old entities or
+hand effects across the terrain group boundary. Save restoration does
+not yet persist costume selections.
 
 Player and NPC blend-in remove and reinsert their actor at registration
 (`0x005e2516`, `0x005e3827`); blend-out removes the actor when the
