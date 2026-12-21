@@ -2125,7 +2125,7 @@ impl Pal4Scene {
         }
     }
 
-    pub(super) fn update_field_pet(&mut self, delta: f32) {
+    pub(super) fn update_field_pet(&mut self, delta: f32, mode: super::session::FieldLocomotion) {
         if self.field_pet.is_none() {
             return;
         }
@@ -2134,6 +2134,7 @@ impl Pal4Scene {
             pet.follow(
                 &leader,
                 self.player_interaction_diameters[Self::ID_YUN_TIANHE] * 0.5,
+                mode.pet_speed_cap(),
                 delta,
             );
         }
@@ -4958,6 +4959,8 @@ mod tests {
     #[test]
     #[ignore = "requires stock models 101/339 and H_TL03.2; set PAL4_ASSET_ROOT"]
     fn stock_field_pet_moves_and_retires_its_exact_owner() {
+        use crate::openpal4::session::FieldLocomotion;
+
         let loader = stock_field_actor_loader();
         let mut scene = Pal4Scene::new_empty();
         let leader = load_player(&loader, Player::YunTianhe, false).unwrap();
@@ -4974,15 +4977,19 @@ mod tests {
         let initial = pet.world_transform().position();
         assert_eq!([initial.x, initial.z], [20., 40.]);
         assert_eq!(initial.y, 30. + loader.actor_interaction_diameter("339"));
-        scene.update_field_pet(0.25);
+        scene.update_field_pet(0.25, FieldLocomotion::Run);
         assert_eq!(pet.position_x(), 20.);
 
         leader.set_position(500., 30., 40.);
-        scene.update_field_pet(0.25);
+        scene.update_field_pet(0.25, FieldLocomotion::Run);
         assert!((pet.position_x() - 62.25).abs() < 0.001);
+        scene.update_field_pet(0.25, FieldLocomotion::Walk);
+        assert!((pet.position_x() - 82.25).abs() < 0.001);
+        scene.update_field_pet(0.25, FieldLocomotion::Fast);
+        assert!((pet.position_x() - 144.5).abs() < 0.001);
         leader.set_enabled(false);
-        scene.update_field_pet(0.25);
-        assert!((pet.position_x() - 62.25).abs() < 0.001);
+        scene.update_field_pet(0.25, FieldLocomotion::Run);
+        assert!((pet.position_x() - 144.5).abs() < 0.001);
         leader.set_enabled(true);
 
         // Stock 339 has no hand hook. Exercise hand ownership with its real chest socket.
@@ -5009,7 +5016,7 @@ mod tests {
         );
         assert!(effects.player.borrow().has_tag(&tag));
         leader.set_position(900., 55., 75.);
-        scene.update_field_pet(0.25);
+        scene.update_field_pet(0.25, FieldLocomotion::Run);
         assert!((pet.position_x() - 542.25).abs() < 0.001);
         assert_eq!(pet.world_transform().position().y, anchored.y);
 

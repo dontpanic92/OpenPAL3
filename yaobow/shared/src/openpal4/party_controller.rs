@@ -13,6 +13,7 @@ use super::comdef::{
 use super::game_context::Pal4GameContext;
 use super::leap::{LeapStep, SpacePulse};
 use super::scene::{PlayerEntities, actor_animation_controller};
+use super::session::FieldLocomotion;
 
 const KEY_SPACE: i32 = 0;
 const KEY_A: i32 = 1;
@@ -341,7 +342,12 @@ impl IComponentImpl for Pal4PartyController {
             }
         }
         let mut speed = self.speed.get();
-        let target_speed = SPEED * forward_gate;
+        let mode = self.game.field_locomotion_mode();
+        let Some(&locomotion) = FieldLocomotion::ALL.get(mode as usize) else {
+            log::warn!("Invalid PAL4 field locomotion mode {mode}");
+            return;
+        };
+        let target_speed = locomotion.player_speed() * forward_gate;
         if speed < target_speed {
             speed = (speed + ACCEL * dt).min(target_speed);
         } else {
@@ -350,6 +356,8 @@ impl IComponentImpl for Pal4PartyController {
         self.speed.set(speed);
         let (speed, move_animation) = if slowed {
             (speed * (OBSTACLE_SLOW_SPEED / SPEED), ANIM_WALK)
+        } else if locomotion == FieldLocomotion::Walk {
+            (speed, ANIM_WALK)
         } else {
             (speed, ANIM_RUN)
         };
@@ -766,6 +774,72 @@ mod tests {
                 entities[leader].position_y(),
                 if accepted { height } else { 0. }
             );
+        }
+    }
+
+    #[test]
+    fn hud_mode_cycle_drives_the_active_party_controllers_speed_and_clip() {
+        use crate::openpal4::{
+            gameplay::{GameplayCatalog, LevelDefinition, RoleDefinition},
+            menu_state::Pal4MenuState,
+            session::Pal4Session,
+        };
+
+        let (controller, animations, entities, game) = setup();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let mut catalog = GameplayCatalog::default();
+        for role in 0..4 {
+            catalog.roles.insert(
+                role,
+                RoleDefinition {
+                    id: role as i32 + 1001,
+                    name: String::new(),
+                    model: String::new(),
+                    physical_atk_target: 0,
+                    physical_atk_range: 0,
+                    stats: Default::default(),
+                },
+            );
+            catalog.levels.insert(
+                (role, 1),
+                LevelDefinition {
+                    experience: 54,
+                    stats: Default::default(),
+                },
+            );
+        }
+        session
+            .borrow_mut()
+            .install_catalog(Rc::new(catalog))
+            .unwrap();
+        session.borrow_mut().state_mut().set_camera_auto_seek(false);
+        game.inner::<Pal4GameContext>()
+            .set_session(Rc::downgrade(&session));
+        let menu = Pal4MenuState::create(session);
+        menu.inner::<Pal4MenuState>().set_available(true);
+        let component = controller.query_interface::<IComponent>().unwrap();
+
+        for (speed, clip) in [
+            (169.9, ANIM_RUN),
+            (254.85, ANIM_RUN),
+            (67.96, ANIM_WALK),
+            (169.9, ANIM_RUN),
+        ] {
+            controller.lock_control(true);
+            entities[0].set_position(0., 0., 0.);
+            controller.lock_control(false);
+            for _ in 0..5 {
+                component.on_updating(0.05);
+            }
+            let before = entities[0].position_z();
+            component.on_updating(0.05);
+            let traveled = before - entities[0].position_z();
+            assert!(
+                (traveled - speed * 0.05).abs() < 0.001,
+                "speed {speed}, traveled {traveled}"
+            );
+            assert_eq!(animations[0].current_id(), clip);
+            menu.cycle_field_locomotion();
         }
     }
 }

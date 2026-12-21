@@ -133,6 +133,8 @@ interface IPal4MenuState: IUnknown {
     void close();
     int leader();
     bool set_leader(int role);
+    int field_locomotion_mode();
+    void cycle_field_locomotion();
     &str scene_display_name();
     ISprite? minimap_texture();
     ISprite? minimap_actor_icon();
@@ -479,6 +481,7 @@ interface IPal4GameContext: IUnknown {
     // `Pal4AppContext::set_leader`; only the actor controller whose
     // `player_id` matches drives input.
     int current_leader();
+    int field_locomotion_mode();
     bool menu_input_blocked();
     bool camera_follow_enabled();
     bool camera_collide_enabled();

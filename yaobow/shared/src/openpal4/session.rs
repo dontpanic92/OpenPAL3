@@ -94,6 +94,39 @@ pub struct RuntimeSnapshot {
     pub script_globals: Vec<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FieldLocomotion {
+    Walk,
+    #[default]
+    Run,
+    Fast,
+}
+
+impl FieldLocomotion {
+    pub(super) const ALL: [Self; 3] = [Self::Walk, Self::Run, Self::Fast];
+
+    fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub(super) fn player_speed(self) -> f32 {
+        169.9
+            * match self {
+                Self::Walk => 0.4,
+                Self::Run => 1.,
+                Self::Fast => 1.5,
+            }
+    }
+
+    pub(super) fn pet_speed_cap(self) -> f32 {
+        match self {
+            Self::Walk => 80.,
+            Self::Run => 169.,
+            Self::Fast => 249.,
+        }
+    }
+}
+
 /// Cross-frame coordination channels for an active playthrough.
 ///
 /// These are *transient* (never persisted to disk) per-playthrough
@@ -113,6 +146,7 @@ pub struct RuntimeSnapshot {
 /// leaks into the loaded one.
 #[derive(Default)]
 pub struct Pal4SessionTransient {
+    field_locomotion: Cell<FieldLocomotion>,
     reward_busy: Cell<bool>,
     camera_input: RefCell<std::rc::Weak<Cell<bool>>>,
     reward_notice: Option<(String, f32)>,
@@ -273,6 +307,16 @@ impl Pal4Session {
 
     pub(super) fn take_minimap_updates(&self) -> Vec<MinimapUpdate> {
         self.transient.pending_minimap_updates.take()
+    }
+
+    pub(super) fn field_locomotion(&self) -> FieldLocomotion {
+        self.transient.field_locomotion.get()
+    }
+
+    pub(super) fn cycle_field_locomotion(&self) {
+        self.transient
+            .field_locomotion
+            .set(self.field_locomotion().next());
     }
 
     pub fn set_texture_cache(&self, cache: Rc<RefCell<ImguiTextureCache>>) {

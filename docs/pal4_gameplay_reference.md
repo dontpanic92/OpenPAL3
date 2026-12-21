@@ -15144,9 +15144,21 @@ to the pet has been established. Yaobow keeps the request in the field
 VM and the live pet in the scene. The script and leader refresh retire
 the prior actor and drain any owned hand effects, and only slot 0
 can recreate it. Ordinary scene changes keep the request without
-carrying over the pet's old entity or EFT roots. Following currently
-uses the native default locomotion mode, not the nondefault caps or
-the separate authored movement path.
+carrying over the pet's old entity or EFT roots.
+
+The shipped `portrait.xml` `BtnRun` callback (`0x00479260` →
+`0x00479270`) cycles Run → Fast → Walk → Run. Both binaries route
+the selection through `0x00423cb0` to `0x00427dd0`: leader nominal
+speeds are `169.9` times `1`, `1.5`, and `0.4`. The pet reads the
+same controller mode via `0x00423d30` but uses its separate caps of
+169, 249, and 80. Yaobow wires the stock HUD button and its authored
+icons to both controllers, retaining its existing movement ramp and
+collision handling. This does not implement the separate authored
+pet movement branch or prove a shipped live caller for that branch.
+Native fast mode also requests a one-play `flash` EFT and parents it
+to the leader model (`0x00425f20`); leaving/reselecting fast mode
+stops that controller handle. No `flash.eft` was found in the local
+extracted tree, so this visual is not reproduced by a substitute.
 
 `giArenaReady` (`0x005d24a0`) reaches the pet reanchor at `0x005d27ea`
 in both executables. With a bound leader, `0x0043dad0` copies its

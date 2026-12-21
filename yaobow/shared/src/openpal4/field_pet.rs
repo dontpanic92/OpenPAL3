@@ -47,7 +47,13 @@ impl FieldPet {
         self.entity.update_world_transform(&Transform::new());
     }
 
-    pub(super) fn follow(&mut self, leader: &ComRc<IEntity>, leader_radius: f32, delta: f32) {
+    pub(super) fn follow(
+        &mut self,
+        leader: &ComRc<IEntity>,
+        leader_radius: f32,
+        speed_cap: f32,
+        delta: f32,
+    ) {
         if !leader.enabled() || !delta.is_finite() || delta <= 0. {
             return;
         }
@@ -64,8 +70,7 @@ impl FieldPet {
             let length = (distance * distance + dy * dy).sqrt();
             let dz_normalized = (dz / length).clamp(-1., 1.);
             let yaw = dz_normalized.acos().copysign(dx);
-            // Mode 1 is the native initial/default field locomotion mode.
-            let step = (20. * (distance - leader_radius)).clamp(1., 169.) * delta / length;
+            let step = (20. * (distance - leader_radius)).clamp(1., speed_cap) * delta / length;
             transform
                 .clear_rotation()
                 .rotate_axis_angle_local(&Vec3::UP, yaw)

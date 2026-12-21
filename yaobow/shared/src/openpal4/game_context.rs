@@ -729,6 +729,15 @@ impl IPal4GameContextImpl for Pal4GameContext {
         self.current_leader.get() as i32
     }
 
+    fn field_locomotion_mode(&self) -> i32 {
+        self.session
+            .borrow()
+            .upgrade()
+            .map_or_else(super::session::FieldLocomotion::default, |session| {
+                session.borrow().field_locomotion()
+            }) as i32
+    }
+
     fn check_event_triggers(&self, ox: f32, oy: f32, oz: f32, mx: f32, my: f32, mz: f32) {
         let origin = Vec3::new(ox, oy, oz);
         let leader = self.current_leader.get();

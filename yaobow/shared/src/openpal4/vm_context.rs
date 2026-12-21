@@ -497,6 +497,7 @@ impl Pal4VmContext {
 
         if advance_world {
             self.tick_traversal_controller(delta_sec);
+            let locomotion = self.session.borrow().field_locomotion();
             let mut scene = self.scene.borrow_mut();
             let skip_late_carry = scene.platform_rider.borrow().as_ref().is_some_and(|ride| {
                 object_component(ride.platform()).is_some_and(|component| {
@@ -510,7 +511,7 @@ impl Pal4VmContext {
             if !skip_late_carry {
                 scene.carry_platform_rider();
             }
-            scene.update_field_pet(delta_sec);
+            scene.update_field_pet(delta_sec, locomotion);
         }
         if let Some(source) = self.bgm_source.as_mut() {
             source.update();

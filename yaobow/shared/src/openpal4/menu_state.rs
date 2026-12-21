@@ -1345,6 +1345,15 @@ impl IPal4MenuStateImpl for Pal4MenuState {
     fn leader(&self) -> i32 {
         self.session.borrow().state().leader() as i32
     }
+    fn field_locomotion_mode(&self) -> i32 {
+        self.session.borrow().field_locomotion() as i32
+    }
+    fn cycle_field_locomotion(&self) {
+        let session = self.session.borrow();
+        if self.available.get() && !session.player_input_blocked() {
+            session.cycle_field_locomotion();
+        }
+    }
     fn set_leader(&self, role: i32) -> bool {
         let Ok(role_idx) = usize::try_from(role) else {
             return false;

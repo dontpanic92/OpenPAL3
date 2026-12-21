@@ -28,6 +28,11 @@ const PORTRAIT_PRESS: [&str; 4] = [
     "touxianganniuc3",
     "touxianganniud3",
 ];
+const LOCOMOTION_IMAGES: [[&str; 3]; 3] = [
+    ["zou", "zou2", "zou3"],
+    ["pao", "pao2", "pao3"],
+    ["kuaipao", "kuaipao2", "kuaipao3"],
+];
 const MAP_NORMAL: [&str; 4] = [
     "dituanniuxiangzi1",
     "dituanniuxiangzi2",
@@ -46,6 +51,7 @@ struct State {
     hp: i32,
     rage: i32,
     map_role: i32,
+    locomotion: i32,
     held: i32,
 }
 impl Default for State {
@@ -55,6 +61,7 @@ impl Default for State {
             hp: -1,
             rage: -1,
             map_role: -1,
+            locomotion: -1,
             held: -1,
         }
     }
@@ -97,6 +104,15 @@ impl Pal4GameHud {
             return;
         }
         let art = self.portrait();
+        let mode = self.game.field_locomotion_mode();
+        if state.locomotion != mode {
+            if let Some(images) = LOCOMOTION_IMAGES.get(mode as usize) {
+                for (index, image) in images.iter().enumerate() {
+                    art.image("BtnRun", index as i32, "zhujiemian0", image);
+                }
+            }
+            state.locomotion = mode;
+        }
         if state.role != role {
             art.image("BtnSystem", 0, "zhujiemian0", PORTRAITS[index]);
             art.image("BtnSystem", 1, "zhujiemian0", PORTRAIT_HOVER[index]);
@@ -158,6 +174,8 @@ impl Pal4GameHud {
                     "BtnSystem",
                     "ImgHpMask",
                     "ImgRageMask",
+                    "zoupaoanniudi",
+                    "BtnRun",
                 ]
                 .contains(&name)
                 {
@@ -300,6 +318,7 @@ impl Pal4GameHud {
 impl IPal4GameHudImpl for Pal4GameHud {
     fn install(&self, portrait: Option<ComRc<IUiLayoutHandle>>) {
         *self.portrait.borrow_mut() = portrait;
+        self.state.borrow_mut().locomotion = -1;
     }
     fn install_minimap(&self, minimap: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(minimap.clone());
@@ -332,8 +351,13 @@ impl IPal4GameHudImpl for Pal4GameHud {
         let x = (mouse_x - fitted.x) / scale;
         let y = (mouse_y - fitted.y) / scale;
         let mut state = self.state.borrow_mut();
-        self.prepare_portrait(&mut state);
         let portrait = self.portrait();
+        if portrait.0.is_some()
+            && Self::hit(&mut state, 2004, portrait.rect("BtnRun"), x, y, press, release)
+        {
+            self.game.cycle_field_locomotion();
+        }
+        self.prepare_portrait(&mut state);
         Self::draw(&ui, &portrait, true, fitted.x, fitted.y, scale, x, y, down);
         let mut event = 0;
         if Self::hit(
