@@ -2085,6 +2085,7 @@ impl Pal4Scene {
                     });
                     if !effects.player.borrow_mut().attach_field_hef_particle(
                         tag.clone(),
+                        &owner,
                         hook,
                         spec,
                         bias,
@@ -4896,7 +4897,8 @@ mod tests {
     #[ignore = "requires extracted original HEF assets; set PAL4_ASSET_ROOT"]
     fn field_object_hef_particle_replacement_and_stop_are_owner_scoped() {
         use super::super::{
-            hef_geometry::Pal4HefHookGeometry, object_blend::tests::eft_fixture_loader,
+            hef_geometry::{HefHookGeometry, Pal4HefHookGeometry},
+            object_blend::tests::eft_fixture_loader,
         };
 
         let gamedata =
@@ -4935,9 +4937,12 @@ mod tests {
             let owner = CoreEntity::create(name.into(), true);
             let hook = CoreEntity::create("model geometry".into(), true);
             hook.add_tag("pal4_eft_hook:0:0:hook_effect");
-            Pal4HefHookGeometry::set_static_positions(
+            Pal4HefHookGeometry::set(
                 &hook,
-                Some(Rc::from([Vec3::new(1., 2., 3.)])),
+                Some(HefHookGeometry {
+                    positions: Box::new([Vec3::new(1., 2., 3.)]),
+                    skin: None,
+                }),
             );
             owner.attach(hook);
             add_test_object(&scene, owner, Mat44::new_identity());

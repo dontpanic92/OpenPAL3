@@ -40,6 +40,7 @@ use radiance::{
     scene::{CoreEntity, ISceneExt},
 };
 
+use crate::openpal4::hef_geometry::HefVertexSource;
 use crate::openpal4::{
     asset_loader::AssetLoader,
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
@@ -1096,11 +1097,9 @@ fn sample_weapon_trail(
     history.append_if_moved(endpoints, life);
 }
 
-/// Manages decoded `.eft` caches and active playback instances in a combat scene.
 struct FieldHefParticle {
     tag: Option<String>,
-    hook: Option<ComRc<IEntity>>,
-    positions: Rc<[Vec3]>,
+    attachment: Option<(ComRc<IEntity>, HefVertexSource)>,
     bias: [f32; 3],
     frame: Mat44,
     pool: Vec<Vec3>,
@@ -1112,7 +1111,7 @@ struct FieldHefParticle {
 
 impl FieldHefParticle {
     fn refresh_frame(&mut self) {
-        let Some(hook) = &self.hook else {
+        let Some((hook, _)) = &self.attachment else {
             return;
         };
         let rt = &self.runtime;
@@ -1121,16 +1120,10 @@ impl FieldHefParticle {
     }
 
     fn refresh_pool(&mut self) {
-        if self.hook.is_none() {
-            return;
-        }
         self.refresh_frame();
-        self.pool.clear();
-        self.pool.extend(
-            self.positions
-                .iter()
-                .map(|&v| transform_windows_eft_point(&self.frame, v)),
-        );
+        if let Some((_, source)) = &mut self.attachment {
+            source.refresh(&self.frame, &mut self.pool);
+        }
     }
 
     fn step(&mut self, dt: f64, seed: &mut u32) {
@@ -1139,7 +1132,7 @@ impl FieldHefParticle {
             &self.spec,
             &self.frame,
             dt,
-            self.hook.is_none(),
+            self.attachment.is_none(),
             seed,
             Some((&self.pool, self.bias)),
         );
@@ -1153,6 +1146,7 @@ impl FieldHefParticle {
     }
 }
 
+/// Manages decoded effect caches and active playback instances.
 pub struct EftCombatPlayer {
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
@@ -1714,17 +1708,14 @@ impl EftCombatPlayer {
     pub(in crate::openpal4) fn attach_field_hef_particle(
         &mut self,
         tag: String,
+        model: &ComRc<IEntity>,
         hook: ComRc<IEntity>,
         spec: EftParticle,
         bias: [f32; 3],
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
-        use crate::openpal4::hef_geometry::Pal4HefHookGeometry;
-
-        let Some(positions) =
-            Pal4HefHookGeometry::static_positions(&hook).filter(|positions| !positions.is_empty())
-        else {
+        let Some(source) = HefVertexSource::bind(model, &hook) else {
             return false;
         };
         if !spec.is_point || spec.is_strip || spec.inherit_frame || spec.axis_xz {
@@ -1761,8 +1752,7 @@ impl EftCombatPlayer {
         scene.add_entity(entity.clone());
         let mut particle = FieldHefParticle {
             tag: Some(tag),
-            hook: Some(hook),
-            positions,
+            attachment: Some((hook, source)),
             bias,
             frame: Mat44::new_identity(),
             pool: Vec::new(),
@@ -1789,7 +1779,7 @@ impl EftCombatPlayer {
             if particle.tag.as_deref() == Some(tag) {
                 particle.refresh_frame();
                 particle.tag = None;
-                particle.hook = None;
+                particle.attachment = None;
                 particle.pool.clear();
             }
         }
@@ -3251,7 +3241,7 @@ impl EftCombatPlayer {
                 f64::from(dt),
                 seed.as_deref_mut().unwrap_or(&mut self.task_random_seed),
             );
-            if particle.hook.is_none() {
+            if particle.attachment.is_none() {
                 particle.remaining -= dt;
                 if particle.remaining <= 0.0 {
                     particle.remove();

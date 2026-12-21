@@ -574,19 +574,56 @@ fn load_clump(
                 ));
                 #[cfg(feature = "pal4")]
                 if name == "hook_effect" {
-                    use crate::openpal4::hef_geometry::Pal4HefHookGeometry;
-
-                    let skinned = geometry
-                        .extensions
-                        .iter()
-                        .any(|ext| matches!(ext, Extension::SkinPlugin(_)));
-                    let positions = match geometry.morph_targets.as_slice() {
-                        [morph] if !skinned => morph.vertices.as_ref().map(|vertices| {
-                            vertices.iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect()
-                        }),
-                        _ => None,
+                    use crate::openpal4::hef_geometry::{
+                        HEF_BONE_TAG, HefHookGeometry, HefHookSkin, Pal4HefHookGeometry,
                     };
-                    Pal4HefHookGeometry::set_static_positions(frame, positions);
+
+                    let source = if let [morph] = geometry.morph_targets.as_slice() {
+                        morph.vertices.as_ref().map(|vertices| {
+                            let skin = geometry.extensions.iter().find_map(|ext| match ext {
+                                Extension::SkinPlugin(skin) => Some(skin),
+                                _ => None,
+                            });
+                            let skin = skin.map(|skin| {
+                                if let Some((_, hierarchy)) = &root_bone {
+                                    for (bone_frame, (bone_entity, _)) in
+                                        chunk.frames.iter().zip(&entities)
+                                    {
+                                        if let Some(hanim) = bone_frame.hanim_plugin()
+                                            && let Some(bone) = hierarchy
+                                                .iter()
+                                                .find(|bone| bone.id == hanim.header.id)
+                                        {
+                                            bone_entity.add_tag(&format!(
+                                                "{HEF_BONE_TAG}{clump_index}:{}",
+                                                bone.index
+                                            ));
+                                        }
+                                    }
+                                }
+                                HefHookSkin {
+                                    clump: clump_index,
+                                    binds: skin
+                                        .matrix
+                                        .iter()
+                                        .map(create_mat44_from_matrix44f)
+                                        .collect(),
+                                    indices: skin.bone_indices.clone(),
+                                    weights: skin.weights.clone(),
+                                }
+                            });
+                            HefHookGeometry {
+                                positions: vertices
+                                    .iter()
+                                    .map(|v| Vec3::new(v.x, v.y, v.z))
+                                    .collect(),
+                                skin,
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    Pal4HefHookGeometry::set(frame, source);
                 }
             }
         }

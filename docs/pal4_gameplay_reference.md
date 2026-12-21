@@ -15169,16 +15169,18 @@ existing samples keep aging, but no new segment is appended
 registration on the deadline (`0x630d3c..0x630d6c`). Yaobow plays and
 retires these ribbons through the same mesh path as weapon trails.
 
-Yaobow also plays detached-coordinate point HEFs on static
+Yaobow also plays detached-coordinate point HEFs on static and skinned
 `hook_effect` atomics. It retains the ordered morph-target vertices
-before material splitting, refreshes the world-space pool while
-attached, and pre-rolls the emitter for 500 substeps when requested.
+before material splitting and reads skinned influences in the original
+HAnim index space, using the scene-published bone world frames rather than
+the renderer's normalized skinning output. It refreshes the world-space
+pool while attached and pre-rolls the emitter for 500 substeps when requested.
 Particle retirement (`0x63a3a0`) captures the world transform before
 unparenting the emitter and returns `PrtLife + PrtLifeBias` as its
 deadline. Yaobow freezes that frame, stops sampling and emitting, and
 ages the remaining particles until the deadline. Replacement can
-start while the previous generation retires. Skinned, non-point, and
-other unimplemented particle variants still warn rather than bypass
+start while the previous generation retires. Non-point and other
+unimplemented particle variants still warn rather than bypass
 HEF precedence. Live rendering and exact ordering relative to other
 field particle systems are unverified. The extracted corpus has 100
 HEFs and 499 EFTs with no matching stems, and this is not evidence of a
