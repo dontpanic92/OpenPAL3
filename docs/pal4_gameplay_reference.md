@@ -14164,7 +14164,7 @@ owner. This identifies the stock battle call site for the `.2` fixture;
 the earlier 23-atomic replay still did not execute that stunt's launch
 or capture its live target frame and neighboring queue entries.
 
-A follow-up ran the per-target stunt block (`0x0055baa4`) through
+A follow-up ran the single-target stunt block (`0x0055b836`) through
 `playEffectAtBind` in both dumps using row 5521 and a fixture target.
 The real battle getter selected `+0x1a8`. The call registered `.2` for
 one play, bound `T1` to the actor's live target interface, set the root
@@ -14175,6 +14175,16 @@ timing or the rendered battle. Yaobow now preserves the separate live
 `T1` reference for `hook_ef_pos` while retaining the fixed root frame.
 This only wires the root binding: it does not infer a live target for
 an already retired actor or change nested target lookup.
+
+The shipped `105/T06.amf` contains only `ef1` at time zero, not an
+animation `atk` marker. Its `.1` attachment sends `ATK` after its own
+2.7-second authored wait, which is the launch cue for `.2`. The `.2`
+root then has its own two `ATK` waits, at 1.0 and 1.5 seconds, for
+target impacts rather than another launch. These are authored waits,
+not observed wall-clock timestamps from the original's frame loop. The
+stock Yaobow regression drives the real animation and attachment
+through presentation and checks that the target-owned root starts
+near the authored launch wait, on the selected actor's frame.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate

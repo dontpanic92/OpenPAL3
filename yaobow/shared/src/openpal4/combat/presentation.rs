@@ -10300,6 +10300,86 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_stunt_5521_launches_the_target_effect_from_the_numbered_attachment() {
+        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use crate::openpal4::gameplay::GameplayCatalog;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
+        let combatants = ["105", "104"]
+            .into_iter()
+            .enumerate()
+            .map(|(id, model)| {
+                Combatant::from_monster(
+                    id as CombatantId,
+                    id,
+                    &MonsterDefinition {
+                        model: model.into(),
+                        ..Default::default()
+                    },
+                    0.0,
+                )
+            })
+            .collect();
+        let sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::load(&vfs).unwrap()),
+            catalog,
+            combatants,
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        );
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+        assert!(pres.amf_atk_tick(0, "T06").is_none());
+        pres.on_events(
+            &[CombatEvent::StuntUsed {
+                caster: 0,
+                stunt_id: 5521,
+                rage_cost: 30,
+                target: CombatTarget::Single(1),
+                targets: vec![1],
+            }],
+            &sim,
+            &sim.catalog,
+        );
+        let action = pres.active_casts[0].id;
+        let slot = AmfEftSlot {
+            action: pres.amf_eft_owner(Some(action)).slots,
+            index: 1,
+        };
+        assert!((0..4).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.eft_player.tag_root_frame(&slot.tag()).is_some()
+        }));
+        for _ in 0..52 {
+            assert!(pres.eft_player.cast_root_frames(action).is_empty());
+            pres.update(0.05, false, &sim);
+        }
+        assert!(pres.eft_player.cast_root_frames(action).is_empty());
+        assert!((0..3).any(|_| {
+            pres.update(0.05, false, &sim);
+            pres.eft_player.cast_root_frames(action).len() == 1
+        }));
+        let owner = EftActionOwner::Cast(action, Some(1));
+        let t1 = pres.eft_player.cast_t1_position(owner).unwrap();
+        let target_pos = pres.actors[&1]
+            .active_model()
+            .0
+            .transform()
+            .borrow()
+            .position();
+        let frame = pres.eft_player.cast_root_frames(action)[0];
+        assert_eq!([t1.x, t1.z], [target_pos.x, target_pos.z]);
+        assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [t1.x, 2.0, t1.z]);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn first_cast_launch_keeps_the_replaced_targets_frame_and_owner() {
         use super::super::catalog::{CombatMagicMeta, MonsterDefinition};
 
