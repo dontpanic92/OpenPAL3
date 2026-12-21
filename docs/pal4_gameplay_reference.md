@@ -9733,10 +9733,24 @@ registry and leader, task data from the shipped GOB, and adapters for
 property loading, clump transforms, force submission, HP storage, and
 effect handles. It supplies warning retirement and records the trail
 stop request, not the native EFT object's retirement clock or tail.
-The remaining composed comparison starts before `ctrlr` touches the
-launcher and follows its motion and countdown, the real EFT lifetime,
-and the generated rollback/reset through the next re-armed primary scan.
-Both `ctrlr` controllers remain gated.
+
+A separate native motion replay injects a touch on the authored `ctrlr`
+in each block, runs its task-17 list in name-ordered object scans, and
+runs `cookie01_1`'s native reset, task-22 translation, rollback and
+cleanup. At 250 ms, the first link is issued on scan 2 and the
+launcher resets on scan 3 (it has already been visited on scan 2).
+M17/1 cleanup starts on scan 36 and the rebuilt reset publishes on
+scan 37; M17/3 does the same on scans 40 and 41. The old return list
+is still present when the rebuilt primary starts. OpenPAL4 now
+selects the rebuilt primary on the scan immediately after cleanup,
+rather than waiting two more scans for return retirement.
+
+The motion replay records sibling links without running those objects,
+supplies decoded state at the GOB-builder boundary, and isolates
+translation from clump rotation publication. It does not run the
+launcher warning countdown, real `H_167` retirement, and projectile
+activation/contact in the same scan loop as rollback. Both `ctrlr`
+controllers remain gated.
 
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
@@ -9939,8 +9953,8 @@ Both `ctrlr` controllers remain gated.
   in order. The generated cleanup (`0x005982b5` → `0x005970a0`) uses the same
   primary rebuild as M14's obstacles: `0x005a1580` invokes the obstacle
   virtual `+0x44` (`0x0059f2e0`) and activates the rebuilt primary via
-  `0x005ec080`. After recognizing the return group's disposal, the machine
-  resumes the primary on the next scan without clearing busy. An isolated
+  `0x005ec080`. The machine starts the rebuilt primary on the next scan
+  without clearing busy or first disposing the return group. An isolated
   execution of the retail scheduler with controlled callbacks confirmed the primary scan sequence,
   including a positive delta that rounds away at the strict successor boundary.
   A separate probe confirmed that the machine scans the return group only

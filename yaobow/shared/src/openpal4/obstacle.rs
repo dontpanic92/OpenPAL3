@@ -1212,9 +1212,7 @@ impl ObjectObstacle {
         {
             scan.group = match scan.group {
                 CompoundGroup::Outbound => CompoundGroup::Return,
-                // Generated cleanup rebuilds the primary group while the return is still
-                // active. The new primary first scans on the update after return disposal.
-                CompoundGroup::Return => CompoundGroup::Outbound,
+                CompoundGroup::Return => unreachable!("cleanup switches to the rebuilt primary"),
                 CompoundGroup::Settled => unreachable!("compound task 22 rearms on cleanup"),
             };
             scan.tasks = [MotionTaskClock::new(); 3];
@@ -1245,6 +1243,11 @@ impl ObjectObstacle {
                     (CompoundGroup::Return, 1) => {
                         self.task_index = 0;
                         self.begin_current_task(entity);
+                    }
+                    (CompoundGroup::Return, 2) => {
+                        // The cleanup startup re-arms primary for the next machine update.
+                        self.compound_scan = Some(CompoundScan::new());
+                        return;
                     }
                     _ => {}
                 }
@@ -2089,13 +2092,18 @@ mod tests {
         assert!(rotation() < 0.99);
         obstacle.advance_tasks(&entity, 2.0, &random);
         assert_eq!(rotation(), 1.0);
-        for _ in 0..4 {
+        for _ in 0..2 {
             obstacle.advance_tasks(&entity, 2.0, &random);
             assert!(obstacle.running());
         }
-        obstacle.advance_tasks(&entity, 2.0, &random);
-        assert!(obstacle.running());
-        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert!(matches!(
+            obstacle.compound_scan.unwrap().group,
+            CompoundGroup::Outbound
+        ));
+        for _ in 0..2 {
+            obstacle.advance_tasks(&entity, 2.0, &random);
+            assert_eq!(obstacle.motion_effect(), (false, None));
+        }
         obstacle.advance_tasks(&entity, 2.0, &random);
         assert_eq!(obstacle.motion_effect(), (true, Some("H_168")));
     }
@@ -2149,8 +2157,6 @@ mod tests {
             (0.25, start, 0.),
             (0., start, 0.),
             (0.25, start, 0.),
-            (0., start, 0.),
-            (0., start, 0.),
         ]
         .into_iter()
         .enumerate()
@@ -2183,7 +2189,7 @@ mod tests {
             }
         }
 
-        // Neither the return disposal frame nor the next startup advances the new move.
+        // Cleanup re-arms primary immediately, but the next startup still consumes no motion.
         let scan = obstacle.compound_scan.unwrap();
         assert!(matches!(scan.group, CompoundGroup::Outbound));
         assert_eq!(scan.tasks[0].phase, TaskPhase::Waiting);
