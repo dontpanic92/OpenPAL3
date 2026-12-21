@@ -14854,6 +14854,10 @@ Their handlers (`0x005d4c00`, `0x005d4c60`, `0x005d4cc0`, `0x005d4d20`)
 all register an immediate EFT and discard the caller's handle. The
 actor variants copy translation at the call; they don't follow the
 actor or try a HEF.
+All three read the actor's current `+0xac` translation directly. Yaobow
+therefore snapshots the current script transform, not the world matrix
+published by the last scene tick. A move followed by a play in the
+same update starts at the new position and does not follow subsequent moves.
 
 The manager stores the signed repeat count without normalization
 (`0x0062ff2b..0x0062ff55`). Positive values count total plays: on

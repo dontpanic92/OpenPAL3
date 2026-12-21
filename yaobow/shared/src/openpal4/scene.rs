@@ -2031,6 +2031,17 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn play_script_effect_at_actor(
+        &self,
+        loader: &Rc<AssetLoader>,
+        name: &str,
+        repeats: i32,
+        actor: &ComRc<IEntity>,
+    ) {
+        let position = actor.transform().borrow().position();
+        self.play_script_effect(loader, name, repeats, position);
+    }
+
     pub(super) fn attach_script_hand_effect(
         &self,
         loader: &Rc<AssetLoader>,
@@ -4517,6 +4528,26 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_167"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_167"));
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190.eft; set PAL4_ASSET_ROOT"]
+    fn immediate_actor_effect_snapshots_unpublished_script_position() {
+        let loader = field_script_effect_fixture(&["H_190"]);
+        let scene = Pal4Scene::new_empty();
+        let actor = scene.get_player(0);
+        actor.set_position(1., 2., 3.);
+        actor.update_world_transform(&Transform::new());
+        actor.set_position(30., 40., 50.);
+        assert_eq!(actor.world_transform().position().x, 1.);
+
+        scene.play_script_effect_at_actor(&loader, "H_190", 2, &actor);
+        actor.set_position(60., 70., 80.);
+        actor.update_world_transform(&Transform::new());
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let root = effects.player.borrow().effect_root_frame("H_190").unwrap();
+        let pos = Vec3::crossed_mat(&Vec3::new_zeros(), &root);
+        assert_eq!([pos.x, pos.y, pos.z], [30., 40., 50.]);
     }
 
     #[test]

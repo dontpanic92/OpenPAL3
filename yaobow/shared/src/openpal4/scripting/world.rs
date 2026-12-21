@@ -1,10 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
-use radiance::{
-    comdef::{IEntity, IEntityExt},
-    math::Vec3,
-};
+use radiance::{comdef::IEntity, math::Vec3};
 
 use crate::{
     as_params,
@@ -311,8 +308,7 @@ fn play_at_actor(
         let context = vm.vm_context();
         let scene = context.scene.borrow();
         if let Some(actor) = entity(&scene) {
-            let position = actor.world_transform().position();
-            scene.play_script_effect(&context.loader, &name, repeats, position);
+            scene.play_script_effect_at_actor(&context.loader, &name, repeats, &actor);
         }
     }
     Pal4FunctionState::Completed
