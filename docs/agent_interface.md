@@ -827,6 +827,10 @@ the draft, and empty Yes stays without replacing the marks. On return via
 checkout, Exit, or the host Escape shortcut, the last marked rows become
 unavailable, even after an unaffordable attempt. Exit never charges or
 grants items. Returning to the shop does not invoke opcode 103's continuation.
+Buy entry and Exit request `wa001` once. Yes and No request it when the offer
+list is nonempty, even if the cart is empty. Insufficient funds uses the same
+Yes cue after setting the notice, not a second error cue. The host's Escape
+shortcut remains silent. PAL3A's HockShop opcode is a no-op.
 DealIn (`经营`) toggles the inline operating settings at grades C, B, and A.
 Choosing one of the four HSL strategies closes the settings, invalidates
 cached Buy stock if the strategy changed, and keeps opcode 103 waiting.

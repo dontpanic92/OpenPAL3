@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 
 use super::states::persistent_state::PersistentState;
 
+pub(crate) const TRANSITION_SOUND: &str = "wa001";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Select(u32),
@@ -47,6 +49,15 @@ impl BuyDraft {
 
     pub fn staged(&self, id: u32) -> bool {
         self.staged.contains(&id)
+    }
+
+    pub(crate) fn transition_sound(&self, action: Action) -> Option<&'static str> {
+        match action {
+            Action::Exit => Some(TRANSITION_SOUND),
+            // Retail gates Yes and No on the offer list, not the staged cart.
+            Action::Checkout | Action::Clear if !self.offers.is_empty() => Some(TRANSITION_SOUND),
+            _ => None,
+        }
     }
 
     pub fn total(&self) -> Option<i32> {
@@ -127,6 +138,27 @@ mod tests {
     fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut Vec<u32>, id: u32) {
         draft.apply(Action::Select(id), state, stock).unwrap();
         draft.apply(Action::Add, state, stock).unwrap();
+    }
+
+    #[test]
+    fn hockshop_buy_feedback_depends_on_offers_not_affordability_or_cart_contents() {
+        let empty = BuyDraft::new(vec![]);
+        assert_eq!(empty.transition_sound(Action::Checkout), None);
+        assert_eq!(empty.transition_sound(Action::Clear), None);
+        assert_eq!(empty.transition_sound(Action::Exit), Some("wa001"));
+
+        let mut state = PersistentState::new("pal3".to_owned());
+        state.add_money(-state.money());
+        let mut stock = vec![1];
+        let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 20 }]);
+        assert_eq!(draft.transition_sound(Action::Checkout), Some("wa001"));
+        assert_eq!(draft.transition_sound(Action::Clear), Some("wa001"));
+        stage(&mut draft, &mut state, &mut stock, 1);
+        assert_eq!(draft.apply(Action::Checkout, &mut state, &mut stock).unwrap(), Transition::Stay);
+        assert!(draft.insufficient_funds);
+        assert_eq!(draft.transition_sound(Action::Checkout), Some("wa001"));
+        assert_eq!(draft.transition_sound(Action::Add), None);
+        assert_eq!(draft.transition_sound(Action::Subtract), None);
     }
 
     #[test]

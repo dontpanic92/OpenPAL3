@@ -591,6 +591,7 @@ impl SceState {
         self.hockshop_dealin = false;
         self.hockshop_melon = false;
         self.hockshop_exhibit = false;
+        self.play_hockshop_buy_sound(crate::openpal3::hockshop_buy::TRANSITION_SOUND);
     }
     fn prepare_hockshop_display(&mut self) -> bool {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
@@ -606,8 +607,8 @@ impl SceState {
     }
     pub(crate) fn update_hockshop_buy(&mut self, escape: bool) -> bool {
         let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
-        let action = if escape {
-            Some(BuyAction::Exit)
+        let button_action = if escape {
+            None
         } else {
             let data = self.asset_mgr.stats_data();
             let money = self.global_state.persistent_state().money();
@@ -616,21 +617,34 @@ impl SceState {
                     .render_hockshop_buy(ui, draft, &data, money)
             }).flatten()
         };
-        if let Some(action) = action {
+        if let Some(action) = button_action.or(escape.then_some(BuyAction::Exit)) {
             let Some(stock) = self.hockshop_buy_items.as_mut() else {
                 log::error!("HockShop Buy opened without a stock list");
                 return true;
             };
-            match draft.apply(action, &mut self.global_state.persistent_state_mut(), stock) {
+            let sound = button_action.and_then(|action| draft.transition_sound(action));
+            let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), stock);
+            match result {
                 Ok(BuyTransition::ReturnToShop) => {
                     self.hockshop_display.retain(|id| stock.contains(id));
                     self.hockshop_buy = None;
                 }
                 Ok(BuyTransition::Stay) => {}
-                Err(err) => log::error!("HockShop Buy checkout failed: {err:#}"),
+                Err(err) => {
+                    log::error!("HockShop Buy checkout failed: {err:#}");
+                    return true;
+                }
+            }
+            if let Some(sound) = sound {
+                self.play_hockshop_buy_sound(sound);
             }
         }
         true
+    }
+    fn play_hockshop_buy_sound(&mut self, sound: &str) {
+        if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+            log::warn!("Cannot play HockShop Buy sound {sound}: {error}");
+        }
     }
     fn refresh_hockshop_display(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());

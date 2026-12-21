@@ -943,10 +943,14 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_hockshop_buy_uses_retail_child_art() {
+fn shipped_pal3_hockshop_buy_uses_retail_child_art_and_transition_sound() {
     use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let cue = crate::openpal3::hockshop_buy::TRANSITION_SOUND;
+    let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
+    assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()));
+    assert_eq!(wav.get(8..12), Some(b"WAVE".as_slice()));
     let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
     let atlas = TliDict::parse(&bytes);
     for name in [
