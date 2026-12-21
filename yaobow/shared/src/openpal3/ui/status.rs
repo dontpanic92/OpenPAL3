@@ -157,7 +157,7 @@ impl Pal3StatusRenderer {
         enter: bool,
     ) -> bool {
         let Some(c) = Canvas::fitted(ui, None) else { return false; };
-        let (x, y, color) = if notice.is_settings {
+        let (x, y, color) = if notice.over_shop {
             (246., 206., [31. / 255., 251. / 255., 1., 1.])
         } else {
             c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
@@ -494,26 +494,33 @@ impl Pal3StatusRenderer {
             let chat = id == HOCKSHOP_CHAT;
             let enabled = chat || flags & (1 << index) != 0;
             let blocked = sale == 3 && (matches!(index, 0 | 1 | 4) || chat);
+            let captured = blocked || index == 4;
             let x = 173.;
             // Keep the host-only Rest control clear of the retail Exit rectangle.
             let row = if index == 5 { 8 } else { index };
             let y = 111. + row as f64 * 26.;
             let over = pointer.over(x, y, 86., 24.);
-            let rejected = enabled && blocked && pointer.button(&mut held, id, over);
+            let old_x = 265. + (index as f64 / 4.).floor() * 130.;
+            let old_y = 212. + (index % 4) as f64 * 18.;
+            let old_over = sale != 3 && !chat && pointer.over(old_x, old_y, 110., 18.);
+            let activated = enabled && if captured {
+                pointer.button(&mut held, id, over || old_over)
+            } else {
+                press && (over || old_over)
+            };
             if let Some(art) = buttons.as_ref() {
-                let pressed = down && if blocked { held == id } else { over };
+                let pressed = down && if captured { held == id } else { over };
                 let state = if !enabled { 3 } else if pressed { 2 } else { usize::from(over) };
                 c.sprite(Some(&art[state]), [x, y, x + 86., y + 24.]);
             }
             if enabled {
                 c.text(x + 5., y + 3., 15., [1., 1., 1., 1.], name);
-                let old_x = 265. + (index as f64 / 4.).floor() * 130.;
-                let old_y = 212. + (index % 4) as f64 * 18.;
-                let old_over = (old_x .. old_x + 110.).contains(&mx) && (old_y .. old_y + 18.).contains(&my);
-                if !blocked && (over || (sale != 3 && !chat && old_over)) && press { return id; }
             }
-            if rejected {
-                return HOCKSHOP_SETTINGS_BLOCKED;
+            if activated {
+                if pointer.release {
+                    self.reset_hockshop_operating_input();
+                }
+                return if blocked { HOCKSHOP_SETTINGS_BLOCKED } else { id };
             }
         }
         self.hockshop_operating_held.set(if pointer.release { -1 } else { held });

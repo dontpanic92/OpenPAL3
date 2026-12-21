@@ -96,6 +96,21 @@ fn append_buy_curio_rows(
     );
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InvestmentEntry {
+    Open,
+    NoCash(i32),
+    Unavailable,
+}
+
+fn assistant_caption(text: &str, id: &str) -> anyhow::Result<String> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix(id).and_then(|line| line.trim().strip_prefix('$')))
+        .and_then(|value| value.split('&').next())
+        .map(|value| value.trim().to_owned())
+        .ok_or_else(|| anyhow::anyhow!("missing HockShop caption {id}"))
+}
+
 impl HockShopLevels {
     pub fn investment_grade(total: i32) -> usize {
         if total >= crate::openpal3::states::persistent_state::HOCKSHOP_MAX { return 4; }
@@ -108,8 +123,14 @@ impl HockShopLevels {
         money.max(0).min((crate::openpal3::states::persistent_state::HOCKSHOP_MAX - total.max(0)).max(0))
     }
 
-    pub fn can_invest(&self, level: usize, money: i32) -> bool {
-        level < 4 && money > 0 && self.0.get(level).is_some_and(|level| level.flags & (1 << 4) != 0)
+    pub(crate) fn investment_entry(&self, level: usize, money: i32) -> InvestmentEntry {
+        if level >= 4 || self.0[level].flags & (1 << 4) == 0 {
+            InvestmentEntry::Unavailable
+        } else if money <= 0 {
+            InvestmentEntry::NoCash(money)
+        } else {
+            InvestmentEntry::Open
+        }
     }
 
     pub fn buy_price(&self, level: usize, price: i32) -> Option<i32> {
@@ -160,8 +181,15 @@ impl HockShopLevels {
     pub fn payout_notice(vfs: &mini_fs::MiniFs) -> anyhow::Result<String> {
         let text = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map_err(|error| anyhow::anyhow!("{error}"))?;
-        text.lines().find_map(|line| line.trim().strip_prefix("Lang075").and_then(|line| line.trim().strip_prefix('$')).map(|value| value.split('&').next().unwrap_or("").trim().to_owned()))
-            .ok_or_else(|| anyhow::anyhow!("missing HockShop payout notice"))
+        assistant_caption(&text, "Lang075")
+    }
+
+    pub(crate) fn no_investment_cash_notice(vfs: &mini_fs::MiniFs, money: i32) -> anyhow::Result<String> {
+        let text = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let wallet = assistant_caption(&text, "Lang069")?;
+        let warning = assistant_caption(&text, "Lang260")?;
+        Ok(format!("\n        {wallet}: {money}, {warning}"))
     }
 
     pub fn claim_payout(&self, state: &mut PersistentState, strategy: usize, period: usize, interest: usize, redemption: usize) -> Option<i32> {
@@ -254,9 +282,10 @@ mod tests {
         assert_eq!(levels.0[0].dividend[0][8], -0.1);
         assert_eq!(levels.0[4].flags, 1);
         assert_eq!(levels.0[4].buy_discount, 0.7);
-        assert!(levels.can_invest(0, 1));
-        assert!(!levels.can_invest(0, 0));
-        assert!(!levels.can_invest(4, 1));
+        assert_eq!(levels.investment_entry(0, 1), InvestmentEntry::Open);
+        assert_eq!(levels.investment_entry(0, 0), InvestmentEntry::NoCash(0));
+        assert_eq!(levels.investment_entry(0, -1), InvestmentEntry::NoCash(-1));
+        assert_eq!(levels.investment_entry(4, 1), InvestmentEntry::Unavailable);
         assert_eq!(HockShopLevels::investment_grade(0), 0);
         assert_eq!(HockShopLevels::investment_grade(6_666), 0);
         assert_eq!(HockShopLevels::investment_grade(6_667), 1);
@@ -504,6 +533,8 @@ mod tests {
         assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(37));
         assert_eq!(levels.dividend(1, 0, 3, 0, 0, 100), None);
         assert_eq!(HockShopLevels::payout_notice(&vfs).unwrap(), "您巳得到当铺的分红");
+        assert_eq!(HockShopLevels::no_investment_cash_notice(&vfs, 0).unwrap(), "\n        持有金钱: 0, 无法增资");
+        assert_eq!(HockShopLevels::no_investment_cash_notice(&vfs, -1).unwrap(), "\n        持有金钱: -1, 无法增资");
         for cue in ["/snd/wa003.wav", "/snd/wa001.wav"] {
             let cue = vfs.read_to_end(cue).unwrap();
             assert_eq!(&cue[..4], b"RIFF");

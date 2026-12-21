@@ -564,7 +564,7 @@ impl SceState {
     }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
     pub(crate) fn update_hockshop_notice(&mut self, dt: f32, enter: bool) -> bool {
-        if self.hockshop_notice.as_ref().is_some_and(|notice| notice.is_settings) {
+        if self.hockshop_notice.as_ref().is_some_and(|notice| notice.over_shop) {
             self.render_hockshop();
         }
         let Some(notice) = self.hockshop_notice.as_mut() else { return false; };
@@ -584,15 +584,37 @@ impl SceState {
         true
     }
 
-    pub(crate) fn enter_hockshop_investment(&mut self) -> bool {
+    pub(crate) fn enter_hockshop_investment(&mut self) {
+        use commands::InvestmentEntry;
+
+        if !self.hockshop_operating() || self.hockshop_dealin {
+            return;
+        }
         let state = self.global_state.persistent_state();
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
         let money = state.money();
         drop(state);
-        if self.hockshop_levels.as_ref().is_some_and(|levels| levels.can_invest(grade, money)) {
-            self.open_hockshop_investment();
-            true
-        } else { false }
+        let Some(levels) = &self.hockshop_levels else { return; };
+        let sound = match levels.investment_entry(grade, money) {
+            InvestmentEntry::Open => {
+                self.open_hockshop_investment();
+                "wa001"
+            }
+            InvestmentEntry::NoCash(balance) => {
+                match commands::HockShopLevels::no_investment_cash_notice(self.asset_mgr.vfs(), balance) {
+                    Ok(text) => self.hockshop_notice = Some(HockShopNotice::operating(text)),
+                    Err(error) => {
+                        log::warn!("Cannot load PAL3 HockShop investment warning: {error:#}");
+                        return;
+                    }
+                }
+                "wa003"
+            }
+            InvestmentEntry::Unavailable => return,
+        };
+        if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+            log::warn!("Cannot play PAL3 HockShop Invest sound {sound}: {error}");
+        }
     }
 
     fn open_hockshop_investment(&mut self) {

@@ -921,8 +921,11 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.set_mouse_down(false);
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
+    native.recorder.set_mouse_down(true);
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), -1);
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
+    native.recorder.set_mouse_down(false);
+    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
     native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 4, "Dividend: 20", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
     native.recorder.mouse_pos.replace((400., 235.));
@@ -995,7 +998,18 @@ fn hockshop_settings_blocks_main_actions_with_feedback_on_captured_release() {
         assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), -1);
         assert_eq!(frame(0x5f, 3, 180., y + 5., true, true), -1);
         assert_eq!(frame(0x5f, 3, 160., y + 5., false, false), -1);
-        assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), id);
+        if id == 4 {
+            assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), -1);
+            assert_eq!(frame(0x5f, 0, 160., y + 5., false, false), -1);
+            assert_eq!(frame(0x5f, 0, 160., y + 5., true, true), -1);
+            assert_eq!(frame(0x5f, 0, 180., y + 5., false, false), -1);
+            assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), -1);
+            assert_eq!(frame(0x5f, 0, 180., y + 5., false, false), 4);
+            assert_eq!(frame(0x6f, 0, 180., y + 5., true, true), -1);
+            assert_eq!(frame(0x6f, 0, 180., y + 5., false, false), -1);
+        } else {
+            assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), id);
+        }
     }
     assert_eq!(frame(0x5d, 3, 180., 145., true, true), -1);
     assert_eq!(frame(0x5d, 3, 180., 145., false, false), -1, "grade-disabled Buy stays silent");

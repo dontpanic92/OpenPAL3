@@ -793,8 +793,13 @@ dialog shell at `[250,200,550,300]` using `DlgBackground.tga` when available, wi
 `ui/flex/dlg0..8.tga` fallback; it does not enter Appraisal.
 The parent now loads native `HockShopLevel.hsl`, including per-level feature
 flags, purchase discounts, inventory counts, category weights and dividend
-modifiers; level E gates its visible Sale and Invest options. Opening Invest
-from the parent checks the native positive-money/level gates. Dragging the
+modifiers; grade E offers Sale and Invest. Invest on the operating screen uses
+a captured release. With positive cash it opens the investment panel and
+requests `wa001`. With no cash it instead shows the current balance in a
+Yes-only warning and requests `wa003`; acknowledging the warning requests
+`wa001` and returns to the operating screen without changing money or principal.
+Grade A disables Invest. With settings open, an enabled Invest button requests
+only `wa004`, without opening either panel. Dragging the
 thumb previews the amount, remaining cash, and projected principal without
 settling. Yes is disabled at zero and, on release inside the button, deducts
 cash and persists principal up to 500000 before opening the operational shop.

@@ -10,25 +10,29 @@ pub(super) const SETTING_CHOICES: [&[&str]; 4] = [
 
 pub(crate) struct HockShopNotice {
     pub(super) text: String,
-    pub(crate) is_settings: bool,
+    pub(crate) over_shop: bool,
     elapsed: Option<f32>,
     held: i32,
 }
 
 impl HockShopNotice {
     pub(crate) fn dividend(text: String) -> Self {
-        Self { text, is_settings: false, elapsed: None, held: -1 }
+        Self { text, over_shop: false, elapsed: None, held: -1 }
+    }
+
+    pub(crate) fn operating(text: String) -> Self {
+        Self { text, over_shop: true, elapsed: None, held: -1 }
     }
 
     pub(crate) fn settings(group: usize, choice: usize) -> Option<Self> {
         let label = SETTING_GROUPS.get(group)?;
         let choice = SETTING_CHOICES[group].get(choice)?;
         let indent = if group == 3 { "        " } else { "            " };
-        Some(Self { text: format!("\n{indent}{label}: {choice}"), is_settings: true, elapsed: None, held: -1 })
+        Some(Self::operating(format!("\n{indent}{label}: {choice}")))
     }
 
     pub(super) fn button(&self) -> [f64; 4] {
-        if self.is_settings { [355., 277., 445., 303.] } else { [359., 277., 449., 303.] }
+        if self.over_shop { [355., 277., 445., 303.] } else { [359., 277., 449., 303.] }
     }
 
     pub(super) fn ready(&self) -> bool {
