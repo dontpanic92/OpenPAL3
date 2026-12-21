@@ -6310,6 +6310,11 @@ Native evidence from the original executable:
 Admission is deliberately narrower than the native dispatcher: a manual,
 nonrepeating, nonstored, unlimited, unconditional singleton task11 with
 wait-mode1, zero delay/expiry and no floating/collision/activation companions.
+The shipped mechanism census finds only these four M08 singleton programs.
+The other four task11 uses are the M14/3 `ctrl_trans02`, `ctrl_trans08`,
+`ctrl_flat01`, and `ctrl_flat02` compounds, all admitted by the later
+traversal integrations below. There is no additional singleton task11
+fixture in this corpus to drive broader standalone CAM admission.
 The referenced CAM file must contain exactly one supported noninstant
 coordinate-mode1 orbit, and its starting target must be known and unrolled.
 Missing/unsupported assets fail before consuming an activation or acquiring
@@ -6551,10 +6556,28 @@ Native evidence from the original executable:
   player. The ordinary peek branch additionally requires an entry at
   `palGameArena +0x108` and skips it when the entry's `+0x34` is 1
   (`0x0042467d`–`0x004246a4`; assignment at `0x00519343`–`0x0051936a`).
-  Other camera branches can restore an active peek before reaching this
-  gate. Mapping the arena entry to OpenPAL4 remains separate from the
-  input and angle math; this is not equivalent to enabling persistent RMB
-  drag in a fixed view.
+  The arena entry is the first matching `Pal4db.Scene` row selected at
+  `0x00519343`–`0x0051936a`; a missing row stores null. Its `+0x34` is
+  `Scene.TYPE`, not the live controller's interior/exterior override.
+  The other transition lookup at `0x00519746`–`0x00519777` reads the
+  matched type to update the control-mode switch but does not publish that
+  row to `+0x108` there. Do not equate the switch with peek eligibility.
+  An isolated retail branch replay with an injected arena getter verified
+  that null and `TYPE=1` skip both the ordinary peek and the keyboard-yaw
+  helper (`0x00424497`–`0x004244c5`); types 0 and 2 reach both.
+  The helper still precedes the profile-dependent automatic correction.
+
+  Two early cancellation routes differ. A nonzero result from
+  `0x00424ab0` reaches `0x0042450e`, which restores yaw and pitch without
+  seeking. When that route declines, a nonzero result from the normal
+  movement virtual at `0x004245c1` reaches `0x004245cc`, which restores yaw
+  and pitch and seeks before continuing. Both clear the active flag and
+  stored angles at `+0x38..+0x48`; isolated execution confirmed the order
+  with substituted camera callbacks. Neither route tests the ordinary
+  peek's scene gate before restoring. The missing port integration is
+  the cached row lifetime across the alternate transition and an
+  equivalent pre-peek controller result, not a generic input or accepted
+  displacement flag. No peek runtime or keyboard-yaw behavior changes here.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
