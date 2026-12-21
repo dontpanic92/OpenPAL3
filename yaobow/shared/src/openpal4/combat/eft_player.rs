@@ -6626,14 +6626,8 @@ impl EftRumpTrail {
                 continue;
             };
             let [a, r, g, b] = sample.argb.to_be_bytes();
-            let visible = a != 0 && copy.color.set_color(Some([r, g, b, a.min(254)]));
-            copy.entity.set_visible(visible);
-            if visible {
-                copy.entity
-                    .transform()
-                    .borrow_mut()
-                    .set_matrix(sample.frame);
-            }
+            let tinted = copy.color.set_color(Some([r, g, b, a.min(254)]));
+            copy.entity.set_visible(a != 0 && tinted);
         }
     }
 
@@ -6683,6 +6677,9 @@ impl EftRumpTrail {
             // Native takes the final clone in its preallocated rank list, then moves it to the front.
             let slot = (self.next_slot + capacity - 1) % capacity;
             self.next_slot = slot;
+            if let Some(copy) = self.clumps.get(slot) {
+                copy.entity.transform().borrow_mut().set_matrix(frame);
+            }
             if self.samples.len() == capacity {
                 self.samples.pop();
             }
@@ -16938,6 +16935,19 @@ mod tests {
         };
         assert_eq!(x(&copy), sampled.x);
         assert!((x(&source) - sampled.x - 10.0).abs() < 0.00001);
+
+        let next_copy = player.active[0].objects[0].rump.clumps[6].entity.clone();
+        let alpha = player.active[0].objects[0].cur_color[3];
+        player.active[0].objects[0].cur_color[3] = 0.0;
+        player.update(0.0625);
+        assert!(!next_copy.visible());
+        assert_eq!(mesh_tint(&next_copy), Some([53, 73, 253, 0]));
+        assert_eq!(
+            x(&next_copy),
+            x(&source),
+            "a zero-alpha capture still writes its frame"
+        );
+        player.active[0].objects[0].cur_color[3] = alpha;
 
         begin_instance_drain(&mut player.active[0]);
         assert!(source.visible());

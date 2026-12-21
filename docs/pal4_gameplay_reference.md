@@ -13648,7 +13648,10 @@ and slot reuse after release. The capture uses the same scale-first
 model transform as the source, including retained scale, rather than
 the particle emitter's rotation composition. With nonuniform scale
 and rotation on all three axes, the captured and displayed source
-matrices match bit for bit before the source moves.
+matrices match bit for bit before the source moves. The capture writes
+the recycled slot's frame even at zero alpha (`0x00621e36..0x00621e4b`).
+Fading publishes tint even at zero alpha and does not re-publish the
+sampled transform. Yaobow still skips drawing zero-alpha copies.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
