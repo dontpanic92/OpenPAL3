@@ -9134,6 +9134,22 @@ fn shipped_combined_skill_505_presents_and_respects_physical_barrier() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_skill_505_presents_with_held_partner() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        505,
+        4,
+        [0, 102, 0, 0, 105],
+        "z08",
+        993,
+        10.7,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_skill_506_presents_with_both_speed_buffs() {
     verify_shipped_combined_presentation(
@@ -9249,7 +9265,8 @@ fn verify_shipped_combined_presentation(
     let pal3a_502 = pal3a && move_id == 502;
     let pal3a_503 = pal3a && move_id == 503;
     let pal3a_504 = pal3a && move_id == 504;
-    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=504);
+    let pal3a_505 = pal3a && move_id == 505;
+    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=505);
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9282,7 +9299,11 @@ fn verify_shipped_combined_presentation(
             (4103, 3, 6)
         );
     }
-    if move_id == 505 {
+    if pal3a_505 {
+        assert_eq!((rule.action, rule.target_mode), (4506, 2));
+        assert_eq!(rule.formations, [6, 1, 0, 0]);
+        assert_eq!(rule.weapons, [9, 4, 0, 0]);
+    } else if move_id == 505 {
         assert_eq!((rule.action, rule.target_mode), (4301, 3));
     }
     if move_id == 506 {
@@ -9328,7 +9349,7 @@ fn verify_shipped_combined_presentation(
         enemy10.vitals.current.hp += 1000;
         enemy10.vitals.maximum.hp += 1000;
     }
-    let protected_target = (move_id == 505).then_some(10);
+    let protected_target = (!pal3a && move_id == 505).then_some(10);
     if let Some(slot) = protected_target {
         assert!(enemy10.set_barrier_condition(slot, 1, true));
     }
@@ -9441,7 +9462,20 @@ fn verify_shipped_combined_presentation(
             battle.set_actor_for_test(slot, Some(partner));
         }
     }
-    if move_id == 505 {
+    if pal3a_505 {
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            Some(move_id)
+        );
+        let partner = battle.actor_mut_for_test(1).unwrap();
+        assert!(partner.set_hold_condition(false));
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            None
+        );
+        let partner = battle.actor_mut_for_test(1).unwrap();
+        assert!(partner.set_hold_condition(true));
+    } else if move_id == 505 {
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             Some(move_id)
@@ -9567,7 +9601,7 @@ fn verify_shipped_combined_presentation(
                 (501, 2) => SpellTargets::Group(std::array::from_fn(|slot| {
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
-                (502..=504 | 506, 3) => SpellTargets::Single(5),
+                (502..=506, 3) => SpellTargets::Single(selected_enemy),
                 (501 | 504 | 505, 4) => {
                     SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)))
                 }
@@ -9663,7 +9697,7 @@ fn verify_shipped_combined_presentation(
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
                     if check_pal3a_settlement {
-                        let partner = if pal3a_502 { 1 } else { 2 };
+                        let partner = if pal3a_502 || pal3a_505 { 1 } else { 2 };
                         assert_eq!(impact.plan.participants, [source, partner], "{path}");
                     }
                     impact.at
