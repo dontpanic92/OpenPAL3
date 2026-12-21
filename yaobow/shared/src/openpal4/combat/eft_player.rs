@@ -4934,6 +4934,7 @@ fn update_instance_tasks(
                             && obj_rt.camera.locked.unwrap_or(camera.lock_look_at)
                     }
                     EftObjectKind::Clump(clump) if !clump.dummy => false,
+                    EftObjectKind::DynamicStrip(_) => false,
                     _ => continue,
                 };
                 let angle = vec3_from(*angle);
@@ -4973,6 +4974,7 @@ fn update_instance_tasks(
                             obj_rt.clump_retained_scale = None;
                             &mut obj_rt.cur_pos
                         }
+                        EftObjectKind::DynamicStrip(_) => &mut obj_rt.cur_pos,
                         _ => continue,
                     };
                     // The task passes its center channels as rotations and Angle as
@@ -18849,6 +18851,71 @@ mod tests {
         let trail = &player.active[0].objects[0].trail.samples;
         assert_eq!(trail.len(), 1);
         assert_eq!(trail[0].0.map(|pos| pos.z), [0.0; 2]);
+    }
+
+    #[test]
+    #[ignore = "requires original EFF17.eft; set PAL4_ASSET_ROOT"]
+    fn eft_dynamic_strip_revolute_moves_the_head_without_rewriting_history() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let data = std::fs::read(root.join("gamedata/effect/Effect/script/EFF17.eft")).unwrap();
+        let authored = EftFile::read(&data).unwrap().decode();
+
+        for (label, expected) in [
+            (
+                "dtd2",
+                [[12.604986, 100.0, 34.46827], [18.359447, 100.0, 31.755785]],
+            ),
+            (
+                "dtd",
+                [[12.604986, -99.3884, 34.46827], [31.400074, -197.75816, 31.755785]],
+            ),
+        ] {
+            let index = authored
+                .objects
+                .iter()
+                .position(|o| o.label == label)
+                .unwrap();
+            let definition = &authored.objects[index];
+            let EftObjectKind::DynamicStrip(spec) = &definition.kind else {
+                panic!("{label} must be a dynamic strip");
+            };
+            let mut task = authored
+                .tasks
+                .iter()
+                .find(|t| t.object_index == index && matches!(t.kind, EftTaskKind::Revolute { .. }))
+                .unwrap()
+                .clone();
+            task.object_index = 0;
+            let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+            instance.age = task.wait_time;
+            let runtime = &mut instance.objects[0];
+            runtime.base_pos = vec3_from(spec.position);
+            runtime.cur_pos = runtime.base_pos;
+            runtime.sub_instance = None;
+            runtime.quad_capacity = 8;
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.objects[0] = definition.clone();
+            effect.tasks[0] = task;
+            keep_position_fixture_visible(instance);
+
+            player.update(0.0);
+            let components = |v: Vec3| [v.x, v.y, v.z];
+            let first = player.active[0].objects[0].trail.samples[0].0.map(components);
+            for (i, position) in expected.into_iter().enumerate() {
+                player.update(0.125);
+                let trail = &player.active[0].objects[0].trail.samples;
+                assert_eq!(trail.len(), i + 2, "{label}");
+                assert_eq!(trail[0].0.map(components), first);
+                let [left, right] = trail.last().unwrap().0;
+                let center = Vec3::scalar_mul(0.5, &Vec3::add(&left, &right));
+                assert!(
+                    Vec3::sub(&center, &vec3_from(position)).norm() < 0.00005,
+                    "{label}: {center:?}"
+                );
+            }
+        }
     }
 
     #[test]

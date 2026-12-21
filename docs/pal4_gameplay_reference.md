@@ -12680,6 +12680,22 @@ origin on reset. Regressions check Strip mesh placement and translated
 DynamicStrip trail samples. Native trail cadence and attachment
 transforms are not established by these probes.
 
+DynamicStrip also implements Revolute: its capability query returns
+the subobject at `+0x20` (`0x0060dc23`), and its Revolute adapter
+(`0x0060e840`) rotates the local emitter position, then writes the
+corrected point through the absolute Position adapter (`0x0060ea77`).
+The adapter rebuilds the emitter frame, not the sampled endpoints
+already in the trail. The local census found 127 DynamicStrip
+bindings. Both originals' EFF17 tasks start `dtd2` and `dtd` at
+`(0, 0, 35)`, orbit about `(0, 100, 0)`, and use opposite Y adjustment
+speeds. After two 125 ms updates, their emitter centers were
+approximately `(18.35945, 100, 31.75578)` and
+`(31.40007, -197.75816, 31.75578)`. Yaobow now uses the Revolute result
+as the DynamicStrip's live emitter position. The asset regression
+checks both steps and that the first stored endpoints do not move.
+The same census found 50 Strip, five Particle, and five embedded-effect
+Revolute bindings; these adapters are separate from DynamicStrip.
+
 DynamicStrip's sample-admission loop (`0x00648b10`–`0x00648d04`)
 compares the world translations of both endpoint frames, not the
 distance traveled by the strip center. It skips a sample only if all
