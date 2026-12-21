@@ -5364,19 +5364,24 @@ fn effect_world_to_modeling(world: &Mat44, local: &Mat44) -> Mat44 {
     let y = position(world, 1);
     let z = position(world, 2);
     let yz = Vec3::cross(&y, &z);
-    let det = Vec3::dot(&x, &yz);
+    let zx = Vec3::cross(&z, &x);
+    let xy = Vec3::cross(&x, &y);
+    let det = x.x * yz.x + (y.x * zx.x + z.x * xy.x);
     // RenderWare leaves the cofactors unscaled for a zero determinant.
-    let inv_det = if det == 0.0 { 1.0 } else { 1.0 / det as f64 };
+    let inv_det = if det.to_bits() == 0 { 1.0 } else { 1.0 / det };
     let translation = position(world, 3);
     let mut inverse = Mat44::new_identity();
-    for (i, row) in [yz, Vec3::cross(&z, &x), Vec3::cross(&x, &y)]
-        .into_iter()
-        .enumerate()
-    {
-        let scale = |v: f32| (v as f64 * inv_det) as f32;
-        let row = Vec3::new(scale(row.x), scale(row.y), scale(row.z));
-        inverse[i] = [row.x, row.y, row.z, -Vec3::dot(&row, &translation)];
+    for (i, row) in [yz, zx, xy].into_iter().enumerate() {
+        let row = Vec3::scalar_mul(inv_det, &row);
+        let [x, y, z] = [
+            row.x * translation.x,
+            row.y * translation.y,
+            row.z * translation.z,
+        ];
+        let offset = if i == 2 { (x + y) + z } else { (y + z) + x };
+        inverse[i] = [row.x, row.y, row.z, -offset];
     }
+
     Mat44::multiplied(local, &inverse)
 }
 
@@ -6887,7 +6892,7 @@ fn resolve_thunder_end(
     local: &Mat44,
 ) -> Vec3 {
     if spec.local_model {
-        return transform_particle_point(world, vec3_from(spec.target));
+        return transform_thunder_point(world, vec3_from(spec.target));
     }
     // The draw wrapper (0x61b590) samples again into a zero-initialized point.
     let live = bound_t1
@@ -6899,7 +6904,18 @@ fn resolve_thunder_end(
             .find(|target| target.name == spec.target_name)
             .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
     });
-    transform_particle_point(&effect_world_to_modeling(world, local), point)
+    transform_thunder_point(&effect_world_to_modeling(world, local), point)
+}
+
+fn transform_thunder_point(frame: &Mat44, point: Vec3) -> Vec3 {
+    // Both Windows SSE point transforms pair translation with the X product.
+    let component =
+        |row: [f32; 4]| (row[0] * point.x + row[3]) + (row[1] * point.y + row[2] * point.z);
+    Vec3::new(
+        component(frame[0]),
+        component(frame[1]),
+        component(frame[2]),
+    )
 }
 
 fn prepare_instance_draws<'a>(
@@ -11021,6 +11037,31 @@ mod tests {
             let end = resolve_thunder_end(&spec, targets, live, &world, &local);
             assert_eq!([end.x, end.y, end.z], expected);
         }
+    }
+
+    #[test]
+    fn thunder_nonlocal_endpoint_matches_native_oblique_frames() {
+        let mut world = Mat44::new_identity();
+        world[0] = [1.27, 0.14, -0.61, 104.2];
+        world[1] = [-0.32, 0.91, 0.20, -37.4];
+        world[2] = [0.81, -0.28, 1.31, 79.8];
+        let mut local = Mat44::new_identity();
+        local[0] = [0.68, -0.14, 0.18, 12.35];
+        local[1] = [0.125, 1.11, -0.34, 4.7];
+        local[2] = [-0.26, 0.63, 0.73, -9.41];
+        let spec = EftThunder {
+            target_name: b"T1".to_vec(),
+            ..Default::default()
+        };
+        let targets = [EftTarget {
+            name: b"T1".to_vec(),
+            position: [114.125, -26.91, 82.7],
+        }];
+        let end = resolve_thunder_end(&spec, &targets, None, &world, &local);
+        assert_eq!(
+            [end.x, end.y, end.z].map(f32::to_bits),
+            [0x4173_4964, 0x41a3_6128, 0xbfeb_acf0]
+        );
     }
 
     #[test]

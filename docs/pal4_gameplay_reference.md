@@ -13887,8 +13887,10 @@ square-root length and inverse-square-root normalization. It places the
 midpoint using the first normalized axis, normalizes that axis again for
 the basis, and measures the eye vector from the **source**, not the
 midpoint. The basis columns are normalized axis-cross-eye, normalized
-axis, and normalized eye vector. `0x0064a5d0` uses the scalar vector
-transform (`0x00694130`), then adds the midpoint separately. The running
+axis, and normalized eye vector. `0x0064a5d0` transforms the vector
+then adds the midpoint separately. The scalar vector transform
+(`0x00694130`) and both Windows SSE variants (`0x006ace00`, `0x006ad030`)
+add the X and Y products before the Z product. The running
 game's x87 control word (`0x007f`) rounds each squared-length, cross
 product, midpoint, and scalar transform operation to 24 significand bits.
 Both dumps agree on exact published vertices for the oblique fixture:
@@ -13917,7 +13919,16 @@ modeling translation `[10, 3, 4]`, both builds converted a resolved
 `[112, 24, 46]` to `[22, 7, 20]` with frame retrieval substituted.
 The generic inverse (`0x0069b370`) uses the unscaled
 adjugate when its determinant is zero, not an identity transform or an
-epsilon cutoff. In both originals the same named point resolves to
+epsilon cutoff. It adds the Y and Z determinant products before X and
+rounds the reciprocal before scaling cofactors. Windows initialization
+installs the alias-safe matrix multiply `0x008412a0`, not RenderWare's
+default multiply, for this in-place conversion. Both installed SSE
+point transforms (`0x006acd80`, `0x006acfa0`) add the X product to the
+translation before combining it with the Y/Z subtotal. An oblique
+named-target fixture agreed in both dumps: `[0x41734964, 0x41a36128,
+0xbfebacf0]` in the SSE paths, versus `[0x41734960, 0x41a3612a,
+0xbfebad00]` with the scalar point fallback. In both originals the
+earlier named point resolves to
 `[22, 3, 4]` when the world X scale is zero and
 `[201326592, 7, 20]` at X scale `2^-24`. Combat keeps those cases on the
 same conversion path as noncollapsed frames. Other live group bindings,
