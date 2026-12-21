@@ -5380,8 +5380,8 @@ or a full retail input-to-motion sequence. In particular it does not
 show that the floating registry has a static wall or that the original
 stopped for either imposed reason.
 
-The missing comparison is a live retail M17/2 capture at both frame deltas,
-or the nearest measured deltas if fixed stepping is unavailable. Start with
+The missing comparison is a retail M17/2 frame record at both deltas,
+from an existing capture or a composed offline replay. Start with
 the same leader, deck pose and motion leg, and input edges; match the deck
 phase at approach rather than just elapsed time. Per simulation frame,
 capture input and delta, the deck's pre/post transform, and the rider's
@@ -5397,6 +5397,35 @@ The installed logs and existing captures contain no matched retail M17/2
 frame trace. An existing trace with those fields or an isolated replay
 that runs the retail machine, controller and original geometry together
 is needed to distinguish a retail collision stop from a support miss.
+
+For an offline composition, the installed assets include M17/2's
+`GameObjs.gob`, `2_floor.dff`, `2_wall.dff` and `2.evf`. They are not a
+snapshot of the retail objects consumed by these entry points:
+
+- The machine update calls the authored forward/rollback group at machine
+  `+0x258`/`+0x268` through `0x005ec0b0`. The replay still needs the task
+  objects initialized from `trans01`, including predecessor clocks and
+  captured starts. A sampled pose and delta do not specify that state.
+- The walking tail at `0x00427553` starts with a direction and a stride
+  already on the stack. The pre-tail path also derives probe dimensions
+  from the actor clump via `0x00443790` and reads the current controller
+  at `0x00423190`.
+  The available 10/50 ms captures are from the port, not a reconstruction
+  of the retail controller's state through the board, release and resume
+  edges.
+- The static floor query at `0x005ff200` uses its world at `+0x34`; the
+  atomic traversal at `0x006b6020` walks an intrusive list, not the DFF
+  stream. The floating query at `0x00428ea0` instead reads its platform
+  collection/query state at `+0x70`/`+0x74` and tests the live transformed
+  atomic. The wall/EVF dispatcher at `0x00428e10` likewise needs the
+  populated movement registries and their prior contact state. The missing
+  adapter is a native-format scene/atomic initialization for these calls.
+  Using OpenPAL4's queries would test the shipped geometry but would not
+  establish the retail collision result.
+
+The existing headless `original_m17_far_landing_step_boundary` fixture
+still verifies the real assets against the port at the fixed deck pose.
+There is no composed retail contact result from this follow-up.
 
 ### Mixed-yaw and longer sequential paths
 
@@ -9095,6 +9124,14 @@ process, temporary save slot 98, and session artifacts were removed.
   (`STORE=1`, `RESEARCH_NUM=1`, `MARKER=4`) chest running `OM07` opening
   animation followed by non-waiting `Task 2` (`script_wait=0`) callback
   `M14.csb::func7001` via `Pal4VmContext::queue_task_script`.
+- **Scripted reward census:** Across 271 shipped `GameObjs.gob` files, all
+  484 tag-7 pickups have empty research callbacks. Among machines with
+  marker 4 or a task 7–9 grant, `item209` is the only one with a research
+  callback or a type-2 script task (the latter, with no research callback).
+  The shipped-asset fixture checks its admission and resolves the callback
+  bytecode to two `giMSTBlendIn` calls. This bounds direct scripted reward
+  objects only; it does not cover rewards buried in general scene scripts
+  or demonstrate in-game execution of the ambush.
 - **`giMSTBlendIn` (`0x5e6b10`) & `giMSTBlendOut` (`0x5e6920`):** Implemented
   in `scripting/world.rs` matching `giNPCBlendIn`/`giNPCBlendOut`: `giMSTBlendIn`
   immediately shows/enables the named field monster (`set_monster_visible`) and
