@@ -13770,6 +13770,27 @@ permutation in both dumps for every Q01/Clump fixture frame and for
 3,096 generated queues per dump (lengths 0 through 128, including
 all-equal and mixed keys). These are finite-key cases.
 
+The whole queue means one owner, not every transparent atomic in the
+world. The installer stores the supplied queue pointer per atomic
+(`0x0065ecf0` → `0x0065f010`), and the EFT adapter passes its own
+`this+0x34` at `0x0062f5e0`. The corresponding EFT drain uses the
+same subobject offset at `0x00631a67`. Scene-side queues are separate:
+for example, `0x005189ca` binds scene Clumps to the wrapper's `+0x11c`
+queue, drained separately from `+0x10c` and `+0x12c`
+(`0x00519d8d..0x00519da5`). The wrapper invoked by `0x0053e3eb`
+binds its scene Clumps at `0x0053e4b4` to wrapper `+0xc4`, corresponding
+to the enclosing object's `+0x138`, drained at `0x0053ed3b`.
+
+In both dumps, putting `hd2` on a second owner queue in the Q01
+fixture kept the same camera and sector traversal but yielded separate
+17- and 16-entry queues. The tied `hd` pair no longer flipped after the
+`hd2` resync. This rules out including unrelated scene transparency in
+the EFT sort merely because it was submitted during the same world pass.
+The fixture does not capture stock activation, camera parameters, or
+per-frame ties in a normally running original. Yaobow likewise
+separates its Clump pass from ordinary transparency, but still does
+not reproduce the enqueue sequence within that pass.
+
 Yaobow retains its deterministic tie breaker: the native permutation
 depends on the entire atomic enqueue sequence, which is populated by
 the original world visibility traversal. Applying the partition to
