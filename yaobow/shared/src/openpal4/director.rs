@@ -1044,7 +1044,10 @@ impl IDirectorImpl for OpenPAL4Director {
             } else {
                 let function =
                     radiance::perf::time("pal4.director.event_triggered_total_ns", || {
-                        self.vm.borrow_mut().vm_context_mut().interact_with_scene()
+                        let mut vm = self.vm.borrow_mut();
+                        let ctx = vm.vm_context_mut();
+                        ctx.select_scene_interaction()
+                            .and_then(|action| ctx.execute_scene_interaction(action))
                     });
                 if let Some(function) = function {
                     let module = self

@@ -7036,9 +7036,17 @@ mod tests {
     #[test]
     #[ignore = "requires original M01/1 GameObjs.gob; set PAL4_ASSET_ROOT"]
     fn stock_field_saver_requires_examine_and_respects_height_and_activation() {
+        use super::super::{platforms::tests::UnrenderedFactory, vm_context::Pal4VmContext};
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
-        use radiance::input::{Axis, AxisState, Key, KeyState, SyntheticInputBridge};
+        use radiance::{
+            application::Platform,
+            audio::SoftwareAudioEngine,
+            comdef::ISceneManager,
+            input::{Axis, AxisState, Key, KeyState, SyntheticInputBridge},
+            radiance::UiManager,
+            scene::DefaultSceneManager,
+        };
 
         struct NoInput;
         impl InputEngine for NoInput {
@@ -7079,28 +7087,49 @@ mod tests {
             .unwrap(),
         );
         scene.scene.add_entity(owner.clone());
-        let examine = |pressed| {
-            let bridge = SyntheticInputBridge::new(Rc::new(RefCell::new(NoInput)));
-            if pressed {
-                bridge.tap(Key::F);
-            }
-            scene.test_interaction(Rc::new(RefCell::new(bridge)), 0)
-        };
-        assert!(examine(false).is_none());
+        let mut platform = Platform::new();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let base_input = Rc::new(RefCell::new(NoInput));
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(base_input)));
+        let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), stock);
+        let mut session = Pal4Session::new();
+        session.set_menu_host_available(true);
+        session.state_mut().set_player_locked(false);
+        let session = Rc::new(RefCell::new(session));
+        let mut ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input.clone(),
+            audio,
+            session.clone(),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        assert!(ctx.select_scene_interaction().is_none());
+        input.borrow().tap(Key::F);
         owner
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(0., 500., 0.));
         owner.update_world_transform(&Transform::new());
-        assert!(examine(true).is_none());
+        assert!(ctx.select_scene_interaction().is_none());
         owner
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new_zeros());
         owner.update_world_transform(&Transform::new());
-        assert!(matches!(examine(true), Some(SceneInteraction::FieldSave)));
-        scene.enable_object("save1", false).unwrap();
-        assert!(examine(true).is_none());
+        ctx.scene.borrow().enable_object("save1", false).unwrap();
+        assert!(ctx.select_scene_interaction().is_none());
+        ctx.scene.borrow().enable_object("save1", true).unwrap();
+        let action = ctx.select_scene_interaction().unwrap();
+        assert!(matches!(action, SceneInteraction::FieldSave));
+        assert!(!session.borrow().field_save_active());
+        assert!(ctx.execute_scene_interaction(action).is_none());
+        assert!(session.borrow().field_save_active());
     }
 
     #[test]

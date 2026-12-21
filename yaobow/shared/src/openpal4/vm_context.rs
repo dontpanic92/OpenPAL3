@@ -82,7 +82,7 @@ use super::{
     asset_loader::AssetLoader,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
     effect_particles::eft_length_from_squared,
-    scene::{Pal4Scene, object_armature, play_object_script_action},
+    scene::{Pal4Scene, SceneInteraction, object_armature, play_object_script_action},
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
 };
@@ -896,7 +896,7 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Npc(name.to_string()))
     }
 
-    pub fn interact_with_scene(&mut self) -> Option<String> {
+    pub(super) fn select_scene_interaction(&self) -> Option<SceneInteraction> {
         if self.active_reward.is_some()
             || self.session.borrow().camera_input_blocked()
             || self.session.borrow().repeat_touch_open()
@@ -905,41 +905,45 @@ impl Pal4VmContext {
             return None;
         }
         let leader = self.session.borrow().state().leader();
-        let scene = self.scene.borrow();
-        let from_scene = scene.test_interaction(self.input.clone(), leader);
-        drop(scene);
+        self.scene
+            .borrow()
+            .test_interaction(self.input.clone(), leader)
+    }
 
-        match from_scene {
-            Some(super::scene::SceneInteraction::Quake(entity)) => {
+    pub(super) fn execute_scene_interaction(
+        &mut self,
+        interaction: SceneInteraction,
+    ) -> Option<String> {
+        match interaction {
+            SceneInteraction::Quake(entity) => {
                 self.start_object_quake(&entity);
                 None
             }
-            Some(super::scene::SceneInteraction::ItemActivation(entity)) => {
+            SceneInteraction::ItemActivation(entity) => {
                 self.start_item_activation(&entity);
                 None
             }
-            Some(super::scene::SceneInteraction::Traversal(entity)) => {
+            SceneInteraction::Traversal(entity) => {
                 self.start_traversal_controller(&entity);
                 None
             }
-            Some(super::scene::SceneInteraction::Camera(entity)) => {
+            SceneInteraction::Camera(entity) => {
                 self.start_object_camera(&entity);
                 None
             }
-            Some(super::scene::SceneInteraction::FieldSave) => {
+            SceneInteraction::FieldSave => {
                 self.session.borrow().request_field_save();
                 None
             }
-            Some(super::scene::SceneInteraction::Script(function)) => Some(function),
-            Some(super::scene::SceneInteraction::Reward(entity)) => {
+            SceneInteraction::Script(function) => Some(function),
+            SceneInteraction::Reward(entity) => {
                 self.start_object_reward(entity);
                 None
             }
-            Some(super::scene::SceneInteraction::Switch(entity)) => {
+            SceneInteraction::Switch(entity) => {
                 self.start_object_switch(&entity);
                 None
             }
-            None => None,
         }
     }
 

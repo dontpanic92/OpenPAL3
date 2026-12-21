@@ -7012,10 +7012,11 @@ Native evidence from the original executable:
   interaction claims rather than a new enum over existing outcomes.
   At the source level, `DefaultSceneManager::update` runs the director
   first, then fetches the active scene and ticks its entities. The
-  director polls `interact_with_scene` only when it can start a script
-  and is not doing the block's initial music evaluation. That call's
-  `Option<String>` is a script dispatch value: a started reward or
-  traversal and no interaction can all return `None`. The active
+  director selects a typed scene interaction only when it can start a
+  script and is not doing the block's initial music evaluation. Selection
+  does not run the action; the director still executes it immediately
+  after selection. The executor's `Option<String>` is a script dispatch
+  value: a started reward or traversal can return `None`. The active
   scene's `PartyRoot` component runs later and has neither that decision
   nor the original climb attempt; the Q01 ladder exceptions are
   scripted examines, not a local climb controller. Nor is the local
@@ -7028,7 +7029,9 @@ Native evidence from the original executable:
   either report a decision after its side effects or require changing
   which updates run. A behavior-preserving implementation first needs
   explicit claims from the interaction and movement producers and a
-  separation of leap ownership selection from its physics update;
+  separation of leap ownership selection from its physics update. The
+  typed selector is a starting point for the existing examine route,
+  not a substitute for the retail cursor claim or its priority rules;
   introducing a result type alone cannot supply those semantics.
   An engine pre-director phase is also too early. `CoreEngine::update`
   has polled devices then, but the PAL4 director has not yet established
