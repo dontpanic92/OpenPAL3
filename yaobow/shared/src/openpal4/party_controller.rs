@@ -2,6 +2,7 @@ use std::{cell::Cell, time::Instant};
 
 use crosscom::ComRc;
 use radiance::comdef::{ICameraControl, IComponentImpl, IEntity, IEntityExt};
+use radiance::input::Key;
 use radiance::math::Vec3;
 use radiance_scripting::comdef::services::IInputService;
 
@@ -113,9 +114,11 @@ impl Pal4PartyController {
         if !dt.is_finite() || dt <= 0. {
             return;
         }
-        let keyboard_yaw = if self.input.key_down(KEY_Q) {
+        let comma = self.input.key_down(Key::Comma as i32);
+        let period = self.input.key_down(Key::Period as i32);
+        let keyboard_yaw = if comma || (!period && self.input.key_down(KEY_Q)) {
             KEYBOARD_CAMERA_YAW_SPEED * dt
-        } else if self.input.key_down(KEY_E) {
+        } else if period || self.input.key_down(KEY_E) {
             -KEYBOARD_CAMERA_YAW_SPEED * dt
         } else {
             0.
@@ -513,6 +516,8 @@ mod tests {
             (&[Key::Q][..], 70.),
             (&[Key::E][..], 20.),
             (&[Key::Q, Key::E][..], 70.),
+            (&[Key::Comma][..], 70.),
+            (&[Key::Period][..], 20.),
         ] {
             let (controller, _, _, game) = setup_with_keys(0., keys);
             let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
@@ -536,6 +541,10 @@ mod tests {
             (&[Key::Q][..], -12.261826),
             (&[Key::E][..], 72.261826),
             (&[Key::Q, Key::E][..], -12.261826),
+            (&[Key::Comma][..], -12.261826),
+            (&[Key::Period][..], 72.261826),
+            (&[Key::Comma, Key::Period][..], -12.261826),
+            (&[Key::Q, Key::Period][..], 72.261826),
         ] {
             let scene = CoreScene::create();
             let (controller, _, _, game) = setup_in_scene(scene.clone(), 0., keys);

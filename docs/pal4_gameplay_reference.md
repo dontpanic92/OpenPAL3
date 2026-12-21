@@ -6561,11 +6561,17 @@ Native evidence from the original executable:
   reducer's 16-byte stride map those codes to records `+0x1978` and
   `+0x1998`. An isolated run of the yaw helper from 225 degrees at 125 ms
   passed 250 and 200 degrees respectively to the target-preserving setter.
-  These records establish keyboard input only, not a right-stick or wheel
-  mapping. The current engine key enum and input bridge do not expose
-  comma or period, so the existing Q/E aliases are unchanged.
-  The port controller regression uses those aliases at 125 ms and puts the
-  leader away from the authored pivot. From eye `(110, 70, 30)` and target
+  An end-to-end poll/reducer/yaw replay confirmed no turn on the first
+  raw down poll, a turn while held and on the first raw up poll, and no
+  turn from the second up poll onward. With both keys held, comma wins.
+  OpenPAL4 exposes the physical keys (Windows message scan codes or
+  winit physical codes) through the ordinary held input state, with no
+  added poll delay. Stock keys take precedence over
+  the retained Q/E aliases. This does not establish a right-stick or wheel
+  mapping.
+  The port controller regression uses both the stock keys and Q/E at
+  125 ms and puts the leader away from the authored pivot. From eye
+  `(110, 70, 30)` and target
   `(10, 20, 30)`, it checks eye `(100.63078, 70, -12.261826)` for positive
   yaw and `(100.63078, 70, 72.261826)` for negative yaw, with unchanged
   pivot, eye-target distance and follow ownership. Both keys select positive
@@ -6763,12 +6769,10 @@ Native evidence from the original executable:
   interaction competing with leap, leap ending on that tick, and a
   movement claim with no accepted displacement. Delivering that contract
   requires separating the existing producers' selection from execution;
-  it is not a minimal scene-manager hook. The fixed-pivot physical
-  comma/period binding remains independent of this work; the current
-  aliases exercise the verified yaw consumer but not the stock keys.
-  No peek runtime or keyboard-yaw behavior changes here.
+  it is not a minimal scene-manager hook. The physical keyboard bindings
+  are independent of this work and do not implement peek.
 
-Both fixed-pivot and following Q/E input use the verified 200-degree/second
+Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
 retail produced 250 for the positive action or both actions, and 200 for the
 negative action alone. Gamepad, mouse and wheel behavior is unchanged.

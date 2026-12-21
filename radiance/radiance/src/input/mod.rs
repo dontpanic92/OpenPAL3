@@ -113,6 +113,8 @@ pub enum Key {
     F3,
     PageUp,
     PageDown,
+    Comma,
+    Period,
     Unknown,
 }
 
@@ -182,6 +184,8 @@ impl Key {
             "tab" => Self::Tab,
             "pageup" => Self::PageUp,
             "pagedown" => Self::PageDown,
+            "comma" | "," => Self::Comma,
+            "period" | "." => Self::Period,
             "f1" => Self::F1,
             "f2" => Self::F2,
             "f3" => Self::F3,

@@ -24,7 +24,10 @@ impl KeyboardInput {
             _ => return,
         }
 
+        let scan_code = (msg.lParam >> 16) & 0x1ff;
         let key = match msg.wParam as i32 {
+            _ if scan_code == 0x33 => Key::Comma,
+            _ if scan_code == 0x34 => Key::Period,
             0x30 => Key::Num0,
             0x31 => Key::Num1,
             0x32 => Key::Num2,
@@ -79,5 +82,35 @@ impl KeyboardInput {
         };
 
         action(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn punctuation_scan_codes_deliver_held_state_independently_of_layout() {
+        let mut keyboard = KeyboardInput;
+        let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+        for (scan_code, key, other) in [
+            (0x33, Key::Comma, Key::Period),
+            (0x34, Key::Period, Key::Comma),
+        ] {
+            let mut msg: winuser::MSG = unsafe { std::mem::zeroed() };
+            msg.message = winuser::WM_KEYDOWN;
+            msg.wParam = winuser::VK_OEM_1 as usize;
+            msg.lParam = scan_code << 16;
+            keyboard.process_message(&mut states, &msg);
+            assert!(states[key as usize].pressed());
+            states[key as usize].reset_action();
+            assert!(states[key as usize].is_down());
+            assert!(!states[other as usize].is_down());
+
+            msg.message = winuser::WM_KEYUP;
+            keyboard.process_message(&mut states, &msg);
+            assert!(!states[key as usize].is_down());
+            assert!(states[key as usize].released());
+        }
     }
 }

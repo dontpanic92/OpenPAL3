@@ -162,6 +162,8 @@ fn key_from_i32(keycode: i32) -> Key {
         55 => Key::F3,
         56 => Key::PageUp,
         57 => Key::PageDown,
+        58 => Key::Comma,
+        59 => Key::Period,
         _ => Key::Unknown,
     }
 }

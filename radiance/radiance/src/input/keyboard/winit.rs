@@ -115,6 +115,8 @@ fn map_keycode(code: KeyCode) -> Key {
         KeyCode::F3 => Key::F3,
         KeyCode::PageUp => Key::PageUp,
         KeyCode::PageDown => Key::PageDown,
+        KeyCode::Comma => Key::Comma,
+        KeyCode::Period => Key::Period,
         _ => Key::Unknown,
     }
 }
@@ -136,6 +138,23 @@ mod tests {
         assert!(states[Key::Right as usize].repeated());
         states[Key::Right as usize].reset_action();
         assert!(!states[Key::Right as usize].repeated());
+    }
+
+    #[test]
+    fn punctuation_keys_stay_held_between_press_and_release() {
+        let mut states = vec![KeyState::default(); Key::Unknown as usize + 1];
+        apply_key(&mut states, ElementState::Pressed, KeyCode::Comma);
+        apply_key(&mut states, ElementState::Pressed, KeyCode::Period);
+        states[Key::Comma as usize].reset_action();
+        states[Key::Period as usize].reset_action();
+        assert!(states[Key::Comma as usize].is_down());
+        assert!(states[Key::Period as usize].is_down());
+        apply_key(&mut states, ElementState::Released, KeyCode::Comma);
+        assert!(!states[Key::Comma as usize].is_down());
+        assert!(states[Key::Period as usize].is_down());
+        apply_key(&mut states, ElementState::Released, KeyCode::Period);
+        assert!(!states[Key::Period as usize].is_down());
+        assert!(!states[Key::Unknown as usize].is_down());
     }
 
     #[test]
