@@ -2781,7 +2781,6 @@ impl EftCombatPlayer {
             let particle_order = register_source(
                 &obj.kind,
                 quad_entity.as_ref(),
-                entity.as_ref(),
                 &self.next_draw_order,
                 &self.next_particle_order,
             );
@@ -3600,6 +3599,7 @@ impl EftCombatPlayer {
         for obj in objects {
             for copy in obj.rump.clumps {
                 copy.entity.set_visible(false);
+                update_clump_draw_order(&copy.entity, None);
                 copy.color.set_color(None);
                 if let Some(slot) = self
                     .rump_clump_pool
@@ -3617,6 +3617,7 @@ impl EftCombatPlayer {
             }
             if let Some(ent) = obj.entity {
                 ent.set_visible(false);
+                update_clump_draw_order(&ent, None);
             }
             if let Some(qent) = obj.quad_entity {
                 if let Some((scene, _)) = &self.transient_quads {
@@ -3738,6 +3739,7 @@ fn hide_instance(inst: &mut ActiveEftInstance) {
         obj.trail.cadence_elapsed = 0.0;
         if let Some(ref ent) = obj.entity {
             ent.set_visible(false);
+            update_clump_draw_order(ent, None);
         }
         if let Some(ref qent) = obj.quad_entity {
             qent.set_visible(false);
@@ -4445,6 +4447,11 @@ fn update_instance_tasks(
         match &st.task.kind {
             EftTaskKind::ShowObj => {
                 if just_started {
+                    if !obj_rt.visible
+                        && let Some(entity) = &obj_rt.entity
+                    {
+                        set_clump_draw_order(entity, take_eft_draw_order(out.next_draw_order));
+                    }
                     obj_rt.visible = true;
                 }
             }
@@ -4477,6 +4484,9 @@ fn update_instance_tasks(
                 if just_started {
                     if obj_rt.visible && obj_rt.camera_active {
                         stop_camera(obj_rt, out.active_camera);
+                    }
+                    if let Some(entity) = &obj_rt.entity {
+                        update_clump_draw_order(entity, None);
                     }
                     obj_rt.visible = false;
                 }
@@ -6750,7 +6760,6 @@ fn register_instance_sources(
         object.particle_order = register_source(
             &def.kind,
             object.quad_entity.as_ref(),
-            object.entity.as_ref(),
             next_draw_order,
             next_particle_order,
         );
@@ -6763,7 +6772,6 @@ fn register_instance_sources(
 fn register_source(
     kind: &EftObjectKind,
     quad: Option<&ComRc<IEntity>>,
-    clump: Option<&ComRc<IEntity>>,
     next_draw_order: &Cell<u64>,
     next_particle_order: &Cell<u64>,
 ) -> u64 {
@@ -6782,9 +6790,6 @@ fn register_source(
         } else {
             register_eft_draws(&rendering, pass, 0..1, next_draw_order);
         }
-    }
-    if let Some(entity) = clump {
-        set_clump_draw_order(entity, take_eft_draw_order(next_draw_order));
     }
     particle_order
 }
@@ -16386,11 +16391,24 @@ mod tests {
         let (object, task) = bound_clump(&original).unwrap();
         let mut task = task.clone();
         task.object_index = 0;
+        let visibility = |kind, wait_time| EftTask {
+            object_index: 0,
+            wait_mode: 2,
+            wait_time,
+            expect_time: 0.0,
+            kind,
+        };
         let effect = Rc::new(EftEffect {
             camera_start: 1.0,
             distance_clip: 0.0,
             objects: vec![object.clone()],
-            tasks: vec![task.clone()],
+            tasks: vec![
+                visibility(EftTaskKind::ShowObj, task.wait_time),
+                visibility(EftTaskKind::ShowObj, task.wait_time),
+                task.clone(),
+                visibility(EftTaskKind::HideObj, task.wait_time + 0.5),
+                visibility(EftTaskKind::ShowObj, task.wait_time + 1.0),
+            ],
             targets: vec![],
             ..Default::default()
         });
@@ -16422,14 +16440,18 @@ mod tests {
         object.cur_scale = Vec3::new(2.0, 3.0, 4.0);
         object.cur_color = [53.0 / 255.0, 73.0 / 255.0, 253.0 / 255.0, 100.0 / 255.0];
         publish_clump_color(object, "mx1", object.cur_color);
-        object.visible = true;
         assert_eq!(object.rump.clumps.len(), 8);
         let source = object.entity.as_ref().unwrap().clone();
         let copy = object.rump.clumps[7].entity.clone();
-        let source_order = mesh_order(&source).unwrap();
+        assert_eq!(mesh_order(&source), None);
         assert_eq!(mesh_order(&copy), None);
         player.active.push(instance);
         player.update(0.0);
+        let source_order = mesh_order(&source).unwrap();
+        assert_eq!(
+            source_order.1, 0,
+            "duplicate Show must not rebind the source"
+        );
         let copy_order = mesh_order(&copy).unwrap();
         assert_eq!(copy_order, (source_order.0, source_order.1 + 8));
         player.update(0.0625);
@@ -16451,6 +16473,7 @@ mod tests {
         assert!(source.visible());
         assert!(!copy.visible());
         restart_instance(&mut player.active[0]);
+        assert_eq!(mesh_order(&source), None);
         let authored_tint = player.active[0].objects[0]
             .base_color
             .map(|c| (c * 255.0).round() as u8);
@@ -16468,15 +16491,25 @@ mod tests {
             .unwrap();
         assert_eq!(player.rump_clump_pool["HY\\SJ\\SJ"].len(), 8);
         assert!(!replay.objects[0].rump.clumps[7].entity.visible());
-        let replay_source_order = mesh_order(replay.objects[0].entity.as_ref().unwrap()).unwrap();
-        assert!(replay_source_order > copy_order);
+        assert_eq!(mesh_order(&source), None);
         replay.age = task.wait_time;
+        replay.duration = 0.0;
         player.active.push(replay);
         player.update(0.0);
+        let replay_source_order = mesh_order(&source).unwrap();
+        assert!(replay_source_order > copy_order);
         assert_eq!(
             mesh_order(&copy),
             Some((replay_source_order.0, replay_source_order.1 + 8))
         );
+        player.active[0].age = task.wait_time + 0.5;
+        player.update(0.0);
+        assert!(!source.visible());
+        assert_eq!(mesh_order(&source), None);
+        player.active[0].age = task.wait_time + 1.0;
+        player.update(0.0);
+        assert!(source.visible());
+        assert!(mesh_order(&source).unwrap() > replay_source_order);
     }
 
     #[test]

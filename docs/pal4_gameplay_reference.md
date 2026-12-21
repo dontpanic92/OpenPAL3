@@ -13682,11 +13682,15 @@ running the classifier and installer with synthetic geometry left an
 opaque atomic on its direct callback. Material alpha 254, or vertex
 alpha 254 with prelighting enabled, deferred the entire atomic. Vertex
 alpha 254 with prelighting disabled did not. Reinstalling on an atomic
-already using the deferred callback preserved its original queue
-binding. The classifier also inspects eligible texture rasters;
-those branches were not exercised in this probe. Yaobow's transparent
-draw classification does not reproduce this atomic-wide admission.
-The group drains the queue after
+already using the deferred callback preserved its original queue binding. The classifier also
+inspects eligible texture rasters; those branches were not exercised in
+this probe. Ordinary EFT Clumps have already applied their alpha cap of
+254 to their materials before Show, which qualifies those atomics
+without the texture test. Yaobow now binds their deferred draws on
+Show, preserves the binding on redundant Show, and unbinds them on
+Hide or teardown. Afterimage slots still bind at task Start. The
+stock `SJ.dff` regression checks those lifetimes, including fresh
+binding after Hide followed by Show. The group drains the queue after
 Cylinder and before DynamicStrip (`0x00631866` → `0x00631a67`).
 Executing the drain in both dumps, with render callbacks intercepted,
 submitted squared distances 25, 9, then 4 and emptied the queue.
