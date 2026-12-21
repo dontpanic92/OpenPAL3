@@ -138,6 +138,7 @@ When the agent server is enabled, `main.rs` swaps the global logger for a `TeeLo
 * **PAL3 character shadow:** blob is basedata.cpk `/basedata/basedata/shadow.tga` (64×64 grayscale soft disc), rendered as a flat ground quad with `BlendMode::Multiply` (not AlphaBlend). `yaobow/shared/src/openpal3/scene/shadow.rs`.
 * **PAL3A scn:** node records are 604 bytes (PAL3 = 620; tail 192 vs 208); roles 456 in both — `scn_loader.rs` branches on `GameType`. Scene assets live in shared `scn.cpk`/`sce.cpk` packs, not next to each scene cpk. UI atlas is `ui/UIArtist.plug` (not PAL3's `UI_opt.tli`).
 * **PAL5 sun:** per-map sunX/Y/Z from `MapInfo.ini` (not envinfo.env). Scene objects dynamically lit via `SceneLighting.sun` → `set_sun`; buildings opt in via `DffLoaderConfig.dynamic_lighting`. Leaves (graded-alpha) cast shadows only with `MaterialParams.casts_shadow=true`.
+* **PAL5/PAL5Q parity:** Verify native rules against both retail titles and share the data-driven implementation where they agree. Fix remaining mismatches directly; don't retain title-specific workarounds just to preserve known incorrect behavior.
 
 ## When in doubt
 

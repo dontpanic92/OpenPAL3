@@ -280,6 +280,148 @@ Prequel's first scene (`m001_1.lua`) moves the actor to `(2705, 1103)` and waits
 
 The Mingzhou map script uses `battle.GetRndNumber` to select ambient townspeople. Ambient NPC patrols and following, and the tutorial pop-ups at the end of the opening, remain deferred.
 
+The opening's interior and exterior NOD files have no mirrored placements.
+Textured story skin draws honor the atomic `$`/`x`/`X` two-sided flags,
+including blended clothing. The port does not reverse winding or copy
+the harbor's blended queue and opacity threshold to gameplay.
+
+The cull override is authored in the DFF material's RenderWare User Data
+plugin (`0x11f`), string field `prt`, not in a map or scene placement.
+Retail reads the leading bracketed tokens and ORs the flags from the
+geometry's materials into the atomic extension (`0x55ef80`; parser
+`0x55e750`). `$` sets `0x20000000` (`0x55e850`–`0x55e864`) and
+`x` or `X` sets `0x00020000` (`0x55ea18`–`0x55ea37`). The skin callback
+tests either bit and atomic opacity **greater than** 0.99; if both
+conditions hold it selects no culling, otherwise it uses the current
+pass default (`0x6b62a5`–`0x6b62d7`). This does not test texture alpha
+or whether the draw writes depth. The lead's `[+b$(m]` clothing
+demonstrates that `$` is sufficient even with neither `x` nor `X`.
+Original PAL5 uses the same parser bits (`0x55e100`, `0x55e2c8`) and
+opacity predicate (`0x6b48a8`–`0x6b48d9`). Both story skin paths now
+honor the tags without inheriting the harbor's blend or lighting setup.
+
+The actor's part slots are also authored. The opening actors use the
+**frame** `prt` string. The atomic initializer also feeds its geometry's
+material tags through the same parser (Prequel `0x55efbe`, `0x55f037`);
+the parser ORs a leading `@` token's slot into the atomic's low six
+flag bits. It maps `1`–`9` to 1–9 and `a`–`z` to 10–35 (PAL5
+`0x55e054`–`0x55e0d5`, Prequel `0x55e7a4`–`0x55e825`). `@0` does
+not set a slot.
+Both games exclude such atomics from default body lists (PAL5 `0x506707`,
+Prequel `0x506c97`), and a separate slot collector records the atomics
+and their frame data (PAL5 `0x55fb37`–`0x55fb8d`, Prequel
+`0x560270`–`0x5602dd`). Texture presence and polygon count are not the
+default-body exclusion test. The Prequel lead has a textured skinned
+part and an untextured box on the same `[@1]` frame; both have atomic
+stream flags `0x5`. The guard's untextured `[@1]` helper has a Skin
+extension and the same RightToRender payload as visible guard atomics.
+Original PAL5's Jiang Yunfan has textured, rigid `[@1]`/`[@2]` parts
+without RightToRender. Neither RightToRender nor `SKIN` alone separates
+slot content from the base body.
+
+Both ports now exclude authored slots from the default story body,
+regardless of texture or skin, while retaining their tagged attachment
+frames. Runtime selection of embedded slot meshes remains separate work.
+The installed regression checks the lead and guard's draw counts and
+attachment frames, and verifies that the lead's cutout head is two-sided
+and writes depth while the two-sided blended clothing retains its existing
+depth-test-only path.
+
+Skin shader selection is separate from slot selection. Both executables
+test the first geometry material's MatFX type against 1 in the skin
+dispatcher (PAL5 `0x6ace3e`, Prequel `0x6ae3ce`). Prequel then dispatches
+the normal-mapped callbacks at `0x6ae452`/`0x6ae49f` or falls through to
+the plain skin path at `0x6ae4ac`; pass and lighting inputs choose
+variants within these paths. The lead's captured normal-mapped and plain
+draws all come from DFF geometry with `PRELIT` set, so that bit alone
+cannot be used to route story skin to the port's unlit prelit shader.
+Both ports use the same story skin path. The first material's MatFX
+type gates normal maps, which use authored bump textures rather than
+diffuse-name sidecars. Skinned draws with usable normals remain lit
+even with prelight data; rigid and unlit effect meshes keep their
+existing prelit path. This does not reproduce retail's pass-specific
+lighting constants or alpha passes.
+Fix remaining parity differences directly against retail evidence rather
+than retaining a title-specific profile to preserve a known mismatch.
+
+The existing exterior capture `1065-40.png` shows overlap on the lead's
+coat and robe, but does not identify which triangles contributed to the
+pixels. In the lead's `103.dff`, textured body atomics 0–3, 5 and 6 share
+`NPC_103_body_D` but carry three different `prt` strings. For all six
+atomics the serialized triangles and expanded BinMesh strips contain the
+same oriented triangles, but 6,620 of 6,626 positions differ.
+
+Retail skin submission first calls `0x6ad8a0`, then may enqueue a whole
+skin packet based on its leading atomic's flags or opacity (`0x53af30`).
+The generic mixed queue inserts skin packets by the `0x20000` priority
+class, then far-to-near by camera distance, passing equal keys during
+insertion (`0x5390d0`–`0x539298`). The flush (`0x53b030`) sets `0xad944c`
+and replays the packet. For the ordinary skin loops, that switch moves
+atomics with flags masked by `0x04020000` or opacity below 0.99 from
+immediate submission to the replay (`0x6add5d`, `0x6ae233`). In contrast,
+the port's story path sorts individual blended render objects by pass
+state and, for unordered draws that do not write depth, by distance with
+entity/object ties. It builds their index lists from serialized triangles.
+
+The supplied retail D3D9 capture confirms two-sided clothing in the
+opening interior's main view. In frame ending at Present call `98450522`,
+lead atomics 5, 2 and 1 draw at `98449766`, `98449780` and `98449793`
+with alpha `>= 200` and depth writes. Atomic 0 (`98450064`) uses the same
+test without depth writes. Atomics 3 and 4 (`98450077`–`98450095`) each
+draw twice: alpha `>= 250` with writes, then alpha `<= 250` without
+writes. All eight draws blend with source alpha and inverse source alpha,
+and disable culling. Their indexed triangle-strip counts match the
+respective DFF BinMesh counts. An earlier offscreen set of draws in that
+frame uses back-face culling and does not establish main-view state.
+The exterior bank shot (Present `136058591`) repeats the lead's
+two-sided state and shows the three textured `247.dff` guard atomics
+using the same two-pass `250` depth split as the lead's plain skin.
+The port now matches the two-sided state on tagged story skin, without
+changing shadow, alpha, depth or draw order. Matching the ordered alpha
+passes still requires matching the shader alpha inputs, not just the
+fixed-function reference. For example, the plain skin shader captured
+at `4426978` tests the product of diffuse texture alpha and interpolated
+vertex alpha. The strip counts alone do not verify the submitted index
+bytes.
+
+Prequel gameplay uses the map's `Ambient` and `DLit` gains: 0.9 and 1.0 for
+`sn_mingzhou`, 0.8 and 1.1 for `mingzhou`. Retail copies those map fields into
+render state (`0x8550d7`, `0x854fb2`), and multiplies ambient RGB and directional
+light inputs in setup (`0x69e768`, `0x6c3dba`). This does not establish parity
+for baked versus dynamic skin lighting, per-atomic constants, or the gameplay
+shadow passes. The port still uses its existing blob and directional shadow
+paths; a matched retail gameplay draw trace is needed to choose caster,
+receiver, and depth-bias changes.
+
+The interior NOD's 50 placements resolve to 17 distinct DFFs, with no
+embedded RenderWare light records or role effect attachments. The opening
+script does not add a light. The bank wall/prop atomic in
+`sn_mingzhou_qianzhuang.dff` has `PRELIT` set and `LIGHT` clear; its
+5,146 baked colors average RGB `(123.8, 125.5, 131.1)` on the 0–255 scale.
+The port uses those colors on its straight-RGBA prelit path, so the authored
+ambient gain does not change the baked wall. Retail initializes an
+option-scaled `PreLit` (5.6 from the installed profile) but can replace it
+with `SceneLit` (1.7 here) in mode 3 (`0x854fc2`–`0x855083`). Neither number
+is a verified brightness multiplier for this wall. The missing evidence is
+the selected retail shader and its uploaded light constants for the bank
+wall and a lit NPC at the same opening pose.
+
+Opening dialogue wraps directly onto the next row instead of inserting a
+blank row after every wrap. The retail multiline label checks against its
+full width (`0x5d1f7e`–`0x5d1f97`). At the authored 550-pixel label width and
+25-pixel font, the installed regression checks that dialogue 75384 wraps
+after glyphs 22 and 44 rather than 21 and 42, without adding empty rows.
+This only changes Prequel dialogue, not the harbor History layout or PAL5.
+
+The Prequel environment loader reads the camera-relative sky height from the
+footer after the versioned water records (`0x765d64`–`0x765d79`). Retail's
+sky tick targets camera eye plus that signed height and replaces the clump
+root translation (`0x76557f`–`0x7655c4`, `0x763a50`). For Mingzhou, the
+height is −1500; adding the DFF's original −5188.18 root translation put
+the top of the skydome below the eye. Yaobow now keeps the authored child
+frames but replaces the root translation, retaining the non-depth-writing
+sky pass across the opening's scripted view ranges.
+
 At native resolution with Glow and the PAL3 screen effect off, Vulkan renders sunlight scatter onto the existing swapchain color rather than copying the full scene through a fullscreen pass. It still uses the stored scene depth for sky/sun occlusion and runs the same radial filter before UI. Devices that cannot use the swapchain as the harbor refraction blit source retain the offscreen path. The `vulkan.harbor_scatter_native_in_place` counter identifies frames that skip the copy; it does not measure GPU time.
 
 **Matched retail performance preflight:** The installed retail Prequel's windowed quality-3 profile requests `MultiSample=8`. A read-only D3D9 `GetPresentParameters` call on the game's presentation thread confirmed a 1280×720 swap chain with 8× multisampling (quality index 0) and `D3DPRESENT_INTERVAL_IMMEDIATE`. The port's Vulkan scene attachments and pipelines use one sample, and its presentation policy selects `MAILBOX` when available or `FIFO` otherwise. Matching the title cast and camera alone would not match this render workload or pacing policy. The existing port profiler also reports `engine.update` wall time and visibility-list gauges, not present-to-present timing or whole-frame API draw counts. No matched timings or draw-count ratios were collected, and no renderer changes were made for this comparison.

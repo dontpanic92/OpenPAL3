@@ -48,6 +48,7 @@ fn installed_new_game_plays_opening_through_player_control() {
     use radiance::application::Application;
     use radiance::comdef::{IApplication, IApplicationExt};
     use radiance::imgui::MouseInput;
+    use radiance::scene::CoreScene;
 
     struct OpeningLog;
     impl log::Log for OpeningLog {
@@ -228,12 +229,67 @@ fn installed_new_game_plays_opening_through_player_control() {
         let mut dialog_frames = 0;
         let mut movie_presented = false;
         let mut first_scene_voiced = false;
+        let capture_dir = std::env::var_os("PAL5Q_OPENING_CAPTURE_DIR");
+        let mut previous_map = None;
+        let mut map_frames = 0;
+        let mut exterior_sky_checked = false;
         loop {
             engine.update(0.1);
             let c = context.borrow();
             let map = c.current_map_id;
             movie_presented |= c.is_movie_playing() && c.movie_texture.is_some();
             first_scene_voiced |= map == Some(112) && c.dialog_voice.is_some();
+            if map != previous_map {
+                previous_map = map;
+                map_frames = 0;
+                if let Some((name, ambient_gain, sun_gain)) = match map {
+                    Some(112) => Some(("sn_mingzhou", 0.9, 1.0)),
+                    Some(1065) => Some(("mingzhou", 0.8, 1.1)),
+                    _ => None,
+                } {
+                    let env = c.asset_loader.load_map_env(name).unwrap();
+                    let scene = &c.scene.as_ref().unwrap().scene;
+                    let lighting = scene.inner::<CoreScene>().lighting();
+                    assert_eq!(lighting.ambient, env.ambient.map(|c| c * ambient_gain));
+                    assert_eq!(
+                        lighting.sun.unwrap().color,
+                        env.sun_color.map(|c| c * sun_gain)
+                    );
+                }
+            }
+            map_frames += 1;
+            let check_sky = map == Some(1065) && map_frames == 150;
+            if let Some(map @ (112 | 1065)) = map
+                && (check_sky
+                    || (capture_dir.is_some() && matches!(map_frames, 15 | 40 | 90 | 150 | 250)))
+            {
+                let frame = engine
+                    .rendering_engine()
+                    .borrow_mut()
+                    .capture_last_frame()
+                    .unwrap();
+                if check_sky {
+                    let (w, h) = (frame.width as usize, frame.height as usize);
+                    let view_h = h.min(w * 9 / 16);
+                    let y = (h - view_h) / 2 + view_h / 30;
+                    let sky_pixels = frame.rgba[4 * (y * w + w * 3 / 10)..4 * (y * w + w / 2)]
+                        .chunks_exact(4)
+                        .filter(|pixel| pixel[2] > 140 && pixel[2] > pixel[0])
+                        .count();
+                    assert!(sky_pixels > w / 20, "black gap in Mingzhou's exterior sky");
+                    exterior_sky_checked = true;
+                }
+                if let Some(dir) = &capture_dir {
+                    image::save_buffer(
+                        std::path::Path::new(dir).join(format!("{map}-{map_frames}.png")),
+                        &frame.rgba,
+                        frame.width,
+                        frame.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                }
+            }
             assert!(!c.is_finished(), "opening script stopped on map {map:?}");
             if c.player_control && !c.is_script_active() && !c.is_movie_playing() {
                 assert_eq!(map, Some(1065), "expected the opening to end in Mingzhou");
@@ -266,6 +322,10 @@ fn installed_new_game_plays_opening_through_player_control() {
         }
         assert!(movie_presented, "the opening movie never displayed a frame");
         assert!(first_scene_voiced, "no voice played in the first scene");
+        assert!(
+            exterior_sky_checked,
+            "the opening did not reach the sky check"
+        );
         eprintln!("PAL5Q opening handed off to player control in Mingzhou (map 1065)");
 
         assert!(

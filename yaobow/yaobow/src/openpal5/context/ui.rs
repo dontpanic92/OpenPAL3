@@ -498,7 +498,12 @@ impl Pal5ScriptContext {
                         ui.set_cursor_pos(label_position(layout.body));
                         let _spacing =
                             ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
-                        render_pal5_dialog_text(ui, dialog.text.as_str(), layout.body[2] * scale);
+                        render_pal5_dialog_text(
+                            ui,
+                            dialog.text.as_str(),
+                            layout.body[2] * scale,
+                            self.game == shared::GameType::PAL5Q,
+                        );
                     });
                 });
             border.pop();
@@ -897,7 +902,7 @@ mod dialog_tests {
                         ui.set_window_font_scale(scale * 28.0 / base);
                         ui.text_colored([0.0, 1.0, 0.0, 1.0], "A");
                         ui.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
-                        render_pal5_dialog_text(ui, &dialog.text, 100.0);
+                        render_pal5_dialog_text(ui, &dialog.text, 100.0, false);
                     });
                 });
             let data = context.render();
@@ -921,6 +926,72 @@ mod dialog_tests {
             assert_eq!(outline.len(), 4);
             assert!(outline.iter().all(|h| (h - face[0]).abs() < 0.001));
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH with the original PAL5Q installation"]
+    fn installed_prequel_opening_dialog_uses_full_label_width() {
+        let path = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let vfs = packfs::init_virtual_fs(path, shared::GameType::PAL5Q.pkg_key());
+        let font_data = super::super::super::read_ui_font(&vfs, shared::GameType::PAL5Q).unwrap();
+        let strings = encoding::all::GBK
+            .decode(
+                &vfs.read_to_end("/Config/Data/str.xml").unwrap(),
+                DecoderTrap::Replace,
+            )
+            .unwrap();
+        let text = strings
+            .lines()
+            .find(|line| line.contains("id=\"75384\""))
+            .and_then(|line| line.split_once("str=\""))
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .map(|(text, _)| text)
+            .unwrap();
+        let layout_xml = vfs.read_to_end("/UI/DialogBox1280.xml").unwrap();
+        let layout = DialogLayout::parse(&layout_xml).unwrap();
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [1280.0, 1024.0];
+        let font = context.fonts().add_font(&[imgui::FontSource::TtfData {
+            data: &font_data,
+            size_pixels: layout.body_size,
+            config: Some(imgui::FontConfig {
+                glyph_ranges: imgui::FontGlyphRanges::chinese_full(),
+                ..Default::default()
+            }),
+        }]);
+        context.fonts().build_rgba32_texture();
+        let ui = context.frame();
+        ui.window("opening_dialog_wrap")
+            .size([800.0, 300.0], imgui::Condition::Always)
+            .no_decoration()
+            .draw_background(false)
+            .build(|| {
+                let _font = ui.push_font(font);
+                let _spacing = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0]));
+                let top = ui.cursor_pos()[1];
+                render_pal5_dialog_text(ui, text, layout.body[2], true);
+                let height = ui.cursor_pos()[1] - top;
+                assert_eq!(height, 3.0 * ui.text_line_height_with_spacing());
+            })
+            .unwrap();
+        let data = context.render();
+        let white_vertices: Vec<_> = data
+            .draw_lists()
+            .flat_map(|list| list.vtx_buffer())
+            .filter(|vertex| vertex.col == [255; 4])
+            .collect();
+        let glyph_x: Vec<_> = white_vertices
+            .chunks_exact(4)
+            .map(|quad| quad[0].pos[0])
+            .collect();
+        assert_eq!(glyph_x.len(), 52);
+        let breaks: Vec<_> = glyph_x
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, x)| (x[1] < x[0]).then_some(i + 1))
+            .collect();
+        assert_eq!(breaks, [22, 44]);
     }
 
     #[test]
@@ -974,7 +1045,7 @@ mod dialog_tests {
     }
 }
 
-fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
+fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32, prequel: bool) {
     let mut color = [1.0, 1.0, 1.0, 1.0];
     let mut run = String::new();
     let mut runs = Vec::new();
@@ -1007,6 +1078,7 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
         runs.push((run, color));
     }
 
+    let line_width = if prequel { width } else { width - 8.0 };
     let mut x = 0.0;
     for (run, color) in runs {
         for line in run.split_inclusive('\n') {
@@ -1016,9 +1088,12 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
                 let mut glyph = [0; 4];
                 let glyph = ch.encode_utf8(&mut glyph);
                 let glyph_width = ui.calc_text_size(&*glyph)[0];
-                if x + glyph_width > width - 8.0 {
+                if x + glyph_width > line_width {
                     x = 0.0;
-                    ui.new_line();
+                    // text_colored already left the cursor at the next row.
+                    if !prequel {
+                        ui.new_line();
+                    }
                 } else if x > 0.0 {
                     ui.same_line_with_spacing(0.0, 0.0);
                 }
@@ -1032,7 +1107,9 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
                 x += glyph_width;
             }
             if has_newline {
-                ui.new_line();
+                if !prequel || x == 0.0 {
+                    ui.new_line();
+                }
                 x = 0.0;
             }
         }

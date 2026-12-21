@@ -751,8 +751,14 @@ fn load_clump(
         }
 
         let frame = &chunk.frames[atomic.frame as usize];
+        let geometry = &chunk.geometries[atomic.geometry as usize];
         let hidden_mount = config.hide_tagged_part_meshes
-            && frame_prt(frame).is_some_and(|tag| has_part_slot(&tag));
+            && (frame_prt(frame).is_some_and(|tag| has_part_slot(&tag))
+                || geometry
+                    .materials
+                    .iter()
+                    .filter_map(|material| material.prt.as_deref())
+                    .any(has_part_slot));
         let has_emitter = atomic.extensions.iter().any(|extension| matches!(
             extension,
             Extension::UnknownPlugin(plugin) if plugin.ty == fileformats::rwbs::ChunkType::PLUGIN_PARTICLE
@@ -794,12 +800,15 @@ fn load_clump(
             );
         }
 
-        let geometry = &chunk.geometries[atomic.geometry as usize];
         let is_skinned = geometry
             .extensions
             .iter()
             .any(|e| matches!(e, Extension::SkinPlugin(_)));
-        if !is_skinned && !atomic.contains_right_to_render() && is_prt_socket_box(frame, geometry) {
+        if !is_skinned
+            && !atomic.contains_right_to_render()
+            && geometry.texcoord_sets.is_empty()
+            && is_prt_socket_box(frame, geometry)
+        {
             continue;
         }
         let skinned_draw = is_skinned && hanim_bone.is_some();
@@ -1003,7 +1012,6 @@ fn is_prt_socket_box(frame: &Frame, geometry: &fileformats::rwbs::geometry::Geom
     // helpers, not arbitrary geometry.
     geometry.vertices_count == 24
         && geometry.triangles.len() == 12
-        && geometry.texcoord_sets.is_empty()
         && geometry.materials.iter().all(|m| m.texture.is_none())
         && frame_prt(frame).is_some_and(|tag| {
             tag.split_once(']')
@@ -1504,16 +1512,16 @@ fn dff_prt_flags(material: &Material) -> &str {
 }
 
 #[derive(Default, Clone, Copy)]
-struct HarborSkinState {
+struct PrequelAtomicState {
     no_cull: bool,
     alpha_test: bool,
     no_depth_write: bool,
     use_first_material_ambient: bool,
 }
 
-fn harbor_skin_state(materials: &[Material]) -> HarborSkinState {
+fn prequel_atomic_state(materials: &[Material]) -> PrequelAtomicState {
     // Retail accumulates material flags onto the atomic before drawing its groups.
-    let mut state = HarborSkinState::default();
+    let mut state = PrequelAtomicState::default();
     for flags in materials.iter().map(dff_prt_flags) {
         state.no_cull |= flags.contains(['$', 'x', 'X']);
         state.alpha_test |= flags.contains('(');
@@ -1523,7 +1531,7 @@ fn harbor_skin_state(materials: &[Material]) -> HarborSkinState {
     state
 }
 
-impl HarborSkinState {
+impl PrequelAtomicState {
     fn plain_ambient(self, materials: &[Material]) -> Option<[f32; 3]> {
         if !self.use_first_material_ambient {
             return None;
@@ -1587,14 +1595,17 @@ pub(crate) fn create_geometry_internal(
     gloss_lighting: DffGlossLighting,
 ) {
     let mut r_vertices = vec![];
-    // Forward per-vertex normals only when the geometry actually ships them
-    // *and* the caller opts into dynamic lighting; otherwise the mesh stays
-    // on the unlit/baked path and the normal attribute is omitted.
     let prelit = prelit.filter(|colors| colors.len() == vertices.len());
     let harbor_skin = gloss_lighting == DffGlossLighting::Pal5HarborSkin && skin_info.is_some();
-    let has_normals = (prelit.is_none() || harbor_skin)
+    let story_skin = gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some();
+    let pal5_skin = harbor_skin || story_skin;
+    let has_normals = (prelit.is_none() || pal5_skin)
         && dynamic_lighting
         && normals.map_or(false, |n| n.len() == vertices.len());
+    // Both retail story renderers select the atomic's bump path from material zero.
+    let story_bump = normal_maps
+        && story_skin
+        && materials.first().is_some_and(|m| m.matfx_type == Some(1));
     let mut r_normals: Vec<Vec3> = vec![];
     for i in 0..vertices.len() {
         r_vertices.push(Vec3::new(vertices[i].x, vertices[i].y, vertices[i].z));
@@ -1615,12 +1626,9 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
-    let pal5_skin = matches!(
-        gloss_lighting,
-        DffGlossLighting::Pal5Skin | DffGlossLighting::Pal5HarborSkin
-    ) && skin_info.is_some();
     let harbor_state = (harbor_skin || gloss_lighting == DffGlossLighting::Pal5HarborGull)
-        .then(|| harbor_skin_state(materials));
+        .then(|| prequel_atomic_state(materials));
+    let story_two_sided = story_skin && prequel_atomic_state(materials).no_cull;
     let harbor_skin_ambient = harbor_state
         .filter(|_| harbor_skin)
         .and_then(|state| state.plain_ambient(materials));
@@ -1674,15 +1682,19 @@ pub(crate) fn create_geometry_internal(
                             }
                         }
                     } else {
+                        let bump = if !story_skin || story_bump {
+                            material.bump_map.as_ref()
+                        } else {
+                            None
+                        };
                         load_material_texture(
                             texture,
-                            material.bump_map.as_ref(),
+                            bump,
                             vfs,
                             path.as_ref(),
                             texture_resolver,
                             has_normals,
-                            // Retail routes harbor skin normal maps through the MatFX slot.
-                            normal_maps && !harbor_skin,
+                            normal_maps && !pal5_skin,
                         )
                     }
                 } else if let (Some(tint), Some(_)) =
@@ -1717,9 +1729,9 @@ pub(crate) fn create_geometry_internal(
                 let md = material
                     .texture
                     .as_ref()
-                    // Matched harbor skin draws use PAL5's skin shaders even with
+                    // Matched skin draws use PAL5's skin shaders even with
                     // PRELIT set and LIGHT clear; other meshes keep baked colors.
-                    .filter(|_| prelit.is_some() && !(harbor_skin && has_normals))
+                    .filter(|_| prelit.is_some() && !(pal5_skin && has_normals))
                     .map(|texture| {
                         use radiance::rendering::{ShaderProgram, TextureStore};
                         // PAL5 unlit prelit meshes share the straight-RGBA effect path.
@@ -1903,6 +1915,12 @@ pub(crate) fn create_geometry_internal(
                 if gloss_lighting == DffGlossLighting::Pal5PrelitEffect
                     && prelit.is_some()
                     && dff_prt_flags(material).contains('$')
+                {
+                    md = md.with_cull(CullMode::None);
+                }
+                if story_two_sided
+                    && (matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest)
+                        || (blend == BlendMode::AlphaBlend && material.texture.is_some()))
                 {
                     md = md.with_cull(CullMode::None);
                 }
@@ -2942,16 +2960,22 @@ mod harbor_skin_tests {
                 ..Default::default()
             },
         ];
-        let ambient = harbor_skin_state(&materials)
+        let ambient = prequel_atomic_state(&materials)
             .plain_ambient(&materials)
             .unwrap();
         for (actual, channel) in ambient.into_iter().zip([150.0, 100.0, 50.0]) {
             assert!((actual - 7.0 * channel / 255.0).abs() < 0.000001);
         }
         materials[1].prt = Some("name[M*]".into());
-        assert_eq!(harbor_skin_state(&materials).plain_ambient(&materials), None);
+        assert_eq!(
+            prequel_atomic_state(&materials).plain_ambient(&materials),
+            None
+        );
         materials[1].prt = Some("[=]".into());
-        assert_eq!(harbor_skin_state(&materials).plain_ambient(&materials), None);
+        assert_eq!(
+            prequel_atomic_state(&materials).plain_ambient(&materials),
+            None
+        );
     }
 
     #[test]
@@ -2965,7 +2989,7 @@ mod harbor_skin_tests {
             .cull(CullMode::Back)
             .build();
         let blended =
-            harbor_skin_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")]).apply(base.clone());
+            prequel_atomic_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")]).apply(base.clone());
         assert_eq!(blended.blend(), BlendMode::AlphaBlend);
         assert_eq!(blended.depth(), DepthMode::TestOnlyLessEqual);
         assert_eq!(blended.cull(), CullMode::None);
@@ -2973,19 +2997,20 @@ mod harbor_skin_tests {
         assert!(199.0 / 255.0 < blended.params().alpha_ref);
         assert!(200.0 / 255.0 >= blended.params().alpha_ref);
 
-        let cutout = harbor_skin_state(&[tag("[m($]")]).apply(base.clone());
+        let cutout = prequel_atomic_state(&[tag("[m($]")]).apply(base.clone());
         assert_eq!(cutout.blend(), BlendMode::AlphaBlend);
         assert_eq!(cutout.depth(), DepthMode::TestWriteLessEqual);
         assert_eq!(cutout.cull(), CullMode::None);
         assert_eq!(cutout.params().alpha_ref, blended.params().alpha_ref);
 
-        let additive =
-            harbor_skin_state(&[tag("[m*x]")]).apply(base.clone().with_blend(BlendMode::Additive));
+        let additive = prequel_atomic_state(&[tag("[m*x]")])
+            .apply(base.clone().with_blend(BlendMode::Additive));
         assert_eq!(additive.blend(), BlendMode::Additive);
         assert_eq!(additive.depth(), DepthMode::TestOnlyLessEqual);
         assert_eq!(additive.params().alpha_ref, 0.0);
 
-        let untagged = harbor_skin_state(&[tag("name[m(*x$]"), tag("[m(*x$")]).apply(base.clone());
+        let untagged =
+            prequel_atomic_state(&[tag("name[m(*x$]"), tag("[m(*x$")]).apply(base.clone());
         assert_eq!(untagged.key(), base.key());
     }
 }

@@ -172,6 +172,8 @@ pub struct EnvFile {
     /// the scene's `_skybox*.dff` model, or `0xffffffff` for no skybox.
     /// Use [`EnvFile::skybox_asset_id`] to get a validated `Option`.
     pub skybox_id: u32,
+    /// Camera-relative sky clump height, replacing its authored root translation.
+    pub skybox_height: Option<i32>,
     /// Per-map bloom ("Glow") parameters when enabled (`body[0x44] == 1`).
     pub bloom: Option<EnvBloom>,
     /// Per-map sun/moon sky model (`b0 == 1`).
@@ -268,6 +270,7 @@ impl EnvFile {
         let mut lens_flares = Vec::new();
         let mut waters = Vec::new();
         let mut grass_color = [1.0; 3];
+        let mut skybox_height = None;
         let parse_tail = |body: &[u8],
                           mut off: usize|
          -> Option<(
@@ -383,6 +386,9 @@ impl EnvFile {
             sun = parsed_sun;
             lens_flares = parsed_flares;
             waters = parsed_waters;
+            if let Some(end) = water_end.filter(|&end| version == 21 && body.len() == end + 36) {
+                skybox_height = Some(u(end + 32) as i32);
+            }
             // After the water and two preceding words, v14 adds grass RGBA
             // (alpha is often uninitialized), v15 two floats, and v16 a word.
             if let Some(c) = water_end.map(|end| end + 8).filter(|&c| {
@@ -405,6 +411,7 @@ impl EnvFile {
             fog_param_a: f(0x38),
             fog_param_b: f(0x3c),
             skybox_id: u(0x40),
+            skybox_height,
             bloom,
             sun,
             lens_flares,
@@ -483,6 +490,21 @@ mod tests {
         assert!((env.fog_param_b - 0.45).abs() < 1e-6);
         assert_eq!(env.skybox_id, 2020);
         assert_eq!(env.skybox_asset_id(), Some(2020));
+    }
+
+    #[test]
+    fn reads_prequel_sky_height_after_optional_environment_records() {
+        let mut raw = make_env([0.2; 3], [1.0; 3], 0., 0., [0; 4], 0., 0., 2016);
+        raw[4..8].copy_from_slice(&21u32.to_le_bytes());
+        raw.extend([0, 0, 0]); // No bloom, sun, or flares.
+        raw.extend(1u32.to_le_bytes());
+        raw.extend([0; 140 + 32]); // One Prequel water plane and the other footer fields.
+        raw.extend((-1500i32).to_le_bytes());
+        let env = EnvFile::read(&raw).unwrap();
+        assert_eq!(env.waters.len(), 1);
+        assert_eq!(env.skybox_height, Some(-1500));
+        raw.pop();
+        assert_eq!(EnvFile::read(&raw).unwrap().skybox_height, None);
     }
 
     #[test]

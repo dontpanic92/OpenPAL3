@@ -79,8 +79,11 @@ impl Pal5Scene {
                 let prequel_harbor = asset_loader.game == crate::GameType::PAL5Q
                     && scene_name.eq_ignore_ascii_case("jiemian");
                 let harbor_lighting = map_lighting.as_ref().filter(|_| prequel_harbor);
+                let prequel_lighting = map_lighting
+                    .as_ref()
+                    .filter(|_| asset_loader.game == crate::GameType::PAL5Q);
                 let (ambient, sun_color) =
-                    harbor_lighting.map_or((env.ambient, env.sun_color), |map| {
+                    prequel_lighting.map_or((env.ambient, env.sun_color), |map| {
                         (
                             env.ambient.map(|channel| channel * map.ambient_scale),
                             env.sun_color.map(|channel| channel * map.sun_scale),
@@ -216,7 +219,7 @@ impl Pal5Scene {
                 // `SkyboxComponent`, so a scene with no skybox id simply
                 // renders without one.
                 if let Some(skybox_id) = env.skybox_asset_id() {
-                    if let Some(skybox) = asset_loader.load_skybox(skybox_id) {
+                    if let Some(skybox) = asset_loader.load_skybox(skybox_id, env.skybox_height) {
                         scene.add_entity(skybox);
                     }
                 }

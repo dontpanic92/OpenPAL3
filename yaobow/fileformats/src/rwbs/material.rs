@@ -79,6 +79,8 @@ pub struct Material {
     /// set. `None` for materials without a baked lightmap (typical for
     /// actors and effects that don't ship through the scene BSP).
     pub lightmap: Option<Texture>,
+    /// Leading effect type from the material-level RenderWare MatFX plugin.
+    pub matfx_type: Option<u32>,
     /// Normal/bump map texture from RenderWare `MaterialEffectsPLG` (`0x120`)
     /// with MatFX type `1` (BumpMap) or `3` (BumpEnvMap). PAL5 characters
     /// and weapons declare their normal maps here (e.g. `JYF_N`, `CTJp5_n`,
@@ -121,6 +123,10 @@ impl Material {
         let userdata_name = userdata_string(&extensions, "name")
             .or_else(|| uv_anim_name_from_extensions(&extensions));
         let prt = userdata_string(&extensions, "prt");
+        let matfx_type = extensions.iter().find_map(|extension| match extension {
+            Extension::LightMapPlugin(plugin) => plugin.matfx_type(),
+            _ => None,
+        });
         let (lightmap, bump_map, env_map) = matfx_textures_from_extensions(&extensions);
         let dual_uv = extensions.iter().find_map(|extension| match extension {
             Extension::LightMapPlugin(plugin) if plugin.matfx_type() == Some(6) => Some(plugin),
@@ -140,6 +146,7 @@ impl Material {
             userdata_name,
             prt,
             lightmap,
+            matfx_type,
             bump_map,
             env_map,
             dual_uv_texture,
@@ -473,6 +480,15 @@ mod tests {
         assert_eq!(lm.address_mode_v, (0x1106 & 0xf000) >> 12);
         assert_eq!(lm.mask_name, "");
         assert!(mat.dual_uv_texture.is_none());
+    }
+
+    #[test]
+    fn material_distinguishes_bump_and_bump_env_matfx() {
+        for effect_type in [1, 3] {
+            let material = material_with_matfx_type(effect_type);
+            assert!(material.bump_map.is_some());
+            assert_eq!(material.matfx_type, Some(effect_type));
+        }
     }
 
     #[test]

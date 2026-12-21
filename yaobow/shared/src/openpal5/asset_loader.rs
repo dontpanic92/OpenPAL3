@@ -92,6 +92,13 @@ pub struct BattleTeam {
     pub name: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelUsage {
+    General,
+    StaticProp,
+    StoryActor,
+}
+
 pub struct AssetLoader {
     vfs: Rc<MiniFs>,
     pub(super) game: crate::GameType,
@@ -518,8 +525,27 @@ impl AssetLoader {
     }
 
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, false, false, 1.0, None, &self.texture_resolver)
-            .map(|(model, _)| model)
+        self.load_model_ex(
+            model_path,
+            false,
+            ModelUsage::General,
+            1.0,
+            None,
+            &self.texture_resolver,
+        )
+        .map(|(model, _)| model)
+    }
+
+    pub fn load_story_actor(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_model_ex(
+            model_path,
+            false,
+            ModelUsage::StoryActor,
+            1.0,
+            None,
+            &self.texture_resolver,
+        )
+        .map(|(model, _)| model)
     }
 
     pub fn load_harbor_pedestrian(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
@@ -531,7 +557,7 @@ impl AssetLoader {
         self.load_model_ex(
             &asset.file_path.to_string(),
             false,
-            false,
+            ModelUsage::General,
             1.0,
             Some(DffGlossLighting::Pal5HarborSkin),
             &Pal5RoleTextureResolver(&folder),
@@ -570,8 +596,14 @@ impl AssetLoader {
         gloss: Option<DffGlossLighting>,
     ) -> anyhow::Result<ComRc<IEntity>> {
         let (_, path) = self.socket_model_asset(model_id)?;
-        let (entity, _) =
-            self.load_model_ex(&path, false, false, 1.0, gloss, &self.texture_resolver)?;
+        let (entity, _) = self.load_model_ex(
+            &path,
+            false,
+            ModelUsage::General,
+            1.0,
+            gloss,
+            &self.texture_resolver,
+        )?;
         // Ordinary attachments replace the clump root, not its child frames.
         for root in entity.children() {
             root.transform()
@@ -592,7 +624,7 @@ impl AssetLoader {
         self.load_model_ex(
             &path,
             unlit,
-            false,
+            ModelUsage::General,
             1.0,
             unlit.then_some(DffGlossLighting::Pal5PrelitEffect),
             &resolver,
@@ -619,7 +651,11 @@ impl AssetLoader {
         self.load_model_ex(
             model_path,
             false,
-            self.retail_pal5_scene || prequel_harbor_gloss,
+            if self.retail_pal5_scene || prequel_harbor_gloss {
+                ModelUsage::StaticProp
+            } else {
+                ModelUsage::General
+            },
             placement_height_scale,
             None,
             &self.texture_resolver,
@@ -628,8 +664,15 @@ impl AssetLoader {
 
     /// Like [`load_model`](Self::load_model), but opts the model's materials out of scene fog.
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(model_path, true, false, 1.0, None, &self.texture_resolver)
-            .map(|(model, _)| model)
+        self.load_model_ex(
+            model_path,
+            true,
+            ModelUsage::General,
+            1.0,
+            None,
+            &self.texture_resolver,
+        )
+        .map(|(model, _)| model)
     }
 
     pub(super) fn load_sun_model(&self, asset_id: u32) -> Option<ComRc<IEntity>> {
@@ -709,7 +752,7 @@ impl AssetLoader {
         &self,
         model_path: &str,
         fog_exempt: bool,
-        static_prop: bool,
+        usage: ModelUsage,
         placement_height_scale: f32,
         gloss_override: Option<DffGlossLighting>,
         texture_resolver: &dyn TextureResolver,
@@ -732,7 +775,7 @@ impl AssetLoader {
             &DffLoaderConfig {
                 texture_resolver,
                 keep_right_to_render_only: false,
-                hide_tagged_part_meshes: self.retail_pal5_scene,
+                hide_tagged_part_meshes: self.retail_pal5_scene || usage == ModelUsage::StoryActor,
                 force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 
@@ -743,9 +786,12 @@ impl AssetLoader {
                     gloss
                 } else if self.title_lighting && !fog_exempt {
                     DffGlossLighting::Pal5Title
-                } else if static_prop && uva.is_none() {
+                } else if usage == ModelUsage::StaticProp && uva.is_none() {
                     DffGlossLighting::StaticVertex
-                } else if self.retail_pal5_scene && !static_prop && !fog_exempt {
+                } else if !fog_exempt
+                    && (usage == ModelUsage::StoryActor
+                        || self.retail_pal5_scene && usage != ModelUsage::StaticProp)
+                {
                     DffGlossLighting::Pal5Skin
                 } else {
                     DffGlossLighting::Default
@@ -780,7 +826,7 @@ impl AssetLoader {
     /// Returns `None` when the id is absent from the role index, points at
     /// a non-`.dff` asset, or the model fails to load — all non-fatal: a
     /// scene without a skybox still renders its terrain and objects.
-    pub fn load_skybox(&self, asset_id: u32) -> Option<ComRc<IEntity>> {
+    pub fn load_skybox(&self, asset_id: u32, height: Option<i32>) -> Option<ComRc<IEntity>> {
         let asset = self.index.get(&asset_id)?;
         let file_path = asset.file_path.to_string();
         if !file_path.to_ascii_lowercase().ends_with(".dff") {
@@ -805,6 +851,16 @@ impl AssetLoader {
             }
         };
 
+        if self.game == crate::GameType::PAL5Q
+            && let Some(height) = height
+        {
+            // Retail moves the clump root, leaving its children's authored frames intact.
+            for root in entity.children() {
+                root.transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(0., height as f32, 0.));
+            }
+        }
         set_skybox_depth(&entity);
         let component = SkyboxComponent::create(entity.clone());
         entity.add_component(
@@ -1276,6 +1332,125 @@ mod tests {
     }
     use fileformats::pal5::env::EnvFile;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_opening_actors_exclude_slots_from_default_body() {
+        use crate::loaders::dff::DFF_ATOMIC_TAG;
+        use radiance::rendering::{CullMode, ShaderProgram};
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+        let game = crate::GameType::PAL5Q;
+        let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden opening rendering engine");
+        let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+
+        for (role, hidden_atomics, expected_draws) in
+            [(1, [6, 9].as_slice(), 6), (1616, [2].as_slice(), 3)]
+        {
+            let path = loader.index[&role].file_path.to_string();
+            let actor = loader.load_story_actor(&path).unwrap();
+            actor.load();
+            let tags: Vec<_> = hidden_atomics
+                .iter()
+                .map(|atomic| format!("{DFF_ATOMIC_TAG}0:{atomic}"))
+                .collect();
+            let mut entities = vec![actor.clone()];
+            let mut found_slots = 0;
+            let mut draws = 0;
+            let mut body_draws = 0;
+            let mut head_draws = 0;
+            let mut plain_skin_draws = 0;
+            let mut normal_skin_draws = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                for tag in &tags {
+                    if entity.has_tag(tag) {
+                        found_slots += 1;
+                        assert!(entity.get_component(IStaticMeshComponent::uuid()).is_none());
+                    }
+                }
+                if let Some(component) = entity.get_rendering_component() {
+                    for object in component.render_objects() {
+                        draws += 1;
+                        let material = object.as_vulkan().unwrap().material();
+                        match material.key().program {
+                            ShaderProgram::Pal5SkinLit => plain_skin_draws += 1,
+                            ShaderProgram::Pal5SkinNormalLit => normal_skin_draws += 1,
+                            _ => {}
+                        }
+                        match material.texture_names().first().map(String::as_str) {
+                            Some("NPC_103_body_D") => {
+                                body_draws += 1;
+                                assert_eq!(material.key().depth, DepthMode::TestOnly);
+                                assert_eq!(material.key().cull, CullMode::None);
+                            }
+                            Some("NPC_103_head_D") => {
+                                head_draws += 1;
+                                assert_eq!(material.key().depth, DepthMode::TestWrite);
+                                assert_eq!(material.key().cull, CullMode::None);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            actor.unload();
+            assert_eq!(found_slots, tags.len(), "role {role}: lost a slot frame");
+            assert_eq!(draws, expected_draws, "role {role}");
+            if role == 1 {
+                assert_eq!((body_draws, head_draws), (5, 1));
+                assert_eq!((plain_skin_draws, normal_skin_draws), (2, 4));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_pal5_story_skin_honors_authored_culling() {
+        use radiance::rendering::{CullMode, ShaderProgram};
+
+        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
+        let game = crate::GameType::PAL5;
+        let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden opening rendering engine");
+        let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+        let actor = loader.load_story_actor(r"NpcP5\JYF\JYF.dff").unwrap();
+        actor.load();
+        let mut entities = vec![actor.clone()];
+        let mut tagged = Vec::new();
+        let mut untagged = Vec::new();
+        let mut plain_skin = false;
+        let mut normal_skin = false;
+        while let Some(entity) = entities.pop() {
+            entities.extend(entity.children());
+            if let Some(component) = entity.get_rendering_component() {
+                for object in component.render_objects() {
+                    let object = object.as_vulkan().unwrap();
+                    let material = object.material();
+                    if material.texture_names().first().map(String::as_str) == Some("JYF") {
+                        plain_skin |= material.key().program == ShaderProgram::Pal5SkinLit;
+                        normal_skin |= material.key().program == ShaderProgram::Pal5SkinNormalLit;
+                        match object.vertices().count() {
+                            1132 => tagged.push(material.key().cull),
+                            52 => untagged.push(material.key().cull),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        actor.unload();
+        assert_eq!(tagged, [CullMode::None]); // [+x*(m$]
+        assert_eq!(untagged, [CullMode::Back]); // [+ma]
+        assert!(plain_skin && normal_skin, "JYF should use both skin paths");
+    }
 
     #[cfg(windows)]
     #[test]
