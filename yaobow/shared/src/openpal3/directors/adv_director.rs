@@ -765,13 +765,13 @@ impl IDirectorImpl for AdventureDirector {
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
             props.sce_vm.state_mut().update_deal(escape);
         }
-        let dividend_handled = if props.sce_vm.state().hockshop() {
+        let notice_handled = if props.sce_vm.state().hockshop() {
             let enter = props.input_engine.borrow().get_key_state(Key::Enter).pressed();
-            props.sce_vm.state_mut().update_hockshop_dividend_notice(effective_dt, enter)
+            props.sce_vm.state_mut().update_hockshop_notice(effective_dt, enter)
         } else {
             false
         };
-        if props.sce_vm.state().hockshop() && !dividend_handled {
+        if props.sce_vm.state().hockshop() && !notice_handled {
             use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
             use crate::openpal3::ui::{HOCKSHOP_CHAT, HOCKSHOP_EXIT, HOCKSHOP_SETTINGS_BLOCKED};
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();

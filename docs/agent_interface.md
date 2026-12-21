@@ -873,7 +873,12 @@ Press a modifier group (`当 期`, `利 率`, or `拆当率`) to show its three
 choices, or press it again to hide them. Pressing a choice writes its value
 and closes settings; pressing the already-selected choice restores that
 modifier's middle value. Neither action leaves the operating shop or
-changes its stock. The operating Exit (`退 出`) button accepts a press and release
+changes its stock. A modifier or strategy choice opens a Yes-only acknowledgment
+naming the option pressed, even when reselecting it restores the default. The
+shop remains visible but its controls are inactive. The dialog arms after
+600 ms, then accepts Enter or a press and release inside Yes. Escape is ignored.
+Dismissing it requests `wa001` once more and does not resume opcode 103.
+The operating Exit (`退 出`) button accepts a press and release
 inside its bounds, even with settings open. It saves the shop snapshot,
 closes without invoking opcode 103's continuation, and requests `wa001`
 once. The separate Escape shortcut remains silent.

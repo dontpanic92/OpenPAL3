@@ -11,7 +11,7 @@ use super::{
     canvas::{Canvas, Pointer},
     deal::{DealAction, DealView, DealWindow},
     hockshop_buy::BuyWindow,
-    hockshop_dividend::{BUTTON as DIVIDEND_BUTTON, DividendNotice},
+    hockshop_notice::{HockShopNotice, SETTING_CHOICES, SETTING_GROUPS},
     hockshop_sale::SaleWindow,
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
@@ -150,22 +150,27 @@ impl Pal3StatusRenderer {
         self.hockshop_operating_held.set(-1);
     }
 
-    pub(crate) fn render_hockshop_dividend(
+    pub(crate) fn render_hockshop_notice(
         &self,
         ui: &ComRc<IUiHost>,
-        notice: &mut DividendNotice,
+        notice: &mut HockShopNotice,
         enter: bool,
     ) -> bool {
         let Some(c) = Canvas::fitted(ui, None) else { return false; };
-        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        let frame = [250., 200., 558., 309.];
+        let (x, y, color) = if notice.is_settings {
+            (246., 206., [31. / 255., 251. / 255., 1., 1.])
+        } else {
+            c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
+            (250., 212., [18. / 255., 1., 28. / 255., 200. / 255.])
+        };
+        let frame = [x, 200., x + 308., 309.];
         let art = "ui/GameMainUI/MUIDialog/Normal";
         if let Some(background) = self.atlas.sprite(&format!("{art}/DlgBackground.tga")) {
             c.sprite(Some(&background), frame);
         } else if !self.paint_hockshop_dialog(&c, frame) {
             c.fill(frame, [0.18, 0.14, 0.08, 1.]);
         }
-        c.text(256., 212., 18., [18. / 255., 1., 28. / 255., 200. / 255.], &notice.text);
+        c.text(x + 6., y, 18., color, &notice.text);
         let press = ui.mouse_clicked(0);
         let down = ui.mouse_down(0);
         let pointer = Pointer {
@@ -176,14 +181,15 @@ impl Pal3StatusRenderer {
             down,
         };
         let confirm = notice.respond(enter, pointer);
-        let [x0, y0, x1, y1] = DIVIDEND_BUTTON;
+        let button = notice.button();
+        let [x0, y0, x1, y1] = button;
         let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
         let state = if notice.button_pressed() && pointer.down { 2 } else { usize::from(over) };
         if let Some(sprite) = self.atlas.sprite(&format!("{art}/Yes{state}.tga")) {
-            c.sprite(Some(&sprite), DIVIDEND_BUTTON);
+            c.sprite(Some(&sprite), button);
         } else {
-            c.fill(DIVIDEND_BUTTON, [0.18, 0.14, 0.08, 1.]);
-            c.text(386., 280., 18., [1., 1., 1., 1.], "确定");
+            c.fill(button, [0.18, 0.14, 0.08, 1.]);
+            c.text(x0 + 27., 280., 18., [1., 1., 1., 1.], "确定");
         }
         confirm
     }
@@ -407,22 +413,18 @@ fn render_hockshop_settings(
         pointer.press && pointer.over(x, y, 90., 26.)
     };
     let mut action = None;
-    for (group, label) in ["当 期", "利 率", "拆当率", "经营重点"].into_iter().enumerate() {
+    for (group, label) in SETTING_GROUPS.into_iter().enumerate() {
         let y = 162. + 28. * group as f64;
         if button(264., y, label, open.is_some_and(|(active, _)| group == active)) {
             action = Some(504 + group as i32);
         }
     }
     if let Some((group, selected)) = open {
-        let (labels, values): (&[&str], &[usize]) = match group {
-            0 => (&["长", "中", "短"], &[0, 1, 2]),
-            1 | 2 => (&["高", "中", "低"], &[0, 1, 2]),
-            3 => (&["灵丹妙药", "南北杂货", "奇珍异宝", "来者不拒"], &STRATEGY_CHOICE_ORDER),
-            _ => return action,
-        };
-        for (choice, (&label, &value)) in labels.iter().zip(values).enumerate() {
+        let Some(labels) = SETTING_CHOICES.get(group) else { return action; };
+        for (choice, label) in labels.iter().enumerate() {
+            let value = if group == 3 { STRATEGY_CHOICE_ORDER[choice] } else { choice };
             let y = 162. + 28. * (group + choice) as f64;
-            if button(356., y, label, value == selected) {
+            if button(356., y, label.trim(), value == selected) {
                 action = Some(508 + choice as i32);
             }
         }
@@ -431,7 +433,7 @@ fn render_hockshop_settings(
 }
 
 impl Pal3StatusRenderer {
-    pub(crate) fn paint_hockshop(&self, ui: &ComRc<IUiHost>, flags: i32, invest: bool, sale: i32, items: &str, total: i32, selected: i32, money: i32, settings: Option<(usize, usize)>) -> i32 {
+    pub(crate) fn paint_hockshop(&self, ui: &ComRc<IUiHost>, flags: i32, invest: bool, sale: i32, items: &str, total: i32, selected: i32, money: i32, settings: Option<(usize, usize)>, interactive: bool) -> i32 {
         let Some(c) = Canvas::fitted(ui, Some(&self.atlas)) else {
             self.reset_hockshop_operating_input();
             return -1;
@@ -453,16 +455,20 @@ impl Pal3StatusRenderer {
             }
             return self.hockshop_invest_input.draw(&c, total, selected, money, art.is_some());
         }
-        let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
-        let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
+        let (mx, my) = if interactive {
+            ((f64::from(ui.mouse_pos_x()) - c.x) / c.scale, (f64::from(ui.mouse_pos_y()) - c.y) / c.scale)
+        } else {
+            self.reset_hockshop_operating_input();
+            (-1., -1.)
+        };
         if !self.paint_hockshop_dialog(&c, [250., 200., 550., 300.]) {
             self.reset_hockshop_operating_input();
             return -1;
         }
         self.prepare_raw_buttons();
         let buttons = self.raw_buttons.borrow();
-        let press = ui.mouse_clicked(0);
-        let down = ui.mouse_down(0);
+        let press = interactive && ui.mouse_clicked(0);
+        let down = interactive && ui.mouse_down(0);
         let pointer = Pointer { x: mx, y: my, press, down, release: !press && !down };
         let [x0, y0, x1, y1] = HOCKSHOP_EXIT_RECT;
         let enabled = flags != 0;
@@ -520,7 +526,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
 
     fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
-        self.paint_hockshop(&ui, flags, invest != 0, sale, items, total, selected, money, None)
+        self.paint_hockshop(&ui, flags, invest != 0, sale, items, total, selected, money, None, true)
     }
 
     fn render_kill_flyer(&self, ui: ComRc<IUiHost>, started: bool) -> bool {

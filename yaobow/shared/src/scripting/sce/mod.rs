@@ -30,7 +30,7 @@ use crate::openpal3::{
     ui::{
         Pal3StatusRenderer,
         deal::{DealAction, DealCartMode, DealCartView, DealEquipmentRole, DealRow, DealView, SaleCategory},
-        hockshop_dividend::DividendNotice,
+        hockshop_notice::HockShopNotice,
     },
 };
 
@@ -293,7 +293,7 @@ pub struct SceState {
     deal: bool,
     hockshop: bool,
     hockshop_levels: Option<commands::HockShopLevels>,
-    hockshop_dividend_notice: Option<DividendNotice>,
+    hockshop_notice: Option<HockShopNotice>,
     hockshop_invest: bool,
     hockshop_invest_selected: i32,
     hockshop_sale: Option<SaleDraft>,
@@ -445,7 +445,7 @@ impl SceState {
             deal: false,
             hockshop: false,
             hockshop_levels: None,
-            hockshop_dividend_notice: None,
+            hockshop_notice: None,
             hockshop_invest: false,
             hockshop_invest_selected: 0,
             hockshop_sale: None,
@@ -534,7 +534,7 @@ impl SceState {
             self.hockshop_dealin = false;
             self.hockshop_melon = false;
             self.hockshop_exhibit = false;
-            self.hockshop_dividend_notice = None;
+            self.hockshop_notice = None;
             self.hockshop_display.clear();
         } else if !self.hockshop {
             self.hockshop_working = self.global_state.persistent_state().hockshop_snapshot();
@@ -549,7 +549,7 @@ impl SceState {
                 HockShopDividendEvent::Notice(amount) => {
                     match commands::HockShopLevels::payout_notice(self.asset_mgr.vfs()) {
                         Ok(notice) => {
-                            self.hockshop_dividend_notice = Some(DividendNotice::new(format!("{notice}: {amount}")));
+                            self.hockshop_notice = Some(HockShopNotice::dividend(format!("{notice}: {amount}")));
                         }
                         Err(error) => log::warn!("Cannot load PAL3 HockShop payout notice: {error:#}"),
                     }
@@ -563,17 +563,20 @@ impl SceState {
         }
     }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
-    pub(crate) fn update_hockshop_dividend_notice(&mut self, dt: f32, enter: bool) -> bool {
-        let Some(notice) = self.hockshop_dividend_notice.as_mut() else { return false; };
+    pub(crate) fn update_hockshop_notice(&mut self, dt: f32, enter: bool) -> bool {
+        if self.hockshop_notice.as_ref().is_some_and(|notice| notice.is_settings) {
+            self.render_hockshop();
+        }
+        let Some(notice) = self.hockshop_notice.as_mut() else { return false; };
         let confirmed = self.ui.with_ui_host(|ui| {
             self.status_renderer.inner::<Pal3StatusRenderer>()
-                .render_hockshop_dividend(ui, notice, enter)
+                .render_hockshop_notice(ui, notice, enter)
         }).unwrap_or(false);
         if confirmed {
             if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
-                log::warn!("Cannot play PAL3 HockShop dividend acknowledgment: {error}");
+                log::warn!("Cannot play PAL3 HockShop notice acknowledgment: {error}");
             }
-            self.hockshop_dividend_notice = None;
+            self.hockshop_notice = None;
         } else {
             // The native guard arms on the threshold update, then accepts input on a later update.
             notice.tick(dt);
@@ -817,7 +820,7 @@ impl SceState {
         }
     }
     fn hockshop_operating(&self) -> bool {
-        self.hockshop && self.hockshop_dividend_notice.is_none()
+        self.hockshop && self.hockshop_notice.is_none()
             && !self.hockshop_invest && self.hockshop_sale.is_none() && self.hockshop_buy.is_none()
     }
     pub(crate) fn toggle_hockshop_settings_group(&mut self, group: usize) {
@@ -831,6 +834,10 @@ impl SceState {
         if !self.hockshop_operating() || !self.hockshop_dealin {
             return;
         }
+        let Some(notice) = HockShopNotice::settings(group, choice) else {
+            log::warn!("Invalid PAL3 HockShop settings choice {choice} in group {group}");
+            return;
+        };
         let selected = if group == 3 {
             self.hockshop_working.select_strategy_option(choice)
         } else {
@@ -839,6 +846,7 @@ impl SceState {
         if selected {
             self.hockshop_settings_group = None;
             self.hockshop_dealin = false;
+            self.hockshop_notice = Some(notice);
             self.play_hockshop_settings_sound();
         }
     }
@@ -978,7 +986,7 @@ impl SceState {
         });
         self.ui.with_ui_host(|ui| self.status_renderer.inner::<Pal3StatusRenderer>().paint_hockshop(
             ui, i32::from(flags), self.hockshop_invest, sale, &items, state.hockshop_investment(),
-            self.hockshop_invest_selected, state.money(), settings,
+            self.hockshop_invest_selected, state.money(), settings, self.hockshop_notice.is_none(),
         )).unwrap_or(-1)
     }
     fn render_deal(&self) -> Option<DealAction> {

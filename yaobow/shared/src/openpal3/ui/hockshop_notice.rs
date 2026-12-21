@@ -1,16 +1,34 @@
 use super::canvas::Pointer;
 
-pub(super) const BUTTON: [f64; 4] = [359., 277., 449., 303.];
+pub(super) const SETTING_GROUPS: [&str; 4] = ["当 期", "利 率", "拆当率", "经营重点"];
+pub(super) const SETTING_CHOICES: [&[&str]; 4] = [
+    &[" 长 ", " 中 ", " 短 "],
+    &[" 高 ", " 中 ", " 低 "],
+    &[" 高 ", " 中 ", " 低 "],
+    &["灵丹妙药", "南北杂货", "奇珍异宝", "来者不拒"],
+];
 
-pub(crate) struct DividendNotice {
+pub(crate) struct HockShopNotice {
     pub(super) text: String,
+    pub(crate) is_settings: bool,
     elapsed: Option<f32>,
     held: i32,
 }
 
-impl DividendNotice {
-    pub(crate) fn new(text: String) -> Self {
-        Self { text, elapsed: None, held: -1 }
+impl HockShopNotice {
+    pub(crate) fn dividend(text: String) -> Self {
+        Self { text, is_settings: false, elapsed: None, held: -1 }
+    }
+
+    pub(crate) fn settings(group: usize, choice: usize) -> Option<Self> {
+        let label = SETTING_GROUPS.get(group)?;
+        let choice = SETTING_CHOICES[group].get(choice)?;
+        let indent = if group == 3 { "        " } else { "            " };
+        Some(Self { text: format!("\n{indent}{label}: {choice}"), is_settings: true, elapsed: None, held: -1 })
+    }
+
+    pub(super) fn button(&self) -> [f64; 4] {
+        if self.is_settings { [355., 277., 445., 303.] } else { [359., 277., 449., 303.] }
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -27,7 +45,7 @@ impl DividendNotice {
         if !self.ready() {
             return false;
         }
-        let [x0, y0, x1, y1] = BUTTON;
+        let [x0, y0, x1, y1] = self.button();
         let clicked = pointer.button(&mut self.held, 0, pointer.over(x0, y0, x1 - x0, y1 - y0));
         if pointer.release {
             self.held = -1;
@@ -50,7 +68,7 @@ mod tests {
 
     #[test]
     fn hockshop_dividend_arms_after_the_threshold_frame_and_never_times_out() {
-        let mut notice = DividendNotice::new("Dividend: 10".into());
+        let mut notice = HockShopNotice::dividend("Dividend: 10".into());
         let idle = pointer(400., false, false, false);
         notice.tick(1.);
         assert!(!notice.respond(true, idle));
@@ -65,7 +83,7 @@ mod tests {
 
     #[test]
     fn hockshop_dividend_requires_a_press_and_release_inside_the_button() {
-        let mut notice = DividendNotice::new("Dividend: 10".into());
+        let mut notice = HockShopNotice::dividend("Dividend: 10".into());
         let press = pointer(400., true, false, true);
         let release = pointer(400., false, true, false);
         assert!(!notice.respond(false, press));

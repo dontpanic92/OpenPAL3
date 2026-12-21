@@ -823,17 +823,17 @@ fn deal_shipped_art_is_available_in_both_titles() {
 
 #[test]
 fn hockshop_dividend_draws_the_atlas_dialog_and_captures_the_yes_button() {
-    use super::super::hockshop_dividend::DividendNotice;
+    use super::super::hockshop_notice::HockShopNotice;
 
     let native = StatusHarness::new(None, &[]);
     let renderer = native.renderer.inner::<Pal3StatusRenderer>();
     native.recorder.set_display_size(800, 600);
-    let mut notice = DividendNotice::new("Dividend: 10".into());
+    let mut notice = HockShopNotice::dividend("Dividend: 10".into());
     let mut frame = |press, down, enter| {
         native.recorder.mouse_pos.replace((400., 280.));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
         native.recorder.set_mouse_down(down);
-        let confirmed = renderer.render_hockshop_dividend(&native.ui, &mut notice, enter);
+        let confirmed = renderer.render_hockshop_notice(&native.ui, &mut notice, enter);
         notice.tick(0.601);
         confirmed
     };
@@ -851,6 +851,44 @@ fn hockshop_dividend_draws_the_atlas_dialog_and_captures_the_yes_button() {
     assert!(!frame(false, false, false));
     assert!(!frame(true, true, false));
     assert!(frame(false, false, false));
+}
+
+#[test]
+fn hockshop_settings_notice_draws_over_an_inactive_shop_and_captures_its_own_yes() {
+    use super::super::hockshop_notice::HockShopNotice;
+
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    let mut notice = HockShopNotice::settings(3, 0).unwrap();
+    let mut frame = |x, y, press, down, enter, dt| {
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        assert_eq!(renderer.paint_hockshop(&native.ui, 0x6f, false, 0, "", 0, 0, 0, None, false), -1);
+        let confirmed = renderer.render_hockshop_notice(&native.ui, &mut notice, enter);
+        notice.tick(dt);
+        confirmed
+    };
+    assert!(!frame(356., 280., true, true, true, 0.));
+    let calls = native.recorder.calls.borrow();
+    for (name, rect) in [
+        ("DlgBackground.tga", [246., 200., 554., 309.]),
+        ("Yes1.tga", [355., 277., 445., 303.]),
+    ] {
+        assert!(calls.iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(&format!("ui/GameMainUI/MUIDialog/Normal/{name}"))
+                    && [*x0, *y0, *x1, *y1] == rect)));
+    }
+    assert!(calls.iter().any(|call| matches!(call,
+        UiCall::TextAt { s, x, y, .. } if s == "\n        经营重点: 灵丹妙药" && *x == 252. && *y == 206.)));
+    drop(calls);
+    assert!(!frame(200., 250., true, true, true, 0.6));
+    assert!(!frame(200., 250., false, false, true, 0.001));
+    assert!(!frame(356., 280., false, false, false, 0.));
+    assert!(!frame(356., 280., true, true, false, 0.));
+    assert!(frame(356., 280., false, false, false, 0.));
 }
 
 #[test]
@@ -973,7 +1011,7 @@ fn hockshop_modifiers_show_only_the_open_group_and_choose_on_press() {
         native.recorder.mouse_pos.replace((x, y));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
         native.recorder.set_mouse_down(true);
-        renderer.paint_hockshop(&native.ui, 0x6f, false, panel, "", 0, 0, 0, open)
+        renderer.paint_hockshop(&native.ui, 0x6f, false, panel, "", 0, 0, 0, open, true)
     };
     for group in 0..3 {
         let y = 162. + 28. * group as f32;
@@ -1009,7 +1047,7 @@ fn hockshop_strategy_choices_use_retail_order_bounds_and_open_group() {
         native.recorder.calls.borrow_mut().clear();
         native.recorder.mouse_pos.replace((x, y));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
-        renderer.paint_hockshop(&native.ui, 0x6f, false, 3, "", 0, 0, 0, open)
+        renderer.paint_hockshop(&native.ui, 0x6f, false, 3, "", 0, 0, 0, open, true)
     };
     assert_eq!(frame(None, 270., 251., true), 507);
     assert_eq!(frame(Some((3, 0)), 270., 251., true), 507);
