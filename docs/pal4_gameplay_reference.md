@@ -13659,9 +13659,20 @@ reconstructed Q01 queue fixture it occupied the same slot and had
 the same draw position as with alpha 254. Thus an eventual native
 queue reconstruction must not remove an otherwise admitted atomic
 just because its tint contributes no color. Yaobow keeps captured
-copies eligible at zero alpha until the trail stops. It still leaves
-unfilled slots hidden; this fixture does not establish which unfilled
-afterimage slots the original camera sees.
+copies eligible at zero alpha until the trail stops, but still leaves
+unfilled slots hidden.
+
+A separate reconstructed Q01 fixture ran native Rump Start
+(`0x006218a0`), Clump Show (`0x00609f00`), world insertion and queue
+traversal in both dumps. An unfilled slot with its age set to its
+lifetime and zero material alpha entered the EFT queue before any
+capture. Start left its local matrix and slot age unchanged. Native
+Finish (`0x00621f90`) called Clump Hide, removed that model from the
+world, cleared the slot vector and left the other owner's queue
+intact. The fixture supplied an already initialized detached model,
+substituted the interface query, manager bookkeeping and draw
+endpoints, and did not execute the clone factory. It verifies
+admission and removal, not the shipped clone's exact initial frame.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
@@ -13797,10 +13808,12 @@ without the texture test. Yaobow now binds their deferred draws on
 Show, preserves the binding on redundant Show, and unbinds them on
 Hide or teardown. Afterimage slots still bind at task Start. The
 stock `SJ.dff` regression checks those lifetimes, including fresh
-binding after Hide followed by Show. A redundant native Show also
-re-enables the direct-draw flag because the model is already in the
-world (`0x006608fc..0x00660903`). Both executable probes observed flags
-0 then 1 with a single world insertion. None of the 499 shipped EFTs
+binding after Hide followed by Show. Calling the world-add helper
+directly on a model already in the world re-enables its direct-draw
+flag (`0x006608fc..0x00660903`), but that is not the full Show path.
+In both dumps, the full Clump Show with its native visibility vtable
+first called Hide, removing the model, then reinserted it and restored
+its deferred queue binding. None of the 499 shipped EFTs
 has multiple Show tasks on the same non-dummy Clump within one
 definition. Yaobow does not add a second submission for this synthetic
 redundant-Show case. The group drains the queue after
