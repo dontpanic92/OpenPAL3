@@ -52,20 +52,29 @@ fn buy_category_quotas(weights: [f32; 3], count: i32, mut roll: impl FnMut() -> 
     quotas
 }
 
-fn buy_supply_rows(items: &[&ItemDefinition], quota: usize, mut roll: impl FnMut() -> u32) -> Vec<u32> {
-    let quota = quota.min(items.iter().filter(|item| item.category == 1).count());
-    let mut selected = Vec::new();
+fn append_buy_stock_rows(
+    items: &[&ItemDefinition],
+    quota: usize,
+    matches_category: impl Fn(&ItemDefinition) -> bool,
+    selected: &mut Vec<u32>,
+    mut roll: impl FnMut() -> u32,
+) {
+    let quota = quota.min(items.iter().filter(|item| matches_category(item)).count());
+    let initial_len = selected.len();
     for _ in 0..items.len() {
         let item = items[(roll() & 0x7fff) as usize % items.len()];
-        if item.category == 1 && item.price > 0 && !selected.contains(&item.id) {
+        if matches_category(item) && item.price > 0 && !selected.contains(&item.id) {
             selected.push(item.id);
             // Retail only checks the cap after an admitted row, even when it is zero.
-            if selected.len() >= quota {
+            if selected.len() - initial_len >= quota {
                 break;
             }
         }
     }
-    selected
+}
+
+fn is_buy_equipment(item: &ItemDefinition) -> bool {
+    matches!(item.category, 2 | 3) && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427)
 }
 
 impl HockShopLevels {
@@ -111,25 +120,22 @@ impl HockShopLevels {
         let Some(level) = self.0.get(level) else { return vec![]; };
         if level.flags & (1 << 1) == 0 { return vec![]; }
         let Some(weights) = level.item_weights.get(strategy) else { return vec![]; };
-        let mut pools = [Vec::new(), Vec::new()];
-        for item in items {
-            if item.price < 0 { continue; }
-            let category = match item.category {
-                2 | 3 if item.price > 0 && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427) => 0,
-                4 if !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026) && !bag.contains(item.id) => 1,
-                _ => continue,
-            };
-            pools[category].push(item.id);
-        }
         let [supplies, equipment, curios] = buy_category_quotas(*weights, level.prop_num, || rng.r#gen::<u32>() & 0x3ff);
-        let mut selected = buy_supply_rows(items, supplies, || rng.r#gen());
-        for (mut eligible, quota) in pools.into_iter().zip([equipment, curios]) {
-            for _ in 0..quota {
-                if eligible.is_empty() { break; }
-                let id = eligible[rng.gen_range(0..eligible.len())];
-                selected.push(id);
-                eligible.retain(|&candidate| candidate != id);
-            }
+        let mut selected = Vec::new();
+        append_buy_stock_rows(items, supplies, |item| item.category == 1, &mut selected, || rng.r#gen());
+        append_buy_stock_rows(items, equipment, is_buy_equipment, &mut selected, || rng.r#gen());
+
+        let mut eligible_curios: Vec<_> = items.iter()
+            .filter(|item| item.price >= 0 && item.category == 4
+                && !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026)
+                && !bag.contains(item.id))
+            .map(|item| item.id)
+            .collect();
+        for _ in 0..curios {
+            if eligible_curios.is_empty() { break; }
+            let id = eligible_curios[rng.gen_range(0..eligible_curios.len())];
+            selected.push(id);
+            eligible_curios.retain(|&candidate| candidate != id);
         }
         selected
     }
@@ -283,9 +289,34 @@ mod tests {
             (4, &[1, 1, 1, 1][..], &[][..]),
         ] {
             let mut rolls = scripted.iter().copied();
-            assert_eq!(buy_supply_rows(&items, quota, || rolls.next().unwrap()), expected);
+            let mut selected = Vec::new();
+            append_buy_stock_rows(&items, quota, |item| item.category == 1, &mut selected, || rolls.next().unwrap());
+            assert_eq!(selected, expected);
             assert_eq!(rolls.next(), None);
         }
+    }
+
+    #[test]
+    fn hockshop_buy_equipment_draws_spend_attempts_on_rejected_rows() {
+        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
+        let items = [
+            make(101, 1, 100), make(6119, 3, 100), make(6200, 2, 0), make(6201, 2, 100),
+            make(6202, 3, 100), make(6002, 4, 100), make(6203, 3, -5),
+        ];
+        let items = items.iter().collect::<Vec<_>>();
+        for (quota, scripted, expected) in [
+            (2, &[1, 2, 6, 0, 3, 3, 5][..], &[101, 6201][..]),
+            (2, &[11, 3][..], &[101, 6202, 6201][..]),
+            (0, &[1, 4][..], &[101, 6202][..]),
+            (8, &[3, 4, 0, 1, 2, 5, 6][..], &[101, 6201, 6202][..]),
+        ] {
+            let mut rolls = scripted.iter().copied();
+            let mut selected = vec![101];
+            append_buy_stock_rows(&items, quota, is_buy_equipment, &mut selected, || rolls.next().unwrap());
+            assert_eq!(selected, expected);
+            assert_eq!(rolls.next(), None);
+        }
+        append_buy_stock_rows(&[], 2, is_buy_equipment, &mut Vec::new(), || unreachable!());
     }
 
     #[test]
@@ -302,7 +333,7 @@ mod tests {
         assert_eq!(levels.buy_items(1, 3, &items, &bag, &mut rng), [5001, 6201]);
 
         let mut rng = rand::rngs::mock::StepRng::new(0, 257);
-        assert_eq!(levels.buy_items(1, 3, &items[1..], &bag, &mut rng), [6201]);
+        assert_eq!(levels.buy_items(1, 3, &items[1..], &bag, &mut rng), [6202]);
     }
 
     #[test]
@@ -351,7 +382,7 @@ mod tests {
             make(6001, 4, 1), make(6002, 4, 0),
         ];
         let items = items.iter().collect::<Vec<_>>();
-        for (strategy, expected) in [(0, &[2][..]), (1, &[2, 4][..]), (2, &[2, 6002][..])] {
+        for (strategy, expected) in [(0, &[2, 4][..]), (1, &[2, 4][..]), (2, &[2, 4, 6002][..])] {
             let mut rng = rand::rngs::mock::StepRng::new(0, 1);
             assert_eq!(levels.buy_items(1, strategy, &items, &InventoryState::default(), &mut rng), expected);
         }
@@ -381,7 +412,7 @@ mod tests {
         stock.ensure_grade(1, |_| panic!("existing stock should not be regenerated"));
         assert!(stock.get(2).unwrap().contains(&Some(6002)));
         assert_eq!(generate(&bag, 3), [6414]);
-        assert_eq!(generate(&bag, 2), [6005]);
+        assert_eq!(generate(&bag, 2), [6414, 6005]);
     }
 
     #[test]
@@ -454,9 +485,10 @@ mod tests {
         let bag = InventoryState::default();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
         let buy = levels.buy_items(1, 0, &items, &bag, &mut rng);
-        assert_eq!(buy.len(), 10);
-        assert_eq!(buy.iter().collect::<std::collections::HashSet<_>>().len(), 10);
-        assert!(buy.iter().all(|id| data.item(*id).is_some_and(|item| matches!(item.category, 1..=4) && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427))));
+        assert_eq!(buy.len(), 11);
+        assert_eq!(buy.iter().collect::<std::collections::HashSet<_>>().len(), 11);
+        assert!(buy[..10].iter().all(|id| data.item(*id).is_some_and(|item| item.category == 1)));
+        assert!(data.item(buy[10]).is_some_and(is_buy_equipment));
 
         let stock_filters = HockShopLevels::parse(
             "HL_D\nBuy $1&\nPropNum $10&\n\

@@ -830,9 +830,10 @@ first successful chance. A complete miss retries the slot; a chance that
 truncates to zero or less does not draw from the RNG. If a category runs
 short of eligible items, its unfilled slots do not become offers from
 another category. The host does not reproduce the retail global RNG state.
-The supply pass draws from the full item table in database order and can
-run out of attempts before filling its quota. Retail checks the cap after
-accepting a supply, so even a zero supply quota can produce one.
+The supply and equipment passes draw from the full item table in database
+order and can run out of attempts before filling their quotas. Retail checks
+the cap after accepting a row, so a zero quota can still yield one item in
+either pass.
 Buy keeps sold slots in the selected strategy's stock until a restock.
 If all unsold offers fit, they appear in stock order; otherwise it draws
 from the original slots, retrying sold or already selected slots.
