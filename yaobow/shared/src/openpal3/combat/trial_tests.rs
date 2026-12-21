@@ -1229,7 +1229,7 @@ fn run_shipped_ordinary_world_encounter_trial(
         };
         let matrix = entity.transform().borrow().matrix().floats().to_owned();
         let yaw = matrix[0][2].atan2(matrix[2][2]).to_degrees();
-        let expected = super::super::arena::rest_yaw_for_opening(slot, opening);
+        let expected = super::super::arena::spawn_yaw(slot, opening);
         let delta = (yaw - expected + 180.).rem_euclid(360.) - 180.;
         assert!(delta.abs() < 0.01, "{game_name} slot {slot} opening {opening:?}: {yaw} vs {expected}");
     }

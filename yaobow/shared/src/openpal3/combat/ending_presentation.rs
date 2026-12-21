@@ -12,7 +12,7 @@ use crate::openpal3::{
 
 use super::{
     actor_animation::ActorAnimation,
-    arena::{BattleArena, rest_yaw_for_opening},
+    arena::{BattleArena, rest_yaw},
     battle::BattleState,
     camera::{Ending, EndingCamera},
     ending_exp::ExpRowsStep,
@@ -321,7 +321,7 @@ impl SurvivorGroup {
                             battle,
                             slot,
                             entity.clone(),
-                            rest_yaw_for_opening(slot, battle.opening()),
+                            rest_yaw(slot),
                             held_guard,
                         )?);
                         *playback_id = role.playback_id();

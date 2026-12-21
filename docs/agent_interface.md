@@ -518,7 +518,10 @@ have their own sizing.
 PAL3A stat formulas, `AverageLv`, `FullRoleAtt`, `FullTeamAtt` and new-game
 resource filling now use its native role model. Hazard damage uses the shared
 path (the shipped PAL3A SCN archive contains no kind-28 hazards). PAL3A chests
-use native role/color outcomes and percentage EXP rewards. Its in-game tabs
+use native role/color outcomes and percentage EXP rewards. PAL3A loot IDs
+are stored as floats in SCN records, and ground pickups and small chests use
+the low byte of their packed NAV layer. Older saves with packed loot layers
+are normalized when the scene is restored. Its in-game tabs
 are Status, Inventory, Equipment, Magic (read-only), Formation, RWTS
 (read-only), and System; PAL3's Sword/Handbook toolbar entries are not
 PAL3A tabs. Formation now lets both titles select a leader and assign
@@ -855,9 +858,13 @@ no-ops/fallbacks, not missing implementations. The menu Formation panel now
 supports leader/slot editing in both titles; Magic remains browse-only.
 PAL3 F world interaction now checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
-approach; live mutable NAV connectivity and detours gate pickups, chests,
-switches and transports (`a37baa6c`). The shipped 璧山 `XA` pickup near the
-jump zone is outside eligibility, so F does not walk toward it or consume it.
+approach. Colored chests, switches and transports retain live mutable NAV
+route checks. Ordinary pickups and small loot containers instead use the
+native direct approach: a blocked step ends walking but continues the pickup
+or opening action. Requiring a walkable endpoint rejected M01/1 objects 15
+(`XA`) and 83 (`wz01.cvd`) beside blocked terrain. The shipped 璧山 `XA`
+pickup near the jump zone remains outside eligibility from that jump-zone
+position, so F does not walk toward it or consume it there.
 PAL3A Earth Pearl now permits M02 unless shipped `init.scs` global `g_story`
 (index 0 / SCE `-32768`) equals native `0x29b94`; M08/M10/M11/M18 remain
 excluded. Native lookups `0x496763`, `0x4969f3`, and `0x4972b9` all use that
@@ -1004,9 +1011,11 @@ Left+Up transferred from layer 0 to layer 1, and Right+Down returned
 after a fresh upper-layer reload. Both crossings landed at the projected
 NAV cell centers, with camera follow and no release drift or layer bounce.
 
-PAL3 and PAL3A share the preset orbit, 20-unit follow radius with gain 4.6,
-and eased field yaw on A/D. Their ordinary camera updates are `0x41c280`
-and `0x419a40`; town follow raises the anchor and clamps XZ inside the
+PAL3 and PAL3A share the preset orbit and 20-unit follow radius with gain 4.6.
+In both games' fields, holding A/D rotates continuously in Yaobow instead
+of using the originals' eased steps.
+The original camera updates are `0x41c280` and `0x419a40`, respectively;
+town follow raises the anchor and clamps XZ inside the
 scene bounds. Scripted camera commands in both games update the same
 orbit state as ordinary follow. `CameraFree` controls whether follow
 runs, and `CameraDefault` reselects the leader and enables follow.
@@ -1192,10 +1201,14 @@ poison notice on that route.
 strictly greater than `0.87`) outside 96 units. The nearest selected object
 also has to satisfy `distance² - model_radius² < 10000`: a model-less
 target is rejected at 100 units, while larger models extend that range by
-their native half-diagonal radius. The host also checks live map connectivity
-before an approach starts and follows walkable cells around obstacles; it
-does not start walking toward a disconnected object. The jump control is
-separate from this interaction selection.
+their native half-diagonal radius. PAL3 kind-24 pickups and kind-41 loot
+containers queue a direct walk toward the authored object position
+(`0x425f33`, `0x426ba0`, `0x42ee39`). A blocked step retires the walk and
+continues the action queue (`0x42f6de` through `0x42f793`), rather than
+cancelling the reward or requiring a path to the endpoint. The host retains
+collision checks during that walk and settles the reward once, after any
+container animation. Colored chests, switches and transports still use
+their route checks. The jump control is separate from interaction selection.
 
 Right-click a landing point from an authored jump zone to jump in PAL3 or
 PAL3A. Yaobow also accepts a fresh **Space** press in an authored zone as a
@@ -1361,8 +1374,9 @@ both release the script, with defeat returning false without Game Over.
 Party members entering combat
 at zero HP now retain a disabled, revivable actor and display the native dead
 pose instead of blocking battle preparation; revival restores their live idle.
-Ordinary surprise openings now face the caught side away from the attacker
-and preserve that yaw through melee, guard, casting and ending restoration.
+Ordinary surprise openings spawn the caught side facing away. This changes
+only the initial pose: melee returns, guard, casting, and formation or ending
+restoration use the actor's normal battle facing.
 
 Player HP-spell arithmetic now matches 756 original-dispatcher actions using
 nine shipped single/dual-element records, all five party source slots, three

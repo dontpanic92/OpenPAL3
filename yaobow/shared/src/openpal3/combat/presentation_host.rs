@@ -11,7 +11,7 @@ use super::{
     actor_animation::{ActorAnimation, ActorAnimationError},
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
     ai::EnemyAiProfile,
-    arena::{BattleArena, rest_yaw_for_opening},
+    arena::{BattleArena, rest_yaw},
     audio_playback::{AudioCue, victory_cleanup_cues},
     blink_travel::ActorBlinkTravel,
     camera::EntryCamera,
@@ -2685,7 +2685,7 @@ impl BattlePresentationHost {
             };
             self.lineup_moves[slot] = Some(LineupMove {
                 waypoint,
-                yaw: rest_yaw_for_opening(slot, self.commands.battle().opening()),
+                yaw: rest_yaw(slot),
                 travel: None,
             });
         }
@@ -3836,7 +3836,7 @@ impl BattlePresentationHost {
         self.commands.clear_victory_invulnerability();
         for slot in 0..5 {
             if let Some(entity) = self.arena.actor(slot) {
-                apply_heading(&mut entity.transform().borrow_mut(), rest_yaw_for_opening(slot, self.commands.battle().opening()));
+                apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(slot));
             }
         }
         self.victory_opacity = Some(restores);

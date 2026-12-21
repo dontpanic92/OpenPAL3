@@ -425,7 +425,7 @@ impl Mechanism {
         let layer = if node.node_type == 26 || floor_switch || floor_contact {
             node.nav_layer & 0xff
         } else {
-            node.nav_layer
+            Self::unpack_loot_layer(game, node.node_type, node.nav_layer)
         };
         let path = (node.node_type == 5)
             .then(|| Polyline::new(&node.path_waypoints))
@@ -594,7 +594,15 @@ impl Mechanism {
         })
     }
 
-    pub fn restore(&mut self, state: &MechanismState) {
+    fn unpack_loot_layer(game: GameType, kind: u16, layer: u16) -> u16 {
+        if game == GameType::PAL3A && matches!(kind, 24 | 41) {
+            layer & 0xff
+        } else {
+            layer
+        }
+    }
+
+    pub fn restore(&mut self, state: &MechanismState, game: GameType) {
         let initial_native = self.state.native.clone();
         let initial_platform = self.state.platform.clone();
         let initial_action = self.state.action.clone();
@@ -681,13 +689,17 @@ impl Mechanism {
         if self.pickup_claimed() {
             self.active = false;
         }
-        self.layer = self.state.layer.unwrap_or_else(|| {
-            if self.kind == 22 && self.mode != 0 {
-                u16::from(self.state.raised)
-            } else {
-                self.layer
-            }
-        });
+        self.layer = self
+            .state
+            .layer
+            .map(|layer| Self::unpack_loot_layer(game, self.kind, layer))
+            .unwrap_or_else(|| {
+                if self.kind == 22 && self.mode != 0 {
+                    u16::from(self.state.raised)
+                } else {
+                    self.layer
+                }
+            });
         self.state.layer = Some(self.layer);
         if let Some(SwitchInteraction {
             phase: SwitchPhase::Action { started },
@@ -1573,7 +1585,7 @@ mod tests {
         platform.activate(true);
         platform.update(0.5, 0.);
         let mut restored = mechanism(22);
-        restored.restore(&platform.saved_state());
+        restored.restore(&platform.saved_state(), GameType::PAL3);
         assert!(restored.update(0.5, 0.));
         assert!(!restored.update(1., 0.));
         assert!(restored.state.raised);
@@ -1585,7 +1597,7 @@ mod tests {
         switch.update(1., 1.);
         let mut restored = mechanism(23);
         restored.persistent_switch = false;
-        restored.restore(&switch.saved_state());
+        restored.restore(&switch.saved_state(), GameType::PAL3);
         assert_eq!(restored.state.switched, 1);
         assert!(!restored.pose_at_end());
     }
@@ -1688,7 +1700,7 @@ mod tests {
         rotating.activate(true);
         rotating.update(1., 0.);
         let mut restored = native_mechanism(7);
-        restored.restore(&rotating.saved_state());
+        restored.restore(&rotating.saved_state(), GameType::PAL3);
         restored.set_active(false);
         assert!(!restored.update(10., 0.));
         assert_eq!(restored.state.native.as_ref().unwrap().rotation, 210.);

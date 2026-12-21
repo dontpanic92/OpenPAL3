@@ -180,6 +180,70 @@ fn shipped_overlapping_melees_keep_a_surviving_enemy_visible_and_return_it_to_re
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH for shipped melee animations"]
+fn shipped_surprised_actor_returns_from_melee_facing_the_opponent() {
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    for (opening, source, target, expected_yaw) in [
+        (Opening::PartyReady, 5, 0, -135.),
+        (Opening::EnemiesReady, 0, 5, 45.),
+    ] {
+        let mut host = Box::new(live_admission_host(assets.clone(), source, 0));
+        let actors = std::array::from_fn(|slot| host.commands.battle().actor(slot).cloned());
+        host.commands = BattleCommands::new(BattleState::new(actors, opening, 1, 0));
+        host.commands.set_running(true);
+        for slot in 0..ACTOR_SLOTS {
+            let progress = if slot == source {
+                super::super::timeline::READY_THRESHOLD
+            } else {
+                0
+            };
+            host.commands
+                .battle_mut_for_test()
+                .timeline_mut()
+                .set_progress(slot, progress, 0, false);
+        }
+        let entity = host.arena.actor(source).unwrap();
+        apply_heading(
+            &mut entity.transform().borrow_mut(),
+            super::super::arena::spawn_yaw(source, opening),
+        );
+        host.queue_attack_command(source, target).unwrap();
+        let mut finished = false;
+        for _ in 0..600 {
+            let report = host.advance(1. / 60.).unwrap();
+            assert!(
+                host.blocked().is_none(),
+                "{opening:?}: {:?}",
+                host.blocked()
+            );
+            if report
+                .melees
+                .iter()
+                .any(|(slot, step)| *slot == source && step.finished)
+            {
+                finished = true;
+                break;
+            }
+            host.arena.scene.update(1. / 60.);
+        }
+        assert!(
+            finished && host.arena.actor_at_rest(source).unwrap(),
+            "{opening:?}"
+        );
+        let matrix = *entity.transform().borrow().matrix().floats();
+        let yaw = matrix[0][2].atan2(matrix[2][2]).to_degrees();
+        assert!((yaw - expected_yaw).abs() < 0.01, "{opening:?}: {yaw}");
+        host.arena.scene.unload();
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH for shipped melee animations"]
 fn shipped_ready_enemy_attacks_before_the_party_leaves_its_rest_position() {
     use super::super::{battle::AttackOutcome, timeline::READY_THRESHOLD};
 

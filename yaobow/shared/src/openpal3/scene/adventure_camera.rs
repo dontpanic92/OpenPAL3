@@ -260,8 +260,7 @@ impl AdventureCamera {
         position: Vec3,
         bounds: Option<(Vec3, Vec3)>,
         delta: f32,
-        turn: Option<f32>,
-        stick: f32,
+        yaw_input: f32,
         object_position: impl FnOnce(u16) -> Option<Vec3>,
     ) -> bool {
         if !self.following {
@@ -291,10 +290,7 @@ impl AdventureCamera {
         }
 
         if !self.town {
-            if let Some(turn) = turn {
-                self.yaw_remaining = turn;
-            }
-            self.pose.yaw += stick * delta * 1.5;
+            self.pose.yaw += yaw_input * delta * 1.5;
         }
         let turn_step = self.yaw_remaining * delta * 32.;
         if turn_step.abs() >= self.yaw_remaining.abs() {
@@ -471,16 +467,16 @@ mod tests {
         assert!(!camera.focus_role(Some(entity.clone())));
         assert_eq!(camera.pose().target.x, player.x);
 
-        camera.advance(player, None, 1., None, 0., |_| None);
+        camera.advance(player, None, 1., 0., |_| None);
         assert_eq!(camera.pose().target.x, initial.x);
         let moved = Vec3::new(140., 0., 0.);
         entity.transform().borrow_mut().set_position(&moved);
         camera.restore_pose(pose);
-        camera.advance(player, None, 1., None, 0., |_| None);
+        camera.advance(player, None, 1., 0., |_| None);
         assert_eq!(camera.pose().target.x, moved.x);
 
         camera.set_preset(player, 0);
-        camera.advance(player, None, 1., None, 0., |_| None);
+        camera.advance(player, None, 1., 0., |_| None);
         assert_eq!(camera.pose().target.x, player.x);
     }
 
@@ -638,7 +634,7 @@ mod tests {
                 }
             };
             let step = |camera: &mut AdventureCamera, object_position| {
-                camera.advance(player, bounds, case.dt, None, 0., |_| object_position);
+                camera.advance(player, bounds, case.dt, 0., |_| object_position);
             };
             camera.focus_point(Vec3::new(-120., 45., 80.));
             check(&camera);
@@ -682,10 +678,11 @@ mod tests {
         let origin = Vec3::new_zeros();
         let arrival = Vec3::new(100., 0., 0.);
         let mut follow = AdventureCamera::new(origin, false);
-        follow.advance(arrival, None, 1. / 60., Some(0.08), 0., |_| None);
+        follow.yaw_remaining = 0.08;
+        follow.advance(arrival, None, 1. / 60., 0., |_| None);
         assert!((follow.pose.target.x - 6.133333).abs() < 1e-5);
         assert!((follow.yaw_remaining - 0.03733333).abs() < 1e-6);
-        follow.advance(arrival, None, 1., None, 0., |_| None);
+        follow.advance(arrival, None, 1., 0., |_| None);
         assert_eq!(follow.pose.target.x, arrival.x);
         assert_eq!(follow.yaw_remaining, 0.);
     }
@@ -696,7 +693,7 @@ mod tests {
         let bounds = (Vec3::new(-300., 0., -400.), Vec3::new(300., 0., 500.));
         let mut follow = AdventureCamera::new(position, true);
         let yaw = follow.pose.yaw;
-        follow.advance(position, Some(bounds), 1. / 60., Some(0.08), 1., |_| None);
+        follow.advance(position, Some(bounds), 1. / 60., 1., |_| None);
         assert_eq!(
             (
                 follow.pose.target.x,
@@ -713,7 +710,6 @@ mod tests {
         let origin = Vec3::new_zeros();
         let scripted_eye = Vec3::new(-79.03, 1116.26, 1523.81);
         let mut camera = AdventureCamera::new(origin, false);
-        camera.advance(origin, None, 1. / 60., Some(0.08), 0., |_| None);
         let saved_pose = camera.pose();
 
         camera.set_following(false);
@@ -723,12 +719,13 @@ mod tests {
             -34.72_f32.to_radians(),
             1960.,
         );
-        assert!(!camera.advance(Vec3::new(900., 0., 0.), None, 1., Some(-0.08), 0., |_| None));
+        assert!(!camera.advance(Vec3::new(900., 0., 0.), None, 1., -1., |_| None));
         assert!(Vec3::sub(&camera.pose().eye(), &scripted_eye).norm() < 0.001);
         assert_eq!(camera.pose().distance, 1960.);
 
         camera.set_preset(origin, 2);
-        assert!(camera.advance(origin, None, 1. / 60., Some(-0.08), 0., |_| None));
+        camera.yaw_remaining = -0.08;
+        assert!(camera.advance(origin, None, 1. / 60., 0., |_| None));
         let pending_turn = camera.yaw_remaining;
         camera.restore_pose(saved_pose);
         assert_eq!(camera.yaw_remaining, pending_turn);
@@ -736,7 +733,7 @@ mod tests {
 
         camera.set_following(false);
         camera.restore_pose(saved_pose);
-        assert!(!camera.advance(origin, None, 1., None, 0., |_| None));
+        assert!(!camera.advance(origin, None, 1., 0., |_| None));
     }
 
     #[test]
@@ -811,7 +808,6 @@ mod tests {
                 anchor,
                 Some((vector("minimum"), vector("maximum"))),
                 float("dt"),
-                None,
                 0.,
                 |_| None,
             );

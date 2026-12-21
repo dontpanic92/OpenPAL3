@@ -10,7 +10,7 @@ use crate::openpal3::scene::{RoleAnimationRepeatMode, RoleController};
 use super::{
     actor_animation::ActorAnimation,
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
-    arena::rest_yaw_for_opening,
+    arena::rest_yaw,
     battle::{AttackReport, BattleState},
     commands::{ActionId, BattleCommands},
     melee_presentation::Phase,
@@ -227,7 +227,7 @@ impl GuardPresentation {
                             })?;
                             apply_heading(
                                 &mut self.entity.transform().borrow_mut(),
-                                rest_yaw_for_opening(self.source, commands.battle().opening()),
+                                rest_yaw(self.source),
                             );
                             *pose = Some(GuardPose { animation });
                             *initialized = true;

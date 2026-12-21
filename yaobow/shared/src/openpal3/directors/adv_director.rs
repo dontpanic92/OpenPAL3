@@ -2451,16 +2451,13 @@ impl AdventureDirectorProps {
                 scn.update_locked_camera(position, delta_sec);
             } else {
                 let input = self.input_engine.borrow();
-                let turn = if input.get_key_state(Key::A).pressed() {
-                    Some(0.08)
-                } else if input.get_key_state(Key::D).pressed() {
-                    Some(-0.08)
-                } else {
-                    None
-                };
                 let stick = input.get_axis_state(Axis::RightStickX).value();
                 let stick = if stick.abs() < 0.1 { 0. } else { stick };
-                scn.update_player_camera(position, delta_sec, turn, stick);
+                // Continuous A/D rotation intentionally replaces native PAL3/PAL3A
+                // per-press steps as part of modernizing the controls.
+                let keyboard = i8::from(input.get_key_state(Key::A).is_down())
+                    - i8::from(input.get_key_state(Key::D).is_down());
+                scn.update_player_camera(position, delta_sec, stick + f32::from(keyboard));
             }
         }
         let proc_id_opt = {

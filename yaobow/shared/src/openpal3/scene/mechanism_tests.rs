@@ -9216,6 +9216,147 @@ fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
 }
 
 #[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_loot_interacts_on_its_nav_layer_and_grants_catalog_items() {
+    use crate::{GameType::PAL3A, openpal3::comdef::IScnSceneComponent};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        PAL3A,
+    ));
+    let root = assets.load_scn("m12", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+
+    let mut save = PersistentState::new(PAL3A.app_name().into());
+    scene.snapshot_mechanisms(&mut save);
+    let initial = save.mechanism_states("m12", "1").unwrap();
+    for id in [16, 17] {
+        assert_eq!(initial[&id].layer, Some(0), "object {id}");
+    }
+
+    let mut old_states = initial.clone();
+    for id in [16, 17] {
+        old_states.get_mut(&id).unwrap().layer = Some(0x100);
+    }
+    save.set_mechanism_states("m12", "1", old_states);
+
+    let catalog = assets.stats_data();
+    for (id, start, items) in [
+        (16, Vec3::new(-1280.6392, 91.65468, 602.5266), &[6209][..]),
+        (17, Vec3::new(1515.3608, 91.65468, 602.5266), &[6115][..]),
+        (
+            21,
+            Vec3::new(159.36084, 91.65461, -1329.4734),
+            &[84018, 6204, 6233, 6355, 6207, 6116],
+        ),
+    ] {
+        scene.restore_mechanisms(&save);
+        let target = scene.get_root_object(id).unwrap();
+        let center = target.transform().borrow().position();
+        player
+            .transform()
+            .borrow_mut()
+            .set_position(&start)
+            .look_at(&center);
+        controller.sync_external_position(start);
+        assert_eq!(
+            scene.interact_world(0, &start, 0),
+            Some(None),
+            "object {id}"
+        );
+        for _ in 0..600 {
+            scene.update_mechanisms_with_rng(1. / 60., &mut || 0);
+            player.update(1. / 60.);
+            if !scene.mechanism_input_locked() {
+                break;
+            }
+        }
+        assert!(!scene.mechanism_input_locked(), "object {id}");
+        let rewards = scene.take_pickup_rewards();
+        assert_eq!(
+            rewards,
+            items.iter().map(|&item| (item, 0)).collect::<Vec<_>>(),
+            "object {id}",
+        );
+        for (item, _) in rewards {
+            assert!(save.grant_world_item(item, &catalog), "object {id}: {item}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_slot5_loot_settles_when_authored_target_is_off_walkable_terrain() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    let origin = scene.nav_origin(0).unwrap();
+    for (id, start, item) in [
+        (83, Vec3::new(586.2549, 121., -699.97205), 8101),
+        (15, Vec3::new(777.2549, 121., -251.97205), 83001),
+    ] {
+        let target = scene
+            .get_root_object(id)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position();
+        let cell = (
+            ((target.x - origin.x) / 12.) as i32,
+            ((target.z - origin.z) / 12.) as i32,
+        );
+        assert!(
+            scene.nav().get(0, cell.0, cell.1).unwrap().distance_to_border <= 1,
+            "{id}"
+        );
+        player.transform().borrow_mut().set_position(&start);
+        controller.sync_external_position(start);
+        assert_eq!(scene.interact_world(0, &start, 0), Some(None), "{id}");
+        for _ in 0..600 {
+            scene.update_mechanisms(1. / 60.);
+            player.update(1. / 60.);
+            if !scene.mechanism_input_locked() {
+                break;
+            }
+        }
+        assert!(!scene.mechanism_input_locked(), "{id}");
+        assert_eq!(scene.take_pickup_rewards(), [(item, 0)], "{id}");
+        assert!(!scene.get_root_object(id).unwrap().visible(), "{id}");
+        scene.update_mechanisms(1.);
+        assert!(scene.take_pickup_rewards().is_empty());
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_f_near_jump_zone_rejects_distant_xa_without_walking() {
     use crate::openpal3::comdef::IScnSceneComponent;
@@ -11872,8 +12013,8 @@ fn world_mechanism_f_uses_native_facing_cone_only_outside_96_units() {
 }
 
 #[test]
-fn world_mechanism_f_rejects_disconnected_map_and_walks_around_open_walls() {
-    for (opening, accepted) in [(true, true), (false, false)] {
+fn world_pickup_f_stops_at_walls_without_detouring_or_cancelling_the_reward() {
+    for opening in [true, false] {
         let mut pickup = node(24, 24, u16::MAX);
         pickup.position = Vec3::new(78., 10., 42.);
         pickup.ladder_nav_coord1.0 = 6201;
@@ -11912,11 +12053,8 @@ fn world_mechanism_f_rejects_disconnected_map_and_walks_around_open_walls() {
         scene.load_objects_for_test();
         let start = Vec3::new(18., 10., 42.);
         cache_player(&scene, start);
-        assert_eq!(
-            scene.interact_mechanism(0, &start),
-            accepted.then_some(None)
-        );
-        assert_eq!(scene.mechanism_input_locked(), accepted);
+        assert_eq!(scene.interact_mechanism(0, &start), Some(None));
+        assert!(scene.mechanism_input_locked());
         for _ in 0..180 {
             scene.update_mechanisms(1. / 60.);
             let position = scene
@@ -11925,27 +12063,14 @@ fn world_mechanism_f_rejects_disconnected_map_and_walks_around_open_walls() {
                 .transform()
                 .borrow()
                 .position();
-            if opening && (48. ..60.).contains(&position.x) {
-                assert!(position.z >= 66., "crossed a wall: {position:?}");
-            }
+            assert!(position.x < 48., "crossed a wall: {position:?}");
+            assert_eq!(position.z, start.z, "detoured around a wall");
             if !scene.mechanism_input_locked() {
                 break;
             }
         }
         assert!(!scene.mechanism_input_locked());
-        assert_eq!(
-            scene.take_pickup_rewards(),
-            if accepted { vec![(6201, 0)] } else { vec![] }
-        );
-        let position = scene
-            .get_role_entity(0)
-            .unwrap()
-            .transform()
-            .borrow()
-            .position();
-        if !accepted {
-            assert!(Vec3::sub(&position, &start).norm() < 0.001);
-        }
+        assert_eq!(scene.take_pickup_rewards(), [(6201, 0)]);
     }
 }
 
@@ -12325,7 +12450,7 @@ fn scripted_teapot_visibility_survives_save_and_scene_reload() {
 }
 
 #[test]
-fn ground_pickup_aborts_without_reward_when_navigation_approach_is_blocked() {
+fn ground_pickup_continues_its_action_when_navigation_approach_is_blocked() {
     let mut pickup = node(41, 41, u16::MAX);
     pickup.position = Vec3::new(99., 10., 0.);
     pickup.ladder_nav_coord1.0 = 6601;
@@ -12356,7 +12481,7 @@ fn ground_pickup_aborts_without_reward_when_navigation_approach_is_blocked() {
         Some(None)
     );
     scene.update_mechanisms(2.);
-    assert!(scene.take_pickup_rewards().is_empty());
+    assert_eq!(scene.take_pickup_rewards(), [(6601, 0)]);
     assert!(!scene.mechanism_input_locked());
     assert_eq!(
         scene
@@ -12368,7 +12493,9 @@ fn ground_pickup_aborts_without_reward_when_navigation_approach_is_blocked() {
             .x,
         0.
     );
-    assert!(scene.get_root_object(41).unwrap().visible());
+    assert!(!scene.get_root_object(41).unwrap().visible());
+    scene.update_mechanisms(1.);
+    assert!(scene.take_pickup_rewards().is_empty());
 }
 
 #[test]

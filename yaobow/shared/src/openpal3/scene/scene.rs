@@ -533,7 +533,7 @@ impl ScnScene {
                 self.apply_mechanism_pose(mechanism, mechanism.pose_at_end());
                 continue;
             } else if let Some(state) = saved.and_then(|s| s.get(&mechanism.id)) {
-                mechanism.restore(state);
+                mechanism.restore(state, self.asset_mgr.game());
                 restored_activity.push((mechanism.id, mechanism.active));
                 if let Some(pass_state) = mechanism.state.switch_pass_state {
                     restored_pass_states.push((mechanism.id, pass_state));
@@ -1394,7 +1394,15 @@ impl ScnScene {
             }
             let mechanism = &mut mechanisms[index];
             let target = self.mechanism_approach_target(mechanism, position);
-            let route = self.mechanism_route(layer, position, &target, mechanism.id);
+            // PAL3's pickup task walks directly and retires on a blocked step
+            // (42ee39/42f5b5), then continues the object's action queue.
+            let route = if self.asset_mgr.game() == crate::GameType::PAL3
+                && matches!(mechanism.kind, 24 | 41)
+            {
+                Some(Vec::new())
+            } else {
+                self.mechanism_route(layer, position, &target, mechanism.id)
+            };
             if route.is_none() {
                 continue;
             }
@@ -1651,6 +1659,9 @@ impl ScnScene {
             return mechanism.position;
         };
         let to = entity.transform().borrow().position();
+        if self.asset_mgr.game() == crate::GameType::PAL3 && matches!(mechanism.kind, 24 | 41) {
+            return Vec3::new(to.x, position.y, to.z);
+        }
         let radius = cvd_entity::model_bounds(&entity)
             .or_else(|| Self::mechanism_bounds(&entity))
             .map(|(min, max)| {
@@ -2163,13 +2174,13 @@ impl ScnScene {
                     .unwrap()
                     .route = route;
             }
-            PickupWalk::Blocked => {
+            PickupWalk::Blocked if self.asset_mgr.game() != crate::GameType::PAL3 => {
                 mechanism.pickup_mut().unwrap().interaction = None;
                 if let Some(controller) = RoleController::get_role_controller(player) {
                     controller.inner::<RoleController>().idle();
                 }
             }
-            PickupWalk::Arrived => {
+            PickupWalk::Arrived | PickupWalk::Blocked => {
                 if mechanism.kind == 41 {
                     mechanism.state.animation_time = Some(0.);
                     self.mechanism_sounds
@@ -2189,14 +2200,9 @@ impl ScnScene {
     fn claim_pickup(&self, mechanism: &mut Mechanism) {
         if mechanism.claim_pickup() {
             if let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id) {
-                self.pickup_rewards.borrow_mut().push((
-                    node.ladder_nav_coord1.0,
-                    if mechanism.kind == 24 && !matches!(node.ladder_nav_coord1.1, 0 | 1) {
-                        node.ladder_nav_coord1.1
-                    } else {
-                        node.ladder_nav_coord2.0
-                    },
-                ));
+                self.pickup_rewards
+                    .borrow_mut()
+                    .push(node.pickup_reward(self.asset_mgr.game()));
             }
         }
     }
@@ -2340,7 +2346,7 @@ impl ScnScene {
                             self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)
                         {
                             self.pickup_rewards.borrow_mut().extend(
-                                node.chest_items()
+                                node.chest_items(self.asset_mgr.game())
                                     .into_iter()
                                     .filter(|&id| id != 0)
                                     .map(|id| (id, 0)),
@@ -3014,7 +3020,7 @@ impl ScnScene {
 
     pub(crate) fn update_locked_camera(&self, position: Vec3, delta_sec: f32) {
         if !self.treasure_mouse_active() {
-            self.update_player_camera(position, delta_sec, None, 0.);
+            self.update_player_camera(position, delta_sec, 0.);
         }
     }
 
@@ -3041,13 +3047,7 @@ impl ScnScene {
         false
     }
 
-    pub(crate) fn update_player_camera(
-        &self,
-        position: Vec3,
-        delta_sec: f32,
-        turn: Option<f32>,
-        stick: f32,
-    ) {
+    pub(crate) fn update_player_camera(&self, position: Vec3, delta_sec: f32, yaw_input: f32) {
         self.initialize_player_camera(position);
         let bounds = self
             .nav
@@ -3056,7 +3056,7 @@ impl ScnScene {
             .first()
             .map(|map| (map.min_coord, map.max_coord));
         if let Some(follow) = self.adventure_camera.borrow_mut().as_mut()
-            && follow.advance(position, bounds, delta_sec, turn, stick, |id| {
+            && follow.advance(position, bounds, delta_sec, yaw_input, |id| {
                 if let Some(entity) = self.get_root_object(i32::from(id)) {
                     return Some(entity.transform().borrow().position());
                 }

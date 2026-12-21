@@ -186,7 +186,26 @@ impl ScnNode {
         }
     }
 
-    pub(crate) fn chest_items(&self) -> [i32; 6] {
+    fn loot_value(game: GameType, raw: i32) -> i32 {
+        // PAL3A stores loot parameters as floats in the same slots PAL3 uses for integers.
+        if game == GameType::PAL3A {
+            f32::from_bits(raw as u32) as i32
+        } else {
+            raw
+        }
+    }
+
+    pub(crate) fn pickup_reward(&self, game: GameType) -> (i32, i32) {
+        let variant = Self::loot_value(game, self.ladder_nav_coord1.1);
+        let money = if self.node_type == 24 && !matches!(variant, 0 | 1) {
+            variant
+        } else {
+            Self::loot_value(game, self.ladder_nav_coord2.0)
+        };
+        (Self::loot_value(game, self.ladder_nav_coord1.0), money)
+    }
+
+    pub(crate) fn chest_items(&self, game: GameType) -> [i32; 6] {
         [
             self.ladder_nav_coord1.0,
             self.ladder_nav_coord1.1,
@@ -198,6 +217,7 @@ impl ScnNode {
                 .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
                 .unwrap_or(0),
         ]
+        .map(|raw| Self::loot_value(game, raw))
     }
 }
 

@@ -73,7 +73,7 @@ pub(super) fn rest_yaw(slot: usize) -> f32 {
     if slot < 5 { 45. } else { -135. }
 }
 
-pub(super) fn rest_yaw_for_opening(slot: usize, opening: Opening) -> f32 {
+pub(super) fn spawn_yaw(slot: usize, opening: Opening) -> f32 {
     let reversed = (slot < 5 && opening == Opening::EnemiesReady)
         || (slot >= 5 && opening == Opening::PartyReady);
     rest_yaw(slot) + if reversed { 180. } else { 0. }
@@ -449,7 +449,6 @@ pub struct BattleArena {
     pub scene: ComRc<IScene>,
     pub selection: ArenaSelection,
     pub rest_positions: [Option<Vec3>; ACTOR_SLOTS],
-    opening: Opening,
     game_type: crate::GameType,
     party_positions: [Vec3; 6],
     enemy_positions: [Vec3; 6],
@@ -474,7 +473,6 @@ impl BattleArena {
                 element: 0,
             },
             rest_positions: [None; ACTOR_SLOTS],
-            opening: Opening::Normal,
             game_type: crate::GameType::PAL3,
             party_positions: [Vec3::new(0., 0., 0.); 6],
             enemy_positions: [Vec3::new(0., 0., 0.); 6],
@@ -630,7 +628,6 @@ impl BattleArena {
             scene,
             selection,
             rest_positions,
-            opening: Opening::Normal,
             game_type: assets.game(),
             party_positions,
             enemy_positions,
@@ -778,7 +775,7 @@ impl BattleArena {
                 let transform = entity.transform();
                 let mut transform = transform.borrow_mut();
                 transform.clear_rotation().set_position(&pos);
-                apply_heading(&mut transform, rest_yaw_for_opening(slot, battle.opening()));
+                apply_heading(&mut transform, rest_yaw(slot));
             }
         }
         let mut hid_slot10 = false;
@@ -823,7 +820,7 @@ impl BattleArena {
                 let transform = entity.transform();
                 let mut transform = transform.borrow_mut();
                 transform.clear_rotation().set_position(&pos);
-                apply_heading(&mut transform, rest_yaw_for_opening(slot, battle.opening()));
+                apply_heading(&mut transform, rest_yaw(slot));
             }
         }
         if unhide_slot10
@@ -841,9 +838,9 @@ impl BattleArena {
         self.enemy_positions[5]
     }
 
-    /// Install an ordinary-entry role in its real resting loop and native pose.
+    /// Install a role without applying the encounter's initial surprise pose.
     pub fn add_actor(&mut self, slot: usize, entity: ComRc<IEntity>) -> Result<()> {
-        self.add_actor_with_opening(slot, entity, self.opening)
+        self.add_actor_with_opening(slot, entity, Opening::Normal)
     }
 
     pub(super) fn add_actor_with_opening(
@@ -852,7 +849,6 @@ impl BattleArena {
         entity: ComRc<IEntity>,
         opening: Opening,
     ) -> Result<()> {
-        self.opening = opening;
         let position = self
             .rest_positions
             .get(slot)
@@ -877,14 +873,14 @@ impl BattleArena {
             .animation_bounds(clip)
             .context("Missing battle rest collision bounds")?;
         contact_radius_for_game(self.game_type, slot, min, max)?;
-        // Native `0x509903..0x509950` adds 180 to the side caught from behind.
+        // Native `0x509903..0x509950` reverses the current yaw, not the saved rest yaw.
         role.set_auto_play_idle(false);
         role.set_active(true);
         role.play_anim(clip, RoleAnimationRepeatMode::Loop);
         let transform = entity.transform();
         let mut transform = transform.borrow_mut();
         transform.clear_rotation().set_position(&position);
-        apply_heading(&mut transform, rest_yaw_for_opening(slot, opening));
+        apply_heading(&mut transform, spawn_yaw(slot, opening));
         drop(transform);
         self.install_actor_shadow(slot, &entity, Some((min, max)));
         self.scene.add_entity(entity.clone());
@@ -1101,7 +1097,7 @@ impl BattleArena {
                 entity,
                 contact,
                 self.rest_positions[source].context("Missing source rest position")?,
-                rest_yaw_for_opening(source, commands.battle().opening()),
+                rest_yaw(source),
                 tasks,
             )
         })();
@@ -1671,17 +1667,43 @@ mod tests {
     }
 
     #[test]
-    fn reversed_opening_faces_the_caught_side_away_and_preserves_restoration() {
+    fn combined_action_restores_normal_facing_after_either_surprise_opening() {
+        use super::super::battle::{BattleState, PhysicalActor};
+        use crate::openpal3::states::stats::Resources;
+
         for (opening, party, enemy) in [
             (Opening::Normal, 45., -135.),
             (Opening::PartyReady, 45., 45.),
             (Opening::EnemiesReady, 225., -135.),
         ] {
-            for slot in 0..5 {
-                assert_eq!(rest_yaw_for_opening(slot, opening), party);
+            let mut arena = BattleArena::empty_for_test();
+            let mut actors = std::array::from_fn(|_| None);
+            for (slot, initial_yaw) in [(0, party), (5, enemy)] {
+                let entity = CoreEntity::create(format!("actor-{slot}"), true);
+                assert_eq!(spawn_yaw(slot, opening), initial_yaw);
+                apply_heading(&mut entity.transform().borrow_mut(), initial_yaw);
+                arena.actors[slot] = Some(entity);
+                arena.rest_positions[slot] = Some(Vec3::new(0., 0., 0.));
+                actors[slot] = Some(PhysicalActor::new(
+                    1,
+                    Default::default(),
+                    Resources {
+                        hp: 1,
+                        qi: 0,
+                        mp: 0,
+                    },
+                ));
             }
-            for slot in 5..ACTOR_SLOTS {
-                assert_eq!(rest_yaw_for_opening(slot, opening), enemy);
+            let battle = BattleState::new(actors, opening, 1, 0);
+            arena.restore_combined_action_layout(&battle, false);
+            for (slot, expected) in [(0, 45.), (5, -135.)] {
+                let entity = arena.actor(slot).unwrap();
+                let matrix = *entity.transform().borrow().matrix().floats();
+                let yaw = matrix[0][2].atan2(matrix[2][2]).to_degrees();
+                assert!(
+                    (yaw - expected).abs() < 0.01,
+                    "{opening:?} slot {slot}: {yaw}"
+                );
             }
         }
     }
