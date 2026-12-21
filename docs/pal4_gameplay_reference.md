@@ -14769,11 +14769,12 @@ gradual flag tests the converted integer (`0.75` is off, `1.75` is on).
 The ramp and bias values are read and stored even when gradual spin is off.
 The combat decoder now matches these reads without changing playback.
 
-There is an asymmetric storage boundary: start-X, start-Y and end-X
-are stored as f32 samples, but end-Y stays in x87 until its gradient
-write. Both gradients use the reciprocal of the stored sampled lifetime.
-The shared size sampler preserves these boundaries with wider
-arithmetic before f32 writes; it does not round end-Y prematurely.
+Start-X, start-Y and end-X are stored as f32 samples, while end-Y
+stays in x87 until its gradient write. The runtime control word
+still rounds every operation to 24 significand bits, including the
+reciprocal of stored lifetime and the endpoint difference. Both
+original builds publish Y rate `0x3f662069` for the asymmetric
+biased-size fixture, versus `0x3f66206e` under the CRT control word.
 Combat carries sampled starts and stored per-axis rates into its
 existing rectangular-quad writer.
 
@@ -14828,7 +14829,10 @@ draws when gradual color is enabled and Total is off: start RGBA then
 end RGBA. Reader `0x6126af..0x612885` masks authored color and bias
 channels to low bytes, then multiplies by the f32 reciprocal of 255.
 The initializer stores every sample except final end-alpha before
-deriving f32 per-channel rates from sampled life. Update
+deriving per-channel rates from sampled life. Runtime precision still
+rounds that endpoint before computing the rate. Both original builds
+publish blue/alpha rates `0xbe946747`/`0xbf5cebf6` for the biased-color
+fixture, with all eight draws retained. Update
 `0x645292..0x6452d9` evaluates start plus stored rate times stored age;
 blue/alpha products also spill to f32 before the addition. Combat
 now preserves these paths instead of interpolating fixed endpoints.

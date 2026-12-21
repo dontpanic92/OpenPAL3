@@ -47,22 +47,13 @@ pub(crate) fn sample_particle_ramp<const N: usize>(
     life: f32,
     mut next_rand: impl FnMut() -> u32,
 ) -> ([f32; N], [f32; N]) {
-    let mut sample = |base: f32, bias: f32| {
-        next_rand() as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 - bias as f64
-            + base as f64
-    };
-    let start: [f32; N] = std::array::from_fn(|i| sample(start[i], start_bias[i]) as f32);
-    // Native retains only the final endpoint (size-Y or alpha) until its rate write.
-    let end: [f64; N] = std::array::from_fn(|i| {
-        let value = sample(end[i], end_bias[i]);
-        if i + 1 == N {
-            value
-        } else {
-            value as f32 as f64
-        }
-    });
-    let inverse_life = 1. / life as f64;
-    let rate = std::array::from_fn(|i| ((end[i] - start[i] as f64) * inverse_life) as f32);
+    // Unlike the scalar sampler, the native ramp adds the negative bias first.
+    let mut sample =
+        |base: f32, bias: f32| next_rand() as f32 * (bias - -bias) * (1.0 / 32767.) - bias + base;
+    let start: [f32; N] = std::array::from_fn(|i| sample(start[i], start_bias[i]));
+    let end: [f32; N] = std::array::from_fn(|i| sample(end[i], end_bias[i]));
+    let inverse_life = 1. / life;
+    let rate = std::array::from_fn(|i| (end[i] - start[i]) * inverse_life);
     (start, rate)
 }
 
@@ -1595,7 +1586,7 @@ mod tests {
         );
         assert_eq!(
             rate.map(f32::to_bits),
-            [0x3ef96d39, 0x3eb2220a, 0xbe946748, 0xbf5cebf5]
+            [0x3ef96d39, 0x3eb2220a, 0xbe946747, 0xbf5cebf6]
         );
         assert!(draws.next().is_none());
         let mut draws = [12345, 23456].into_iter();
@@ -1647,7 +1638,7 @@ mod tests {
                 [0.5, 0.9],
                 1.2345,
                 [12345, 23456, 3456, 5678],
-                [0x407b446a, 0x4104d5ba, 0xc05ace8c, 0x3f66206e],
+                [0x407b446a, 0x4104d5ba, 0xc05ace8c, 0x3f662069],
             ),
             (
                 [20., 60.],
