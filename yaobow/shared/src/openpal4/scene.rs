@@ -5249,42 +5249,79 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m10_overlapping_examine_callbacks_select_the_nearer_origin() {
         use super::super::platforms::tests::UnrenderedFactory;
-        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+        use crate::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::rendering::ComponentFactory;
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
-        let mut platform = Platform::new();
-        let input = CoreInputEngine::new(&mut platform);
-        let loader = AssetLoader::new(
-            Rc::new(UnrenderedFactory(false)),
-            Rc::new(SoftwareAudioEngine::new_headless(44100)),
-            input.clone(),
-            packfs::init_virtual_fs(&root, None),
-        );
-        let scene = Pal4Scene::load(&loader, input, "M10", "1", "1", None).unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/M10/1/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory(false));
+        let mut config = DffLoaderConfig::new(&crate::loaders::Pal4TextureResolver);
+        config.ignore_root_frame_translation = true;
+        let scene = Pal4Scene::new_empty();
         let legacy = CollisionWorldComponent::create();
         let legacy = legacy.inner::<CollisionWorldComponent>();
         let origins = ["mario001", "mario002"].map(|name| {
-            let entity = scene
-                .scene
-                .find_entity_by_tag_and_name(TAG_OBJECT, name)
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(_, entry)| entry.name.to_string().unwrap() == name)
                 .unwrap();
-            let object = object_component(&entity).unwrap();
-            let object = object.inner::<Pal4ObjectComponent>();
+            let path = format!(
+                "/{}{}.dff",
+                entry.folder.to_string().unwrap(),
+                entry.file_name.to_string().unwrap()
+            )
+            .replace('\\', "/");
+            let entity =
+                create_entity_from_dff_model(&factory, &vfs, path, name.into(), true, &config)
+                    .unwrap();
+            let scale = entry
+                .get_common_property(GobCommonProperties::Scale)
+                .and_then(GobProperty::value_f32)
+                .unwrap_or(1.);
+            entity
+                .transform()
+                .borrow_mut()
+                .scale_local(&Vec3::new(scale, scale, scale))
+                .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+                .set_position(&Vec3::from(entry.position));
+            entity.update_world_transform(&Transform::new());
+            let transform = *entity.world_transform().matrix();
+            add_test_gob(
+                &scene,
+                entity.clone(),
+                entry.clone(),
+                gob.header.object_types[index],
+                transform,
+            );
             assert!(radiance::components::collision::entity_world_xz_aabb(&entity).is_some());
             legacy.attach_proximity_trigger(
                 &entity,
                 0,
-                object.research_function(),
-                object.trigger_distance(),
+                entry.research_function.to_string().unwrap(),
+                entry.trigger_distance,
             );
             entity.world_transform().position()
         });
-        for (t, expected) in [(0.4, "func7006"), (0.503, "func7005")] {
-            let position = Vec3::lerp(&origins[0], &origins[1], t);
+        let overlap = Vec3::new(187.1315, 17.731007, -1002.5602);
+        for (origin, expected) in origins.iter().zip([37.929203, 37.476669]) {
+            let distance = gob_interaction_distance(origin.x - overlap.x, origin.z - overlap.z);
+            assert!((distance - expected).abs() < 0.001, "distance {distance}");
+        }
+        let nearer_first = Vec3::lerp(&origins[0], &origins[1], 0.4);
+        for (position, expected) in [(nearer_first, "func7006"), (overlap, "func7005")] {
             assert!(origins.iter().all(|origin| {
                 (origin.x - position.x).hypot(origin.z - position.z) < 60.
             }));
@@ -5293,7 +5330,6 @@ mod tests {
                 Some(SceneInteraction::Script(name)) if name == expected
             ));
         }
-        let overlap = Vec3::lerp(&origins[0], &origins[1], 0.503);
         let old_winner = legacy.nearest_proximity_trigger(&overlap).unwrap();
         assert_eq!(
             old_winner.inner::<TriggerVolumeComponent>().tag(),

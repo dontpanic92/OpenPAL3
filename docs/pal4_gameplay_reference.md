@@ -3918,9 +3918,10 @@ and node two at `(40, 39)`. In M10/1, the 60-unit radii of `mario001`
 (`func7006`) and `mario002` (`func7005`) overlap; the selected callback changes
 across the midpoint. At `(187.1315, 17.731007, -1002.5602)` with height
 tolerance 30, the retail distance/height predicate accepts both and returns
-37.929203 and 37.476669 respectively, so `mario002` wins. The regression
-loads both shipped meshes and shows the old XZ mesh-bound selector instead
-picks `mario001` at that same stance. Q01/Q01Y's `func1012` and
+37.929203 and 37.476669 respectively, so `mario002` wins. The headless
+regression loads the two shipped GOB records and meshes without staging
+the whole scene, checks both distances, and shows the old XZ mesh-bound
+selector instead picks `mario001` at that same stance. Q01/Q01Y's `func1012` and
 `func1013` ladder handlers retain their existing mesh-extent admission so
 the approach at the other end of the climb does not depend on anchor distance.
 Live F input selected `func7005` in the M10 overlap and still started
