@@ -14252,6 +14252,47 @@ kept 48 visible leaves and 366 tied candidates but admitted 87 atomics
 instead of 51. The new view admitted two more `H_008` placements
 and all 16 atomics of `effect095` instead of three. Both dumps agreed.
 
+The original far plane belongs to a **camera**, not to an arena or a
+global setting. Both dumps initialize the default clips to `5/45000`
+at `0x0040847b` and forward them to the new camera's setters
+(`0x005e83be`, `0x005e83cb`). Field arena entry reselects the existing
+`MainCamera` (`0x00518654` → `0x005ea800`) and resets its pose, not its
+projection clips. When `<block>_sky.dff` loads successfully, the world
+loader stores its clump at arena `+0x84` (`0x006601ca`) and computes a
+combined sphere at `+0x94` (`0x006601f3` → `0x006615b0`). The arena-load
+continuation (`0x005193b9`) skips the setter if the clump is absent;
+otherwise it passes twice the sphere radius at `+0xa0` to
+`0x005ea9a0`. That setter writes the far clip on the camera currently
+selected by the manager (`+0x30`), not on every camera. Neither the sky
+clump release (`0x00519dd0`) nor switching between existing cameras
+(`0x005eaa60`) restores the default. Camera-manager teardown
+(`0x005ea710`, called at `0x005b558a`) destroys those cameras; their
+replacements start with the defaults.
+
+A targeted original-code replay in each dump ran the boot stores,
+camera creation's clip-setter continuation, arena sky/no-sky branch,
+sky release branch, and named camera selection. After an injected radius
+of `2000`, the main camera retained `5/4000` after sky release and a
+no-sky load. The script camera still had `5/45000`; applying a second
+sky radius of `3000` while it was selected changed only that camera to
+`5/6000`. Returning to the main camera restored its existing `5/4000`,
+and its replacement started at `5/45000`. The replay used fixture
+camera/arena objects and stubbed the resource destructor and name
+comparison, not the clip setters.
+
+The supplied Q09Y world archive actually contains `Q09Y_sky.dff`. It
+has one atomic on an unscaled, translation-only frame, with an authored
+sphere radius of `5639.08837890625`. Using that stock radius at the
+arena branch wrote a far plane of `11278.1767578125` in both dumps.
+This is the override for the selected camera, not an observation of
+which clip planes were active in the retail renderer at shot `001`.
+The 51/87 queue comparison above still uses the fixture's `1/1500`.
+Yaobow creates a new `CoreScene` camera per field load (engine defaults
+`10/100000`) and loads the sky as geometry without a clip setter.
+Applying the stock sky radius directly to each new scene camera would
+miss the original carry and camera isolation, so no projection-clip
+change or native EFT sort eligibility change is made here.
+
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
 `T06`, leaves `EFFECT` empty, and sets `TARGET_EF=H_TM06.2` and
