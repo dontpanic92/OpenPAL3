@@ -4234,9 +4234,7 @@ fn check_actor_alpha(
             center: [4., 0., 0.],
             radius: 1.,
         };
-        for index in 0..2 {
-            component.set_distance_sorted_transparent_order(index, (0, 0), sphere);
-        }
+        component.set_deferred_atomic((0, 0), sphere);
         scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
         assert!(scratch.cutout.is_empty());
         assert!(scratch.transparent_ordered.is_empty());
@@ -4248,6 +4246,9 @@ fn check_actor_alpha(
         entity.update_world_transform(&Transform::new());
         scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
         assert_eq!(scratch.transparent_ordered.len(), 2);
+        assert_eq!(scratch.transparent_entry_count(), 1);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
 
         let bsp = BspVisibility::Split {
             axis: 0,
@@ -4280,9 +4281,9 @@ fn check_actor_alpha(
             .set_position(&Vec3::new(-0.75, 0., 0.));
         scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp));
         assert_eq!(scratch.transparent_ordered.len(), 2);
+        assert_eq!(scratch.transparent_entry_count(), 1);
 
-        component.set_transparent_order(0, (0, 0));
-        component.clear_transparent_order(1);
+        component.clear_deferred_atomic();
         entity
             .transform()
             .borrow_mut()

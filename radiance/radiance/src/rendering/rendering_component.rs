@@ -1,14 +1,8 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::math::BoundingSphere;
 
 use super::RenderObjectHandle;
-
-#[derive(Clone, Copy)]
-struct TransparentOrder {
-    key: (u8, u64),
-    local_sphere: Option<BoundingSphere>,
-}
 
 /// Per-entity collection of render objects, owned by an `IEntity` and
 /// consumed by the active rendering engine each frame.
@@ -26,7 +20,8 @@ struct TransparentOrder {
 ///   non-Vulkan backends and on the cfg path where vulkan isn't compiled.
 pub struct RenderingComponent {
     objects: Vec<RenderObjectHandle>,
-    transparent_order: RefCell<Vec<Option<TransparentOrder>>>,
+    transparent_order: RefCell<Vec<Option<(u8, u64)>>>,
+    deferred_atomic: Cell<Option<((u8, u64), BoundingSphere)>>,
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
@@ -38,6 +33,7 @@ impl RenderingComponent {
         RenderingComponent {
             objects: vec![],
             transparent_order: RefCell::new(vec![]),
+            deferred_atomic: Cell::new(None),
             #[cfg(vulkan)]
             vulkan_objects: vec![],
             #[cfg(vitagl)]
@@ -63,47 +59,34 @@ impl RenderingComponent {
 
     /// Places participating draws in the ordered effect pass, preserving their material.
     pub fn set_transparent_order(&self, index: usize, order: (u8, u64)) {
-        self.set_transparent_order_inner(index, order, None);
-    }
-
-    /// Culls and sorts this draw using the atomic sphere shared by its material subsets.
-    pub fn set_distance_sorted_transparent_order(
-        &self,
-        index: usize,
-        order: (u8, u64),
-        local_sphere: BoundingSphere,
-    ) {
-        self.set_transparent_order_inner(index, order, Some(local_sphere));
-    }
-
-    fn set_transparent_order_inner(
-        &self,
-        index: usize,
-        key: (u8, u64),
-        local_sphere: Option<BoundingSphere>,
-    ) {
         assert!(index < self.objects.len());
         let mut orders = self.transparent_order.borrow_mut();
         if index >= orders.len() {
             orders.resize(index + 1, None);
         }
-        orders[index] = Some(TransparentOrder { key, local_sphere });
+        orders[index] = Some(order);
+    }
+
+    /// Register all material subsets of this Clump atomic as one deferred entry.
+    pub fn set_deferred_atomic(&self, order: (u8, u64), sphere: BoundingSphere) {
+        self.deferred_atomic.set(Some((order, sphere)));
+    }
+
+    pub fn deferred_atomic(&self) -> Option<((u8, u64), BoundingSphere)> {
+        self.deferred_atomic.get()
+    }
+
+    pub fn clear_deferred_atomic(&self) {
+        self.deferred_atomic.set(None);
     }
 
     pub fn transparent_order(&self, index: usize) -> Option<(u8, u64)> {
-        self.transparent_order_and_sphere(index).map(|(key, _)| key)
-    }
-
-    pub fn transparent_order_and_sphere(
-        &self,
-        index: usize,
-    ) -> Option<((u8, u64), Option<BoundingSphere>)> {
-        self.transparent_order
-            .borrow()
-            .get(index)
-            .copied()
-            .flatten()
-            .map(|order| (order.key, order.local_sphere))
+        if index < self.objects.len()
+            && let Some((key, _)) = self.deferred_atomic()
+        {
+            return Some(key);
+        }
+        self.transparent_order.borrow().get(index).copied().flatten()
     }
 
     pub fn clear_transparent_order(&self, index: usize) {

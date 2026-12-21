@@ -6725,15 +6725,17 @@ fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
                             component.inner::<SkinnedMeshComponent>().model_sphere()
                         })
                 });
-            for index in 0..rendering.render_objects().len() {
-                let key = (WORLD_CLUMP_PASS, order);
-                if let Some(sphere) = sphere {
-                    rendering.set_distance_sorted_transparent_order(index, key, sphere);
-                } else {
+            let key = (WORLD_CLUMP_PASS, order);
+            if let Some(sphere) = sphere {
+                rendering.set_deferred_atomic(key, sphere);
+            } else {
+                rendering.clear_deferred_atomic();
+                for index in 0..rendering.render_objects().len() {
                     rendering.set_transparent_order(index, key);
                 }
             }
         } else {
+            rendering.clear_deferred_atomic();
             for index in 0..rendering.render_objects().len() {
                 rendering.clear_transparent_order(index);
             }
@@ -16452,14 +16454,12 @@ mod tests {
             entity: &ComRc<IEntity>,
             result: &mut Vec<radiance::math::BoundingSphere>,
         ) {
-            if let Some(rendering) = entity.get_rendering_component() {
-                for index in 0..rendering.render_objects().len() {
-                    if let Some(((pass, _), sphere)) = rendering.transparent_order_and_sphere(index)
-                    {
-                        assert_eq!(pass, WORLD_CLUMP_PASS);
-                        result.push(sphere.expect("ordered Clump should use atomic culling"));
-                    }
-                }
+            if let Some(((pass, _), sphere)) = entity
+                .get_rendering_component()
+                .and_then(|rendering| rendering.deferred_atomic())
+            {
+                assert_eq!(pass, WORLD_CLUMP_PASS);
+                result.push(sphere);
             }
             for child in entity.children() {
                 ordered_spheres(&child, result);
@@ -16506,7 +16506,7 @@ mod tests {
             player.update(dt);
             let mut spheres = Vec::new();
             ordered_spheres(&entity, &mut spheres);
-            assert!(!spheres.is_empty());
+            assert_eq!(spheres.len(), 1);
             for sphere in spheres {
                 assert_eq!(
                     sphere.center.map(f32::to_bits),
@@ -16777,9 +16777,8 @@ mod tests {
         fn mesh_order(entity: &ComRc<IEntity>) -> Option<(u8, u64)> {
             entity
                 .get_rendering_component()
-                .and_then(|c| c.transparent_order_and_sphere(0))
+                .and_then(|c| c.deferred_atomic())
                 .map(|(key, sphere)| {
-                    let sphere = sphere.unwrap();
                     assert_eq!(sphere.center.map(f32::to_bits), [0, 0xb6800000, 0xb61c0000]);
                     assert!(sphere.radius > 0.0);
                     assert_eq!(key.0, WORLD_CLUMP_PASS);

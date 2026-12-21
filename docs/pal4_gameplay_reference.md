@@ -13887,8 +13887,10 @@ redundant-Show case. The group drains the queue after
 Cylinder and before DynamicStrip (`0x00631866` → `0x00631a67`).
 Executing the drain in both dumps, with render callbacks intercepted,
 submitted squared distances 25, 9, then 4 and emptied the queue.
-Yaobow keeps loaded Clumps and their copies in that pass, using their
-DFF sphere centers and registration as a deterministic tie breaker.
+Yaobow keeps loaded Clumps and their copies in that pass. Each mesh
+atomic registers one entry with its DFF sphere; the renderer expands
+the entry into its material draws after sorting, preserving subset
+order. Registration remains the deterministic tie breaker.
 The native drain (`0x0065f3c0`) uses insertion sort through 16 entries
 and partitions larger queues before finishing with insertion sort.
 In both dumps, executing the sort and drain with draw callbacks replaced

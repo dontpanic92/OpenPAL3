@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use crosscom::ComRc;
 
@@ -47,6 +47,11 @@ struct TransparentDrawKey {
     distance_sq: f32,
     entity: usize,
     object: usize,
+}
+
+enum TransparentDraw {
+    Single(Rc<VulkanRenderObject>),
+    Atomic(Range<usize>),
 }
 
 impl TransparentDrawKey {
@@ -124,7 +129,8 @@ fn distance_sq([x, y, z]: [f32; 3], [eye_x, eye_y, eye_z]: [f32; 3]) -> f32 {
 pub(super) struct FrameScratch {
     pub(super) opaque: Vec<Rc<VulkanRenderObject>>,
     pub(super) cutout: Vec<Rc<VulkanRenderObject>>,
-    transparent: Vec<(TransparentDrawKey, Rc<VulkanRenderObject>)>,
+    transparent: Vec<(TransparentDrawKey, TransparentDraw)>,
+    deferred_atomic_draws: Vec<Rc<VulkanRenderObject>>,
     pub(super) transparent_ordered: Vec<Rc<VulkanRenderObject>>,
     pub(super) reflection_sun: Vec<Rc<VulkanRenderObject>>,
     reflection_candidates: Vec<CasterCandidate>,
@@ -138,11 +144,17 @@ pub(super) struct FrameScratch {
 }
 
 impl FrameScratch {
+    #[cfg(test)]
+    pub(super) fn transparent_entry_count(&self) -> usize {
+        self.transparent.len()
+    }
+
     pub(super) fn new() -> Self {
         Self {
             opaque: Vec::new(),
             cutout: Vec::new(),
             transparent: Vec::new(),
+            deferred_atomic_draws: Vec::new(),
             transparent_ordered: Vec::new(),
             reflection_sun: Vec::new(),
             reflection_candidates: Vec::new(),
@@ -160,6 +172,7 @@ impl FrameScratch {
         self.opaque.clear();
         self.cutout.clear();
         self.transparent.clear();
+        self.deferred_atomic_draws.clear();
         self.transparent_ordered.clear();
         self.reflection_sun.clear();
         self.reflection_candidates.clear();
@@ -236,6 +249,21 @@ impl FrameScratch {
                 };
             let shadow_instance =
                 PerInstanceUniformBuffer::_new(&shadow_mat).with_tree_wind(shadow_wind);
+            let deferred = rendering.deferred_atomic();
+            let first_atomic_draw = self.deferred_atomic_draws.len();
+            let atomic_sphere = deferred
+                .map(|(_, sphere)| sphere)
+                .filter(|sphere| sphere.radius.is_finite() && sphere.radius >= 0.0)
+                .map(|sphere| world_atomic_sphere(&world, sphere))
+                .filter(|sphere| {
+                    sphere.radius.is_finite() && sphere.center.iter().all(|v| v.is_finite())
+                });
+            let atomic_visible = atomic_sphere.map(|sphere| {
+                atomic_sphere_visible(sphere, &frustum)
+                    && bsp_view
+                        .as_ref()
+                        .is_none_or(|view| view.first_visible_tie(sphere).is_some())
+            });
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 if vro.material().key().depth == DepthMode::Skybox {
                     // Sky is a background, not a world-space occluder or caster.
@@ -268,29 +296,16 @@ impl FrameScratch {
                 } else {
                     0.0
                 };
-                let effect_order = rendering.transparent_order_and_sphere(ro_idx);
-                let atomic_sphere = effect_order
-                    .and_then(|(_, sphere)| sphere)
-                    .filter(|sphere| sphere.radius.is_finite() && sphere.radius >= 0.0)
-                    .map(|sphere| world_atomic_sphere(&world, sphere))
-                    .filter(|sphere| {
-                        sphere.radius.is_finite() && sphere.center.iter().all(|v| v.is_finite())
-                    });
                 let local_bounds = vro.local_aabb();
-                let world_aabb = if atomic_sphere.is_none() {
+                let world_aabb = if atomic_visible.is_none() {
                     local_bounds.map(|(min, max)| wind_bounds(&world, min, max, wind, grass_wind))
                 } else {
                     None
                 };
-                let visible = if let Some(sphere) = atomic_sphere {
-                    atomic_sphere_visible(sphere, &frustum)
-                        && bsp_view
-                            .as_ref()
-                            .is_none_or(|view| view.first_visible_tie(sphere).is_some())
-                } else {
+                let visible = atomic_visible.unwrap_or_else(|| {
                     world_aabb
                         .is_none_or(|(wmin, wmax)| crate::math::aabb_visible(wmin, wmax, &frustum))
-                };
+                });
                 if !visible {
                     culled_count += 1;
                 }
@@ -303,7 +318,14 @@ impl FrameScratch {
                     }
                     self.reflection_sun.push(vro.clone());
                 }
-                if let Some((order, sphere)) = effect_order {
+                if deferred.is_some() {
+                    if visible {
+                        self.visible_for_prepare.push((vro.clone(), instance));
+                        self.deferred_atomic_draws.push(vro.clone());
+                    }
+                    continue;
+                }
+                if let Some(order) = rendering.transparent_order(ro_idx) {
                     if visible {
                         self.visible_for_prepare.push((vro.clone(), instance));
                         self.transparent.push((
@@ -313,18 +335,12 @@ impl FrameScratch {
                                 render_last: true,
                                 after_water: false,
                                 order: Some(order),
-                                distance_sorted_effect: sphere.is_some(),
-                                distance_sq: sphere.map_or(0.0, |sphere| {
-                                    let center = atomic_sphere.map_or_else(
-                                        || world.transform_renderware_point(sphere.center),
-                                        |sphere| sphere.center,
-                                    );
-                                    distance_sq(center, camera_world)
-                                }),
+                                distance_sorted_effect: false,
+                                distance_sq: 0.0,
                                 entity: entity_idx,
                                 object: ro_idx,
                             },
-                            vro.clone(),
+                            TransparentDraw::Single(vro.clone()),
                         ));
                     }
                     continue;
@@ -412,10 +428,30 @@ impl FrameScratch {
                                 entity: entity_idx,
                                 object: ro_idx,
                             },
-                            vro.clone(),
+                            TransparentDraw::Single(vro.clone()),
                         ));
                     }
                 }
+            }
+            if let Some((order, sphere)) = deferred
+                && first_atomic_draw != self.deferred_atomic_draws.len()
+            {
+                let center = atomic_sphere.map_or_else(
+                    || world.transform_renderware_point(sphere.center),
+                    |sphere| sphere.center,
+                );
+                self.transparent.push((
+                    TransparentDrawKey {
+                        depth_writing: false,
+                        render_last: true,
+                        order: Some(order),
+                        distance_sorted_effect: true,
+                        distance_sq: distance_sq(center, camera_world),
+                        entity: entity_idx,
+                        object: 0,
+                    },
+                    TransparentDraw::Atomic(first_atomic_draw..self.deferred_atomic_draws.len()),
+                ));
             }
         }
         if let Some((water_y, true)) = self.primary_water {
@@ -436,10 +472,6 @@ impl FrameScratch {
         crate::perf::gauge("vulkan.render.culled_vros", culled_count);
         crate::perf::gauge("vulkan.render.opaque_draws", self.opaque.len() as u64);
         crate::perf::gauge("vulkan.render.cutout_draws", self.cutout.len() as u64);
-        crate::perf::gauge(
-            "vulkan.render.transparent_draws",
-            self.transparent.len() as u64,
-        );
         #[cfg(debug_assertions)]
         log::trace!(
             "frustum cull: drew {} / {} render objects ({} culled)",
@@ -455,8 +487,18 @@ impl FrameScratch {
         self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
 
         self.transparent.sort_by(|a, b| a.0.compare(&b.0));
-        self.transparent_ordered
-            .extend(self.transparent.iter().map(|(_, ro)| ro.clone()));
+        for (_, draw) in &self.transparent {
+            match draw {
+                TransparentDraw::Single(ro) => self.transparent_ordered.push(ro.clone()),
+                TransparentDraw::Atomic(range) => self
+                    .transparent_ordered
+                    .extend_from_slice(&self.deferred_atomic_draws[range.clone()]),
+            }
+        }
+        crate::perf::gauge(
+            "vulkan.render.transparent_draws",
+            self.transparent_ordered.len() as u64,
+        );
     }
 
     /// Build the per-cascade shadow-caster draw lists by culling the candidate
