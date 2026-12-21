@@ -4251,6 +4251,7 @@ fn check_actor_alpha(
 
         let bsp = BspVisibility::Split {
             axis: 0,
+            split: 0.,
             left_max: 0.,
             right_min: 0.,
             left: Box::new(BspVisibility::Leaf {

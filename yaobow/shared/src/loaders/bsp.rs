@@ -103,6 +103,7 @@ fn visibility_tree(sector: &Sector, min: [f32; 3], max: [f32; 3]) -> anyhow::Res
             right_min[axis] = plane.right_value;
             Ok(BspVisibility::Split {
                 axis,
+                split: plane.value,
                 left_max: plane.left_value,
                 right_min: plane.right_value,
                 left: Box::new(visibility_tree(&plane.left_child, min, left_max)?),
@@ -139,6 +140,19 @@ mod tests {
         let max = &world.bbox_max;
         let result =
             visibility_tree(&world.sector, [min.x, min.y, min.z], [max.x, max.y, max.z]).unwrap();
+        let BspVisibility::Split {
+            split,
+            left_max,
+            right_min,
+            ..
+        } = &result
+        else {
+            panic!("Q01 should have a split root");
+        };
+        assert_eq!(
+            (*split, *left_max, *right_min),
+            (-492.169_3, -96.373_05, -890.510_25)
+        );
         let mut boxes = Vec::new();
         leaves(&result, &mut boxes);
         assert_eq!(boxes.len(), 84);

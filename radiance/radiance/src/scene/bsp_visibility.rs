@@ -11,6 +11,7 @@ pub enum BspVisibility {
     },
     Split {
         axis: usize,
+        split: f32,
         left_max: f32,
         right_min: f32,
         left: Box<Self>,
@@ -21,6 +22,7 @@ pub enum BspVisibility {
 pub(crate) struct BspView<'a> {
     tree: &'a BspVisibility,
     frustum: &'a Frustum,
+    eye: [f32; 3],
     min: [f32; 3],
     max: [f32; 3],
 }
@@ -49,20 +51,28 @@ impl<'a> BspView<'a> {
         Self {
             tree,
             frustum,
+            eye: [world[0][3], world[1][3], world[2][3]],
             min,
             max,
         }
     }
 
-    pub(crate) fn admits(&self, sphere: BoundingSphere) -> bool {
-        self.admits_in(self.tree, sphere)
+    pub(crate) fn first_visible_tie(&self, sphere: BoundingSphere) -> Option<&'a BspVisibility> {
+        self.first_visible_tie_in(self.tree, sphere)
     }
 
-    fn admits_in(&self, node: &BspVisibility, sphere: BoundingSphere) -> bool {
+    fn first_visible_tie_in(
+        &self,
+        node: &'a BspVisibility,
+        sphere: BoundingSphere,
+    ) -> Option<&'a BspVisibility> {
         match node {
-            BspVisibility::Leaf { min, max } => aabb_visible(*min, *max, self.frustum),
+            BspVisibility::Leaf { min, max } => {
+                aabb_visible(*min, *max, self.frustum).then_some(node)
+            }
             BspVisibility::Split {
                 axis,
+                split,
                 left_max,
                 right_min,
                 left,
@@ -71,12 +81,27 @@ impl<'a> BspView<'a> {
                 let center = sphere.center[*axis];
                 let camera_visits_left = self.min[*axis] < *left_max;
                 let camera_visits_right = !camera_visits_left || self.max[*axis] > *right_min;
-                (camera_visits_left
-                    && center - sphere.radius < *left_max
-                    && self.admits_in(left, sphere))
-                    || (camera_visits_right
-                        && center + sphere.radius > *right_min
-                        && self.admits_in(right, sphere))
+                let left = (
+                    left,
+                    camera_visits_left && center - sphere.radius < *left_max,
+                );
+                let right = (
+                    right,
+                    camera_visits_right && center + sphere.radius > *right_min,
+                );
+                // Streamed worlds default to visiting the far side first.
+                let branches = if self.eye[*axis] > *split {
+                    [left, right]
+                } else {
+                    [right, left]
+                };
+                branches.into_iter().find_map(|(child, tied)| {
+                    if tied {
+                        self.first_visible_tie_in(child, sphere)
+                    } else {
+                        None
+                    }
+                })
             }
         }
     }
@@ -90,6 +115,7 @@ mod tests {
     fn sector_admission_requires_a_tie_to_a_visible_leaf() {
         let tree = BspVisibility::Split {
             axis: 0,
+            split: 0.0,
             left_max: 0.0,
             right_min: 0.0,
             left: Box::new(BspVisibility::Leaf {
@@ -107,6 +133,7 @@ mod tests {
         let view = BspView {
             tree: &tree,
             frustum: &frustum,
+            eye: [0.0; 3],
             min: [-2.0; 3],
             max: [0.0; 3],
         };
@@ -114,15 +141,60 @@ mod tests {
             center: [x, 0.0, 0.0],
             radius,
         };
-        assert!(view.admits(sphere(-1.0, 1.0)));
-        assert!(view.admits(sphere(0.5, 1.0)));
-        assert!(!view.admits(sphere(1.0, 1.0)));
-        assert!(!view.admits(sphere(0.0, 0.0)));
+        assert!(view.first_visible_tie(sphere(-1.0, 1.0)).is_some());
+        assert!(view.first_visible_tie(sphere(0.5, 1.0)).is_some());
+        assert!(view.first_visible_tie(sphere(1.0, 1.0)).is_none());
+        assert!(view.first_visible_tie(sphere(0.0, 0.0)).is_none());
 
         let view_reaching_right = BspView {
             max: [0.5; 3],
             ..view
         };
-        assert!(view_reaching_right.admits(sphere(1.0, 1.0)));
+        assert!(
+            view_reaching_right
+                .first_visible_tie(sphere(1.0, 1.0))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn first_tie_uses_streamed_far_side_order_and_actual_split() {
+        let leaf = |min, max| {
+            Box::new(BspVisibility::Leaf {
+                min: [min, -2.0, -2.0],
+                max: [max, 2.0, 2.0],
+            })
+        };
+        let tree = BspVisibility::Split {
+            axis: 0,
+            split: -0.5,
+            left_max: 1.0,
+            right_min: -1.0,
+            left: leaf(-3.0, 1.0),
+            right: leaf(-1.0, 3.0),
+        };
+        let BspVisibility::Split { left, right, .. } = &tree else {
+            unreachable!();
+        };
+        let frustum = Frustum {
+            planes: [[0.0, 0.0, 0.0, 1.0]; 6],
+        };
+        let sphere = BoundingSphere {
+            center: [0.0; 3],
+            radius: 0.25,
+        };
+        for (x, expected) in [(-0.75, right), (-0.5, right), (-0.25, left)] {
+            let view = BspView {
+                tree: &tree,
+                frustum: &frustum,
+                eye: [x, 0.0, 0.0],
+                min: [-3.0; 3],
+                max: [3.0; 3],
+            };
+            assert!(std::ptr::eq(
+                view.first_visible_tie(sphere).unwrap(),
+                expected.as_ref()
+            ));
+        }
     }
 }

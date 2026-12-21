@@ -13982,8 +13982,11 @@ BSP files use the overlap flag. Of their 363 plane nodes, 170 supply
 thresholds distinct from the split; `Q01/Q01` alone has 84 leaves.
 The loader still flattens the static render meshes. For the main PAL4
 field and combat BSPs it also keeps a separate lightweight split tree
-for deferred Clump admission. This leaves ordinary geometry culling
-and tie ordering unchanged.
+for deferred Clump admission. The lookup retains the authored split
+position independently from the overlap bounds and finds the first
+visible tied leaf in streamed mode-2 order. The renderer currently
+uses only whether a leaf was found; ordinary geometry culling and
+deferred draw order are unchanged.
 
 The camera tests the loose sector box at leaf `+0x48`, not the bounds
 stored in the atomic-sector stream. At world load (`0x006b7e81`),

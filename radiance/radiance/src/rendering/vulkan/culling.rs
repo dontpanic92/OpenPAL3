@@ -296,7 +296,9 @@ impl FrameScratch {
                 };
                 let visible = if let Some(sphere) = atomic_sphere {
                     atomic_sphere_visible(sphere, &frustum)
-                        && bsp_view.as_ref().is_none_or(|view| view.admits(sphere))
+                        && bsp_view
+                            .as_ref()
+                            .is_none_or(|view| view.first_visible_tie(sphere).is_some())
                 } else {
                     world_aabb
                         .is_none_or(|(wmin, wmax)| crate::math::aabb_visible(wmin, wmax, &frustum))
