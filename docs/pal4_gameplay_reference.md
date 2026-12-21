@@ -15254,21 +15254,30 @@ with the same hand clump passed to both. Executed probes in both
 local dumps matched the three prescription sources, the non-weapon
 skip, and the four hand routes.
 
-The owner stops both handles on hide (`0x52a011`, `0x52a01c`) or model
-teardown (`0x529f72`, `0x529f7d`). A subsequent show rebuilds them
+The battle owner destroys both handles on hide (`0x52a011`, `0x52a01c`)
+or model teardown (`0x529f72`, `0x529f7d`). A subsequent show rebuilds them
 (`0x529ffb`); redundant show does not. Alternate action models run the
 same equipment setup (`0x539356..0x539367`). Combat now resolves the
 prescription from the equipped item instance at battle entry, including
 reserves, and starts one particle registration per applicable live
 weapon model. Hook metadata is extracted before render-only exclusion
-of untextured helper geometry. Retired emitters freeze their last
-frame and age existing particles without emitting. A stock fixture
+of untextured helper geometry. Battle removal discards live particles
+and trails immediately, without entering the field retirement pass. A stock fixture
 forges actual weapons, checks the independent dual `WL05` emitters,
 zither and sword routes, a coexisting `DG` trail, hide/re-show,
 alternate-model recovery, and a reserve sword with the same base
-equipment ID but a different infusion. This does not establish
-inventory preview or overworld infusion propagation, nor live
-original rendering parity.
+equipment ID but a different infusion.
+
+The other hand-wrapper callers are on the field actor equipment path:
+`0x43e6a0` resolves the equipped instance (`0x4c40c0`) and passes both
+names to `0x442860`/`0x442b00`. Those functions register up to two
+handles on their own hand clump. Replacement and hand teardown use
+timed retirement (`0x442a1c`, `0x442cc9`, `0x442e04`, `0x442ea4`), not
+the battle destroy path. This establishes field attachment after
+that native setup is called; the scene/script activation conditions
+and Yaobow field equipment wiring are still open. These calls are not
+evidence of an inventory preview HEF owner. Live original rendering
+also remains unverified.
 
 ### Immediate field script EFT playback
 
@@ -15849,12 +15858,15 @@ operations substituted verified that repeated show/hide commands are
 no-ops, but hide followed immediately by show releases and rebuilds.
 Combat tracks real visibility transitions from animation events, so
 even a `wphide`/`wpshow` pair between two ribbon updates restarts the
-motion baseline. The former generation stops sampling immediately
-but its visible segments age in the HEF retirement pass; replacement
-or removal of the weapon model does not erase those world-space samples.
-A shipped dual-ribbon weapon regression covers the same-tick reset,
-tail retirement on hide and detach, and preservation on redundant
-`wpshow`.
+motion baseline. The battle helper `0x63a160` calls cleanup and
+destruction before erasing the active handle. Unlike `0x63a210`, it
+never queues the object for timed retirement. A controlled live-handle
+probe of both helpers in both dumps observed `clear, destroy, erase`
+for battle and `detach, queue(lifetime), erase` for field, with both
+paths invalidating the handle. Battle discards the old ribbon samples
+on hide or detach; the field ribbon/particle retirement pass is
+unchanged. A shipped dual-ribbon regression covers same-tick reset,
+immediate removal, and preservation on redundant `wpshow`.
 
 The manager draw entry calls the equipped-hook pass at `0x62f54e`
 before the ordinary and final EFT lists (`0x62f566`). The hook pass

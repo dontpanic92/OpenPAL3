@@ -6672,6 +6672,13 @@ mod tests {
                 .filter(|entity| in_pass(entity, pass))
                 .collect::<Vec<_>>()
         };
+        let removed = |scene: &ComRc<IScene>, effect: &ComRc<IEntity>| {
+            !effect.visible()
+                && !scene
+                    .root_entities()
+                    .iter()
+                    .any(|entity| entity.ptr_value() == effect.ptr_value())
+        };
         let step = |pres: &mut CombatPresentation, dt| {
             pres.eft_player
                 .sync_weapon_hef_particles(&pres.scene, &pres.loader);
@@ -6723,7 +6730,7 @@ mod tests {
         assert!(
             started[1..3]
                 .iter()
-                .all(|effect| in_pass(effect, HEF_RETIRED_PASS))
+                .all(|effect| removed(&pres.scene, effect))
         );
         assert!(in_pass(&started[3], HEF_ACTIVE_PASS));
         events.on_animation_event("wpshow");
@@ -6757,9 +6764,9 @@ mod tests {
             new.into_iter().next().unwrap()
         };
         let alt_sword = sword_replacement(&mut pres, "T01", Pal4ActorAnimationConfig::PauseOnHold);
-        assert!(in_pass(&started[0], HEF_RETIRED_PASS));
+        assert!(removed(&pres.scene, &started[0]));
         let base_sword = sword_replacement(&mut pres, "Z01", Pal4ActorAnimationConfig::Looping);
-        assert!(in_pass(&alt_sword, HEF_RETIRED_PASS));
+        assert!(removed(&pres.scene, &alt_sword));
 
         sim.phase = BattlePhase::AwaitingPlayerCommand(1);
         let swap = sim
@@ -6779,13 +6786,12 @@ mod tests {
                 && find_hef_particle_hook(weapon).is_some()
         }));
         step(&mut pres, 0.1);
-        assert!(in_pass(&base_sword, HEF_RETIRED_PASS));
+        assert!(removed(&pres.scene, &base_sword));
         assert_eq!(
             visible_active(&pres.scene).len(),
             4,
             "two blades, one zither, and one promoted sword"
         );
-        step(&mut pres, 30.0);
         assert!(roots(&pres.scene, HEF_RETIRED_PASS).is_empty());
         pres.eft_player.release_group();
         assert!(roots(&pres.scene, HEF_ACTIVE_PASS).is_empty());
@@ -6934,14 +6940,7 @@ mod tests {
             .publish_animation_before_scene(0.0);
         events.on_animation_event("wpshow");
         player.update(0.0);
-        assert_eq!(
-            trail_orders(true),
-            original_orders
-                .iter()
-                .map(|&(_, order)| (1, order))
-                .collect::<Vec<_>>(),
-            "same-tick hide/show draws only the retiring ribbons, not a bridge between poses"
-        );
+        assert_eq!(visible_trails(), 0, "same-tick hide/show drops history");
         actor
             .transform()
             .borrow_mut()
@@ -6959,13 +6958,12 @@ mod tests {
         assert_eq!(new_orders[1], (new_orders[0].0, new_orders[0].1 + 1));
         player.detach_weapon_hefs(&actor);
         player.update(0.0);
+        assert_eq!(visible_trails(), 0, "detach removes the ribbon immediately");
         assert!(
             new_orders
                 .iter()
-                .all(|&(_, order)| trail_orders(true).contains(&(1, order)))
+                .all(|order| !trail_orders(false).contains(order))
         );
-        player.update(1.0);
-        assert_eq!(visible_trails(), 0, "stationary history should expire");
 
         let trail_orders_before_effect = trail_orders(false);
         assert!(player.play(
@@ -8061,8 +8059,8 @@ mod tests {
             "base history did not transfer"
         );
         assert!(
-            visible_trail(&pres.scene, HEF_RETIRED_PASS),
-            "base history still drains"
+            !visible_trail(&pres.scene, HEF_RETIRED_PASS),
+            "base history is destroyed, not retired"
         );
         let initial = alt_tip.world_transform().position();
         move_model(&alternate);
@@ -8082,8 +8080,8 @@ mod tests {
             "alternate history did not transfer"
         );
         assert!(
-            visible_trail(&pres.scene, HEF_RETIRED_PASS),
-            "alternate history still drains"
+            !visible_trail(&pres.scene, HEF_RETIRED_PASS),
+            "alternate history is destroyed, not retired"
         );
         pres.play_actor_clip(0, "T01", Pal4ActorAnimationConfig::PauseOnHold);
         assert_eq!(

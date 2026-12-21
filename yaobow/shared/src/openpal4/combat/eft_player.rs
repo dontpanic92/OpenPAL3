@@ -1069,58 +1069,6 @@ struct FieldHefRibbon {
     retire_remaining: Option<f32>,
 }
 
-struct RetiredWeaponTrail {
-    entity: ComRc<IEntity>,
-    scene: ComRc<IScene>,
-    history: EftDynamicStripTrail,
-    capacity: usize,
-    color: [u8; 4],
-    life: f32,
-    remaining: f32,
-}
-
-impl ActiveWeaponTrail {
-    fn detach_tail(&mut self, entity: ComRc<IEntity>) -> RetiredWeaponTrail {
-        retire_hef_draw(&entity);
-        RetiredWeaponTrail {
-            entity,
-            scene: self.scene.clone(),
-            history: EftDynamicStripTrail {
-                samples: std::mem::take(&mut self.history.samples),
-                uv_inset: self.history.uv_inset,
-                ..EftDynamicStripTrail::default()
-            },
-            capacity: self.capacity,
-            color: self.color,
-            life: self.life,
-            remaining: self.life,
-        }
-    }
-
-    fn fork_visible_tail(&mut self) -> Option<RetiredWeaponTrail> {
-        if self.history.samples.len() < 2 {
-            return None;
-        }
-        let allocate = self.history.allocate_mesh.as_ref()?;
-        let (_, order) = self
-            .entity
-            .get_rendering_component()?
-            .transparent_order(0)?;
-        let rendering = allocate(self.capacity);
-        rendering.set_transparent_order(0, (HEF_RETIRED_PASS, order));
-        let tail = create_eft_quad_entity(&format!("weapon-tail-{order}"), rendering);
-        self.scene.add_entity(tail.clone());
-        Some(self.detach_tail(tail))
-    }
-}
-
-impl RetiredWeaponTrail {
-    fn remove(&self) {
-        self.entity.set_visible(false);
-        self.scene.remove_entity(&self.entity);
-    }
-}
-
 pub(super) const HEF_ACTIVE_PASS: u8 = 0;
 pub(super) const HEF_RETIRED_PASS: u8 = 1;
 
@@ -1235,7 +1183,6 @@ pub struct EftCombatPlayer {
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
     pub(super) live_amf_stop_tags: HashSet<String>,
     active_trails: Vec<ActiveWeaponTrail>,
-    retired_weapon_trails: Vec<RetiredWeaponTrail>,
     hef_particles: Vec<HefParticle>,
     weapon_hef_particles: Vec<WeaponHefParticle>,
     task_random_seed: u32,
@@ -1268,7 +1215,6 @@ impl Default for EftCombatPlayer {
             next_poll_order: 0,
             live_amf_stop_tags: HashSet::new(),
             active_trails: Vec::new(),
-            retired_weapon_trails: Vec::new(),
             hef_particles: Vec::new(),
             weapon_hef_particles: Vec::new(),
             task_random_seed: 1,
@@ -1822,7 +1768,7 @@ impl EftCombatPlayer {
                 continue;
             }
             if binding.started_revision.is_some() {
-                self.retire_hef_particles(&binding.tag);
+                self.remove_weapon_hef_particle(&binding.tag);
             }
             binding.started_revision = revision;
             if revision.is_some()
@@ -1944,32 +1890,36 @@ impl EftCombatPlayer {
         }
     }
 
+    // Battle hand handles use the immediate destroy path (0x63a160), not
+    // field HEF retirement (0x63a210).
+    fn remove_weapon_hef_particle(&mut self, tag: &str) {
+        self.hef_particles.retain(|particle| {
+            if particle.tag.as_deref() != Some(tag) {
+                return true;
+            }
+            particle.remove();
+            false
+        });
+    }
+
     pub(super) fn detach_weapon_hefs(&mut self, owner: &ComRc<IEntity>) {
         let mut weapons = std::mem::take(&mut self.weapon_hef_particles);
         weapons.retain(|binding| {
             if binding.owner.ptr_value() != owner.ptr_value() {
                 return true;
             }
-            self.retire_hef_particles(&binding.tag);
+            self.remove_weapon_hef_particle(&binding.tag);
             false
         });
         self.weapon_hef_particles = weapons;
-        let mut i = 0;
-        while i < self.active_trails.len() {
-            let trail = &self.active_trails[i];
+        self.active_trails.retain(|trail| {
             if trail.field.is_some() || trail.owner.ptr_value() != owner.ptr_value() {
-                i += 1;
-                continue;
+                return true;
             }
-            let mut trail = self.active_trails.remove(i);
-            if trail.history.samples.len() >= 2 {
-                let entity = trail.entity.clone();
-                self.retired_weapon_trails.push(trail.detach_tail(entity));
-            } else {
-                trail.entity.set_visible(false);
-                trail.scene.remove_entity(&trail.entity);
-            }
-        }
+            trail.entity.set_visible(false);
+            trail.scene.remove_entity(&trail.entity);
+            false
+        });
     }
 
     /// Returns `true` if at least one active instance has `tag`.
@@ -2064,9 +2014,6 @@ impl EftCombatPlayer {
 
     pub(in crate::openpal4) fn release_group(&mut self) {
         self.weapon_hef_particles.clear();
-        for tail in self.retired_weapon_trails.drain(..) {
-            tail.remove();
-        }
         for particle in self.hef_particles.drain(..) {
             particle.remove();
         }
@@ -3469,11 +3416,6 @@ impl EftCombatPlayer {
                 let visible = trail.field.is_some()
                     || (trail.owner.visible() && trail.blade.weapon.visible());
                 if visibility_change.is_some() || !visible {
-                    if trail.field.is_none()
-                        && let Some(tail) = trail.fork_visible_tail()
-                    {
-                        self.retired_weapon_trails.push(tail);
-                    }
                     trail.history.samples.clear();
                     trail.history.last_endpoints = None;
                 }
@@ -3499,24 +3441,6 @@ impl EftCombatPlayer {
             trail
                 .history
                 .grow_mesh(&trail.entity, &mut trail.capacity, false);
-            let [r, g, b, a] = trail.color;
-            update_strip_history_mesh(
-                &trail.entity,
-                &trail.history,
-                trail.capacity,
-                false,
-                trail.life,
-                u32::from_be_bytes([a, r, g, b]),
-            );
-            true
-        });
-        self.retired_weapon_trails.retain_mut(|trail| {
-            trail.history.age_samples(dt);
-            trail.remaining -= dt;
-            if trail.remaining <= 0.0 {
-                trail.remove();
-                return false;
-            }
             let [r, g, b, a] = trail.color;
             update_strip_history_mesh(
                 &trail.entity,
