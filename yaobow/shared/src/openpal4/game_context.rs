@@ -706,27 +706,9 @@ impl IPal4GameContextImpl for Pal4GameContext {
         };
         let mut camera = self.scene.camera_mut();
         let transform = camera.transform_mut();
-        let (rotated, horizontal) = if super::vm_context::camera_faces_target(transform, target) {
-            let offset = Vec3::sub(&transform.position(), &target);
-            let horizontal = offset.x.hypot(offset.z);
-            if !horizontal.is_finite() || horizontal <= radiance::math::Transform::EPS {
-                return;
-            }
-            let (sin, cos) = delta_degrees.to_radians().sin_cos();
-            let rotated = Vec3::new(
-                cos * offset.x + sin * offset.z,
-                offset.y,
-                -sin * offset.x + cos * offset.z,
-            );
-            transform
-                .set_position(&Vec3::add(&target, &rotated))
-                .look_at(&target);
-            (rotated, horizontal)
-        } else if let Some(rotated) =
-            super::vm_context::turn_rolled_camera_yaw(transform, target, delta_degrees)
-        {
-            (rotated, rotated.x.hypot(rotated.z))
-        } else {
+        let Some((rotated, horizontal)) =
+            super::vm_context::turn_target_camera_yaw(transform, target, delta_degrees)
+        else {
             return;
         };
         session.state_mut().set_camera_orbit(

@@ -6168,6 +6168,20 @@ In the M07 ladder replay the authored shot stayed fixed through traversal.
 The following mode-5 view restored at 161.00 degrees, matching the leader's
 161-degree frame instead of the uncorrected 225-degree preset.
 
+The registered `giPlayerSetLeader(int)` handler (`0x005d2b50`) changes leaders
+through `0x00440f40`. Reselecting the same slot exits early. A changed, loaded
+leader inherits the old leader's follow flag through `0x00441260`; the
+controller then binds `MainCamera` to that actor, seeks it, and applies the
+signed correction from the camera's **current** yaw (`0x0044103c`,
+`0x004239f4`–`0x00423a33`). Controlled calls verified both follow-flag values
+and that seek then target-anchored yaw preserve pitch, roll, and effective
+radius, with the actor target accessor and RenderWare rebuild stubbed.
+OpenPAL4 rebinds the unowned live view on this script command without
+reselecting a preset or writing the shortened live radius into the desired
+orbit. Active shots retain their displayed framing; the port does not yet
+model a separate background `MainCamera` during those shots. Scene restore,
+menu selection, and special controller rebinds are unchanged.
+
 Two new focused regressions exercise all six profile conversions, adjusted
 orbit JSON persistence, invalid input rejection and shared bridge state across
 controller replacement. All eleven PAL4 camera-related tests (including the

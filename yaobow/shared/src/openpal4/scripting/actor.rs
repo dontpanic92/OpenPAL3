@@ -11,7 +11,7 @@ use crate::openpal4::vm_context::Pal4VmContext;
 pub(super) fn player_set_leader(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, leader_id: i32);
 
-    vm.vm_context.set_leader(leader_id);
+    vm.vm_context.set_script_leader(leader_id);
 
     Pal4FunctionState::Completed
 }

@@ -780,6 +780,47 @@ impl Pal4VmContext {
         self.scene.borrow().set_active_leader(leader);
     }
 
+    pub(super) fn set_script_leader(&mut self, leader: i32) {
+        let old_leader = self.persistent_state().leader();
+        if !(0..super::states::persistent_state::PLAYER_COUNT as i32).contains(&leader) {
+            log::warn!("PAL4 giPlayerSetLeader: invalid player slot {leader}");
+            return;
+        }
+        if old_leader == leader as usize {
+            return;
+        }
+        let follow = self.persistent_state().camera_follows_player(old_leader);
+        self.set_leader(leader);
+        self.persistent_state_mut().set_camera_auto_seek(follow);
+
+        // Retail rebinds MainCamera, not the camera currently owned by a shot.
+        if self.camera_running() || self.object_camera_running() {
+            return;
+        }
+        self.seek_camera_to_leader();
+        let Some(scene) = self.scene_manager.scene() else {
+            return;
+        };
+        let player = self.scene.borrow().get_player(leader as usize);
+        let target = self.leader_pos();
+        let mut camera = scene.camera_mut();
+        let transform = camera.transform_mut();
+        let (yaw, _, _) = camera_ypr_deg(transform);
+        let correction =
+            camera_player_yaw_correction((yaw - 225.).to_radians(), &player.transform().borrow());
+        if correction == 0. {
+            return;
+        }
+        if let Some((offset, _)) = turn_target_camera_yaw(transform, target, correction.to_degrees())
+        {
+            let mut state = self.persistent_state_mut();
+            let [_, height, distance] = state.camera_orbit();
+            // Turning a shortened live boom must not shorten the requested orbit.
+            let rotation = offset.x.atan2(offset.z) - std::f32::consts::FRAC_PI_4;
+            state.set_camera_orbit(rotation.rem_euclid(std::f32::consts::TAU), height, distance);
+        }
+    }
+
     pub fn switch_leader_in_scene(&mut self, new_leader: usize) {
         if new_leader >= super::states::persistent_state::PLAYER_COUNT {
             return;
@@ -3210,7 +3251,7 @@ fn camera_player_yaw_correction(orbit_rotation: f32, player_frame: &Transform) -
     }
 
     // Retail inverts the player frame, normalizes its basis, then combines it
-    // with the preset's yaw-only matrix (no camera pitch or roll).
+    // with the camera's yaw-only matrix (no camera pitch or roll).
     let mut inverse = Mat44::new_identity();
     let [x, y, z] = inverse_rows;
     for (i, col) in [
@@ -3456,7 +3497,33 @@ pub(super) fn camera_faces_target(transform: &Transform, target: Vec3) -> bool {
     })
 }
 
-pub(super) fn turn_rolled_camera_yaw(
+pub(super) fn turn_target_camera_yaw(
+    transform: &mut Transform,
+    target: Vec3,
+    delta_degrees: f32,
+) -> Option<(Vec3, f32)> {
+    if !camera_faces_target(transform, target) {
+        return turn_rolled_camera_yaw(transform, target, delta_degrees)
+            .map(|offset| (offset, offset.x.hypot(offset.z)));
+    }
+    let offset = Vec3::sub(&transform.position(), &target);
+    let horizontal = offset.x.hypot(offset.z);
+    if !horizontal.is_finite() || horizontal <= Transform::EPS {
+        return None;
+    }
+    let (sin, cos) = delta_degrees.to_radians().sin_cos();
+    let rotated = Vec3::new(
+        cos * offset.x + sin * offset.z,
+        offset.y,
+        -sin * offset.x + cos * offset.z,
+    );
+    transform
+        .set_position(&Vec3::add(&target, &rotated))
+        .look_at(&target);
+    Some((rotated, horizontal))
+}
+
+fn turn_rolled_camera_yaw(
     transform: &mut Transform,
     target: Vec3,
     delta_degrees: f32,
@@ -4833,6 +4900,131 @@ mod tests {
                 assert!(correction < 0., "retail subtracts for an upward axis");
             }
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn camera_script_leader_rebinds_live_view_without_changing_shot_ownership() {
+        use super::*;
+        use crate::openpal4::{platforms::tests::UnrenderedFactory, scripting};
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
+            scene::DefaultSceneManager,
+        };
+
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let scene = Pal4Scene::new_empty();
+        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        manager.push_scene(scene.scene.clone());
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            manager,
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let bindings = scripting::create_context();
+        let name = "giPlayerSetLeader";
+        let bind = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap();
+        let old_target = Vec3::new(1., 2., 3.);
+        let target = Vec3::new(17., -23., 91.);
+        vm.vm_context
+            .scene
+            .borrow()
+            .get_player(1)
+            .transform()
+            .borrow_mut()
+            .set_position(&target)
+            .rotate_axis_angle_local(&Vec3::UP, 145_f32.to_radians());
+        vm.vm_context.set_leader(0);
+        let radius = 132.;
+        let (mut matrix, at) = camera_matrix_from_ypr(70., 25., 14., old_target);
+        let eye = Vec3::sub(&old_target, &Vec3::scalar_mul(radius, &at));
+        matrix[0][3] = eye.x;
+        matrix[1][3] = eye.y;
+        matrix[2][3] = eye.z;
+        let mut transform = Transform::new();
+        transform.set_matrix(matrix);
+        vm.vm_context.set_camera_transform(&transform);
+        {
+            let mut state = vm.vm_context.persistent_state_mut();
+            state.set_camera_auto_seek(true);
+            state.set_camera_target(Some(old_target));
+            state.set_camera_orbit((70_f32 - 225.).to_radians(), 100., 250.);
+        }
+        let revision = vm.vm_context.session.borrow().camera_pose_revision();
+
+        vm.stack_push(1_i32);
+        (bind.func)(name, &mut vm);
+        let ctx = &mut vm.vm_context;
+        let angles = ctx.camera_euler_deg();
+        assert!(Vec3::sub(&angles, &Vec3::new(25., 145., 14.)).norm() < 0.01);
+        assert!((Vec3::sub(&ctx.camera_position(), &target).norm() - radius).abs() < 0.01);
+        assert_eq!(ctx.session.borrow().camera_pose_revision(), revision);
+        {
+            let state = ctx.persistent_state();
+            assert_eq!(state.leader(), 1);
+            assert!(!state.camera_follows_player(0));
+            assert!(state.camera_follows_player(1));
+            assert!(Vec3::sub(&state.camera_target().unwrap(), &target).norm() < 0.001);
+            assert_eq!(state.camera_orbit()[1..], [100., 250.]);
+        }
+        let camera_matrix = |ctx: &Pal4VmContext| {
+            let transform = ctx.camera_transform().unwrap();
+            [0, 1, 2, 3].map(|row| transform.matrix()[row])
+        };
+        let before = camera_matrix(ctx);
+        ctx.set_player_pos(1, &old_target);
+        ctx.set_script_leader(1);
+        assert_eq!(camera_matrix(ctx), before);
+
+        ctx.persistent_state_mut().set_camera_auto_seek(false);
+        ctx.camera_run = Some(CameraRun {
+            waypoints: vec![],
+            segment_lengths: vec![],
+            total_length: 0.,
+            look_at: target,
+            elapsed: 0.5,
+            duration: 1.,
+            orbit: None,
+        });
+        ctx.set_script_leader(2);
+        assert_eq!(camera_matrix(ctx), before);
+        assert_eq!(ctx.camera_run.as_ref().unwrap().elapsed, 0.5);
+        {
+            let state = ctx.persistent_state();
+            assert_eq!(state.leader(), 2);
+            assert!(!state.camera_follows_player(2));
+            assert!(Vec3::sub(&state.camera_target().unwrap(), &target).norm() < 0.001);
+        }
+
+        transform
+            .set_position(&Vec3::new(target.x - 100., target.y + 40., target.z))
+            .look_at(&target);
+        ctx.set_camera_transform(&transform);
+        ctx.persistent_state_mut().set_camera_target(Some(target));
+        ctx.set_script_leader(1);
+        assert!((ctx.camera_euler_deg().y - 145.).abs() < 0.01);
+        assert!(!ctx.persistent_state().camera_follows_player(1));
     }
 
     #[test]
