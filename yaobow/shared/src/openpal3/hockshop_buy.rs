@@ -181,17 +181,15 @@ impl BuyDraft {
             Action::Exit => Some(TRANSITION_SOUND),
             // Retail gates Yes and No on the offer list, not the staged cart.
             Action::Checkout | Action::Clear if !self.offers.is_empty() => Some(TRANSITION_SOUND),
-            // With a one-unit cap, each admitted quantity change reaches an endpoint.
-            Action::Add if self.selected.is_some_and(|id| !self.staged(id)) => Some("wa004"),
-            Action::Subtract if self.selected.is_some_and(|id| self.staged(id)) => Some("wa004"),
+            // Admitted quantity actions request the endpoint cue even if the count is unchanged.
+            Action::Add | Action::Subtract if self.selected.is_some() => Some("wa004"),
             _ => None,
         }
     }
 
     pub(crate) fn keyboard_sound(&self, action: Action) -> Option<&'static str> {
         match action {
-            Action::Checkout => self.button_sound(action),
-            Action::Add | Action::Subtract if self.selected.is_some() => Some("wa004"),
+            Action::Checkout | Action::Add | Action::Subtract => self.button_sound(action),
             _ => None,
         }
     }
@@ -496,7 +494,6 @@ mod tests {
             assert_eq!(cues, [(Action::Checkout, Some("wa001")), (expected, Some("wa004"))]);
             assert_eq!(i32::from(draft.staged(1)), quantity);
             assert!(!draft.insufficient_funds);
-            assert_eq!(draft.button_sound(if quantity == 0 { Action::Subtract } else { Action::Add }), None);
         }
 
         assert_eq!(draft.keyboard_sound(Action::Subtract), Some("wa004"), "PageDown at zero still requests a cue");

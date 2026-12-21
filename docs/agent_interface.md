@@ -875,21 +875,22 @@ operating shop. A nonempty Yes records the attempted rows before checking
 funds. With insufficient funds, Yes stays in Buy without charging or
 granting items. The merchant's inline warning and animated page indicator
 do not block the cart controls or require acknowledgement. Selecting a row,
-changing quantity, or clearing the cart hides the warning. No and Space clear
+an admitted quantity action, or clearing the cart hides the warning. No and Space clear
 the draft without leaving Buy; Space is silent. Enter runs checkout before
 any same-frame cart shortcut. If Buy stays open, PageUp takes priority over
 PageDown, then Space. PageUp and PageDown add or subtract on the selected row
-and request `wa004` even at the one/zero limits; disabled mouse buttons stay
-silent. A later nonempty retry
+and request `wa004` even at the one/zero limits. A later nonempty retry
 replaces the sold marks, while an empty Yes does not. On return via
 checkout, Exit, or the host Escape shortcut, the last marked rows become
 unavailable, even after an unaffordable attempt. Exit never charges or
 grants items. Returning to the shop does not invoke opcode 103's continuation.
 Buy entry and Exit request `wa001` once. Yes and No request it when the offer
 list is nonempty, even if the cart is empty. Insufficient funds uses the same
-Yes cue after setting the notice, not a second error cue. Changing a Buy row's
-quantity between zero and one requests `wa004` once; disabled controls and the
-host's Escape shortcut remain silent. PAL3A's HockShop opcode is a no-op.
+Yes cue after setting the notice, not a second error cue. A captured quantity
+release or a held update after more than half a second requests `wa004`.
+An already-captured hold keeps repeating at the limit without changing the
+count. A disabled press, a release at the limit, an uncaptured drag-in, and
+the host's Escape shortcut remain silent. PAL3A's HockShop opcode is a no-op.
 DealIn (`经营`) toggles the inline operating settings at grades C, B, and A.
 Press `经营重点` to open the strategy list in retail order: `灵丹妙药`,
 `南北杂货`, `奇珍异宝`, `来者不拒`. Opening it hides the modifier choices.

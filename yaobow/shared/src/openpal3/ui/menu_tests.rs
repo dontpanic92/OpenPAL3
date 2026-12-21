@@ -1184,7 +1184,6 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
     assert_eq!(add, Some(Action::Add));
     assert_eq!(add.and_then(|action| draft.button_sound(action)), Some("wa004"));
     draft.apply(add.unwrap(), &mut state, &mut stock).unwrap();
-    assert_eq!(draft.button_sound(Action::Add), None, "no cue at the cap");
     assert_eq!(frame(&draft, 688., 150., true, true), None);
     assert_eq!(frame(&draft, 688., 150., false, false), None, "one unit is the cap");
     assert_eq!(frame(&draft, 345., 580., true, true), None);
@@ -1204,8 +1203,68 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
     assert_eq!(subtract.and_then(|action| draft.button_sound(action)), Some("wa004"));
     draft.apply(subtract.unwrap(), &mut state, &mut stock).unwrap();
     assert!(!draft.staged(1));
-    assert_eq!(draft.button_sound(Action::Subtract), None, "no cue at zero");
     assert_eq!(frame(&draft, 688., 90., false, false), None);
+}
+
+#[test]
+fn hockshop_buy_repeats_captured_quantity_controls_at_both_limits() {
+    use crate::openpal3::{
+        hockshop_buy::{Action, BuyDraft, Offer},
+        loaders::stats::test_data_with_items,
+        states::persistent_state::PersistentState,
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let data = test_data_with_items(&[ItemDefinition { id: 1, ..Default::default() }]);
+    let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 12 }]);
+    let mut state = PersistentState::new("pal3".to_owned());
+    let money = state.money();
+    let mut stock = [Some(1)];
+    let frame = |draft: &BuyDraft, x, y, press, down, dt| {
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.inner::<Pal3StatusRenderer>()
+            .render_hockshop_buy(&native.ui, draft, &data, money, dt)
+    };
+    for (y, other, action, staged) in [
+        (150., 90., Action::Add, true),
+        (90., 150., Action::Subtract, false),
+    ] {
+        assert_eq!(frame(&draft, 688., y, true, true, 0.), None);
+        assert_eq!(frame(&draft, 688., y, false, true, 0.5), None);
+        for dt in [0.03125, 0.] {
+            draft.insufficient_funds = true;
+            assert_eq!(frame(&draft, 688., y, false, true, dt), Some(action));
+            assert_eq!(draft.button_sound(action), Some("wa004"));
+            draft.apply(action, &mut state, &mut stock).unwrap();
+            assert_eq!(draft.staged(1), staged);
+            assert_eq!(draft.total(), Some(if staged { 12 } else { 0 }));
+            assert!(!draft.insufficient_funds);
+        }
+        assert_eq!(frame(&draft, 688., other, false, true, 1.), None);
+        assert_eq!(frame(&draft, 688., y, false, true, 0.), Some(action));
+        assert_eq!(frame(&draft, 430., y, false, true, 1.), None);
+        assert_eq!(frame(&draft, 688., y, false, true, 0.5), None);
+        assert_eq!(frame(&draft, 688., y, false, true, 0.03125), Some(action));
+        assert_eq!(frame(&draft, 688., y, false, false, 0.), None);
+        for x in [688., 430.] {
+            assert_eq!(frame(&draft, x, y, true, true, 0.), None);
+            assert_eq!(frame(&draft, 688., y, false, true, 1.), None);
+            assert_eq!(frame(&draft, 688., y, false, false, 0.), None);
+        }
+    }
+    // Losing the selected row cancels the hold even if that row comes back.
+    assert_eq!(frame(&draft, 688., 150., true, true, 0.), None);
+    draft.selected = None;
+    assert_eq!(frame(&draft, 688., 150., false, true, 1.), None);
+    draft.selected = Some(1);
+    assert_eq!(frame(&draft, 688., 150., false, true, 1.), None);
+    assert_eq!(frame(&draft, 688., 150., false, false, 0.), None);
+    assert_eq!(state.money(), money);
+    assert_eq!(stock, [Some(1)]);
 }
 
 #[test]

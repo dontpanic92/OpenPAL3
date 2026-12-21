@@ -22,6 +22,7 @@ const WARNING_PAGE: [f64; 4] = [709., 510., 733., 542.];
 pub(super) struct BuyWindow {
     first: usize,
     held: Option<(Action, Option<u32>)>,
+    quantity_held: f32,
     warning_page: usize,
     warning_elapsed: f32,
     art: HashMap<String, Option<ComRc<ISprite>>>,
@@ -31,6 +32,7 @@ impl BuyWindow {
     pub fn reset(&mut self) {
         self.first = 0;
         self.held = None;
+        self.quantity_held = 0.;
         self.warning_page = 0;
         self.warning_elapsed = 0.;
     }
@@ -96,6 +98,14 @@ impl BuyWindow {
                 [[676., y, 700., y + 40.], [676., y + 60., 700., y + 100.]]
             });
         let hits_quantity = quantity.is_some_and(|rects| rects.into_iter().any(|r| inside(p, r)));
+        if self.held.is_some_and(|(_, row)| {
+            row.is_some() && (row != draft.selected || quantity.is_none())
+        }) {
+            self.held = None;
+        }
+        if p.press || !p.down || !hits_quantity || self.held.is_none() {
+            self.quantity_held = 0.;
+        }
         let mut action = None;
         for (row, offer) in visible.enumerate() {
             let y = 79. + row as f64 * 23.;
@@ -155,6 +165,7 @@ impl BuyWindow {
         }
 
         let held = &mut self.held;
+        let quantity_held = &mut self.quantity_held;
         let mut button = |target, rect, prefix: &str, disabled: Option<&str>, label, enabled| {
             let row = if matches!(target, Action::Add | Action::Subtract) {
                 draft.selected
@@ -184,7 +195,19 @@ impl BuyWindow {
                 );
                 c.menu_text(rect[0] + 5., rect[1] + 4., label, enabled);
             }
-            (p.release && over && enabled && armed).then_some(target)
+            if !over || !armed {
+                return None;
+            }
+            if row.is_some() && p.down && !p.press {
+                if dt.is_finite() && dt > 0. {
+                    *quantity_held += dt;
+                }
+                // Retail repeats at the limit; only an enabled press starts host capture.
+                if *quantity_held > 0.5 {
+                    return Some(target);
+                }
+            }
+            (p.release && enabled).then_some(target)
         };
         if let (Some([upper, lower]), Some(id)) = (quantity, draft.selected) {
             let staged = draft.staged(id);
