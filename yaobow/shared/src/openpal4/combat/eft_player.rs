@@ -17465,6 +17465,104 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original Q09Y GOB, H_008.eft and hd2.dff; set PAL4_ASSET_ROOT"]
+    fn eft_stock_q09y_activates_clumps_with_capped_material_alpha() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::pal4::gob::{
+            GobCommonProperties, GobEffectProperty as Effect, GobProperty,
+        };
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/scenedata",
+                    mini_fs::LocalFs::new(&data.join("scenedata/scenedata")),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&data.join("effect/Effect")),
+                ),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let gob = loader.load_gob("Q09", "Q09Y").unwrap();
+        for entry in gob.entries.iter().filter(|entry| {
+            entry.active != 0
+                && entry
+                    .get_parameter(Effect::NAME)
+                    .and_then(GobProperty::value_string)
+                    == Some("H_008")
+        }) {
+            let name = entry.name.to_string().unwrap();
+            let owner = CoreEntity::create(name.clone(), true);
+            let scale = entry
+                .get_common_property(GobCommonProperties::Scale)
+                .and_then(GobProperty::value_f32)
+                .unwrap_or(1.0);
+            owner
+                .transform()
+                .borrow_mut()
+                .scale_local(&Vec3::new(scale, scale, scale))
+                .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+                .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+                .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+                .set_position(&Vec3::from(entry.position));
+            let int = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
+            assert!(player.play_gob_effect(
+                &name,
+                "H_008",
+                int(Effect::TIMES).unwrap(),
+                int(Effect::DISTANCE_CLIP).unwrap_or_default() != 0,
+                &owner,
+                &scene,
+                &loader,
+            ));
+        }
+
+        assert_eq!(player.active.len(), 60);
+        assert!(player.active.iter().all(|inst| {
+            inst.objects
+                .iter()
+                .filter_map(|obj| obj.entity.as_ref())
+                .all(|entity| !entity.visible())
+        }));
+        player.update(0.0);
+
+        fn count_deferred_atomics(entity: &ComRc<IEntity>) -> usize {
+            usize::from(
+                entity
+                    .get_rendering_component()
+                    .and_then(|rendering| rendering.deferred_atomic())
+                    .is_some(),
+            ) + entity
+                .children()
+                .iter()
+                .map(count_deferred_atomics)
+                .sum::<usize>()
+        }
+        for inst in &player.active {
+            let i = inst
+                .effect
+                .objects
+                .iter()
+                .position(|obj| obj.label == "mx")
+                .unwrap();
+            let entity = inst.objects[i].entity.as_ref().unwrap();
+            assert!(entity.visible());
+            assert!(
+                inst.objects[i]
+                    .clump_color
+                    .as_ref()
+                    .unwrap()
+                    .has_color(Some([255, 255, 255, 254]))
+            );
+            assert_eq!(count_deferred_atomics(entity), 16);
+        }
+    }
+
+    #[test]
     #[ignore = "requires original H_TM06.2.eft and SJ.dff; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_afterimages_use_independent_meshes_and_release_slots() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;

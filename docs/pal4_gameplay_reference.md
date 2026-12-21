@@ -14135,7 +14135,23 @@ camera begin, and scene draw entry on the shipped 227-leaf BSP agreed
 in both dumps: mode 2 stayed selected, and visible-leaf order matched
 far-side-first traversal with the fixture's broad frustum and three
 camera positions around the root split. The replay did not stream live
-scene Clumps or instantiate the 60 effects. The unpacked `105/T06.amd`
+scene Clumps or instantiate the 60 effects. A follow-up reconstruction
+ran the EFFECT8 activation and first native `mx` Show for those placements,
+using the GOB and Clump transforms. The shipped DFF and texture are
+fully opaque, but the original load continuation (`0x00609738..0x0060974d`)
+caps the authored alpha to 254 and calls the backing model setter before
+Show. Both dumps confirmed that this setter rewrites material alpha and
+the installer (`0x0065f0e0`) admits all 960 atomics to the field EFT
+deferred queue. Skipping the load color write as a control left all 960
+in the direct world pass instead. Both paths built 2,328 BSP ties. On
+the deferred path, marking the last root dirty with an unchanged matrix
+changed the tie, enqueue, and final draw order without changing distance
+keys. The new Yaobow stock regression checks the first Show's material
+alpha and deferred registration for the 60 placements. GOB-frame-bound
+effects still use Yaobow's fallback sort, not the native owner-order path,
+because the external ancestor's frame history is not fully tracked. Neither replay
+captures unrelated live scene objects, the retail camera, or subsequent
+one-shot expiry. The unpacked `105/T06.amd`
 cue names `H_TM06.1`, not `H_TM06.2`; the 23-atomic replay of `.2`
 is not evidence that that battle action starts `.2`.
 
