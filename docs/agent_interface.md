@@ -681,11 +681,17 @@ animation rate, including the wall painting in Q05/n02.
 0 or frame 1; other values leave both off. The flags persist independently
 across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
 resource (shipped as `frame.dds` in PAL3); PAL3A's archive lacks it, so its
-flag persists without drawing. Vulkan now captures the scene and applies the
-native 256×256 signed bump-map distortion before UI; non-Vulkan backends do not
-render this postprocess. Both originals seed the bump map once at graphics
+flag persists without drawing. Both originals capture the scene into a D3D9
+offscreen target and composite it back at display size later in the same frame.
+Their normal path samples a display-sized source; the legacy capture fallback
+uses the top 384 rows of a 512×512 surface. Vulkan renders directly into a
+sampleable scene image and composites it before ImGui. In Logical mode the
+composite also upscales the scene to the swapchain size. VitaGL does not render
+this postprocess or emulate the retail non-bump hardware fallback. Both originals
+seed the 256×256 signed bump map once at graphics
 initialization (`timeGetTime` → `srand`, PAL3 `0x4bf87a`, PAL3A `0x4af6a0`);
-each texel consumes two `rand()` calls and stores V then U as signed bytes.
+each texel consumes two `rand()` calls and stores the truncated average in
+the low byte (U) and the truncated difference in the high byte (V).
 The Vulkan implementation retains the process seed across effect toggles and
 swapchain recreation; its fullscreen shader consumes the native random sequence
 and applies `du` to U and `dv` to V with the native `0.01` matrix.

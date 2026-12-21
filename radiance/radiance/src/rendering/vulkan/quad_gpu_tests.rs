@@ -199,9 +199,9 @@ fn pal3_screen_gpu_matches_native_bump_seed_and_uv_order() {
     )
     .unwrap();
     let mut readback = Buffer::new_staging_dst(&allocator, 256 * 256 * 4).unwrap();
-    let mut previous: Option<Vec<u8>> = None;
+    let mut first_distorted: Option<Vec<u8>> = None;
     let mut differing = 0;
-    for seed in [0u32, 1, 0x12345678] {
+    for seed in [Some(0u32), None, Some(0), Some(1), Some(0x12345678)] {
         runner
             .run_commands_one_shot(|dev, cb| unsafe {
                 let clear = [
@@ -227,7 +227,7 @@ fn pal3_screen_gpu_matches_native_bump_seed_and_uv_order() {
                         .clear_values(&clear),
                     vk::SubpassContents::INLINE,
                 );
-                pass.record_scene_present(*cb, 0, Some(seed));
+                pass.record_scene_present(*cb, 0, seed);
                 dev.vk_device().cmd_end_render_pass(*cb);
                 dev.vk_device().cmd_pipeline_barrier(
                     *cb,
@@ -260,11 +260,25 @@ fn pal3_screen_gpu_matches_native_bump_seed_and_uv_order() {
             })
             .unwrap();
         let actual = readback.read_into_vec(256 * 256 * 4);
-        for y in (32..224).step_by(13) {
-            for x in (32..224).step_by(13) {
+        let Some(seed) = seed else {
+            assert_eq!(
+                actual, pixels,
+                "disabling distortion must restore the scene"
+            );
+            continue;
+        };
+        let coords = || {
+            [0, 1]
+                .into_iter()
+                .chain((32..224).step_by(13))
+                .chain([254, 255])
+        };
+        for y in coords() {
+            for x in coords() {
                 let (dx, dy) = native_screen_displacement(seed, x, y);
                 let index = (y * 256 + x) * 4;
                 for (channel, expected) in [(0, x as f32 + dx), (1, y as f32 + dy)] {
+                    let expected = expected.clamp(0., 255.);
                     let observed = actual[index + channel] as f32;
                     assert!(
                         (observed - expected).abs() <= 1.1,
@@ -274,14 +288,21 @@ fn pal3_screen_gpu_matches_native_bump_seed_and_uv_order() {
                 assert_eq!(&actual[index + 2..index + 4], &[0, 255]);
             }
         }
-        if let Some(previous) = &previous {
+        if let Some(first) = &first_distorted {
+            if seed == 0 {
+                assert_eq!(
+                    actual, *first,
+                    "re-enabling with the same seed changed the bump map"
+                );
+            }
             differing += (32..224)
                 .step_by(13)
                 .flat_map(|y| (32..224).step_by(13).map(move |x| (y * 256 + x) * 4))
-                .filter(|&index| actual[index..index + 2] != previous[index..index + 2])
+                .filter(|&index| actual[index..index + 2] != first[index..index + 2])
                 .count();
+        } else {
+            first_distorted = Some(actual);
         }
-        previous = Some(actual);
     }
     assert!(differing > 20);
     device.destroy_framebuffer(framebuffer);
@@ -301,8 +322,8 @@ fn native_screen_displacement(mut state: u32, x: usize, y: usize) -> (f32, f32) 
     let angle = ((x as f32 / 256. - 1.) + (y as f32 / 256. - 1.)) * 12.566370964;
     let a = first + angle.cos() * 48.;
     let b = second + angle.sin() * 48.;
-    let u = (a - b).trunc();
-    let v = ((a + b) * 0.5).trunc();
+    // The retail writes at +0 and +1 become U and V in little-endian V8U8.
+    let [u, v] = [((a + b) * 0.5) as i8, (a - b) as i8].map(f32::from);
     (u * 0.01 * 2., v * 0.01 * 2.)
 }
 

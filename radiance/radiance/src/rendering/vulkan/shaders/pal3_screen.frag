@@ -31,8 +31,8 @@ void main() {
     float angle = (float(pixel.x) / 256.0 - 1.0 + float(pixel.y) / 256.0 - 1.0) * 12.566370964;
     float a = first + cos(angle) * 48.0;
     float b = second + sin(angle) * 48.0;
-    // D3DFMT_V8U8 stores V first and U second; the fixed-function matrix is 0.01 * I.
-    vec2 bump = vec2(trunc(a - b), trunc((a + b) * 0.5)) / 128.0;
+    // Little-endian V8U8 reads the low byte as U and the high byte as V.
+    vec2 bump = vec2(trunc((a + b) * 0.5), trunc(a - b)) / 128.0;
     vec2 uv = clamp(vUv + bump * 0.01, vec2(0.0), vec2(1.0));
     outColor = vec4(texture(uScene, uv).rgb, 1.0);
 }
