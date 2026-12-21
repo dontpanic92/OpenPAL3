@@ -400,6 +400,7 @@ fn frame_attachment(parent: i32, index: usize) -> FrameAttachment {
 
 pub(crate) struct SkinnedMeshInfo {
     armature: ComRc<IArmatureComponent>,
+    keep_atomic: bool,
     v_weights: Vec<[f32; 4]>,
     v_bone_indices: Vec<[u8; 4]>,
     /// Inverse bind matrices are geometry-local: PAL5 models such as JYF
@@ -1357,6 +1358,7 @@ fn create_geometry(
 
         Some(SkinnedMeshInfo {
             armature: armature.unwrap(),
+            keep_atomic: use_eft_bin_mesh,
             v_weights: remapped_weights,
             v_bone_indices: remapped_indices,
             bond_poses,
@@ -1875,7 +1877,7 @@ pub(crate) fn create_geometry_internal(
     }
 
     let mut shared_tangents = None;
-    let r_geometries = material_to_indices
+    let r_geometries: Vec<_> = material_to_indices
         .into_iter()
         .map(|(_, v)| {
             // Per-material vertex layout: a material's shader expects a
@@ -1993,15 +1995,18 @@ pub(crate) fn create_geometry_internal(
                 })
                 .collect();
 
-            for mut r_geometry in r_geometries {
+            let attach_mesh = |mut geometries: Vec<_>| {
                 let child = CoreEntity::create(format!("{}_geom", entity.name()), true);
-                let (indices, weights) =
-                    compact_skin_geometry(&mut r_geometry, &bone_id, &skin_info.v_weights);
+                let (indices, weights) = if skin_info.keep_atomic {
+                    (bone_id.clone(), skin_info.v_weights.clone())
+                } else {
+                    compact_skin_geometry(&mut geometries[0], &bone_id, &skin_info.v_weights)
+                };
 
-                let mesh_component = SkinnedMeshComponent::new(
+                let mesh_component = SkinnedMeshComponent::new_atomic(
                     child.clone(),
                     component_factory.clone(),
-                    r_geometry,
+                    geometries,
                     skin_info.armature.clone(),
                     indices,
                     weights,
@@ -2014,6 +2019,15 @@ pub(crate) fn create_geometry_internal(
                 );
 
                 entity.attach(child);
+            };
+            if skin_info.keep_atomic {
+                if !r_geometries.is_empty() {
+                    attach_mesh(r_geometries);
+                }
+            } else {
+                for geometry in r_geometries {
+                    attach_mesh(vec![geometry]);
+                }
             }
         }
     }
@@ -3588,6 +3602,76 @@ mod lightmap_cache_key_tests {
                 assert_eq!(material.blend(), BlendMode::Additive);
                 assert_eq!(material.textures()[1].name(), "dual-uv-color");
             }
+        }
+    }
+
+    #[test]
+    fn eft_skin_keeps_material_subsets_on_one_atomic_entity() {
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let resolver = ConstResolver(one_by_one_png());
+        let vertices = vec![
+            Vec3f {
+                x: 0.,
+                y: 0.,
+                z: 0.
+            };
+            3
+        ];
+        let texcoords = vec![vec![TexCoord { u: 0., v: 0. }; 3]];
+        let triangles = [
+            Triangle {
+                index: [0, 1, 2],
+                material: 1,
+            },
+            Triangle {
+                index: [2, 1, 0],
+                material: 0,
+            },
+        ];
+        let materials = [RwMaterial::default(), RwMaterial::default()];
+        for (keep_atomic, expected_children) in [(true, 1), (false, 2)] {
+            let entity = CoreEntity::create("skin parent".into(), true);
+            let skin = SkinnedMeshInfo {
+                armature: ComRc::from_object(ArmatureComponent::new(
+                    entity.clone(),
+                    CoreEntity::create("skin root".into(), false),
+                    vec![],
+                )),
+                keep_atomic,
+                v_weights: vec![],
+                v_bone_indices: vec![],
+                bond_poses: vec![],
+            };
+            create_geometry_internal(
+                entity.clone(),
+                &factory,
+                &vertices,
+                None,
+                None,
+                &triangles,
+                &texcoords,
+                &materials,
+                Some(skin),
+                &MiniFs::new(false),
+                Path::new("skin.dff"),
+                &resolver,
+                false,
+                None,
+                false,
+                false,
+                false,
+                false,
+                None,
+                false,
+                DffGlossLighting::Default,
+            );
+            let children = entity.children();
+            assert_eq!(children.len(), expected_children);
+            assert!(
+                children
+                    .iter()
+                    .all(|child| { child.get_component(ISkinnedMeshComponent::uuid()).is_some() })
+            );
         }
     }
 

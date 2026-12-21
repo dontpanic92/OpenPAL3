@@ -19,7 +19,7 @@ pub use super::hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt};
 pub struct SkinnedMeshComponent {
     entity: ComRc<IEntity>,
     component_factory: Rc<dyn ComponentFactory>,
-    geometry: Geometry,
+    geometries: Vec<Geometry>,
     armature: ComRc<IArmatureComponent>,
     bones: Vec<ComRc<IEntity>>,
     v_bone_id: Vec<[usize; 4]>,
@@ -58,12 +58,32 @@ impl SkinnedMeshComponent {
         v_weights: Vec<[f32; 4]>,
         bond_poses: Vec<Mat44>,
     ) -> Self {
+        Self::new_atomic(
+            entity,
+            component_factory,
+            vec![geometry],
+            armature,
+            v_bone_id,
+            v_weights,
+            bond_poses,
+        )
+    }
+
+    pub fn new_atomic(
+        entity: ComRc<IEntity>,
+        component_factory: Rc<dyn ComponentFactory>,
+        geometries: Vec<Geometry>,
+        armature: ComRc<IArmatureComponent>,
+        v_bone_id: Vec<[usize; 4]>,
+        v_weights: Vec<[f32; 4]>,
+        bond_poses: Vec<Mat44>,
+    ) -> Self {
         let bones = armature.bones();
         let bone_count = bond_poses.len().min(bones.len());
         Self {
             entity,
             component_factory,
-            geometry,
+            geometries,
             armature,
             bones,
             bond_poses,
@@ -79,8 +99,10 @@ impl SkinnedMeshComponent {
     }
 
     pub fn supports_color_override(&self) -> bool {
-        self.component_factory
-            .supports_color_override(&self.geometry.material)
+        self.geometries.iter().all(|geometry| {
+            self.component_factory
+                .supports_color_override(&geometry.material)
+        })
     }
 
     pub fn color_override(&self) -> Option<[u8; 4]> {
@@ -125,7 +147,9 @@ impl SkinnedMeshComponent {
             || !center.iter().all(|value| value.is_finite())
             || !distance.is_finite()
             || distance < 0.
-            || self.geometry.material.program() != crate::rendering::ShaderProgram::TexturedNoLight
+            || self.geometries.iter().any(|geometry| {
+                geometry.material.program() != crate::rendering::ShaderProgram::TexturedNoLight
+            })
         {
             return false;
         }
@@ -162,23 +186,26 @@ impl SkinnedMeshComponent {
     }
 
     fn load_geometries(&self) {
-        let mut objects = vec![];
-
-        let ro = self.component_factory.create_render_object(
-            self.geometry.vertices.clone(),
-            self.geometry.indices.clone(),
-            &self.geometry.material,
-            true,
-        );
-        if !ro.as_dyn().set_color_override(self.color_override.get()) {
-            log::warn!("Skinned mesh backend rejected model color");
-        }
-        if let Some(distance) = self.camera_clip_distance.get() {
-            ro.as_dyn()
-                .set_camera_clip(Some((self.model_sphere().unwrap().center, distance)));
-        }
-
-        objects.push(ro);
+        let objects = self
+            .geometries
+            .iter()
+            .map(|geometry| {
+                let ro = self.component_factory.create_render_object(
+                    geometry.vertices.clone(),
+                    geometry.indices.clone(),
+                    &geometry.material,
+                    true,
+                );
+                if !ro.as_dyn().set_color_override(self.color_override.get()) {
+                    log::warn!("Skinned mesh backend rejected model color");
+                }
+                if let Some(distance) = self.camera_clip_distance.get() {
+                    ro.as_dyn()
+                        .set_camera_clip(Some((self.model_sphere().unwrap().center, distance)));
+                }
+                ro
+            })
+            .collect();
 
         let component = self.component_factory.create_rendering_component(objects);
         self.entity
@@ -199,21 +226,23 @@ impl SkinnedMeshComponent {
     fn update_vertex_buffer(
         &self,
         mut vertex_buffer: RefMut<VertexBuffer>,
+       geometry: &Geometry,
         skin_mats: &[SkinMatrix],
     ) {
+        let source = &geometry.vertices;
         // When there are no bones (e.g. a degenerate/test armature), fall back
         // to copying the raw mesh-space vertices through unchanged.
         if self.bones.is_empty() {
             for i in 0..vertex_buffer.count() {
-                let v = *self.geometry.vertices.position(i).unwrap();
+                let v = *source.position(i).unwrap();
                 vertex_buffer.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
                     *p = v;
                 });
-                if let Some(normal) = self.geometry.vertices.normal(i) {
+                if let Some(normal) = source.normal(i) {
                     vertex_buffer
                         .set_component(i, VertexComponents::NORMAL, |n: &mut Vec3| *n = *normal);
                 }
-                if let Some(tangent) = self.geometry.vertices.tangent(i) {
+                if let Some(tangent) = source.tangent(i) {
                     vertex_buffer
                         .set_component(i, VertexComponents::TANGENT, |t: &mut Vec3| *t = *tangent);
                 }
@@ -222,9 +251,9 @@ impl SkinnedMeshComponent {
         }
 
         for i in 0..vertex_buffer.count() {
-            let v = self.geometry.vertices.position(i).unwrap();
-            let source_normal = self.geometry.vertices.normal(i);
-            let source_tangent = self.geometry.vertices.tangent(i);
+            let v = source.position(i).unwrap();
+            let source_normal = source.normal(i);
+            let source_tangent = source.tangent(i);
             let ids = &self.v_bone_id[i];
             let weights = &self.v_weights[i];
 
@@ -390,10 +419,11 @@ impl IComponentImpl for SkinnedMeshComponent {
             if self.skinned_once.get() {
                 return;
             }
-            let ro = objects[0].as_dyn();
-            ro.update_vertices(&|vb: RefMut<VertexBuffer>| {
-                self.update_vertex_buffer(vb, &[]);
-            });
+            for (object, geometry) in objects.iter().zip(&self.geometries) {
+                object.as_dyn().update_vertices(&|vb| {
+                    self.update_vertex_buffer(vb, geometry, &[]);
+                });
+            }
             self.skinned_once.set(true);
             return;
         }
@@ -413,10 +443,11 @@ impl IComponentImpl for SkinnedMeshComponent {
             }
         }
 
-        let ro = objects[0].as_dyn();
-        ro.update_vertices(&|vb: RefMut<VertexBuffer>| {
-            self.update_vertex_buffer(vb, &skin_mats);
-        });
+        for (object, geometry) in objects.iter().zip(&self.geometries) {
+            object.as_dyn().update_vertices(&|vb| {
+                self.update_vertex_buffer(vb, geometry, &skin_mats);
+            });
+        }
         let mut last = self.last_skin_mats.borrow_mut();
         last.clear();
         last.extend_from_slice(&skin_mats);

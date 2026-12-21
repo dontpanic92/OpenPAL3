@@ -346,10 +346,13 @@ pub(super) mod tests {
     struct Draw {
         color: Cell<Option<[u8; 4]>>,
         reject: bool,
+        updates: Cell<usize>,
     }
 
     impl RenderObject for Draw {
-        fn update_vertices(&self, _: &dyn Fn(RefMut<VertexBuffer>)) {}
+        fn update_vertices(&self, _: &dyn Fn(RefMut<VertexBuffer>)) {
+            self.updates.set(self.updates.get() + 1);
+        }
         fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
             if self.reject && color.is_some() {
                 return false;
@@ -386,6 +389,7 @@ pub(super) mod tests {
             let draw = Rc::new(Draw {
                 color: Cell::new(None),
                 reject: material.debug_name() == "reject",
+                updates: Cell::new(0),
             });
             self.0.borrow_mut().push(draw.clone());
             RenderObjectHandle::from_dyn(draw)
@@ -590,19 +594,22 @@ pub(super) mod tests {
                 entity.clone(),
                 vec![],
             ));
-            let mesh: ComRc<ISkinnedMeshComponent> = ComRc::from_object(SkinnedMeshComponent::new(
-                entity.clone(),
-                factory.clone(),
-                Geometry {
-                    vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
-                    indices: vec![0],
-                    material,
-                },
-                armature,
-                vec![],
-                vec![],
-                vec![],
-            ));
+            let mesh: ComRc<ISkinnedMeshComponent> =
+                ComRc::from_object(SkinnedMeshComponent::new_atomic(
+                    entity.clone(),
+                    factory.clone(),
+                    [material.clone(), material]
+                        .map(|material| Geometry {
+                            vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
+                            indices: vec![0],
+                            material,
+                        })
+                        .into(),
+                    armature,
+                    vec![],
+                    vec![],
+                    vec![],
+                ));
             entity.add_component(
                 ISkinnedMeshComponent::uuid(),
                 mesh.query_interface::<IComponent>().unwrap(),
@@ -622,12 +629,21 @@ pub(super) mod tests {
         let skinned = skinned.inner::<SkinnedMeshComponent>();
         assert_eq!(skinned.color_override(), Some(rgba));
         skinned.on_loading();
-        assert_eq!(factory.0.borrow().last().unwrap().color.get(), Some(rgba));
+        let draws = factory.0.borrow();
+        let [first_subset, second_subset] = &draws[draws.len() - 2..] else {
+            unreachable!();
+        };
+        assert_eq!(first_subset.color.get(), Some(rgba));
+        assert_eq!(second_subset.color.get(), Some(rgba));
         skinned.on_updating(0.1);
+        assert_eq!(first_subset.updates.get(), 1);
+        assert_eq!(second_subset.updates.get(), 1);
         assert_eq!(skinned.color_override(), Some(rgba));
         assert!(model.set_color(None));
         assert_eq!(skinned.color_override(), None);
-        assert_eq!(factory.0.borrow().last().unwrap().color.get(), None);
+        assert_eq!(first_subset.color.get(), None);
+        assert_eq!(second_subset.color.get(), None);
+        drop(draws);
         skin(&root, material().with_debug_name("reject"), &factory);
         let model = Model::new_clump(&root).unwrap();
         assert!(!model.set_color(Some(rgba)));

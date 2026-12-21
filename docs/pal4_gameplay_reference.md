@@ -13892,6 +13892,11 @@ Yaobow keeps loaded Clumps and their copies in that pass. Each mesh
 atomic registers one entry with its DFF sphere; the renderer expands
 the entry into its material draws after sorting, preserving subset
 order. Registration remains the deterministic tie breaker.
+For skinned EFT geometry, one streamed atomic now also has one
+rendering component, even when it uses multiple materials. Its
+subsets share the atomic's sphere and queue entry, but each retains
+its own vertices and material. Ordinary skinned DFFs keep the
+existing per-material entity layout.
 The native drain (`0x0065f3c0`) uses insertion sort through 16 entries
 and partitions larger queues before finishing with insertion sort.
 In both dumps, executing the sort and drain with draw callbacks replaced
