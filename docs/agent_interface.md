@@ -1206,8 +1206,10 @@ restores stock. Selecting a valid side sets the equipped Sword's element.
 Successful purification saves the material-derived attack bonus and charge
 per attack marker, and selects the release spell by matching completed
 elements to the shipped Sword spell records. If no record matches, 残影剑
-remains selected; its damage scales with cultivation count. The native Yes/No
-confirmation produces the live `0`/`1` outcome. The shipped J131 source
+remains selected; its damage scales with cultivation count. The Yes/No
+confirmation previews the selected element, projected charge gain, attack
+bonus, and release spell, and requests `wa003` on opening. Only Yes applies
+the projected combat values. The shipped J131 source
 `512×256` and destination `128×256` now drive the native five-element/two-side
 pixel transition on the Sword POL texture, with native five-step channel
 updates and flare/star particles. This is separate

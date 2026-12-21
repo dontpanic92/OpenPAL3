@@ -3178,6 +3178,14 @@ fn pal3_sword_stock_confirmation_produces_native_outcome() {
     assert!(native.game.sword_stock_add(7000));
     click(&mut menu, 230., 510.);
     assert!(menu.sword_confirmation);
+    let host = native.game.inner::<Pal3MenuState>();
+    assert_eq!(host.take_menu_sounds(), ["wa003"]);
+    native.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. }
+            if s == "      属性   水\n同步率 10\n      攻     60\n      武器技 残影剑")));
+    assert!(host.take_menu_sounds().is_empty());
     click(&mut menu, 450., 285.);
     assert!(!menu.sword_confirmation);
     assert!(native.game.sword_purify_active());

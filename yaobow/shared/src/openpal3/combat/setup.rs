@@ -477,6 +477,12 @@ mod tests {
         assert_eq!(menu.sword_stock_item(3, 0), 8107);
         assert!(menu.sword_stock_add(8107));
         assert!(menu.sword_purify_confirm());
+        let host = menu.inner::<Pal3MenuState>();
+        assert_eq!(
+            host.sword_purification_preview().as_deref(),
+            Some("      属性   雷\n同步率 9\n      攻     88\n      武器技 残影剑")
+        );
+        assert_eq!(state.borrow().stats().magic_sword_charge_config(), (2224, 10));
         assert_eq!(menu.sword_purify_result(2, true, 0), 0);
         {
             let state = state.borrow();
@@ -507,12 +513,18 @@ mod tests {
             assert!(menu.sword_stock_add(84002));
         }
         assert!(menu.sword_purify_confirm());
+        let preview = format!(
+            "      属性   雷\n同步率 10\n      攻     70\n      武器技 {}",
+            data.magic(2202).unwrap().name
+        );
+        assert_eq!(host.sword_purification_preview().as_deref(), Some(preview.as_str()));
         assert_eq!(menu.sword_purify_result(2, false, 1), 1);
         assert_eq!(
             state.borrow().stats().magic_sword_charge_config(),
             (2224, 9)
         );
         assert!(menu.sword_purify_confirm());
+        assert_eq!(host.sword_purification_preview().as_deref(), Some(preview.as_str()));
         assert_eq!(menu.sword_purify_result(2, false, 0), 0);
         assert!(state.borrow().sword_cultivation(2, 0));
         assert_eq!(state.borrow().inventory().quantity(6408), 1);

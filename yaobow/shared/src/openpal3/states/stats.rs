@@ -280,11 +280,11 @@ impl CharacterStats {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-struct MagicSwordStats {
-    attack_bonus: i32,
+pub(crate) struct MagicSwordStats {
+    pub(crate) attack_bonus: i32,
     element: i32,
-    spell_id: u32,
-    charge_per_marker: i32,
+    pub(crate) spell_id: u32,
+    pub(crate) charge_per_marker: i32,
 }
 
 impl Default for MagicSwordStats {
@@ -339,6 +339,16 @@ impl StatsState {
         count: i32,
         completed: [bool; 5],
     ) {
+        self.magic_sword = self.project_magic_sword(data, stock, count, completed);
+    }
+
+    pub(crate) fn project_magic_sword(
+        &self,
+        data: &StatsData,
+        stock: &[(u32, i32)],
+        count: i32,
+        completed: [bool; 5],
+    ) -> MagicSwordStats {
         let mut weapons = 0;
         let mut weapon_attack = 0;
         let mut ornaments = 0;
@@ -399,12 +409,14 @@ impl StatsState {
             (140, 200),
             (150, 220),
         ][count.clamp(0, 9) as usize];
-        self.magic_sword.attack_bonus = attack.clamp(min, max);
-        self.magic_sword.charge_per_marker = (self.magic_sword.charge_per_marker
-            + (armor + ornaments) / 5
-            - weapons / 2)
-            .clamp(1, 20);
-        self.magic_sword.spell_id = data.sword_spell(completed);
+        MagicSwordStats {
+            attack_bonus: attack.clamp(min, max),
+            charge_per_marker: (self.magic_sword.charge_per_marker + (armor + ornaments) / 5
+                - weapons / 2)
+                .clamp(1, 20),
+            spell_id: data.sword_spell(completed),
+            element: self.magic_sword.element,
+        }
     }
 
     pub fn hazard_damage(

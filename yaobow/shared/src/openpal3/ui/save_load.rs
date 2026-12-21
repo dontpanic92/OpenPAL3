@@ -868,6 +868,10 @@ impl Browser {
 }
 
 pub(super) fn paint_confirmation(c: &Canvas, p: Pointer, message: &str) {
+    paint_confirmation_text(c, p, &format!("\n        {message}"));
+}
+
+pub(super) fn paint_confirmation_text(c: &Canvas, p: Pointer, text: &str) {
     let root = "ui/GameMainUI/MUIDialog/Normal/";
     c.blit(&format!("{root}DlgBackground.tga"), 250., 200., 308., 109.);
     c.blit(
@@ -889,7 +893,7 @@ pub(super) fn paint_confirmation(c: &Canvas, p: Pointer, message: &str) {
         206.,
         18.,
         [219. / 255., 219. / 255., 0., 1.],
-        &format!("\n        {message}"),
+        text,
     );
 }
 

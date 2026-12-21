@@ -236,6 +236,34 @@ impl Pal3MenuState {
             .map(|(_, recipe)| recipe.product)
     }
 
+    pub(crate) fn sword_purification_preview(&self) -> Option<String> {
+        let data = self.data.as_ref()?;
+        let pending = self.sword_purification.borrow();
+        let purify = pending.as_ref()?;
+        let state = self.state.borrow();
+        let projection = state.stats().project_magic_sword(
+            data,
+            &purify.stock,
+            state.sword_cultivation_count(),
+            Self::completed_sword_elements(&state),
+        );
+        let element = ["水", "火", "雷", "风", "土"][purify.element as usize];
+        let spell = if projection.spell_id == 2224 {
+            "残影剑"
+        } else {
+            &data.magic(projection.spell_id)?.name
+        };
+        Some(format!(
+            "      属性   {element}\n同步率 {}\n      攻     {}\n      武器技 {spell}",
+            projection.charge_per_marker, projection.attack_bonus,
+        ))
+    }
+
+    fn completed_sword_elements(state: &PersistentState) -> [bool; 5] {
+        // GDB element order is water/fire/wind/thunder/earth.
+        [0, 1, 3, 2, 4].map(|i| state.sword_cultivation(i, 0))
+    }
+
     fn learned_recipe(&self, role: i32, product: i32) -> Result<usize, Blocked> {
         let index = composition::recipe_index(product).ok_or(Blocked::Unavailable)?;
         let state = self.state.borrow();
@@ -895,8 +923,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                     return -1;
                 };
                 let count = state.sword_cultivation_count();
-                // GDB element order is water/fire/wind/thunder/earth.
-                let completed = [0, 1, 3, 2, 4].map(|i| state.sword_cultivation(i, 0));
+                let completed = Self::completed_sword_elements(&state);
                 state
                     .stats_mut()
                     .cultivate_magic_sword(data, &purify.stock, count, completed);
@@ -927,6 +954,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         let Some(purify) = purify.as_ref() else { return false; };
         if purify.total <= 0 { return false; }
         self.state.borrow_mut().confirm_sword_cultivation(purify.element);
+        self.sounds.borrow_mut().push("wa003");
         true
     }
 

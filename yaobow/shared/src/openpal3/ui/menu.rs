@@ -1983,7 +1983,12 @@ impl Menu {
         c.menu_text(280., 456., "净化与五灵养成", false);
         if self.sword_purifying {
             if self.sword_confirmation {
-                save_load::paint_confirmation(c, p, "净化");
+                if let Some(preview) = game.inner::<Pal3MenuState>().sword_purification_preview() {
+                    save_load::paint_confirmation_text(c, p, &preview);
+                } else {
+                    log::error!("Missing combat preview for pending Magic Sword purification");
+                    save_load::paint_confirmation(c, p, "净化");
+                }
                 if self.button(560, p.over(276., 277., 90., 26.), p) {
                     game.sword_purify_result(self.sword_element as i32, self.sword_positive, 0);
                     self.sword_confirmation = false;
