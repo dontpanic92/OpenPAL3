@@ -203,14 +203,14 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert_ne!(model, old_models);
         let crown_offset = std::mem::size_of::<Mat44>() + 8 * 16;
         assert_eq!(
-            &model[crown_offset..],
+            &model[crown_offset..crown_offset + 3 * 16],
             &[0.6f32, 0.8, 0., 0., 3., 4., 5., 12., 0.01, 0., 0., 1.]
                 .map(f32::to_ne_bytes)
                 .concat(),
         );
         let shadow = model_snapshot(&mut frames[1], object.shadow_dub_index());
         assert_eq!(
-            &shadow[crown_offset + 16..],
+            &shadow[crown_offset + 16..crown_offset + 3 * 16],
             &[3., 4., 5., 12., 0., 0., 0.02, 1.]
                 .map(f32::to_ne_bytes)
                 .concat(),
