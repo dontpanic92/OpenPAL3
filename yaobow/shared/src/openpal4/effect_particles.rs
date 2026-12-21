@@ -189,12 +189,9 @@ pub(crate) fn normalize_eft_direction_rounded(direction: Vec3) -> Vec3 {
     Vec3::scalar_mul(eft_table_sqrt(direction.norm2(), true), &direction)
 }
 
-pub(crate) fn apply_particle_gravitate(pos: &mut Vec3, target: Vec3, distance: f64) {
-    let dir = normalize_eft_direction(Vec3::sub(&target, pos));
-    // Native keeps X wide but rounds the Y/Z displacements before adding them.
-    pos.x = (f64::from(pos.x) + f64::from(dir.x) * distance) as f32;
-    pos.y += (f64::from(dir.y) * distance) as f32;
-    pos.z += (f64::from(dir.z) * distance) as f32;
+pub(crate) fn apply_particle_gravitate(pos: &mut Vec3, target: Vec3, distance: f32) {
+    let dir = normalize_eft_direction_rounded(Vec3::sub(&target, pos));
+    *pos = Vec3::add(pos, &Vec3::scalar_mul(distance, &dir));
 }
 
 #[derive(Default)]
@@ -868,7 +865,7 @@ impl ParticleRuntime {
         let radial_motion = (gravitate.abs() >= GRAVITATE_EPS).then(|| {
             (
                 transform_point(&ltm, self.definition.gravitate_pos),
-                f64::from(gravitate) * f64::from(dt),
+                gravitate * dt,
             )
         });
 
@@ -1953,6 +1950,21 @@ mod tests {
         assert_eq!(
             [pos.x, pos.y, pos.z].map(f32::to_bits),
             [0x3fd06c51, 0xc0b6fa52, 0x40724bf5]
+        );
+    }
+
+    #[test]
+    fn particle_gravitate_rounds_direction_and_displacement() {
+        let mut axis = Vec3::new(-1., 0., 0.);
+        apply_particle_gravitate(&mut axis, Vec3::new_zeros(), 1.);
+        assert_eq!([axis.x, axis.y, axis.z], [0.; 3]);
+
+        let mut oblique = Vec3::new_zeros();
+        let [x, y, z] = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
+        apply_particle_gravitate(&mut oblique, Vec3::new(x, y, z), 3.);
+        assert_eq!(
+            [oblique.x, oblique.y, oblique.z].map(f32::to_bits),
+            [0x3f09_0358, 0x401d_fd8d, 0xbfcf_17c0]
         );
     }
 

@@ -15005,11 +15005,15 @@ The corresponding inherited case moves local `(1,2,3)` to
 `(2.540402,2.734619,1.051887)`. The combat regression also checks that
 the velocity still changes only through scalar gravity.
 
-Bounded field emitters now share combat's radial update: lookup-table
-normalization (`0x694260`), then a wide X displacement and rounded Y/Z
-displacements (`0x647324..0x647363`). A repulsion fixture checks exact
-position bits from both original builds with the normalization tables
-reconstructed and the target supplied in the particle's coordinate space.
+Bounded field emitters share combat's radial update: lookup-table
+normalization (`0x694260`), followed by displacement and position
+addition (`0x647324..0x647363`). At runtime, the squared length,
+strength-times-delta and all displacement products round before
+their consumers. In both original builds an axis-aligned cancellation
+publishes zero instead of the CRT mode's `0xa8800000`; a non-axis
+fixture also selects a different reciprocal-table entry. The repulsion
+fixture retains its exact bits in both modes. These probes reconstruct
+the normalization tables and supply the target in particle coordinates.
 
 ### Model-hook HEF emitters and weapon strip admission
 

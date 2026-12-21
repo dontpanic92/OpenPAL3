@@ -7398,7 +7398,7 @@ fn step_emitter(
         } else {
             transform_particle_point(frame, target)
         };
-        (target, spec.gravitate as f64 * dt)
+        (target, (f64::from(spec.gravitate) * dt) as f32)
     });
     // Native emits before aging, including the new particles in this full tick.
     rt.particles.retain_mut(|p| {
