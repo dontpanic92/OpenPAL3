@@ -6958,8 +6958,19 @@ Native evidence from the original executable:
   vertical component. A horizontal ray returned failure without changing
   the output. The real plane helper uses the parallel interval
   `(-0.000001, +0.000001)` and the caller accepts an intersection behind
-  the origin. This mouse route produces movement direction, not camera
-  orbit. The poll reads keyboard and mouse devices, deriving cursor
+  the origin. The interior movement handler measures the planar
+  actor-to-point length before normalization (`0x004284bb`) and accepts
+  only a strict greater-than against live controller `+0x24`, initialized
+  to 18 at `0x00423338`. An offline replay in both dumps using the real
+  movement wrapper, compare and normalization, with projection and
+  displacement endpoints substituted, rejected points at 17 and 18 and
+  accepted 19 even when the movement callback returned zero. Raising
+  the live threshold to 20 rejected the same 19-unit point. Keyboard
+  direction survives a rejected point, while an accepted point replaces
+  it. With all four direction records held, backward overwrites forward
+  and the lateral additions cancel, still publishing a claim. This
+  mouse route produces movement direction, not camera orbit. The poll
+  reads keyboard and mouse devices, deriving cursor
   deltas from screen positions; neither its three-button loop nor the
   action reducer establishes an axis-to-camera, drag-to-camera, or
   wheel-to-radius binding.
@@ -7087,6 +7098,22 @@ Native evidence from the original executable:
   requires separating the existing producers' selection from execution;
   it is not a minimal scene-manager hook. The physical keyboard bindings
   are independent of this work and do not implement peek.
+
+  Forwarding the director's typed examine selection does not resolve
+  ties. Native cursor lookup can skip casting a ray when its cached slots
+  at `+0x50/+0x54/+0x58` are occupied; its cache maintenance reads both
+  the primary-button and examine records (`0x004255fc`–`0x0042562f`).
+  An eligible cursor selection can consume the same primary input that
+  would otherwise feed interior point movement. The port's examine
+  selector instead uses its own pressed button and proximity, and starts
+  the action before downstream task scripts run and before the scene
+  manager picks the scene to tick. Moving that action to the party
+  component, or suppressing it on the basis of a pre-director leap sample,
+  would change that schedule. The missing pieces are the native cursor
+  cache and climb admission state for simultaneous input, plus a port
+  boundary that selects and executes the winner against the same effective
+  scene, leader and gates. A keyboard check or the verified interior
+  point cutoff alone cannot establish which owner consumes the frame.
 
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
