@@ -1844,6 +1844,24 @@ impl Pal4VmContext {
         }
     }
 
+    pub(super) fn control_mode(&self) -> i32 {
+        i32::from(!self.field_foot_visuals_enabled)
+    }
+
+    pub(super) fn set_control_mode(&mut self, mode: i32) {
+        self.field_foot_visuals_enabled = mode != 1;
+        self.sync_field_control_mode();
+    }
+
+    fn sync_field_control_mode(&self) {
+        if let Some(game) = self.scene.borrow().game_context.as_ref() {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .foot_visuals
+                .borrow_mut()
+                .set_control_mode(self.control_mode());
+        }
+    }
+
     /// Record that a new block has just loaded: reset the script-music
     /// ownership (a fresh block re-establishes the baseline) and arm the
     /// scene's `<SCENE>_MUSIC` config function to run at the next idle
@@ -1863,13 +1881,8 @@ impl Pal4VmContext {
             {
                 self.field_foot_visuals_enabled = enabled;
             }
-            if let Some(game) = self.scene.borrow().game_context.as_ref() {
-                game.inner::<super::game_context::Pal4GameContext>()
-                    .foot_visuals
-                    .borrow_mut()
-                    .set_scene_suppressed(!self.field_foot_visuals_enabled);
-            }
         }
+        self.sync_field_control_mode();
         self.persistent_state_mut().set_camera_quake(None);
         self.cancel_traversal_controller();
         self.cancel_object_camera();

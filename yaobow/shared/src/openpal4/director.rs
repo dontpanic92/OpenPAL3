@@ -516,6 +516,7 @@ impl OpenPAL4Director {
         app.set_bsp_visible(bsp_visible);
         app.set_nav_mesh_visible(nav_mesh_visible);
         app.set_fast_forward(fast_forward);
+        bundle.debug_state.publish_control_mode(app.control_mode());
 
         let pos = app.leader_pos();
         bundle
@@ -1312,13 +1313,20 @@ impl IUiLayerImpl for OpenPAL4Director {
         // Clone the COM handles out of the RefCell first so we drop the
         // borrow before re-entering script land (the script may call
         // back into host services that touch the director).
-        let (overlay, ctx) = {
+        let (overlay, ctx, state) = {
             let bundle_ref = self.debug.borrow();
             let Some(bundle) = bundle_ref.as_ref() else {
                 return;
             };
-            (bundle.overlay.clone(), bundle.overlay_ctx.clone())
+            (
+                bundle.overlay.clone(),
+                bundle.overlay_ctx.clone(),
+                bundle.debug_state.clone(),
+            )
         };
         overlay.render(ui, dt, ctx);
+        if let Some(mode) = state.take_control_mode_request() {
+            self.vm.borrow_mut().vm_context_mut().set_control_mode(mode);
+        }
     }
 }

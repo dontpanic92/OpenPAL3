@@ -131,11 +131,13 @@ impl Pal4GameContext {
                 duration,
                 elapsed: 0.,
             }));
+            self.foot_visuals.borrow_mut().set_controller_mode_zero(true);
         }
     }
 
     pub(super) fn clear_obstacle_slow(&self) {
         self.obstacle_slow.set(None);
+        self.foot_visuals.borrow_mut().set_controller_mode_zero(false);
     }
 
     pub(super) fn scan_obstacle_slow(&self, fallback_dt: f32) -> bool {

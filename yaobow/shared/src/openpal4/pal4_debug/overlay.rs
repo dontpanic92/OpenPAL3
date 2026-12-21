@@ -27,7 +27,7 @@ impl IPal4DebugOverlayImpl for Pal4DebugOverlay {
                 font_ui.window(
                     "PAL4 Debug (`)",
                     320.,
-                    260.,
+                    286.,
                     0,
                     ui_action(move || {
                         window_ui.text(&format!("Scene: {}", ctx.scene_name()));
@@ -58,6 +58,11 @@ impl IPal4DebugOverlayImpl for Pal4DebugOverlay {
                             0.,
                         ) {
                             ctx.set_fast_forward(!ctx.fast_forward());
+                        }
+                        let mode = ctx.control_mode();
+                        let label = if mode == 1 { "Interior" } else { "Exterior" };
+                        if window_ui.button(&format!("Control mode: {label}"), 0., 0.) {
+                            ctx.set_control_mode(i32::from(mode != 1));
                         }
                     }),
                 );
@@ -93,6 +98,10 @@ mod tests {
             .button_results
             .borrow_mut()
             .insert("BSP:      ON".into(), true);
+        recorder
+            .button_results
+            .borrow_mut()
+            .insert("Control mode: Exterior".into(), true);
         Pal4DebugOverlay::create().render(ui, 0.016, session.context.clone());
         let calls = recorder.calls.borrow();
         assert!(matches!(
@@ -116,6 +125,8 @@ mod tests {
         );
         assert!(!session.state.bsp_visible());
         assert!(!session.state.nav_mesh_visible());
+        assert_eq!(session.state.take_control_mode_request(), Some(1));
+        assert_eq!(session.state.take_control_mode_request(), None);
         let (recorder, ui) = RecordingUiHost::create();
         recorder
             .button_results

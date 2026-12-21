@@ -34,6 +34,9 @@ interface IPal4DebugContext: IUnknown {
 
     bool fast_forward();
     void set_fast_forward(bool v);
+
+    int control_mode();
+    void set_control_mode(int mode);
 }
 
 [uuid(9c1b6f70-1f7a-4d31-9b6a-2e9d4a8e0b02)]

@@ -4326,6 +4326,16 @@ is also conditional on a bound actor and
 hook, a nonzero controller mode, the scene/control-mode switch (`+0x70`),
 and no active native climb controller (`+0x2dc`, entered via `0x0059ad73`).
 These guards run after the timer's reset, not before accumulation.
+The retail console registers `setControlMode` at `0x005ba5dc`; its handler
+(`0x005bc3e0`) converts the first argument with the native decimal parser.
+A result of `1` selects interior control and stores zero at `+0x70`;
+other results select exterior and store one (`0x004261d0`). With no
+argument pointer, it reports usage without changing the switch. A native
+replay verified `1` and `+01suffix` select interior, and `0` and `-1`
+select exterior. This does
+not write the separate gait field (`+0x84`). Obstacle slow sets that gait
+to zero, saves the previous gait, and restores it on expiration
+(`0x00426379`–`0x00426385`, `0x00426478`–`0x00426487`).
 `Pal4db.Scene.TYPE` is bound at row offset `+0x34` (`0x004ff787`–`0x004ff798`).
 Both block transition paths (`0x00519374`–`0x00519386`,
 `0x00519760`–`0x00519772`) disable the switch for `TYPE == 1`, enable it
@@ -4358,8 +4368,16 @@ per-obstacle clock queue the same visual one-shots with the current hook
 position and actor rotation; only the markers play audio. The standalone effects retire
 their temporary scene geometry on completion. OpenPAL4 applies the authored
 scene switch to both visual dispatch paths, without affecting marker WAVs
-or the obstacle clock. The retail `setControlMode` command and the remaining
-native controller/climb guards are not wired. Retail carry publishes the
+or the obstacle clock. The **Control mode** button in the PAL4 debug overlay
+provides the typed interior/exterior equivalent of the retail console command.
+A matching block row restores its authored mode on load; a missing row
+preserves the current mode. Active obstacle slow independently suppresses
+visual dispatch, but not force submission, clock consumption, or marker WAVs.
+Native replay admitted gait modes 1 and 2 in exterior mode, then rejected
+the same dispatch when either the gait or exterior bit was zero or the
+climb pointer was non-null. OpenPAL4 has no authored native climb controller
+to attach that guard to. Q01's scripted ladder is not used as a substitute.
+Retail carry publishes the
 rider's new minimap position and calls
 the same floor processor (`0x0059c682`–`0x0059c6c2`). The translation path
 does not reselect support before that call. The floor processor reuses the

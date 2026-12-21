@@ -42,6 +42,8 @@ pub struct Pal4DebugState {
     bsp_visible: Cell<bool>,
     nav_mesh_visible: Cell<bool>,
     fast_forward: Cell<bool>,
+    control_mode: Cell<i32>,
+    pending_control_mode: Cell<Option<i32>>,
 }
 
 impl Pal4DebugState {
@@ -77,6 +79,14 @@ impl Pal4DebugState {
     pub fn fast_forward(&self) -> bool {
         self.fast_forward.get()
     }
+
+    pub(crate) fn publish_control_mode(&self, mode: i32) {
+        self.control_mode.set(mode);
+    }
+
+    pub(crate) fn take_control_mode_request(&self) -> Option<i32> {
+        self.pending_control_mode.take()
+    }
 }
 
 impl Default for Pal4DebugState {
@@ -95,6 +105,8 @@ impl Default for Pal4DebugState {
             // Fast-forward is opt-in: the plot plays at normal speed
             // until the developer flips it on.
             fast_forward: Cell::new(false),
+            control_mode: Cell::new(0),
+            pending_control_mode: Cell::new(None),
         }
     }
 }
@@ -175,6 +187,14 @@ impl IPal4DebugContextImpl for Pal4DebugContext {
 
     fn set_fast_forward(&self, v: bool) {
         self.state.fast_forward.set(v);
+    }
+
+    fn control_mode(&self) -> i32 {
+        self.state.control_mode.get()
+    }
+
+    fn set_control_mode(&self, mode: i32) {
+        self.state.pending_control_mode.set(Some(mode));
     }
 }
 

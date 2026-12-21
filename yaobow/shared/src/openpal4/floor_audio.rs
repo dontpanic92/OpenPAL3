@@ -114,7 +114,8 @@ fn bottom_hook(actor: &ComRc<IEntity>) -> Option<HookTransforms> {
 #[derive(Default)]
 pub(super) struct FieldFootVisuals {
     obstacle_clock: ObstacleFootClock,
-    scene_suppressed: bool,
+    interior_mode: bool,
+    controller_mode_zero: bool,
     hooks: [Option<HookTransforms>; 4],
     pending: Vec<FieldFootVisual>,
 }
@@ -126,8 +127,12 @@ pub(super) struct FieldFootVisual {
 }
 
 impl FieldFootVisuals {
-    pub(super) fn set_scene_suppressed(&mut self, suppressed: bool) {
-        self.scene_suppressed = suppressed;
+    pub(super) fn set_control_mode(&mut self, mode: i32) {
+        self.interior_mode = mode == 1;
+    }
+
+    pub(super) fn set_controller_mode_zero(&mut self, mode_zero: bool) {
+        self.controller_mode_zero = mode_zero;
     }
 
     pub(super) fn bind_actor(&mut self, index: usize, actor: &ComRc<IEntity>) {
@@ -135,7 +140,7 @@ impl FieldFootVisuals {
     }
 
     fn queue(&mut self, actor: usize, effect: &'static str) {
-        if self.scene_suppressed {
+        if self.interior_mode || self.controller_mode_zero {
             return;
         }
         let Some(path) = &self.hooks[actor] else {
@@ -268,11 +273,11 @@ mod tests {
         visuals.bind_actor(0, &actor);
         let mut surface = FloorSurface::default();
         surface.refresh(Some([u32::from_le_bytes([255, 204, 153, 255]); 3]));
-        visuals.set_scene_suppressed(true);
+        visuals.set_control_mode(1);
         visuals.submit_obstacle(0, 0.3, &surface);
         assert!(visuals.take_pending().is_empty());
         visuals.submit_obstacle(0, 0.1, &surface);
-        visuals.set_scene_suppressed(false);
+        visuals.set_control_mode(0);
         visuals.submit_obstacle(0, 0.05, &surface);
         assert!(visuals.take_pending().is_empty());
         visuals.submit_obstacle(0, 0.06, &surface);
@@ -430,11 +435,32 @@ mod tests {
         }
         let mut pcm = vec![0.; 44_100 * 2];
         audio.mixer().render_stereo_f32(&mut pcm);
-        game.foot_visuals.borrow_mut().set_scene_suppressed(true);
+        game.foot_visuals.borrow_mut().set_control_mode(1);
         observer.on_animation_event("FR");
         audio.mixer().render_stereo_f32(&mut pcm);
         assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
         assert!(pcm.iter().any(|&sample| sample.abs() > 0.001));
+
+        let before_force = actor.transform().borrow().position();
+        let step = Vec3::new(1., 0., 0.);
+        game.submit_obstacle_force(0, &actor, step, 0.2);
+        assert!(actor.transform().borrow().position().x > before_force.x);
+        assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
+
+        game.foot_visuals.borrow_mut().set_control_mode(-1);
+        game.submit_obstacle_force(0, &actor, step, 0.1);
+        assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
+        game.apply_obstacle_slow(0.5);
+        game.submit_obstacle_force(0, &actor, step, 0.1);
+        observer.on_animation_event("FR");
+        assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
+        assert!(!game.scan_obstacle_slow(0.5));
+        game.submit_obstacle_force(0, &actor, step, 0.1);
+        assert!(game.foot_visuals.borrow_mut().take_pending().is_empty());
+        game.submit_obstacle_force(0, &actor, step, 0.1);
+        let visuals = game.foot_visuals.borrow_mut().take_pending();
+        assert_eq!(visuals.len(), 1);
+        assert_eq!(visuals[0].name, "foot_2");
 
         let above_wf011 = Vec3::new(413.08, 121.25, 246.02);
         assert!(game.movement_ground(0, above_wf011).is_none());
