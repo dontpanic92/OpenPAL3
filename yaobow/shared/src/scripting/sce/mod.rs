@@ -1263,10 +1263,7 @@ impl SceState {
             let state = self.global_state.persistent_state();
             let option = |id| state.big_map_option(id);
             map.prepare_artwork(&self.asset_mgr);
-            let choice = map.advance(self.ui.ui(), &self.asset_mgr, option);
-            if choice.is_none() {
-                map.advance_scroll(self.ui.ui(), delta);
-            }
+            let choice = map.advance(self.ui.ui(), &self.asset_mgr, delta, option);
             let arrival = match choice {
                 None | Some(WorldMapChoice::ConfirmationAnswered) => {
                     map.advance_spirit(delta, &option)

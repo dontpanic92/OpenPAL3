@@ -740,9 +740,13 @@ The list uses native procedure labels and a host UI over the shipped artwork:
 PAL3 stitches its 6×4 native 256-pixel tiles and shows the retail 800×600 crop
 beside the list. Hover an outer edge of the artwork to scroll; its outer thirds
 scroll diagonally when both axes can move. Scrolling pauses during marker dialogs
-and Spirit flight. PAL3A uses `dadituditu-d.tga` with `dadituditu-x.tga` as fallback.
-Artwork hit targets use each title's native element rectangles. In both titles,
-clicking the artwork or a destination in the host list asks
+and Spirit flight, and the part of the artwork covered by the destination list
+doesn't pan. PAL3A uses a fixed map (`dadituditu-d.tga` with `dadituditu-x.tga`
+as fallback).
+Artwork hit targets use each title's native element rectangles. Press and release
+on the same marker to select it; releasing elsewhere or dragging onto a marker
+from the background doesn't select it. In both titles, selecting a marker or a
+destination in the host list asks
 `要去“<地点>”吗？` for a travelable marker and shows `不能去“<地点>”` for a view-only
 marker. The dialogs ignore input through 600 ms. Yes or Enter starts travel;
 PAL3A also accepts Space for Yes. No or Escape leaves the map open. Both

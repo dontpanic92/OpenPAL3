@@ -706,6 +706,7 @@ pub(super) struct WorldMapState {
     pub(super) sce: Rc<SceFile>,
     destinations: Vec<Destination>,
     pending: Option<WorldMapChoice>,
+    pressed_marker: Option<i32>,
     marker_dialog: Option<MarkerDialog>,
     spirit_rest_position: [i32; 2],
     spirit_animation: SpiritAnimation,
@@ -749,6 +750,7 @@ impl WorldMapState {
             sce: Rc::new(sce),
             destinations,
             pending: None,
+            pressed_marker: None,
             marker_dialog: None,
             spirit_rest_position: [0; 2],
             spirit_animation: SpiritAnimation::default(),
@@ -766,6 +768,7 @@ impl WorldMapState {
     pub(super) fn set_uploader(&mut self, uploader: SpriteUploader) {
         self.uploader = Some(uploader);
         self.artwork = None;
+        self.pressed_marker = None;
         self.element_sprites.clear();
         self.spirit_frames = Default::default();
         self.checked = false;
@@ -795,13 +798,6 @@ impl WorldMapState {
             origin: self.scroll.map(f32::trunc),
             size: PAL3_VIEW_SIZE,
         })
-    }
-
-    pub(super) fn advance_scroll(&mut self, ui: &Ui, delta: f32) {
-        if self.artwork.is_none() {
-            return;
-        }
-        self.scroll_at(ui.io().display_size, ui.io().mouse_pos, delta);
     }
 
     fn scroll_at(&mut self, viewport: [f32; 2], mouse: [f32; 2], delta: f32) {
@@ -1083,9 +1079,11 @@ impl WorldMapState {
         &mut self,
         ui: &Ui,
         assets: &AssetManager,
+        delta: f32,
         option: impl Fn(i32) -> Option<i32>,
     ) -> Option<WorldMapChoice> {
         if let Some(choice) = self.take_pending(&option) {
+            self.pressed_marker = None;
             return Some(choice);
         }
         let mut choice = None;
@@ -1096,26 +1094,44 @@ impl WorldMapState {
             ((size[0] - 360.).max(0.)) * 0.5
         };
         let y = ((size[1] - 420.).max(0.)) * 0.5;
+        let mouse = ui.io().mouse_pos;
+        let over_list =
+            mouse[0] >= x && mouse[0] < x + 360. && mouse[1] >= y && mouse[1] < y + 420.;
+        let left = imgui::MouseButton::Left;
         if self.marker_dialog.is_none()
             && self.spirit_travel.is_none()
-            && ui.is_mouse_clicked(imgui::MouseButton::Left)
+            && !ui.io().app_focus_lost
+            && !over_list
             && let Some(sprite) = &self.artwork
         {
-            let mouse = ui.io().mouse_pos;
+            let canvas = [sprite.width() as f32, sprite.height() as f32];
+            // PAL3 moves the tiles and marker rectangles before the marker widgets sample input.
+            self.scroll_at(size, mouse, delta);
             let visible = |id| marker_visible(option(id));
             let hit = if self.game == GameType::PAL3 {
                 self.pal3_view(size)
                     .and_then(|view| hit_map_point(self.game, view.map_point(mouse)?, visible))
             } else {
-                let canvas = [sprite.width() as f32, sprite.height() as f32];
                 artwork_rect(size, canvas)
                     .and_then(|rect| hit_element(self.game, rect, canvas, mouse, visible))
             };
-            if !(mouse[0] >= x && mouse[0] < x + 360. && mouse[1] >= y && mouse[1] < y + 420.)
-                && let Some(id) = hit
+            if ui.is_mouse_clicked(left) {
+                self.pressed_marker = hit;
+            } else if ui.is_mouse_released(left) {
+                if let Some(id) = self.pressed_marker.take()
+                    && hit == Some(id)
+                {
+                    self.open_marker_dialog(id, option(id), ui.time(), assets);
+                }
+            } else if !ui.is_mouse_down(left)
+                || self
+                    .pressed_marker
+                    .is_some_and(|id| !visible(id) || hit.is_some_and(|front| front > id))
             {
-                self.open_marker_dialog(id, option(id), ui.time(), assets);
+                self.pressed_marker = None;
             }
+        } else {
+            self.pressed_marker = None;
         }
         let mut selected = None;
         ui.window("大地图")
@@ -1702,29 +1718,77 @@ mod tests {
         imgui.io_mut().delta_time = 0.1;
         imgui.fonts().build_rgba32_texture();
 
+        let marker = [164., 299.];
+        let other_marker = [130., 271.];
+        let edge = [0., 300.];
+        let list = [448., 126.];
+        let mut frame = |map: &mut WorldMapState, point, down, visible| {
+            let io = imgui.io_mut();
+            io.add_mouse_pos_event(point);
+            io.add_mouse_button_event(imgui::MouseButton::Left, down);
+            assert_eq!(
+                map.advance(imgui.frame(), &assets, 0.1, |id| {
+                    (id == 1 || (id == 0 && visible)).then_some(2)
+                }),
+                None
+            );
+            imgui.render();
+            assert!(map.marker_dialog.is_none());
+            assert_eq!(map.scroll, [0.; 2]);
+        };
+        for (point, down, visible) in [
+            (edge, false, true),
+            (edge, true, true),
+            (marker, false, true), // Press on background cannot acquire a marker.
+            (marker, true, true),
+            (other_marker, false, true), // Release cannot transfer capture.
+            (marker, true, true),
+            (other_marker, true, true), // A front marker masks the captured widget's input.
+            (marker, false, true),
+            (marker, true, true),
+            (edge, false, true),
+            (marker, true, true),
+            (marker, true, false), // Hidden while held, then shown again.
+            (marker, false, true),
+            (marker, true, true),
+            (list, true, true), // The overlaid host list takes precedence.
+            (marker, false, true),
+        ] {
+            frame(&mut map, point, down, visible);
+        }
+
         for (point, access, prompt) in [
-            ([164., 299.], 2, MarkerPrompt::Confirm(0)),
-            ([448., 126.], 1, MarkerPrompt::Unavailable),
+            (marker, 2, MarkerPrompt::Confirm(0)),
+            (list, 1, MarkerPrompt::Unavailable),
         ] {
             let option = |id| (id == 0).then_some(access);
-            for down in [false, true, false] {
+            let held_position = if point == marker { edge } else { point };
+            for (position, down) in [
+                (point, false),
+                (point, true),
+                (held_position, true),
+                (point, false),
+            ] {
                 let io = imgui.io_mut();
-                io.add_mouse_pos_event(point);
+                io.add_mouse_pos_event(position);
                 io.add_mouse_button_event(imgui::MouseButton::Left, down);
-                assert_eq!(map.advance(imgui.frame(), &assets, option), None);
+                assert_eq!(map.advance(imgui.frame(), &assets, 0.1, option), None);
                 imgui.render();
+                if down {
+                    assert!(map.marker_dialog.is_none(), "must wait for release");
+                }
             }
             assert_eq!(
                 map.marker_dialog.as_ref().map(|dialog| dialog.prompt),
                 Some(prompt)
             );
             for _ in 0..7 {
-                assert_eq!(map.advance(imgui.frame(), &assets, option), None);
+                assert_eq!(map.advance(imgui.frame(), &assets, 0.1, option), None);
                 imgui.render();
             }
             imgui.io_mut().add_key_event(imgui::Key::Escape, true);
             assert_eq!(
-                map.advance(imgui.frame(), &assets, option),
+                map.advance(imgui.frame(), &assets, 0.1, option),
                 (access == 2).then_some(WorldMapChoice::ConfirmationAnswered),
             );
             imgui.render();
@@ -1732,6 +1796,60 @@ mod tests {
             assert!(map.marker_dialog.is_none());
             assert!(map.spirit_travel.is_none());
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_world_map_hit_tests_after_panning_and_respects_the_host_list() {
+        use crate::openpal3::{loaders::sce_loader::sce_load_from_file, scene::alpha_test_factory};
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        let game = GameType::PAL3;
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let sce = sce_load_from_file(&vfs, "/basedata/basedata/ui/bigmap/bigmap.sce");
+        let assets = AssetManager::new_for_game(alpha_test_factory(), vfs, game);
+        let cache = ImguiTextureCache::new(alpha_test_factory());
+        let mut map = WorldMapState::new(sce, game);
+        map.set_uploader(SpriteUploader::new(&cache));
+        map.prepare_artwork(&assets);
+        let options = |id| (id == 1).then_some(2);
+
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.fonts().build_rgba32_texture();
+        let mut frame = |map: &mut WorldMapState, size, point, down, delta| {
+            let io = imgui.io_mut();
+            io.display_size = size;
+            io.add_mouse_pos_event(point);
+            io.add_mouse_button_event(imgui::MouseButton::Left, down);
+            assert_eq!(map.advance(imgui.frame(), &assets, delta, options), None);
+            imgui.render();
+        };
+
+        let size = [1170., 600.];
+        map.scroll = [435., 55.];
+        frame(&mut map, size, [795., 512.], true, 0.1);
+        assert_eq!(map.pressed_marker, Some(1));
+        assert!(map.marker_dialog.is_none());
+        let edge = [799., 500.];
+        frame(&mut map, size, edge, false, 0.1);
+        assert_eq!(map.scroll, [459., 79.]);
+        assert_eq!(
+            map.marker_dialog.as_ref().unwrap().prompt,
+            MarkerPrompt::Confirm(1)
+        );
+        frame(&mut map, size, edge, false, 0.1);
+        assert_eq!(map.scroll, [459., 79.], "modal blocks edge panning");
+
+        map.marker_dialog = None;
+        let narrow = [600., 400.];
+        frame(&mut map, narrow, [300., 0.], false, 0.1);
+        assert_eq!(map.scroll, [459., 79.], "list blocks the covered edge");
+        frame(&mut map, narrow, [100., 0.], false, 0.1);
+        assert_eq!(map.scroll, [435., 55.], "uncovered edge still pans");
     }
 
     #[test]
