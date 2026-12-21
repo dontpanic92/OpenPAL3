@@ -1214,7 +1214,7 @@ impl SceState {
                     &mut self.global_state.persistent_state_mut(),
                 );
                 let mut map = world_map::WorldMapState::new(sce, game);
-                map.set_pal3_scene(self.global_state.persistent_state().scene_name().as_deref());
+                map.set_current_scene(self.global_state.persistent_state().scene_name().as_deref());
                 if let Some(uploader) = &self.world_map_uploader {
                     map.set_uploader(uploader.clone());
                 }
@@ -1284,7 +1284,7 @@ impl SceState {
             Some(WorldMapChoice::Destination(proc)) => Some(proc),
             Some(WorldMapChoice::ConfirmationAnswered) => {
                 if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
-                    log::warn!("Cannot play PAL3 world-map answer sound wa001: {error}");
+                    log::warn!("Cannot play PAL3-family world-map answer sound wa001: {error}");
                 }
                 arrival
             }

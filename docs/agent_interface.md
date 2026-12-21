@@ -729,31 +729,33 @@ route as `SwitchRS(13)`. Rejection plays `wa002` and shows `Lang373`
 `SetBigMapElement` (125) stores the world-map option; native saves retain
 its low byte. PAL3 has 38 element IDs and PAL3A has 16.
 `SwitchRS` mode 13 opens a destination list from shipped `ui/bigmap/bigmap.sce`.
-Option `1` shows a marker and a disabled list entry; only option `2` can dispatch
+Option `1` shows a view-only marker and, if its route is listed, a view-only list entry; only option `2` can dispatch
 the element's native `100 + id` procedure. Option `0` hides the marker from
 drawing and hit-testing and omits the list entry. Missing or empty routes cannot
-be selected regardless of the option.
+dispatch travel, even with option `2`, and are omitted from the list.
 In PAL3A, opening the map in Shengzhou (`Q05/Q05`) at `g_story == 60100`
 rewrites the saved options. Only routes 102, 104, 105, 107 and 108 allow
-travel; the Inner Shushan marker is visible but cannot be selected.
+travel; clicking the visible Inner Shushan marker shows an unavailable notice.
 The list uses native procedure labels and a host UI over the shipped artwork:
 PAL3 stitches its 6×4 native 256-pixel tiles and shows the retail 800×600 crop
 beside the list. Hover an outer edge of the artwork to scroll; its outer thirds
 scroll diagonally when both axes can move. Scrolling pauses during marker dialogs
 and Spirit flight. PAL3A uses `dadituditu-d.tga` with `dadituditu-x.tga` as fallback.
-Native clickable artwork coordinates are
-now wired from each title's native element rectangles. PAL3 artwork clicks ask
-`要去“<地点>”吗？` for a travelable marker and show `不能去“<地点>”` for a view-only
+Artwork hit targets use each title's native element rectangles. In both titles,
+clicking the artwork or a destination in the host list asks
+`要去“<地点>”吗？` for a travelable marker and shows `不能去“<地点>”` for a view-only
 marker. The dialogs ignore input through 600 ms. Yes or Enter starts travel;
-No or Escape leaves the map open. Both confirmation answers play `wa001`.
+PAL3A also accepts Space for Yes. No or Escape leaves the map open. Both
+confirmation answers play `wa001`.
 On Yes, the directional Spirit sprite flies from the current scene's marker
 to the selected marker. The map stays in place, and the route procedure runs
 only after the sprite arrives and the destination is still travelable.
 While waiting, the same Spirit animates in place, including behind marker dialogs.
 The view-only notice has no buttons and dismisses silently on a left click,
-Enter, Escape, Space, Tab, or an arrow key. The host destination list, automation,
-and PAL3A artwork retain their direct selection behavior and existing travel gate.
-The agent endpoint accepts a zero-based element ID, native procedure ID, label,
+Enter, Escape, Space, Tab, or an arrow key. PAL3A also accepts a right click and
+additional keys from its default bindings. Manual map controls are disabled while
+a dialog or Spirit flight is active. The agent endpoint bypasses the dialog and
+flight, rechecks the travel gate, and accepts a zero-based element ID, native procedure ID, label,
 or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0
 returns to adventure by closing the status menu; mode 4 opens that menu in

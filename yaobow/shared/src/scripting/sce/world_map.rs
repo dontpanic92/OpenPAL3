@@ -459,11 +459,34 @@ const PAL3_MARKER_SCENES: [&str; 38] = [
     "Q10", "M16", "Q08", "M11", "M17", "Q05", "M19", "M25", "M26", "Q15", "Q01", "Q03",
 ];
 
+// PAL3A marker-event scene keys at 0x593874, in element order.
+const PAL3A_MARKER_SCENES: [&str; 16] = [
+    "Q01", "M01", "Q02", "M02", "M03", "Q03", "Q04", "Q05", "M06", "Q06", "Q07", "M10", "M11",
+    "Q09", "Q10", "M15",
+];
+
+fn marker_scenes(game: GameType) -> &'static [&'static str] {
+    match game {
+        GameType::PAL3 => &PAL3_MARKER_SCENES,
+        GameType::PAL3A => &PAL3A_MARKER_SCENES,
+        _ => &[],
+    }
+}
+
 const SPIRIT_DIRECTIONS: [&str; 4] = ["lu", "ld", "ru", "rd"];
 
-fn pal3_marker_center(id: usize) -> [i32; 2] {
-    let [x, y, w, h] = PAL3_ELEMENTS[id].rect;
+fn marker_center(game: GameType, id: usize) -> [i32; 2] {
+    let [x, y, w, h] = elements(game)[id].rect;
     [x + w - w / 2, y + h - h / 2]
+}
+
+fn spirit_anchor(game: GameType, center: [i32; 2]) -> [i32; 2] {
+    if game == GameType::PAL3A {
+        // 0x44ed12 and 0x44eeff center the 64x64 Spirit on the marker.
+        center.map(|p| p - 32)
+    } else {
+        center
+    }
 }
 
 fn spirit_image_path(direction: &str, frame: usize) -> String {
@@ -514,11 +537,11 @@ struct SpiritTravel {
 }
 
 impl SpiritTravel {
-    fn new(origin: [i32; 2], marker: i32) -> Self {
+    fn new(origin: [i32; 2], marker: i32, target: [i32; 2]) -> Self {
         Self {
             marker,
             position: origin.map(|p| p as f32),
-            target: pal3_marker_center(marker as usize),
+            target,
         }
     }
 
@@ -562,14 +585,17 @@ impl MarkerPrompt {
 
     fn load_text(
         self,
+        game: GameType,
         id: i32,
         names: &SceneNames,
         vfs: &mini_fs::MiniFs,
     ) -> anyhow::Result<String> {
-        let scene = PAL3_MARKER_SCENES[id as usize];
+        let scene = marker_scenes(game)
+            .get(id as usize)
+            .ok_or_else(|| anyhow::anyhow!("Invalid world-map marker {id}"))?;
         let name = names
             .lookup(scene, "default")
-            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 world-map name for {scene}"))?;
+            .ok_or_else(|| anyhow::anyhow!("Missing world-map name for {scene}"))?;
         let language = vfs
             .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map_err(|error| anyhow::anyhow!("Cannot read PAL3 AssisLang.lang: {error}"))?;
@@ -595,7 +621,7 @@ impl MarkerDialog {
         now > self.opened_at + 0.6
     }
 
-    fn draw(&self, ui: &Ui) -> Option<MarkerAnswer> {
+    fn draw(&self, ui: &Ui, game: GameType) -> Option<MarkerAnswer> {
         use imgui::{Key, MouseButton};
 
         let [w, h] = ui.io().display_size;
@@ -617,7 +643,11 @@ impl MarkerDialog {
                         let yes = ui.button("是");
                         ui.same_line();
                         let no = ui.button("否");
-                        if ready && (yes || key(Key::Enter)) {
+                        if ready
+                            && (yes
+                                || key(Key::Enter)
+                                || (game == GameType::PAL3A && key(Key::Space)))
+                        {
                             Some(MarkerAnswer::Yes)
                         } else if ready && (no || key(Key::Escape)) {
                             Some(MarkerAnswer::No)
@@ -638,7 +668,33 @@ impl MarkerDialog {
                                 Key::RightArrow,
                             ]
                             .into_iter()
-                            .any(key)))
+                            .any(key)
+                            || (game == GameType::PAL3A
+                                && (ui.is_mouse_clicked(MouseButton::Right)
+                                    // Default logical bindings in the PAL3A input table.
+                                    || [
+                                        Key::A,
+                                        Key::D,
+                                        Key::E,
+                                        Key::F,
+                                        Key::K,
+                                        Key::M,
+                                        Key::Alpha1,
+                                        Key::Alpha2,
+                                        Key::Alpha3,
+                                        Key::Alpha4,
+                                        Key::Alpha5,
+                                        Key::Alpha6,
+                                        Key::Alpha7,
+                                        Key::Alpha8,
+                                        Key::Alpha9,
+                                        Key::F1,
+                                        Key::F2,
+                                        Key::F3,
+                                        Key::F8,
+                                    ]
+                                    .into_iter()
+                                    .any(key)))))
                     .then_some(MarkerAnswer::Acknowledge),
                 }
             })
@@ -715,20 +771,21 @@ impl WorldMapState {
         self.checked = false;
     }
 
-    pub(super) fn set_pal3_scene(&mut self, scene: Option<&str>) {
-        if self.game == GameType::PAL3
-            && let Some(scene) = scene
-            && let Some(id) = PAL3_MARKER_SCENES
+    pub(super) fn set_current_scene(&mut self, scene: Option<&str>) {
+        if let Some(scene) = scene
+            && let Some(id) = marker_scenes(self.game)
                 .iter()
                 .position(|key| key.eq_ignore_ascii_case(scene))
         {
-            self.spirit_rest_position = pal3_marker_center(id);
-            let [x, y, w, h] = PAL3_ELEMENTS[id].rect;
-            self.scroll = [
-                (x + w) as f32 - PAL3_VIEW_SIZE[0],
-                (y + h) as f32 - PAL3_VIEW_SIZE[1],
-            ]
-            .map(|p| p.max(0.));
+            self.spirit_rest_position = spirit_anchor(self.game, marker_center(self.game, id));
+            if self.game == GameType::PAL3 {
+                let [x, y, w, h] = PAL3_ELEMENTS[id].rect;
+                self.scroll = [
+                    (x + w) as f32 - PAL3_VIEW_SIZE[0],
+                    (y + h) as f32 - PAL3_VIEW_SIZE[1],
+                ]
+                .map(|p| p.max(0.));
+            }
         }
     }
 
@@ -801,7 +858,7 @@ impl WorldMapState {
                     }
                 }
             }
-            if self.game == GameType::PAL3 {
+            if self.game.is_pal3_family() {
                 self.spirit_frames = SPIRIT_DIRECTIONS.map(|direction| {
                     std::array::from_fn(|frame| {
                         let path = spirit_image_path(direction, frame);
@@ -810,13 +867,13 @@ impl WorldMapState {
                                 let (width, height) = image.dimensions();
                                 let sprite = uploader.upload(image.into_raw(), width, height);
                                 if sprite.is_none() {
-                                    log::warn!("Cannot upload PAL3 world-map Spirit frame {path}");
+                                    log::warn!("Cannot upload PAL3-family world-map Spirit frame {path}");
                                 }
                                 sprite
                             }
                             Err(error) => {
                                 log::warn!(
-                                    "Cannot load PAL3 world-map Spirit frame {path}: {error:#}"
+                                    "Cannot load PAL3-family world-map Spirit frame {path}: {error:#}"
                                 );
                                 None
                             }
@@ -861,9 +918,8 @@ impl WorldMapState {
                 };
                 view.draw(host, sprite, element.rect.map(|p| p as f32), dpi);
             }
-            if self.game == GameType::PAL3
-                && let Some(sprite) = &self.spirit_frames[self.spirit_animation.direction]
-                    [self.spirit_animation.frame]
+            if let Some(sprite) =
+                &self.spirit_frames[self.spirit_animation.direction][self.spirit_animation.frame]
             {
                 let [px, py] = self.spirit_pixels().map(|p| p as f32);
                 view.draw(host, sprite, [px, py, 64., 64.], dpi);
@@ -922,7 +978,7 @@ impl WorldMapState {
     }
 
     fn marker_prompt(&self, id: i32, option: Option<i32>) -> Option<MarkerPrompt> {
-        if self.game != GameType::PAL3 {
+        if marker_scenes(self.game).get(id as usize).is_none() {
             return None;
         }
         match Access::from_option(option) {
@@ -931,6 +987,28 @@ impl WorldMapState {
                 Some(MarkerPrompt::Confirm(id))
             }
             _ => None,
+        }
+    }
+
+    fn open_marker_dialog(
+        &mut self,
+        id: i32,
+        option: Option<i32>,
+        now: f64,
+        assets: &AssetManager,
+    ) {
+        let Some(prompt) = self.marker_prompt(id, option) else {
+            return;
+        };
+        match prompt.load_text(self.game, id, &assets.scene_names(), assets.vfs()) {
+            Ok(text) => {
+                self.marker_dialog = Some(MarkerDialog {
+                    prompt,
+                    text,
+                    opened_at: now,
+                });
+            }
+            Err(error) => log::warn!("Cannot show PAL3-family world-map dialog: {error:#}"),
         }
     }
 
@@ -947,12 +1025,14 @@ impl WorldMapState {
         let choice = match (dialog.prompt, answer) {
             (MarkerPrompt::Confirm(id), MarkerAnswer::Yes) => {
                 if self.travel_proc(id, option(id)).is_some() {
-                    let travel = SpiritTravel::new(self.spirit_rest_position, id);
+                    let center = marker_center(self.game, id as usize);
+                    let target = spirit_anchor(self.game, center);
                     self.spirit_animation
-                        .start_travel(self.spirit_rest_position, travel.target);
-                    self.spirit_travel = Some(travel);
+                        .start_travel(self.spirit_rest_position, center);
+                    self.spirit_travel =
+                        Some(SpiritTravel::new(self.spirit_rest_position, id, target));
                 } else {
-                    log::warn!("PAL3 world-map marker {id} is no longer travelable");
+                    log::warn!("PAL3-family world-map marker {id} is no longer travelable");
                 }
                 Some(WorldMapChoice::ConfirmationAnswered)
             }
@@ -977,7 +1057,7 @@ impl WorldMapState {
         delta: f32,
         option: &impl Fn(i32) -> Option<i32>,
     ) -> Option<u32> {
-        if self.game == GameType::PAL3 {
+        if self.game.is_pal3_family() {
             let delta = if delta.is_finite() { delta.max(0.) } else { 0. };
             if let Some(travel) = &mut self.spirit_travel
                 && travel.advance(delta)
@@ -988,7 +1068,9 @@ impl WorldMapState {
                 self.spirit_animation.land();
                 let proc = self.travel_proc(id, option(id));
                 if proc.is_none() {
-                    log::warn!("PAL3 world-map marker {id} is no longer travelable on arrival");
+                    log::warn!(
+                        "PAL3-family world-map marker {id} is no longer travelable on arrival"
+                    );
                 }
                 return proc;
             }
@@ -1032,27 +1114,10 @@ impl WorldMapState {
             if !(mouse[0] >= x && mouse[0] < x + 360. && mouse[1] >= y && mouse[1] < y + 420.)
                 && let Some(id) = hit
             {
-                let access = option(id);
-                if self.game == GameType::PAL3 {
-                    if let Some(prompt) = self.marker_prompt(id, access) {
-                        match prompt.load_text(id, &assets.scene_names(), assets.vfs()) {
-                            Ok(text) => {
-                                self.marker_dialog = Some(MarkerDialog {
-                                    prompt,
-                                    text,
-                                    opened_at: ui.time(),
-                                });
-                            }
-                            Err(error) => {
-                                log::warn!("Cannot show PAL3 world-map dialog: {error:#}")
-                            }
-                        }
-                    }
-                } else if let Some(proc) = self.travel_proc(id, access) {
-                    return Some(WorldMapChoice::Destination(proc));
-                }
+                self.open_marker_dialog(id, option(id), ui.time(), assets);
             }
         }
+        let mut selected = None;
         ui.window("大地图")
             .position([x, y], imgui::Condition::Always)
             .size([360., 420.], imgui::Condition::Always)
@@ -1067,13 +1132,11 @@ impl WorldMapState {
                     }
                     let can_travel = access == Access::Travel;
                     available |= can_travel;
-                    let _disabled = ui.begin_disabled(!can_travel);
                     if ui.button(format!(
                         "{}##world-map-{}",
                         destination.name, destination.id
-                    )) && can_travel
-                    {
-                        choice = Some(WorldMapChoice::Destination(destination.proc));
+                    )) {
+                        selected = Some(destination.id);
                     }
                 }
                 if !available {
@@ -1083,9 +1146,12 @@ impl WorldMapState {
                     choice = Some(WorldMapChoice::Cancel);
                 }
             });
+        if let Some(id) = selected {
+            self.open_marker_dialog(id, option(id), ui.time(), assets);
+        }
         if let Some(dialog) = &self.marker_dialog {
             return dialog
-                .draw(ui)
+                .draw(ui, self.game)
                 .and_then(|answer| self.answer_marker(answer, ui.time(), &option));
         }
         choice
@@ -1212,7 +1278,7 @@ mod tests {
         assert!(map.spirit_travel.is_none());
 
         for arrival_option in [Some(1), Some(2)] {
-            map.set_pal3_scene(Some("m01"));
+            map.set_current_scene(Some("m01"));
             map.marker_dialog = Some(dialog());
             assert_eq!(
                 map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
@@ -1232,7 +1298,8 @@ mod tests {
 
     #[test]
     fn pal3_world_map_spirit_matches_retail_pixel_steps() {
-        let mut travel = SpiritTravel::new(pal3_marker_center(0), 3);
+        let target = marker_center(GameType::PAL3, 3);
+        let mut travel = SpiritTravel::new(marker_center(GameType::PAL3, 0), 3, target);
         assert_eq!(travel.pixels(), [180, 509]);
         assert!(!travel.advance(0.125));
         assert_eq!(travel.pixels(), [195, 494]);
@@ -1245,7 +1312,7 @@ mod tests {
         assert!(travel.advance(0.059));
         assert_eq!(travel.pixels(), [742, 472]);
 
-        let mut travel = SpiritTravel::new([181, 509], 0);
+        let mut travel = SpiritTravel::new([181, 509], 0, marker_center(GameType::PAL3, 0));
         assert!(travel.advance(0.005), "retail compares truncated pixels");
         assert_eq!(travel.pixels(), [180, 509]);
     }
@@ -1292,7 +1359,7 @@ mod tests {
         let viewport = [1170., 600.];
         let mouse = [799., 300.];
         let mut map = WorldMapState::new(file(), GameType::PAL3);
-        map.set_pal3_scene(Some("q16"));
+        map.set_current_scene(Some("q16"));
         assert_eq!(map.scroll, [558., 79.]);
         let view = map.pal3_view(viewport).unwrap();
         let point = view.map_point([736., 544.]).unwrap();
@@ -1330,7 +1397,7 @@ mod tests {
     fn pal3_world_map_idle_spirit_keeps_animating_behind_marker_dialogs() {
         let mut map = WorldMapState::new(file(), GameType::PAL3);
         assert_eq!(map.spirit_pixels(), [0, 0]);
-        map.set_pal3_scene(Some("q07"));
+        map.set_current_scene(Some("q07"));
         assert_eq!(map.spirit_pixels(), [180, 509]);
         assert_eq!(SPIRIT_DIRECTIONS[map.spirit_animation.direction], "lu");
         let enabled = |_| Some(2);
@@ -1366,7 +1433,7 @@ mod tests {
             text: String::new(),
             opened_at: 0.,
         };
-        map.set_pal3_scene(Some("Q07"));
+        map.set_current_scene(Some("Q07"));
         map.advance_spirit(0.21, &option);
         map.advance_spirit(0.1, &option);
         map.marker_dialog = Some(dialog());
@@ -1395,35 +1462,71 @@ mod tests {
     }
 
     #[test]
-    fn pal3_view_only_marker_is_a_silent_notice_and_pal3a_has_no_marker_dialog() {
-        let mut map = WorldMapState::new(file(), GameType::PAL3);
-        let view_only = |_| Some(1);
-        let prompt = map.marker_prompt(0, view_only(0)).unwrap();
-        assert_eq!(prompt, MarkerPrompt::Unavailable);
-        map.marker_dialog = Some(MarkerDialog {
+    fn view_only_markers_dismiss_silently_without_travel_in_both_titles() {
+        for game in [GameType::PAL3, GameType::PAL3A] {
+            let mut map = WorldMapState::new(file(), game);
+            let view_only = |_| Some(1);
+            let prompt = map.marker_prompt(0, view_only(0)).unwrap();
+            assert_eq!(prompt, MarkerPrompt::Unavailable);
+            map.marker_dialog = Some(MarkerDialog {
+                prompt,
+                text: String::new(),
+                opened_at: 0.0,
+            });
+            assert_eq!(
+                map.answer_marker(MarkerAnswer::Acknowledge, 0.6, &view_only),
+                None
+            );
+            assert!(map.marker_dialog.is_some());
+            assert_eq!(
+                map.answer_marker(MarkerAnswer::Acknowledge, 0.601, &view_only),
+                None
+            );
+            assert!(map.marker_dialog.is_none());
+            assert!(map.spirit_travel.is_none());
+        }
+    }
+
+    #[test]
+    fn pal3a_travel_starts_only_after_yes_and_dispatches_once_on_arrival() {
+        let mut map = WorldMapState::new(file(), GameType::PAL3A);
+        let enabled = |_| Some(2);
+        assert_eq!(map.marker_prompt(0, Some(0)), None);
+        assert_eq!(map.marker_prompt(1, Some(2)), None, "empty route");
+        map.set_current_scene(Some("Q01"));
+        assert_eq!(map.spirit_pixels(), [386, 507]);
+        let prompt = map.marker_prompt(2, enabled(2)).unwrap();
+        let dialog = || MarkerDialog {
             prompt,
             text: String::new(),
-            opened_at: 0.0,
-        });
+            opened_at: 4.,
+        };
+        map.marker_dialog = Some(dialog());
+        assert_eq!(map.answer_marker(MarkerAnswer::Yes, 4.6, &enabled), None);
+        assert_eq!(map.advance_spirit(10., &enabled), None);
         assert_eq!(
-            map.answer_marker(MarkerAnswer::Acknowledge, 0.6, &view_only),
-            None
+            map.answer_marker(MarkerAnswer::No, 4.601, &enabled),
+            Some(WorldMapChoice::ConfirmationAnswered)
         );
-        assert!(map.marker_dialog.is_some());
-        assert_eq!(
-            map.answer_marker(MarkerAnswer::Acknowledge, 0.601, &view_only),
-            None
-        );
-        assert!(map.marker_dialog.is_none());
-        let mut pal3a = WorldMapState::new(file(), GameType::PAL3A);
-        assert_eq!(pal3a.marker_prompt(0, Some(1)), None);
-        assert_eq!(pal3a.marker_prompt(0, Some(2)), None);
-        assert_eq!(pal3a.travel_proc(0, Some(2)), Some(100));
-        assert!(pal3a.choose("100", |_| Some(2)).is_ok());
-        assert_eq!(
-            pal3a.take_pending(&|_| Some(2)),
-            Some(WorldMapChoice::Destination(100))
-        );
+        assert!(map.spirit_travel.is_none());
+        assert_eq!(map.spirit_pixels(), [386, 507]);
+        for arrival_option in [Some(1), Some(2)] {
+            map.set_current_scene(Some("Q01"));
+            map.marker_dialog = Some(dialog());
+            assert_eq!(
+                map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
+                Some(WorldMapChoice::ConfirmationAnswered)
+            );
+            assert_eq!(map.advance_spirit(0.125, &enabled), None);
+            assert_eq!(map.spirit_pixels(), [371, 492]);
+            assert_eq!(map.advance_spirit(2.24, &enabled), None);
+            assert_eq!(map.spirit_pixels(), [285, 223]);
+            assert_eq!(
+                map.advance_spirit(0.02, &|_| arrival_option),
+                (arrival_option == Some(2)).then_some(102)
+            );
+            assert_eq!(map.advance_spirit(1., &enabled), None);
+        }
     }
 
     #[test]
@@ -1432,7 +1535,7 @@ mod tests {
         imgui.set_ini_filename(None);
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
-        let mut frame = |prompt, key, button, expected| {
+        let mut frame = |game, prompt, key, button, expected| {
             let io = imgui.io_mut();
             io.add_mouse_pos_event([10., 10.]);
             for candidate in [imgui::Key::Enter, imgui::Key::Escape, imgui::Key::Space] {
@@ -1446,36 +1549,61 @@ mod tests {
                 text: "Marker".into(),
                 opened_at: -1.0,
             }
-            .draw(imgui.frame());
+            .draw(imgui.frame(), game);
             imgui.render();
             assert_eq!(answer, expected);
         };
         let confirm = MarkerPrompt::Confirm(3);
-        frame(confirm, Some(imgui::Key::Space), None, None);
+        frame(GameType::PAL3, confirm, Some(imgui::Key::Space), None, None);
         frame(
+            GameType::PAL3,
             confirm,
             Some(imgui::Key::Escape),
             None,
             Some(MarkerAnswer::No),
         );
         frame(
+            GameType::PAL3,
             confirm,
             Some(imgui::Key::Enter),
             None,
             Some(MarkerAnswer::Yes),
         );
         let notice = MarkerPrompt::Unavailable;
-        frame(notice, None, Some(imgui::MouseButton::Right), None);
         frame(
+            GameType::PAL3,
+            notice,
+            None,
+            Some(imgui::MouseButton::Right),
+            None,
+        );
+        frame(
+            GameType::PAL3,
             notice,
             None,
             Some(imgui::MouseButton::Left),
             Some(MarkerAnswer::Acknowledge),
         );
         frame(
+            GameType::PAL3,
             notice,
             Some(imgui::Key::Space),
             None,
+            Some(MarkerAnswer::Acknowledge),
+        );
+        frame(GameType::PAL3A, confirm, None, None, None);
+        frame(
+            GameType::PAL3A,
+            confirm,
+            Some(imgui::Key::Space),
+            None,
+            Some(MarkerAnswer::Yes),
+        );
+        frame(
+            GameType::PAL3A,
+            notice,
+            None,
+            Some(imgui::MouseButton::Right),
             Some(MarkerAnswer::Acknowledge),
         );
     }
@@ -1492,15 +1620,118 @@ mod tests {
             assert!(names.lookup(scene, "default").is_some(), "{scene}");
         }
         assert_eq!(
-            MarkerPrompt::Confirm(3).load_text(3, &names, &vfs).unwrap(),
+            MarkerPrompt::Confirm(3)
+                .load_text(GameType::PAL3, 3, &names, &vfs)
+                .unwrap(),
             "要去“璧山”吗？"
         );
         assert_eq!(
             MarkerPrompt::Unavailable
-                .load_text(31, &names, &vfs)
+                .load_text(GameType::PAL3, 31, &names, &vfs)
                 .unwrap(),
             "不能去“唐家堡”"
         );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_marker_dialogs_use_scene_defaults_and_native_fragments() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let scene_text = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/SceneName.txt")
+            .unwrap();
+        let language = vfs
+            .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+            .unwrap();
+        let names = SceneNames::parse(&scene_text);
+        for (marker, scene) in PAL3A_MARKER_SCENES.iter().enumerate() {
+            let name = names.lookup(scene, "default").unwrap();
+            for (prompt, prefix, suffix) in [
+                (MarkerPrompt::Confirm(marker as i32), "Lang354", "Lang355"),
+                (MarkerPrompt::Unavailable, "Lang381", "Lang382"),
+            ] {
+                assert_eq!(
+                    prompt
+                        .load_text(GameType::PAL3A, marker as i32, &names, &vfs)
+                        .unwrap(),
+                    format!(
+                        "{}{name}{}",
+                        language_entry(&language, prefix).unwrap(),
+                        language_entry(&language, suffix).unwrap()
+                    ),
+                );
+            }
+        }
+        for direction in SPIRIT_DIRECTIONS {
+            for frame in 0..2 {
+                assert_eq!(
+                    load_image(&vfs, &spirit_image_path(direction, frame))
+                        .unwrap()
+                        .dimensions(),
+                    (64, 64),
+                );
+            }
+        }
+        let cue = vfs.read_to_end("/snd/wa001.wav").unwrap();
+        assert!(cue.starts_with(b"RIFF") && cue.get(8..12) == Some(b"WAVE"));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_manual_artwork_and_list_share_the_prompt_flow() {
+        use crate::openpal3::{loaders::sce_loader::sce_load_from_file, scene::alpha_test_factory};
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        let game = GameType::PAL3A;
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let sce = sce_load_from_file(&vfs, "/basedata/basedata/ui/bigmap/bigmap.sce");
+        let assets = AssetManager::new_for_game(alpha_test_factory(), vfs, game);
+        let cache = ImguiTextureCache::new(alpha_test_factory());
+        let mut map = WorldMapState::new(sce, game);
+        map.set_uploader(SpriteUploader::new(&cache));
+        map.prepare_artwork(&assets);
+        assert!(map.artwork.is_some());
+        assert!(map.spirit_frames.iter().flatten().all(Option::is_some));
+
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.io_mut().display_size = [800., 600.];
+        imgui.io_mut().delta_time = 0.1;
+        imgui.fonts().build_rgba32_texture();
+
+        for (point, access, prompt) in [
+            ([164., 299.], 2, MarkerPrompt::Confirm(0)),
+            ([448., 126.], 1, MarkerPrompt::Unavailable),
+        ] {
+            let option = |id| (id == 0).then_some(access);
+            for down in [false, true, false] {
+                let io = imgui.io_mut();
+                io.add_mouse_pos_event(point);
+                io.add_mouse_button_event(imgui::MouseButton::Left, down);
+                assert_eq!(map.advance(imgui.frame(), &assets, option), None);
+                imgui.render();
+            }
+            assert_eq!(
+                map.marker_dialog.as_ref().map(|dialog| dialog.prompt),
+                Some(prompt)
+            );
+            for _ in 0..7 {
+                assert_eq!(map.advance(imgui.frame(), &assets, option), None);
+                imgui.render();
+            }
+            imgui.io_mut().add_key_event(imgui::Key::Escape, true);
+            assert_eq!(
+                map.advance(imgui.frame(), &assets, option),
+                (access == 2).then_some(WorldMapChoice::ConfirmationAnswered),
+            );
+            imgui.render();
+            imgui.io_mut().add_key_event(imgui::Key::Escape, false);
+            assert!(map.marker_dialog.is_none());
+            assert!(map.spirit_travel.is_none());
+        }
     }
 
     #[test]
