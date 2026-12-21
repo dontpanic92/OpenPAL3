@@ -6,6 +6,28 @@ use crate::openpal3::{
 
 use super::canvas::{Canvas, Pointer, variant};
 
+#[cfg(test)]
+#[test]
+fn hockshop_sale_keyboard_category_step_reselects_endpoints_and_cancels_capture() {
+    let mut window = SaleWindow {
+        first: 3,
+        captured: Some((Action::Add, Some(1))),
+        quantity_held_ms: 600,
+        scroll_drag: true,
+        ..Default::default()
+    };
+    assert_eq!(window.step_category(-1), 0);
+    assert_eq!(window.first, 0);
+    assert_eq!(window.captured, None);
+    assert_eq!(window.quantity_held_ms, 0);
+    assert!(!window.scroll_drag);
+    for tab in 1..=5 {
+        assert_eq!(window.step_category(1), tab);
+    }
+    assert_eq!(window.step_category(1), 5);
+    assert_eq!(window.step_category(-1), 4);
+}
+
 const COMMON: &str = "ui/Assistant/Communal";
 const ROWS: usize = 12;
 const ROW_X: f64 = 472.;
@@ -32,6 +54,13 @@ impl SaleWindow {
         self.last_sample_ms = None;
         self.quantity_held_ms = 0;
         self.scroll_drag = false;
+    }
+
+    pub fn step_category(&mut self, step: i32) -> usize {
+        let tab = (self.tab as i32 + step).clamp(0, CATEGORIES.len() as i32 - 1) as usize;
+        self.reset();
+        self.tab = tab;
+        tab
     }
 
     pub fn draw(
@@ -104,11 +133,7 @@ impl SaleWindow {
             if over && p.press && self.tab != i {
                 self.tab = i;
                 self.first = 0;
-                action = Some(Action::Select(
-                    SaleDraft::items(inventory, data)
-                        .find(|(item, _)| CATEGORIES[i].contains(item, false))
-                        .map(|(item, _)| item.id),
-                ));
+                action = Some(Action::Select(SaleDraft::first_in_category(inventory, data, i)));
             }
         }
         let rows: Vec<_> = SaleDraft::items(inventory, data)

@@ -224,6 +224,10 @@ impl Pal3StatusRenderer {
         self.hockshop_sale.borrow_mut().draw(&c, &self.sprites, draft, data, inventory, money)
     }
 
+    pub(crate) fn step_hockshop_sale_category(&self, step: i32) -> usize {
+        self.hockshop_sale.borrow_mut().step_category(step)
+    }
+
     pub(crate) fn reset_hockshop_buy_input(&self) {
         self.hockshop_buy.borrow_mut().reset();
     }

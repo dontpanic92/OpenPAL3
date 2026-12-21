@@ -814,6 +814,14 @@ release inside the button changes the draft by one unit. After strictly more
 than 500 ms over a held button, it also changes by one unit per UI update;
 there is no catch-up burst. Moving outside both buttons resets the hold
 timer, and scrolling the selected row cancels capture.
+Fresh PageUp/PageDown presses change the selected row by one unit. They
+request `wa004` at the approached limit, even if the quantity was already
+there, and `wa005` between limits. With no selected row they are silent.
+Left/Right select among all six categories without wrapping. Even at an
+endpoint, the press resets the scroll and selection, requests `wa001`, and
+preserves staged counts. PageUp takes priority over PageDown; either takes
+priority over category changes. Space suppresses a simultaneous category
+press but does not otherwise act in OpenPAL3 Sale. Left wins over Right.
 The projection uses `truncate(base price / 2)`
 per unit; adding or removing units from the draft never touches saved stock
 or money. No clears the draft and row selection without leaving Sale.

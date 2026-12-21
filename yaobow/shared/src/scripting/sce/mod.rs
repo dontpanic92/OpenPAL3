@@ -23,7 +23,7 @@ use crate::openpal3::{
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
     hockshop_buy::{Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer, Transition as BuyTransition},
-    hockshop_sale::{Action as SaleAction, SaleDraft, Transition as SaleTransition},
+    hockshop_sale::{Action as SaleAction, SaleDraft, SaleKeys, SaleShortcut, Transition as SaleTransition, TRANSITION_SOUND as SALE_TRANSITION_SOUND},
     loaders::sce_loader::SceFile,
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
     states::global_state::{FopState, GlobalState},
@@ -699,16 +699,31 @@ impl SceState {
             self.play_hockshop_sale_sound(crate::openpal3::hockshop_sale::TRANSITION_SOUND);
         }
     }
-    pub(crate) fn update_hockshop_sale(&mut self, escape: bool, enter: bool) -> bool {
+    pub(crate) fn update_hockshop_sale(&mut self, escape: bool, keys: SaleKeys) -> bool {
         let Some(draft) = self.hockshop_sale.as_mut() else { return false; };
         let data = self.asset_mgr.stats_data();
-        let action = SaleAction::for_frame(escape, enter, || {
+        let mut shortcut_sound = None;
+        let action = SaleAction::for_frame(escape, keys.enter, || {
             let state = self.global_state.persistent_state();
+            let renderer = self.status_renderer.inner::<Pal3StatusRenderer>();
+            shortcut_sound = match keys.shortcut() {
+                Some(SaleShortcut::Quantity(action)) => draft.adjust_quantity(state.inventory(), action),
+                Some(SaleShortcut::CategoryStep(step)) => {
+                    let tab = renderer.step_hockshop_sale_category(step);
+                    draft.select_category(state.inventory(), &data, tab);
+                    Some(SALE_TRANSITION_SOUND)
+                }
+                None => None,
+            };
             self.ui.with_ui_host(|ui| {
-                self.status_renderer.inner::<Pal3StatusRenderer>()
-                    .render_hockshop_sale(ui, draft, &data, state.inventory(), state.money())
+                renderer.render_hockshop_sale(ui, draft, &data, state.inventory(), state.money())
             }).flatten()
         });
+        if let Some(sound) = shortcut_sound
+            && let Err(error) = self.global_state.play_sound_with_count(sound, 1)
+        {
+            log::warn!("Cannot play HockShop Sale sound {sound}: {error}");
+        }
         if let Some(action) = action {
             let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), &data);
             match result {

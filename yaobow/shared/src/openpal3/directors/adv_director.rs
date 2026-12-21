@@ -773,21 +773,29 @@ impl IDirectorImpl for AdventureDirector {
         };
         if props.sce_vm.state().hockshop() && !notice_handled {
             use crate::openpal3::hockshop_buy::BuyKeys;
+            use crate::openpal3::hockshop_sale::SaleKeys;
             use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
             use crate::openpal3::ui::{HOCKSHOP_CHAT, HOCKSHOP_EXIT, HOCKSHOP_SETTINGS_BLOCKED};
-            let (escape, buy_keys) = {
+            let (escape, buy_keys, sale_keys) = {
                 let input = props.input_engine.borrow();
-                (
-                    input.get_key_state(Key::Escape).pressed(),
-                    BuyKeys {
-                        enter: input.get_key_state(Key::Enter).pressed(),
-                        page_up: input.get_key_state(Key::PageUp).pressed(),
-                        page_down: input.get_key_state(Key::PageDown).pressed(),
-                        space: input.get_key_state(Key::Space).pressed(),
-                    },
-                )
+                let pressed = |key| input.get_key_state(key).pressed();
+                let buy_keys = BuyKeys {
+                    enter: pressed(Key::Enter),
+                    page_up: pressed(Key::PageUp),
+                    page_down: pressed(Key::PageDown),
+                    space: pressed(Key::Space),
+                };
+                let sale_keys = SaleKeys {
+                    enter: buy_keys.enter,
+                    page_up: buy_keys.page_up,
+                    page_down: buy_keys.page_down,
+                    space: buy_keys.space,
+                    left: pressed(Key::Left),
+                    right: pressed(Key::Right),
+                };
+                (pressed(Key::Escape), buy_keys, sale_keys)
             };
-            let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape, buy_keys.enter)
+            let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape, sale_keys)
                 || props.sce_vm.state_mut().update_hockshop_buy(effective_dt, escape, buy_keys);
             let action = if escape || child_handled { -1 } else { props.sce_vm.state().render_hockshop() };
             match action {

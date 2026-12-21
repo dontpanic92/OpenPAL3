@@ -30,6 +30,39 @@ pub(crate) enum Action {
     Exit,
 }
 
+#[derive(Default)]
+pub(crate) struct SaleKeys {
+    pub enter: bool,
+    pub page_up: bool,
+    pub page_down: bool,
+    pub space: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SaleShortcut {
+    Quantity(Action),
+    CategoryStep(i32),
+}
+
+impl SaleKeys {
+    pub fn shortcut(&self) -> Option<SaleShortcut> {
+        if self.page_up {
+            Some(SaleShortcut::Quantity(Action::Add))
+        } else if self.page_down {
+            Some(SaleShortcut::Quantity(Action::Subtract))
+        } else if self.space {
+            // Retail dispatches the text-panel event before checking the arrows.
+            None
+        } else if self.left {
+            Some(SaleShortcut::CategoryStep(-1))
+        } else {
+            self.right.then_some(SaleShortcut::CategoryStep(1))
+        }
+    }
+}
+
 impl Action {
     pub(crate) fn for_frame(
         escape: bool,
@@ -68,11 +101,15 @@ pub(crate) struct SaleDraft {
 impl SaleDraft {
     pub fn new(inventory: &InventoryState, data: &StatsData) -> Self {
         Self {
-            selected: Self::items(inventory, data)
-                .find(|(item, _)| CATEGORIES[0].contains(item, false))
-                .map(|(item, _)| item.id),
+            selected: Self::first_in_category(inventory, data, 0),
             ..Self::default()
         }
+    }
+
+    pub fn first_in_category(inventory: &InventoryState, data: &StatsData, tab: usize) -> Option<u32> {
+        Self::items(inventory, data)
+            .find(|(item, _)| CATEGORIES[tab].contains(item, false))
+            .map(|(item, _)| item.id)
     }
 
     pub fn items<'a>(
@@ -91,6 +128,28 @@ impl SaleDraft {
 
     pub fn quantity(&self, id: u32) -> i32 {
         self.quantities.get(&id).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn select_category(&mut self, inventory: &InventoryState, data: &StatsData, tab: usize) {
+        self.selected = Self::first_in_category(inventory, data, tab);
+    }
+
+    pub(crate) fn adjust_quantity(&mut self, inventory: &InventoryState, action: Action) -> Option<&'static str> {
+        let id = self.selected?;
+        let owned = inventory.quantity(id).max(0);
+        let delta = match action {
+            Action::Add => 1,
+            Action::Subtract => -1,
+            _ => return None,
+        };
+        let count = self.quantity(id).saturating_add(delta).clamp(0, owned);
+        if count > 0 {
+            self.quantities.insert(id, count);
+        } else {
+            self.quantities.remove(&id);
+        }
+        let endpoint = if delta > 0 { count == owned } else { count == 0 };
+        Some(if endpoint { "wa004" } else { "wa005" })
     }
 
     pub fn total(&self, data: &StatsData) -> Option<i32> {
@@ -120,16 +179,7 @@ impl SaleDraft {
                 });
             }
             Action::Add | Action::Subtract => {
-                if let Some(id) = self.selected {
-                    let owned = state.inventory().quantity(id).max(0);
-                    let delta = if action == Action::Add { 1 } else { -1 };
-                    let count = self.quantity(id).saturating_add(delta).clamp(0, owned);
-                    if count > 0 {
-                        self.quantities.insert(id, count);
-                    } else {
-                        self.quantities.remove(&id);
-                    }
-                }
+                self.adjust_quantity(state.inventory(), action);
             }
             Action::Clear => *self = Self::default(),
             Action::Checkout => {
@@ -266,6 +316,53 @@ mod tests {
         assert_eq!(checkout.button_sound(), Some("wa001"));
         assert_eq!(draft.apply(checkout, &mut state, &data).unwrap(), Transition::ReturnToShop);
         assert_eq!(state.money(), money);
+        assert_eq!(state.inventory().quantity(1), 3);
+    }
+
+    #[test]
+    fn hockshop_sale_shortcuts_prioritize_quantity_then_category() {
+        let mut keys = SaleKeys {
+            page_up: true,
+            page_down: true,
+            space: true,
+            left: true,
+            right: true,
+            ..SaleKeys::default()
+        };
+        assert_eq!(keys.shortcut(), Some(SaleShortcut::Quantity(Action::Add)));
+        keys.page_up = false;
+        assert_eq!(keys.shortcut(), Some(SaleShortcut::Quantity(Action::Subtract)));
+        keys.page_down = false;
+        assert_eq!(keys.shortcut(), None);
+        keys.space = false;
+        assert_eq!(keys.shortcut(), Some(SaleShortcut::CategoryStep(-1)));
+        keys.left = false;
+        assert_eq!(keys.shortcut(), Some(SaleShortcut::CategoryStep(1)));
+    }
+
+    #[test]
+    fn hockshop_sale_quantity_keys_request_endpoint_and_interior_cues() {
+        let (data, state) = fixture();
+        let mut draft = SaleDraft::new(state.inventory(), &data);
+        for (action, count, sound) in [
+            (Action::Subtract, 0, "wa004"),
+            (Action::Add, 1, "wa005"),
+            (Action::Add, 2, "wa005"),
+            (Action::Add, 3, "wa004"),
+            (Action::Add, 3, "wa004"),
+            (Action::Subtract, 2, "wa005"),
+        ] {
+            assert_eq!(draft.adjust_quantity(state.inventory(), action), Some(sound));
+            assert_eq!(draft.quantity(1), count);
+        }
+        draft.select_category(state.inventory(), &data, 5);
+        assert_eq!(draft.selected(), Some(2));
+        draft.select_category(state.inventory(), &data, 4);
+        assert_eq!(draft.selected(), None);
+        assert_eq!(draft.adjust_quantity(state.inventory(), Action::Subtract), None);
+        draft.select_category(state.inventory(), &data, 0);
+        assert_eq!(draft.selected(), Some(1));
+        assert_eq!(draft.quantity(1), 2);
         assert_eq!(state.inventory().quantity(1), 3);
     }
 
