@@ -4918,6 +4918,83 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 scene script and audio; set PAL4_ASSET_ROOT"]
+    fn original_q03_paid_inn_rest_restores_active_party() {
+        use super::*;
+        use crate::{
+            openpal4::{platforms::tests::UnrenderedFactory, scripting},
+            scripting::angelscript::{AsInst, ScriptModule, disasm},
+        };
+        use common::store_ext::StoreExt2;
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
+            scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let module =
+            ScriptModule::read_from_buffer(&vfs.read_to_end("/gamedata/script/Q03.csb").unwrap())
+                .unwrap();
+        let script = module
+            .functions
+            .iter()
+            .find(|f| f.name == "func5008")
+            .unwrap();
+        let bindings = scripting::create_context();
+        let calls: Vec<_> = disasm(script)
+            .into_iter()
+            .filter_map(|op| match op.inst {
+                AsInst::CallSys { function_index } => {
+                    Some(&bindings.functions()[(-function_index - 1) as usize])
+                }
+                _ => None,
+            })
+            .collect();
+        let rest = calls
+            .windows(2)
+            .find(|pair| pair[0].name == "giPayMoney" && pair[1].name == "giPlayerTakeARest")
+            .unwrap()[1];
+
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(Pal4Scene::new_empty())),
+            Rc::default(),
+            Rc::default(),
+        ));
+        {
+            let mut state = vm.vm_context.persistent_state_mut();
+            state.add_money(175);
+            for slot in 0..3 {
+                state.set_in_team(slot, slot != 1);
+                let player = state.player_mut(slot);
+                (player.hp, player.mp, player.rage) = (7, 3, 10);
+                (player.max_hp, player.max_mp) = (50 + slot as i32, 20 + slot as i32);
+            }
+        }
+        (rest.func)(&rest.name, &mut vm);
+        assert_eq!(vm.vm_context.sound_sources.len(), 1);
+        let state = vm.vm_context.persistent_state();
+        assert_eq!(state.money(), 175);
+        for (slot, (hp, mp)) in [(50, 20), (7, 3), (52, 22)].into_iter().enumerate() {
+            let player = state.player(slot).unwrap();
+            assert_eq!((player.hp, player.mp, player.rage), (hp, mp, 10));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
     fn camera_script_leader_rebinds_live_view_without_changing_shot_ownership() {
         use super::*;

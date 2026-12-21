@@ -3670,6 +3670,34 @@ WA06/WA07 are acquisition/loss sounds. Native AddMoney plays WA40 even when its
 notice flag is false; PayMoney has no reward sound. Money follows the clamp
 at `0x004c5870`: zero through 9,999,999.
 
+**Direct scene-script rewards and paid rest.** A static CALLSYS census covered
+the 37 loose retail `.csb` modules under
+`gamedata/script`, including their load/unload functions. It found 66 property
+grants, 43 property removals, 11 equipment grants, 3 equipment removals, 18
+direct character equips, 14 prescription grants, 4 money grants and 9 payments.
+These are bytecode sites, not executed routes, and use registered OpenPAL4
+handlers. For example, Q02 `func5003` checks for five of property 3020, removes
+five and grants 30 each of 3012 and 3018; Q05 `Buiness_Q05_5002` grants 200 money.
+The census does not cover effects behind indirect system calls, combat awards,
+or alternate retail script distributions.
+
+The 29 `giCheckPackProperty` sites use positive literal quantities. Native
+`0x005d6050` requires an existing bag record and enough of the stack; the port
+matches those authored checks but would also accept a missing stack at a
+zero or negative threshold. M10's five `giGetPropertyNumb` calls query
+properties 3253 and 3126; native `0x005d6c00` returns the stack count or zero.
+No missing direct inventory grant was established.
+
+Q03 `func5008` checks the inn result, the subsequent confirmation and the
+150-money threshold before charging and calling `giPlayerTakeARest`. Native
+`0x005d6fd0` applies the same active-member HP/MP writes as `giSetFullHP` and
+`giSetFullMP`, then plays `WJ063.wav`; it does not debit money or refill rage.
+OpenPAL4 now performs that settlement at the rest call instead of waiting for
+the later script stat write. The inn presentation is still separate:
+`giGetInnDialogResult` returns a constant in the port, but native `0x005d6fc0`
+reads the inn window's result via `0x004bf480`. This change does not replace
+that gate or alter the authored payment and confirmation branches.
+
 Native hint sizing at `0x00549b30` measures the text and retains the original
 frame-to-text size difference. The text receives 7 extra pixels horizontally
 and 1 vertically; combined with the layout's 32/28 frame padding, the result is

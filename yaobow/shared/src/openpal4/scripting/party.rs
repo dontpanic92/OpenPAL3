@@ -290,7 +290,15 @@ pub(super) fn get_property_numb(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
     Pal4FunctionState::Completed
 }
 
-pub(super) fn player_take_a_rest(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn player_take_a_rest(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    {
+        let mut state = vm.vm_context.persistent_state_mut();
+        state.restore_party_resources(true);
+        state.restore_party_resources(false);
+    }
+    if let Err(error) = vm.vm_context.play_sound("WJ063") {
+        log::warn!("giPlayerTakeARest: failed to play WJ063: {error:#}");
+    }
     Pal4FunctionState::Completed
 }
 
