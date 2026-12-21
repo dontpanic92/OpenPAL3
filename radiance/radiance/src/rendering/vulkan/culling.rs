@@ -53,11 +53,11 @@ struct TransparentDrawKey {
 struct NativeAtomicOrder {
     owner: Rc<()>,
     sector: u64,
-    sync: (u64, u32),
+    sync: (u64, u32, u32),
 }
 
 impl NativeAtomicOrder {
-    fn enqueue_key(&self) -> (u64, std::cmp::Reverse<(u64, u32)>) {
+    fn enqueue_key(&self) -> (u64, std::cmp::Reverse<(u64, u32, u32)>) {
         (self.sector, std::cmp::Reverse(self.sync))
     }
 }
@@ -950,7 +950,7 @@ mod tests {
                         native_atomic: Some(NativeAtomicOrder {
                             owner: owner.clone(),
                             sector: (i / 9) as u64,
-                            sync: (1, (8 - i % 9) as u32),
+                            sync: (1, 0, (8 - i % 9) as u32),
                         }),
                     };
                     (key, i)

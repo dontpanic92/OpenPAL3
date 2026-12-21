@@ -87,6 +87,25 @@ impl CoreScene {
             .track_deferred_frame(&self.deferred_frames);
     }
 
+    /// Model roots attach to a shared group frame in stream order. Invalidation
+    /// reaches the group, whose newest child dispatches first.
+    pub fn track_deferred_frame_group<'a>(
+        &self,
+        models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,
+    ) {
+        let mut models = models.rev().peekable();
+        if models.peek().is_none() {
+            return;
+        }
+        let root = self.deferred_frames.track();
+        for (branch, model) in models.enumerate() {
+            model
+                .inner::<super::CoreEntity>()
+                .bind_deferred_frame(root.clone(), branch as u32);
+        }
+        root.mark();
+    }
+
     /// Drain first-write marks in reverse order when a camera begins.
     pub fn sync_deferred_frames(&self) {
         self.deferred_frames.drain();

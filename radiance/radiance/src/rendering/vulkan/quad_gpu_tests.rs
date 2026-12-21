@@ -4320,6 +4320,18 @@ fn check_actor_alpha(
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
 
+        // The group order is independent of draw registration and individual writes.
+        scene.track_deferred_frame_group([&other, &entity].into_iter());
+        for root in [&other, &entity] {
+            root.inner::<CoreEntity>().mark_deferred_frame();
+            scene.sync_deferred_frames();
+            scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+            assert_eq!(scratch.transparent_entry_count(), 2);
+            assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
+            assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
+            assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
+        }
+
         component.clear_deferred_atomic();
         entity
             .transform()

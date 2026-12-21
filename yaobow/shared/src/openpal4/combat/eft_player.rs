@@ -2901,6 +2901,9 @@ impl EftCombatPlayer {
         let duration = effect.total_duration();
         let mut task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         sample_position_targets(&effect, &mut task_clocks, &loader.eft_bias_random);
+        scene
+            .inner::<CoreScene>()
+            .track_deferred_frame_group(runtimes.iter().filter_map(|obj| obj.entity.as_ref()));
         Some(ActiveEftInstance {
             tag,
             action: None,
@@ -3514,11 +3517,15 @@ impl EftCombatPlayer {
             pool.iter_mut().enumerate().find(|(_, (_, used))| !*used)
         {
             *in_use = true;
-            scene.inner::<CoreScene>().track_deferred_frame(entity);
+            if afterimage {
+                scene.inner::<CoreScene>().track_deferred_frame(entity);
+            }
             return Some((entity.clone(), key, idx));
         }
         let entity = loader.load_effect_clump_rel(file_name)?;
-        scene.inner::<CoreScene>().track_deferred_frame(&entity);
+        if afterimage {
+            scene.inner::<CoreScene>().track_deferred_frame(&entity);
+        }
         entity.set_visible(false);
         // Register model draws even if the scene defers adding the entity.
         entity.load();
@@ -4327,6 +4334,18 @@ fn update_instance_tasks(
 ) -> Option<(usize, EftNotification)> {
     let first_task = message_cursor.unwrap_or(0);
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
+    // Nested and externally parented groups can share an ancestor outside this instance.
+    let deferred_owner = (parent_frame.is_none()
+        && !matches!(inst.attachment_socket, Some((Some(_), _)))
+        && !matches!(
+            inst.root_orientation,
+            Some(
+                EftRootOrientation::Camera(_)
+                    | EftRootOrientation::GobFrame(_)
+                    | EftRootOrientation::ActorHook { .. }
+            )
+        ))
+    .then_some(out.deferred_queue_owner);
     let socket_modeling = match &inst.attachment_socket {
         Some((Some(_), offset)) if parent_frame.is_none() => Some(place_socket_effect_frame(
             Transform::new(),
@@ -4417,7 +4436,7 @@ fn update_instance_tasks(
                             set_clump_draw_order(
                                 entity,
                                 take_eft_draw_order(out.next_draw_order),
-                                Some(out.deferred_queue_owner),
+                                deferred_owner,
                             );
                         }
                         obj_rt.clump_frame_written = true;
@@ -16546,7 +16565,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original H_070.eft and hd.dff; set PAL4_ASSET_ROOT"]
-    fn eft_deferred_roots_drain_in_first_task_write_order() {
+    fn eft_deferred_clump_writes_resync_siblings_in_attachment_order() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
@@ -16596,6 +16615,12 @@ mod tests {
                 false,
             )
             .unwrap();
+        fn first_atomic(entity: &ComRc<IEntity>) -> Option<(u64, u32, u32)> {
+            entity
+                .inner::<CoreEntity>()
+                .deferred_atomic_sync_key()
+                .or_else(|| entity.children().iter().find_map(first_atomic))
+        }
         let [a, b] = [0, 1].map(|i| instance.objects[i].entity.clone().unwrap());
         let serials =
             || [&a, &b].map(|entity| entity.inner::<CoreEntity>().deferred_frame_sync_serial());
@@ -16605,11 +16630,18 @@ mod tests {
         assert!(a.visible() && b.visible());
         assert_eq!(serials(), [None, None]);
         core.sync_deferred_frames();
-        assert_eq!(serials(), [Some(1), Some(2)]);
+        assert_eq!(serials(), [Some(1), Some(1)]);
+        assert_eq!(first_atomic(&a), Some((1, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((1, 0, 16)));
 
         player.update(0.);
         core.sync_deferred_frames();
-        assert_eq!(serials(), [Some(1), Some(2)]);
+        assert_eq!(serials(), [Some(1), Some(1)]);
+
+        mark_clump_frame(Some(&a));
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&a), Some((2, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((2, 0, 16)));
     }
 
     #[test]
@@ -16617,7 +16649,7 @@ mod tests {
     fn eft_deferred_draws_keep_streamed_atomic_callback_ordinals() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
-        fn collect(entity: &ComRc<IEntity>, keys: &mut Vec<(u64, u32)>) {
+        fn collect(entity: &ComRc<IEntity>, keys: &mut Vec<(u64, u32, u32)>) {
             if entity.get_component(IStaticMeshComponent::uuid()).is_some()
                 || entity
                     .get_component(ISkinnedMeshComponent::uuid())
@@ -16656,13 +16688,17 @@ mod tests {
                 .0
         });
         for entity in &entities {
+            core.track_deferred_frame(entity);
             mark_clump_frame(Some(entity));
         }
         core.sync_deferred_frames();
         for (i, ((_, count), entity)) in models.iter().zip(&entities).enumerate() {
             let mut keys = Vec::new();
             collect(entity, &mut keys);
-            let expected: Vec<_> = (0..*count).rev().map(|rank| (3 - i as u64, rank)).collect();
+            let expected: Vec<_> = (0..*count)
+                .rev()
+                .map(|rank| (3 - i as u64, 0, rank))
+                .collect();
             assert_eq!(keys, expected);
         }
     }

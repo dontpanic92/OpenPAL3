@@ -14175,17 +14175,30 @@ sectors, other dirty roots, or the complete deferred draw queue.
 Yaobow retains explicit frame rebuilds for Position, Rotate, nonzero
 Scale, Revolute, Show and skeletal ticks, including unchanged outputs.
 Ordinary unchanged matrix publication no longer invalidates a
-stationary Clump. The EFT player also marks tracked model roots at those
-callbacks and on afterimage placement/capture. The scene coalesces their
-first writes until Vulkan camera begin, then issues root sync serials in
-reverse mark order. The stock `H_070` regression drives task order
-independently of object publication order. The EFT DFF loader now keeps
-each draw's native callback ordinal, walking reverse stream attachments
-before reverse stream children. The `hd`, `hd2`, and `hudie` regressions
-cover rigid sibling frames and skinned batches attached to the same
-streamed frame. The draw's sync key combines the root serial with that
-ordinal. A reparented draw whose world transform does not match the
-streamed sphere frame is deliberately left without a key. The Vulkan
+stationary Clump. The EFT player marks shared group roots at those
+callbacks and detached afterimage roots on placement/capture. The
+scene coalesces first writes until Vulkan camera begin, then issues
+root sync serials in reverse mark order.
+
+Cold and warm group preparation attach each Clump's frame to the group
+frame (`0x00628e78`, `0x006296fe`). Descendant writes therefore sync
+every attached Clump in reverse attachment order rather than promoting
+the written Clump ahead of its siblings. A variant of the Q01 fixture
+attached `hd` then `hd2` with the native helper before registering them
+in the opposite order. Marking either model queued only the common
+root; both originals preserved all 84 leaf tie lists, the 33-entry
+enqueue order, and the final draw order on either unchanged resync.
+The `H_070` regression confirms that writing either model advances
+both sync keys without changing their relative callback order.
+
+The draw key combines the root serial, the model's callback position
+within that group, and the DFF atomic callback ordinal. The loader
+walks reverse stream attachments before reverse stream children; the
+`hd`, `hd2`, and `hudie` regressions cover rigid sibling frames and
+skinned batches attached to one frame. Nested and externally parented
+groups keep fallback draw ordering until their ancestor history can be
+reconstructed. A reparented draw whose world transform does not match
+the streamed sphere frame is deliberately left without a key. The Vulkan
 pass finds the first eligible BSP leaf and compares its camera traversal
 path before descending frame/atomic sync key. Path comparison preserves
 visible-sector rank without materializing the list. The whole-atomic
@@ -14213,7 +14226,8 @@ entered the queue from leaf 34 in mode 2 and leaf 15 in mode 1
 (zero-based stream indices). Both modes enqueued all 33 atomics once,
 even on repeated traversal with the same render stamp.
 
-Initially the queue received `hd` then `hd2`, each in stream order.
+With the models on independent roots, the queue initially received
+`hd` then `hd2`, each in stream order.
 Re-marking only the unchanged `hd2` root reversed the two submission
 blocks without changing camera traversal or any distance key. The native
 33-entry sort then swapped only the two tied `hd` draws at the head of

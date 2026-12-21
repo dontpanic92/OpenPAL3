@@ -45,6 +45,7 @@ pub struct CoreEntityProps {
 }
 
 struct DeferredAtomicAttachment {
+    branch: u32,
     ordinal: u32,
     frame: Weak<super::deferred_frame::DeferredFrame>,
 }
@@ -270,8 +271,8 @@ impl CoreEntity {
         &self,
         queue: &Rc<super::deferred_frame::DeferredFrameQueue>,
     ) {
-        let mut props = self.props_mut();
-        if props
+        if self
+            .props()
             .deferred_frame
             .as_ref()
             .is_some_and(|root| root.tracks(queue))
@@ -279,18 +280,28 @@ impl CoreEntity {
             return;
         }
         let root = queue.track();
-        props.deferred_frame = Some(root.clone());
-        drop(props);
-        self.bind_deferred_atomics(&root);
+        self.bind_deferred_frame(root, 0);
     }
 
-    fn bind_deferred_atomics(&self, root: &Rc<super::deferred_frame::DeferredFrame>) {
+    pub(super) fn bind_deferred_frame(
+        &self,
+        root: Rc<super::deferred_frame::DeferredFrame>,
+        branch: u32,
+    ) {
+        self.props_mut().deferred_frame = Some(root.clone());
+        self.bind_deferred_atomics(&root, branch);
+    }
+
+    fn bind_deferred_atomics(&self, root: &Rc<super::deferred_frame::DeferredFrame>, branch: u32) {
         let mut props = self.props_mut();
         if let Some(attachment) = &mut props.deferred_atomic {
             attachment.frame = Rc::downgrade(root);
+            attachment.branch = branch;
         }
         for child in &props.children {
-            child.inner::<CoreEntity>().bind_deferred_atomics(root);
+            child
+                .inner::<CoreEntity>()
+                .bind_deferred_atomics(root, branch);
         }
     }
 
@@ -298,6 +309,7 @@ impl CoreEntity {
     pub fn set_deferred_atomic_ordinal(&self, ordinal: Option<u32>) {
         self.props_mut().deferred_atomic = ordinal.map(|ordinal| {
             Box::new(DeferredAtomicAttachment {
+                branch: 0,
                 ordinal,
                 frame: Weak::new(),
             })
@@ -305,10 +317,14 @@ impl CoreEntity {
     }
 
     /// Atomic sync order is the scene's root drain order, then frame callback order.
-    pub fn deferred_atomic_sync_key(&self) -> Option<(u64, u32)> {
+    pub fn deferred_atomic_sync_key(&self) -> Option<(u64, u32, u32)> {
         let props = self.props();
         let attachment = props.deferred_atomic.as_ref()?;
-        Some((attachment.frame.upgrade()?.last_sync()?, attachment.ordinal))
+        Some((
+            attachment.frame.upgrade()?.last_sync()?,
+            attachment.branch,
+            attachment.ordinal,
+        ))
     }
 
     pub fn mark_deferred_frame(&self) {
