@@ -646,9 +646,10 @@ role 40 units above its position, and removes the effect when disabled. Native
 PAL3 and PAL3A use the same particle and height offset. PAL3 ships `slht.par`;
 the PAL3A archive lacks it, so its flag still persists and clears without drawing.
 Both titles draw a field minimap in the bottom-left HUD using their shipped map
-shutter, compass and player arrow. Click the compass to open or close it. The
-map is drawn from scene NAV layers and pans around the controlled role. It
-continues revealing cells with the shutter closed and retains exploration per
+shutter, compass and player arrow. Click the compass to expand the nine-piece
+map frame from its bottom corner or hide it immediately. The map is drawn from
+scene NAV layers and pans around the controlled role. It continues revealing
+cells with the shutter closed and retains exploration per
 scene and block across visits and save/load. Older saves start without any
 recorded exploration. **M** also toggles the shutter in both titles: native to
 PAL3A and added to PAL3 as a control modernization. The PAL3A Ghost

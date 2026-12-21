@@ -11,6 +11,18 @@ use crate::openpal3::loaders::nav_loader::NavMap;
 const CELL_SIZE: f32 = 12.;
 const REVEAL_RADIUS: f32 = 16.;
 const SHUTTER_SECONDS: f32 = 1.15;
+// Grid coordinates in texture order: corners, edges, then center.
+const PANEL_TILES: [(usize, usize); 9] = [
+    (0, 0),
+    (0, 2),
+    (2, 2),
+    (2, 0),
+    (0, 1),
+    (1, 2),
+    (2, 1),
+    (1, 0),
+    (1, 1),
+];
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct MapExploration {
@@ -144,13 +156,35 @@ impl Layout {
             ]
         }
     }
+
+    fn opening(mut self, style: MinimapStyle, elapsed: f32) -> Self {
+        let progress = f64::from(elapsed / SHUTTER_SECONDS);
+        let extent = (1. - (f64::from(std::f32::consts::PI) * progress).cos()) * 0.5;
+        let [left, top, right, bottom] = self.panel;
+        let width = (right - left) * extent;
+        self.panel[1] = (bottom - (bottom - top) * extent).trunc();
+        if style == MinimapStyle::GhostHunt {
+            self.panel[0] = (right - width).trunc();
+        } else {
+            self.panel[2] = (left + width).trunc();
+        }
+        for (edge, (full, current)) in self
+            .viewport
+            .iter_mut()
+            .zip([left, top, right, bottom].into_iter().zip(self.panel))
+        {
+            *edge += current - full;
+        }
+        self
+    }
 }
 
 struct MapArt {
     base: Option<ComRc<ISprite>>,
     compass: Option<ComRc<ISprite>>,
     probe: [Option<ComRc<ISprite>>; 3],
-    panel: Vec<Option<ComRc<ISprite>>>,
+    panel: [Option<ComRc<ISprite>>; 9],
+    open_indicator: Option<ComRc<ISprite>>,
     player: Option<ComRc<ISprite>>,
     target: Option<ComRc<ISprite>>,
 }
@@ -161,46 +195,72 @@ impl MapArt {
         let ghost = style == MinimapStyle::GhostHunt;
         let base = if ghost { "base1" } else { "base" };
         let panel_path = if ghost { "flex/zg" } else { "flex" };
-        let frames = if style == MinimapStyle::Pal3 { 9 } else { 10 };
+        let panel_path = format!("/basedata/basedata/ui/{panel_path}/map");
         Self {
             base: sprites.load_sprite(&format!("{scene}/map/{base}.tga")),
             compass: sprites.load_sprite(&format!("{scene}/map/compass.tga")),
             probe: std::array::from_fn(|i| {
                 sprites.load_sprite(&format!("{scene}/map/probe{i}.tga"))
             }),
-            panel: (0..frames)
-                .map(|i| {
-                    sprites.load_sprite(&format!("/basedata/basedata/ui/{panel_path}/map{i}.tga"))
-                })
-                .collect(),
+            panel: std::array::from_fn(|i| sprites.load_sprite(&format!("{panel_path}{i}.tga"))),
+            open_indicator: (style != MinimapStyle::Pal3)
+                .then(|| sprites.load_sprite(&format!("{panel_path}9.tga")))
+                .flatten(),
             player: sprites.load_sprite(&format!("{scene}/role.tga")),
             target: (style != MinimapStyle::Pal3)
                 .then(|| sprites.load_sprite(&format!("{scene}/LKRole.tga")))
                 .flatten(),
         }
     }
+
+    fn paint_panel(&self, canvas: &Canvas, [left, top, right, bottom]: [f64; 4]) {
+        let Some(tile) = self.panel.iter().flatten().next() else {
+            return;
+        };
+        if left >= right || top >= bottom {
+            return;
+        }
+        let border = f64::from(tile.width());
+        let w = border.min(((right - left) * 0.5).floor());
+        let h = border.min(((bottom - top) * 0.5).floor());
+        let xs = [left, left + w, right - w, right];
+        let ys = [top, top + h, bottom - h, bottom];
+        for (tile, (x, y)) in self.panel.iter().zip(PANEL_TILES) {
+            if let Some(tile) = tile
+                && xs[x] < xs[x + 1]
+                && ys[y] < ys[y + 1]
+            {
+                let uv = crate::openpal3::combat::ending_ui::bitmap_uv(
+                    [tile.width(), tile.height()],
+                    [tile.width() as f32, tile.height() as f32],
+                );
+                canvas.sprite_uv(
+                    tile,
+                    [xs[x], ys[y], xs[x + 1], ys[y + 1]],
+                    uv.map(f64::from),
+                );
+            }
+        }
+    }
 }
 
 pub(super) struct MinimapHud {
     art: OnceCell<MapArt>,
-    open: bool,
-    shutter: f32,
+    open_elapsed: Option<f32>,
 }
 
 impl Default for MinimapHud {
     fn default() -> Self {
         Self {
             art: OnceCell::new(),
-            open: true,
-            shutter: 1.,
+            open_elapsed: Some(SHUTTER_SECONDS),
         }
     }
 }
 
 impl MinimapHud {
     pub fn reset(&mut self) {
-        self.open = true;
-        self.shutter = 1.;
+        self.open_elapsed = Some(SHUTTER_SECONDS);
     }
 
     pub fn prepare(&self, sprites: &ISpriteService, style: MinimapStyle) {
@@ -226,7 +286,7 @@ impl MinimapHud {
         }
         canvas.x = 0.;
         canvas.y = f64::from(ui.display_size_y()) - 600. * canvas.scale;
-        let layout = Layout::new(style);
+        let mut layout = Layout::new(style);
         let [x0, y0, x1, y1] = layout.compass;
         let over = !input.pointer_blocked
             && inside(
@@ -239,24 +299,25 @@ impl MinimapHud {
             );
         let clicked = over && ui.mouse_clicked(0);
         if input.toggle || clicked {
-            self.open = !self.open;
+            // Both native corner-anchored shutter modes hide immediately on close.
+            self.open_elapsed = self.open_elapsed.is_none().then_some(0.);
         }
-        let step = dt.max(0.) / SHUTTER_SECONDS;
-        self.shutter = if self.open {
-            (self.shutter + step).min(1.)
-        } else {
-            (self.shutter - step).max(0.)
-        };
 
         if let Some(exploration) = exploration.as_deref_mut() {
             exploration.reveal(maps, view.center);
         }
 
-        if self.shutter > 0. {
-            let frame = (self.shutter * (art.panel.len() - 1) as f32).round() as usize;
-            canvas.sprite(art.panel[frame].as_ref(), layout.panel);
+        let mut fully_open = false;
+        if let Some(elapsed) = &mut self.open_elapsed {
+            *elapsed = (*elapsed + dt.max(0.)).min(SHUTTER_SECONDS);
+            fully_open = *elapsed == SHUTTER_SECONDS;
+            if !fully_open {
+                layout = layout.opening(style, *elapsed);
+            }
+            art.paint_panel(&canvas, layout.panel);
         }
-        if self.shutter == 1. {
+        let [left, top, right, bottom] = layout.viewport;
+        if self.open_elapsed.is_some() && left < right && top < bottom {
             let scale = layout.pixels_per_cell(style, reference);
             for (index, map) in maps.iter().enumerate() {
                 let mask = exploration.as_deref().map(|saved| &saved.layers[index]);
@@ -272,8 +333,7 @@ impl MinimapHud {
                     );
                 }
             }
-            if let Some(player) = &art.player {
-                let [left, top, right, bottom] = layout.viewport;
+            if fully_open && let Some(player) = &art.player {
                 let x = ((left + right) * 0.5 * canvas.scale + canvas.x) as f32;
                 let y = ((top + bottom) * 0.5 * canvas.scale + canvas.y) as f32;
                 let half_size = (7. * canvas.scale) as f32;
@@ -293,13 +353,17 @@ impl MinimapHud {
                     player.v1(),
                 );
             }
-            if let (Some(sprite), Some(target)) = (&art.target, view.target)
+            if fully_open
+                && let (Some(sprite), Some(target)) = (&art.target, view.target)
                 && let Some(rect) = target_rect(&layout, reference, view.center, target, scale)
             {
                 canvas.sprite(Some(sprite), rect);
             }
         }
         bitmap(&canvas, art.base.as_ref(), layout.base);
+        if fully_open {
+            bitmap(&canvas, art.open_indicator.as_ref(), [0., 536., 64., 600.]);
+        }
         bitmap(&canvas, art.compass.as_ref(), layout.compass);
         let probe = if over {
             if ui.mouse_down(0) { 2 } else { 1 }
@@ -418,7 +482,38 @@ mod tests {
     use super::*;
     use crate::openpal3::loaders::nav_loader::{NavMapPoint, nav_load_from_file};
     use common::store_ext::StoreExt2;
-    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+    use image::GenericImageView;
+    use radiance_scripting::{
+        comdef::services::ISpriteImpl,
+        services::ui_host_recording::{RecordingUiHost, UiCall},
+    };
+
+    struct Tile(i32, i32);
+    radiance_scripting::ComObject_Sprite!(super::Tile);
+
+    impl ISpriteImpl for Tile {
+        fn com_id(&self) -> i32 {
+            self.0
+        }
+        fn width(&self) -> i32 {
+            self.1
+        }
+        fn height(&self) -> i32 {
+            self.1
+        }
+        fn u0(&self) -> f32 {
+            0.
+        }
+        fn v0(&self) -> f32 {
+            0.
+        }
+        fn u1(&self) -> f32 {
+            1.
+        }
+        fn v1(&self) -> f32 {
+            1.
+        }
+    }
 
     fn map_at(x: f32, z: f32) -> NavMap {
         NavMap {
@@ -503,11 +598,105 @@ mod tests {
             base: None,
             compass: None,
             probe: [None, None, None],
-            panel: vec![None],
+            panel: std::array::from_fn(|_| None),
+            open_indicator: None,
             player: None,
             target: None,
         });
         hud
+    }
+
+    #[test]
+    fn minimap_tiles_form_a_border_and_the_shutter_expands_from_its_native_corner() {
+        let maps = [map_at(0., 0.)];
+        for (style, halfway) in [
+            (MinimapStyle::Pal3, [36., 471., 127., 563.]),
+            (MinimapStyle::Pal3a, [11., 478., 121., 589.]),
+            (MinimapStyle::GhostHunt, [120., 478., 231., 589.]),
+        ] {
+            let pal3 = style == MinimapStyle::Pal3;
+            let tile_size = if pal3 { 32 } else { 64 };
+            let mut hud = test_hud();
+            let art = hud.art.get_mut().unwrap();
+            art.panel =
+                std::array::from_fn(|i| Some(ComRc::from_object(Tile(i as i32, tile_size))));
+            art.open_indicator = (!pal3).then(|| ComRc::from_object(Tile(9, 64)));
+            let (recorder, ui) = RecordingUiHost::create();
+            recorder.set_display_size(800, 600);
+            let mut draw = |toggle, dt| {
+                recorder.calls.borrow_mut().clear();
+                hud.paint(
+                    &ui,
+                    (&maps, None),
+                    MapView {
+                        center: Vec3::new(600., 0., 600.),
+                        facing: [0., 1.],
+                        target: None,
+                        reveal_all: true,
+                    },
+                    style,
+                    MapInput {
+                        toggle,
+                        pointer_blocked: false,
+                    },
+                    dt,
+                );
+                recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .filter_map(|call| match call {
+                        UiCall::ImageRect {
+                            texture_com_id,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            ..
+                        } => Some((*texture_com_id, [*x0, *y0, *x1, *y1])),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let opened = draw(false, 0.);
+            assert_eq!(opened.len(), if pal3 { 9 } else { 10 });
+            let [left, top, right, bottom] = Layout::new(style).panel.map(|v| v as f32);
+            let edge = tile_size as f32;
+            assert_eq!(opened[0], (0, [left, top, left + edge, top + edge]));
+            assert_eq!(
+                opened[8],
+                (8, [left + edge, top + edge, right - edge, bottom - edge])
+            );
+            assert_eq!(opened[2], (2, [right - edge, bottom - edge, right, bottom]));
+            if !pal3 {
+                assert_eq!(opened[9], (9, [0., 536., 64., 600.]));
+            }
+            assert!(
+                draw(true, 0.).is_empty(),
+                "closing must hide the panel immediately"
+            );
+            let partial = draw(true, SHUTTER_SECONDS * 0.5);
+            assert!(partial.iter().all(|(id, _)| *id < 9));
+            let (first, last) = (partial[0].1, partial[2].1);
+            assert_eq!([first[0], first[1], last[2], last[3]], halfway);
+            let [left, top, right, bottom] = halfway;
+            let mut saw_nav = false;
+            for call in recorder.calls.borrow().iter() {
+                if let UiCall::FillRect { x0, y0, x1, y1, .. } = *call {
+                    saw_nav = true;
+                    assert!(x0 >= left && y0 >= top && x1 <= right && y1 <= bottom);
+                }
+            }
+            assert!(saw_nav, "navigation should appear as the panel expands");
+            assert_eq!(draw(false, SHUTTER_SECONDS * 0.5), opened);
+            assert!(draw(true, 0.).is_empty());
+            assert_eq!(draw(true, SHUTTER_SECONDS * 0.5), partial);
+            assert!(draw(true, SHUTTER_SECONDS).is_empty());
+            assert!(
+                draw(true, 0.).is_empty(),
+                "reopening starts from the corner"
+            );
+        }
     }
 
     #[test]
@@ -640,22 +829,32 @@ mod tests {
                 "scene/map/probe1",
                 "scene/map/probe2",
                 "scene/role",
-                if pal3a { "flex/map9" } else { "flex/map8" },
             ] {
                 let bytes = vfs
                     .read_to_end(format!("/basedata/basedata/ui/{path}.tga"))
                     .unwrap();
                 image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga).unwrap();
             }
+            for prefix in if pal3a {
+                &["flex/map", "flex/zg/map"][..]
+            } else {
+                &["flex/map"][..]
+            } {
+                let last = if pal3a { 9 } else { 8 };
+                let size = if pal3a { 64 } else { 32 };
+                for tile in 0..=last {
+                    let path = format!("/basedata/basedata/ui/{prefix}{tile}.tga");
+                    let bytes = vfs.read_to_end(path.as_str()).unwrap();
+                    let image =
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)
+                            .unwrap();
+                    assert_eq!(image.dimensions(), (size, size), "{path}");
+                }
+            }
             if pal3a {
                 let nav = nav_load_from_file(&vfs, "/scene/scn/scn/y01/1/1.nav");
                 assert!(!nav.maps.is_empty());
-                for path in [
-                    "scene/map/base1",
-                    "scene/LKRole",
-                    "flex/zg/map0",
-                    "flex/zg/map9",
-                ] {
+                for path in ["scene/map/base1", "scene/LKRole"] {
                     let bytes = vfs
                         .read_to_end(format!("/basedata/basedata/ui/{path}.tga"))
                         .unwrap();
