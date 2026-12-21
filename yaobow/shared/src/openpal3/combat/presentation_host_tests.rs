@@ -9068,6 +9068,22 @@ fn shipped_combined_skill_505_presents_and_respects_physical_barrier() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_skill_506_presents_with_both_speed_buffs() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        506,
+        1,
+        [101, 104, 106, 0, 0],
+        "z06",
+        443,
+        11.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9134,6 +9150,12 @@ fn verify_shipped_combined_presentation(
     if move_id == 505 {
         assert_eq!((rule.action, rule.target_mode), (4301, 3));
     }
+    if move_id == 506 {
+        assert_eq!(
+            (rule.action, rule.target_mode, rule.formations[0]),
+            (4201, 3, 6)
+        );
+    }
     let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
@@ -9171,6 +9193,7 @@ fn verify_shipped_combined_presentation(
                         let modifier = (selector - 5) as usize;
                         assert!(actor.stat_modifiers.set(modifier, true, false));
                     }
+                    11 if move_id == 506 => assert!(actor.stat_modifiers.set(6, true, false)),
                     11 => actor.stat_modifiers.active[6] = true,
                     13 => assert!(actor.set_hold_condition(true)),
                     14 => actor.magic_sealed = true,
@@ -9214,12 +9237,17 @@ fn verify_shipped_combined_presentation(
             None
         );
     }
-    if move_id == 504 {
+    let required_modifiers = match move_id {
+        504 => Some([(1, 0), (2, 2)]),
+        506 => Some([(0, 6), (2, 6)]),
+        _ => None,
+    };
+    if let Some(required_modifiers) = required_modifiers {
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             Some(move_id)
         );
-        for (slot, modifier) in [(1, 0), (2, 2)] {
+        for (slot, modifier) in required_modifiers {
             let partner = battle.actor(slot).unwrap().clone();
             assert!(partner.stat_modifiers.active[modifier]);
             let mut unbuffed = partner.clone();
@@ -9339,7 +9367,7 @@ fn verify_shipped_combined_presentation(
                 (501, 2) => SpellTargets::Group(std::array::from_fn(|slot| {
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
-                (502..=504, 3) => SpellTargets::Single(5),
+                (502..=504 | 506, 3) => SpellTargets::Single(5),
                 (505, 4) => SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10))),
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
             };
