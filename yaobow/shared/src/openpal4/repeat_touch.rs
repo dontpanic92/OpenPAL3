@@ -9,7 +9,7 @@ use crate::loaders::cegui::sequence::SequenceAnimation;
 use super::native_ui::{NativeLayout, Rect, Sprite};
 
 pub(super) const EFFECT_TAG: &str = "special-touch:repeat-penalty";
-const SPEED: f64 = 0.6666666865348816;
+const SPEED: f32 = 2. / 3.;
 const START_X: f32 = 14.;
 const END_X: f32 = 269.;
 const CLICK_BUTTON: &str = "kuaisuanniu";
@@ -184,9 +184,8 @@ impl RepeatTouch {
             for _ in 0..u8::from(enter) + u8::from(click) {
                 *progress += 1. / 36.;
             }
-            let elapsed = f64::from(self.click_elapsed) + f64::from(dt);
-            self.click_elapsed = elapsed as f32;
-            if *progress >= 1. || elapsed >= 30. {
+            self.click_elapsed += dt;
+            if *progress >= 1. || self.click_elapsed >= 30. {
                 self.active = None;
                 self.slow_elapsed = None;
                 self.unfreeze();
@@ -200,7 +199,7 @@ impl RepeatTouch {
     fn advance(&mut self, dt: f32, confirm: bool) -> Option<Outcome> {
         let (mode, progress) = self.active.as_mut()?;
         if !confirm {
-            *progress = (f64::from(*progress) + SPEED * f64::from(dt)) as f32;
+            *progress += SPEED * dt;
             if *progress < 1. {
                 return None;
             }
@@ -230,9 +229,8 @@ impl RepeatTouch {
         let Some(elapsed) = &mut self.slow_elapsed else {
             return false;
         };
-        let next = f64::from(*elapsed) + f64::from(dt);
-        *elapsed = next as f32;
-        if next < 20. {
+        *elapsed += dt;
+        if *elapsed < 20. {
             return false;
         }
         self.slow_elapsed = None;
@@ -284,7 +282,8 @@ impl Drop for RepeatTouch {
 }
 
 fn pointer_x(progress: f32) -> f32 {
-    (f64::from(END_X - START_X) * f64::from(progress) + f64::from(START_X)) as f32
+    // RenderWare leaves x87 in single precision, rounding the product before the add.
+    (END_X - START_X) * progress + START_X
 }
 
 #[cfg(test)]
@@ -323,6 +322,35 @@ mod tests {
         assert!(touch.advance_slow(0.5));
         assert!(!touch.slowed());
         assert!(!touch.advance_slow(1.));
+    }
+
+    #[test]
+    fn repeat_touch_native_rounding_publishes_the_inclusive_left_edge() {
+        let mut touch = RepeatTouch::default();
+        touch.active = Some((Mode::Damage, 0.375));
+        assert_eq!(touch.advance(f32::from_bits(0x3e0c_ccc8), false), None);
+        assert_eq!(
+            touch.active.map(|(_, progress)| pointer_x(progress)),
+            Some(133.),
+        );
+        assert_eq!(touch.advance(0., true), Some(Outcome::Success));
+    }
+
+    #[test]
+    fn repeat_touch_native_rounding_expires_both_clocks_on_the_stored_boundary() {
+        let just_under_one = f32::from_bits(0x3f7f_ffff);
+        let mut touch = RepeatTouch::default();
+        touch.start_slow();
+        assert!(!touch.advance_slow(19.));
+        assert!(touch.advance_slow(just_under_one));
+
+        touch.start(Mode::Click);
+        touch.tick(0., false, false, false);
+        assert_eq!(touch.tick(29., false, false, false), None);
+        assert_eq!(
+            touch.tick(just_under_one, false, false, false),
+            Some(Outcome::ClickClosed),
+        );
     }
 
     #[test]

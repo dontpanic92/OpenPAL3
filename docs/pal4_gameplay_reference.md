@@ -15242,6 +15242,17 @@ expiry instead stops the current handle at `0x004264bd`, before the
 position update, so the `H_189` tail stays at its last sampled anchor.
 The stock asset regressions cover both orders with a moved leader.
 
+RenderWare sets the main-thread x87 precision control to 24 bits
+(`0x00695457` → `0x00841404`) and restores it at device close
+(`0x00695cbe`). With that setup, both original binaries publish X
+exactly `133` from stored pointer progress `0.375` and delta bits
+`0x3e0cccc8`; wider intermediates put X just below the valid window.
+Both original timers also close at `29 + next_down(1)` (click) and
+`19 + next_down(1)` (timed Walk), because the sum rounds to the
+deadline before comparison. Yaobow uses single-precision operations
+for those M09 paths. This verifies the arithmetic, not event dispatch
+ordering in the running original.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
