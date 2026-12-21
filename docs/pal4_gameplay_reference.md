@@ -14350,15 +14350,40 @@ This replay consumes the fixture's known root marks, the original
 world spheres and the original camera's visible-sector array; it does
 not validate runtime production of those inputs in a live level.
 
-The three game-side load sites (`0x004449e5`, `0x00518755`,
-`0x0053e3eb`) call the same BSP wrapper loader `0x0065f9b0`.
-It calls `0x00661430` → `0x006b7b50` and stores the returned world
-pointer unchanged at wrapper `+0x10`. Its subsequent OR at `0x006600a5`
-sets world flags at `+0x08`, not the render traversal mode at `+0x0c`.
-The camera reads the latter at `0x006b4975` for each visibility walk.
-These paths are identical in both dumps; they establish where the
-streamed mode 2 enters the wrapper, not whether all later field or
-battle code leaves it intact.
+Both dumps have exactly three direct callers of the BSP wrapper loader
+(`0x004449e5`, `0x00518755`, `0x0053e3eb`). The loader uses
+`0x00661430` → `0x006b7b50` and stores the returned world at wrapper
+`+0x10`. The traversal mode is at **world** `+0x0c`; the wrapper's
+`0x006600a5` OR targets world flags at `+0x08`. The field and battle setup
+sites (`0x0051885c`, `0x0053e492`) walk leaves with `0x0051da90`,
+which sets each leaf's `+0x7c` context and invalidates its cached mesh.
+Field and battle camera binds (`0x005187b0`, `0x0053eada`) call the same
+wrapper function (`0x00660890`), as do the other two direct call sites
+(`0x0044477d`, `0x004449f1`). It removes/adds the camera
+(`0x006b5380` / `0x006b5350`), writing the world **pointer** to the
+camera plugin's own `+0x0c`. Those writes do not target the world mode.
+The plugin installs camera begin `0x006b48d0` at `0x006b4859`; begin
+reads the mode at `0x006b4975` for traversal and again at `0x006b4afb`
+for render state. The wrapper's update (`0x00660b00`) advances material
+tracks, and all three direct draw users (`0x00444aa0`, `0x00519833`,
+`0x0053ecee`) go through `0x00660ae0` → `0x006b3f50` to consume the
+visible-sector array. No mode mutation was found on these paths.
+
+A write watch in both dumps replayed the stream initialization block,
+loader handoff, sector setup, material update, camera bind/begin and
+draw slices with reconstructed trees from the shipped `Q01/Q01` field
+BSP and `m01.cpk`'s `M01/M01.bsp` battle BSP. The watched word was
+zeroed by initialization and then set to 2 at `0x006b7cce`;
+neither wrapper produced a later write. Both native camera reads saw
+2, and all 84 field leaves and 5 battle leaves matched mode-2 traversal
+for synthetic eye positions on either side of, and exactly on, the
+root split. The fixture supplies loaded trees, camera planes and base
+graphics callbacks; it does not execute the full resource loader,
+material tracks with live textures, or a normally running level.
+The static call-site inventory is not proof against arbitrary indirect
+writes outside the audited paths, and the fixture does not establish
+live camera parameters or live dirty-root history. No Yaobow mode
+change was warranted.
 
 The plane-sector struct holds a byte-offset axis (`0`, `4`, or `8`),
 a split value, child type flags, and optional per-child thresholds.
@@ -14372,9 +14397,9 @@ The loader still flattens the static render meshes. For the main PAL4
 field and combat BSPs it also keeps a separate lightweight split tree
 for deferred Clump admission. The lookup retains the authored split
 position independently from the overlap bounds and finds the first
-visible tied leaf in streamed mode-2 order. The renderer currently
-uses only whether a leaf was found; ordinary geometry culling and
-deferred draw order are unchanged.
+visible tied leaf in streamed mode-2 order. The renderer uses that
+rank for supported deferred Clump queues without changing ordinary
+geometry culling.
 
 The camera tests the loose sector box at leaf `+0x48`, not the bounds
 stored in the atomic-sector stream. At world load (`0x006b7e81`),
