@@ -4413,12 +4413,14 @@ fn shipped_combined_attack_stays_gated_in_the_physical_wheel_and_core() {
             actor.weapon_subtype = expected["weapon"].as_u64().unwrap() as u8;
             actor.poison.active = std::array::from_fn(|i| expected["poison"][i] == true);
             let conditions = expected["conditions"].as_array().unwrap();
+            actor.stat_modifiers.active = std::array::from_fn(|i| conditions[5 + i] == true);
             actor.cannot_evade = conditions[13] == true;
             actor.double_damage = conditions[18] == true;
             actor.reflect = conditions[19] == true;
             actor.physical_barrier = conditions[20] == true;
             actor.magic_barrier = conditions[21] == true;
             actor.vitals.invulnerable = conditions[22] == true;
+            actor.seed_terminal_conditions(conditions[23] == true, conditions[24] == true);
             actor.poison_immune = conditions[25] == true;
             actor.vitals.enabled = expected["alive"] == true;
             if !actor.vitals.enabled {
@@ -4429,29 +4431,12 @@ fn shipped_combined_attack_stays_gated_in_the_physical_wheel_and_core() {
         BattleState::new(actors, Opening::PartyReady, 1, 0).with_combined_actions(&data)
     };
     for case in native["controls"].as_array().unwrap() {
-        let unowned_condition = if case["kind"] == "wrong-condition" {
-            let rule = data
-                .combined_actions()
-                .iter()
-                .find(|rule| case["candidate"] == rule.id)
-                .unwrap();
-            let condition = rule.conditions[case["participant"].as_u64().unwrap() as usize];
-            (0..26).contains(&condition)
-                && battle(case)
-                    .actor(case["source"].as_u64().unwrap() as usize)
-                    .unwrap()
-                    .native_condition(condition + 1)
-                    .is_none()
-        } else {
-            false
-        };
         assert_eq!(
             battle(case).unsupported_action_redirect(
                 case["source"].as_u64().unwrap() as usize,
                 case["action"].as_u64().unwrap() as u32,
             ),
-            (case["eligible"] == true || unowned_condition)
-                .then_some(case["candidate"].as_u64().unwrap() as u32),
+            (case["eligible"] == true).then_some(case["candidate"].as_u64().unwrap() as u32),
             "{case}"
         );
     }

@@ -89,6 +89,8 @@ pub struct PhysicalActor {
     pub barrier_remaining: [i16; 3],
     /// Native turn timer (`+0x4c6`) for condition 23 (`hermit` / `invulnerable`: 5 turns).
     pub invulnerable_remaining: i16,
+    dying_condition: bool,
+    death_condition: bool,
     /// Native condition 15 (`conditions[14]`, `0x4f41f0`): seals magic (wheel + dispatch + AI).
     pub magic_sealed: bool,
     /// Native condition 16 (`conditions[15]`, `0x4f4212`): seals items (wheel + dispatch + AI).
@@ -186,9 +188,17 @@ impl PhysicalActor {
             21 => self.physical_barrier,
             22 => self.magic_barrier,
             23 => self.vitals.invulnerable,
+            24 => self.dying_condition,
+            25 => self.death_condition,
             26 => self.poison_immune,
             _ => return None,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_terminal_conditions(&mut self, dying: bool, death: bool) {
+        self.dying_condition = dying;
+        self.death_condition = death;
     }
 
     pub fn effective_attack(&self) -> i32 {
@@ -408,18 +418,18 @@ impl PhysicalActor {
         before != (self.vitals.invulnerable, self.invulnerable_remaining)
     }
 
-    /// Native `0x4f4411` (`conditions[23] == 1`, state 24 = Dying):
-    /// clamps `current.hp` down to `maximum.hp / 10` unless invulnerable.
-    pub fn apply_dying_condition(&mut self) -> bool {
+    /// State 24 is latched independently of HP and is not on the turn-expiry scan.
+    fn set_dying_condition(&mut self, request: i16) {
         if self.vitals.invulnerable {
-            return false;
+            return;
         }
-        let cap = self.vitals.maximum.hp / 10;
-        if self.vitals.current.hp > cap {
-            self.vitals.current.hp = cap;
-            true
-        } else {
-            false
+        match request {
+            1 => {
+                self.dying_condition = true;
+                self.vitals.current.hp = self.vitals.current.hp.min(self.vitals.maximum.hp / 10);
+            }
+            2 => self.dying_condition = false,
+            _ => {}
         }
     }
 
@@ -431,6 +441,8 @@ impl PhysicalActor {
             escaped: false,
             accepted_turns: 0,
             death_credit: None,
+            dying_condition: false,
+            death_condition: false,
             experience_bonus_percent: 0.0,
             money_bonus_percent: 0.0,
             extra_drop: 0,
@@ -1182,11 +1194,7 @@ impl BattleState {
                     let Some(actor) = role_slot(role).and_then(|slot| self.actor(slot)) else {
                         return false;
                     };
-                    // The native predicate checks presence (+0x241), not life.
-                    // The host also requires live participants it can animate.
-                    if !actor.vitals.enabled
-                        || actor.vitals.removed
-                        || actor.vitals.current.hp <= 0
+                    if !Self::combined_participant_available(actor, index, rule.conditions[index])
                         || (game == crate::GameType::PAL3A && actor.transformed)
                     {
                         return false;
@@ -1201,13 +1209,11 @@ impl BattleState {
                     // whereas PAL3 `0x4eebaa..0x4eebba` compares `weapons[index]` verbatim.
                     let weapon = (game == crate::GameType::PAL3A && rule.weapons[index] == 0)
                         || actor.weapon_subtype == rule.weapons[index];
-                    // Unowned condition consumers must not downgrade a possible
-                    // combined action to an ordinary action.
                     let condition = index == 0
                         || match rule.conditions[index] {
                             0..=25 => actor
                                 .native_condition(rule.conditions[index] + 1)
-                                .unwrap_or(true),
+                                .unwrap_or(false),
                             26 => actor.poison.active.contains(&true),
                             _ => true,
                         };
@@ -1215,6 +1221,14 @@ impl BattleState {
                 })
                 .then_some(rule.id)
         })
+    }
+
+    fn combined_participant_available(actor: &PhysicalActor, index: usize, selector: i32) -> bool {
+        // Native presence (+0x241) is separate from HP and enabled (+0x242).
+        // PAL3 510 explicitly requires Death on its companions.
+        !actor.vitals.removed
+            && ((index != 0 && selector == 24 && actor.death_condition)
+                || (actor.vitals.enabled && actor.vitals.current.hp > 0))
     }
 
     pub fn actor(&self, slot: usize) -> Option<&PhysicalActor> {
@@ -1285,8 +1299,14 @@ impl BattleState {
             current.qi = current.qi.max(0);
             current.mp = current.mp.max(0);
             let disabled = actor.vitals.enabled && current.hp == 0;
+            // Retail normalization (PAL3 0x4f7880, PAL3A 0x4e885d)
+            // writes the same condition bytes as the explicit setters.
             if current.hp == 0 {
                 actor.vitals.enabled = false;
+                actor.dying_condition = false;
+                actor.death_condition = true;
+            } else if current.hp < actor.vitals.maximum.hp / 10 {
+                actor.dying_condition = true;
             }
             disabled
         });
@@ -1841,12 +1861,15 @@ impl BattleState {
         };
 
         let mut participants = Vec::with_capacity(rule.roles.len());
-        for &role in &rule.roles {
+        for (index, &role) in rule.roles.iter().enumerate() {
             if role == 0 {
                 continue;
             }
             if let Some(slot) = Self::combined_role_slot(game, role) {
-                if is_alive(slot) && !participants.contains(&slot) {
+                if self.actor(slot).is_some_and(|actor| {
+                    Self::combined_participant_available(actor, index, rule.conditions[index])
+                }) && !participants.contains(&slot)
+                {
                     participants.push(slot);
                 }
             }
@@ -2695,9 +2718,7 @@ impl BattleState {
             if item.conditions[22] != 0 {
                 actor.set_invulnerable_condition(item.conditions[22] == 1);
             }
-            if item.conditions[23] == 1 {
-                actor.apply_dying_condition();
-            }
+            actor.set_dying_condition(item.conditions[23]);
             if item.conditions[25] != 0 {
                 actor.set_poison_immune_condition(item.conditions[25] == 1);
             }
@@ -3226,9 +3247,7 @@ impl BattleState {
             if def.conditions[22] != 0 {
                 actor.set_invulnerable_condition(def.conditions[22] == 1);
             }
-            if def.conditions[23] == 1 {
-                actor.apply_dying_condition();
-            }
+            actor.set_dying_condition(def.conditions[23]);
             if speed_changed {
                 let speed = actor.effective_speed();
                 self.timeline.update_speed(target, speed);
@@ -3275,16 +3294,10 @@ impl BattleState {
                     && self.actors[target]
                         .as_ref()
                         .is_some_and(|actor| actor.is_boss);
-                if boss_immune || target_hp_before <= 0 {
+                if boss_immune {
                     0
                 } else {
-                    self.apply_hp_with_notices(
-                        target,
-                        -target_hp_before,
-                        source as i32,
-                        visible[target],
-                        &mut publish,
-                    )
+                    self.apply_death_condition(target, source)
                 }
             } else if def.resource_amounts[0] != 0 {
                 let max_hp = self.actors[target].as_ref().unwrap().vitals.maximum.hp;
@@ -3778,9 +3791,7 @@ impl BattleState {
             if spell.conditions[22] != 0 {
                 actor.set_invulnerable_condition(spell.conditions[22] == 1);
             }
-            if spell.conditions[23] == 1 {
-                actor.apply_dying_condition();
-            }
+            actor.set_dying_condition(spell.conditions[23]);
             if speed_modifier_changed {
                 let speed = actor.effective_speed();
                 self.timeline.update_speed(target, speed);
@@ -4370,17 +4381,45 @@ impl BattleState {
         self.apply_hp_with_notices(slot, delta, source, false, &mut |_, _| false)
     }
 
+    /// Explicit Death is not ordinary HP damage: the setter latches state 25
+    /// and writes HP directly, bypassing defense and money shields.
+    fn apply_death_condition(&mut self, target: usize, source: usize) -> i32 {
+        let actor = self.actors[target].as_mut().unwrap();
+        if actor.vitals.invulnerable {
+            return 0;
+        }
+        actor.death_condition = true;
+        let before = actor.vitals.current.hp;
+        if before <= 0 {
+            return 0;
+        }
+        actor.vitals.current.hp = 0;
+        actor.vitals.defending = false;
+        actor.death_credit = Some(DeathCredit {
+            source: source as i32,
+            time: self.timeline.time(),
+        });
+        self.pending_deaths[target] = true;
+        self.timeline.reset_progress(target);
+        -before
+    }
+
     /// Native `0x4f3e20` -> `0x4f44b2` (`SetRoleState(role, 25, false)`):
     /// if `target` is dead (`hp <= 0`), clears all conditions/statuses/modifiers,
     /// sets `hp = 0` ready for subsequent `ApplyResources` healing, releases timeline hold,
-    /// and resets ATB progress to 0. No-op if the actor is already alive.
+    /// and resets ATB progress to 0. A live target only clears the Death byte.
     fn revive_dead_actor(&mut self, target: usize) -> bool {
         let Some(actor) = self.actors.get_mut(target).and_then(Option::as_mut) else {
             return false;
         };
-        if actor.vitals.removed || (actor.vitals.enabled && actor.vitals.current.hp > 0) {
+        if actor.vitals.removed || actor.vitals.invulnerable {
             return false;
         }
+        actor.death_condition = false;
+        if actor.vitals.enabled && actor.vitals.current.hp > 0 {
+            return false;
+        }
+        actor.dying_condition = false;
         self.pending_deaths[target] = false;
         actor.death_credit = None;
         actor.vitals.enabled = true;
@@ -4466,6 +4505,8 @@ impl BattleState {
                 });
             }
             actor.poison.clear_on_death();
+            actor.dying_condition = false;
+            actor.death_condition = false;
             actor.stat_modifiers = StatModifiers::default();
             actor.double_damage = false;
             actor.reflect = false;

@@ -216,7 +216,7 @@ fn special_items_27_and_28_preserve_native_noop_and_inventory_theft() {
 }
 
 #[test]
-fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_conditions() {
+fn combined_barrier_requirements_do_not_substitute_for_dying() {
     use fileformats::pal3::gdb::CombinedActionDefinition;
     let rule = CombinedActionDefinition {
         id: 505,
@@ -229,9 +229,9 @@ fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_con
     };
     for physical in [false, true] {
         for magical in [false, true] {
-            for unknown in [false, true] {
+            for require_dying in [false, true] {
                 let mut rule = rule.clone();
-                if unknown {
+                if require_dying {
                     rule.conditions[1] = 23;
                 }
                 let data = crate::openpal3::loaders::stats::test_data_with_combined_actions(
@@ -252,8 +252,8 @@ fn combined_barrier_requirements_use_owned_statuses_without_guessing_unknown_con
                     .with_combined_actions(&data);
                 assert_eq!(
                     battle.unsupported_action_redirect(2, 4301),
-                    (magical && (physical || unknown)).then_some(505),
-                    "physical={physical} magical={magical} unknown={unknown}",
+                    (magical && physical && !require_dying).then_some(505),
+                    "physical={physical} magical={magical} require_dying={require_dying}",
                 );
             }
         }
@@ -1591,10 +1591,11 @@ fn hermit_and_dying_conditions_match_native_semantics() {
         make_spell(9101, 1, 1, 20, 1), // Physical barrier on
         make_spell(9102, 2, 3, 23, 1), // Dying on (enemy cast)
         make_spell(9103, 1, 1, 22, 2), // Hermit off
+        make_spell(9104, 1, 1, 23, 2), // Dying off
     ]);
 
     let mut magic = MagicState::default();
-    for id in [9100, 9101, 9103] {
+    for id in [9100, 9101, 9103, 9104] {
         assert!(magic.learn(0, id, &data));
     }
 
@@ -1645,6 +1646,7 @@ fn hermit_and_dying_conditions_match_native_semantics() {
         )
         .unwrap();
     assert_eq!(battle.actor(1).unwrap().vitals.current.hp, hp_before);
+    assert_eq!(battle.actor(1).unwrap().native_condition(24), Some(false));
 
     // Expires after 5 turn completions.
     for remaining in (1..=4).rev() {
@@ -1683,6 +1685,14 @@ fn hermit_and_dying_conditions_match_native_semantics() {
         )
         .unwrap();
     assert_eq!(battle.actor(1).unwrap().vitals.current.hp, max_hp / 10);
+    assert_eq!(battle.actor(1).unwrap().native_condition(24), Some(true));
+    battle.process_poison_turn(1).unwrap();
+    battle.apply_hp(1, max_hp, 0);
+    assert_eq!(battle.actor(1).unwrap().native_condition(24), Some(true));
+    battle
+        .resolve_player_spell(0, 9104, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
+        .unwrap();
+    assert_eq!(battle.actor(1).unwrap().native_condition(24), Some(false));
 
     battle.actor_mut_for_test(1).unwrap().vitals.current.hp = 1;
     battle
@@ -1696,6 +1706,9 @@ fn hermit_and_dying_conditions_match_native_semantics() {
         )
         .unwrap();
     assert_eq!(battle.actor(1).unwrap().vitals.current.hp, 1);
+    battle.apply_hp(1, -1, 5);
+    assert_eq!(battle.actor(1).unwrap().native_condition(24), Some(false));
+    assert_eq!(battle.actor(1).unwrap().native_condition(25), Some(false));
 }
 
 #[test]
@@ -3952,7 +3965,7 @@ fn shipped_combined_catalog_and_resolution() {
 
             let mut actors = std::array::from_fn(|_| None);
             let mut participants = Vec::new();
-            let mut unknown_condition = false;
+            let mut terminal_partners = Vec::new();
             for (i, &role) in rule
                 .roles
                 .iter()
@@ -3999,7 +4012,10 @@ fn shipped_combined_catalog_and_resolution() {
                     (_, 20) => player.physical_barrier = true,
                     (_, 21) => player.magic_barrier = true,
                     (_, 26) => player.poison.active[i] = true,
-                    (_, 23 | 24) => unknown_condition = true,
+                    (_, selector @ (23 | 24)) => {
+                        player.vitals.maximum.hp = 1000;
+                        terminal_partners.push((slot, selector));
+                    }
                     (_, selector) => panic!("unexpected condition {selector} in {case}"),
                 }
                 actors[slot] = Some(player);
@@ -4022,12 +4038,41 @@ fn shipped_combined_catalog_and_resolution() {
             if definition.is_some() {
                 assert!(magic.learn(source as i32, action, &data), "{case}");
             }
-            let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 20_000)
-                .with_party_magic(magic)
-                .with_combined_actions(&data);
-            battle.set_game(game);
-            let partner = participants[1];
-            if !unknown_condition {
+            let make_battle = || {
+                let mut battle = BattleState::new(actors.clone(), Opening::PartyReady, 1, 20_000)
+                    .with_party_magic(magic.clone())
+                    .with_combined_actions(&data);
+                battle.set_game(game);
+                battle
+            };
+            let initial = definition.map_or(Some(5), |def| match def.target_mode {
+                1 => Some(source),
+                3 => Some(5),
+                _ => None,
+            });
+            let queue = |commands: &mut BattleCommands| {
+                let targets = initial.map_or_else(
+                    || {
+                        SpellTargets::Group(std::array::from_fn(|slot| {
+                            commands.battle().actor(slot).is_some()
+                                && (slot < 5) == (definition.unwrap().target_mode == 2)
+                        }))
+                    },
+                    SpellTargets::Single,
+                );
+                commands.set_running(true);
+                match definition {
+                    None => commands.queue_attack(source, 5),
+                    Some(def) if def.kind == 0 => {
+                        commands.queue_player_skill(source, action, targets, None, &data)
+                    }
+                    Some(_) => commands.queue_player_spell(source, action, targets, &data),
+                }
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"))
+            };
+            let mut battle = make_battle();
+            if terminal_partners.is_empty() {
+                let partner = participants[1];
                 assert_eq!(
                     battle.unsupported_action_redirect(source, action),
                     Some(id),
@@ -4060,56 +4105,100 @@ fn shipped_combined_catalog_and_resolution() {
                     actor.poison.active.fill(false);
                 });
                 battle.set_actor_for_test(partner, Some(ready));
-            }
-
-            let initial = definition.map_or(Some(5), |def| match def.target_mode {
-                1 => Some(source),
-                3 => Some(5),
-                _ => None,
-            });
-            let report = if unknown_condition {
-                // Exercise settlement without asserting an unsupported condition can be
-                // reproduced by gameplay.
-                battle
-                    .resolve_combined_action(source, id, initial, [true; ACTOR_SLOTS], &data)
-                    .unwrap()
             } else {
-                let before = battle.actor(source).unwrap().vitals.current;
-                let mut commands = BattleCommands::new(battle);
-                commands.set_running(true);
-                let targets = initial.map_or_else(
-                    || {
-                        SpellTargets::Group(std::array::from_fn(|slot| {
-                            commands.battle().actor(slot).is_some()
-                                && (slot < 5) == (definition.unwrap().target_mode == 2)
-                        }))
-                    },
-                    SpellTargets::Single,
-                );
-                let command = match definition {
-                    None => commands.queue_attack(source, 5),
-                    Some(def) if def.kind == 0 => {
-                        commands.queue_player_skill(source, action, targets, None, &data)
+                let damaged_battle = || {
+                    let mut battle = make_battle();
+                    for &(slot, selector) in &terminal_partners {
+                        let delta = if selector == 24 { -1000 } else { -901 };
+                        battle.apply_hp(slot, delta, 5);
                     }
-                    Some(_) => commands.queue_player_spell(source, action, targets, &data),
-                }
-                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
-                assert_eq!(
-                    commands.advance_to(0.).unwrap(),
-                    [CommandEvent::CombinedReady {
+                    battle
+                };
+                let mut commands = BattleCommands::new(damaged_battle());
+                let command = queue(&mut commands);
+                let expected = if definition.unwrap().kind == 0 {
+                    CommandEvent::SkillReady {
                         id: command,
                         source,
-                        combined_id: id
-                    }],
+                    }
+                } else {
+                    CommandEvent::SpellPreparing {
+                        id: command,
+                        source,
+                        spell_id: action,
+                    }
+                };
+                assert!(
+                    commands.advance_to(0.).unwrap().contains(&expected),
                     "{case}"
                 );
-                let report = commands
-                    .resolve_combined_action_command(command, &data)
-                    .unwrap();
-                let after = commands.battle().actor(source).unwrap().vitals.current;
-                assert_eq!((after.qi, after.mp), (before.qi, before.mp), "{case}");
-                report
-            };
+                commands.battle_mut().normalize_resources();
+                assert!(
+                    !commands
+                        .advance_to(1.)
+                        .unwrap()
+                        .iter()
+                        .any(|event| matches!(event, CommandEvent::CombinedReady { .. })),
+                    "{case}: a started ordinary command must not redirect"
+                );
+
+                let mut boundary = make_battle();
+                for &(slot, _) in &terminal_partners {
+                    boundary.apply_hp(slot, -900, 5);
+                }
+                boundary.normalize_resources();
+                assert_eq!(
+                    boundary.unsupported_action_redirect(source, action),
+                    None,
+                    "{case}"
+                );
+
+                battle = damaged_battle();
+                battle.normalize_resources();
+                assert_eq!(
+                    battle.unsupported_action_redirect(source, action),
+                    Some(id),
+                    "{case}"
+                );
+                for &(slot, selector) in &terminal_partners {
+                    assert_eq!(
+                        battle.actor(slot).unwrap().native_condition(selector + 1),
+                        Some(true),
+                        "{case}"
+                    );
+                }
+            }
+            let before = battle.actor(source).unwrap().vitals.current;
+            let mut commands = BattleCommands::new(battle);
+            let command = queue(&mut commands);
+            assert_eq!(
+                commands.advance_to(0.).unwrap(),
+                [CommandEvent::CombinedReady {
+                    id: command,
+                    source,
+                    combined_id: id
+                }],
+                "{case}"
+            );
+            let report = commands
+                .resolve_combined_action_command(command, &data)
+                .unwrap();
+            let after = commands.battle().actor(source).unwrap().vitals.current;
+            assert_eq!((after.qi, after.mp), (before.qi, before.mp), "{case}");
+            if let Some(&(slot, 24)) = terminal_partners.first() {
+                let battle = commands.battle_mut();
+                assert!(battle.revive_dead_actor(slot), "{case}");
+                battle.apply_hp(slot, 50, source as i32);
+                assert_eq!(
+                    battle.actor(slot).unwrap().native_condition(25),
+                    Some(false)
+                );
+                assert_eq!(
+                    battle.unsupported_action_redirect(source, action),
+                    None,
+                    "{case}"
+                );
+            }
             assert_eq!(report.participants, participants, "{case}");
             let actual: Vec<_> = report.targets.iter().map(|target| target.target).collect();
             let expected = match mode {

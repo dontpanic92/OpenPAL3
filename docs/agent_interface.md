@@ -2938,7 +2938,7 @@ and are preferred as the default target. Execution runs `ApplyConditions`
 before `ApplyResources`: on a dead target it re-enables the actor
 (`vitals.enabled = true`), clears pending death/poison/stat modifiers/barriers,
 and resets ATB timeline progress to `0` before healing HP; on an already-alive
-ally it is a no-op so living ATB progress is preserved. Under player AI
+ally it only clears the Death byte, preserving ATB progress. Under player AI
 `strategy.negative`, dead-ally revival (`skill -> magic -> item`, native
 `+100000` bonus at `0x4f5adc`/`0x4f5def`/`0x4f60da`) takes priority over
 living-ally healing. PAL3 and PAL3A share this revive logic.
@@ -2952,10 +2952,15 @@ jump table `0x4f4780`, disable handler `0x4f46c0`) verified:
   active, `0x4f3e2b..0x4f3e40` ignores all other state mutations except
   `state == 23` (so `conditions[22] == 2` dispels it and `finish_turn` expires
   it after 5 turns).
-- `conditions[23] == 1` (`0x4f4411`, Dying): clamps `current.hp` down to
-  `maximum.hp / 10` (no-op if invulnerable or already at or below `max_hp / 10`).
-Both conditions are wired across spell, item, and skill validation/resolution
-with shared PAL3/PAL3A parity.
+- `conditions[23] == 1` (`0x4f4411`, Dying): sets the Dying byte and caps HP
+  at `maximum.hp / 10` unless Hermit blocks the request. Request `2` clears
+  the byte. Accepted turns and ordinary healing do not clear it.
+- The resource normalization pass (PAL3 `0x4f7880`, PAL3A `0x4e885d`) also
+  sets Dying for positive HP strictly below `maximum.hp / 10` (integer
+  division), or clears Dying and sets Death (state 25) at zero HP while
+  disabling the actor. Combined eligibility checks these stored bytes, not
+  current HP. PAL3A skill `4505` can set Death directly, bypassing ordinary
+  damage absorption while retaining its boss immunity.
 
 **Native Seal Magic (`conditions[14]`, state 15), Seal Item (`conditions[15]`, state 16), and Poison Immunity (`conditions[25]`, state 26).**
 Clean-room disassembly of `PAL3unpacked.exe` (`0x4f41f0`/`0x4f4212`/`0x4f446a`,

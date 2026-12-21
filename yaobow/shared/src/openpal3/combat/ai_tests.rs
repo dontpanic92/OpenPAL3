@@ -1386,12 +1386,14 @@ fn pal3a_skill_4505_kills_ordinary_enemy_and_respects_boss_immunity() {
     caster.vitals.current.qi = 100;
     caster.vitals.maximum.qi = 100;
     actors[4] = Some(caster);
-    actors[5] = Some(actor());
+    let mut ordinary = actor();
+    ordinary.money_shield_set = true;
+    actors[5] = Some(ordinary);
     let mut boss = actor();
     boss.is_boss = true;
     actors[6] = Some(boss);
 
-    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 100).with_party_magic(magic);
     // Boss (slot 6) is immune per PAL3A `0x4e0624`.
     let boss_report = battle
         .resolve_player_skill(4, 4505, SpellTargets::Single(6), None, &data)
@@ -1405,6 +1407,9 @@ fn pal3a_skill_4505_kills_ordinary_enemy_and_respects_boss_immunity() {
         .unwrap();
     assert_eq!(ordinary_report.targets[0].hp_change, -100);
     assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
+    assert_eq!(battle.actor(5).unwrap().native_condition(25), Some(true));
+    assert_eq!(battle.money(), 100);
+    assert!(battle.normalize_resources()[5]);
 }
 
 #[test]

@@ -5301,6 +5301,9 @@ fn shipped_combined_spell_row_rejects_normal_casting_without_spending_resources(
                 actor.formation = expected["formation"].as_i64().unwrap() as i32;
                 actor.weapon_subtype = expected["weapon"].as_u64().unwrap() as u8;
                 actor.poison.active = std::array::from_fn(|i| expected["poison"][i] == true);
+                let conditions = expected["conditions"].as_array().unwrap();
+                actor.stat_modifiers.active = std::array::from_fn(|i| conditions[5 + i] == true);
+                actor.seed_terminal_conditions(conditions[23] == true, conditions[24] == true);
                 actor.vitals.current.mp = 1000;
                 actor.vitals.maximum.mp = 1000;
                 Some(actor)
