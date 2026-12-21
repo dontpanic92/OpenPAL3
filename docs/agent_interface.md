@@ -857,9 +857,9 @@ operating shop. A nonempty Yes records the attempted rows before checking
 funds. With insufficient funds, Yes stays in Buy without charging or
 granting items. The merchant's inline warning and animated page indicator
 do not block the cart controls or require acknowledgement. Selecting a row,
-changing quantity, or pressing No clears the warning. A later nonempty retry
-replaces the sold marks. No clears only the draft, and empty Yes stays without
-replacing the marks. On return via
+changing quantity, or clearing the cart hides the warning. No and Space clear
+the draft without leaving Buy; Space is silent. A later nonempty retry
+replaces the sold marks, while an empty Yes does not. On return via
 checkout, Exit, or the host Escape shortcut, the last marked rows become
 unavailable, even after an unaffordable attempt. Exit never charges or
 grants items. Returning to the shop does not invoke opcode 103's continuation.

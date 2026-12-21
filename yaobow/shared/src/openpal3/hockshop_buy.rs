@@ -170,6 +170,12 @@ impl BuyDraft {
             .try_fold(0i32, |total, offer| total.checked_add(offer.price))
     }
 
+    pub(crate) fn clear_cart(&mut self) {
+        self.insufficient_funds = false;
+        self.selected = None;
+        self.staged.clear();
+    }
+
     pub fn apply(
         &mut self,
         action: Action,
@@ -193,10 +199,7 @@ impl BuyDraft {
                     }
                 }
             }
-            Action::Clear => {
-                self.selected = None;
-                self.staged.clear();
-            }
+            Action::Clear => self.clear_cart(),
             Action::Checkout if !self.staged.is_empty() => {
                 let total = self
                     .total()
@@ -418,6 +421,28 @@ mod tests {
         assert!(state.inventory().stacks().is_empty());
         assert_eq!(stock, [Some(1), Some(2)]);
         assert_eq!(BuyDraft::new(offers).total(), Some(0));
+    }
+
+    #[test]
+    fn hockshop_buy_space_reset_preserves_failed_checkout_marks_and_wallet() {
+        let mut state = PersistentState::new("pal3".to_owned());
+        let money = state.money();
+        let mut stock = [Some(1), Some(2)];
+        let mut draft = BuyDraft::new(vec![Offer { id: 1, price: money + 1 }]);
+        draft.apply(Action::Add, &mut state, &mut stock).unwrap();
+        assert_eq!(draft.apply(Action::Checkout, &mut state, &mut stock).unwrap(), Transition::Stay);
+        assert!(draft.insufficient_funds);
+
+        draft.clear_cart();
+        assert!(!draft.insufficient_funds);
+        assert_eq!(draft.selected, None);
+        assert_eq!(draft.total(), Some(0));
+        assert_eq!(stock, [Some(1), Some(2)]);
+
+        assert_eq!(draft.apply(Action::Exit, &mut state, &mut stock).unwrap(), Transition::ReturnToShop);
+        assert_eq!(stock, [None, Some(2)]);
+        assert_eq!(state.money(), money);
+        assert!(state.inventory().stacks().is_empty());
     }
 
     #[test]

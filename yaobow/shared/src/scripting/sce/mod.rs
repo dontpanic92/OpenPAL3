@@ -772,11 +772,15 @@ impl SceState {
         self.hockshop_display = crate::openpal3::hockshop_buy::display_offers(stock, count, || rng.r#gen());
         true
     }
-    pub(crate) fn update_hockshop_buy(&mut self, dt: f32, escape: bool) -> bool {
+    pub(crate) fn update_hockshop_buy(&mut self, dt: f32, escape: bool, space: bool) -> bool {
         let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
         let button_action = if escape {
             None
         } else {
+            if space {
+                // Retail handles the silent keyboard reset before updating its pointer controls.
+                draft.clear_cart();
+            }
             let data = self.asset_mgr.stats_data();
             let money = self.global_state.persistent_state().money();
             self.ui.with_ui_host(|ui| {
