@@ -6377,10 +6377,59 @@ working camera input after scene cancellation. The original M15/2
 and PNG capture still pass. User-save hashes remain unchanged; owned slots
 and game processes are cleaned up.
 
-Mode0/5 environmental adjustment remains incomplete; bounded fixed-pivot
-keyboard controls are added below. Multi-record/instant CAM
+Mode-0/5 environmental adjustment remains incomplete; the ordinary movement
+trigger and the remaining integration issue are described below.
+Multi-record/instant CAM
 families, simultaneous object-camera owners, finite/stored/conditional
 controllers and M14 mixed task11-14 programs remain gated.
+
+### Automatic yaw after ordinary movement
+
+The mode-0/5 branch is not a continuous follow-camera adjustment or a
+world-geometry probe. After the keyboard-yaw helper, the field controller
+reads the active profile's fifth integer at `0x00424478`–`0x00424497`.
+For the non-climb route it requires a nonzero movement result from the
+embedded controller at `+0x5c` (`0x004245b6`–`0x004245c6`).
+That virtual resolves through `0x008436f8` to `0x004272a0`; in its normal
+input mode, `0x00427ff0` sets the movement result after dispatching a
+direction action. The result is not an accepted displacement or a
+successful floor query: the forward arm sets it unconditionally after
+the movement call (`0x004280c0`–`0x004280ca`).
+
+On that path, the controller either invokes the gradual helper at
+`0x00424635` (configured at 150 degrees/second) or makes the remaining
+target-anchored correction at `0x0042464a`, depending on its yaw latch.
+The branch that falls through with no movement owner sets the rearm field
+at `+0x10`. Holding manual keyboard yaw suppresses automatic correction
+for that update; the release edge rearms the gradual step. Neither the
+profile gate nor the movement result is a check of the actor's follow
+flag. The distinct native-climb call at `0x0042458f` is not covered.
+
+The shipped `Q13.csb:N06_Q13_init` selects mode 0 with auto-seek
+(bytecode `0x003c`–`0x0048`); `M17.csb:func7001` selects mode 5 with
+auto-seek (`0x144e`–`0x145e`) before returning control in M17/5. These
+are authored setup points, not captures of the subsequent movement.
+In an isolated retail dispatch replay at 100 ms, a positive 90-degree
+error from yaw 225 yielded yaw 240 for normal movement, 225 for idle or
+an ineligible profile, 245 for manual hold, and 315 with the gradual
+latch already clear. Release from 245 yielded 260. The replay ran real
+input dispatch, profile/latch branches, and camera yaw setters; it
+stubbed interaction/climb arbitration, movement geometry, angle extraction,
+renderer rebuild, and singleton lookups. Pitch, roll, and current radius
+were unchanged.
+
+Do not wire this to the port's generic `has_input` or accepted position.
+Retail's forward action consumes the actor frame before this camera
+branch (`0x0042733f`–`0x00427385`, `0x00427553`–`0x004275f0`).
+OpenPAL4 currently derives a heading from the camera basis and turns the
+actor toward it during movement. Applying the same correction to that
+new heading can feed the camera back into the port's movement input and
+undo manual framing. The missing integration fixture is a matched
+mode-0 or mode-5 retail action trace through idle, manual yaw hold and
+release, and sustained movement, with pre/post actor heading, direction
+action, camera yaw, and the `+0x0c`/`+0x10` latches on each update.
+The available retail executable cannot reach a live field scene, so this
+trace has not been captured. No camera or movement behavior changes here.
 
 ## Fixed-pivot keyboard camera orbit
 
