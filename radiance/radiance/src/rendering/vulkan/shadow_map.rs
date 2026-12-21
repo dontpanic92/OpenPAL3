@@ -298,6 +298,7 @@ impl ShadowMap {
                 | ShaderProgram::Pal3Lightmap
                 | ShaderProgram::Pal3Prop
                 | ShaderProgram::Pal4Effect
+                | ShaderProgram::Pal5PrelitLit
         );
         let mut cutout_values = [0; 8];
         cutout_values[..4].copy_from_slice(&u32::from(grass).to_ne_bytes());
@@ -478,6 +479,12 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
     match program {
         ShaderProgram::Pal3Quad | ShaderProgram::Pal3Particle | ShaderProgram::Pal4Effect => {
             VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD
+        }
+        ShaderProgram::Pal5PrelitLit => {
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TEXCOORD
+                | VertexComponents::DIFFUSE_ARGB
         }
         ShaderProgram::TexturedNoLight
         | ShaderProgram::Pal5Water

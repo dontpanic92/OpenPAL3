@@ -403,6 +403,16 @@ impl VulkanRenderObject {
         self.camera_clip.get().is_some_and(|clip| clip.culled.get())
     }
 
+    pub(super) fn pal5_prelit_opacity_culled(&self) -> bool {
+        self.material.key().program == ShaderProgram::Pal5PrelitLit
+            && self
+                .color_override
+                .get()
+                .and_then(|state| state.color.get())
+                // Native skips atomic opacity below 0.01; keys are bytes.
+                .is_some_and(|color| color[3] < 3)
+    }
+
     pub fn index_buffer(&self) -> &Buffer {
         &self.index_buffer
     }

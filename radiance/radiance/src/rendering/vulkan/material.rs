@@ -54,11 +54,13 @@ impl VulkanMaterial {
         // An authored material alpha can itself determine the original blend key.
         matches!(
             key.program,
-            ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
+            ShaderProgram::TexturedNoLight
+                | ShaderProgram::TexturedLightmap
+                | ShaderProgram::Pal5PrelitLit
         ) && matches!(
             key.blend,
             BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend | BlendMode::Additive
-        ) && params.tint[3] == 1.
+        ) && (key.program == ShaderProgram::Pal5PrelitLit || params.tint[3] == 1.)
     }
 
     pub(super) fn alpha_blend_variant(&self) -> Self {
@@ -106,6 +108,15 @@ impl VulkanMaterial {
         color: [u8; 4],
         fade: Option<u8>,
     ) {
+        if self.key.program == ShaderProgram::Pal5PrelitLit {
+            let authored_alpha = (params.tint[3] * 255.).round() as u16;
+            let alpha = authored_alpha * u16::from(color[3]) / 255;
+            params.tint = color.map(|channel| f32::from(channel) / 255.);
+            params.tint[3] = f32::from(alpha) / 255.;
+            params.ambient[2] = 1.;
+            self.update_params(params);
+            return;
+        }
         params.tint = color.map(|channel| channel as f32 / 255.);
         if let Some(byte) = fade {
             let gain = f32::from(byte) / 255.;

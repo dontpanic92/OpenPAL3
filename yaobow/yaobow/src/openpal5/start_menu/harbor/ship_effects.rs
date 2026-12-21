@@ -207,15 +207,18 @@ impl Instance {
                 let mesh = mesh.inner::<StaticMeshComponent>();
                 for index in 0..mesh.geometry_count() {
                     let mut material = mesh.get_geometries()[index].material.clone();
-                    if spec.additive_blend {
-                        if material.program() != ShaderProgram::Pal4Effect {
-                            continue;
-                        }
-                        material = material.with_blend(BlendMode::Additive);
-                    } else if material.blend() != BlendMode::AlphaBlend {
+                    if !matches!(
+                        material.program(),
+                        ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit
+                    ) {
                         continue;
                     }
                     let mut params = *material.params();
+                    material = material.with_blend(if spec.additive_blend {
+                        BlendMode::Additive
+                    } else {
+                        BlendMode::AlphaBlend
+                    });
                     params.after_water = true;
                     mesh.replace_material(
                         index,
@@ -444,8 +447,10 @@ pub(super) fn assert_installed_playback(
                 .iter()
                 .any(|geometry| {
                     geometry.material.blend() == BlendMode::AlphaBlend
+                        && geometry.material.program() == ShaderProgram::Pal5PrelitLit
                         && geometry.material.depth() == DepthMode::TestOnlyLessEqual
                         && geometry.material.params().after_water
+                        && geometry.vertices.normal(0).is_some()
                         && geometry.material.textures().iter().any(|texture| {
                             texture.name().ends_with("EXL_MZCLH") && texture.is_loaded()
                         })

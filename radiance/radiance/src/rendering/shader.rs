@@ -38,6 +38,9 @@ pub enum ShaderProgram {
     /// PAL5's plain gameplay skin: vertex Lambert and local lights, without gloss.
     #[cfg(not(vita))]
     Pal5SkinLit,
+    /// Regular RenderWare lighting with baked vertex emissive color.
+    #[cfg(not(vita))]
+    Pal5PrelitLit,
 
     /// PAL5 normal-mapped actor/prop shader. The diffuse texture is paired
     /// with the `<name>_N.dds` tangent-space normal map that PAL5's DFF

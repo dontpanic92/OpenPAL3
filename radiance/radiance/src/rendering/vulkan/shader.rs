@@ -239,6 +239,15 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
                 | VertexComponents::DIFFUSE_ARGB
                 | VertexComponents::TEXCOORD,
         ),
+        ShaderProgram::Pal5PrelitLit => ShaderProgramData::new(
+            "pal5_prelit_lit",
+            include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_lit.vert.spv")),
+            PAL4_EFFECT_FRAG,
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::DIFFUSE_ARGB
+                | VertexComponents::TEXCOORD,
+        ),
         ShaderProgram::Pal3Particle => ShaderProgramData::new(
             "pal3_particle",
             PAL3_QUAD_VERT,

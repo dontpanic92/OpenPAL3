@@ -309,6 +309,7 @@ impl Pipeline {
             (
                 ShaderProgram::Pal3Quad
                 | ShaderProgram::Pal4Effect
+                | ShaderProgram::Pal5PrelitLit
                 | ShaderProgram::Pal3SceneSprite,
                 BlendMode::AlphaBlend | BlendMode::Additive,
             )

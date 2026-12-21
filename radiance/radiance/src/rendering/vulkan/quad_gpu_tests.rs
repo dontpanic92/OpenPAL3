@@ -27,6 +27,10 @@ use ash::vk;
 use std::{rc::Rc, sync::Arc};
 
 fn vertices(z: f32) -> VertexBuffer {
+    effect_vertices(z, false)
+}
+
+fn effect_vertices(z: f32, lit: bool) -> VertexBuffer {
     let mut bytes = Vec::new();
     for (x, y, u) in [
         (-0.5f32, -0.5f32, 0.375f32),
@@ -40,12 +44,24 @@ fn vertices(z: f32) -> VertexBuffer {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&0x80a040c0u32.to_le_bytes());
+        if lit {
+            for value in [0.0f32, 0., 1.] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
         for value in [u, 0.25] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
     }
     VertexBuffer::new_with_data_blob(
-        VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
+        VertexComponents::POSITION
+            | VertexComponents::DIFFUSE_ARGB
+            | VertexComponents::TEXCOORD
+            | if lit {
+                VertexComponents::NORMAL
+            } else {
+                VertexComponents::empty()
+            },
         bytes,
     )
 }
@@ -416,6 +432,12 @@ fn pal4_effect_gpu_preserves_straight_filtering_blends_depth_and_inherited_fog()
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_prelit_gpu_combines_baked_color_lighting_and_straight_alpha() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal5PrelitLit));
+}
+
+#[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
 fn dual_uv_gpu_preserves_mask_lighting_and_read_only_scene_depth() {
     check_quad_gpu(None, Some(ShaderProgram::TexturedDualUv));
 }
@@ -703,7 +725,9 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut textures,
                 &mut target,
             );
-        } else if opacity == Some(ShaderProgram::Pal4Effect) {
+        } else if let Some(program @ (ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit)) =
+            opacity
+        {
             check_pal4_effect(
                 &device,
                 &allocator,
@@ -713,6 +737,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &shaders,
                 &mut textures,
                 &mut target,
+                program,
             );
         } else if opacity == Some(ShaderProgram::GrassWind) {
             let shadow = super::super::shadow_map::ShadowMap::new(
@@ -1409,19 +1434,32 @@ fn check_pal4_effect(
     shaders: &VulkanShaderCache,
     textures: &mut VulkanTextureStore,
     target: &mut QuadReadback<'_>,
+    program: ShaderProgram,
 ) {
     use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
     use BlendMode::{Additive, AlphaBlend};
     use CullMode::{Back, None as TwoSided};
     use DepthMode::{TestOnly, TestWriteLessEqual};
 
-    let texture = TextureStore::get_or_update_straight("test::pal4-effect-straight", || {
+    let texture = TextureStore::get_or_update_straight(&format!("test::{program:?}-straight"), || {
         Some(image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap())
     });
+    let lit = program == ShaderProgram::Pal5PrelitLit;
     for fog_enabled in [false, true] {
         let mut per_frame =
             PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
         per_frame.set_fog(fog_enabled.then_some(([0.1, 0.4, 0.8], 0., 1.)));
+        if lit {
+            let (ambient, sun) = ([0.1, 0., 0.2], [0.2, 0., 0.4]);
+            if fog_enabled {
+                per_frame.set_lighting([0.3, 0., 0.05], &[]);
+                per_frame.set_sun(Some(([0., 0., 1.], [0.04, 0., 0.6])));
+                per_frame.set_pal5_prelit_colors(Some((ambient, sun)));
+            } else {
+                per_frame.set_lighting(ambient, &[]);
+                per_frame.set_sun(Some(([0., 0., 1.], sun)));
+            }
+        }
         let ubos =
             [
                 Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])
@@ -1432,7 +1470,7 @@ fn check_pal4_effect(
             .unwrap();
         for fog_exempt in [false, true] {
             for (blend, uv_scale, uv_offset, vertex_alpha, cull, depth_mode) in [
-                (AlphaBlend, 1., 0., 254, TwoSided, TestOnly),
+                (AlphaBlend, 1., 0., 0, TwoSided, TestOnly),
                 (Additive, 1., 0., 254, TwoSided, TestOnly),
                 (AlphaBlend, 0.5, 0.5, 25, TwoSided, TestOnly),
                 (AlphaBlend, 1., 0., 254, Back, TestOnly),
@@ -1444,13 +1482,24 @@ fn check_pal4_effect(
                 } else {
                     -1.
                 };
+                let keyed = lit && alpha_ref < 0. && cull == TwoSided;
+                let modulated = lit && alpha_ref >= 0.;
+                let authored_alpha = if keyed {
+                    201
+                } else if modulated {
+                    vertex_alpha
+                } else {
+                    255
+                };
                 let material = Rc::new(VulkanMaterial::new(
-                    &MaterialDef::builder(ShaderProgram::Pal4Effect)
+                    &MaterialDef::builder(program)
                         .textures(vec![texture.clone()])
                         .blend(blend)
                         .params(crate::rendering::MaterialParams {
                             fog_exempt,
                             alpha_ref,
+                            tint: [128. / 255., 1., 64. / 255., authored_alpha as f32 / 255.],
+                            ambient: [0.5, 0.5, if modulated { 1. } else { 0. }, 0.],
                             uv_scale: [uv_scale, 1.],
                             uv_offset: [uv_offset, 0.],
                             ..Default::default()
@@ -1469,7 +1518,7 @@ fn check_pal4_effect(
                     .into_iter()
                     .enumerate()
                     .map(|(layer, z)| {
-                        let mut vertices = vertices(z);
+                        let mut vertices = effect_vertices(z, lit);
                         for index in 0..vertices.count() {
                             vertices.set_component(
                                 index,
@@ -1492,7 +1541,10 @@ fn check_pal4_effect(
                             vertices.set_component(
                                 index,
                                 VertexComponents::DIFFUSE_ARGB,
-                                |argb: &mut u32| *argb = (vertex_alpha << 24) | 0x00fbee80,
+                                |argb: &mut u32| {
+                                    *argb = (vertex_alpha << 24)
+                                        | if lit { 0x0040ee80 } else { 0x00fbee80 };
+                                },
                             );
                         }
                         Rc::new(
@@ -1513,6 +1565,13 @@ fn check_pal4_effect(
                 let entity = CoreEntity::create("PAL4 effect GPU".into(), true);
                 let mut component = RenderingComponent::new();
                 for object in &objects {
+                    if keyed {
+                        assert!(object.set_color_override(Some([128, 255, 64, 2])));
+                        assert!(object.pal5_prelit_opacity_culled());
+                        assert!(object.set_color_override(Some([128, 255, 64, 3])));
+                        assert!(!object.pal5_prelit_opacity_culled());
+                        assert!(object.set_color_override(Some([128, 255, 64, 128])));
+                    }
                     component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
                 }
                 entity.set_rendering_component(Some(Rc::new(component)));
@@ -1542,7 +1601,7 @@ fn check_pal4_effect(
                                     frame_sets[0],
                                     frame.descriptor_set(),
                                     object.vk_descriptor_set(),
-                                    frame.material_descriptor_set(&material),
+                                    frame.material_descriptor_set(object.material()),
                                 ],
                                 &[frame.get_offset(object.dub_index()) as u32],
                             );
@@ -1557,15 +1616,25 @@ fn check_pal4_effect(
                         if depth > clear_depth || (cull == CullMode::Back && distance == 0.5) {
                             continue;
                         }
-                        let mut source = if uv_scale == 1. {
-                            [
-                                0.5 * 251. / 255.,
-                                0.,
-                                0.5 * 128. / 255.,
-                                0.5 * vertex_alpha as f32 / 255.,
-                            ]
+                        let (red, blue, alpha) = if lit {
+                            let red = 64. / 255. + 0.15;
+                            let blue = 128. / 255. + 0.3;
+                            if keyed || modulated {
+                                (
+                                    red * 128. / 255.,
+                                    blue * 64. / 255.,
+                                    if keyed { 100 } else { authored_alpha } as f32 / 255.,
+                                )
+                            } else {
+                                (red, blue, 1.)
+                            }
                         } else {
-                            [251. / 255., 0., 0., vertex_alpha as f32 / 255.]
+                            (251. / 255., 128. / 255., vertex_alpha as f32 / 255.)
+                        };
+                        let mut source = if uv_scale == 1. {
+                            [0.5 * red, 0., 0.5 * blue, 0.5 * alpha]
+                        } else {
+                            [red, 0., 0., alpha]
                         };
                         if source[3] < alpha_ref {
                             continue;

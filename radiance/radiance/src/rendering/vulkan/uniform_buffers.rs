@@ -234,6 +234,8 @@ pub struct PerFrameUniformBuffer {
     water_time: [f32; 4],
     pal5_static_gloss_lift: [f32; 4],
     pal5_skin_lighting: [f32; 4],
+    pal5_prelit_ambient: [f32; 4],
+    pal5_prelit_sun: [f32; 4],
 }
 
 /// Maximum point lights exposed through the generic per-frame array. PAL3's
@@ -285,6 +287,8 @@ impl PerFrameUniformBuffer {
             water_time: [0.0; 4],
             pal5_static_gloss_lift: [0.0; 4],
             pal5_skin_lighting: [0.0; 4],
+            pal5_prelit_ambient: [0.0; 4],
+            pal5_prelit_sun: [0.0; 4],
         }
     }
 
@@ -294,6 +298,14 @@ impl PerFrameUniformBuffer {
 
     pub(super) fn set_pal5_skin_ambient_mix(&mut self, mix: Option<f32>) {
         self.pal5_skin_lighting = mix.map_or([0.0; 4], |mix| [mix, 1.0, 0.0, 0.0]);
+    }
+
+    pub(super) fn set_pal5_prelit_colors(&mut self, colors: Option<([f32; 3], [f32; 3])>) {
+        let (ambient, sun) = colors.map_or(([0.; 4], [0.; 4]), |([ar, ag, ab], [sr, sg, sb])| {
+            ([ar, ag, ab, 1.], [sr, sg, sb, 0.])
+        });
+        self.pal5_prelit_ambient = ambient;
+        self.pal5_prelit_sun = sun;
     }
 
     /// Stamp the ambient term and up to [`MAX_SCENE_LIGHTS`] point lights

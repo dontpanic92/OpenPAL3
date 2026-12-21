@@ -439,6 +439,7 @@ impl VulkanRenderingEngine {
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
         ubo.set_lighting(ambient, &gpu_lights);
         ubo.set_sun(sun);
+        ubo.set_pal5_prelit_colors(scene.lighting().pal5_prelit_colors);
         ubo.set_fog(fog);
         ubo.set_pal3_fog(pal3_fog);
         ubo.set_pal3_emissive_factor(pal3_emissive_factor);
@@ -907,6 +908,7 @@ impl VulkanRenderingEngine {
             };
         }
         let pal5_skin_ambient_mix = scene.and_then(|s| s.lighting().pal5_skin_ambient_mix);
+        let pal5_prelit_colors = scene.and_then(|s| s.lighting().pal5_prelit_colors);
 
         // Block until this frame's slot is free on the GPU. The fence
         // is created signaled, so frame 0 returns immediately.
@@ -1052,6 +1054,7 @@ impl VulkanRenderingEngine {
                 let mut ubo = PerFrameUniformBuffer::new(&view, proj);
                 ubo.set_lighting(lighting.0, &lighting.1);
                 ubo.set_sun(lighting.2);
+                ubo.set_pal5_prelit_colors(pal5_prelit_colors);
                 ubo.set_fog(lighting.3);
                 if let Some(fog) = pal5_shadowed_world_fog {
                     ubo.set_pal5_shadowed_world_fog(fog);
@@ -1077,6 +1080,7 @@ impl VulkanRenderingEngine {
                     let mut r = PerFrameUniformBuffer::new(&refl_view, proj);
                     r.set_lighting(lighting.0, &lighting.1);
                     r.set_sun(lighting.2);
+                    r.set_pal5_prelit_colors(pal5_prelit_colors);
                     r.set_fog(lighting.3);
                     r.set_pal3_fog(lighting.8);
                     r.set_pal3_emissive_factor(lighting.7);

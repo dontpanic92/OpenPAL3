@@ -378,6 +378,9 @@ impl FrameScratch {
                 blocked_passes[pass as usize] = true;
             }
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
+                if vro.pal5_prelit_opacity_culled() {
+                    continue;
+                }
                 if vro.material().key().depth == DepthMode::Skybox {
                     // Sky is a background, not a world-space occluder or caster.
                     self.visible_for_prepare

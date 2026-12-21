@@ -97,6 +97,7 @@ enum ModelUsage {
     General,
     StaticProp,
     StoryActor,
+    SocketEffect,
 }
 
 pub struct AssetLoader {
@@ -612,17 +613,17 @@ impl AssetLoader {
     pub fn load_socket_effect_model(
         &self,
         model_id: u32,
-        unlit: bool,
+        fog_exempt: bool,
     ) -> anyhow::Result<ComRc<IEntity>> {
         let (asset, path) = self.socket_model_asset(model_id)?;
         let folder = asset.folder_folder.to_string();
         let resolver = Pal5RoleTextureResolver(&folder);
         self.load_model_ex(
             &path,
-            unlit,
-            ModelUsage::General,
+            fog_exempt,
+            ModelUsage::SocketEffect,
             1.0,
-            unlit.then_some(DffGlossLighting::Pal5PrelitEffect),
+            None,
             &resolver,
         )
         .map(|(model, _)| model)
@@ -772,12 +773,12 @@ impl AssetLoader {
                 texture_resolver,
                 keep_right_to_render_only: false,
                 hide_tagged_part_meshes: self.retail_pal5_scene || usage == ModelUsage::StoryActor,
-                pal5_skin_draw_states: true,
+                pal5_material_rules: true,
                 force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
-                dynamic_lighting: !fog_exempt,
+                dynamic_lighting: !fog_exempt || usage == ModelUsage::SocketEffect,
                 normal_maps: !fog_exempt,
                 gloss_lighting: if let Some(gloss) = gloss_override {
                     gloss
@@ -1545,6 +1546,48 @@ mod tests {
                 assert!(draws > 0, "{path_var}: {path} has no render objects");
                 bird.unload();
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH, PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_pal5_family_shared_effect_keeps_unlit_prelight() {
+        use radiance::rendering::{ShaderProgram, VertexComponents};
+
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden rendering engine");
+        for (game, path_var) in [
+            (crate::GameType::PAL5, "PAL5_ASSET_PATH"),
+            (crate::GameType::PAL5Q, "PAL5Q_ASSET_PATH"),
+        ] {
+            let root = std::env::var(path_var).unwrap();
+            let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+            let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+            let effect = loader.load_model("Effect/chongjiboA.dff").unwrap();
+            let mut entities = vec![effect];
+            let mut colored_draws = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+                    let mesh = component.inner::<StaticMeshComponent>();
+                    for geometry in mesh.get_geometries().iter() {
+                        if geometry.material.program() == ShaderProgram::Pal4Effect {
+                            assert!(!geometry.material.params().after_water);
+                            assert!(
+                                geometry
+                                    .vertices
+                                    .components()
+                                    .contains(VertexComponents::DIFFUSE_ARGB)
+                            );
+                            assert!(geometry.vertices.normal(0).is_none());
+                            colored_draws += 1;
+                        }
+                    }
+                }
+            }
+            assert!(colored_draws > 0, "{path_var}: no unlit prelit draw");
         }
     }
 

@@ -843,6 +843,16 @@ mod tests {
             {
                 assert!((actual - expected).abs() < 0.00001);
             }
+            let (prelit_ambient, prelit_sun) = lighting
+                .pal5_prelit_colors
+                .expect("unscaled RenderWare harbor colors");
+            for (actual, expected) in prelit_ambient
+                .into_iter()
+                .chain(prelit_sun)
+                .zip([0.658824, 0.596078, 0.384314, 0.713726, 0.650980, 0.462745])
+            {
+                assert!((actual - expected).abs() < 0.00001);
+            }
             // Retail static gloss negates its incoming-light vertex constant c11.
             for (actual, incoming) in [sun.direction.x, sun.direction.y, sun.direction.z]
                 .into_iter()
