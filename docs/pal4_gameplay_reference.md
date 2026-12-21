@@ -15091,8 +15091,8 @@ loose `DG` scripts have `Hook_Tag=1`; 75 `ZL`-family scripts contain
 particle fields without a tag and are not equipment strip references.
 Among the 499 shipped EFTs, 251 particle nodes enable point rendering
 but none also enable `Attr_Prt_Strip`; the point-strip matrix branches
-are not part of the observed standard EFT corpus. Point geometry
-itself and stock use of the `.hef` particle path remain open.
+are not part of the observed standard EFT corpus. Live point-strip
+rendering and stock use of the `.hef` particle path remain open.
 
 Both original executables register a field-object adapter,
 `giEffectPlayWithOBJ` (`0x005d4d80`). It resolves the object, stops any
@@ -15839,17 +15839,36 @@ adapter (`0x641eac..0x641eb5`). That routine does not fetch a camera
 or normalize any axes: it replaces the quad's local matrix with
 Z spin followed by XY size. Both dumps publish first and second axes
 `[0x3fddb3d7, 0x40000000, 0]` and `[0xbf800000, 0x405db3d7, 0]`
-for a 30-degree spin and size `(2,4)`, at both control words. This
-is a local matrix probe, not full strip playback. Point-strip
-initialization attaches each point frame to the emitter
-(`0x6455be..0x6455d6`); the publisher skips the ordinary inherited
-world transform (`0x645c04..0x645c47`). Birth, motion and radial-target
-publication additionally branch on the strip coordinate mode at
-emitter `+0x36`. The current combat standard particle adapter has
-no such parented storage mode. Rotating its existing world-space
-quad would not close strip playback; parity for those storage
-branches and rendered acceptance remain open, with no stock
-point-strip asset in the extracted corpus.
+for a 30-degree spin and size `(2,4)`, at both control words.
+
+The standard reader (`0x6131be..0x6131f2`) sets emitter `+0x36` from
+`Attr_Prt_Strip_Twice`: positive after integer conversion, default one.
+Birth (`0x646cdf`) skips transformation for ordinary inheritance
+(or the native star guard); otherwise it uses the modeling matrix
+with Twice clear and the world matrix with Twice set. Displacement
+(`0x645195`) and radial target (`0x647220`) give point-strip precedence
+over ordinary inheritance: Twice clear transforms using modeling
+(vector and point, respectively), and Twice set uses the values as-is.
+With modeling scale `(2,3,4)` and translation `(10,20,30)`, world
+scale `(2,6,4)` and translation `(110,240,330)`, and input `(1,2,3)`,
+both dumps stored uninherited births at `(12,26,42)` and
+`(112,252,342)` respectively. Inherited births stayed `(1,2,3)`.
+Both coordinate modes and inheritance settings also agreed through
+displacement, radial motion and local center publication.
+
+Initialization parents the point frame to the emitter
+(`0x6455be..0x6455d6`) and the geometry frame to the point (`0x641de5`).
+Publication skips the ordinary inherited conversion (`0x645c04..0x645c47`)
+and writes the stored position to the point frame. The draw size
+is divided by the base primitive dimensions (`0x645d8d..0x645dfb`);
+the standard point constructor starts with unit dimensions
+(`0x6454ee..0x6454f6`). Running the placement and strip draw adapters
+and composing their frames with `0x8412a0` yielded world center
+`(-82,268,546)` and quad axes `(-12,3.4641016,0)` and `(-20.784609,-2,0)`
+in both executables for local center `(14,32,54)` and a rotated,
+nonuniformly scaled emitter. Combat uses this parented path for the
+mesh and overlay center. No extracted stock point-strip asset was
+found; live rendered acceptance remains unverified.
 
 ### Combat particle pre-render warm-up
 

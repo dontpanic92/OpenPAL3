@@ -287,7 +287,7 @@ struct EftObjectRuntime {
     particle_color: EftParticleColorControl,
     particle_emission: ParticleEmissionControl,
     particle_order: u64,
-    particle_render_frame: Option<Mat44>,
+    particle_render_frame: Option<ParticleRenderFrame>,
     emit_accum: f32,
     rump: EftRumpTrail,
     particles: Vec<LiveParticle>,
@@ -5686,6 +5686,21 @@ fn clear_quad_vertices(vb: &mut VertexBuffer, quad_idx: usize) {
 }
 
 #[derive(Clone, Copy)]
+enum ParticleRenderFrame {
+    Inherited(Mat44),
+    Strip(Mat44),
+}
+
+fn point_strip_axes(frame: &Mat44, size: [f32; 2], spin_deg: f32) -> (Vec3, Vec3) {
+    let (sin, cos) = spin_deg.to_radians().sin_cos();
+    // The mesh uses a unit primitive; native divides size by the primitive dimensions.
+    (
+        transform_particle_vector(frame, Vec3::new(cos * size[0], sin * size[1], 0.)),
+        transform_particle_vector(frame, Vec3::new(-sin * size[0], cos * size[1], 0.)),
+    )
+}
+
+#[derive(Clone, Copy)]
 struct PointParticleFacing {
     target: Vec3,
     emitter: bool,
@@ -5806,7 +5821,7 @@ fn update_particle_quad_mesh(
     cam_up: Vec3,
     facing: Option<PointParticleFacing>,
     alpha_auto_gradual: bool,
-    render_frame: Option<&Mat44>,
+    render_frame: Option<&ParticleRenderFrame>,
 ) {
     if particles.is_empty() {
         entity.set_visible(false);
@@ -5825,25 +5840,29 @@ fn update_particle_quad_mesh(
             let size = particle_size(p);
             let rgba = particle_rgba(p, alpha_auto_gradual);
             let center = particle_world_position(p, render_frame);
-            let (right, up, [half_w, half_h]) = if let Some(facing) = facing {
-                let (right, up) = facing.axes(center, size, p.rot2d, cam_up);
-                (right, up, [0.5, 0.5])
-            } else {
-                let (sin, cos) = p.rot2d.sin_cos();
-                (
-                    Vec3::new(
-                        cam_right.x * cos + cam_up.x * sin,
-                        cam_right.y * cos + cam_up.y * sin,
-                        cam_right.z * cos + cam_up.z * sin,
-                    ),
-                    Vec3::new(
-                        cam_up.x * cos - cam_right.x * sin,
-                        cam_up.y * cos - cam_right.y * sin,
-                        cam_up.z * cos - cam_right.z * sin,
-                    ),
-                    size.map(|side| side * 0.5),
-                )
-            };
+            let (right, up, [half_w, half_h]) =
+                if let Some(ParticleRenderFrame::Strip(frame)) = render_frame {
+                    let (right, up) = point_strip_axes(frame, size, p.rot2d);
+                    (right, up, [0.5, 0.5])
+                } else if let Some(facing) = facing {
+                    let (right, up) = facing.axes(center, size, p.rot2d, cam_up);
+                    (right, up, [0.5, 0.5])
+                } else {
+                    let (sin, cos) = p.rot2d.sin_cos();
+                    (
+                        Vec3::new(
+                            cam_right.x * cos + cam_up.x * sin,
+                            cam_right.y * cos + cam_up.y * sin,
+                            cam_right.z * cos + cam_up.z * sin,
+                        ),
+                        Vec3::new(
+                            cam_up.x * cos - cam_right.x * sin,
+                            cam_up.y * cos - cam_right.y * sin,
+                            cam_up.z * cos - cam_right.z * sin,
+                        ),
+                        size.map(|side| side * 0.5),
+                    )
+                };
             write_quad_vertices(
                 &mut vb,
                 i,
@@ -7306,7 +7325,25 @@ fn step_emitter(
     draining: bool,
     random_seed: &mut u32,
 ) {
-    rt.particle_render_frame = spec.inherit_frame.then_some(*frame);
+    let point_strip = spec.is_point && spec.is_strip;
+    let modeling = (point_strip && !spec.strip_twice).then(|| {
+        particle_emitter_matrix(
+            rt.cur_pos,
+            rt.cur_rot,
+            rt.clump_retained_scale.unwrap_or(rt.cur_scale),
+        )
+    });
+    let motion_frame = if point_strip {
+        modeling.as_ref()
+    } else {
+        (!spec.inherit_frame).then_some(frame)
+    };
+    rt.particle_render_frame = if point_strip {
+        Some(ParticleRenderFrame::Strip(*frame))
+    } else {
+        spec.inherit_frame
+            .then_some(ParticleRenderFrame::Inherited(*frame))
+    };
     if !draining && rt.particle_emission.is_emitting() {
         // The native x87 clock rounds to float precision even with a double delta.
         rt.emit_accum = (f64::from(rt.emit_accum) + dt) as f32;
@@ -7355,7 +7392,7 @@ fn step_emitter(
                 let position = if spec.inherit_frame {
                     position
                 } else {
-                    transform_windows_eft_point(frame, position)
+                    transform_windows_eft_point(modeling.as_ref().unwrap_or(frame), position)
                 };
                 let (start_rgba, color_rate) = if spec.color_gradual
                     && !rt.particle_color.total
@@ -7424,11 +7461,7 @@ fn step_emitter(
 
     let radial_motion = (spec.gravitate.abs() >= GRAVITATE_EPS).then(|| {
         let target = vec3_from(spec.gravitate_pos);
-        let target = if spec.inherit_frame {
-            target
-        } else {
-            transform_windows_eft_point(frame, target)
-        };
+        let target = motion_frame.map_or(target, |mat| transform_windows_eft_point(mat, target));
         (target, (f64::from(spec.gravitate) * dt) as f32)
     });
     // Native emits before aging, including the new particles in this full tick.
@@ -7448,11 +7481,7 @@ fn step_emitter(
             (p.vel.y as f64 * dt) as f32,
             (p.vel.z as f64 * dt) as f32,
         );
-        let step = if spec.inherit_frame {
-            step
-        } else {
-            transform_particle_vector(frame, step)
-        };
+        let step = motion_frame.map_or(step, |mat| transform_particle_vector(mat, step));
         p.pos = Vec3::add(&p.pos, &step);
         p.vel.y -= (f64::from(spec.force[0]) * dt) as f32;
         if let Some((target, distance)) = radial_motion {
@@ -7462,8 +7491,12 @@ fn step_emitter(
     });
 }
 
-fn particle_world_position(p: &LiveParticle, frame: Option<&Mat44>) -> Vec3 {
-    frame.map_or(p.pos, |frame| transform_windows_eft_point(frame, p.pos))
+fn particle_world_position(p: &LiveParticle, frame: Option<&ParticleRenderFrame>) -> Vec3 {
+    match frame {
+        Some(ParticleRenderFrame::Strip(parent)) => transform_particle_point(parent, p.pos),
+        Some(ParticleRenderFrame::Inherited(frame)) => transform_windows_eft_point(frame, p.pos),
+        None => p.pos,
+    }
 }
 
 fn particle_size(p: &LiveParticle) -> [f32; 2] {
@@ -19147,6 +19180,111 @@ mod tests {
     }
 
     #[test]
+    fn eft_point_strip_keeps_emitter_parented_storage_for_both_coordinate_modes() {
+        let frame = particle_emitter_matrix(
+            Vec3::new(110., 240., 330.),
+            Vec3::new_zeros(),
+            Vec3::new(2., 6., 4.),
+        );
+        let xyz = |v: Vec3| [v.x, v.y, v.z];
+        for (inherit_frame, strip_twice, birth, moved, radial) in [
+            (
+                false,
+                false,
+                [10., 20., 30.],
+                [14., 32., 54.],
+                [13.852558, 31.557674, 53.11535],
+            ),
+            (
+                false,
+                true,
+                [110., 240., 330.],
+                [113., 254., 345.],
+                [112.74507, 253.42642, 344.22156],
+            ),
+            (
+                true,
+                false,
+                [0.; 3],
+                [3., 8., 15.],
+                [3.2672613, 8.534522, 15.801784],
+            ),
+            (
+                true,
+                true,
+                [0.; 3],
+                [2., 4., 6.],
+                [1.7327387, 3.4654775, 5.1982164],
+            ),
+        ] {
+            let mut player = particle_color_task_player(false);
+            let object = &mut player.active[0].objects[0];
+            object.cur_pos = Vec3::new(10., 20., 30.);
+            object.cur_scale = Vec3::new(2., 3., 4.);
+            let mut spec = EftParticle {
+                is_point: true,
+                is_strip: true,
+                strip_twice,
+                inherit_frame,
+                prt_life: 10.,
+                prt_emit: 1,
+                max_prt: 1,
+                gravitate_pos: [1., 2., 3.],
+                ..Default::default()
+            };
+            let mut seed = 1;
+            update_emitter(object, &spec, &frame, 0., false, &mut seed);
+            let p = &mut object.particles[0];
+            assert_eq!(xyz(p.pos), birth);
+            let displacement = if strip_twice {
+                [1., 2., 3.]
+            } else {
+                [2., 6., 12.]
+            };
+            p.pos = Vec3::sub(&vec3_from(moved), &vec3_from(displacement));
+            p.vel = Vec3::new(1., 2., 3.);
+            update_emitter(object, &spec, &frame, 1., true, &mut seed);
+            assert_eq!(xyz(object.particles[0].pos), moved);
+            object.particles[0].vel = Vec3::new_zeros();
+            spec.gravitate = 4.;
+            update_emitter(object, &spec, &frame, 0.25, true, &mut seed);
+            assert_eq!(xyz(object.particles[0].pos), radial);
+            let expected = [
+                radial[0] * 2. + 110.,
+                radial[1] * 6. + 240.,
+                radial[2] * 4. + 330.,
+            ];
+            assert_eq!(xyz(player.collect_sprites()[0].world_pos), expected);
+        }
+    }
+
+    #[test]
+    fn eft_point_strip_quad_composes_local_spin_with_emitter_world_axes() {
+        let mut frame = Mat44::new_identity();
+        frame[0] = [0., -6., 0., 110.];
+        frame[1] = [2., 0., 0., 240.];
+        frame[2] = [0., 0., 4., 330.];
+        let mut player = particle_color_task_player(false);
+        let object = &mut player.active[0].objects[0];
+        let spec = EftParticle {
+            is_point: true,
+            is_strip: true,
+            prt_life: 10.,
+            prt_emit: 1,
+            max_prt: 1,
+            ..Default::default()
+        };
+        update_emitter(object, &spec, &frame, 0., false, &mut 1);
+        let p = &mut object.particles[0];
+        p.pos = Vec3::new(14., 32., 54.);
+        let center = particle_world_position(p, object.particle_render_frame.as_ref());
+        assert_eq!([center.x, center.y, center.z], [-82., 268., 546.]);
+        let (right, up) = point_strip_axes(&frame, [2., 4.], 30.);
+        assert_eq!([right.x, right.y, right.z], [-12., 3.4641016, 0.]);
+        assert_eq!([up.x, up.y, up.z], [-20.784609, -2., 0.]);
+    }
+
+    #[test]
     fn eft_particle_draw_and_radial_target_use_windows_point_order() {
         let mut player = particle_color_task_player(false);
         let object = &mut player.active[0].objects[0];
@@ -19165,7 +19303,8 @@ mod tests {
         update_emitter(object, &spec, &frame, 0., false, &mut seed);
         let particle = &mut object.particles[0];
         particle.pos = authored;
-        let rendered = particle_world_position(particle, Some(&frame));
+        let rendered =
+            particle_world_position(particle, Some(&ParticleRenderFrame::Inherited(frame)));
         assert_eq!([rendered.x, rendered.y, rendered.z], [2., 1., 1.]);
 
         particle.pos = Vec3::new(1., 1., 1.);

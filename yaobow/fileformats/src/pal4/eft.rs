@@ -128,6 +128,8 @@ pub struct EftParticle {
     pub axis_xz: bool,
     pub axis_face_point: bool,
     pub is_strip: bool,
+    /// Point-strip coordinate mode; defaults to enabled in the native reader.
+    pub strip_twice: bool,
     pub render_before_clump: bool,
     pub alpha_blend: bool,
     /// Native `0x644330`: a positive integer conversion of `Attr_Prt_AlphaBlend_off` selects alpha blend.
@@ -812,6 +814,7 @@ fn decode_object_class(node: &Pal4Node, class_name: String) -> EftObject {
             axis_xz: prop_positive_flag(node, "Attr_Prt_Axis_XZ"),
             axis_face_point: prop_positive_flag(node, "Attr_Prt_Axis_FacePoint"),
             is_strip: prop_positive_flag(node, "Attr_Prt_Strip"),
+            strip_twice: prop_native_i32(node, "Attr_Prt_Strip_Twice", 1) > 0,
             render_before_clump: prop_positive_flag(node, "Attr_Render_BeforeClump"),
             alpha_blend: prop_i32(node, "Attr_Prt_Use_AlphaBlend", 1) != 0,
             additive: !prop_positive_flag(node, "Attr_Prt_AlphaBlend_off"),
@@ -2806,9 +2809,10 @@ mod tests {
             "Attr_Prt_Axis_XZ",
             "Attr_Prt_Axis_FacePoint",
             "Attr_Prt_Strip",
+            "Attr_Prt_Strip_Twice",
         ];
         for (properties, expected) in [
-            (vec![], [false; 5]),
+            (vec![], [false, false, false, false, false, true]),
             (
                 vec![
                     integer(names[0], -1),
@@ -2816,8 +2820,9 @@ mod tests {
                     float_prop(names[2], 0.75),
                     integer(names[3], 1),
                     integer(names[4], 0),
+                    float_prop(names[5], 0.75),
                 ],
-                [false, true, false, true, false],
+                [false, true, false, true, false, false],
             ),
             (
                 vec![
@@ -2826,8 +2831,9 @@ mod tests {
                     integer(names[2], 2),
                     float_prop(names[3], -1.75),
                     integer(names[4], 1),
+                    integer(names[5], -1),
                 ],
-                [true, false, true, false, true],
+                [true, false, true, false, true, false],
             ),
         ] {
             let emitter = node("RtkPrtStdAtomicObject", properties, vec![]);
@@ -2841,6 +2847,7 @@ mod tests {
                     spec.axis_xz,
                     spec.axis_face_point,
                     spec.is_strip,
+                    spec.strip_twice,
                 ],
                 expected
             );
