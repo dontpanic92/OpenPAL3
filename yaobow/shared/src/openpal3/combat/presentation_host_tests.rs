@@ -10855,6 +10855,167 @@ fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
 }
 
 #[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
+    use super::super::{arena::ArenaConfig, battle::PhysicalActor, timeline::READY_THRESHOLD};
+    use crate::openpal3::states::stats::{Attributes, Resources};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let catalog = assets.combat_effect_catalog();
+    for (critical, lands) in [(true, true), (false, true), (true, false)] {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut formation = [None; ACTOR_SLOTS];
+        let attrs = Attributes {
+            hp: 10000,
+            attack: 350,
+            defense: 30,
+            speed: 20,
+            ..Default::default()
+        };
+        for slot in [0, 5] {
+            let mut actor = PhysicalActor::new(
+                20,
+                attrs,
+                Resources {
+                    hp: 10000,
+                    ..Default::default()
+                },
+            );
+            actor.formation = 1;
+            actors[slot] = Some(actor);
+            formation[slot] = Some(1);
+        }
+        actors[0].as_mut().unwrap().attributes.luck = if critical { 200 } else { 0 };
+        let role = assets.stats_data();
+        let enemy = role.combat_role(7312).unwrap();
+        actors[5].as_mut().unwrap().role_id = Some(enemy.id);
+        let config = ArenaConfig::load(&assets).unwrap();
+        let (mut arena, entry) = BattleArena::load_ordinary_entry(
+            &assets,
+            &config,
+            config.select("q01", "q01", 0).unwrap(),
+            &formation,
+            4. / 3.,
+        )
+        .unwrap();
+        for (slot, model) in [(0, "101"), (5, enemy.model.as_str())] {
+            arena
+                .add_actor(
+                    slot,
+                    assets.load_role(model, "z1", model.into(), true).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+        battle.set_game(crate::GameType::PAL3A);
+        let mut host = Box::new(
+            BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap(),
+        );
+        host.arena.scene.load();
+        host.arena.scene.set_active(true);
+        host.enable_trial_casting(&assets).unwrap();
+        for _ in 0..180 {
+            host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            if host.entry_finished() {
+                break;
+            }
+        }
+        assert!(host.entry_finished());
+        host.commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(0, READY_THRESHOLD, 0, false);
+        host.queue_attack_command(0, 5).unwrap();
+        let target = host.arena.actor(5).unwrap();
+        let rest = target.transform().borrow().position();
+        let displaced = Vec3::new(
+            rest.x + if lands { 8. } else { 20. },
+            rest.y + 2.,
+            rest.z - 3.,
+        );
+        let mut impact = None;
+        for _ in 0..600 {
+            host.arena.scene.update(1. / 60.);
+            target.transform().borrow_mut().set_position(&displaced);
+            let step = host.advance(1. / 60.).unwrap();
+            if let Some(hit) = step.melees.iter().flat_map(|(_, step)| &step.hits).next() {
+                assert_eq!(hit.critical, critical);
+                assert_eq!(hit.recipient, lands.then_some(5));
+                assert_eq!(hit.hp_change < 0, lands);
+                impact = Some(host.time);
+                break;
+            }
+        }
+        let impact = impact.expect("shipped melee must reach its hit marker");
+        let mut reference = EffectRuntime::new(
+            catalog.clone(),
+            assets.vfs_rc(),
+            assets.component_factory(),
+            impact,
+        )
+        .unwrap();
+        reference
+            .spawn_effect_at(470, [-displaced.x, displaced.y, -displaced.z])
+            .unwrap()
+            .unwrap();
+
+        let camera = host.arena.scene.camera();
+        let effects = host.effects.as_mut().unwrap();
+        let mut textures = std::collections::BTreeSet::new();
+        for frame in 0..90 {
+            let now = impact + frame as f32 / 60.;
+            let mut actual = QuadSink::default();
+            let mut expected = QuadSink::default();
+            effects.world.advance_to(now).unwrap();
+            reference.world.advance_to(now).unwrap();
+            effects.submit_scene_quads(&mut actual, &camera).unwrap();
+            reference
+                .submit_scene_quads(&mut expected, &camera)
+                .unwrap();
+            let packets = |sink: &QuadSink| {
+                sink.batches
+                    .iter()
+                    .flatten()
+                    .map(|draw| {
+                        (
+                            draw.material().textures()[0].name().to_ascii_lowercase(),
+                            draw.vertices().data().to_vec(),
+                            *draw.local_to_clip(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected = packets(&expected);
+            if critical && lands {
+                assert!(
+                    packets(&actual) == expected,
+                    "group 470 packets at frame {frame}"
+                );
+            } else {
+                assert!(packets(&actual).is_empty());
+            }
+            textures.extend(expected.into_iter().map(|(texture, _, _)| texture));
+        }
+        for texture in ["boom5.tga", "guang1.tga"] {
+            assert!(
+                textures.iter().any(|name| name.ends_with(texture)),
+                "{texture}: {textures:?}"
+            );
+        }
+        host.arena.scene.unload();
+    }
+}
+
+#[cfg(not(vita))]
 #[derive(Default)]
 struct QuadSink {
     batches: Vec<Vec<radiance::rendering::Pal3QuadDraw>>,

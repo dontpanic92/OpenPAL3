@@ -4355,6 +4355,27 @@ impl BattlePresentationHost {
             if let Some(item_id) = hit.stolen_player_item {
                 report.stolen_player_items.push(item_id);
             }
+            #[cfg(not(vita))]
+            if self.commands.battle().game() == crate::GameType::PAL3A
+                && slot < 5
+                && hit.critical
+                && hit.outcome == super::battle::AttackOutcome::Hit
+                && let Some(target) = hit.recipient.filter(|&target| target >= 5)
+                && self
+                    .commands
+                    .battle()
+                    .actor(slot)
+                    .is_some_and(|actor| actor.weapon_subtype != 5)
+                && let Some(effects) = &mut self.effects
+            {
+                // PAL3A 0x4e241a places the critical burst at the struck enemy's current XYZ.
+                let entity = self
+                    .arena
+                    .actor(target)
+                    .context("Missing critical-hit target")?;
+                let pos = entity.transform().borrow().position();
+                effects.spawn_effect_at(470, [-pos.x, pos.y, -pos.z])?;
+            }
         }
         if step.cancelled {
             self.blocked = Some(
