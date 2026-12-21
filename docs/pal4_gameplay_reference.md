@@ -15662,13 +15662,14 @@ Positive `Attr_Prt_Is_Point` selects emitter mode 1 (`0x6130a8..0x6130cd`,
 `0x6131f5..0x613200`), the per-particle geometry path, not hardware
 point sprites. Mode 0 uses RenderWare PTank. Both render-data writers
 (`0x64592f..0x645ac8` and `0x645bed..0x645d82`) subtract `age / life`
-from one before the first f32 store. They multiply the stored factor
-by the quantized alpha byte without rounding the product to f32, then
-truncate to an integer. With auto-alpha disabled the factor is one.
-Native instruction probes for both paths returned 37 instead of 38
-when rounding the ratio too early, and 132 instead of 133 when rounding
-the product too early. Combat quad and overlay publication now share
-those rounding boundaries. The shipped mode 1 facing adapters are
+from one, multiply the stored factor by the quantized alpha byte, then
+truncate to an integer. The running game's `0x007f` control word rounds
+both the ratio and the final product to 24 significand bits before
+their consumers. In both original executables and both render paths,
+the boundary fixtures publish 38 and 133 at runtime instead of the
+CRT mode's 37 and 132. With auto-alpha disabled the factor is one.
+Combat quad and overlay publication share the runtime rounding.
+The shipped mode 1 facing adapters are
 described below.
 
 The PTank writer uses the low byte of `trunc(channel * 255 + 0.5)`,

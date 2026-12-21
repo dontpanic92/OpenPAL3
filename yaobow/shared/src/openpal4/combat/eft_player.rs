@@ -7443,10 +7443,9 @@ fn particle_rgba(p: &LiveParticle, alpha_auto_gradual: bool) -> [f32; 4] {
     if let Some(color) = p.cur_rgba {
         let mut rgba = quantize_eft_color(color);
         if alpha_auto_gradual {
-            // Both native render paths store the remaining-life factor, then truncate the wide product.
-            let remaining = (1.0 - f64::from(p.age) / f64::from(p.life)) as f32;
+            let remaining = 1.0 - p.age / p.life;
             let alpha = (rgba[3] * 255.0).round();
-            rgba[3] = (f64::from(alpha) * f64::from(remaining)).trunc() as f32 / 255.0;
+            rgba[3] = (alpha * remaining).trunc() / 255.0;
         }
         rgba
     } else {
@@ -14668,13 +14667,13 @@ mod tests {
     }
 
     #[test]
-    fn eft_particle_alpha_keeps_native_remaining_life_and_product_rounding_boundaries() {
+    fn eft_particle_alpha_matches_runtime_rounding_before_byte_conversion() {
         let mut player = particle_color_task_player(false);
         player.update(0.25);
         let particle = &mut player.active[0].objects[0].particles[0];
         for (age, life, alpha, expected) in [
-            (0x3e8b63b0, 0x3f2104cf, 67, 37),
-            (0x3fdb7590, 0x409c3659, 205, 132),
+            (0x3e8b63b0, 0x3f2104cf, 67, 38),
+            (0x3fdb7590, 0x409c3659, 205, 133),
         ] {
             particle.age = f32::from_bits(age);
             particle.life = f32::from_bits(life);
