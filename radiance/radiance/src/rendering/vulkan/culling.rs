@@ -47,6 +47,19 @@ struct TransparentDrawKey {
     distance_sq: f32,
     entity: usize,
     object: usize,
+    native_atomic: Option<NativeAtomicOrder>,
+}
+
+struct NativeAtomicOrder {
+    owner: Rc<()>,
+    sector: u64,
+    sync: (u64, u32),
+}
+
+impl NativeAtomicOrder {
+    fn enqueue_key(&self) -> (u64, std::cmp::Reverse<(u64, u32)>) {
+        (self.sector, std::cmp::Reverse(self.sync))
+    }
 }
 
 enum TransparentDraw {
@@ -55,6 +68,14 @@ enum TransparentDraw {
 }
 
 impl TransparentDrawKey {
+    fn pass(&self) -> (bool, bool, Option<u8>) {
+        (
+            self.depth_writing,
+            self.render_last,
+            self.order.map(|(pass, _)| pass),
+        )
+    }
+
     fn compare(&self, other: &Self) -> std::cmp::Ordering {
         other
             .depth_writing
@@ -90,6 +111,83 @@ impl TransparentDrawKey {
             })
             .then(self.entity.cmp(&other.entity))
             .then(self.object.cmp(&other.object))
+    }
+}
+
+fn order_transparent<T>(draws: &mut [(TransparentDrawKey, T)], blocked_passes: &[bool; 256]) {
+    draws.sort_by(|a, b| a.0.compare(&b.0));
+    for queue in draws.chunk_by_mut(|a, b| a.0.pass() == b.0.pass()) {
+        let Some(pass) = queue[0].0.order.map(|(pass, _)| pass) else {
+            continue;
+        };
+        let Some(first) = queue[0].0.native_atomic.as_ref() else {
+            continue;
+        };
+        if blocked_passes[pass as usize]
+            || queue.iter().any(|(key, _)| {
+                !key.distance_sq.is_finite()
+                    || key
+                        .native_atomic
+                        .as_ref()
+                        .is_none_or(|entry| !Rc::ptr_eq(&first.owner, &entry.owner))
+            })
+        {
+            continue;
+        }
+        queue.sort_by_key(|(key, _)| key.native_atomic.as_ref().unwrap().enqueue_key());
+        if queue.windows(2).any(|pair| {
+            pair[0].0.native_atomic.as_ref().unwrap().enqueue_key()
+                == pair[1].0.native_atomic.as_ref().unwrap().enqueue_key()
+        }) {
+            queue.sort_by(|a, b| a.0.compare(&b.0));
+            continue;
+        }
+        sort_native_deferred(queue);
+    }
+}
+
+fn sort_native_deferred<T>(queue: &mut [(TransparentDrawKey, T)]) {
+    fn partition<T>(mut queue: &mut [(TransparentDrawKey, T)]) {
+        while queue.len() > 16 {
+            let mut candidates =
+                [0, queue.len() / 2, queue.len() - 1].map(|i| queue[i].0.distance_sq);
+            candidates.sort_by(f32::total_cmp);
+            let pivot = candidates[1];
+            let mut left = 0;
+            let mut right = queue.len();
+            loop {
+                while queue[left].0.distance_sq > pivot {
+                    left += 1;
+                }
+                right -= 1;
+                while pivot > queue[right].0.distance_sq {
+                    right -= 1;
+                }
+                if left >= right {
+                    break;
+                }
+                queue.swap(left, right);
+                left += 1;
+            }
+            let (lo, hi) = queue.split_at_mut(left);
+            if hi.len() <= lo.len() {
+                partition(hi);
+                queue = lo;
+            } else {
+                partition(lo);
+                queue = hi;
+            }
+        }
+    }
+
+    partition(queue);
+    for i in 1..queue.len() {
+        let key = queue[i].0.distance_sq;
+        let mut j = i;
+        while j > 0 && key > queue[j - 1].0.distance_sq {
+            j -= 1;
+        }
+        queue[j..=i].rotate_right(1);
     }
 }
 
@@ -213,6 +311,7 @@ impl FrameScratch {
         let mut nearest_water_dist_sq = f32::INFINITY;
         let frustum = camera.frustum();
         let bsp_view = bsp_visibility.map(|tree| BspView::new(tree, camera, &frustum));
+        let mut blocked_passes = [false; 256];
 
         let mut culled_count: u64 = 0;
         let mut total_count: u64 = 0;
@@ -258,12 +357,25 @@ impl FrameScratch {
                 .filter(|sphere| {
                     sphere.radius.is_finite() && sphere.center.iter().all(|v| v.is_finite())
                 });
-            let atomic_visible = atomic_sphere.map(|sphere| {
-                atomic_sphere_visible(sphere, &frustum)
-                    && bsp_view
-                        .as_ref()
-                        .is_none_or(|view| view.first_visible_tie(sphere).is_some())
+            let sphere_visible =
+                atomic_sphere.map(|sphere| atomic_sphere_visible(sphere, &frustum));
+            let tie = bsp_view
+                .as_ref()
+                .zip(atomic_sphere.filter(|_| sphere_visible == Some(true)))
+                .and_then(|(view, sphere)| view.first_visible_tie(sphere));
+            let atomic_visible =
+                sphere_visible.map(|visible| visible && (bsp_view.is_none() || tie.is_some()));
+            let native_source = rendering.deferred_queue_owner().and_then(|owner| {
+                entity
+                    .inner::<crate::scene::CoreEntity>()
+                    .deferred_atomic_sync_key()
+                    .map(|sync| (owner, sync))
             });
+            if let Some(((pass, _), _)) = deferred
+                && (atomic_sphere.is_none() || native_source.is_none())
+            {
+                blocked_passes[pass as usize] = true;
+            }
             for (ro_idx, vro) in rendering.vulkan_render_objects().iter().enumerate() {
                 if vro.material().key().depth == DepthMode::Skybox {
                     // Sky is a background, not a world-space occluder or caster.
@@ -339,6 +451,7 @@ impl FrameScratch {
                                 distance_sq: 0.0,
                                 entity: entity_idx,
                                 object: ro_idx,
+                                native_atomic: None,
                             },
                             TransparentDraw::Single(vro.clone()),
                         ));
@@ -427,6 +540,7 @@ impl FrameScratch {
                                 distance_sq: dist_sq,
                                 entity: entity_idx,
                                 object: ro_idx,
+                                native_atomic: None,
                             },
                             TransparentDraw::Single(vro.clone()),
                         ));
@@ -449,6 +563,13 @@ impl FrameScratch {
                         distance_sq: distance_sq(center, camera_world),
                         entity: entity_idx,
                         object: 0,
+                        native_atomic: native_source.zip(tie.and_then(|(_, path)| path)).map(
+                            |((owner, sync), sector)| NativeAtomicOrder {
+                                owner,
+                                sector,
+                                sync,
+                            },
+                        ),
                     },
                     TransparentDraw::Atomic(first_atomic_draw..self.deferred_atomic_draws.len()),
                 ));
@@ -486,7 +607,7 @@ impl FrameScratch {
         self.opaque.sort_unstable_by_key(|o| material_sort_key(o));
         self.cutout.sort_unstable_by_key(|o| material_sort_key(o));
 
-        self.transparent.sort_by(|a, b| a.0.compare(&b.0));
+        order_transparent(&mut self.transparent, &blocked_passes);
         for (_, draw) in &self.transparent {
             match draw {
                 TransparentDraw::Single(ro) => self.transparent_ordered.push(ro.clone()),
@@ -732,6 +853,7 @@ mod tests {
             after_water: false,
             order,
             distance_sorted_effect: false,
+            native_atomic: None,
         };
         let mut draws = [
             ("trail source", key(0, 0, 10.0, true, Some((255, 0)))),
@@ -811,6 +933,58 @@ mod tests {
     }
 
     #[test]
+    fn complete_owner_queue_rebuilds_bsp_enqueue_and_native_tie_permutation() {
+        let owner = Rc::new(());
+        let draws = |count: usize| {
+            (0..count)
+                .rev()
+                .map(|i| {
+                    let key = TransparentDrawKey {
+                        depth_writing: false,
+                        render_last: true,
+                        order: Some((8, i as u64)),
+                        distance_sorted_effect: true,
+                        distance_sq: (i % 3) as f32,
+                        entity: 0,
+                        object: 0,
+                        native_atomic: Some(NativeAtomicOrder {
+                            owner: owner.clone(),
+                            sector: (i / 9) as u64,
+                            sync: (1, (8 - i % 9) as u32),
+                        }),
+                    };
+                    (key, i)
+                })
+                .collect::<Vec<_>>()
+        };
+        let blocked = [false; 256];
+        let indices = |entries: &[(TransparentDrawKey, usize)]| {
+            entries.iter().map(|(_, i)| *i).collect::<Vec<_>>()
+        };
+        let mut small = draws(16);
+        order_transparent(&mut small, &blocked);
+        assert_eq!(
+            indices(&small),
+            [2, 5, 8, 11, 14, 1, 4, 7, 10, 13, 0, 3, 6, 9, 12, 15]
+        );
+
+        let native = [14, 2, 11, 5, 8, 16, 13, 10, 7, 4, 1, 9, 6, 12, 3, 15, 0];
+        let fallback = [2, 5, 8, 11, 14, 1, 4, 7, 10, 13, 16, 0, 3, 6, 9, 12, 15];
+        let mut complete = draws(17);
+        order_transparent(&mut complete, &blocked);
+        assert_eq!(indices(&complete), native);
+
+        let mut mixed = draws(17);
+        mixed[0].0.native_atomic.as_mut().unwrap().owner = Rc::new(());
+        order_transparent(&mut mixed, &blocked);
+        assert_eq!(indices(&mixed), fallback);
+        let mut blocked = blocked;
+        blocked[8] = true;
+        order_transparent(&mut complete, &blocked);
+        assert_eq!(indices(&complete), fallback);
+    }
+
+    #[test]
     fn distance_sorted_effect_draws_resort_with_the_camera_inside_their_pass() {
         let mut frame = Mat44::new_identity();
         frame[0][3] = 10.0;
@@ -824,6 +998,7 @@ mod tests {
                     .map_or(0.0, |center| distance_sq(world_point(&frame, center), eye)),
                 entity: 0,
                 object: 0,
+                native_atomic: None,
             };
             let mut draws = [
                 ("near model", key(8, 0, Some([1.0, 0.0, 0.0]))),

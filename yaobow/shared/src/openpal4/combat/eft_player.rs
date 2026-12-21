@@ -925,6 +925,7 @@ struct EftUpdateOutputs<'a> {
     previous_camera: Option<EftCameraPose>,
     next_camera_order: &'a mut u64,
     next_draw_order: &'a Cell<u64>,
+    deferred_queue_owner: &'a Rc<()>,
     next_particle_order: &'a Cell<u64>,
     wobble_ticks: fn() -> u32,
     battle_time_scale: Option<&'a mut f32>,
@@ -1131,6 +1132,7 @@ pub struct EftCombatPlayer {
     rump_clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
     next_draw_order: Rc<Cell<u64>>,
     transient_quads: Option<(ComRc<IScene>, u64)>,
+    deferred_queue_owner: Rc<()>,
     next_particle_order: Rc<Cell<u64>>,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
@@ -1164,6 +1166,7 @@ impl Default for EftCombatPlayer {
             rump_clump_pool: HashMap::new(),
             next_draw_order: Rc::new(Cell::new(0)),
             transient_quads: None,
+            deferred_queue_owner: Rc::new(()),
             next_particle_order: Rc::new(Cell::new(0)),
             clip_distance: 1200.0,
             active: Vec::new(),
@@ -3020,6 +3023,7 @@ impl EftCombatPlayer {
             previous_camera,
             next_camera_order: &mut self.next_camera_order,
             next_draw_order: &self.next_draw_order,
+            deferred_queue_owner: &self.deferred_queue_owner,
             next_particle_order: &self.next_particle_order,
             wobble_ticks,
             battle_time_scale: battle_clock.then_some(&mut self.time_scale),
@@ -4410,7 +4414,11 @@ fn update_instance_tasks(
                 if just_started {
                     if let Some(entity) = &obj_rt.entity {
                         if !obj_rt.visible {
-                            set_clump_draw_order(entity, take_eft_draw_order(out.next_draw_order));
+                            set_clump_draw_order(
+                                entity,
+                                take_eft_draw_order(out.next_draw_order),
+                                Some(out.deferred_queue_owner),
+                            );
                         }
                         obj_rt.clump_frame_written = true;
                         mark_clump_frame(Some(entity));
@@ -6602,7 +6610,7 @@ impl EftRumpTrail {
                 .set_matrix(authored_frame);
             mark_clump_frame(Some(&copy.entity));
             if copy.color.set_color(Some([r, g, b, 0])) {
-                set_clump_draw_order(&copy.entity, take_eft_draw_order(order));
+                set_clump_draw_order(&copy.entity, take_eft_draw_order(order), None);
                 copy.entity.set_visible(true);
             } else {
                 log::warn!("EFT afterimage '{}' lost material color support", copy.key);
@@ -6762,8 +6770,8 @@ fn take_eft_draw_order(next_order: &Cell<u64>) -> u64 {
     order
 }
 
-fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64) {
-    update_clump_draw_order(entity, Some(order));
+fn set_clump_draw_order(entity: &ComRc<IEntity>, order: u64, owner: Option<&Rc<()>>) {
+    update_clump_draw_order(entity, Some((order, owner)));
 }
 
 fn mark_clump_frame(entity: Option<&ComRc<IEntity>>) {
@@ -6772,9 +6780,9 @@ fn mark_clump_frame(entity: Option<&ComRc<IEntity>>) {
     }
 }
 
-fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
+fn update_clump_draw_order(entity: &ComRc<IEntity>, registration: Option<(u64, Option<&Rc<()>>)>) {
     if let Some(rendering) = entity.get_rendering_component() {
-        if let Some(order) = order {
+        if let Some((order, owner)) = registration {
             let sphere = entity
                 .get_component(IStaticMeshComponent::uuid())
                 .and_then(|component| component.inner::<StaticMeshComponent>().model_sphere())
@@ -6788,6 +6796,7 @@ fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
             let key = (WORLD_CLUMP_PASS, order);
             if let Some(sphere) = sphere {
                 rendering.set_deferred_atomic(key, sphere);
+                rendering.set_deferred_queue_owner(owner);
             } else {
                 rendering.clear_deferred_atomic();
                 for index in 0..rendering.render_objects().len() {
@@ -6802,7 +6811,7 @@ fn update_clump_draw_order(entity: &ComRc<IEntity>, order: Option<u64>) {
         }
     }
     for child in entity.children() {
-        update_clump_draw_order(&child, order);
+        update_clump_draw_order(&child, registration);
     }
 }
 

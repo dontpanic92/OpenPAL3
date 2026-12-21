@@ -1,4 +1,7 @@
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crate::math::BoundingSphere;
 
@@ -22,6 +25,7 @@ pub struct RenderingComponent {
     objects: Vec<RenderObjectHandle>,
     transparent_order: RefCell<Vec<Option<(u8, u64)>>>,
     deferred_atomic: Cell<Option<((u8, u64), BoundingSphere)>>,
+    deferred_queue_owner: RefCell<Option<Rc<()>>>,
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
@@ -34,6 +38,7 @@ impl RenderingComponent {
             objects: vec![],
             transparent_order: RefCell::new(vec![]),
             deferred_atomic: Cell::new(None),
+            deferred_queue_owner: RefCell::new(None),
             #[cfg(vulkan)]
             vulkan_objects: vec![],
             #[cfg(vitagl)]
@@ -70,6 +75,16 @@ impl RenderingComponent {
     /// Register all material subsets of this Clump atomic as one deferred entry.
     pub fn set_deferred_atomic(&self, order: (u8, u64), sphere: BoundingSphere) {
         self.deferred_atomic.set(Some((order, sphere)));
+        self.deferred_queue_owner.replace(None);
+    }
+
+    pub fn set_deferred_queue_owner(&self, owner: Option<&Rc<()>>) {
+        self.deferred_queue_owner.replace(owner.cloned());
+    }
+
+    #[cfg(vulkan)]
+    pub(crate) fn deferred_queue_owner(&self) -> Option<Rc<()>> {
+        self.deferred_queue_owner.borrow().clone()
     }
 
     pub fn deferred_atomic(&self) -> Option<((u8, u64), BoundingSphere)> {
@@ -78,6 +93,7 @@ impl RenderingComponent {
 
     pub fn clear_deferred_atomic(&self) {
         self.deferred_atomic.set(None);
+        self.deferred_queue_owner.replace(None);
     }
 
     pub fn transparent_order(&self, index: usize) -> Option<(u8, u64)> {
@@ -86,7 +102,11 @@ impl RenderingComponent {
         {
             return Some(key);
         }
-        self.transparent_order.borrow().get(index).copied().flatten()
+        self.transparent_order
+            .borrow()
+            .get(index)
+            .copied()
+            .flatten()
     }
 
     pub fn clear_transparent_order(&self, index: usize) {

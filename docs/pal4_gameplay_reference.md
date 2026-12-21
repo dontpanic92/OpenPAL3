@@ -13965,14 +13965,14 @@ fixture kept the same camera and sector traversal but yielded separate
 the EFT sort merely because it was submitted during the same world pass.
 The fixture does not capture stock activation, camera parameters, or
 per-frame ties in a normally running original. Yaobow likewise
-separates its Clump pass from ordinary transparency, but still does
-not reproduce the enqueue sequence within that pass.
+separates its Clump pass from ordinary transparency and binds deferred
+Clumps to their EFT player, not to the shared draw-registration counter.
 
-Yaobow retains its deterministic tie breaker: the native permutation
-depends on the entire atomic enqueue sequence, which is populated by
-the original world visibility traversal. Applying the partition to
-material draws or to guessed atomic enqueue order would not implement
-the native queue. `0x006b3f50` visits the
+The native permutation depends on the entire atomic enqueue sequence.
+Yaobow applies the partition only to complete, finite, single-owner
+passes with distinct reconstructed enqueue keys. Invalid or missing
+metadata, mixed owners, and afterimage slots with unverified native
+clone attachments retain the deterministic tie breaker. `0x006b3f50` visits the
 camera's visible-sector list, in array order. Each sector walks its
 atomic ties (`0x006b3f70`), checks the atomic render bit, and tests its
 world sphere against all six camera planes (`0x00690070`). The atomics
@@ -14185,9 +14185,11 @@ before reverse stream children. The `hd`, `hd2`, and `hudie` regressions
 cover rigid sibling frames and skinned batches attached to the same
 streamed frame. The draw's sync key combines the root serial with that
 ordinal. A reparented draw whose world transform does not match the
-streamed sphere frame is deliberately left without a key. The renderer
-still uses its deterministic fallback pending camera-visible tie ranks
-and complete owner queues.
+streamed sphere frame is deliberately left without a key. The Vulkan
+pass finds the first eligible BSP leaf and compares its camera traversal
+path before descending frame/atomic sync key. Path comparison preserves
+visible-sector rank without materializing the list. The whole-atomic
+partition and insertion pass preserve the material subsets as a batch.
 
 The camera's world sync first uses the frustum AABB against the split
 thresholds, then tests candidate leaves against the six planes. When both
@@ -14225,7 +14227,7 @@ the two submission blocks and reversed the tied `hd` pair, with all
 33 keys unchanged and no dirty roots added. Thus camera traversal and
 tie reinsertion can independently affect the final permutation.
 Neither fixture captures the other deferred entries or dirty-root
-history in a live field or battle frame. Yaobow's tie order is unchanged.
+history in a live field or battle frame.
 
 A replay of those two-model sequences reconstructed the attachment
 callback order from the streamed frames, drained pending roots in

@@ -57,19 +57,23 @@ impl<'a> BspView<'a> {
         }
     }
 
-    pub(crate) fn first_visible_tie(&self, sphere: BoundingSphere) -> Option<&'a BspVisibility> {
-        self.first_visible_tie_in(self.tree, sphere)
+    pub(crate) fn first_visible_tie(
+        &self,
+        sphere: BoundingSphere,
+    ) -> Option<(&'a BspVisibility, Option<u64>)> {
+        self.first_visible_tie_in(self.tree, sphere, 0, 0)
     }
 
     fn first_visible_tie_in(
         &self,
         node: &'a BspVisibility,
         sphere: BoundingSphere,
-    ) -> Option<&'a BspVisibility> {
+        path: u64,
+        depth: u32,
+    ) -> Option<(&'a BspVisibility, Option<u64>)> {
         match node {
-            BspVisibility::Leaf { min, max } => {
-                aabb_visible(*min, *max, self.frustum).then_some(node)
-            }
+            BspVisibility::Leaf { min, max } => aabb_visible(*min, *max, self.frustum)
+                .then_some((node, (depth <= u64::BITS).then_some(path))),
             BspVisibility::Split {
                 axis,
                 split,
@@ -95,13 +99,23 @@ impl<'a> BspView<'a> {
                 } else {
                     [right, left]
                 };
-                branches.into_iter().find_map(|(child, tied)| {
-                    if tied {
-                        self.first_visible_tie_in(child, sphere)
-                    } else {
-                        None
-                    }
-                })
+                branches
+                    .into_iter()
+                    .enumerate()
+                    .find_map(|(rank, (child, tied))| {
+                        if tied {
+                            // Leaf paths are prefix-free. The first differing branch
+                            // gives the same order as the camera's visible leaf list.
+                            let bit = if depth < u64::BITS {
+                                (rank as u64) << (u64::BITS - depth - 1)
+                            } else {
+                                0
+                            };
+                            self.first_visible_tie_in(child, sphere, path | bit, depth + 1)
+                        } else {
+                            None
+                        }
+                    })
             }
         }
     }
@@ -192,9 +206,19 @@ mod tests {
                 max: [3.0; 3],
             };
             assert!(std::ptr::eq(
-                view.first_visible_tie(sphere).unwrap(),
+                view.first_visible_tie(sphere).unwrap().0,
                 expected.as_ref()
             ));
+            let sector = |x| {
+                view.first_visible_tie(BoundingSphere {
+                    center: [x, 0.0, 0.0],
+                    radius: 0.25,
+                })
+                .unwrap()
+                .1
+                .unwrap()
+            };
+            assert_eq!(sector(-2.0) < sector(2.0), x > -0.5);
         }
     }
 }

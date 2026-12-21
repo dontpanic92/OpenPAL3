@@ -4212,7 +4212,7 @@ fn check_actor_alpha(
     if color_override && blend == BlendMode::AlphaTest {
         use crate::{
             math::Transform,
-            scene::{BspVisibility, Camera},
+            scene::{BspVisibility, Camera, CoreScene},
         };
 
         let mut camera = Camera::new();
@@ -4282,6 +4282,43 @@ fn check_actor_alpha(
         scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp));
         assert_eq!(scratch.transparent_ordered.len(), 2);
         assert_eq!(scratch.transparent_entry_count(), 1);
+
+        let other_draw = make_object(0.);
+        let other = CoreEntity::create("second deferred atomic".into(), true);
+        let owner = Rc::new(());
+        let mut other_component = RenderingComponent::new();
+        other_component.push_render_object(RenderObjectHandle::from_vulkan(other_draw.clone()));
+        other_component.set_deferred_atomic((0, 1), sphere);
+        other_component.set_deferred_queue_owner(Some(&owner));
+        other.set_rendering_component(Some(Rc::new(other_component)));
+        other
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(-3., 0., -2.));
+        other.update_world_transform(&Transform::new());
+        component.set_deferred_queue_owner(Some(&owner));
+
+        let scene = CoreScene::new();
+        for root in [&entity, &other] {
+            root.inner::<CoreEntity>()
+                .set_deferred_atomic_ordinal(Some(0));
+            scene.track_deferred_frame(root);
+            root.inner::<CoreEntity>().mark_deferred_frame();
+        }
+        scene.sync_deferred_frames();
+        let entities = [entity.clone(), other.clone()];
+        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        assert_eq!(scratch.transparent_ordered.len(), 3);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
+
+        other.inner::<CoreEntity>().mark_deferred_frame();
+        scene.sync_deferred_frames();
+        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        assert_eq!(scratch.transparent_ordered.len(), 3);
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
+        assert!(Rc::ptr_eq(&scratch.transparent_ordered[2], &sibling));
 
         component.clear_deferred_atomic();
         entity
