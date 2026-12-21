@@ -969,11 +969,13 @@ Viewing a recipe does not attempt synthesis, spend ingredients, or alter rates;
 the original synthesis execution and rate progression are not implemented here.
 PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 (`0x48a02b`, dispatch `0x48ba34`); it does not expose PAL3's synthesis category.
-`ShowChatRest` (119) now loads the shared rest configuration and presents chat,
-rest and leave choices. Chat starts the configured script; rest checks the
-price, starts the enough/not-enough script, and after a native one-second wait
-restores party HP/MP (not Qi), subtracts the price and starts the after-rest script.
-This uses the host dialog UI rather than claiming native artwork parity.
+`ShowChatRest` (119) loads the shared inn configuration and presents chat,
+rest and leave choices. Rest shows the innkeeper's prompt and the price before
+checking money. Cancel closes without spending, restoring resources, or running
+a continuation. Confirm runs the configured enough/not-enough script. The
+host waits for the enough script, then after more than one second restores
+party HP/MP (not Qi), deducts the price, and starts the after-rest script.
+The host dialog does not reproduce the retail transition visuals or sounds.
 
 ### Current PAL3 / PAL3A parity disposition
 

@@ -1289,6 +1289,7 @@ impl SceState {
         let Some(event) = event else { return };
         use commands::ChatRestEvent;
         match event {
+            ChatRestEvent::Close => self.chat_rest = None,
             ChatRestEvent::Chat(proc) | ChatRestEvent::NotEnough(proc) => {
                 if proc != 0 {
                     self.context.spawn_instance(proc, false, &mut self.global_state);

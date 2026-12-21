@@ -118,11 +118,13 @@ impl ChatRestConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Choice,
+    ConfirmRest,
     Waiting,
     Resting,
 }
 
 pub(crate) enum ChatRestEvent {
+    Close,
     Chat(u32),
     Enough(u32),
     NotEnough(u32),
@@ -160,16 +162,26 @@ impl ChatRestState {
         }
     }
 
-    fn choose(&mut self, choice: i32, money: i32) -> Option<ChatRestEvent> {
+    fn choose(&mut self, choice: i32) -> Option<ChatRestEvent> {
         match choice {
             0 => Some(ChatRestEvent::Chat(self.config.chat_proc)),
-            1 if money >= self.config.price => {
-                self.phase = Phase::Waiting;
-                Some(ChatRestEvent::Enough(self.enough))
+            1 => {
+                self.phase = Phase::ConfirmRest;
+                None
             }
-            1 => Some(ChatRestEvent::NotEnough(self.not_enough)),
-            2 => Some(ChatRestEvent::Chat(0)),
+            2 => Some(ChatRestEvent::Close),
             _ => None,
+        }
+    }
+
+    fn confirm_rest(&mut self, accepted: bool, money: i32) -> ChatRestEvent {
+        if !accepted {
+            ChatRestEvent::Close
+        } else if money < self.config.price {
+            ChatRestEvent::NotEnough(self.not_enough)
+        } else {
+            self.phase = Phase::Waiting;
+            ChatRestEvent::Enough(self.enough)
         }
     }
 
@@ -193,8 +205,8 @@ impl ChatRestState {
         mut alive: impl FnMut(ScriptInstanceId) -> bool,
     ) -> Option<ChatRestEvent> {
         match self.phase {
-            Phase::Choice => {
-                let mut choice = None;
+            Phase::Choice | Phase::ConfirmRest => {
+                let mut event = None;
                 let size = ui.io().display_size;
                 ui.window("客栈")
                     .position(
@@ -205,21 +217,34 @@ impl ChatRestState {
                         imgui::Condition::Always,
                     )
                     .size([360., 180.], imgui::Condition::Always)
-                    .build(|| {
-                        ui.text_wrapped(&self.config.rest);
-                        if ui.button("聊天") {
-                            choice = Some(0);
+                    .build(|| match self.phase {
+                        Phase::Choice => {
+                            if ui.button("聊天") {
+                                event = self.choose(0);
+                            }
+                            ui.same_line();
+                            if ui.button("住宿") {
+                                event = self.choose(1);
+                            }
+                            ui.same_line();
+                            if ui.button("离开") {
+                                event = self.choose(2);
+                            }
                         }
-                        ui.same_line();
-                        if ui.button("住宿") {
-                            choice = Some(1);
+                        Phase::ConfirmRest => {
+                            ui.text_wrapped(&self.config.rest);
+                            ui.text(format!("住宿共需 {} 文钱", self.config.price));
+                            if ui.button("确定") {
+                                event = Some(self.confirm_rest(true, money));
+                            }
+                            ui.same_line();
+                            if ui.button("取消") {
+                                event = Some(self.confirm_rest(false, money));
+                            }
                         }
-                        ui.same_line();
-                        if ui.button("离开") {
-                            choice = Some(2);
-                        }
+                        _ => unreachable!(),
                     });
-                choice.and_then(|choice| self.choose(choice, money))
+                event
             }
             Phase::Waiting => {
                 if self.waiting.is_none_or(|id| !alive(id)) {
@@ -247,21 +272,31 @@ mod tests {
     }
 
     #[test]
-    fn rest_choices_gate_money_and_finish_after_the_native_second() {
+    fn rest_requires_confirmation_and_finishes_after_the_native_second() {
         let config = ChatRestConfig {
             chat_proc: 8,
             price: 50,
             rest: String::new(),
         };
         let mut state = ChatRestState::new(config.clone(), 10, 11, 12);
-        assert!(matches!(state.choose(0, 0), Some(ChatRestEvent::Chat(8))));
+        assert!(matches!(state.choose(0), Some(ChatRestEvent::Chat(8))));
+        assert!(state.choose(1).is_none());
+        assert_eq!(state.phase, Phase::ConfirmRest);
         assert!(matches!(
-            state.choose(1, 49),
-            Some(ChatRestEvent::NotEnough(11))
+            state.confirm_rest(false, 50),
+            ChatRestEvent::Close
         ));
+        let mut state = ChatRestState::new(config.clone(), 10, 11, 12);
+        assert!(state.choose(1).is_none());
         assert!(matches!(
-            state.choose(1, 50),
-            Some(ChatRestEvent::Enough(10))
+            state.confirm_rest(true, 49),
+            ChatRestEvent::NotEnough(11)
+        ));
+        let mut state = ChatRestState::new(config.clone(), 10, 11, 12);
+        assert!(state.choose(1).is_none());
+        assert!(matches!(
+            state.confirm_rest(true, 50),
+            ChatRestEvent::Enough(10)
         ));
         assert_eq!(state.phase, Phase::Waiting);
         state.set_wait(None);
@@ -271,26 +306,58 @@ mod tests {
             Some(ChatRestEvent::Finish(12, 50))
         ));
         let mut state = ChatRestState::new(config, 10, 11, 12);
-        assert!(matches!(state.choose(2, 0), Some(ChatRestEvent::Chat(0))));
+        assert!(matches!(state.choose(2), Some(ChatRestEvent::Close)));
     }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
-    fn shipped_rest_configs_load_for_both_titles() {
-        for (variable, path, chat, price) in [
-            ("PAL3_ASSET_PATH", "DealScript\\rest\\q09rest.txt", 1408, 50),
+    fn shipped_q09_rest_uses_authored_price_and_continuations() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        const CONFIG: &str = "DealScript\\rest\\q09rest.txt";
+        for (variable, sce_path, chat, [enough, not_enough, after]) in [
+            (
+                "PAL3_ASSET_PATH",
+                "/scene/Q09/Q09.sce",
+                1408,
+                [1409u32, 1410, 1411],
+            ),
             (
                 "PAL3A_ASSET_PATH",
-                "DealScript\\rest\\q09rest.txt",
+                "/scene/sce/Sce/q09.sce",
                 4018,
-                50,
+                [5032, 5033, 5034],
             ),
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
-            let config = ChatRestConfig::load(&vfs, path).unwrap();
+            let config = ChatRestConfig::load(&vfs, CONFIG).unwrap();
             assert_eq!(config.chat_proc, chat);
-            assert_eq!(config.price, price);
+            assert_eq!(config.price, 50);
             assert!(config.rest.contains('\n'));
+
+            let sce = sce_load_from_file(&vfs, sce_path);
+            let mut opcode = vec![119, 0, 0, 0];
+            for proc in [after, not_enough, enough] {
+                assert!(!sce.procs[&proc].inst.is_empty());
+                opcode.extend(proc.to_le_bytes());
+            }
+            opcode.extend((CONFIG.len() as u16 + 1).to_le_bytes());
+            opcode.extend(CONFIG.bytes());
+            opcode.push(0);
+            assert!(
+                sce.procs
+                    .values()
+                    .any(|proc| proc.inst.windows(opcode.len()).any(|bytes| bytes == opcode))
+            );
+
+            let mut rest = ChatRestState::new(config, enough, not_enough, after);
+            assert!(rest.choose(1).is_none());
+            assert!(
+                matches!(rest.confirm_rest(true, 50), ChatRestEvent::Enough(id) if id == enough)
+            );
+            rest.set_wait(None);
+            assert!(
+                matches!(rest.finish_rest(1.01, false), Some(ChatRestEvent::Finish(id, 50)) if id == after)
+            );
         }
     }
 }
