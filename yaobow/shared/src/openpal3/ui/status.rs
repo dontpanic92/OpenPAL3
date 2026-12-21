@@ -53,6 +53,7 @@ pub struct Pal3StatusRenderer {
     hockshop: RefCell<Option<ComRc<ISprite>>>,
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
+    hockshop_invest_input: super::hockshop_invest::InvestmentInput,
     hockshop_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
@@ -67,6 +68,10 @@ ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 impl Pal3StatusRenderer {
     pub(crate) fn atlas(&self) -> &IPal3UiAtlas {
         &self.atlas
+    }
+
+    pub(crate) fn reset_hockshop_investment_input(&self) {
+        self.hockshop_invest_input.reset();
     }
 
     pub fn create(
@@ -120,6 +125,7 @@ impl Pal3StatusRenderer {
             hockshop: RefCell::new(None),
             hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
             hockshop_invest: RefCell::new(None),
+            hockshop_invest_input: Default::default(),
             hockshop_buttons: RefCell::new(None),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
@@ -215,11 +221,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
 
     fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
-        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
-        let mut cache = self.hockshop.borrow_mut();
-        if cache.is_none() {
-            *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
-        }
+        let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         if invest != 0 {
             let mut art = self.hockshop_invest.borrow_mut();
@@ -231,10 +233,16 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             if let Some((frame, bar)) = art.as_ref() {
                 c.sprite(Some(frame), [112., 84., 655., 318.]);
                 c.sprite(Some(bar), [186., 216., 589., 254.]);
-            } else if let Some(background) = cache.as_ref() {
-                c.sprite(Some(background), [250., 200., 550., 300.]);
+            } else {
+                c.fill([186., 216., 589., 254.], [0.2, 0.2, 0.2, 1.]);
             }
-        } else if let Some(background) = cache.as_ref() {
+            return self.hockshop_invest_input.draw(&c, total, selected, money, art.is_some());
+        }
+        let mut cache = self.hockshop.borrow_mut();
+        if cache.is_none() {
+            *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
+        }
+        if let Some(background) = cache.as_ref() {
             c.sprite(Some(background), [250., 200., 550., 300.]);
         } else {
             if self.hockshop_dialog.iter().any(Option::is_none) { return -1; }
@@ -269,18 +277,6 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 let old_y = 212. + (index % 4) as f64 * 18.;
                 let old_over = (old_x .. old_x + 110.).contains(&mx) && (old_y .. old_y + 18.).contains(&my);
                 if (over || old_over) && ui.mouse_clicked(0) { return index as i32; }
-            }
-        }
-        if invest != 0 {
-            c.text(265., 280., 15., [1., 1., 1., 1.], &format!("Investment: {total} / 500000"));
-            c.text(265., 300., 15., [1., 1., 1., 1.], &format!("Selected: {selected}  Money: {money}"));
-            for (index, label) in ["+1000", "+10000", "Max", "Confirm", "Cancel", "-1000"].iter().enumerate() {
-                let x = 250. + index as f64 * 85.;
-                let y = 330.;
-                let over = (x .. x + 80.).contains(&mx) && (y .. y + 24.).contains(&my);
-                c.fill([x, y, x + 80., y + 24.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-                c.text(x + 5., y + 3., 14., [1., 1., 1., 1.], label);
-                if over && ui.mouse_clicked(0) { return 300 + index as i32; }
             }
         }
         if sale == 1 || sale == 2 || sale == 3 || sale == 5 {

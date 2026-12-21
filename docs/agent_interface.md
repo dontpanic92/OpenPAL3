@@ -753,14 +753,20 @@ and waits. Opcode 146 (`0x436a10`) stores the smelting operand at `0xdba240`,
 switches to mode 3 and waits. Opcode 103 (`0x436c60`) stores the HockShop
 operand at `0xdba244`, switches to parent mode 7 and waits; standalone
 Appraisal remains opcode 104/mode 8.
-PAL3 `SwitchRS` mode 7 now opens the HockShop parent dialog shell at
-`[250,200,550,300]` using `DlgBackground.tga` when available, with the shipped
+PAL3 `SwitchRS` mode 7 enters the investment child directly if no principal
+has been funded, even if the wallet is empty. A funded shop opens the parent
+dialog shell at `[250,200,550,300]` using `DlgBackground.tga` when available, with the shipped
 `ui/flex/dlg0..8.tga` fallback; it does not enter Appraisal.
 The parent now loads native `HockShopLevel.hsl`, including per-level feature
 flags, purchase discounts, inventory counts, category weights and dividend
-modifiers; level E gates its visible Sale and Invest options. Invest checks native positive-money/level
-gating, accepts and caps funding at 500000, deducts money, persists principal,
-and derives the native E/D/C/B/A grade thresholds. The dividend formula is
+modifiers; level E gates its visible Sale and Invest options. Opening Invest
+from the parent checks the native positive-money/level gates. Dragging the
+thumb previews the amount, remaining cash, and projected principal without
+settling. Yes is disabled at zero and, on release inside the button, deducts
+cash and persists principal up to 500000 before opening the operational shop.
+No (or OpenPAL3's Escape shortcut) returns there if already funded, or
+closes the shop without invoking the script continuation if unfunded.
+The native E/D/C/B/A grade thresholds and dividend formula are
 also implemented. Buy now unlocks at D and above, samples unique native item
 categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
@@ -782,7 +788,8 @@ its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
 GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
 dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
 shop. HockShop investment uses shipped
-`Invest_Frame.tga` / `DragBar_bk.tga` at native rectangles. Other exact
+`Invest_Frame.tga`, `DragBar_bk.tga`, scrollbar thumb and Yes/No
+atlas sprites at native rectangles, with parent controls inactive. Other exact
 HockShop child artwork has not been verified. Its shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
 disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.

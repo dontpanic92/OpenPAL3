@@ -446,6 +446,10 @@ impl SceState {
             }
         }
         if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = false; self.hockshop_sale_selected = None; self.hockshop_buy = false; self.hockshop_buy_selected = None; self.hockshop_dealin = false; self.hockshop_melon = false; self.hockshop_exhibit = false; }
+        if active && !self.hockshop && self.global_state.persistent_state().hockshop_investment() <= 0 {
+            // PAL3 0x523c98 routes unfunded entry to investment, even with no cash.
+            self.open_hockshop_investment();
+        }
         self.hockshop = active;
         if active && let Some(amount) = self.claim_hockshop_dividend() {
             match commands::HockShopLevels::payout_notice(self.asset_mgr.vfs()) {
@@ -459,30 +463,33 @@ impl SceState {
         let state = self.global_state.persistent_state();
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
         let money = state.money();
+        drop(state);
         if self.hockshop_levels.as_ref().is_some_and(|levels| levels.can_invest(grade, money)) {
-            self.hockshop_invest = true;
-            self.hockshop_invest_selected = 0;
-            self.hockshop_sale = false;
-            self.hockshop_sale_selected = None;
-            self.hockshop_buy = false;
-            self.hockshop_dealin = false;
-            self.hockshop_melon = false;
-            self.hockshop_exhibit = false;
+            self.open_hockshop_investment();
             true
         } else { false }
     }
-    pub(crate) fn select_hockshop_investment(&mut self, action: i32) {
+
+    fn open_hockshop_investment(&mut self) {
+        self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_investment_input();
+        self.hockshop_invest = true;
+        self.hockshop_invest_selected = 0;
+        self.hockshop_sale = false;
+        self.hockshop_sale_selected = None;
+        self.hockshop_buy = false;
+        self.hockshop_dealin = false;
+        self.hockshop_melon = false;
+        self.hockshop_exhibit = false;
+    }
+
+    pub(crate) fn select_hockshop_investment(&mut self, amount: i32) {
+        if !self.hockshop_invest { return; }
         let state = self.global_state.persistent_state();
         let max = commands::HockShopLevels::investment_max(state.hockshop_investment(), state.money());
-        self.hockshop_invest_selected = match action {
-            300 => self.hockshop_invest_selected.saturating_add(1_000),
-            301 => self.hockshop_invest_selected.saturating_add(10_000),
-            302 => max,
-            305 => self.hockshop_invest_selected.saturating_sub(1_000),
-            _ => self.hockshop_invest_selected,
-        }.clamp(0, max);
+        self.hockshop_invest_selected = amount.clamp(0, max);
     }
     pub(crate) fn confirm_hockshop_investment(&mut self) -> bool {
+        if !self.hockshop_invest { return false; }
         let amount = self.hockshop_invest_selected;
         let before = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         if !self.global_state.persistent_state_mut().invest_hockshop(amount) { return false; }
@@ -492,9 +499,14 @@ impl SceState {
         true
     }
     pub(crate) fn cancel_hockshop_investment(&mut self) {
+        if !self.hockshop_invest { return; }
         self.hockshop_invest = false;
         self.hockshop_invest_selected = 0;
         if self.global_state.persistent_state().hockshop_investment() <= 0 { self.set_hockshop(false); }
+    }
+    pub(crate) fn close_hockshop_screen(&mut self) {
+        if self.hockshop_invest { self.cancel_hockshop_investment(); }
+        else { self.set_hockshop(false); }
     }
     pub(crate) fn enter_hockshop_sale(&mut self) {
         if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[0].flags & 1 != 0) {

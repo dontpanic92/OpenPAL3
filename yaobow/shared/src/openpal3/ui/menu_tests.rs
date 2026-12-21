@@ -852,19 +852,6 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
-    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
-    native.renderer.render_hockshop(native.ui.clone(), 0x11, 1, 0, "", 0, 0, 0);
-    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s.starts_with("Investment"))));
-    for (name, rect) in [
-        ("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga", [112., 84., 655., 318.]),
-        ("/basedata/basedata/SubGame/HockShop/Invest/DragBar_bk.tga", [186., 216., 589., 254.]),
-    ] {
-        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
-            if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
-    }
-    native.recorder.mouse_pos.replace((260., 340.));
-    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 1, 0, "", 0, 0, 0), 300);
     native.recorder.mouse_pos.replace((300., 330.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 1, "item", 0, 0, 0), 100);
@@ -881,13 +868,102 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 }
 
 #[test]
+fn hockshop_investment_captures_thumb_and_waits_for_an_inside_button_release() {
+    use super::super::hockshop_invest::{AMOUNT_BASE, CANCEL, CONFIRM};
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let frame = |x, y, press, down, selected| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.render_hockshop(native.ui.clone(), 0x7f, 1, 1, "not a funding control", 499_000, selected, 10_000)
+    };
+    assert_eq!(frame(400., 215., true, true, 0), -1, "modal child does not pass input to parent");
+    for (name, rect) in [
+        ("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga", [112., 84., 655., 318.]),
+        ("/basedata/basedata/SubGame/HockShop/Invest/DragBar_bk.tga", [186., 216., 589., 254.]),
+        ("ui/GameMainUI/Communal/scroll/scrollbar0.tga", [175., 220., 201., 248.]),
+        ("ui/GameMainUI/MUIDialog/Normal/UnYes.tga", [238., 287., 328., 313.]),
+        ("ui/GameMainUI/MUIDialog/Normal/No0.tga", [428., 287., 518., 313.]),
+    ] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
+    }
+
+    assert_eq!(frame(278., 300., true, true, 0), -1);
+    assert_eq!(frame(278., 300., false, false, 0), -1, "zero funding cannot be confirmed");
+    assert_eq!(frame(400., 232., true, true, 0), -1, "track alone does not capture");
+    assert_eq!(frame(500., 232., false, true, 0), -1);
+    assert_eq!(frame(500., 232., false, false, 0), -1);
+    assert_eq!(frame(187., 232., true, true, 0), -1);
+    assert_eq!(frame(287., 232., false, true, 0), AMOUNT_BASE + 250);
+    assert_eq!(frame(100., 232., false, true, 250), AMOUNT_BASE);
+    assert_eq!(frame(587., 232., false, true, 0), AMOUNT_BASE + 1_000);
+    for value in ["500000", "9000", "1000"] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == value)));
+    }
+    assert_eq!(frame(278., 300., false, false, 1_000), -1, "releasing the thumb cannot confirm");
+    assert_eq!(frame(278., 300., true, true, 1_000), -1);
+    assert_eq!(frame(330., 300., false, false, 1_000), -1);
+    assert_eq!(frame(278., 300., true, true, 1_000), -1);
+    assert_eq!(frame(278., 300., false, false, 1_000), CONFIRM);
+    assert_eq!(frame(278., 300., false, false, 1_000), -1);
+    assert_eq!(frame(480., 300., true, true, 1_000), -1);
+    assert_eq!(frame(480., 300., false, false, 1_000), CANCEL);
+}
+
+#[test]
+fn hockshop_investment_reentry_resets_the_thumb_and_caps_draft_at_cash_on_hand() {
+    use super::super::hockshop_invest::{AMOUNT_BASE, CANCEL};
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    let frame = |x, y, press, down, selected, money| {
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.render_hockshop(native.ui.clone(), 0, 1, 0, "", 0, selected, money)
+    };
+    assert_eq!(frame(188., 232., true, true, 0, 0), -1);
+    assert_eq!(frame(587., 232., false, true, 0, 0), -1);
+    assert_eq!(frame(480., 300., true, true, 0, 0), -1);
+    assert_eq!(frame(480., 300., false, false, 0, 0), CANCEL);
+    renderer.reset_hockshop_investment_input();
+    assert_eq!(frame(188., 232., true, true, 0, 50), -1);
+    assert_eq!(frame(587., 232., false, true, 0, 50), AMOUNT_BASE + 50);
+    renderer.reset_hockshop_investment_input();
+    assert_eq!(frame(587., 232., false, true, 0, 50), -1, "held drag cannot leak to the next visit");
+    assert_eq!(frame(188., 232., true, true, 0, 50), -1);
+    assert_eq!(frame(387., 232., false, true, 0, 50), AMOUNT_BASE + 24);
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_hockshop_investment_artwork_exists() {
+    use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
+    use common::store_ext::StoreExt2;
     use mini_fs::StoreExt;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
     for path in ["Invest/Invest_Frame.tga", "Invest/DragBar_bk.tga", "Control/rawbtn0.tga", "Control/rawbtn1.tga", "Control/rawbtn2.tga", "Control/unrawbtn.tga"] {
         let path = format!("/basedata/basedata/SubGame/HockShop/{path}");
         assert!(vfs.open(&path).is_ok(), "{path}");
+    }
+    let manifest = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
+    let atlas = TliDict::parse(&manifest);
+    for name in [
+        "ui/GameMainUI/Communal/scroll/scrollbar0.tga",
+        "ui/GameMainUI/Communal/scroll/scrollbar1.tga",
+        "ui/GameMainUI/Communal/scroll/scrollbar2.tga",
+        "ui/GameMainUI/MUIDialog/Normal/Yes0.tga",
+        "ui/GameMainUI/MUIDialog/Normal/Yes1.tga",
+        "ui/GameMainUI/MUIDialog/Normal/Yes2.tga",
+        "ui/GameMainUI/MUIDialog/Normal/No0.tga",
+        "ui/GameMainUI/MUIDialog/Normal/No1.tga",
+        "ui/GameMainUI/MUIDialog/Normal/No2.tga",
+        "ui/GameMainUI/MUIDialog/Normal/UnYes.tga",
+    ] {
+        assert!(atlas.get(name).is_some(), "{name}");
     }
 }
 
