@@ -13838,6 +13838,18 @@ the reference queue reconstruction. This tests the stock queue size,
 not the stock transforms or timestamps: no afterimage capture or
 authored task callback runs between those controlled Starts.
 
+A separate replay fed both originals the three source and twenty copy
+matrices sampled from Yaobow's unmodified `H_TM06.2` at 2.30 seconds.
+It translated the placements and sampled camera eye into Q01, used
+the shipped `SJ` frame tree and spheres, and retained the fixture's
+broad frustum and staged Starts. The 23 atomics produced three
+distinct distance keys; every key matched Yaobow's squared-distance
+calculation bit for bit when fed the native world-sphere center.
+Both builds agreed on every leaf tie, enqueue, and final draw.
+The larger key groups did not simply draw in registration order.
+The sampled matrices and eye are inputs to this replay, not an
+independent verification of native transform or camera evaluation.
+
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
 the required DFF (`0x006095cc..0x00609627`). A present clip is bound
@@ -14051,6 +14063,17 @@ queue, drained separately from `+0x10c` and `+0x12c`
 (`0x00519d8d..0x00519da5`). The wrapper invoked by `0x0053e3eb`
 binds its scene Clumps at `0x0053e4b4` to wrapper `+0xc4`, corresponding
 to the enclosing object's `+0x138`, drained at `0x0053ed3b`.
+On the regular field path `0x005197f0` calls the scene drain
+(`0x005198a6`), then the EFT manager (`0x005198d4` via `0x00522890`).
+The active battle path calls its scene render/drain (`0x005754b3`)
+before the EFT manager (`0x005754bf` via `0x0053dc00`).
+With the staged 23-atomic EFT queue and sentinel entries in each scene
+queue, the field and battle scene drain blocks in both builds left the
+EFT queue intact. The original manager traversal then drew Strip and
+Cylinder, the complete EFT atomic queue, DynamicStrip, and Particle
+in that order. The replay used procedural draw markers instead of
+submitting their geometry and seeded the neighboring queues; it does
+not yet establish stock multi-queue membership at a live draw.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
