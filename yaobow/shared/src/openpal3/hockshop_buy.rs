@@ -18,6 +18,31 @@ pub(crate) enum Action {
     Exit,
 }
 
+#[derive(Default)]
+pub(crate) struct BuyKeys {
+    pub enter: bool,
+    pub page_up: bool,
+    pub page_down: bool,
+    pub space: bool,
+}
+
+impl BuyKeys {
+    pub fn actions(self) -> impl Iterator<Item = Action> {
+        [
+            self.enter.then_some(Action::Checkout),
+            if self.page_up {
+                Some(Action::Add)
+            } else if self.page_down {
+                Some(Action::Subtract)
+            } else {
+                self.space.then_some(Action::Clear)
+            },
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Transition {
     Stay,
@@ -163,17 +188,19 @@ impl BuyDraft {
         }
     }
 
+    pub(crate) fn keyboard_sound(&self, action: Action) -> Option<&'static str> {
+        match action {
+            Action::Checkout => self.button_sound(action),
+            Action::Add | Action::Subtract if self.selected.is_some() => Some("wa004"),
+            _ => None,
+        }
+    }
+
     pub fn total(&self) -> Option<i32> {
         self.offers
             .iter()
             .filter(|offer| self.staged(offer.id))
             .try_fold(0i32, |total, offer| total.checked_add(offer.price))
-    }
-
-    pub(crate) fn clear_cart(&mut self) {
-        self.insufficient_funds = false;
-        self.selected = None;
-        self.staged.clear();
     }
 
     pub fn apply(
@@ -199,7 +226,10 @@ impl BuyDraft {
                     }
                 }
             }
-            Action::Clear => self.clear_cart(),
+            Action::Clear => {
+                self.selected = None;
+                self.staged.clear();
+            }
             Action::Checkout if !self.staged.is_empty() => {
                 let total = self
                     .total()
@@ -433,7 +463,11 @@ mod tests {
         assert_eq!(draft.apply(Action::Checkout, &mut state, &mut stock).unwrap(), Transition::Stay);
         assert!(draft.insufficient_funds);
 
-        draft.clear_cart();
+        let keys = BuyKeys { space: true, ..Default::default() };
+        for action in keys.actions() {
+            assert_eq!(draft.keyboard_sound(action), None);
+            draft.apply(action, &mut state, &mut stock).unwrap();
+        }
         assert!(!draft.insufficient_funds);
         assert_eq!(draft.selected, None);
         assert_eq!(draft.total(), Some(0));
@@ -443,6 +477,31 @@ mod tests {
         assert_eq!(stock, [None, Some(2)]);
         assert_eq!(state.money(), money);
         assert!(state.inventory().stacks().is_empty());
+    }
+
+    #[test]
+    fn hockshop_buy_keys_checkout_before_quantity_and_prefer_page_up() {
+        let mut state = PersistentState::new("pal3".to_owned());
+        let mut stock = [Some(1)];
+        let mut draft = BuyDraft::new(vec![Offer { id: 1, price: state.money() + 1 }]);
+        draft.apply(Action::Add, &mut state, &mut stock).unwrap();
+
+        for (page_up, expected, quantity) in [(true, Action::Add, 1), (false, Action::Subtract, 0)] {
+            let keys = BuyKeys { enter: true, page_up, page_down: true, space: true };
+            let mut cues = Vec::new();
+            for action in keys.actions() {
+                cues.push((action, draft.keyboard_sound(action)));
+                assert_eq!(draft.apply(action, &mut state, &mut stock).unwrap(), Transition::Stay);
+            }
+            assert_eq!(cues, [(Action::Checkout, Some("wa001")), (expected, Some("wa004"))]);
+            assert_eq!(i32::from(draft.staged(1)), quantity);
+            assert!(!draft.insufficient_funds);
+            assert_eq!(draft.button_sound(if quantity == 0 { Action::Subtract } else { Action::Add }), None);
+        }
+
+        assert_eq!(draft.keyboard_sound(Action::Subtract), Some("wa004"), "PageDown at zero still requests a cue");
+        draft.apply(Action::Exit, &mut state, &mut stock).unwrap();
+        assert_eq!(stock, [None], "checkout marked the item before PageDown removed it");
     }
 
     #[test]

@@ -772,14 +772,23 @@ impl IDirectorImpl for AdventureDirector {
             false
         };
         if props.sce_vm.state().hockshop() && !notice_handled {
+            use crate::openpal3::hockshop_buy::BuyKeys;
             use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
             use crate::openpal3::ui::{HOCKSHOP_CHAT, HOCKSHOP_EXIT, HOCKSHOP_SETTINGS_BLOCKED};
-            let (escape, space) = {
+            let (escape, buy_keys) = {
                 let input = props.input_engine.borrow();
-                (input.get_key_state(Key::Escape).pressed(), input.get_key_state(Key::Space).pressed())
+                (
+                    input.get_key_state(Key::Escape).pressed(),
+                    BuyKeys {
+                        enter: input.get_key_state(Key::Enter).pressed(),
+                        page_up: input.get_key_state(Key::PageUp).pressed(),
+                        page_down: input.get_key_state(Key::PageDown).pressed(),
+                        space: input.get_key_state(Key::Space).pressed(),
+                    },
+                )
             };
             let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape)
-                || props.sce_vm.state_mut().update_hockshop_buy(effective_dt, escape, space);
+                || props.sce_vm.state_mut().update_hockshop_buy(effective_dt, escape, buy_keys);
             let action = if escape || child_handled { -1 } else { props.sce_vm.state().render_hockshop() };
             match action {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),

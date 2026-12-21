@@ -858,7 +858,11 @@ funds. With insufficient funds, Yes stays in Buy without charging or
 granting items. The merchant's inline warning and animated page indicator
 do not block the cart controls or require acknowledgement. Selecting a row,
 changing quantity, or clearing the cart hides the warning. No and Space clear
-the draft without leaving Buy; Space is silent. A later nonempty retry
+the draft without leaving Buy; Space is silent. Enter runs checkout before
+any same-frame cart shortcut. If Buy stays open, PageUp takes priority over
+PageDown, then Space. PageUp and PageDown add or subtract on the selected row
+and request `wa004` even at the one/zero limits; disabled mouse buttons stay
+silent. A later nonempty retry
 replaces the sold marks, while an empty Yes does not. On return via
 checkout, Exit, or the host Escape shortcut, the last marked rows become
 unavailable, even after an unaffordable attempt. Exit never charges or

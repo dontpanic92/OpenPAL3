@@ -22,7 +22,7 @@ use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
-    hockshop_buy::{Action as BuyAction, BuyDraft, HockShopSnapshot, Offer as BuyOffer, Transition as BuyTransition},
+    hockshop_buy::{Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer, Transition as BuyTransition},
     hockshop_sale::{Action as SaleAction, SaleDraft, Transition as SaleTransition},
     loaders::sce_loader::SceFile,
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
@@ -772,45 +772,56 @@ impl SceState {
         self.hockshop_display = crate::openpal3::hockshop_buy::display_offers(stock, count, || rng.r#gen());
         true
     }
-    pub(crate) fn update_hockshop_buy(&mut self, dt: f32, escape: bool, space: bool) -> bool {
-        let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
-        let button_action = if escape {
-            None
-        } else {
-            if space {
-                // Retail handles the silent keyboard reset before updating its pointer controls.
-                draft.clear_cart();
+    pub(crate) fn update_hockshop_buy(&mut self, dt: f32, escape: bool, keys: BuyKeys) -> bool {
+        if self.hockshop_buy.is_none() {
+            return false;
+        }
+        if escape {
+            self.apply_hockshop_buy_action(BuyAction::Exit, None);
+            return true;
+        }
+        for action in keys.actions() {
+            let sound = self.hockshop_buy.as_ref().and_then(|draft| draft.keyboard_sound(action));
+            if !self.apply_hockshop_buy_action(action, sound) {
+                return true;
             }
+        }
+        if let Some(draft) = self.hockshop_buy.as_ref() {
             let data = self.asset_mgr.stats_data();
             let money = self.global_state.persistent_state().money();
-            self.ui.with_ui_host(|ui| {
+            let action = self.ui.with_ui_host(|ui| {
                 self.status_renderer.inner::<Pal3StatusRenderer>()
                     .render_hockshop_buy(ui, draft, &data, money, dt)
-            }).flatten()
-        };
-        if let Some(action) = button_action.or(escape.then_some(BuyAction::Exit)) {
-            let Some(stock) = self.hockshop_working.stock.get_mut(self.hockshop_working.strategy) else {
-                log::error!("HockShop Buy opened without a stock list");
-                return true;
-            };
-            let sound = button_action.and_then(|action| draft.button_sound(action));
-            let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), stock);
-            match result {
-                Ok(BuyTransition::ReturnToShop) => {
-                    self.hockshop_display.retain(|&id| stock.contains(&Some(id)));
-                    self.hockshop_buy = None;
-                }
-                Ok(BuyTransition::Stay) => {}
-                Err(err) => {
-                    log::error!("HockShop Buy checkout failed: {err:#}");
-                    return true;
-                }
-            }
-            if let Some(sound) = sound {
-                self.play_hockshop_buy_sound(sound);
+            }).flatten();
+            if let Some(action) = action {
+                let sound = draft.button_sound(action);
+                self.apply_hockshop_buy_action(action, sound);
             }
         }
         true
+    }
+    fn apply_hockshop_buy_action(&mut self, action: BuyAction, sound: Option<&str>) -> bool {
+        let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
+        let Some(stock) = self.hockshop_working.stock.get_mut(self.hockshop_working.strategy) else {
+            log::error!("HockShop Buy opened without a stock list");
+            return false;
+        };
+        let stays_in_buy = match draft.apply(action, &mut self.global_state.persistent_state_mut(), stock) {
+            Ok(BuyTransition::ReturnToShop) => {
+                self.hockshop_display.retain(|&id| stock.contains(&Some(id)));
+                self.hockshop_buy = None;
+                false
+            }
+            Ok(BuyTransition::Stay) => true,
+            Err(err) => {
+                log::error!("HockShop Buy action failed: {err:#}");
+                return false;
+            }
+        };
+        if let Some(sound) = sound {
+            self.play_hockshop_buy_sound(sound);
+        }
+        stays_in_buy
     }
     fn play_hockshop_buy_sound(&mut self, sound: &str) {
         if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
