@@ -1202,10 +1202,17 @@ fn row_hud_shows_native_hp_format_and_retry() {
 #[test]
 fn composition_picker_filters_roles_and_honors_mouse_cancel() {
     let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    renderer.prepare_raw_buttons();
     native.recorder.set_display_size(800, 600);
     native.recorder.calls.borrow_mut().clear();
     let roles = (1 << 0) | (1 << 4);
     assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), -1);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { x0: 310., y0: 338., x1: 342., y1: 370., .. })));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, x0: 346., y0: 294., x1: 436., y1: 320., .. }
+            if *texture_com_id == sprite_id("/basedata/basedata/SubGame/HockShop/Control/rawbtn1.tga"))));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::TextAt { s, .. } if s == "长卿")));
     assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
@@ -1214,8 +1221,17 @@ fn composition_picker_filters_roles_and_honors_mouse_cancel() {
     assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), -2);
     native.recorder.mouse_clicked_buttons.borrow_mut()[1] = false;
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    native.recorder.mouse_pos.replace((200., 280.));
+    native.recorder.mouse_pos.replace((345., 294.));
+    assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), -1);
+    native.recorder.mouse_pos.replace((346., 293.));
+    assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), 0);
+    native.recorder.mouse_pos.replace((346., 294.));
     assert_eq!(native.renderer.render_composition(native.ui.clone(), "test", roles, 4), 4);
+
+    native.recorder.calls.borrow_mut().clear();
+    assert!(renderer.render_composition_cap_notice(&native.ui, "test", roles));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "技能已满，无法增加")));
 }
 
 #[test]

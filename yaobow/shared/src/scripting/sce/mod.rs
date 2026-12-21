@@ -1934,6 +1934,9 @@ impl SceState {
 
     pub(crate) fn start_composition(&mut self, operand: i32) {
         if let Some(text) = commands::composition_notice(self, operand) {
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .prepare_raw_buttons();
             self.composition_prompt = Some(text);
         }
     }
@@ -1947,12 +1950,20 @@ impl SceState {
         self.composition_prompt.clone()
     }
 
+    pub(crate) fn render_composition_cap_notice(&self, prompt: &str, roles: i32) -> bool {
+        self.ui.with_ui_host(|ui| {
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .render_composition_cap_notice(ui, prompt, roles)
+        }).unwrap_or(false)
+    }
+
     pub(crate) fn finish_composition(&mut self) {
         self.composition_prompt = None;
     }
 
     pub(crate) fn choose_composition(&mut self, operand: i32, role: i32) -> bool {
-        if !commands::select_composition(self, operand, role) {
+        if !commands::select_composition(&mut self.global_state.persistent_state_mut(), operand, role) {
             return false;
         }
         if let Some(text) = commands::composition_result(self, operand, role) {

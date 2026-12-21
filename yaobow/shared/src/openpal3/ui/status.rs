@@ -14,7 +14,7 @@ use super::{
     hockshop_sale::SaleWindow,
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
-    menu::{Menu, description_lines, resource_fraction},
+    menu::{Menu, description_lines, resource_fraction, wrap_description},
     minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
     save_font::SaveFont,
     save_load::BrowserKeys,
@@ -64,7 +64,7 @@ pub struct Pal3StatusRenderer {
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     hockshop_invest_input: super::hockshop_invest::InvestmentInput,
-    hockshop_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
+    raw_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
     hockshop_sale: RefCell<SaleWindow>,
     hockshop_buy: RefCell<BuyWindow>,
     hud_pressed: Cell<bool>,
@@ -88,6 +88,52 @@ impl Pal3StatusRenderer {
 
     pub(crate) fn atlas(&self) -> &IPal3UiAtlas {
         &self.atlas
+    }
+
+    pub(crate) fn prepare_raw_buttons(&self) {
+        let mut buttons = self.raw_buttons.borrow_mut();
+        if buttons.is_none() {
+            let load = |name| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/HockShop/Control/{name}.tga"));
+            if let (Some(normal), Some(hover), Some(pressed), Some(disabled)) =
+                (load("rawbtn0"), load("rawbtn1"), load("rawbtn2"), load("unrawbtn")) {
+                *buttons = Some([normal, hover, pressed, disabled]);
+            }
+        }
+    }
+
+    pub(crate) fn render_composition_cap_notice(&self, ui: &ComRc<IUiHost>, prompt: &str, roles: i32) -> bool {
+        self.paint_composition(ui, prompt, roles, -1, false);
+        let Some(c) = Canvas::fitted(ui, None) else { return false; };
+        paint_flex_frame(&c, &self.notes, [300., 200., 500., 300.]);
+        c.text(306., 206., 18., [18. / 255., 1., 28. / 255., 200. / 255.], "技能已满，无法增加");
+        ui.mouse_clicked(0)
+    }
+
+    fn paint_composition(&self, ui: &ComRc<IUiHost>, text: &str, roles: i32, selected: i32, interactive: bool) -> i32 {
+        let Some(c) = Canvas::fitted(ui, None) else { return -1; };
+        let role_count = (roles & 0x1f).count_ones();
+        paint_flex_frame(&c, &self.notes, [310., 170., 468., 330. + 20. * f64::from(role_count)]);
+        for (row, line) in wrap_description(text, 17).iter().enumerate() {
+            c.text(320., 180. + 20. * row as f64, 16., [1., 251. / 255., 31. / 255., 1.], line);
+        }
+        let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
+        let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
+        let art = self.raw_buttons.borrow();
+        for (row, role) in (0..5).filter(|role| roles & (1 << role) != 0).enumerate() {
+            let y = 268. + row as f64 * 26.;
+            let over = interactive && (346. .. 436.).contains(&mx) && (y .. y + 26.).contains(&my);
+            let rect = [346., y, 436., y + 26.];
+            let active = over || selected == role;
+            if let Some(art) = art.as_ref() {
+                let state = if over && ui.mouse_down(0) { 2 } else { usize::from(active) };
+                c.sprite(Some(&art[state]), rect);
+            } else {
+                c.fill(rect, if active { [0.28, 0.18, 0.08, 1.] } else { [0.15, 0.12, 0.08, 1.] });
+            }
+            c.text(367., y + 4., 16., [1., 1., 1., 1.], ["景天", "雪见", "龙葵", "紫萱", "长卿"][role as usize]);
+            if over && ui.mouse_clicked(0) { return role; }
+        }
+        if interactive && ui.mouse_clicked(1) { -2 } else { -1 }
     }
 
     pub(crate) fn reset_hockshop_investment_input(&self) {
@@ -177,7 +223,7 @@ impl Pal3StatusRenderer {
             hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
             hockshop_invest: RefCell::new(None),
             hockshop_invest_input: Default::default(),
-            hockshop_buttons: RefCell::new(None),
+            raw_buttons: RefCell::new(None),
             hockshop_sale: RefCell::default(),
             hockshop_buy: RefCell::default(),
             hud_pressed: Cell::new(false),
@@ -323,14 +369,8 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 c.sprite(self.hockshop_dialog[i].as_ref(), *rect);
             }
         }
-        let mut buttons = self.hockshop_buttons.borrow_mut();
-        if buttons.is_none() {
-            let load = |name: &str| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/HockShop/Control/{name}.tga"));
-            if let (Some(normal), Some(hover), Some(pressed), Some(disabled)) =
-                (load("rawbtn0"), load("rawbtn1"), load("rawbtn2"), load("unrawbtn")) {
-                *buttons = Some([normal, hover, pressed, disabled]);
-            }
-        }
+        self.prepare_raw_buttons();
+        let buttons = self.raw_buttons.borrow();
         for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
             let chat = index as i32 == HOCKSHOP_CHAT;
             let enabled = (chat || flags & (1 << index) != 0)
@@ -399,27 +439,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     }
 
     fn render_composition(&self, ui: ComRc<IUiHost>, text: &str, roles: i32, selected: i32) -> i32 {
-        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
-        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.45]);
-        c.fill([170., 180., 630., 400.], [0.08, 0.08, 0.08, 0.95]);
-        c.text(190., 200., 20., [1., 1., 1., 1.], text);
-        let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
-        let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        let mut row = 0;
-        for role in 0..5 {
-            if roles & (1 << role) == 0 { continue; }
-            let y = 250. + row as f64 * 26.;
-            let over = (190. .. 610.).contains(&mx) && (y .. y + 24.).contains(&my);
-            c.fill([190., y, 610., y + 24.], if selected == role || over {
-                [0.28, 0.18, 0.08, 1.]
-            } else {
-                [0.15, 0.12, 0.08, 1.]
-            });
-            c.text(200., y + 3., 18., [1., 1., 1., 1.], ["景天", "雪见", "龙葵", "紫萱", "长卿"][role as usize]);
-            if over && ui.mouse_clicked(0) { return role; }
-            row += 1;
-        }
-        if ui.mouse_clicked(1) { -2 } else { -1 }
+        self.paint_composition(&ui, text, roles, selected, true)
     }
 
     fn render_status(
@@ -657,23 +677,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         let y0 = 10.;
         let x1 = x0 + width;
         let y1 = y0 + height;
-        let edge = 32.;
-        for (i, rect) in [
-            [x0, y0, x0 + edge, y0 + edge],
-            [x0, y1 - edge, x0 + edge, y1],
-            [x1 - edge, y1 - edge, x1, y1],
-            [x1 - edge, y0, x1, y0 + edge],
-            [x0, y0 + edge, x0 + edge, y1 - edge],
-            [x0 + edge, y1 - edge, x1 - edge, y1],
-            [x1 - edge, y0 + edge, x1, y1 - edge],
-            [x0 + edge, y0, x1 - edge, y0 + edge],
-            [x0 + edge, y0 + edge, x1 - edge, y1 - edge],
-        ]
-        .iter()
-        .enumerate()
-        {
-            c.sprite(self.notes[i].as_ref(), *rect);
-        }
+        paint_flex_frame(&c, &self.notes, [x0, y0, x1, y1]);
         for (i, line) in lines.iter().enumerate() {
             let text_width = units(line) as f64 * font * 0.5;
             c.text(
@@ -743,6 +747,23 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 self.sprites
                     .load_sprite("/basedata/basedata/EffectScn/104s.tga")
             })
+    }
+}
+
+fn paint_flex_frame(c: &Canvas, notes: &[Option<ComRc<ISprite>>; 9], [x0, y0, x1, y1]: [f64; 4]) {
+    let edge = 32.;
+    for (sprite, rect) in notes.iter().zip([
+        [x0, y0, x0 + edge, y0 + edge],
+        [x0, y1 - edge, x0 + edge, y1],
+        [x1 - edge, y1 - edge, x1, y1],
+        [x1 - edge, y0, x1, y0 + edge],
+        [x0, y0 + edge, x0 + edge, y1 - edge],
+        [x0 + edge, y1 - edge, x1 - edge, y1],
+        [x1 - edge, y0 + edge, x1, y1 - edge],
+        [x0 + edge, y0, x1 - edge, y0 + edge],
+        [x0 + edge, y0 + edge, x1 - edge, y1 - edge],
+    ]) {
+        c.sprite(sprite.as_ref(), rect);
     }
 }
 

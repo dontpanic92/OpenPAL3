@@ -958,7 +958,12 @@ at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
 preserve native composition selection bits and can expose the native item-name
 prompt, picker and SCE wait. A successful role selection sets its bit and emits
 the native `AddSkill` reward; Escape/right-click cancel resumes without setting
-one.
+one as a host input convenience. The picker uses the retail Note and HockShop
+button art, with absent roles omitted from its rows. Selecting a role who
+already knows six lessons opens a blocking notice instead of returning to
+selection. After the notice's 600 ms input guard, acknowledgment closes the
+lesson and resumes the script without granting anything. PAL3A's opcode 111
+consumes the operand but opens no picker and does not wait.
 
 PAL3's eighth Magic tab (`Combo`) is **item synthesis**, not a battle
 Combined Actions catalog. The menu reads the selected role's eight lesson bits

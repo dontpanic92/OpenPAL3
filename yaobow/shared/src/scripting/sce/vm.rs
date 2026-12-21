@@ -1632,6 +1632,35 @@ mod assignment_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_composition_lessons_decode_at_instruction_boundaries() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        for (scene, proc, offset, product) in [
+            ("Q01", 1808, 2863, 6204),
+            ("Q03", 441, 3183, 6223),
+            ("Q05", 1302, 2280, 6230),
+            ("Q06", 1208, 1784, 6202),
+            ("Q08", 117, 2879, 6224),
+            ("Q10", 1301, 960, 6208),
+            ("Q12", 107, 2593, 6210),
+            ("Q14", 1301, 1496, 6206),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/{scene}/{scene}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            while context.program_counter < offset {
+                assert!(context.decode_next_cmd(false).is_some(), "{scene}/{proc}");
+            }
+            assert_eq!(context.program_counter, offset, "{scene}/{proc}");
+            let command = context.decode_next_cmd(false).unwrap();
+            assert_eq!(command.debug(), SceCommandSpecifyCompos::new(product).debug());
+            assert!(command.blocks_script());
+            assert_eq!(context.program_counter, offset + 8);
+            assert!(context.decode_next_cmd(false).is_some());
+        }
+    }
+
+    #[test]
     fn show_chat_rest_decodes_native_reversed_procedures_and_config_for_both_titles() {
         for pal3a in [false, true] {
             let mut inst = vec![119, 0, 0, 0];
