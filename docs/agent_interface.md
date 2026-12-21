@@ -838,7 +838,10 @@ Choosing one of the four HSL strategies closes the settings, invalidates
 cached Buy stock if the strategy changed, and keeps opcode 103 waiting.
 The separate Chat (`聊天`) button is available at every operating grade
 when the settings are closed. Chat exits the shop and invokes the
-positive opcode 103 continuation, without requiring a strategy change.
+positive opcode 103 continuation, then requests `wa001` once. Without a
+positive continuation, it still closes and requests the cue. A Chat event
+delivered while settings are open requests `wa004` without closing or
+invoking anything, but the host keeps the visible button disabled in that state.
 The host's MelonCutting panel is a dividend preview, not a retail action.
 Retail checks `HockShop_Gut` (SCS global 49) on shop activation and pays
 automatically when the check yields a positive dividend.

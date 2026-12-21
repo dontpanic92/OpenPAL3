@@ -876,6 +876,11 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     }
     let art = vfs.read_to_end("/basedata/basedata/SubGame/HockShop/Control/rawbtn0.tga").unwrap();
     image::load_from_memory_with_format(&art, image::ImageFormat::Tga).unwrap();
+    for cue in ["wa001", "wa004"] {
+        let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
+        assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()), "{cue}");
+        assert_eq!(wav.get(8..12), Some(b"WAVE".as_slice()), "{cue}");
+    }
 
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);

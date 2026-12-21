@@ -83,6 +83,25 @@ mod native_feedback_tests {
     use super::*;
 
     #[test]
+    fn hockshop_chat_closes_and_dispatches_before_sound_without_changing_operand_admission() {
+        use HockShopChatEvent::{Close, Invoke, Sound};
+
+        for (operating, settings_open, operand, expected) in [
+            (true, false, Some((7, 47)), &[Close, Invoke(47), Sound("wa001")][..]),
+            (true, false, Some((7, 0)), &[Close, Sound("wa001")][..]),
+            (true, false, Some((7, -1)), &[Close, Sound("wa001")][..]),
+            (true, false, Some((2, 47)), &[Close, Sound("wa001")][..]),
+            (true, false, None, &[Close, Sound("wa001")][..]),
+            (true, true, Some((7, 47)), &[Sound("wa004")][..]),
+            (false, false, Some((7, 47)), &[][..]),
+        ] {
+            let mut events = Vec::new();
+            dispatch_hockshop_chat(operating, settings_open, operand, |event| events.push(event));
+            assert_eq!(events, expected);
+        }
+    }
+
+    #[test]
     fn scripted_notice_restarts_four_second_timer_and_expires_at_the_native_boundary() {
         let mut notice = None;
         replace_notice(&mut notice, "first".into());
@@ -141,6 +160,33 @@ fn advance_notice(notice: &mut Option<(String, f32)>, delta: f32) {
             *notice = None;
         }
     }
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum HockShopChatEvent {
+    Close,
+    Invoke(u32),
+    Sound(&'static str),
+}
+
+fn dispatch_hockshop_chat(
+    operating: bool,
+    settings_open: bool,
+    operand: Option<(i32, i32)>,
+    mut emit: impl FnMut(HockShopChatEvent),
+) {
+    if !operating {
+        return;
+    }
+    if settings_open {
+        emit(HockShopChatEvent::Sound("wa004"));
+        return;
+    }
+    emit(HockShopChatEvent::Close);
+    if let Some((7, proc)) = operand.filter(|&(_, proc)| proc > 0) {
+        emit(HockShopChatEvent::Invoke(proc as u32));
+    }
+    emit(HockShopChatEvent::Sound("wa001"));
 }
 
 pub struct SceState {
@@ -712,12 +758,21 @@ impl SceState {
             _ => {}
         }
     }
-    pub(crate) fn finish_hockshop_chat(&mut self) -> Option<u32> {
-        // Retail 0x51fb46 blocks Chat while the inline DealIn toggle is on.
-        if !self.hockshop_operating() || self.hockshop_dealin { return None; }
-        let proc = self.assistant_operand.filter(|&(mode, proc)| mode == 7 && proc > 0).map(|(_, proc)| proc as u32);
-        self.set_hockshop(false);
-        proc
+    pub(crate) fn finish_hockshop_chat(&mut self) {
+        dispatch_hockshop_chat(
+            self.hockshop_operating(),
+            self.hockshop_dealin,
+            self.assistant_operand,
+            |event| match event {
+                HockShopChatEvent::Close => self.set_hockshop(false),
+                HockShopChatEvent::Invoke(proc) => self.call_proc(proc),
+                HockShopChatEvent::Sound(sound) => {
+                    if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+                        log::warn!("Cannot play HockShop Chat sound {sound}: {error}");
+                    }
+                }
+            },
+        );
     }
     pub(crate) fn enter_hockshop_melon(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
