@@ -360,6 +360,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 &scene.camera(),
                 scene.camera_distance_opt_enabled(),
                 None,
+                None,
             );
             scratch
                 .visible_for_prepare

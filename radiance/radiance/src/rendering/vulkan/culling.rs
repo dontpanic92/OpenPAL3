@@ -15,7 +15,7 @@ use crate::{
     components::billboard::{BillboardComponent, TreeWind},
     math::{BoundingSphere, Mat44, Vec3},
     rendering::{BlendMode, DepthMode, RenderObject, ShaderProgram},
-    scene::{Camera, Frustum},
+    scene::{BspView, BspVisibility, Camera, Frustum},
 };
 
 type CasterCandidate = (
@@ -196,6 +196,7 @@ impl FrameScratch {
         camera: &Camera,
         camera_distance_opt_enabled: bool,
         shadow_sun: Option<Vec3>,
+        bsp_visibility: Option<&BspVisibility>,
     ) {
         self.clear_scene();
         let shadow_basis = shadow_sun.map(light_basis);
@@ -210,6 +211,7 @@ impl FrameScratch {
         ];
         let mut nearest_water_dist_sq = f32::INFINITY;
         let frustum = camera.frustum();
+        let bsp_view = bsp_visibility.map(|tree| BspView::new(tree, camera, &frustum));
 
         let mut culled_count: u64 = 0;
         let mut total_count: u64 = 0;
@@ -294,6 +296,7 @@ impl FrameScratch {
                 };
                 let visible = if let Some(sphere) = atomic_sphere {
                     atomic_sphere_visible(sphere, &frustum)
+                        && bsp_view.as_ref().is_none_or(|view| view.admits(sphere))
                 } else {
                     world_aabb
                         .is_none_or(|(wmin, wmax)| crate::math::aabb_visible(wmin, wmax, &frustum))

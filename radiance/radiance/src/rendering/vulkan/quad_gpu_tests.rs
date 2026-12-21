@@ -1992,7 +1992,7 @@ fn check_pal3_geometry(
 
             let mut scratch = super::super::culling::FrameScratch::new();
             let sun = Vec3::new(1., 1., 0.);
-            scratch.bucketize_visible(&[sprite], &camera, true, Some(sun));
+            scratch.bucketize_visible(&[sprite], &camera, true, Some(sun), None);
             let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
                 panic!("visible flame did not reach draw preparation");
             };
@@ -2677,7 +2677,7 @@ fn check_grass(
         entity.set_rendering_component(Some(Rc::new(component)));
         let sun = Vec3::new(1.0, 0.0, 0.0);
         let mut scratch = super::super::culling::FrameScratch::new();
-        scratch.bucketize_visible(&[entity], &camera, true, Some(sun));
+        scratch.bucketize_visible(&[entity], &camera, true, Some(sun), None);
         assert!(scratch.visible_for_prepare.is_empty());
         let (_, _, volumes) = super::super::culling::compute_cascades(&camera, sun).unwrap();
         scratch.cull_shadow_casters(&volumes);
@@ -3008,7 +3008,7 @@ fn check_vertex_lighting(
         let (other, _) = entity(ShaderProgram::TexturedNoLight, behind_main, 0.0);
         let (water, _) = entity(ShaderProgram::Pal5Water, Vec3::new(0.0, 0.0, -6.0), 3.0);
         let mut frame = FrameScratch::new();
-        frame.bucketize_visible(&[npc, other, water], &camera, None);
+        frame.bucketize_visible(&[npc, other, water], &camera, true, None, None);
         assert_eq!(
             frame.transparent_ordered.len(),
             1,
@@ -4210,7 +4210,10 @@ fn check_actor_alpha(
     }
     entity.set_rendering_component(Some(Rc::new(component)));
     if color_override && blend == BlendMode::AlphaTest {
-        use crate::{math::Transform, scene::Camera};
+        use crate::{
+            math::Transform,
+            scene::{BspVisibility, Camera},
+        };
 
         let mut camera = Camera::new();
         camera.set_orthographic(2.0);
@@ -4221,7 +4224,7 @@ fn check_actor_alpha(
             .set_position(&Vec3::new(0., 0., -2.));
         entity.update_world_transform(&Transform::new());
         let mut scratch = super::super::culling::FrameScratch::new();
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
         assert_eq!(scratch.cutout.len(), 1);
         assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
         assert_eq!(scratch.transparent_ordered.len(), 1);
@@ -4234,7 +4237,7 @@ fn check_actor_alpha(
         for index in 0..2 {
             component.set_distance_sorted_transparent_order(index, (0, 0), sphere);
         }
-        scratch.bucketize_visible(&[entity.clone()], &camera, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
         assert!(scratch.cutout.is_empty());
         assert!(scratch.transparent_ordered.is_empty());
 
@@ -4243,8 +4246,40 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-4., 0., -2.));
         entity.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&[entity.clone()], &camera, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
         assert_eq!(scratch.transparent_ordered.len(), 2);
+
+        let bsp = BspVisibility::Split {
+            axis: 0,
+            left_max: 0.,
+            right_min: 0.,
+            left: Box::new(BspVisibility::Leaf {
+                min: [-3., -2., -4.],
+                max: [0., 2., -1.],
+            }),
+            right: Box::new(BspVisibility::Leaf {
+                min: [0., -2., -4.],
+                max: [3., 2., -1.],
+            }),
+        };
+        camera.set_aspect(1.);
+        camera.transform_mut().set_position(&Vec3::new(-1., 0., 0.));
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(-3., 0., -2.));
+        entity.update_world_transform(&Transform::new());
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
+        assert_eq!(scratch.transparent_ordered.len(), 2);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp));
+        assert!(scratch.transparent_ordered.is_empty());
+
+        camera
+            .transform_mut()
+            .set_position(&Vec3::new(-0.75, 0., 0.));
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp));
+        assert_eq!(scratch.transparent_ordered.len(), 2);
+
         component.set_transparent_order(0, (0, 0));
         component.clear_transparent_order(1);
         entity

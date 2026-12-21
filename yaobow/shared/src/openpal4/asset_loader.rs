@@ -38,7 +38,7 @@ use crate::{
     loaders::{
         Pal4TextureResolver, TextureResolver,
         anm::{load_amf, load_anm, load_anm_action},
-        bsp::{create_entity_from_bsp_model, create_entity_from_bsp_model_with_sector},
+        bsp::{create_entity_from_bsp_model, create_entity_from_bsp_world, load_bsp_model},
         dff::{
             DffLoaderConfig, create_entity_from_dff_model,
             create_pal4_actor_entity_from_dff_chunks, create_pal4_object_entity_from_dff_chunks,
@@ -937,7 +937,7 @@ impl AssetLoader {
             Some([ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]);
 
         let scene = CoreScene::create();
-        let entity = create_entity_from_bsp_model_with_sector(
+        let entity = load_bsp_model(
             &self.component_factory,
             &self.vfs,
             path,
@@ -956,6 +956,7 @@ impl AssetLoader {
                 fog_exempt: false,
                 foliage_resolver: None,
             },
+            Some(scene.inner::<CoreScene>()),
             |sector| {
                 if let Some(collision) = camera_collision
                     && let Err(error) = collision.add_bsp(sector)
@@ -1053,7 +1054,8 @@ impl AssetLoader {
             Some([ltmap.tint[0], ltmap.tint[1], ltmap.tint[2], ltmap.intensity]);
 
         let scene = CoreScene::create();
-        let entity = create_entity_from_bsp_model(
+        let entity = create_entity_from_bsp_world(
+            scene.inner::<CoreScene>(),
             &self.component_factory,
             &self.vfs,
             bsp_path,

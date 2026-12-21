@@ -2,7 +2,7 @@ use crosscom::ComRc;
 use uuid::Uuid;
 
 use super::{
-    Camera,
+    BspVisibility, Camera,
     entity::IEntityExt,
     mutation::{ComponentBag, MutationQueue},
 };
@@ -27,6 +27,7 @@ pub struct CoreScene {
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
     camera_distance_opt_enabled: Cell<bool>,
+    bsp_visibility: RefCell<Option<BspVisibility>>,
     lighting: RefCell<crate::scene::SceneLighting>,
     water_time: Cell<Option<f32>>,
     anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
@@ -45,6 +46,7 @@ impl CoreScene {
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
             camera_distance_opt_enabled: Cell::new(true),
+            bsp_visibility: RefCell::new(None),
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
             water_time: Cell::new(None),
             anchored_light: RefCell::new(None),
@@ -64,6 +66,14 @@ impl CoreScene {
 
     pub fn set_water_time(&self, seconds: f32) {
         self.water_time.set(Some(seconds));
+    }
+
+    pub fn set_bsp_visibility(&self, tree: BspVisibility) {
+        self.bsp_visibility.replace(Some(tree));
+    }
+
+    pub(crate) fn bsp_visibility(&self) -> Ref<'_, Option<BspVisibility>> {
+        self.bsp_visibility.borrow()
     }
 
     /// Pause/resume per-frame entity updates for this scene. While

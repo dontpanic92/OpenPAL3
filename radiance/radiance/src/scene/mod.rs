@@ -1,3 +1,4 @@
+mod bsp_visibility;
 mod camera;
 mod entity;
 mod light;
@@ -6,6 +7,8 @@ mod scene;
 mod scene_camera_control;
 mod scene_manager;
 
+pub(crate) use bsp_visibility::BspView;
+pub use bsp_visibility::BspVisibility;
 pub use camera::{Camera, Frustum, Viewport};
 pub use entity::{CoreEntity, IEntityExt};
 pub use light::{

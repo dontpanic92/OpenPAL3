@@ -13774,8 +13774,10 @@ for both. Yaobow now decodes that axis from the payload rather than
 mistaking the preceding `STRUCT` chunk tag for it. All 13 extracted
 BSP files use the overlap flag. Of their 363 plane nodes, 170 supply
 thresholds distinct from the split; `Q01/Q01` alone has 84 leaves.
-The loader still flattens those leaves into render geometry, so this
-decoding fix alone does not reproduce camera traversal or tie order.
+The loader still flattens the static render meshes. For the main PAL4
+field and combat BSPs it also keeps a separate lightweight split tree
+for deferred Clump admission. This leaves ordinary geometry culling
+and tie ordering unchanged.
 
 The camera tests the loose sector box at leaf `+0x48`, not the bounds
 stored in the atomic-sector stream. At world load (`0x006b7e81`),
@@ -13785,8 +13787,14 @@ the left child, and the minimum with the right threshold for the
 right child. These are replacements, not clamps against the parent.
 Both original dumps produced the same expected box bytes for all 376
 leaves reconstructed from the 13 shipped BSP trees. In 375 leaves
-the derived box differed from the stored geometry box; retaining only
-the geometry bounds cannot reproduce native sector visibility.
+the derived box differed from the stored geometry box. Vulkan now
+requires an admitted Clump sphere to intersect at least one leaf
+visited by the current camera, with native strict overlap at splits
+and inclusive frustum planes. This computes membership from the
+current sphere rather than simulating frame-sync tie lists. A GPU
+fixture admits both material draws of a frustum-tangent sphere without
+a BSP, rejects both when its only tied sector is not visited, then
+admits both as the camera moves into the sector's range.
 
 Three stock atomics have multiple vertex-bearing morph targets. Their
 geometry extension `0x105` is a RenderWare morph track: native reader

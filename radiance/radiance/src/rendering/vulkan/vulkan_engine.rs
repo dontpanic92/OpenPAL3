@@ -11,7 +11,7 @@ use super::{
 };
 use crate::comdef::{IEntity, IScene, ISceneExt};
 use crate::math::{Mat44, Vec3};
-use crate::scene::{Camera, CoreScene, SceneLightShading, Viewport};
+use crate::scene::{BspVisibility, Camera, CoreScene, SceneLightShading, Viewport};
 use crate::{
     imgui::{ImguiContext, ImguiFrame},
     rendering::{ComponentFactory, RenderingEngine, Window},
@@ -223,6 +223,9 @@ impl RenderingEngine for VulkanRenderingEngine {
         let pal5_shadowed_world_fog = scene
             .as_ref()
             .and_then(|s| s.lighting().pal5_shadowed_world_fog);
+        let bsp_visibility = scene
+            .as_ref()
+            .map(|s| s.inner::<CoreScene>().bsp_visibility());
         crate::perf::gauge("vulkan.render.visible_entities", entities.len() as u64);
 
         crate::perf::gauge(
@@ -241,6 +244,7 @@ impl RenderingEngine for VulkanRenderingEngine {
                 water_time,
                 pal5_static_gloss_lift,
                 pal5_shadowed_world_fog,
+                bsp_visibility.as_ref().and_then(|tree| tree.as_ref()),
                 viewport,
                 ui_frame,
             )
@@ -405,6 +409,7 @@ impl VulkanRenderingEngine {
             &scene.camera(),
             scene.camera_distance_opt_enabled(),
             None,
+            scene.inner::<CoreScene>().bsp_visibility().as_ref(),
         );
         let (
             ambient,
@@ -888,6 +893,7 @@ impl VulkanRenderingEngine {
         water_time: Option<f32>,
         pal5_static_gloss_lift: Option<[f32; 3]>,
         pal5_shadowed_world_fog: Option<crate::scene::Fog>,
+        bsp_visibility: Option<&BspVisibility>,
         viewport: Viewport,
         ui_frame: ImguiFrame,
     ) -> Result<(), Box<dyn Error>> {
@@ -922,8 +928,9 @@ impl VulkanRenderingEngine {
         // UBOs so off-screen geometry skips matrix uploads and material/object
         // bookkeeping entirely.
         if let Some(cam) = camera {
-            self.scratch
-                .bucketize_visible(&entities, cam, camera_distance_opt_enabled, shadow_sun);
+            self.scratch.bucketize_visible(
+                &entities, cam, camera_distance_opt_enabled, shadow_sun, bsp_visibility,
+            );
         } else {
             self.scratch.clear_scene();
         }
