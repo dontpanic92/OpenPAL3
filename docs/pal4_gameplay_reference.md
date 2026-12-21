@@ -13669,8 +13669,17 @@ Executing the drain in both dumps, with render callbacks intercepted,
 submitted squared distances 25, 9, then 4 and emptied the queue.
 Yaobow keeps loaded Clumps and their copies in that pass, using their
 DFF sphere centers and registration as a deterministic tie breaker.
-This models the order within the EFT pass, not RenderWare's world
-visibility or equal-distance order for larger queues. Live mixed
+The native drain (`0x0065f3c0`) uses insertion sort through 16 entries
+and partitions larger queues before finishing with insertion sort.
+In both dumps, executing the sort and drain with draw callbacks replaced
+preserved enqueue order for 16 tied entries and reversed the all-tied
+input for 17, 20, and 32 entries. Mixed distances do not reduce to
+reversed ties: on a 17-entry input cycling through distances squared
+`4, 5, 6`, the farthest group submitted entries `15, 3, 12, 6, 9`
+(one-based enqueue order). Yaobow retains its deterministic tie breaker:
+the native permutation depends on the entire queue, which is populated
+by the original world visibility traversal. The instruction probes do
+not identify that enqueue order for a shipped scene. Live mixed
 field/battle ordering remains unverified.
 
 Nested models and quads participate in the same global lists.
