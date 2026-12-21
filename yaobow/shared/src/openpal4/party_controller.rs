@@ -252,6 +252,9 @@ impl IComponentImpl for Pal4PartyController {
                     };
                     anim.inner::<super::actor::Pal4ActorAnimationController>()
                         .play_action(name, super::actor::Pal4ActorAnimationConfig::OneTime);
+                    if matches!(leap, LeapStep::Takeoff) {
+                        game.reset_field_animation_rate(leader);
+                    }
                 }
                 LeapStep::Airborne(to) | LeapStep::Fall(to) => position = to,
                 LeapStep::Hold | LeapStep::Walk => {}
@@ -318,15 +321,15 @@ impl IComponentImpl for Pal4PartyController {
             log::warn!("Invalid PAL4 field locomotion mode {mode}");
             return;
         };
-        let (mode_speed, move_animation) = if slowed {
-            (OBSTACLE_SLOW_SPEED, ANIM_WALK)
+        let (mode_speed, gait) = if slowed {
+            (OBSTACLE_SLOW_SPEED, FieldLocomotion::Walk)
         } else {
-            let animation = if locomotion == FieldLocomotion::Walk {
-                ANIM_WALK
-            } else {
-                ANIM_RUN
-            };
-            (locomotion.player_speed(), animation)
+            (locomotion.player_speed(), locomotion)
+        };
+        let move_animation = if gait == FieldLocomotion::Walk {
+            ANIM_WALK
+        } else {
+            ANIM_RUN
         };
         let speed = mode_speed * forward_gate;
         let moving = speed > MOVE_EPSILON;
@@ -334,8 +337,11 @@ impl IComponentImpl for Pal4PartyController {
         // Equal retail clock samples still run the selected walk action.
         let selected_zero_delta = has_input && dt == 0.;
         let selected_stride = moving || selected_zero_delta;
-        if selected_stride && anim.current_id() != move_animation {
-            anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
+        if selected_stride {
+            game.set_field_gait_rate(leader, gait);
+            if anim.current_id() != move_animation {
+                anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
+            }
         }
         let resolved = game.resolve_walk_step(
             leader,
@@ -391,9 +397,10 @@ impl WalkInput {
 impl IPal4ActorControllerImpl for Pal4PartyController {
     fn lock_control(&self, lock: bool) {
         self.locked.set(lock);
+        let leader = self.leader();
         if lock {
             self.facing_seeded.set(false);
-            if let Some(leader) = self.leader()
+            if let Some(leader) = leader
                 && let Some(anim) = self.animation(leader)
             {
                 if !self.game.inner::<Pal4GameContext>().leap_in_flight(leader)
@@ -402,6 +409,11 @@ impl IPal4ActorControllerImpl for Pal4PartyController {
                     anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
                 }
             }
+        }
+        if let Some(leader) = leader {
+            self.game
+                .inner::<Pal4GameContext>()
+                .reset_field_animation_rate(leader);
         }
     }
 }
@@ -889,6 +901,118 @@ mod tests {
                 if accepted { height } else { 0. }
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires original actor 101; set PAL4_ASSET_ROOT"]
+    fn stock_field_animation_rate_tracks_the_actor_clock_and_handoffs() {
+        use super::super::{object_blend::tests::eft_fixture_loader, session::Pal4Session};
+        use radiance::{comdef::IArmatureComponent, components::mesh::armature::ArmatureComponent};
+
+        let actors_path = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata")
+            .join("PALActor");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actors_path)),
+        );
+        let scene = CoreScene::create();
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(Input),
+        ))));
+        let (_, _, mut entities, game) = setup_with_input(scene.clone(), 0., input.clone());
+        let host = game.inner::<Pal4GameContext>();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        host.set_session(Rc::downgrade(&session));
+        let cycle = || session.borrow().cycle_field_locomotion();
+
+        let player = loader.load_actor("leader", "101", Some("C01")).unwrap();
+        let anim = actor_animation_controller(&player).unwrap();
+        let armature = player.get_component(IArmatureComponent::uuid()).unwrap();
+        let clock = armature.inner::<ArmatureComponent>();
+        host.bind_field_animation(0, &player);
+        entities[0] = player.clone();
+        let controller = Pal4PartyController::create(
+            game.clone(),
+            InputService::create(input.clone()),
+            Rc::new(RefCell::new(entities)),
+            None,
+            wrap_scene_camera(scene.clone()),
+            None,
+        );
+        let party = CoreEntity::create("party".into(), true);
+        party.attach(player);
+        party.add_component(
+            IPal4ActorController::uuid(),
+            controller.query_interface::<IComponent>().unwrap(),
+        );
+        scene.add_entity(party);
+        scene.load();
+        controller.lock_control(false);
+
+        let assert_tick = |expected: f32| {
+            let actual = clock.animation_tick();
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        };
+        input.borrow().press_down(Key::W);
+        scene.update(0.05);
+        assert_eq!(anim.current_id(), ANIM_RUN);
+        assert_tick(0.);
+        cycle(); // Fast
+        scene.update(0.05);
+        assert_tick(0.05);
+        scene.update(0.05);
+        assert_tick(0.12);
+        cycle();
+        cycle(); // Run, without an intervening actor tick in Walk
+        scene.update(0.05);
+        assert_tick(0.19);
+        scene.update(0.05);
+        assert_tick(0.24);
+
+        cycle(); // Fast, writes 1.4
+        scene.update(0.05);
+        host.foot_visuals.borrow_mut().set_control_mode(1);
+        cycle(); // Walk in the alternate handler: keeps 1.4 across clip changes
+        scene.update(0.05);
+        assert_eq!(anim.current_id(), ANIM_WALK);
+        assert_tick(0.);
+        scene.update(0.05);
+        assert_tick(0.07);
+        input.borrow().release(Key::W);
+        scene.update(0.05);
+        assert_eq!(anim.current_id(), ANIM_IDLE);
+        scene.update(0.05);
+        assert_tick(0.07);
+
+        let real_anim = anim.inner::<super::super::actor::Pal4ActorAnimationController>();
+        real_anim.play_script_action("C02", 0).unwrap();
+        clock.on_updating(0.05);
+        assert_tick(0.07);
+        controller.lock_control(true); // Resets even though the configured mode is Walk.
+        real_anim.play_script_action("C02", 0).unwrap();
+        clock.on_updating(0.05);
+        assert_tick(0.05);
+
+        host.foot_visuals.borrow_mut().set_control_mode(0);
+        host.set_field_gait_rate(0, FieldLocomotion::Fast);
+        controller.lock_control(false);
+        clock.on_updating(0.05);
+        assert_tick(0.1);
+
+        cycle();
+        cycle(); // Fast
+        host.leaps[0].borrow_mut().override_enabled = true;
+        input.borrow().press_down(Key::W);
+        input.borrow().press_down(Key::Space);
+        scene.update(0.05);
+        assert!(!host.leap_in_flight(0));
+        input.borrow().release(Key::Space);
+        scene.update(0.05);
+        assert!(host.leap_in_flight(0));
+        assert_tick(0.);
+        scene.update(0.05);
+        assert_tick(0.05);
     }
 
     #[test]

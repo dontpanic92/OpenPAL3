@@ -131,6 +131,10 @@ impl FieldFootVisuals {
         self.interior_mode = mode == 1;
     }
 
+    pub(super) fn exterior_control(&self) -> bool {
+        !self.interior_mode
+    }
+
     pub(super) fn set_controller_mode_zero(&mut self, mode_zero: bool) {
         self.controller_mode_zero = mode_zero;
     }
@@ -140,7 +144,7 @@ impl FieldFootVisuals {
     }
 
     fn queue(&mut self, actor: usize, effect: &'static str) {
-        if self.interior_mode || self.controller_mode_zero {
+        if !self.exterior_control() || self.controller_mode_zero {
             return;
         }
         let Some(path) = &self.hooks[actor] else {

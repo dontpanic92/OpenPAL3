@@ -5310,8 +5310,38 @@ on the next tick (`0x006682b1`). A fresh clip starts at zero without
 resetting the rate. The interior gait tail and ordinary idle selection
 (`0x0042493f`–`0x004249ab`) do not write the rate: both can inherit 1.4.
 The controller reset at `0x00427260` explicitly writes 1.0. OpenPAL4
-still lacks the retail field-rate updates; controller handoffs must be
-accounted for before extending the rate beyond gait selection.
+binds the rate to each logical field actor and uses the existing skeletal
+clock for both pose and animation events. It does not change stride speed
+or restart an already-selected clip to apply a new rate.
+
+The composed ownership path in both dumps:
+
+- The field dispatcher at `0x00424ab0` leaves the rate alone if no new
+  action takes ownership or an existing owner is still active. If an
+  auxiliary controller takes ownership, it calls ordinary-controller
+  virtual `+0x10` (`0x00424b2c`/`0x00424b7c`) before recording the new
+  owner at `+0x2dc`. For leap, accepted release starts `C06_1` inside
+  `0x004223f0` before that reset. Preview alone does not take ownership.
+  The landing path selects `C06_2` without another rate write in the
+  disassembly; the replay ends at takeoff.
+- `giPlayerLock` and `giPlayerUnLock` both call `0x004236b0`, which invokes
+  the unconditional ordinary-controller reset through `0x004235f7`
+  before either branch's remaining work. This common reset also applies
+  outside Fast. In contrast, a direct `giPlayerDoAction`
+  (`0x005df380`) starts the requested clip without an implicit lock or
+  rate change; an inherited 1.4 survives the script clip change.
+- Leader assignment resets the incoming actor through the same virtual at
+  `0x00423a60`. The separate outgoing write at `0x004238e3` is conditional
+  on the configured Fast mode, not the current effective gait. Ordinary
+  costume reload keeps the native animation object (`0x00441f82`,
+  `0x00442083`); the costume caller only rebinds and resets the current
+  leader (`0x005d5893`–`0x005d58bc`). OpenPAL4 binds a replacement model to
+  its logical actor's rate and likewise resets the reloaded leader.
+
+The handoff replay supplied loaded animation entries, a pose sink,
+prepared leap input/support responses, and unrelated UI and script-task
+allocation endpoints. It exercised the real controller dispatch,
+takeoff, clip start, and rate setters, not the game's renderer.
 
 The first list registers `*_intri.dff` atomics
 (`0x00518ac5`–`0x00518b20`); no such members

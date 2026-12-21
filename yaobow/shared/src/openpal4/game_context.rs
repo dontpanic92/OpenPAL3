@@ -9,8 +9,9 @@ use std::{
 };
 
 use crosscom::ComRc;
-use radiance::comdef::{IEntity, IEntityExt, IScene};
+use radiance::comdef::{IArmatureComponent, IEntity, IEntityExt, IScene};
 use radiance::components::collision::CollisionWorldComponent;
+use radiance::components::mesh::armature::ArmatureComponent;
 use radiance::math::Vec3;
 use radiance::scene::ISceneExt;
 use radiance::utils::ray_casting::RayCaster;
@@ -21,6 +22,7 @@ use super::floor_audio::{FieldFootVisuals, FloorSurface};
 use super::platforms::{
     PlatformRide, floating_floor_hit, ground_handoff_exceeds_limit, ground_hit,
 };
+use super::session::FieldLocomotion;
 
 const MOVEMENT_PROBE_RADIUS: f32 = 18.;
 
@@ -30,6 +32,7 @@ pub struct Pal4GameContext {
     scene: ComRc<IScene>,
     player_diameters: Cell<[f32; 4]>,
     player_local_centers: Cell<[Option<Vec3>; 4]>,
+    player_animation_rates: [Rc<Cell<f32>>; 4],
     platform_rider: Rc<RefCell<Option<PlatformRide>>>,
     movement_evfs: RefCell<Vec<MovementEvf>>,
     pending_events: RefCell<Vec<String>>,
@@ -77,6 +80,7 @@ impl Pal4GameContext {
             scene,
             player_diameters: Cell::new([0.; 4]),
             player_local_centers: Cell::new([None; 4]),
+            player_animation_rates: std::array::from_fn(|_| Rc::new(Cell::new(1.))),
             platform_rider: Rc::new(RefCell::new(None)),
             movement_evfs: RefCell::new(Vec::new()),
             pending_events: RefCell::default(),
@@ -115,6 +119,31 @@ impl Pal4GameContext {
 
     pub(super) fn set_field_tick_delta(&self, advance: bool, dt: f32) {
         self.field_tick_delta.set(Some((advance, dt)));
+    }
+
+    pub(super) fn bind_field_animation(&self, slot: usize, player: &ComRc<IEntity>) {
+        let armature = player
+            .get_component(IArmatureComponent::uuid())
+            .expect("field player must carry an armature");
+        armature
+            .inner::<ArmatureComponent>()
+            .bind_playback_rate(self.player_animation_rates[slot].clone());
+    }
+
+    pub(super) fn set_field_gait_rate(&self, slot: usize, gait: FieldLocomotion) {
+        if self.foot_visuals.borrow().exterior_control() {
+            self.player_animation_rates[slot].set(if gait == FieldLocomotion::Fast {
+                1.4
+            } else {
+                1.
+            });
+        }
+    }
+
+    pub(super) fn reset_field_animation_rate(&self, slot: usize) {
+        if let Some(rate) = self.player_animation_rates.get(slot) {
+            rate.set(1.);
+        }
     }
 
     pub(super) fn field_tick_delta(&self, fallback: f32) -> f32 {
@@ -555,7 +584,19 @@ impl Pal4GameContext {
     /// `Pal4VmContext::set_leader`. Script reads via
     /// `IPal4GameContext::current_leader()`.
     pub fn set_current_leader(&self, leader: usize) {
-        self.current_leader.set(leader);
+        let outgoing = self.current_leader.replace(leader);
+        let Some(incoming_rate) = self.player_animation_rates.get(leader) else {
+            return;
+        };
+        let fast_configured =
+            self.session.borrow().upgrade().is_some_and(|session| {
+                session.borrow().field_locomotion() == FieldLocomotion::Fast
+            });
+        // The outgoing Fast-only cleanup is separate from the incoming controller reset.
+        if fast_configured {
+            self.reset_field_animation_rate(outgoing);
+        }
+        incoming_rate.set(1.);
     }
 
     pub(crate) fn leader_index(&self) -> Rc<Cell<usize>> {
@@ -789,6 +830,26 @@ mod tests {
     use crate::openpal4::session::Pal4Session;
     use radiance::scene::CoreScene;
     use std::rc::Rc;
+
+    #[test]
+    fn field_animation_leader_handoff_resets_incoming_and_only_fast_outgoing() {
+        let context = Pal4GameContext::create(CoreScene::create());
+        let host = context.inner::<Pal4GameContext>();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        host.set_session(Rc::downgrade(&session));
+        host.set_field_gait_rate(0, FieldLocomotion::Fast);
+        host.set_field_gait_rate(1, FieldLocomotion::Fast);
+
+        host.set_current_leader(1);
+        assert_eq!(host.player_animation_rates[0].get(), 1.4);
+        assert_eq!(host.player_animation_rates[1].get(), 1.);
+
+        session.borrow().cycle_field_locomotion();
+        host.set_field_gait_rate(1, FieldLocomotion::Fast);
+        host.set_current_leader(0);
+        assert_eq!(host.player_animation_rates[1].get(), 1.);
+        assert_eq!(host.player_animation_rates[0].get(), 1.);
+    }
 
     fn static_wall(y_min: f32, y_max: f32) -> RayCaster {
         let mut walls = RayCaster::new();

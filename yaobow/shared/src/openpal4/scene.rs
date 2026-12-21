@@ -1293,7 +1293,7 @@ impl Pal4SceneLoader {
             let input_service = InputService::create(self.input.clone());
             let camera_ctrl = wrap_scene_camera(scene.clone());
             for (slot, player) in players.borrow().iter().enumerate() {
-                bind_player_footsteps(game, slot, player);
+                bind_field_player(game, slot, player);
             }
             let leap_marker = self.asset_loader.load_object(
                 "PAL4LeapPreview",
@@ -1983,7 +1983,8 @@ fn actor_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
     format!("actor-bottom:{:p}", actor.ptr_value())
 }
 
-fn bind_player_footsteps(game: &Pal4GameContext, slot: usize, player: &ComRc<IEntity>) {
+fn bind_field_player(game: &Pal4GameContext, slot: usize, player: &ComRc<IEntity>) {
+    game.bind_field_animation(slot, player);
     game.foot_visuals.borrow_mut().bind_actor(slot, player);
     actor_animation_controller(player)
         .expect("player must carry an IPal4ActorAnimationController component")
@@ -2750,7 +2751,10 @@ impl Pal4Scene {
             let game = game.inner::<Pal4GameContext>();
             game.set_player_diameters(self.player_interaction_diameters);
             if self.actor_controller.is_some() {
-                bind_player_footsteps(game, slot, &incoming);
+                if game.leader_index().get() == slot {
+                    game.reset_field_animation_rate(slot);
+                }
+                bind_field_player(game, slot, &incoming);
             }
         }
         self.players.borrow_mut()[slot] = incoming;
