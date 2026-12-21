@@ -2906,8 +2906,9 @@ impl EftCombatPlayer {
             scene
                 .inner::<CoreScene>()
                 .track_deferred_frame_group(models.into_iter());
+            // The outer group queues its frame before binding any detached copies.
+            prepare_bound_rump_clumps(&effect, &runtimes);
         }
-        prepare_rump_clumps(&effect, &runtimes);
         Some(ActiveEftInstance {
             tag,
             action: None,
@@ -3831,6 +3832,13 @@ fn prepare_playback(
         sample_position_targets(&inst.effect, &mut inst.task_clocks, random);
     }
     prepare_rump_clumps(&inst.effect, &inst.objects);
+}
+
+fn prepare_bound_rump_clumps(effect: &EftEffect, objects: &[EftObjectRuntime]) {
+    for sub in objects.iter().filter_map(|obj| obj.sub_instance.as_deref()) {
+        prepare_bound_rump_clumps(&sub.effect, &sub.objects);
+    }
+    prepare_rump_clumps(effect, objects);
 }
 
 fn prepare_rump_clumps(effect: &EftEffect, objects: &[EftObjectRuntime]) {
@@ -22122,6 +22130,39 @@ mod tests {
             None
         }
 
+        fn copy_serials(objects: &[EftObjectRuntime], serials: &mut Vec<u64>) {
+            for obj in objects {
+                serials.extend(obj.rump.clumps.iter().map(|copy| {
+                    copy.entity
+                        .inner::<CoreEntity>()
+                        .deferred_frame_sync_serial()
+                        .unwrap()
+                }));
+                if let Some(sub) = obj.sub_instance.as_deref() {
+                    copy_serials(&sub.objects, serials);
+                }
+            }
+        }
+
+        let assert_drain = |inst: &ActiveEftInstance, scene: &ComRc<IScene>| {
+            scene.inner::<CoreScene>().sync_deferred_frames();
+            let mut sources = Vec::new();
+            collect_deferred_clump_frames(&inst.objects, &mut sources);
+            assert_eq!(sources.len(), 3);
+            let serial = |entity: &ComRc<IEntity>| {
+                entity
+                    .inner::<CoreEntity>()
+                    .deferred_frame_sync_serial()
+                    .unwrap()
+            };
+            let group = serial(sources[0]);
+            assert!(sources.iter().all(|model| serial(model) == group));
+            let mut copies = Vec::new();
+            copy_serials(&inst.objects, &mut copies);
+            assert!(!copies.is_empty());
+            assert!(copies.into_iter().all(|copy| copy < group));
+        };
+
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
         let loader = eft_fixture_loader(
@@ -22137,6 +22178,7 @@ mod tests {
         let colors = [[20, 40, 80, 40], [200, 150, 100, 254]];
         for (tag, color) in ["first", "second"].into_iter().zip(colors) {
             play(&mut player, tag, &scene);
+            assert_drain(player.active.last().unwrap(), &scene);
             let clump = ice_clump(player.active.last_mut().unwrap()).unwrap();
             assert!(clump.entity.is_some());
             assert_eq!(clump.cur_color, clump.base_color);
@@ -22150,6 +22192,7 @@ mod tests {
         let mut next_player = EftCombatPlayer::new();
         for (tag, color) in ["first", "second"].into_iter().zip(colors) {
             play(&mut next_player, tag, &next_scene);
+            assert_drain(next_player.active.last().unwrap(), &next_scene);
             let clump = ice_clump(next_player.active.last_mut().unwrap()).unwrap();
             assert_eq!(
                 mesh_tint(clump.entity.as_ref().unwrap()),

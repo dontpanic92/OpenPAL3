@@ -13749,6 +13749,21 @@ before the first capture and after pool reuse. Capture still replaces
 the frame with the source's world pose; Finish clears visibility and
 binding.
 
+On cold group construction, `0x006294e5..0x006294f2` installs and
+rebuilds the outer frame before the object and task loops. A two-branch
+fixture based on `H_TM06.2` ran this block and the native attach and
+drain helpers in both dumps. With the outer write pending, detached
+copy roots drained before the common source root, in reverse
+first-write order; the source Clumps drained in reverse branch and
+attachment order. Reattaching the first branch's child under its own
+wrapper via the automatic replay block did not change the order of the
+two wrappers' callbacks. The fixture substituted the model allocations
+and copy writes, not the dirty-list or attachment operations.
+Yaobow records the shared outer write before preparing nested copies.
+The shipped `H_TM06.2` regression checks that all three sources share a
+serial later than their detached copies, both at cold bind and on cache
+reacquisition. This does not yet enable native sorting for nested effects.
+
 A Q01 fixture with one grouped `SJ` source and two detached `SJ` slots
 reconstructed the shipped frame tree and atomic sphere at identical
 placements. In both originals, native Start and Show before the first
