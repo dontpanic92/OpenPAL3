@@ -14,6 +14,7 @@ pub struct StatsData {
     experience: [i32; 100],
     items: HashMap<u32, ItemDefinition>,
     magic: BTreeMap<u32, MagicDefinition>,
+    sword_spells: Vec<([bool; 5], u32)>,
     combat_roles: BTreeMap<u32, RoleDefinition>,
     combined_actions: Vec<CombinedActionDefinition>,
     combat_dialogs: [HashMap<String, String>; 5],
@@ -48,7 +49,11 @@ impl StatsData {
             items.entry(item.id).or_insert(item);
         }
         let mut magic = BTreeMap::new();
+        let mut sword_spells = Vec::new();
         for definition in read_magic(database)? {
+            if game == crate::GameType::PAL3 && definition.kind == 4 {
+                sword_spells.push((definition.elements, definition.id));
+            }
             magic.entry(definition.id).or_insert(definition);
         }
         let mut combat_roles = BTreeMap::new();
@@ -77,6 +82,7 @@ impl StatsData {
             experience,
             items,
             magic,
+            sword_spells,
             combat_roles,
             combined_actions: read_combined_actions(database, game == crate::GameType::PAL3A)?,
             combat_dialogs,
@@ -151,6 +157,14 @@ impl StatsData {
 
     pub fn magics(&self) -> impl Iterator<Item = &MagicDefinition> {
         self.magic.values()
+    }
+
+    pub(crate) fn sword_spell(&self, completed: [bool; 5]) -> u32 {
+        // The native kind-4 scan follows GDB order and starts with 残影剑.
+        self.sword_spells
+            .iter()
+            .find_map(|&(elements, id)| (elements == completed).then_some(id))
+            .unwrap_or(2224)
     }
 
     pub fn combat_role(&self, id: u32) -> Option<&RoleDefinition> {
@@ -246,6 +260,7 @@ pub(crate) fn test_data() -> StatsData {
         experience,
         items,
         magic: BTreeMap::new(),
+        sword_spells: Vec::new(),
         combat_roles: BTreeMap::new(),
         combined_actions: Vec::new(),
         tasks: BTreeMap::new(),
@@ -257,6 +272,9 @@ pub(crate) fn test_data() -> StatsData {
 pub(crate) fn test_data_with_magic(definitions: &[MagicDefinition]) -> StatsData {
     let mut data = test_data();
     for definition in definitions {
+        if definition.kind == 4 {
+            data.sword_spells.push((definition.elements, definition.id));
+        }
         data.magic.insert(definition.id, definition.clone());
     }
     data

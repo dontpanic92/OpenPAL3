@@ -424,6 +424,128 @@ mod tests {
     use serde::Deserialize;
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_sword_purification_changes_saved_stats_and_battle_release() {
+        use crate::openpal3::{menu_state::Pal3MenuState, states::persistent_state::PersistentState};
+        use std::{cell::RefCell, rc::Rc};
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap();
+        let combat_ini = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let data = Rc::new(StatsData::load(&database, &combat_ini).unwrap());
+        let mut state = PersistentState::new("OpenPAL3".into());
+        state.stats_mut().set_jingtian_weapon(6603, &data);
+        state.add_item(6408, 3, &data);
+        state.add_item(82007, 2, &data);
+        state.add_item(84001, 1, &data);
+        state.add_item(84002, 5, &data);
+        state.add_item(8107, 1, &data);
+        let base = state.stats().attributes(0, &data).unwrap();
+        assert_eq!(state.stats().magic_sword_charge_config(), (2224, 10));
+        let battle = |state: &PersistentState| {
+            let mut setup = BattleSetup::new(
+                state.party(),
+                state.stats(),
+                state.magic(),
+                &data,
+                [Some(701), None, None, None, None, None],
+                Opening::PartyReady,
+                CombatRng::new(6),
+                0,
+            )
+            .unwrap();
+            setup
+                .battle
+                .set_magic_sword_cultivation(state.sword_cultivation_count());
+            let enemy = setup.battle.actor_mut_for_test(5).unwrap();
+            enemy.vitals.maximum.hp = 1000;
+            enemy.vitals.current.hp = 1000;
+            setup.battle
+        };
+
+        let state = Rc::new(RefCell::new(state));
+        let menu = Pal3MenuState::create(state.clone(), Some(data.clone()));
+        assert!(menu.sword_purify_start(2, true));
+        assert!(menu.sword_stock_add(82007));
+        assert!(menu.sword_stock_add(82007));
+        assert!(menu.sword_stock_add(84001));
+        // GDB category 10 is the ornament tab, not a smelting record.
+        assert_eq!(menu.sword_stock_item(3, 0), 8107);
+        assert!(menu.sword_stock_add(8107));
+        assert!(menu.sword_purify_confirm());
+        assert_eq!(menu.sword_purify_result(2, true, 0), 0);
+        {
+            let state = state.borrow();
+            let stats = state.stats();
+            let first = stats.attributes(0, &data).unwrap();
+            assert_eq!(first.attack - base.attack, 88 - 35);
+            assert_eq!(
+                first.elements,
+                [
+                    base.elements[0],
+                    base.elements[1],
+                    base.elements[2] - 1,
+                    base.elements[3] + 1,
+                    base.elements[4],
+                ]
+            );
+            assert_eq!(stats.magic_sword_charge_config(), (2224, 9));
+            let mut battle = battle(&state);
+            for _ in 0..23 {
+                battle.advance_magic_sword_charge(0);
+            }
+            assert_eq!(battle.resolve_magic_sword(0, &data).unwrap().skill_id, 2224);
+            assert!((836..=864).contains(&battle.actor(5).unwrap().vitals.current.hp));
+        }
+
+        assert!(menu.sword_purify_start(2, false));
+        for _ in 0..5 {
+            assert!(menu.sword_stock_add(84002));
+        }
+        assert!(menu.sword_purify_confirm());
+        assert_eq!(menu.sword_purify_result(2, false, 1), 1);
+        assert_eq!(
+            state.borrow().stats().magic_sword_charge_config(),
+            (2224, 9)
+        );
+        assert!(menu.sword_purify_confirm());
+        assert_eq!(menu.sword_purify_result(2, false, 0), 0);
+        assert!(state.borrow().sword_cultivation(2, 0));
+        assert_eq!(state.borrow().inventory().quantity(6408), 1);
+
+        let save = serde_json::to_string(&*state.borrow()).unwrap();
+        let restored: PersistentState = serde_json::from_str(&save).unwrap();
+        let mut battle = battle(&restored);
+        let actor = battle.actor(0).unwrap();
+        assert_eq!(actor.effective_attack() - base.attack, 70 - 35);
+        assert_eq!(
+            actor.attributes.elements[2..4],
+            [base.elements[2] - 1, base.elements[3] + 1]
+        );
+        assert_eq!(
+            actor.magic_sword_charge,
+            Some(MagicSwordCharge::new(2202, 10))
+        );
+        for _ in 0..19 {
+            battle.advance_magic_sword_charge(0);
+        }
+        assert!(battle.validate_magic_sword(0, &data).is_err());
+        battle.advance_magic_sword_charge(0);
+        let report = battle.resolve_magic_sword(0, &data).unwrap();
+        assert_eq!(report.skill_id, 2202);
+        assert_eq!(report.targets.len(), 1);
+        assert!((869..=891).contains(&battle.actor(5).unwrap().vitals.current.hp));
+        assert_eq!(
+            battle.actor(0).unwrap().magic_sword_charge.unwrap().charge,
+            0.
+        );
+    }
+
+    #[test]
     fn setup_binds_the_combined_attack_catalog_to_live_commands() {
         use crate::openpal3::{
             combat::commands::{BattleCommands, CommandError},

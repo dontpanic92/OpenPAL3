@@ -623,6 +623,7 @@ pub struct BattleState {
     favor_deltas: [i32; 5],
     /// Native `0xbfdb71..=0xbfdb77`: per-bead charges for `6119..=6125` (initialized to 3 at `0x40be1d`).
     spirit_bead_charges: [u8; 7],
+    magic_sword_cultivation: i32,
     /// Native PAL3A `CBStageScene + 0x3e8` (`0x5040c1`, `0x4de954` `CheckGroundEffect`):
     /// battleground Five-Spirit element (`0=None, 1=Water, 2=Fire, 3=Wind, 4=Thunder, 5=Earth`).
     ground_element: u8,
@@ -682,6 +683,7 @@ impl BattleState {
             protect_target: None,
             favor_deltas: [0; 5],
             spirit_bead_charges: [3; 7],
+            magic_sword_cultivation: 0,
             ground_element: 0,
             five_lineup_element: 0,
             five_lineup_owner: 0,
@@ -1458,6 +1460,10 @@ impl BattleState {
             && hero.vitals.current.hp >= hero.vitals.maximum.hp / 2
             && ally.vitals.current.hp > 0
             && ally.vitals.current.hp <= ally.vitals.maximum.hp / 10
+    }
+
+    pub(super) fn set_magic_sword_cultivation(&mut self, count: i32) {
+        self.magic_sword_cultivation = count.clamp(0, 9);
     }
 
     pub(super) fn advance_magic_sword_charge(&mut self, source: usize) {
@@ -3099,6 +3105,12 @@ impl BattleState {
         mut publish: impl FnMut(usize, ResourceNotice) -> bool,
     ) -> SkillReport {
         let def = data.magic(skill_id).unwrap();
+        // PAL3 0x4ef142: only the fallback release (残影剑) scales with cultivation count.
+        let sword_steps = if self.game == crate::GameType::PAL3 && skill_id == 2224 {
+            self.magic_sword_cultivation
+        } else {
+            0
+        };
         let mut report = SkillReport {
             skill_id,
             targets: vec![],
@@ -3179,7 +3191,7 @@ impl BattleState {
 
             let compute_skill_delta =
                 |rng: &mut CombatRng, amount: i16, target: usize, maximum: i32| -> i32 {
-                    let mut value = i32::from(amount);
+                    let mut value = i32::from(amount) * (2 + sword_steps) / 2;
                     if target >= 5 {
                         let spread = native_integer(value as f32 * 0.1_f32).abs();
                         if spread != 0 {

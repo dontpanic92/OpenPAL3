@@ -1907,7 +1907,7 @@ impl Menu {
                 }
                 return;
             }
-            for (category, label) in ["衣", "武", "12", "13", "鞋"].iter().enumerate() {
+            for (category, label) in ["衣", "武", "冠", "饰", "鞋"].iter().enumerate() {
                 let x = 280. + category as f64 * 42.;
                 c.menu_text(x, 115., label, category as i32 == self.sword_stock_category);
                 if self.button(500 + category as i32, p.over(x, 110., 35., 25.), p) {

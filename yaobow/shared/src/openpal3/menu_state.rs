@@ -66,6 +66,9 @@ struct SwordPurification {
     total: i32,
 }
 
+// Inventory filters 11/7/12/9/13 resolve to these GDB categories (0x40d17a..0x40d256).
+const SWORD_STOCK_CATEGORIES: [u8; 5] = [7, 11, 8, 10, 9];
+
 enum AudioPersistence {
     Disabled,
     UserConfig,
@@ -853,13 +856,15 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             || !(0..5).contains(&element) {
             return false;
         }
-        let state = self.state.borrow();
+        let mut state = self.state.borrow_mut();
         if state.stats().character(0).and_then(|role| role.equipment()[5]) != Some(6603)
             || state.inventory().quantity(6408) == 0
             || state.sword_cultivation(element, 0)
             || state.sword_cultivation(element, if positive { 1 } else { 2 }) {
             return false;
         }
+        // Retail side selection writes the equipped element before purification.
+        state.stats_mut().select_magic_sword_element(element);
         *self.sword_purification.borrow_mut() = Some(SwordPurification {
             element, positive, ..Default::default()
         });
@@ -871,8 +876,11 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn sword_purify_result(&self, element: i32, positive: bool, result: i32) -> i32 {
-        if result == -1 || !self.sword_purification.borrow().as_ref()
-            .is_some_and(|purify| purify.element == element && purify.positive == positive) {
+        let mut pending = self.sword_purification.borrow_mut();
+        let Some(purify) = pending.as_ref() else {
+            return -1;
+        };
+        if purify.element != element || purify.positive != positive {
             return -1;
         }
         if !matches!(result, 0 | 1) {
@@ -883,12 +891,23 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             if state.inventory().quantity(6408) == 0 {
                 return -1;
             }
+            if purify.total > 0 {
+                let Some(data) = self.data.as_ref() else {
+                    return -1;
+                };
+                let count = state.sword_cultivation_count();
+                // GDB element order is water/fire/wind/thunder/earth.
+                let completed = [0, 1, 3, 2, 4].map(|i| state.sword_cultivation(i, 0));
+                state
+                    .stats_mut()
+                    .cultivate_magic_sword(data, &purify.stock, count, completed);
+            }
             state.consume_world_item(6408);
             state.record_sword_cultivation(element, positive);
             if let Some(visuals) = self.sword_visuals.borrow_mut().as_mut() {
                 visuals.start(element, positive);
             }
-            *self.sword_purification.borrow_mut() = None;
+            *pending = None;
         } else {
             state.fail_sword_cultivation(element);
         }
@@ -914,7 +933,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
 
     fn sword_stock_count(&self, category: i32) -> i32 {
         let Some(data) = self.data.as_ref() else { return 0; };
-        let Some(category) = [7, 11, 12, 13, 9].get(category as usize) else { return 0; };
+        let Some(category) = SWORD_STOCK_CATEGORIES.get(category as usize) else { return 0; };
         self.state.borrow().inventory().stacks().iter().filter(|stack| {
             stack.count > 0 && data.item(stack.id).is_some_and(|item| item.category == *category)
         }).count() as i32
@@ -922,7 +941,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
 
     fn sword_stock_item(&self, category: i32, index: i32) -> i32 {
         let Some(data) = self.data.as_ref() else { return 0; };
-        let Some(category) = [7, 11, 12, 13, 9].get(category as usize) else { return 0; };
+        let Some(category) = SWORD_STOCK_CATEGORIES.get(category as usize) else { return 0; };
         let Ok(index) = usize::try_from(index) else { return 0; };
         self.state.borrow().inventory().stacks().iter().filter(|stack| {
             stack.count > 0 && data.item(stack.id).is_some_and(|item| item.category == *category)
@@ -943,7 +962,7 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     fn sword_stock_add(&self, id: i32) -> bool {
         let Ok(id) = u32::try_from(id) else { return false; };
         let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else { return false; };
-        if ![7, 11, 12, 13, 9].contains(&item.category) || item.sword_cost <= 0 { return false; }
+        if !SWORD_STOCK_CATEGORIES.contains(&item.category) || item.sword_cost <= 0 { return false; }
         let mut purify = self.sword_purification.borrow_mut();
         let Some(purify) = purify.as_mut() else { return false; };
         if purify.total + item.sword_cost > 300 || purify.stock.len() >= 99 { return false; }

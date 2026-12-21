@@ -1076,14 +1076,23 @@ five-element perfect/positive/lunar flags and success/confirmation/failure
 transitions are persisted and tested. Side actions now gate on Jingtian's
 weapon `6603`, item `6408` stock and matching mode; the native `0x4ad540`
 outcome consumes one `6408` only on success and leaves failure stock unchanged.
-Stock categories `7/11/12/13/9` now support add/remove with native GDB `0x270`
-costs and the 300 cap; cancellation restores stock. The native Yes/No
-confirmation now produces the live `0`/`1` outcome. The shipped J131 source
+The clothes, weapon, headgear, ornament, and shoe tabs use the native
+equipment categories and GDB `0x270` costs with a 300 cap; cancellation
+restores stock. Selecting a valid side sets the equipped Sword's element.
+Successful purification saves the material-derived attack bonus and charge
+per attack marker, and selects the release spell by matching completed
+elements to the shipped Sword spell records. If no record matches, 残影剑
+remains selected; its damage scales with cultivation count. The native Yes/No
+confirmation produces the live `0`/`1` outcome. The shipped J131 source
 `512×256` and destination `128×256` now drive the native five-element/two-side
 pixel transition on the Sword POL texture, with native five-step channel
 updates and flare/star particles. This is separate
 from PAL3 SwordSkill's world-map entry and from PAL3A's intentional absence
 of that button.
+
+Saves from before these battle updates keep their cultivation flags and
+count. They retain the previously saved Sword combat values until the next
+successful purification; old saves did not record the spent materials.
 
 #### Field Magic
 

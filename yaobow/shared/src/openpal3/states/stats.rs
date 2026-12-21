@@ -328,6 +328,85 @@ impl StatsState {
         )
     }
 
+    pub(crate) fn select_magic_sword_element(&mut self, element: i32) {
+        self.magic_sword.element = element;
+    }
+
+    pub(crate) fn cultivate_magic_sword(
+        &mut self,
+        data: &StatsData,
+        stock: &[(u32, i32)],
+        count: i32,
+        completed: [bool; 5],
+    ) {
+        let mut weapons = 0;
+        let mut weapon_attack = 0;
+        let mut ornaments = 0;
+        let mut ornament_attack = 0;
+        let mut ornament_defense = 0;
+        let mut armor = 0;
+        let mut armor_defense = 0;
+        for &(id, quantity) in stock {
+            let item = data.item(id).expect("Sword stock was admitted from the GDB");
+            let attack = i32::from(item.amounts[3]) * quantity;
+            let defense = i32::from(item.amounts[4]) * quantity;
+            match item.category {
+                11 => {
+                    weapons += quantity;
+                    weapon_attack += attack;
+                }
+                10 => {
+                    ornaments += quantity;
+                    ornament_attack += attack;
+                    ornament_defense += defense;
+                }
+                7..=9 => {
+                    armor += quantity;
+                    armor_defense += defense;
+                }
+                _ => {}
+            }
+        }
+        // 0x4ab094..0x4ab1c9: positive integer averages, two x87
+        // nearest-even conversions through f32, then stage-specific bounds.
+        let average = |sum: i32, quantity| {
+            if sum > 0 && quantity > 0 {
+                sum / quantity
+            } else {
+                0
+            }
+        };
+        let round = |value: f64| (value as f32).round_ties_even() as i32;
+        let armor_attack = round(
+            f64::from(average(armor_defense, armor))
+                * (f64::from(armor) * f64::from(0.01_f32) + f64::from(0.9_f32))
+                * f64::from(0.2_f32),
+        );
+        let attack = average(weapon_attack, weapons)
+            + average(ornament_attack, ornaments)
+            + average(ornament_defense, ornaments)
+            + armor_attack;
+        let attack = round(f64::from(attack) * (1.0 + f64::from(count) * f64::from(0.02_f32)));
+        let (min, max) = [
+            (40, 70),
+            (60, 90),
+            (70, 110),
+            (90, 120),
+            (90, 130),
+            (95, 145),
+            (110, 160),
+            (120, 185),
+            (140, 200),
+            (150, 220),
+        ][count.clamp(0, 9) as usize];
+        self.magic_sword.attack_bonus = attack.clamp(min, max);
+        self.magic_sword.charge_per_marker = (self.magic_sword.charge_per_marker
+            + (armor + ornaments) / 5
+            - weapons / 2)
+            .clamp(1, 20);
+        self.magic_sword.spell_id = data.sword_spell(completed);
+    }
+
     pub fn hazard_damage(
         &mut self,
         party: &PartyState,

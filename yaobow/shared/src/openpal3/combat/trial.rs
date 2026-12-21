@@ -209,6 +209,9 @@ impl ActiveTrial {
                 ),
             }
             .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?;
+            if data.game() == crate::GameType::PAL3 {
+                setup.battle.set_magic_sword_cultivation(persistent.sword_cultivation_count());
+            }
             let favor = persistent.battle_fields().favor;
             for (role, value) in favor.into_iter().enumerate() {
                 setup.battle.set_actor_favor(role, value);
