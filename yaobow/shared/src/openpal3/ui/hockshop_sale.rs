@@ -263,17 +263,17 @@ impl SaleWindow {
                     );
                     c.menu_text(rect[0] + 8., rect[1] + 4., label, enabled);
                 }
-                if !over || !enabled || !armed {
+                if !over || !armed {
                     return None;
                 }
                 if item.is_some() && p.down {
-                    // 0x474ab0 repeats on each held update after 0.5 s, without restarting the timer.
+                    // Retail repeats even at the limit; only an enabled press starts host capture.
                     *quantity_held_ms = quantity_held_ms.saturating_add(elapsed_ms);
                     if *quantity_held_ms > QUANTITY_REPEAT_DELAY_MS {
                         return Some(target);
                     }
                 }
-                p.release.then_some(target)
+                (enabled && p.release).then_some(target)
             };
         if let Some((item, owned, [left, right])) = quantity {
             let staged = draft.quantity(item);
