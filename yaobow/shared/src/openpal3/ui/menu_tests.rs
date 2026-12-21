@@ -97,7 +97,7 @@ fn smelting_shipped_art_resolves_from_the_atlas_or_loose_files() {
 
 #[test]
 fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
-    use super::super::deal::{DealAction, DealRow, DealView, DealWindow};
+    use super::super::deal::{DealAction, DealRow, DealView, DealWindow, FOOTER_ART};
     use fileformats::pal3::gdb::ItemDefinition;
 
     let items = (0..35).map(|i| ItemDefinition {
@@ -125,7 +125,8 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                 native.recorder.set_mouse_wheel(wheel);
                 native.recorder.calls.borrow_mut().clear();
                 window.paint(&native.ui, &native.game, DealView {
-                    rows: &rows, party: &[], selected, quantity, selling, category: Default::default(), can_bargain: !selling, offer_floor: None, merchant: "Merchant", money: 100,
+                    cart: None,
+                    rows: &rows, party: &[], selected, quantity, selling, category: Default::default(), can_bargain: !selling, offer_floor: None, offer_dialogue: None, merchant: "Merchant", money: 100,
                 }, keys)
             };
             assert_eq!(paint(BrowserKeys::default(), Some(7000), 1, 0., 0., false, false, 0.), None);
@@ -133,6 +134,23 @@ fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
                 UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
                 if *texture_com_id == sprite_id("ui/assistant/communal/ListBoxSelPic.tga")
                 && [*x0, *y0, *x1, *y1] == [x, y, if game == crate::GameType::PAL3A { 759. } else { 732. }, y + 23.])));
+            let pal3a = game == crate::GameType::PAL3A;
+            let (top, bottom) = if pal3a { (547., 600.) } else { (564., 599.) };
+            let footer = sprite_id(FOOTER_ART[usize::from(pal3a)]);
+            let tiles: Vec<_> = native.recorder.calls.borrow().iter().filter_map(|call| match call {
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, u0, u1, .. } if *texture_com_id == footer => {
+                    assert_eq!((*y0, *y1), (top, bottom));
+                    Some((*x0, *x1, *u0, *u1))
+                }
+                _ => None,
+            }).collect();
+            assert_eq!(tiles.len(), 27);
+            let uv = |pixels: f32| 0.125 + (0.75 - 0.125) * pixels / 256.;
+            assert_eq!(tiles[0], (0., 30., uv(0.), uv(30.)));
+            for (i, &(x0, x1, u0, u1)) in tiles[1..26].iter().enumerate() {
+                assert_eq!((x0, x1, u0, u1), ((i + 1) as f32 * 30., (i + 2) as f32 * 30., uv(30.), uv(60.)));
+            }
+            assert_eq!(tiles[26], (770., 800., uv(60.), uv(90.)));
             let last_y = y + (count - 1) as f32 * 23. + 10.;
             // A scroll between pressing and releasing cannot select the replacement item.
             assert_eq!(paint(BrowserKeys::default(), None, 1, x + 24., last_y, true, true, 0.), None);
@@ -184,8 +202,8 @@ fn deal_sale_tabs_use_title_specific_art_and_do_not_appear_while_buying() {
             native.recorder.calls.borrow_mut().clear();
             window.paint(
                 &native.ui, &native.game,
-                DealView { rows: &[], party: &[], selected: None, quantity: 1, selling, category,
-                    can_bargain: false, offer_floor: None, merchant: "Merchant", money: 0 },
+                DealView { cart: None, rows: &[], party: &[], selected: None, quantity: 1, selling, category,
+                    can_bargain: false, offer_floor: None, offer_dialogue: None, merchant: "Merchant", money: 0 },
                 keys,
             )
         };
@@ -259,7 +277,15 @@ fn deal_equipment_preview_compares_worn_gear_for_eligible_party_members() {
     let second_accessory = accessory(80004, 18, 5);
     let stock_accessory = accessory(80005, 12, -2);
     let medicine = ItemDefinition { id: 1, category: 1, ..Default::default() };
-    let rows = [&stock, &medicine, &stock_accessory].map(|item| DealRow { item, owned: 0, price: 10, limit: 1, equipment_stock: false });
+    let penalties = [7, 8, 9, 11].map(|category| ItemDefinition {
+        category,
+        ..weapon(80010 + u32::from(category), -2, 0)
+    });
+    let rows: Vec<_> = [&stock, &medicine, &stock_accessory]
+        .into_iter()
+        .chain(penalties.iter())
+        .map(|item| DealRow { item, owned: 0, price: 10, limit: 1, equipment_stock: false })
+        .collect();
     let party = [
         DealEquipmentRole { role: 0, worn: [None, None, None, Some(&first_accessory), Some(&second_accessory), Some(&worn)] },
         DealEquipmentRole { role: 1, worn: [None; 6] },
@@ -281,8 +307,8 @@ fn deal_equipment_preview_compares_worn_gear_for_eligible_party_members() {
             native.recorder.calls.borrow_mut().clear();
             window.paint(
                 &native.ui, &native.game,
-                DealView { rows: &rows, party: &party, selected, quantity: 1, selling,
-                    category: Default::default(), can_bargain: false, offer_floor: None, merchant: "Merchant", money: 100 },
+                DealView { cart: None, rows: &rows, party: &party, selected, quantity: 1, selling,
+                    category: Default::default(), can_bargain: false, offer_floor: None, offer_dialogue: None, merchant: "Merchant", money: 100 },
                 keys,
             )
         };
@@ -325,11 +351,22 @@ fn deal_equipment_preview_compares_worn_gear_for_eligible_party_members() {
         assert_eq!(art("ui/Assistant/Equip/F_down.tga"), 3);
         assert_eq!(art("ui/Assistant/Equip/W_up.tga"), 3);
         assert_eq!(art("ui/Assistant/Equip/W_down.tga"), 1);
+        for item in &penalties {
+            paint(Some(item.id), false, keys);
+            let show_empty_penalty = item.category != 11 || game == crate::GameType::PAL3A;
+            assert_eq!(art("ui/Assistant/Equip/W_down.tga"), 1 + usize::from(show_empty_penalty));
+            assert_eq!(
+                native.recorder.calls.borrow().iter().filter(|call| matches!(call,
+                    UiCall::TextAt { s, .. } if s == "-2")).count(),
+                usize::from(show_empty_penalty) + usize::from(item.category != 11),
+                "{head}, category {}", item.category,
+            );
+        }
     }
 }
 
 #[test]
-fn deal_pal3_equipment_offers_use_a_separate_affordable_tier_panel() {
+fn deal_pal3_equipment_offer_panel_keeps_unaffordable_tiers_selectable() {
     use super::super::deal::{DealAction, DealRow, DealView, DealWindow};
     use fileformats::pal3::gdb::ItemDefinition;
 
@@ -349,9 +386,9 @@ fn deal_pal3_equipment_offers_use_a_separate_affordable_tier_panel() {
             native.recorder.calls.borrow_mut().clear();
             window.paint(
                 &native.ui, &native.game,
-                DealView { rows: &rows, party: &[], selected: Some(item.id), quantity: if pal3a { 1 } else { 3 },
+                DealView { cart: None, rows: &rows, party: &[], selected: Some(item.id), quantity: if pal3a { 1 } else { 3 },
                     selling: false, category: Default::default(), can_bargain: true,
-                    offer_floor, merchant: "Merchant", money: 100 },
+                    offer_floor, offer_dialogue: None, merchant: "Merchant", money: 100 },
                 BrowserKeys::default(),
             )
         };
@@ -370,10 +407,10 @@ fn deal_pal3_equipment_offers_use_a_separate_affordable_tier_panel() {
         paint(Some(1), (0., 0.), false);
         assert!(art("ui/Assistant/Equip/UnDK5.tga", [492., 439., 576., 489.]));
         assert!(art("ui/Assistant/Equip/bDK60.tga", [576., 439., 660., 489.]));
-        assert!(art("ui/Assistant/Equip/UnDK7.tga", [660., 439., 744., 489.]));
-        assert!(art("ui/Assistant/Equip/UnDK8.tga", [492., 491., 576., 541.]));
-        assert!(art("ui/Assistant/Equip/UnDK9.tga", [576., 491., 660., 541.]));
-        for (x, expected) in [(520., None), (600., Some(DealAction::Bargain(item.id, 1)))] {
+        assert!(art("ui/Assistant/Equip/bDK70.tga", [660., 439., 744., 489.]));
+        assert!(art("ui/Assistant/Equip/bDK80.tga", [492., 491., 576., 541.]));
+        assert!(art("ui/Assistant/Equip/bDK90.tga", [576., 491., 660., 541.]));
+        for (x, expected) in [(520., None), (600., Some(DealAction::Bargain(item.id, 1))), (690., Some(DealAction::Bargain(item.id, 2)))] {
             assert_eq!(paint(Some(1), (x, 455.), true), None);
             assert_eq!(paint(Some(1), (x, 455.), false), expected);
         }
@@ -383,8 +420,109 @@ fn deal_pal3_equipment_offers_use_a_separate_affordable_tier_panel() {
 }
 
 #[test]
+fn deal_offer_dialogue_uses_pal3_message_bounds_and_blocks_other_actions() {
+    use super::super::deal::{DealAction, DealView, DealWindow};
+
+    for (game, pal3a) in [(crate::GameType::PAL3, false), (crate::GameType::PAL3A, true)] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        native.recorder.set_display_size(800, 600);
+        let mut window = DealWindow::default();
+        window.prepare(&atlas, &sprites, pal3a);
+        let mut paint = |x, y, down, keys| {
+            native.recorder.mouse_pos.replace((x, y));
+            native.recorder.mouse_clicked_buttons.borrow_mut()[0] = down;
+            native.recorder.set_mouse_down(down);
+            native.recorder.calls.borrow_mut().clear();
+            window.paint(&native.ui, &native.game, DealView {
+                rows: &[], party: &[], selected: None, quantity: 1, selling: false,
+                category: Default::default(), can_bargain: true, offer_floor: Some(0),
+                offer_dialogue: Some("Shopkeeper reply"), merchant: "Merchant", money: 100, cart: None,
+            }, keys)
+        };
+        let keys = BrowserKeys::default();
+        assert_eq!(paint(480., 485., true, keys), None);
+        assert_eq!(paint(500., 485., false, keys), None);
+        assert_eq!(paint(520., 485., true, keys), None);
+        assert_eq!(paint(520., 485., false, keys), (!pal3a).then_some(DealAction::AdvanceOfferDialogue));
+        assert_eq!(paint(0., 0., false, BrowserKeys { space: true, ..keys }), (!pal3a).then_some(DealAction::AdvanceOfferDialogue));
+        let art = native.recorder.calls.borrow();
+        assert_eq!(art.iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id("ui/scene/page0.tga") && [*x0, *y0, *x1, *y1] == [709., 511., 733., 543.])), !pal3a);
+    }
+}
+
+#[test]
+fn deal_cart_controls_stage_equipment_and_only_offer_affordable_checkout() {
+    use super::super::deal::{
+        DealAction, DealCartMode, DealCartView, DealEquipmentRole, DealRow, DealView, DealWindow,
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let item = ItemDefinition {
+        id: 7000,
+        category: 10,
+        name: "Accessory".into(),
+        usable_by: [true, false, false, false, false],
+        ..Default::default()
+    };
+    let rows = [DealRow { item: &item, price: 21, owned: 0, limit: 2, equipment_stock: true }];
+    let party = [DealEquipmentRole { role: 0, worn: [None; 6] }];
+    for (game, confirm_y) in [(crate::GameType::PAL3, 580.), (crate::GameType::PAL3A, 574.)] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        native.recorder.set_display_size(800, 600);
+        let mut window = DealWindow::default();
+        window.prepare(&atlas, &sprites, game == crate::GameType::PAL3A);
+        let mut click = |mode, money, x, y| {
+            let mut paint = |down| {
+                native.recorder.mouse_pos.replace((x, y));
+                native.recorder.mouse_clicked_buttons.borrow_mut()[0] = down;
+                native.recorder.set_mouse_down(down);
+                window.paint(&native.ui, &native.game, DealView {
+                    rows: &rows, party: &party, selected: Some(item.id), quantity: 2,
+                    selling: false, category: Default::default(), can_bargain: true,
+                    offer_floor: None, offer_dialogue: None, merchant: "Merchant", money,
+                    cart: Some(DealCartView {
+                        lines: &[(item.id, 2)], total: Some(42), mode, equip_available: true,
+                    }),
+                }, BrowserKeys::default())
+            };
+            assert_eq!(paint(true), None);
+            paint(false)
+        };
+        assert_eq!(click(DealCartMode::Shop, 30, 375., confirm_y), Some(DealAction::Trade(item.id, 2)));
+        assert_eq!(click(DealCartMode::Shop, 30, 440., 545.), Some(DealAction::CartMode(DealCartMode::Cart)));
+        let (yes, no) = if game == crate::GameType::PAL3A {
+            ([498., 473., 582., 523.], [668., 473., 752., 523.])
+        } else {
+            ([511., 492., 595., 542.], [635., 492., 719., 542.])
+        };
+        assert_eq!(click(DealCartMode::Prompt(item.id), 30, yes[0] + 1., yes[1] + 1.), Some(DealAction::CartMode(DealCartMode::Targets(item.id))));
+        assert_eq!(click(DealCartMode::Prompt(item.id), 30, no[0] + 1., no[1] + 1.), Some(DealAction::CartMode(DealCartMode::Cart)));
+        assert_eq!(click(DealCartMode::Prompt(item.id), 30, 390., 450.), None);
+        for (rect, path) in [(yes, "ui/Assistant/Equip/bEquipYes0.tga"), (no, "ui/Assistant/Equip/bEquipNo0.tga")] {
+            assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(path) && [*x0, *y0, *x1, *y1] == rect)));
+        }
+        assert_eq!(click(DealCartMode::Targets(item.id), 30, 400., 188.), Some(DealAction::CartEquip(0, 4, item.id)));
+        assert_eq!(click(DealCartMode::Cart, 42, 495., 125.), Some(DealAction::CartReduce(item.id)));
+        assert_eq!(click(DealCartMode::Cart, 42, 550., 125.), Some(DealAction::CartRemove(item.id)));
+        assert_eq!(click(DealCartMode::Cart, 41, 370., 510.), None);
+        assert_eq!(click(DealCartMode::Cart, 42, 370., 510.), Some(DealAction::CartCheckout));
+        assert_eq!(click(DealCartMode::Cart, 42, 500., 580.),
+            (game == crate::GameType::PAL3).then_some(DealAction::CartOffer));
+        assert_eq!(click(DealCartMode::Cart, 42, 480., 510.), Some(DealAction::CartCancel));
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn deal_shipped_art_is_available_in_both_titles() {
+    use super::super::deal::FOOTER_ART;
     use crate::openpal3::{loaders::{pos, tli::TliDict}, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     for (variable, kind, frame, grid) in [
@@ -426,16 +564,49 @@ fn deal_shipped_art_is_available_in_both_titles() {
             assert!(manifest.get(path).is_some() || vfs.read_to_end(format!("/basedata/basedata/{path}")).is_ok(),
                 "{variable}: {path}");
         }
+        for name in ["bEquipYes", "bEquipNo"] {
+            for frame in 0..3 {
+                let path = format!("ui/Assistant/Equip/{name}{frame}.tga");
+                assert!(manifest.get(&path).is_some() || vfs.read_to_end(format!("/basedata/basedata/{path}")).is_ok(),
+                    "{variable}: {path}");
+            }
+        }
+        let footer = FOOTER_ART[usize::from(kind == AtlasManifest::Plug)];
+        let (width, height) = if let Some(entry) = manifest.get(footer) {
+            (entry.w, entry.h)
+        } else {
+            let bytes = vfs.read_to_end(format!("/basedata/basedata/{footer}")).unwrap();
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)
+                .unwrap().to_rgba8().dimensions()
+        };
+        assert!(width >= 90 && height >= if kind == AtlasManifest::Plug { 53 } else { 35 },
+            "{variable}: {footer} is {width}x{height}");
         let bytes = vfs.read_to_end("/basedata/basedata/ui/assistant/communal/ListBoxSelPic.tga").unwrap();
         image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga).unwrap();
+        for tier in 5..=9 {
+            for name in [
+                format!("bDK{tier}0"),
+                format!("bDK{tier}1"),
+                format!("bDK{tier}2"),
+                format!("UnDK{tier}"),
+            ] {
+                let path = format!("ui/Assistant/Equip/{name}.tga");
+                let exists = manifest.get(&path).is_some()
+                    || vfs.read_to_end(format!("/basedata/basedata/{path}")).is_ok();
+                assert_eq!(exists, kind == AtlasManifest::Tli, "{variable}: {path}");
+            }
+        }
         if kind == AtlasManifest::Tli {
-            for tier in 5..=9 {
-                for suffix in 0..3 {
-                    let path = format!("ui/Assistant/Equip/bDK{tier}{suffix}.tga");
-                    assert!(manifest.get(&path).is_some(), "{path}");
-                }
-                let path = format!("ui/Assistant/Equip/UnDK{tier}.tga");
-                assert!(manifest.get(&path).is_some(), "{path}");
+            for path in [
+                "ui/Assistant/Communal/bDicker0.tga",
+                "ui/Assistant/Communal/bDicker1.tga",
+                "ui/Assistant/Communal/bDicker2.tga",
+                "ui/Assistant/Communal/UnDicker.tga",
+                "ui/scene/page0.tga",
+                "ui/scene/page1.tga",
+            ] {
+                assert!(manifest.get(path).is_some()
+                    || vfs.read_to_end(format!("/basedata/basedata/{path}")).is_ok(), "{path}");
             }
         }
     }

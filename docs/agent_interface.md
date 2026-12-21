@@ -772,28 +772,48 @@ HockShop child artwork has not been verified. Its shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
 disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.
 Ordinary Deal shops in both titles use shipped atlas art for shop headers,
-list frames, grids, and quantity controls. The full merchant stock and
-eligible sale inventory are scrollable using the wheel, scrollbar, or
-keyboard. Select an item to see its description and preview; use the quantity
-controls and confirm to buy at list price or sell at half price. Single-item
-bargaining retains the 50–90% price offers and the separate RNG and
-accept/refuse/harsh tiers. The sell screen uses six tabs in PAL3 and five in
-PAL3A, in their original order with title-specific art and captions. Changing
+list frames, grids, and quantity controls, with a retail tiled footer. The
+full merchant stock and eligible sale inventory are scrollable using the
+wheel, scrollbar, or keyboard. Select an item to see its description and
+preview; use the quantity controls and confirm to buy at list price or sell
+at half price. When a merchant enables it, single-item bargaining uses the
+50–90% price offers and separate RNG and accept/refuse/harsh tiers. The sell
+screen uses six tabs in PAL3 and five in PAL3A, in their original order with
+title-specific art and captions. Changing
 tabs resets the selection, quantity and scroll position. The property-buy
 screen does not show the sell tabs. Selecting equipment
 on the buy side shows the active party and each eligible member's attack,
 speed, defense, and luck changes versus the gear they have equipped. This
 preview does not equip the item. Accessories are compared against each slot
-independently, with an empty slot counting as zero. The original equipment
+independently. Empty slots count as zero, but PAL3 hides penalties when
+previewing a weapon for an empty slot. The original equipment
 shops offer Equip/Don't Equip while items are still staged in the cart.
-Choosing Equip opens eligible role and slot targets; canceling the cart
-restores the original equipment. Yaobow's buy confirmation settles a single
-item or stack directly and leaves it in the bag, so it does not show a
-post-purchase equip prompt. On PAL3 equipment stock, a separate offer panel
-uses the original 50–90% buttons and applies the discount to the selected
-stack's total, rounding once. The retail multi-item cart and dialogue sequence
-are not reproduced. PAL3 property offers and PAL3A offers still use the
-existing single-item controls. The separate HockShop interface is unchanged.
+Choosing Equip opens eligible role and slot targets, including both accessory
+slots. The equipment change is provisional: dismissing the Equip choice does
+not settle the cart, and canceling the cart restores the backed-up equipment.
+In Yaobow, add equipment stock to the cart, then choose Equip and a role/slot
+or Don't Equip, using the original buttons and hit areas for each title.
+Continue shopping to add more lines, or open the cart to remove a single copy,
+remove a line, check out, or cancel. Removing one copy keeps provisional
+equipment if a spare copy exists; otherwise it restores the first matching
+role and slot. Bag contents, equipment, and gold are
+updated together only on successful checkout. In PAL3, the separate offer
+panel uses the original 50–90% buttons and applies the discount once to the
+cart subtotal (or to the selected stack for a direct offer). The two opening
+pages and merchant replies must be acknowledged in the dialogue area or
+with Enter or Space. A refusal reopens the offers at the same or a higher
+price. An unaffordable offer shows the no-money reply without rolling an
+outcome; an unaffordable forced list price leaves the cart intact and
+returns to the offers after the reply. Accepted and affordable forced
+prices settle immediately; the forced reply has two pages, not an extra
+payment confirmation. The cart layout is not an exact retail replica.
+Property buys and sales still use single-item or single-stack controls.
+Retail PAL3A retains bargaining fields in its merchant data, but all 58
+merchant scripts in the checked release disable them (`DK=0`). Its equipment
+and property confirmation paths charge the undiscounted cart total, and its
+UI assets do not include PAL3's offer buttons. Yaobow keeps its generic
+single-item fallback for custom PAL3A shops that explicitly set `DK`, rather
+than presenting it as retail UI. The separate HockShop interface is unchanged.
 PAL3 `SwitchRS` mode 3 resolves the smelting flag and word artwork from the
 UI atlas first and draws them at their original rectangles. Missing artwork
 doesn't block the recipe controls; Escape closes this screen. Native recipe

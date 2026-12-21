@@ -12,6 +12,7 @@ use super::{
 use crate::openpal3::comdef::{IPal3MenuState, IPal3UiAtlas};
 
 const COMMON: &str = "ui/assistant/communal";
+pub(super) const FOOTER_ART: [&str; 2] = ["ui/Flex/framebar.tga", "ui/Flex/mmhdt.tga"];
 const SCROLL: &str = "ui/GameMainUI/Communal/Scroll/scrollbar";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,7 +104,7 @@ pub(crate) struct DealEquipmentRole<'a> {
 }
 
 impl DealEquipmentRole<'_> {
-    fn compare(&self, candidate: &ItemDefinition, slot: usize) -> Option<[i32; 4]> {
+    fn compare(&self, candidate: &ItemDefinition, slot: usize, pal3a: bool) -> Option<[i32; 4]> {
         if !candidate.usable_by[self.role] {
             return None;
         }
@@ -111,10 +112,11 @@ impl DealEquipmentRole<'_> {
         // The shop compares the signed GDB amounts, not recalculated combat stats.
         Some([3, 5, 4, 6].map(|index| {
             let amount = i32::from(candidate.amounts[index]);
-            let empty_delta = if candidate.category == 10 {
-                amount
-            } else {
+            // Only PAL3's empty weapon slot hides penalties from the candidate.
+            let empty_delta = if !pal3a && candidate.category == 11 {
                 amount.max(0)
+            } else {
+                amount
             };
             worn.map_or(empty_delta, |item| amount - i32::from(item.amounts[index]))
         }))
@@ -141,8 +143,26 @@ pub(crate) struct DealView<'a> {
     pub category: SaleCategory,
     pub can_bargain: bool,
     pub offer_floor: Option<i32>,
+    pub offer_dialogue: Option<&'a str>,
     pub merchant: &'a str,
     pub money: i32,
+    pub cart: Option<DealCartView<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DealCartMode {
+    #[default]
+    Shop,
+    Cart,
+    Prompt(u32),
+    Targets(u32),
+}
+
+pub(crate) struct DealCartView<'a> {
+    pub lines: &'a [(u32, i32)],
+    pub total: Option<i32>,
+    pub mode: DealCartMode,
+    pub equip_available: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +173,14 @@ pub(crate) enum DealAction {
     Bargain(u32, i32),
     OpenOffer(u32, i32),
     CloseOffer,
+    AdvanceOfferDialogue,
+    CartMode(DealCartMode),
+    CartReduce(u32),
+    CartRemove(u32),
+    CartEquip(usize, usize, u32),
+    CartCheckout,
+    CartOffer,
+    CartCancel,
     SaleTab(SaleCategory),
     SwitchSide,
     CancelSelection,
@@ -215,6 +243,7 @@ impl Layout {
 }
 
 struct Art {
+    footer: Option<ComRc<ISprite>>,
     flag: Option<ComRc<ISprite>>,
     caption: [Option<ComRc<ISprite>>; 2],
     frame: Option<ComRc<ISprite>>,
@@ -234,6 +263,9 @@ struct Art {
     comparison_arrows: [[Option<ComRc<ISprite>>; 2]; 4],
     equipment_words: [Option<ComRc<ISprite>>; 5],
     offer_buttons: Option<[ButtonArt; 5]>,
+    offer_entry: Option<ButtonArt>,
+    offer_page: [Option<ComRc<ISprite>>; 2],
+    equip_choice: [ButtonArt; 2],
 }
 
 type ButtonArt = [Option<ComRc<ISprite>>; 4];
@@ -258,6 +290,7 @@ impl Art {
         };
         let dialog = "ui/GameMainUI/MUIDialog/Normal";
         Self {
+            footer: load(FOOTER_ART[usize::from(pal3a)]),
             flag: load("ui/assistant/deal/FlagT.tga"),
             caption: [common("BuyFlag"), common("SaleFlag")],
             frame: common("Frame"),
@@ -324,6 +357,14 @@ impl Art {
                     button("ui/Assistant/Equip", &name, Some(&disabled))
                 })
             }),
+            offer_entry: (!pal3a).then(|| button(COMMON, "bDicker", Some("UnDicker"))),
+            offer_page: std::array::from_fn(|index| {
+                (!pal3a)
+                    .then(|| load(&format!("ui/scene/page{index}.tga")))
+                    .flatten()
+            }),
+            equip_choice: ["bEquipYes", "bEquipNo"]
+                .map(|name| button("ui/Assistant/Equip", name, None)),
         }
     }
 }
@@ -332,6 +373,7 @@ impl Art {
 pub(super) struct DealWindow {
     art: Option<Art>,
     first: usize,
+    cart_first: usize,
     held: Option<DealAction>,
     was_down: bool,
     scroll_drag: bool,
@@ -340,6 +382,7 @@ pub(super) struct DealWindow {
 impl DealWindow {
     pub fn reset(&mut self) {
         self.first = 0;
+        self.cart_first = 0;
         self.held = None;
         self.scroll_drag = false;
     }
@@ -388,6 +431,37 @@ impl DealWindow {
             }
             over
         };
+        if !pal3a && let Some(text) = view.offer_dialogue {
+            // PAL3 0x45e309/0x45e3ab: message hit box and continuation sprite.
+            const PANEL: [f64; 4] = [489., 447., 745., 547.];
+            const PAGE: [f64; 4] = [709., 511., 733., 543.];
+            c.fill([0., 0., 800., 600.], [0.02, 0.035, 0.04, 0.92]);
+            paint_footer(&c, art.footer.as_ref(), pal3a);
+            c.fill(PANEL, [0.17, 0.24, 0.17, 0.96]);
+            let lines = wrap_description(text, 28);
+            let height = (78. / lines.len().max(1) as f64).min(16.);
+            for (index, line) in lines.iter().enumerate() {
+                c.text(
+                    500.,
+                    453. + index as f64 * height,
+                    height,
+                    [0.94, 0.92, 0.82, 1.],
+                    line,
+                );
+            }
+            let frame = (ui.time_milliseconds() / 500) as usize % art.offer_page.len();
+            if let Some(sprite) = art.offer_page[frame].as_ref() {
+                c.sprite(Some(sprite), PAGE);
+            } else {
+                c.menu_text(PAGE[0], PAGE[1], "▼", true);
+            }
+            target(PANEL, DealAction::AdvanceOfferDialogue);
+            return if keys.confirm || keys.space {
+                Some(DealAction::AdvanceOfferDialogue)
+            } else {
+                action
+            };
+        }
         if let (Some(floor), Some(buttons), Some(row)) = (
             view.offer_floor,
             art.offer_buttons.as_ref(),
@@ -395,13 +469,19 @@ impl DealWindow {
                 .and_then(|id| view.rows.iter().find(|row| row.item.id == id)),
         ) {
             c.fill([0., 0., 800., 600.], [0.02, 0.035, 0.04, 0.92]);
-            c.menu_text(
-                492.,
-                365.,
-                &format!("{} ×{}", row.item.name, view.quantity),
-                true,
-            );
-            let total = row.price.checked_mul(view.quantity);
+            paint_footer(&c, art.footer.as_ref(), pal3a);
+            let cart = view
+                .cart
+                .as_ref()
+                .filter(|cart| cart.mode == DealCartMode::Cart);
+            let label = if cart.is_some() {
+                "购物清单".to_owned()
+            } else {
+                format!("{} ×{}", row.item.name, view.quantity)
+            };
+            c.menu_text(492., 365., &label, true);
+            let total =
+                cart.map_or_else(|| row.price.checked_mul(view.quantity), |cart| cart.total);
             if let Some(total) = total {
                 c.menu_text(492., 397., &format!("合计 {total}"), true);
             }
@@ -416,7 +496,7 @@ impl DealWindow {
                 let enabled = tier >= floor
                     && total
                         .and_then(|total| DealConfig::discounted_price(total, tier))
-                        .is_some_and(|price| (1..=view.money).contains(&price));
+                        .is_some_and(|price| price > 0);
                 let over = enabled && target(rect, DealAction::Bargain(row.item.id, tier));
                 paint_skinned_button(
                     &c,
@@ -432,6 +512,156 @@ impl DealWindow {
             paint_skinned_button(&c, &art.no, layout.no, "取消", over, p.down, true);
             return if ui.mouse_clicked(1) {
                 Some(DealAction::CloseOffer)
+            } else {
+                action
+            };
+        }
+        if let Some(cart) = view
+            .cart
+            .as_ref()
+            .filter(|cart| cart.mode != DealCartMode::Shop)
+        {
+            c.fill([0., 0., 800., 600.], [0.02, 0.035, 0.04, 0.92]);
+            paint_footer(&c, art.footer.as_ref(), pal3a);
+            c.menu_text(208., 75., "购物清单", true);
+            let mut button = |rect, label, enabled, intent| {
+                let over = enabled && target(rect, intent);
+                paint_button(&c, rect, label, over, enabled);
+            };
+            if let DealCartMode::Prompt(id) | DealCartMode::Targets(id) = cart.mode
+                && let Some(row) = view.rows.iter().find(|row| row.item.id == id)
+            {
+                c.menu_text(208., 116., &row.item.name, true);
+                if matches!(cart.mode, DealCartMode::Prompt(_)) {
+                    // PAL3 0x45e8da; PAL3A 0x466451.
+                    let rects = if pal3a {
+                        [[498., 473., 582., 523.], [668., 473., 752., 523.]]
+                    } else {
+                        [[511., 492., 595., 542.], [635., 492., 719., 542.]]
+                    };
+                    let can_equip = cart.equip_available && view.party.iter().any(|member| {
+                        row.item.usable_by[member.role]
+                            && comparison_slots(row.item.category).iter().any(|&slot| {
+                                member.worn[slot].is_none_or(|item| item.id != id)
+                            })
+                    });
+                    for (index, rect) in rects.into_iter().enumerate() {
+                        let (label, mode, enabled) = if index == 0 {
+                            ("装备", DealCartMode::Targets(id), can_equip)
+                        } else {
+                            ("不装备", DealCartMode::Cart, true)
+                        };
+                        let over = enabled && target(rect, DealAction::CartMode(mode));
+                        paint_skinned_button(&c, &art.equip_choice[index], rect, label, over, p.down, enabled);
+                    }
+                } else {
+                    for (index, member) in view.party.iter().enumerate() {
+                        let y = 172. + index as f64 * 48.;
+                        c.sprite(
+                            art.comparison_heads[member.role].as_ref(),
+                            [208., y, 242., y + 44.],
+                        );
+                        for (column, &slot) in
+                            comparison_slots(row.item.category).iter().enumerate()
+                        {
+                            let x = 254. + column as f64 * 114.;
+                            let label = match slot {
+                                3 => "饰品一",
+                                4 => "饰品二",
+                                _ => "装备",
+                            };
+                            let enabled = cart.equip_available
+                                && row.item.usable_by[member.role]
+                                && member.worn[slot].is_none_or(|item| item.id != id);
+                            button(
+                                [x, y + 4., x + 104., y + 36.],
+                                label,
+                                enabled,
+                                DealAction::CartEquip(member.role, slot, id),
+                            );
+                        }
+                    }
+                    button(
+                        [350., 438., 472., 472.],
+                        "返回",
+                        true,
+                        DealAction::CartMode(DealCartMode::Cart),
+                    );
+                }
+            } else {
+                const VISIBLE: usize = 10;
+                let max_first = cart.lines.len().saturating_sub(VISIBLE);
+                self.cart_first = self.cart_first.min(max_first);
+                if keys.up || ui.mouse_wheel() > 0. {
+                    self.cart_first = self.cart_first.saturating_sub(1);
+                } else if keys.down || ui.mouse_wheel() < 0. {
+                    self.cart_first = (self.cart_first + 1).min(max_first);
+                }
+                for (i, &(id, quantity)) in cart
+                    .lines
+                    .iter()
+                    .skip(self.cart_first)
+                    .take(VISIBLE)
+                    .enumerate()
+                {
+                    let Some(row) = view.rows.iter().find(|row| row.item.id == id) else {
+                        continue;
+                    };
+                    let y = 114. + i as f64 * 33.;
+                    c.menu_text(208., y, &format!("{} ×{quantity}", row.item.name), true);
+                    button([475., y, 515., y + 31.], "-", true, DealAction::CartReduce(id));
+                    button(
+                        [525., y, 621., y + 31.],
+                        "移除",
+                        true,
+                        DealAction::CartRemove(id),
+                    );
+                }
+                if let Some(total) = cart.total {
+                    c.menu_text(
+                        208.,
+                        454.,
+                        &format!("合计 {total}  金钱 {}", view.money),
+                        true,
+                    );
+                }
+                let affordable = cart
+                    .total
+                    .is_some_and(|total| (1..=view.money).contains(&total));
+                button(
+                    [208., 497., 315., 531.],
+                    "继续选购",
+                    true,
+                    DealAction::CartMode(DealCartMode::Shop),
+                );
+                button(
+                    [329., 497., 436., 531.],
+                    "结账",
+                    affordable,
+                    DealAction::CartCheckout,
+                );
+                button(
+                    [450., 497., 557., 531.],
+                    "取消",
+                    true,
+                    DealAction::CartCancel,
+                );
+                if view.can_bargain
+                    && let Some(skin) = art.offer_entry.as_ref()
+                {
+                    // PAL3 0x45e48f: bargain opens beside the cart confirmation controls.
+                    let rect = [456., 569., 546., 594.];
+                    let enabled = cart.total.is_some_and(|total| total >= 2);
+                    let over = enabled && target(rect, DealAction::CartOffer);
+                    paint_skinned_button(&c, skin, rect, "讨价还价", over, p.down, enabled);
+                }
+            }
+            return if ui.mouse_clicked(1) {
+                Some(if cart.mode == DealCartMode::Cart {
+                    DealAction::CartCancel
+                } else {
+                    DealAction::CartMode(DealCartMode::Cart)
+                })
             } else {
                 action
             };
@@ -523,6 +753,7 @@ impl DealWindow {
         c.fill([0., 0., 800., 600.], [0.02, 0.035, 0.04, 0.72]);
         let side = usize::from(view.selling);
         sprite_or_fill(&c, art.frame.as_ref(), layout.frame);
+        paint_footer(&c, art.footer.as_ref(), pal3a);
         c.sprite(art.list_frame.as_ref(), layout.list_frame);
         if view.selling {
             for (index, (&category, sprites)) in tabs.iter().zip(&art.sale_tabs).enumerate() {
@@ -631,14 +862,19 @@ impl DealWindow {
             let quantity = if cursor == previous { view.quantity } else { 1 };
             let quantity = quantity.clamp(1, row.limit.max(1));
             let total = row.price.checked_mul(quantity);
-            let enabled =
-                row.limit > 0 && total.is_some_and(|total| view.selling || total <= view.money);
+            let stage = row.equipment_stock && view.cart.is_some();
+            let enabled = row.limit > 0
+                && total.is_some_and(|total| stage || view.selling || total <= view.money);
             if enabled {
                 trade = Some(DealAction::Trade(row.item.id, quantity));
             }
             let rect = layout.yes;
             let over = trade.is_some_and(|intent| target(rect, intent));
-            paint_skinned_button(&c, &art.yes, rect, "确定", over, p.down, enabled);
+            if stage {
+                paint_button(&c, rect, "加入清单", over, enabled);
+            } else {
+                paint_skinned_button(&c, &art.yes, rect, "确定", over, p.down, enabled);
+            }
             let rect = layout.no;
             let over = target(rect, DealAction::CancelSelection);
             paint_skinned_button(&c, &art.no, rect, "取消", over, p.down, true);
@@ -659,19 +895,18 @@ impl DealWindow {
                 && view.can_bargain
                 && row.equipment_stock
                 && art.offer_buttons.is_some()
+                && view.cart.as_ref().is_none_or(|cart| cart.lines.is_empty())
             {
                 let rect = [left, 480., left + 144., 512.];
-                let enabled = row.limit > 0
-                    && total.is_some_and(|total| {
-                        total >= 2
-                            && (0..5).any(|tier| {
-                                DealConfig::discounted_price(total, tier)
-                                    .is_some_and(|price| (1..=view.money).contains(&price))
-                            })
-                    });
+                let enabled = row.limit > 0 && total.is_some_and(|total| total >= 2);
                 let over = enabled && target(rect, DealAction::OpenOffer(row.item.id, quantity));
                 paint_button(&c, rect, "讨价还价", over, enabled);
-            } else if !view.selling && view.can_bargain && row.owned < 99 && quantity == 1 {
+            } else if !view.selling
+                && view.can_bargain
+                && !(row.equipment_stock && art.offer_buttons.is_some())
+                && row.owned < 99
+                && quantity == 1
+            {
                 c.menu_text(left, 481., "讨价还价", true);
                 for discount in 0..5 {
                     let x = left + f64::from(discount) * 55.;
@@ -680,6 +915,15 @@ impl DealWindow {
                     paint_button(&c, rect, &format!("{}折", discount + 5), over, true);
                 }
             }
+        }
+        if view
+            .cart
+            .as_ref()
+            .is_some_and(|cart| !cart.lines.is_empty())
+        {
+            let rect = [396., 531., 507., 558.];
+            let over = target(rect, DealAction::CartMode(DealCartMode::Cart));
+            paint_button(&c, rect, "购物清单", over, true);
         }
         if view.selling
             && let Some(index) = tabs.iter().position(|&category| category == view.category)
@@ -733,6 +977,37 @@ impl DealWindow {
     }
 }
 
+fn paint_footer(c: &Canvas, sprite: Option<&ComRc<ISprite>>, pal3a: bool) {
+    let Some(sprite) = sprite else { return };
+    const TILE: usize = 30;
+    const RIGHT_CAP: usize = 800 - TILE;
+    let (top, bottom, inset) = if pal3a {
+        (547., 600., 0.)
+    } else {
+        (564., 599., 0.5)
+    };
+    let u0 = f64::from(sprite.u0());
+    let v0 = f64::from(sprite.v0());
+    let tile_u = (f64::from(sprite.u1()) - u0) * TILE as f64 / f64::from(sprite.width().max(1));
+    let v1 = v0
+        + (f64::from(sprite.v1()) - v0)
+            * ((bottom - top - inset) / f64::from(sprite.height().max(1))).min(1.);
+    let draw = |x: usize, part: usize| {
+        let u = u0 + part as f64 * tile_u;
+        c.sprite_uv(
+            sprite,
+            [x as f64, top, (x + TILE) as f64, bottom],
+            [u, v0, u + tile_u, v1],
+        );
+    };
+    draw(0, 0);
+    for x in (TILE..RIGHT_CAP).step_by(TILE) {
+        draw(x, 1);
+    }
+    // The final repeat can extend under the right cap, which is painted last.
+    draw(RIGHT_CAP, 2);
+}
+
 fn paint_equipment_comparison(
     c: &Canvas,
     art: &Art,
@@ -763,7 +1038,7 @@ fn paint_equipment_comparison(
         );
         let slots = comparison_slots(candidate.category);
         for (index, &slot) in slots.iter().enumerate() {
-            let Some(changes) = member.compare(candidate, slot) else {
+            let Some(changes) = member.compare(candidate, slot, pal3a) else {
                 continue;
             };
             let accessory = slots.len() == 2;
