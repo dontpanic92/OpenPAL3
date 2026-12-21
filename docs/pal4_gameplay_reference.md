@@ -13779,6 +13779,21 @@ Nested, externally attached, skeletal and multiply bound cases retain
 fallback ordering. The fixture does not establish the full ancestor
 and dirty-root history of the shipped nested effect.
 
+An extended Q01 fixture used the three `SJ` sources in two nested
+branches and two detached slots. With all five distance keys equal,
+the native camera queue drew the two first-branch sources, the second
+branch's source, then the slots in creation order. Marking one slot
+promoted just that slot. Executing native Rump Finish, removing the
+first branch's sources through the world wrapper, and calling the
+EffectObject hard Stop left only the second branch in the next queue;
+the stopped child's modeling frame remained attached. Rebuilding the
+child frame, restoring source membership and the detached slots, and
+running Play's attachment block and native Rump Start restored the
+original five-entry order. Both dumps matched every Q01 sector tie
+and draw position. This fixture drives source registration and task
+storage itself; it does not run the full stock task scheduler, clone
+factory, or live camera.
+
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
 the required DFF (`0x006095cc..0x00609627`). A present clip is bound
@@ -14268,9 +14283,15 @@ attachment path (`0x00628e61` / `0x006296e7`). The fixture exercised the
 original Position, Rotate and Scale adapters with unchanged channels;
 each caused a sibling atomic sync at drain. Yaobow now records those
 emitter task writes, and the shared-root regression covers an isolated
-Scale write using a particle binding from `H_TM06.2`. This is not a
-stock playback trace: its particle bindings use Show, Decress and Hide
-rather than S/R/T tasks, and lifecycle and placement writes remain open.
+Scale write using a particle binding from `H_TM06.2`. Its actual
+particle tasks are Show, Decress and Hide. Executing those adapters
+(`0x006135e0`, `0x00613d10` / `0x00613d30`, `0x00613600`) on the
+attached emitter in both builds changed visibility/emission state
+without queuing the root. The transform portion of the warm particle
+reset (`0x0061338b..0x006133eb`) did queue the sibling even with the
+same authored pose. The enclosing warm group already has a frame
+write before copy binding; these controls do not establish all
+particle writes during stock playback and external placement.
 Group smooth-stop can call the native detach helper
 (`0x00629bac` → `0x006939d0`) when passed a nonzero detach flag.
 The nested EffectObject smooth-stop callback explicitly passes zero
