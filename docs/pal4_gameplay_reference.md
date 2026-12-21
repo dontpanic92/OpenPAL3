@@ -11733,9 +11733,20 @@ also cannot be revisited after its key has passed. Yaobow's recursive
 nested update instead visits the parent before its children. The
 stock `EFF15` intermediate group starts nine staggered child wrappers;
 the first update of an armed child can depend on its position relative
-to the intermediate wrapper, not on the authored order. The native
-allocation order for this stock case has not been measured. This
-timing does not make caster-side `EFF15` an item-completion gate.
+to the intermediate wrapper, not on the authored order. In both
+executables, the `EffectObject` factory registered at `0x0063d3c6`
+allocates `0xa8` bytes through the general game heap (`0x0063d6c6`
+→ `0x00402440`) before calling its constructor. The allocator rounds
+that request to a `0xb0`-byte chunk. Executing the factory and allocator
+with only the constructor stubbed returned ten increasing pointers from
+a seeded top chunk. Starting instead with ten seeded same-size recycled
+chunks returned the free-list order: treating the first pointer as the
+parent key, six subsequent pointers were above it and three below.
+This isolates the placement dependency; it does not seed the heap as
+an actual `EFF15` cast does or measure the stock visible onset. Yaobow
+keeps its deterministic parent-first order until there is stock timing
+evidence. This timing does not make caster-side `EFF15` an
+item-completion gate.
 Standard particle objects
 append to the manager class list (`0x0062f776` → `0x00632aa0`).
 Combat preserves that order for regular simulation independently of
