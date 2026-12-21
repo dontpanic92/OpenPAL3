@@ -448,7 +448,7 @@ impl Pal4GameContext {
         &self,
         leader: usize,
         centers: [Vec3; 2],
-        step: Vec3,
+        mut step: Vec3,
         static_walls: bool,
         floating_support: bool,
     ) -> Vec3 {
@@ -456,11 +456,12 @@ impl Pal4GameContext {
         if static_walls && !floating_support && !self.ignore_static_walls.get() {
             let world = self.scene.collision_world();
             let world = world.inner::<CollisionWorldComponent>();
-            let (resolved, responded) =
+            let (resolved, blocked_evfs) =
                 resolve_static_walls(&world.static_colliders(), centers, step);
-            if responded {
+            if blocked_evfs {
                 return resolved;
             }
+            step = resolved;
         }
         self.resolve_movement_evfs(leader, centers, step, floating_support)
     }
@@ -617,10 +618,11 @@ fn resolve_static_walls(walls: &RayCaster, centers: [Vec3; 2], delta: Vec3) -> (
             .cast_ray(&centers[1], &follow_up)
             .is_some_and(|t| t <= 1.)
         {
-            return (Vec3::new(0., 0., 0.), true);
+            return (Vec3::new(0., 0., 0.), false);
         }
     }
-    (resolved, contacted)
+    // Only the direct segment hit sets the native dispatcher's scan-stop flag.
+    (resolved, false)
 }
 
 impl IPal4GameContextImpl for Pal4GameContext {
@@ -869,10 +871,10 @@ mod tests {
         let centers = movement_probe_centers(from, 80.);
         let (crossed, blocked) = resolve_static_walls(&walls, centers, Vec3::new(30., 0., 10.));
         assert!(blocked && crossed.norm2() == 0.);
-        let (glancing, contacted) = resolve_static_walls(&walls, centers, Vec3::new(12., 0., 20.));
-        assert!(contacted && Vec3::sub(&glancing, &Vec3::new(6., 0., 20.)).norm() < 0.001);
+        let (glancing, blocked) = resolve_static_walls(&walls, centers, Vec3::new(12., 0., 20.));
+        assert!(!blocked && Vec3::sub(&glancing, &Vec3::new(6., 0., 20.)).norm() < 0.001);
         let (grazing, blocked) = resolve_static_walls(&walls, centers, Vec3::new(12., 0., 0.));
-        assert!(blocked);
+        assert!(!blocked);
         assert_eq!(grazing.norm2(), 0., "the follow-up ray still hits the wall");
     }
 
@@ -885,22 +887,22 @@ mod tests {
             resolve_static_walls(&walls, movement_probe_centers(from, 40.), step);
         assert!(!contacted && Vec3::sub(&small_actor, &step).norm2() == 0.);
 
-        let (graze, contacted) =
+        let (graze, blocked) =
             resolve_static_walls(&walls, movement_probe_centers(from, 80.), step);
-        assert!(contacted && graze.x < step.x && graze.y < 0.);
+        assert!(!blocked && graze.x < step.x && graze.y < 0.);
         assert!((graze.z - step.z).abs() < 0.001);
         let end = Vec3::add(&from, &graze);
         assert!((Vec3::new(end.x, end.y + 50. - 56., 0.).norm() - 18.).abs() < 0.001);
     }
 
     #[test]
-    fn static_wall_exact_plane_contact_still_claims_the_collision_stage() {
+    fn static_wall_exact_plane_contact_leaves_step_and_evf_scan_intact() {
         let wall = static_wall(48., 52.);
         let from = Vec3::new(-30., 0., 0.);
         let step = Vec3::new(30., 0., 0.);
-        let (resolved, contacted) =
+        let (resolved, blocked) =
             resolve_static_walls(&wall, movement_probe_centers(from, 80.), step);
-        assert!(contacted);
+        assert!(!blocked);
         assert_eq!(resolved.x, step.x);
     }
 
@@ -919,9 +921,9 @@ mod tests {
                 ],
                 vec![0, 1, 2, 0, 2, 3],
             );
-            let (resolved, contacted) =
+            let (resolved, blocked_evfs) =
                 resolve_static_walls(&wall, movement_probe_centers(from, 80.), step);
-            assert!(contacted);
+            assert!(!blocked_evfs);
             assert!((resolved.z - if blocked { 0. } else { 2. }).abs() < 0.001);
         }
     }
@@ -1153,7 +1155,9 @@ mod tests {
         assert_eq!(game.resolve_movement_step(0, outside, cross).x, cross.x);
         assert_eq!(game.resolve_movement_step(0, from, cross).norm2(), 0.);
 
-        game.resolve_movement_step(0, from, leave);
+        let near = Vec3::new(-24., 0., 0.);
+        let graze = Vec3::new(12., 0., 0.);
+        assert_eq!(game.resolve_movement_step(0, near, graze).norm2(), 0.);
         assert!(game.ignore_static_walls.get());
         game.detach_movement_evf(0);
         game.resolve_movement_step(0, outside, leave);

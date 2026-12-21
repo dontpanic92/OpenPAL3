@@ -2798,6 +2798,64 @@ mod tests {
     use radiance::math::Transform;
 
     #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_far_landing_step_boundary() {
+        use super::super::platforms::tests::UnrenderedFactory;
+        use radiance::audio::SoftwareAudioEngine;
+        use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState};
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                unreachable!()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                unreachable!()
+            }
+        }
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let input = Rc::new(RefCell::new(NoInput));
+        let loader = AssetLoader::new(
+            Rc::new(UnrenderedFactory(false)),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let mut scene = Pal4Scene::load(&loader, input, "M17", "2", "2", None).unwrap();
+        let context = scene.game_context.as_ref().unwrap().clone();
+        let game = context.inner::<Pal4GameContext>();
+
+        // Freeze the deck to distinguish support sampling from moving-platform timing.
+        assert!(scene.set_object_position("trans01", 4.25, -8.986, 435.));
+        let player = scene.get_player(0);
+        let point = Vec3::new(9., 1.193, 532.);
+        player.set_position(point.x, point.y, point.z);
+        scene.prepare_platform_rider(0);
+        assert!(scene.platform_rider.borrow().is_some());
+        let coarse = Vec3::new(0., 0., 10.);
+        let advance = |step| Vec3::add(&point, &game.resolve_movement_step(0, point, step));
+        assert!(game
+            .movement_ground(0, advance(Vec3::new(0., 0., 2.)))
+            .is_none());
+        let landing = advance(coarse);
+        assert_eq!(landing.z, 542.);
+        let ground = game.movement_ground(0, landing).unwrap();
+        assert!((ground - 0.014).abs() < 0.001);
+        player.set_position(landing.x, ground, landing.z);
+        scene.prepare_platform_rider(0);
+        assert!(scene.platform_rider.borrow().is_none());
+
+        // At ordinary wall clearance the overlap can stop a step without
+        // preventing the downward EVF probe from arming bypass for the next one.
+        let clearance = Vec3::new(9., ground, 519.45984);
+        let stopped = game.resolve_movement_step(0, clearance, coarse);
+        assert!(stopped.norm() < 0.001, "{stopped:?}");
+        let next = game.resolve_movement_step(0, clearance, coarse);
+        assert!(Vec3::sub(&next, &coarse).norm() < 0.001, "{next:?}");
+    }
+
+    #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m17_platform_and_rider_move_at_the_same_gob_slot() {

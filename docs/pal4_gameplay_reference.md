@@ -4996,13 +4996,15 @@ Yaobow applies this stage to authored static walls, before bounded grounding,
 without changing input or the shared script/camera caster. Original EVF
 collision registration (`0x0051b410`, `0x005fe430`) places event atomics in
 the later `0x005fe8f0` stage, which can dispatch a callback
-(`0x005fea74`, `0x005feaee`) before grounding. The dispatcher
-(`0x00428e10`) only reaches that stage if neither earlier stage responded.
-Yaobow likewise skips EVF evaluation for a static wall response, including
-a glancing response that still allows movement. The first list registers
-`*_intri.dff` atomics (`0x00518ac5`–`0x00518b20`); no such members were found
-in the surveyed retail PALWorld and scene packages, so OpenPAL4 does not
-add a speculative collision stage for them. The original EVF registration
+(`0x005fea74`, `0x005feaee`) before grounding. The dispatcher checks the
+scan-stop flag at `0x00428e65`–`0x00428e73`, not the wall routine's return
+value. The direct lower-probe hit sets that flag (`0x005fe89f`–`0x005fe8c6`);
+sphere separation and the follow-up upper-probe hit do not, even when
+they zero the displacement. OpenPAL4 likewise passes the resolved
+displacement to the EVF scan unless the direct hit stops it. The first list
+registers `*_intri.dff` atomics (`0x00518ac5`–`0x00518b20`); no such members
+were found in the surveyed retail PALWorld and scene packages, so OpenPAL4
+does not add a speculative collision stage for them. The original EVF registration
 (`0x0051b43b`–`0x0051b47d`) skips class 5 entirely for movement collision.
 OpenPAL4 excludes class 5 from passive movement triggers: crossing
 M08/2's `ctrl01` and `ctrl02` volumes must not invoke their callbacks
@@ -5305,6 +5307,16 @@ settled, and walked off onto the far dock at Z `539.03`, Y `0.014`.
 The far landing used 10 ms steps near the seam. A separate 50 ms replay
 stopped at the ordinary wall clearance (Z `519.46`), so the verified
 transfer does not establish parity for coarse steps.
+
+At that clearance, a controlled retail dispatch with a planar wall stub
+zeros a 10-unit step but still calls the EVF stage. A direct crossing
+from Z `532` instead skips that stage when the wall pass is enabled.
+The original-asset OpenPAL4 fixture reproduces the clearance response:
+the authored class-3 volume arms bypass during the stopped step, then
+the next step receives its full displacement. With `trans01` frozen at
+Z `435`, a rider at Z `532` finds no support at Z `534` but lands on
+static floor at Z `542`. These fixed-pose checks isolate dispatch and
+support sampling; they do not replay retail moving-deck timing.
 
 ### Mixed-yaw and longer sequential paths
 
