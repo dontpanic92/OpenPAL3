@@ -38,6 +38,8 @@ pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
     if hp == 0 { c.text(320., 360., 18., [1., 1., 1., 1.], "Retry: Enter"); }
 }
 
+pub(crate) const HOCKSHOP_CHAT: i32 = 7;
+
 pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
     sprites: ComRc<ISpriteService>,
@@ -321,8 +323,10 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 *buttons = Some([normal, hover, pressed, disabled]);
             }
         }
-        for (index, name) in ["Sale", "Buy", "MelonCutting", "DealIn", "Invest", "Rest", "Exhibit"].iter().enumerate() {
-            let enabled = flags & (1 << index) != 0;
+        for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
+            let chat = index as i32 == HOCKSHOP_CHAT;
+            let enabled = (chat || flags & (1 << index) != 0)
+                && !(sale == 3 && (matches!(index, 0 | 1 | 4) || chat));
             let x = 173.;
             let y = 111. + index as f64 * 26.;
             let over = (x .. x + 86.).contains(&mx) && (y .. y + 24.).contains(&my);
@@ -335,7 +339,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 let old_x = 265. + (index as f64 / 4.).floor() * 130.;
                 let old_y = 212. + (index % 4) as f64 * 18.;
                 let old_over = (old_x .. old_x + 110.).contains(&mx) && (old_y .. old_y + 18.).contains(&my);
-                if (over || old_over) && ui.mouse_clicked(0) { return index as i32; }
+                if (over || (!chat && old_over)) && ui.mouse_clicked(0) { return index as i32; }
             }
         }
         render_hockshop_panel(&c, sale, items, mx, my)

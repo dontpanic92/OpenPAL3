@@ -787,16 +787,21 @@ the draft, and empty Yes stays without replacing the marks. On return via
 checkout, Exit, or the host Escape shortcut, the last marked rows become
 unavailable, even after an unaffordable attempt. Exit never charges or
 grants items. Returning to the shop does not invoke opcode 103's continuation.
-DealIn now selects the four shipped HSL strategies, regenerates Buy stock
-when changed, and invokes opcode 103's continuation on confirmation;
+DealIn (`经营`) toggles the inline operating settings at grades C, B, and A.
+Choosing one of the four HSL strategies closes the settings, invalidates
+cached Buy stock if the strategy changed, and keeps opcode 103 waiting.
+The separate Chat (`聊天`) button is available at every operating grade
+when the settings are closed. Chat exits the shop and invokes the
+positive opcode 103 continuation, without requiring a strategy change.
 MelonCutting previews the native dividend formula and payout
 and pays on parent activation when `HockShop_Gut` (SCS global 49) is positive.
 The native payout (`0x51f130`, parent activation `0x523b90`) truncates
 `principal * BaseDividend` before applying `(1 + modifiers)`, clears
 the cadence global only on positive payout, and adds that total to money.
-Exhibit displays a native per-grade random subset of the Buy stock; Rest
-(`0x51fc83`) is B/A gated and exits the shop without invoking the opcode continuation.
-The parent children and dedicated opcode 103 continuation are wired.
+The host's Exhibit panel previews a per-grade sample of Buy stock, and its
+Rest button exits without invoking the continuation. These host controls
+are not verified against retail; `0x51fc83` belongs to the retail button
+labeled Exit (`退出`), not to a proven Rest handler.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
 preserve their native operand and wait while the corresponding screen is open.
 PAL3A opcode 100 also uses the native string path and waits on

@@ -863,6 +863,42 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
+    use crate::{openpal3::ui::HOCKSHOP_CHAT, scripting::sce::commands::HockShopLevels};
+    use common::store_ext::StoreExt2;
+
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let levels = HockShopLevels::load(&vfs).unwrap();
+    let lang = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang").unwrap();
+    for (index, label) in [(161, "经 营"), (163, "聊 天")] {
+        assert!(lang.lines().any(|line| line.trim() == format!("Lang{index} ${label}&")));
+    }
+    let art = vfs.read_to_end("/basedata/basedata/SubGame/HockShop/Control/rawbtn0.tga").unwrap();
+    image::load_from_memory_with_format(&art, image::ImageFormat::Tga).unwrap();
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    let click = |grade: usize, panel, x, y| {
+        native.recorder.mouse_pos.replace((x, y));
+        native.renderer.render_hockshop(
+            native.ui.clone(), i32::from(levels.0[grade].flags),
+            0, panel, "灵丹妙药", 0, 0, 0,
+        )
+    };
+    for grade in 0..5 {
+        assert_eq!(click(grade, 0, 180., 303.), HOCKSHOP_CHAT);
+        assert_eq!(click(grade, 0, 180., 198.), if grade >= 2 { 3 } else { -1 });
+    }
+    assert_eq!(click(2, 3, 180., 198.), 3, "the inline settings toggle can close itself");
+    assert_eq!(click(2, 3, 300., 330.), 500, "strategy click is not Chat");
+    for (x, y) in [(180., 303.), (180., 120.), (180., 145.), (180., 225.)] {
+        assert_eq!(click(2, 3, x, y), -1, "main action blocked by operating settings");
+    }
+}
+
+#[test]
 fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
     use crate::openpal3::{
         hockshop_buy::{Action, BuyDraft, Offer},

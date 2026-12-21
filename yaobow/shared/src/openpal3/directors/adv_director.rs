@@ -767,6 +767,7 @@ impl IDirectorImpl for AdventureDirector {
         }
         if props.sce_vm.state().hockshop() {
             use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
+            use crate::openpal3::ui::HOCKSHOP_CHAT;
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
             let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape)
                 || props.sce_vm.state_mut().update_hockshop_buy(escape);
@@ -775,17 +776,17 @@ impl IDirectorImpl for AdventureDirector {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),
                 1 => props.sce_vm.state_mut().enter_hockshop_buy(),
                 2 => props.sce_vm.state_mut().enter_hockshop_melon(),
-                3 => props.sce_vm.state_mut().enter_hockshop_dealin(),
+                3 => props.sce_vm.state_mut().toggle_hockshop_dealin(),
                 4 => { props.sce_vm.state_mut().enter_hockshop_investment(); }
                 5 => props.sce_vm.state_mut().enter_hockshop_rest(),
                 6 => props.sce_vm.state_mut().enter_hockshop_exhibit(),
+                HOCKSHOP_CHAT => {
+                    if let Some(proc) = props.sce_vm.state_mut().finish_hockshop_chat() { props.sce_vm.call_proc(proc); }
+                }
                 AMOUNT_BASE..=AMOUNT_END => props.sce_vm.state_mut().select_hockshop_investment(action - AMOUNT_BASE),
                 CONFIRM => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
                 CANCEL => props.sce_vm.state_mut().cancel_hockshop_investment(),
-                500..=503 => {
-                    props.sce_vm.state_mut().select_hockshop_strategy(action - 500);
-                    if let Some(proc) = props.sce_vm.state_mut().finish_hockshop_dealin() { props.sce_vm.call_proc(proc as u32); }
-                }
+                500..=503 => props.sce_vm.state_mut().select_hockshop_strategy(action - 500),
                 504..=506 => props.sce_vm.state_mut().select_hockshop_modifier(action - 504),
                 _ => {}
             }

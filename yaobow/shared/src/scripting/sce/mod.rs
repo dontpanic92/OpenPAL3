@@ -631,20 +631,22 @@ impl SceState {
             self.set_hockshop(false);
         }
     }
-    pub(crate) fn enter_hockshop_dealin(&mut self) {
+    pub(crate) fn toggle_hockshop_dealin(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 3) != 0) {
-            self.hockshop_dealin = true;
+        if self.hockshop_operating() && self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 3) != 0) {
+            self.hockshop_dealin = !self.hockshop_dealin;
             self.hockshop_melon = false;
-            self.hockshop_buy = None;
-            self.hockshop_sale = None;
-            self.hockshop_invest = false;
+            self.hockshop_exhibit = false;
         }
+    }
+    fn hockshop_operating(&self) -> bool {
+        self.hockshop && !self.hockshop_invest && self.hockshop_sale.is_none() && self.hockshop_buy.is_none()
     }
     pub(crate) fn select_hockshop_strategy(&mut self, strategy: i32) {
         if let Ok(strategy) = usize::try_from(strategy) && strategy < 4 && self.hockshop_dealin {
             if self.hockshop_strategy != strategy { self.hockshop_buy_items = None; }
             self.hockshop_strategy = strategy;
+            self.hockshop_dealin = false;
         }
     }
     pub(crate) fn select_hockshop_modifier(&mut self, modifier: i32) {
@@ -656,12 +658,10 @@ impl SceState {
             _ => {}
         }
     }
-    pub(crate) fn hockshop_proc(&self) -> Option<i32> {
-        self.assistant_operand.filter(|&(mode, proc)| mode == 7 && proc > 0).map(|(_, proc)| proc)
-    }
-    pub(crate) fn finish_hockshop_dealin(&mut self) -> Option<i32> {
-        if !self.hockshop_dealin { return None; }
-        let proc = self.hockshop_proc();
+    pub(crate) fn finish_hockshop_chat(&mut self) -> Option<u32> {
+        // Retail 0x51fb46 blocks Chat while the inline DealIn toggle is on.
+        if !self.hockshop_operating() || self.hockshop_dealin { return None; }
+        let proc = self.assistant_operand.filter(|&(mode, proc)| mode == 7 && proc > 0).map(|(_, proc)| proc as u32);
         self.set_hockshop(false);
         proc
     }
