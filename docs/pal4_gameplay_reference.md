@@ -7591,8 +7591,20 @@ reset, disable and unload cancel source clocks, not the global quake;
 entering a new block clears it. Quake duration does not own input or
 report a1200-second running script.
 
+The draw at `0x005e95ce` uses the same CRT state as script rolls and EFT
+playback; quake startup does not reseed it. In both original builds,
+starting at seed 1, an interleaved script returned 41, the quake used the
+second draw, and the next script returned 6334. Natural expiry consumed
+one more draw even though it applied the base height; an already
+disabled tick did not. Yaobow uses the loader's shared CRT stream for
+the quake, before field EFT advancement. This does not establish exact
+same-frame ordering with every GOB consumer: the original field tick
+enters the camera update at `0x0058e109` before the scene update at
+`0x0058e13f`, while Yaobow composes the quake after its GOB task pass.
+
 Saves retain enabled state, parameters, captured/current heights, elapsed
-time, phase, the held-sample marker and the quake-local random stream.
+time, phase and the held-sample marker. A resumed quake uses the live
+shared stream rather than rewinding it to a quake-local seed.
 The final sample survives p7 composition and paused frames, then releases
 ordinary following on the next advancing simulation tick. The nonstored
 source clocks reset on a fresh scene instance. Snapshot restoration carries

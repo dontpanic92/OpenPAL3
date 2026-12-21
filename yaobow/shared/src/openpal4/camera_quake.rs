@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     mechanisms::{MotionTaskClock, MotionTaskEvent, TaskPhase},
     object_component::Pal4ObjectComponent,
+    random::{Pal4CrtRandom, next_effect_rand},
     scene::object_component,
     states::persistent_state::Pal4PersistentState,
     vm_context::Pal4VmContext,
@@ -60,16 +61,14 @@ pub(crate) struct CameraQuake {
     height: f32,
     enabled: bool,
     held: bool,
-    random: u32,
 }
 
 impl CameraQuake {
-    fn start(parameters: QuakeParameters, base_height: f32, random: u32) -> Option<Self> {
+    fn start(parameters: QuakeParameters, base_height: f32) -> Option<Self> {
         (parameters.valid() && base_height.is_finite()).then_some(Self {
             parameters,
             base_height,
             height: base_height,
-            random,
             elapsed: 0.,
             phase: 0.,
             enabled: true,
@@ -87,7 +86,7 @@ impl CameraQuake {
             && self.phase >= 0.
     }
 
-    fn advance(&mut self, delta: f32) -> Option<f32> {
+    fn advance(&mut self, delta: f32, random: &Pal4CrtRandom) -> Option<f32> {
         if !self.valid() || !self.enabled || !delta.is_finite() || delta <= 0. {
             return None;
         }
@@ -100,9 +99,7 @@ impl CameraQuake {
         self.phase = phase as f32;
         self.enabled = elapsed < f64::from(self.parameters.duration);
         self.held = true;
-        // Native 0x6751e8 uses this stream; keep it local and serializable.
-        self.random = self.random.wrapping_mul(214013).wrapping_add(2531011);
-        let noise = f64::from(((self.random >> 16) & 0x7fff) % 100) * f64::from(0.01_f32);
+        let noise = f64::from(next_effect_rand(&mut random.state()) % 100) * f64::from(0.01_f32);
         let envelope = (1. - f64::from(self.elapsed) / f64::from(self.parameters.duration)) * 0.5;
         self.height = (f64::from(self.base_height)
             + (noise + phase.sin()) * envelope * f64::from(self.parameters.amplitude))
@@ -459,9 +456,7 @@ impl Pal4VmContext {
             .y;
         let previous = self.persistent_state().camera_quake().cloned();
         let next = match action {
-            Action::Start(parameters) => {
-                CameraQuake::start(parameters, height, previous.map_or(1, |quake| quake.random))
-            }
+            Action::Start(parameters) => CameraQuake::start(parameters, height),
             Action::Stop => previous.map(|mut quake| {
                 quake.enabled = false;
                 quake.base_height = height;
@@ -602,9 +597,6 @@ impl Pal4VmContext {
             self.persistent_state_mut().set_camera_quake(Some(quake));
             return;
         }
-        let Some(height) = quake.advance(delta) else {
-            return;
-        };
         let Some(scene) = self.scene_manager.scene() else {
             return;
         };
@@ -612,6 +604,12 @@ impl Pal4VmContext {
             .persistent_state()
             .camera_target()
             .unwrap_or_else(|| self.leader_pos());
+        if !valid_camera(scene.camera().transform(), target) {
+            return;
+        }
+        let Some(height) = quake.advance(delta, &self.loader.crt_random()) else {
+            return;
+        };
         let applied = {
             let mut camera = scene.camera_mut();
             let mut state = self.persistent_state_mut();
@@ -637,22 +635,40 @@ mod tests {
 
     #[test]
     fn native_height_samples_use_radians_and_the_native_random_recurrence() {
-        let mut quake = CameraQuake::start(parameters(), 500., 1).unwrap();
+        let random = Pal4CrtRandom::new();
+        let mut quake = CameraQuake::start(parameters(), 500.).unwrap();
         let expected = [505.93863, 509.8115, 508.03708];
         for expected in expected {
-            assert!((quake.advance(0.1).unwrap() - expected).abs() < 0.0001);
+            assert!((quake.advance(0.1, &random).unwrap() - expected).abs() < 0.0001);
         }
     }
 
     #[test]
-    fn quake_resumes_its_random_stream_and_phase_at_every_saved_frame() {
-        let mut quake = CameraQuake::start(parameters(), 500., 1).unwrap();
+    fn quake_interleaves_with_script_draws_and_consumes_one_at_expiry() {
+        let random = Pal4CrtRandom::new();
+        let mut params = parameters();
+        params.duration = 0.25;
+        let mut quake = CameraQuake::start(params, 500.).unwrap();
+        assert_eq!(random.script_integer(0, 32768), 41);
+        assert_eq!(quake.advance(0.1, &random).unwrap().to_bits(), 0x43fca7c6);
+        assert_eq!(random.script_integer(0, 32768), 6334);
+        assert_eq!(quake.advance(0.15, &random), Some(500.));
+        assert_eq!(quake.advance(0.1, &random), None);
+        assert_eq!(random.script_integer(0, 32768), 19169);
+    }
+
+    #[test]
+    fn quake_resumes_its_phase_at_every_saved_frame_using_the_current_shared_stream() {
+        let random = Pal4CrtRandom::new();
+        let mut quake = CameraQuake::start(parameters(), 500.).unwrap();
         let mut deviated = false;
         for _ in 0..30 {
             let mut resumed: CameraQuake =
                 serde_json::from_value(serde_json::to_value(&quake).unwrap()).unwrap();
-            let height = quake.advance(0.1);
-            assert_eq!(height, resumed.advance(0.1));
+            let resumed_random = Pal4CrtRandom::new();
+            *resumed_random.state() = *random.state();
+            let height = quake.advance(0.1, &random);
+            assert_eq!(height, resumed.advance(0.1, &resumed_random));
             assert_eq!(
                 serde_json::to_value(&quake).unwrap(),
                 serde_json::to_value(resumed).unwrap()
@@ -666,28 +682,29 @@ mod tests {
             }
         }
         assert!(deviated && !quake.enabled);
-        assert!(quake.advance(0.1).is_none());
+        assert!(quake.advance(0.1, &random).is_none());
     }
 
     #[test]
     fn pause_stop_expiry_and_replacement_preserve_native_height_semantics() {
-        let mut quake = CameraQuake::start(parameters(), 500., 1).unwrap();
+        let random = Pal4CrtRandom::new();
+        let mut quake = CameraQuake::start(parameters(), 500.).unwrap();
         let before = serde_json::to_value(&quake).unwrap();
         for delta in [0., -1., f32::NAN, f32::INFINITY] {
-            assert!(quake.advance(delta).is_none());
+            assert!(quake.advance(delta, &random).is_none());
             assert_eq!(serde_json::to_value(&quake).unwrap(), before);
+            assert_eq!(*random.state(), 1);
         }
-        let current = quake.advance(0.25).unwrap();
-        let random = quake.random;
+        let current = quake.advance(0.25, &random).unwrap();
+        let seed = *random.state();
         quake.enabled = false;
-        assert!(quake.advance(1.).is_none());
-        assert_eq!(quake.random, random);
-        let replacement = CameraQuake::start(parameters(), current, random).unwrap();
+        assert!(quake.advance(1., &random).is_none());
+        let replacement = CameraQuake::start(parameters(), current).unwrap();
         assert_eq!(replacement.base_height, current);
         assert_eq!(replacement.elapsed, 0.);
-        assert_eq!(replacement.random, random);
+        assert_eq!(*random.state(), seed);
         let mut expired = replacement;
-        assert_eq!(expired.advance(10.), Some(current));
+        assert_eq!(expired.advance(10., &random), Some(current));
         assert!(!expired.enabled);
     }
 
@@ -746,8 +763,9 @@ mod tests {
         context
             .inner::<Pal4GameContext>()
             .set_session(Rc::downgrade(&session));
-        let mut quake = CameraQuake::start(parameters(), 50., 1).unwrap();
-        let height = quake.advance(0.1).unwrap();
+        let random = Pal4CrtRandom::new();
+        let mut quake = CameraQuake::start(parameters(), 50.).unwrap();
+        let height = quake.advance(0.1, &random).unwrap();
         session
             .borrow_mut()
             .state_mut()
@@ -774,8 +792,8 @@ mod tests {
                 saved
             );
         }
-        let mut expired = CameraQuake::start(parameters(), 50., 1).unwrap();
-        assert_eq!(expired.advance(3.), Some(50.));
+        let mut expired = CameraQuake::start(parameters(), 50.).unwrap();
+        assert_eq!(expired.advance(3., &random), Some(50.));
         session
             .borrow_mut()
             .state_mut()
@@ -798,7 +816,7 @@ mod tests {
 
     #[test]
     fn malformed_saved_quakes_are_rejected_without_overwriting_valid_state() {
-        let valid = CameraQuake::start(parameters(), 500., 1).unwrap();
+        let valid = CameraQuake::start(parameters(), 500.).unwrap();
         let mut state = Pal4PersistentState::new("OpenPAL4".into());
         assert!(state.set_camera_quake(Some(valid.clone())));
         let before = serde_json::to_value(state.camera_quake()).unwrap();
