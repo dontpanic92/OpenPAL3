@@ -13782,9 +13782,13 @@ it does not exercise streaming or cloning. For the direct stream path,
 both builds read atomics in stream order (`0x006b6ea5..0x006b6ef6`).
 The atomic reader attaches each to its indexed frame at `0x006b6695`;
 the enclosing reader also inserts each at the head of the Clump's
-separate atomic list. These are independent lists. Model cloning or
-later frame rebinding must be traced separately before applying this
-order to the objects that reach Show.
+separate atomic list. These are independent lists. The cold EFT model
+path (`0x00609505` → `0x00664f70` → `0x006612b0`) calls this reader at
+`0x00661376`. Its frame reader (`0x00818650`) links children during
+stream iteration, using `0x006936c0` or `0x00693800` depending on a
+loader flag. Both variants prepend a freshly attached child in native
+execution. Pooled, cloned, or subsequently rebound frames need not
+have the same order as the direct stream.
 
 This distinction applies to stock models: all 21 multi-atomic Clumps
 in the extracted EFT DFFs share one streamed frame root. In `H_213`,
@@ -13794,10 +13798,26 @@ Show. Its finite local sphere centers are distinct, so it is a
 shared-frame fixture, not evidence of an equal-distance draw.
 `H_070` (`HY/hd/hd`) and `H_008` (`HY/hd2/hd2`) are stronger tie
 candidates: the first two streamed atomics in each use distinct
-sibling frames but produce identical centers when composing the
-authored frame transforms and target-zero spheres offline. This does
-not yet establish bitwise equality after the original model and
-camera transforms, or that both atomics enter the same visible leaf.
+sibling frames. Using the authored target-zero spheres and frame
+records, both original builds produced bit-identical centers and
+distance keys for the pair across three outer model transforms and
+two camera positions per transform (`0x0069aac0`, `0x0065ef90`).
+For an identity outer transform and camera `(0, 0, -10)`, the squared
+distance keys are `0x42f327cc` and `0x42ec7f4f`, respectively.
+
+On Show, the world-add path (`0x006608e0` → `0x006b53d0`) assigns
+the world to each atomic and marks its frame, but does not insert
+sector ties synchronously. A one-leaf fixture with either shipped
+pair, using the original frame attachment, world add, drain, tie
+insertion and sector render loop, submitted the first streamed
+atomic before the second when their sibling frames were attached
+in stream order. Reversing the sibling attachment reversed the
+submission. Calling the sector loop twice with the same frame
+stamp did not resubmit either atomic. This fixture isolates the pair
+and substitutes the tie allocator and sector/atomic render callbacks;
+it does not establish final draw order with the full stock Clump,
+its animation, actual level sectors, and the rest of the deferred
+queue present.
 
 Transform callbacks and per-frame entity publication are not
 interchangeable. The native Position, Rotate and Scale adapters
