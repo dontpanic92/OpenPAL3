@@ -4816,6 +4816,13 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     native.state.borrow_mut().set_composition_skill(0, 7);
     native.state.borrow_mut().set_composition_skill(1, 0);
     let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+    let has_notice = |text: &str| native.recorder.calls.borrow().iter()
+        .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == text));
+    let success = format!(
+        "\n    合成成功！\n    得到{} [数量1]\n    失去{} [数量2]\n",
+        native.game.item_name(0x183a),
+        native.game.item_name(0x1839),
+    );
 
     menu.keys.confirm = true;
     menu.paint(&c, &native.game, idle);
@@ -4838,15 +4845,31 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     menu.keys.confirm = true;
     menu.paint(&c, &native.game, idle);
     assert!(menu.composition_dialog.is_some());
+    assert!(!has_notice(&success));
     assert_eq!(host.take_menu_sounds(), ["wa002", "wa002"]);
     menu.tick(5101, false);
     menu.paint(&c, &native.game, idle);
-    assert!(menu.composition_dialog.is_none());
+    assert!(has_notice(&success));
     assert_eq!(host.take_menu_sounds(), ["wa006"]);
+    menu.tick(5701, false);
+    menu.keys.cancel = true;
+    assert!(menu.paint(&c, &native.game, idle));
+    assert!(menu.composition_dialog.is_some());
+    menu.tick(5702, false);
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert!(menu.composition_dialog.is_none());
+    assert!(host.take_menu_sounds().is_empty());
     assert_eq!(host.compose(0, 0x183a), Err(Blocked::Ingredients));
 
     // The second admitted roll is 529; three identical inputs are lost even on failure.
-    assert_eq!(host.compose(0, 0x1840), Ok(false));
+    menu.confirm_composition(&native.game, 0x1840);
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    menu.tick(10703, false);
+    menu.paint(&c, &native.game, idle);
+    assert!(has_notice(&format!("\n    合成失败！\n    失去{} [数量3]\n", native.game.item_name(0x183e))));
+    assert_eq!(host.take_menu_sounds(), ["wa002", "wa007"]);
     assert_eq!(native.state.borrow().inventory().quantity(0x183e), 0);
     assert_eq!(native.state.borrow().inventory().quantity(0x1840), 0);
     let saved = serde_json::to_value(&*native.state.borrow()).unwrap();

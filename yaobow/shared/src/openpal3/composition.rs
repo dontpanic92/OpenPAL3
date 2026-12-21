@@ -6,6 +6,12 @@ pub(crate) struct Recipe {
     pub initial_rates: [f32; 5],
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    pub success: bool,
+    pub losses: Vec<(i32, usize)>,
+}
+
 // PAL3 initializes these in catalog order at 0x487480 and 0x40931c.
 pub(crate) const RECIPES: [Recipe; 8] = [
     Recipe {
@@ -87,26 +93,32 @@ impl Recipe {
         Ok(())
     }
 
-    pub(crate) fn consume(&self, bag: &mut InventoryState, success: bool) {
+    pub(crate) fn consume(&self, bag: &mut InventoryState, success: bool) -> Outcome {
+        let mut losses = Vec::new();
         if success {
             bag.add_stack(self.product as u32, 1);
         }
         let inputs = self.ingredients.map(|id| id as u32);
         if inputs[0] == inputs[1] {
+            let mut count = 0;
             for id in inputs.into_iter().filter(|&id| id != 0) {
                 bag.remove_one(id);
+                count += 1;
             }
+            losses.push((self.ingredients[0], count));
         } else {
             // Both native result loops advance the bag index even when
             // removal compacts the current row (0x48d2c7 / 0x48d4c4).
             let mut index = 0;
             while let Some(stack) = bag.stacks().get(index) {
                 if inputs.contains(&stack.id) && stack.id != 0 {
+                    losses.push((stack.id as i32, 1));
                     bag.remove_one(stack.id);
                 }
                 index += 1;
             }
         }
+        Outcome { success, losses }
     }
 }
 
@@ -147,7 +159,10 @@ mod tests {
         assert_eq!(recipe.check(&bag), Err(Blocked::Full));
         bag.remove_stack(0x1856);
         bag.add_stack(0x1850, 2);
-        recipe.consume(&mut bag, true);
+        assert_eq!(
+            recipe.consume(&mut bag, true).losses,
+            [(0x1848, 1), (0x1850, 1)]
+        );
         assert_eq!(bag.quantity(0x1848), 0);
         assert_eq!(bag.quantity(0x184b), 1);
         assert_eq!(bag.quantity(0x1850), 1);

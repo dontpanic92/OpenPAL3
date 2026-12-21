@@ -257,7 +257,7 @@ impl Pal3MenuState {
         RECIPES[index].check(self.state.borrow().inventory())
     }
 
-    pub(crate) fn compose(&self, role: i32, product: i32) -> Result<bool, Blocked> {
+    pub(crate) fn compose(&self, role: i32, product: i32) -> Result<composition::Outcome, Blocked> {
         let index = self.learned_recipe(role, product)?;
         let mut state = self.state.borrow_mut();
         let recipe = &RECIPES[index];
@@ -267,8 +267,7 @@ impl Pal3MenuState {
         let threshold = composition::roll_threshold(*rate);
         let success = threshold != 0
             && GlobalState::draw_adventure_rng(&self.adventure_rng) % 1024 < threshold;
-        recipe.consume(state.inventory_mut(), success);
-        Ok(success)
+        Ok(recipe.consume(state.inventory_mut(), success))
     }
 
     pub(crate) fn composition_sound(&self, cue: &'static str) {

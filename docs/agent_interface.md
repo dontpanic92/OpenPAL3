@@ -1005,6 +1005,8 @@ Viewing a recipe does not spend ingredients or alter rates. Activate its
 selected row and confirm Yes to attempt synthesis; No leaves the bag and rate
 untouched. Each admitted attempt raises the saved rate before rolling and
 consumes ingredients on either outcome; only success grants the product.
+After the five-second processing delay, a dismissible notice lists the product
+gained on success and the ingredients lost on either outcome.
 PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 (`0x48a02b`, dispatch `0x48ba34`); it does not expose PAL3's synthesis category.
 `ShowChatRest` (119) loads the shared inn configuration and presents chat,

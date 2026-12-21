@@ -9,6 +9,7 @@ use super::{
 };
 use crate::openpal3::{
     comdef::IPal3MenuState,
+    composition::Outcome,
     menu_preview::BookClip,
     menu_state::Pal3MenuState,
 };
@@ -26,10 +27,20 @@ enum JusticeBook {
     Open,
 }
 
-#[derive(Clone, Copy)]
 enum CompositionDialog {
-    Confirm { role: i32, product: i32 },
-    Resolving { started: i32, success: bool },
+    Confirm {
+        role: i32,
+        product: i32,
+    },
+    Resolving {
+        started: i32,
+        product: i32,
+        outcome: Outcome,
+    },
+    Result {
+        shown: i32,
+        text: String,
+    },
 }
 
 pub(super) struct Menu {
@@ -633,9 +644,9 @@ impl Menu {
             );
             return !self.button(20, over, p);
         }
-        let composition_dialog = self.composition_dialog;
+        let composition_was_open = self.composition_dialog.is_some();
         let dialog_pointer = p;
-        if composition_dialog.is_some() {
+        if composition_was_open {
             p = Pointer {
                 x: -1.,
                 y: -1.,
@@ -644,7 +655,7 @@ impl Menu {
                 down: false,
             };
         }
-        let modal = composition_dialog.is_some()
+        let modal = composition_was_open
             || self.browser.is_modal()
             || exiting
             || (self.tab == 7 && keys.confirm);
@@ -973,7 +984,7 @@ impl Menu {
                 dialog_pointer,
                 keys,
                 right_click,
-                composition_dialog.is_some(),
+                composition_was_open,
             );
         }
         if close {
@@ -1668,12 +1679,13 @@ impl Menu {
         right_click: bool,
         was_open: bool,
     ) {
-        let Some(dialog) = self.composition_dialog else {
+        let Some(dialog) = self.composition_dialog.as_ref() else {
             return;
         };
         let host = game.inner::<Pal3MenuState>();
         match dialog {
             CompositionDialog::Confirm { role, product } => {
+                let (role, product) = (*role, *product);
                 let prompt = format!("{}：您确定吗？！", game.item_name(product));
                 save_load::paint_confirmation(c, p, &prompt);
                 if !was_open {
@@ -1683,10 +1695,11 @@ impl Menu {
                     self.composition_dialog = None;
                 } else if keys.confirm || self.button(530, save_load::confirmation_yes(p), p) {
                     match host.compose(role, product) {
-                        Ok(success) => {
+                        Ok(outcome) => {
                             self.composition_dialog = Some(CompositionDialog::Resolving {
                                 started: self.now,
-                                success,
+                                product,
+                                outcome,
                             });
                         }
                         Err(error) => {
@@ -1696,15 +1709,47 @@ impl Menu {
                     }
                 }
             }
-            CompositionDialog::Resolving { started, success } => {
+            CompositionDialog::Resolving {
+                started,
+                product,
+                outcome,
+            } => {
                 // Retail 0x48f26b publishes the result strictly after 5000 ms.
-                if elapsed(self.now, started) > 5000 {
+                if elapsed(self.now, *started) > 5000 {
+                    use std::fmt::Write as _;
+
+                    let mut text = if outcome.success {
+                        format!("\n    合成成功！\n    得到{} [数量1]\n", game.item_name(*product))
+                    } else {
+                        "\n    合成失败！\n".to_owned()
+                    };
+                    for &(item, count) in &outcome.losses {
+                        writeln!(text, "    失去{} [数量{count}]", game.item_name(item)).unwrap();
+                    }
+                    host.composition_sound(if outcome.success { "wa006" } else { "wa007" });
+                    Self::paint_composition_result(c, &text);
+                    self.composition_dialog = Some(CompositionDialog::Result {
+                        shown: self.now,
+                        text,
+                    });
+                }
+            }
+            CompositionDialog::Result { shown, text } => {
+                // The style-3 notice ignores dismissal during its first 600 ms (0x4a1b21).
+                if elapsed(self.now, *shown) > 600
+                    && (p.press || right_click || keys.confirm || keys.space || keys.cancel)
+                {
                     self.composition_dialog = None;
-                    self.feedback = if success { "合成成功！" } else { "合成失败！" }.into();
-                    host.composition_sound(if success { "wa006" } else { "wa007" });
+                } else {
+                    Self::paint_composition_result(c, text);
                 }
             }
         }
+    }
+
+    fn paint_composition_result(c: &Canvas, text: &str) {
+        c.blit("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga", 300., 200., 256., 156.);
+        c.text(306., 206., 18., [1., 251. / 255., 31. / 255., 1.], text);
     }
 
     fn paint_formation(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
