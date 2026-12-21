@@ -164,6 +164,7 @@ pub(crate) struct ObjectRewards {
     pub plan: RewardPlan,
     pub progress: RewardProgress,
     pub waiting_animation: bool,
+    waiting_grant_notice: bool,
 }
 
 impl ObjectRewards {
@@ -303,6 +304,7 @@ impl ObjectRewards {
                 next_task: None,
             },
             waiting_animation: false,
+            waiting_grant_notice: false,
         }))
     }
 
@@ -1135,6 +1137,76 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q01_chest_waits_only_after_granting_a_reward() {
+        use super::super::{asset_loader::AssetLoader, platforms::tests::UnrenderedFactory};
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+        use std::rc::Rc;
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene =
+            super::super::scene::Pal4Scene::load(&loader, input.clone(), "Q01", "Q01", "Q01", None)
+                .unwrap();
+        let chest = scene.get_object("item101").unwrap();
+        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        manager.push_scene(scene.scene.clone());
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let mut ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            manager,
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            session.clone(),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        ctx.persistent_state_mut()
+            .set_scene("Q01".into(), "Q01".into());
+        ctx.persistent_state_mut().set_player_locked(false);
+        let (first, second) = (3558, 3648);
+        let counts = |ctx: &Pal4VmContext| {
+            let state = ctx.persistent_state();
+            (state.equipment_count(first), state.equipment_count(second))
+        };
+        let (first_before, second_before) = counts(&ctx);
+        session.borrow_mut().show_reward_notice("unrelated".into());
+        assert!(ctx.start_object_reward(chest.clone()));
+        assert_eq!(
+            object_armature(&chest).unwrap().animation_state(),
+            AnimationState::Playing
+        );
+        assert_eq!(session.borrow().reward_notice(), Some("unrelated"));
+        assert_eq!(counts(&ctx), (first_before, second_before));
+
+        ctx.set_fast_forward(true);
+        ctx.tick_object_reward();
+        assert_eq!(counts(&ctx), (first_before + 1, second_before));
+        assert_ne!(session.borrow().reward_notice().unwrap(), "unrelated");
+        ctx.tick_object_reward();
+        assert_eq!(counts(&ctx), (first_before + 1, second_before));
+        session.borrow_mut().advance_reward_notice(1.);
+        ctx.tick_object_reward();
+        assert_eq!(counts(&ctx), (first_before + 1, second_before + 1));
+    }
+
+    #[test]
     #[ignore = "requires local PAL4 assets via PAL4_ASSET_ROOT"]
     fn original_m14_script_chest_admits_animation_then_script_callback() {
         use crate::scripting::angelscript::{AsInst, ScriptModule, disasm};
@@ -1318,6 +1390,7 @@ impl Pal4VmContext {
             let Some(restored) = restored else { continue };
             let mut rewards = rewards.borrow_mut();
             rewards.progress = restored;
+            rewards.waiting_grant_notice = false;
             if rewards.progress.next_task.is_some() {
                 self.active_reward = Some(entity.clone());
                 self.session_handle()
@@ -1382,8 +1455,11 @@ impl Pal4VmContext {
             self.persist_object_reward(&entity);
             rewards = rewards_cell.borrow_mut();
         }
-        if rewards.plan.chest && self.session_handle().borrow().reward_notice().is_some() {
-            return;
+        if rewards.waiting_grant_notice {
+            if self.session_handle().borrow().reward_notice().is_some() {
+                return;
+            }
+            rewards.waiting_grant_notice = false;
         }
         let index = rewards
             .progress
@@ -1447,7 +1523,9 @@ impl Pal4VmContext {
                     }
                     Err(error) => log::warn!("PAL4 object reward: {error:#}"),
                 }
-                if !rewards.plan.chest {
+                if rewards.plan.chest {
+                    rewards.waiting_grant_notice = true;
+                } else {
                     rewards.progress.next_task = None;
                 }
             }

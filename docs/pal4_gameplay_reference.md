@@ -3786,6 +3786,13 @@ AMF event; the bundled chest ANMs have no matching event files. Resuming an
 interrupted opening replays that task's sound, while restoring a completed pose
 does not.
 
+An already visible hint does not delay a chest's opening animation or the start
+of its first grant. An offline replay of Q01 `item101` in both retail dumps ran
+the native scheduler, `OM07` start, and equipment `3558` grant start and poll
+with supplied animation, inventory, and UI endpoints. The grant replaced the
+unrelated hint and stayed running until the singleton was hidden. OpenPAL4
+waits only after a chest grant starts; that wait is not saved with the cursor.
+
 The singleton hint at `0x004bf4a0` replaces the previous text and resets its
 one-second timer (`0x004ab840`), rather than stacking a guessed toast queue.
 The presenter reuses `hintWindow.xml`, its original nine-slice atlas cells,
