@@ -591,25 +591,13 @@ impl AssetLoader {
     }
 
     pub fn load_attachment_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_attachment_model_with_gloss(model_id, None)
-    }
-
-    pub fn load_harbor_gull(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_attachment_model_with_gloss(model_id, Some(DffGlossLighting::Pal5HarborGull))
-    }
-
-    fn load_attachment_model_with_gloss(
-        &self,
-        model_id: u32,
-        gloss: Option<DffGlossLighting>,
-    ) -> anyhow::Result<ComRc<IEntity>> {
         let (_, path) = self.socket_model_asset(model_id)?;
         let (entity, _) = self.load_model_ex(
             &path,
             false,
             ModelUsage::General,
             1.0,
-            gloss,
+            None,
             &self.texture_resolver,
         )?;
         // Ordinary attachments replace the clump root, not its child frames.
@@ -784,6 +772,7 @@ impl AssetLoader {
                 texture_resolver,
                 keep_right_to_render_only: false,
                 hide_tagged_part_meshes: self.retail_pal5_scene || usage == ModelUsage::StoryActor,
+                pal5_skin_draw_states: true,
                 force_unique_materials: uva.is_some(),
                 ignore_root_frame_translation: false,
 
@@ -1515,6 +1504,48 @@ mod tests {
         assert_eq!(tagged, [CullMode::None]); // [+x*(m$]
         assert_eq!(untagged, [CullMode::Back]); // [+ma]
         assert!(plain_skin && normal_skin, "JYF should use both skin paths");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5_ASSET_PATH, PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_lhuiling_gulls_use_two_sided_blend_without_depth_writes() {
+        use radiance::rendering::{BlendMode, CullMode, DepthMode};
+
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden rendering engine");
+        for (game, path_var) in [
+            (crate::GameType::PAL5, "PAL5_ASSET_PATH"),
+            (crate::GameType::PAL5Q, "PAL5Q_ASSET_PATH"),
+        ] {
+            let root = std::env::var(path_var).unwrap();
+            let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+            let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+            for name in ["EX_haiou1", "EX_haiou2"] {
+                let path = format!("Effect/LHuiling/{name}.dff");
+                let bird = loader.load_model(&path).unwrap();
+                bird.load();
+                let mut entities = vec![bird.clone()];
+                let mut draws = 0;
+                while let Some(entity) = entities.pop() {
+                    entities.extend(entity.children());
+                    if let Some(component) = entity.get_rendering_component() {
+                        for object in component.render_objects() {
+                            let material = object.as_vulkan().unwrap().material();
+                            assert_eq!(material.key().cull, CullMode::None, "{path_var}: {path}");
+                            assert_eq!(material.key().blend, BlendMode::AlphaBlend);
+                            assert_eq!(material.key().depth, DepthMode::TestOnlyLessEqual);
+                            assert_eq!(material.params().alpha_ref, 0.0);
+                            assert_eq!(material.params().pal5_skin_alpha_split, None);
+                            draws += 1;
+                        }
+                    }
+                }
+                assert!(draws > 0, "{path_var}: {path} has no render objects");
+                bird.unload();
+            }
+        }
     }
 
     #[cfg(windows)]

@@ -263,6 +263,7 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         config.fog_exempt,
         None,
         false,
+        false,
         Default::default(),
     );
 }

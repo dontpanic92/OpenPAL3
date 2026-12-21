@@ -655,7 +655,7 @@ fn animate_prequel_gulls(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow:
             let tag = format!("[@{slot}]");
             let locator = find_flight_locator(&carrier, &|name| name.starts_with(&tag))
                 .with_context(|| format!("missing gull locator {tag}"))?;
-            let bird = loader.load_harbor_gull(attachment.resource_id)?;
+            let bird = loader.load_attachment_model(attachment.resource_id)?;
             bird.transform().borrow_mut().set_position(&Vec3::new(
                 attachment.offset[0],
                 attachment.offset[1],
@@ -944,7 +944,7 @@ mod tests {
         title.scene.load();
         title.scene.update(0.01);
         for bird in &birds {
-            use radiance::rendering::{BlendMode, CullMode, DepthMode};
+            use radiance::rendering::{BlendMode, CullMode, DepthMode, ShaderProgram};
 
             let mut entities = vec![bird.clone()];
             let mut draws = 0;
@@ -957,6 +957,8 @@ mod tests {
                         assert_eq!(material.key().blend, BlendMode::AlphaBlend);
                         assert_eq!(material.key().depth, DepthMode::TestWriteLessEqual);
                         assert_eq!(material.params().alpha_ref, 199.5 / 255.0);
+                        assert_eq!(material.key().program, ShaderProgram::Pal4Effect);
+                        assert_eq!(material.params().pal5_skin_alpha_split, None);
                         draws += 1;
                     }
                 }

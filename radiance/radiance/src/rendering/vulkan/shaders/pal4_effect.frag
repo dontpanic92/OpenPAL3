@@ -28,6 +28,9 @@ layout(location = 0) out vec4 outColor;
 void main() {
     // Keep straight RGBA through filtering; the pipeline applies SRC_ALPHA.
     outColor = texture(texSampler, fragUv) * diffuse;
+    if (outColor.a < material.misc.x) {
+        discard;
+    }
     if (frame.fogParams.x > 0.5 && material.misc.w < 0.5) {
         float depth = -(vec4(worldPosition, 1.0) * frame.view).z;
         float visibility = clamp((frame.fogParams.z - depth) /

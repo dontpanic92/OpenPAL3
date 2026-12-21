@@ -275,6 +275,7 @@ static PAL4_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         texture_resolver: &loaders::Pal4TextureResolver {},
         keep_right_to_render_only: true,
         hide_tagged_part_meshes: false,
+        pal5_skin_draw_states: false,
         force_unique_materials: false,
         ignore_root_frame_translation: false,
 
@@ -293,6 +294,7 @@ static PAL5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         texture_resolver: &loaders::Pal5TextureResolver {},
         keep_right_to_render_only: false,
         hide_tagged_part_meshes: false,
+        pal5_skin_draw_states: true,
         force_unique_materials: false,
         ignore_root_frame_translation: false,
 
@@ -311,6 +313,7 @@ static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         texture_resolver: &loaders::Swd5TextureResolver {},
         keep_right_to_render_only: false,
         hide_tagged_part_meshes: false,
+        pal5_skin_draw_states: false,
         force_unique_materials: false,
         ignore_root_frame_translation: false,
 

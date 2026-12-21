@@ -1411,6 +1411,10 @@ fn check_pal4_effect(
     target: &mut QuadReadback<'_>,
 ) {
     use crate::{comdef::IEntityExt, math::Mat44, scene::CoreEntity};
+    use BlendMode::{Additive, AlphaBlend};
+    use CullMode::{Back, None as TwoSided};
+    use DepthMode::{TestOnly, TestWriteLessEqual};
+
     let texture = TextureStore::get_or_update_straight("test::pal4-effect-straight", || {
         Some(image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap())
     });
@@ -1427,24 +1431,31 @@ fn check_pal4_effect(
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
         for fog_exempt in [false, true] {
-            for (blend, uv_scale, uv_offset, vertex_alpha, cull) in [
-                (BlendMode::AlphaBlend, 1., 0., 254, CullMode::None),
-                (BlendMode::Additive, 1., 0., 254, CullMode::None),
-                (BlendMode::AlphaBlend, 0.5, 0.5, 25, CullMode::None),
-                (BlendMode::AlphaBlend, 1., 0., 254, CullMode::Back),
+            for (blend, uv_scale, uv_offset, vertex_alpha, cull, depth_mode) in [
+                (AlphaBlend, 1., 0., 254, TwoSided, TestOnly),
+                (Additive, 1., 0., 254, TwoSided, TestOnly),
+                (AlphaBlend, 0.5, 0.5, 25, TwoSided, TestOnly),
+                (AlphaBlend, 1., 0., 254, Back, TestOnly),
+                (AlphaBlend, 0.5, 0.5, 199, TwoSided, TestWriteLessEqual),
+                (AlphaBlend, 0.5, 0.5, 200, TwoSided, TestWriteLessEqual),
             ] {
+                let alpha_ref = if depth_mode == TestWriteLessEqual {
+                    199.5 / 255.
+                } else {
+                    -1.
+                };
                 let material = Rc::new(VulkanMaterial::new(
                     &MaterialDef::builder(ShaderProgram::Pal4Effect)
                         .textures(vec![texture.clone()])
+                        .blend(blend)
                         .params(crate::rendering::MaterialParams {
                             fog_exempt,
-                            alpha_ref: -1.,
+                            alpha_ref,
                             uv_scale: [uv_scale, 1.],
                             uv_offset: [uv_offset, 0.],
                             ..Default::default()
                         })
-                        .blend(blend)
-                        .depth(DepthMode::TestOnly)
+                        .depth(depth_mode)
                         .cull(cull)
                         .build(),
                     device,
@@ -1546,8 +1557,6 @@ fn check_pal4_effect(
                         if depth > clear_depth || (cull == CullMode::Back && distance == 0.5) {
                             continue;
                         }
-                        // Filter/blend UNORM rounding can cost one LSB per draw.
-                        tolerance += 1;
                         let mut source = if uv_scale == 1. {
                             [
                                 0.5 * 251. / 255.,
@@ -1558,6 +1567,11 @@ fn check_pal4_effect(
                         } else {
                             [251. / 255., 0., 0., vertex_alpha as f32 / 255.]
                         };
+                        if source[3] < alpha_ref {
+                            continue;
+                        }
+                        // Filter/blend UNORM rounding can cost one LSB per draw.
+                        tolerance += 1;
                         if fog_enabled && !fog_exempt {
                             for (rgb, fog) in source[..3].iter_mut().zip([0.1, 0.4, 0.8]) {
                                 *rgb = *rgb * (1. - distance) + fog * distance;
@@ -1573,6 +1587,9 @@ fn check_pal4_effect(
                                 .round()
                                 .clamp(0., 255.) as u8
                         });
+                        if depth_mode == DepthMode::TestWriteLessEqual {
+                            break;
+                        }
                     }
                     for pixel in pixels.chunks_exact(4) {
                         assert!(

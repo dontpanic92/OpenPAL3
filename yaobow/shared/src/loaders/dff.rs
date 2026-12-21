@@ -41,6 +41,8 @@ pub struct DffLoaderConfig<'a> {
     /// Omit meshes on authored `@` part slots from the normal scene draw,
     /// without removing their frames or HAnim tracks.
     pub hide_tagged_part_meshes: bool,
+    /// Apply PAL5-family material `prt` draw states to skinned atomics.
+    pub pal5_skin_draw_states: bool,
     /// When `true`, every `MaterialDef` built from this DFF is stamped
     /// with [`MaterialDef::make_unique`], opting it out of the
     /// renderer's identity-keyed material cache. Required for DFFs
@@ -116,10 +118,8 @@ pub enum DffGlossLighting {
     Default,
     /// PAL5 title's unshadowed gloss and normal lighting.
     Pal5Title,
-    /// Shared PAL5/PAL5Q skin lighting, MatFX and authored draw states.
+    /// Shared PAL5/PAL5Q skin lighting and MatFX.
     Pal5Skin,
-    /// PAL5Q title gulls use the authored atomic states without role lighting.
-    Pal5HarborGull,
     /// Keep authored vertex colors on unlit PAL5 socket-effect geometry.
     Pal5PrelitEffect,
     /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
@@ -140,6 +140,7 @@ impl<'a> DffLoaderConfig<'a> {
             texture_resolver,
             keep_right_to_render_only: false,
             hide_tagged_part_meshes: false,
+            pal5_skin_draw_states: false,
             force_unique_materials: false,
             ignore_root_frame_translation: false,
             bsp_lightmap_tint: None,
@@ -903,6 +904,7 @@ fn load_clump(
             config.normal_maps,
             config.fog_exempt,
             foliage_shadow,
+            config.pal5_skin_draw_states,
             if config.gloss_lighting == DffGlossLighting::StaticVertex
                 && (is_skinned || two_sided || billboard)
             {
@@ -1162,6 +1164,7 @@ fn create_foliage_geometry(
         fog_exempt,
         Some(shadow_alpha_ref),
         true,
+        false,
         DffGlossLighting::Default,
     );
 }
@@ -1274,6 +1277,7 @@ fn create_geometry(
     normal_maps: bool,
     fog_exempt: bool,
     foliage_shadow: Option<f32>,
+    pal5_skin_draw_states: bool,
     gloss_lighting: DffGlossLighting,
 ) {
     if geometry.morph_targets.len() == 0 {
@@ -1459,6 +1463,7 @@ fn create_geometry(
         fog_exempt,
         foliage_shadow,
         false,
+        pal5_skin_draw_states,
         if gloss_lighting == DffGlossLighting::StaticVertex && !light {
             DffGlossLighting::Default
         } else {
@@ -1541,14 +1546,11 @@ impl Pal5AtomicState {
     }
 
     #[cfg(not(vita))]
-    fn apply_skin(self, material: MaterialDef, bump_path: bool) -> MaterialDef {
+    fn apply_plain_skin(self, material: MaterialDef) -> MaterialDef {
         let casts_shadow =
             matches!(material.blend(), BlendMode::Opaque | BlendMode::AlphaTest);
         let material = self.apply_single_pass(material);
-        if self.split_plain_alpha
-            && !bump_path
-            && material.program() == radiance::rendering::ShaderProgram::Pal5SkinLit
-        {
+        if self.split_plain_alpha {
             let mut params = *material.params();
             // Both native plain callbacks use inclusive comparisons at 250.
             params.pal5_skin_alpha_split = Some(250);
@@ -1613,6 +1615,7 @@ pub(crate) fn create_geometry_internal(
     fog_exempt: bool,
     foliage_shadow: Option<f32>,
     generated_foliage: bool,
+    pal5_skin_draw_states: bool,
     gloss_lighting: DffGlossLighting,
 ) {
     let mut r_vertices = vec![];
@@ -1645,8 +1648,8 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
-    let harbor_gull = gloss_lighting == DffGlossLighting::Pal5HarborGull;
-    let atomic_state = (pal5_skin || harbor_gull).then(|| pal5_atomic_state(materials));
+    let atomic_state =
+        (pal5_skin_draw_states && skin_info.is_some()).then(|| pal5_atomic_state(materials));
     #[cfg(not(vita))]
     let skin_ambient = atomic_state
         .filter(|_| pal5_skin && !pal5_skin_bump)
@@ -1938,16 +1941,17 @@ pub(crate) fn create_geometry_internal(
                     md = md.with_cull(CullMode::None);
                 }
                 if let Some(state) = atomic_state {
-                    if harbor_gull {
+                    #[cfg(not(vita))]
+                    if !pal5_skin_bump
+                        && md.program() == radiance::rendering::ShaderProgram::Pal5SkinLit
+                    {
+                        md = state.apply_plain_skin(md);
+                    } else {
                         md = state.apply_single_pass(md);
                     }
-                    #[cfg(not(vita))]
-                    if matches!(
-                        md.program(),
-                        radiance::rendering::ShaderProgram::Pal5SkinLit
-                            | radiance::rendering::ShaderProgram::Pal5SkinNormalLit
-                    ) {
-                        md = state.apply_skin(md, pal5_skin_bump);
+                    #[cfg(vita)]
+                    {
+                        md = state.apply_single_pass(md);
                     }
                 }
                 if force_unique_materials {
@@ -3051,15 +3055,15 @@ mod harbor_skin_tests {
         let base = MaterialDef::builder(ShaderProgram::Pal5SkinLit)
             .blend(BlendMode::Opaque)
             .build();
-        let dollar = state("[$(]").apply_skin(base.clone(), false);
+        let dollar = state("[$(]").apply_plain_skin(base.clone());
         assert_eq!(dollar.cull(), CullMode::None);
         assert_eq!(dollar.params().pal5_skin_alpha_split, None);
         let tagged = state("[X(*]");
-        let plain = tagged.apply_skin(base.clone(), false);
+        let plain = tagged.apply_plain_skin(base.clone());
         assert_eq!(plain.params().pal5_skin_alpha_split, Some(250));
         assert_eq!(plain.params().alpha_ref, dollar.params().alpha_ref);
         assert_eq!(plain.depth(), DepthMode::TestOnlyLessEqual);
-        let bump = tagged.apply_skin(base.with_program(ShaderProgram::Pal5SkinNormalLit), true);
+        let bump = tagged.apply_single_pass(base.with_program(ShaderProgram::Pal5SkinNormalLit));
         assert_eq!(bump.params().pal5_skin_alpha_split, None);
         assert_eq!(bump.params().alpha_ref, dollar.params().alpha_ref);
     }
@@ -3166,6 +3170,7 @@ mod lightmap_cache_key_tests {
                 false,
                 foliage_shadow,
                 generated,
+                false,
                 DffGlossLighting::Default,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -3508,6 +3513,7 @@ mod lightmap_cache_key_tests {
                 normal_maps,
                 profile == Pal5PrelitEffect,
                 None,
+                false,
                 profile,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -3735,6 +3741,7 @@ mod lightmap_cache_key_tests {
                 false,
                 None,
                 false,
+                false,
                 DffGlossLighting::Default,
             );
             let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
@@ -3805,6 +3812,7 @@ mod lightmap_cache_key_tests {
                 false,
                 false,
                 None,
+                false,
                 false,
                 DffGlossLighting::Default,
             );
