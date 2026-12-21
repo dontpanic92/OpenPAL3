@@ -12430,6 +12430,9 @@ The cylinder captures its current alpha divided by 0.8 seconds
 **current byte alpha** (`0x0060c5c0`), truncating and clamping at zero.
 An original cylinder probe with mocked color access and publishing
 produced 123 → 121 → 119 over two 0.01-second ticks with unchanged RGB.
+With native runtime precision initialized, the stock `H_077` cylinder's
+alpha 254 drops to 250 at delta bits `0x3c4e69a1` in both builds;
+the wider mode would give 249.
 The shipped `H_077` regression checks the detached fade, stopped scale
 and particle births, overlapping replay, and eventual pool retirement.
 Natural completion has a different boundary: `0x00629c50` resets and
@@ -13786,10 +13789,12 @@ Thunder Hide/Show only toggles update and draw admission
 elapsed refresh clock and two cached rows, then showed it and
 reached the cached ribbon draw without a rebuild. Smooth stop stores
 the initial alpha byte divided by `0.8_f32` (`0x0061aa40`). Each
-visible update subtracts the stored rate times the delta in wide
-precision, then truncates back to a byte (`0x0061b590`). Native alpha
-100 became 97, 94, 43 and 0 at f32 deltas 0.016, 0.016, 0.4 and 0.5,
-without changing RGB. A visible zero-alpha bolt still reaches the
+visible update rounds the stored rate times the delta and the subtraction
+before truncating back to a byte (`0x0061b590`). With RenderWare's
+runtime precision initialized, native alpha 100 becomes 98, 96, 46
+and 0 at f32 deltas 0.016, 0.016, 0.4 and 0.5 in both builds, without
+changing RGB. The wider CRT mode instead gives 97, 94, 43 and 0.
+A visible zero-alpha bolt still reaches the
 refresh path and submits if it has at least two rows. Emulation of a
 cached ribbon at `0x00649790` reached the vertex append with the
 original color at alpha 0, 1, and 255, but not with a hidden ribbon or

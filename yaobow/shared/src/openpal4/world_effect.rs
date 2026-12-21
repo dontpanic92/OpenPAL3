@@ -27,7 +27,8 @@ use radiance::{
 use super::{
     asset_loader::AssetLoader,
     combat::eft_player::{
-        CYLINDER_PASS, FINAL_PASS, PARTICLE_PASS, effect_within_clip, register_eft_draws,
+        CYLINDER_PASS, FINAL_PASS, PARTICLE_PASS, effect_within_clip, fade_eft_alpha_byte,
+        register_eft_draws,
     },
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot, ReleasedEffectRoots},
     effect_cylinder::CylinderDefinition,
@@ -525,7 +526,7 @@ impl Instance {
         }
         self.fade = Some((
             std::array::from_fn(|index| {
-                (self.objects.sources[index].color[3] as f64 / FADE_TIME as f64) as f32
+                f32::from(self.objects.sources[index].color[3]) / FADE_TIME
             }),
             FADE_TIME,
         ));
@@ -535,7 +536,7 @@ impl Instance {
         let (rates, _) = self.fade.as_ref().unwrap();
         for (source, rate) in self.objects.sources.iter_mut().zip(rates.iter()) {
             let mut color = source.color;
-            color[3] = (color[3] as f64 - *rate as f64 * delta as f64).max(0.) as u8;
+            color[3] = fade_eft_alpha_byte(color[3], *rate, delta);
             source.color(color);
         }
     }
@@ -1102,7 +1103,7 @@ impl DustHost {
             let cylinder = &mut drain.instance.objects.cylinder;
             if cylinder.visible {
                 let mut color = cylinder.color;
-                color[3] = (color[3] as f64 - drain.alpha_rate as f64 * delta as f64) as u8;
+                color[3] = fade_eft_alpha_byte(color[3], drain.alpha_rate, delta);
                 cylinder.set_color(color);
             }
             drain.instance.advance_particles(delta);
@@ -2384,16 +2385,16 @@ pub(super) mod tests {
         effect.set_active(&scene, &owner, true);
         assert_eq!(effect.strip().retiring.len(), 1);
         assert_eq!(factory.0.borrow().len(), 12);
-        effect.advance(0.1, &owner);
+        effect.advance(0.016, &owner);
         assert_eq!(
             effect.strip().active.as_ref().unwrap().objects.sources[0].color[3],
             100
         );
-        assert_eq!(effect.strip().retiring[0].objects.sources[0].color[3], 87);
-        effect.advance(0.1, &owner);
+        assert_eq!(effect.strip().retiring[0].objects.sources[0].color[3], 98);
+        effect.advance(0.016, &owner);
         assert_eq!(
             effect.strip().retiring[0].objects.sources[0].color[3],
-            74,
+            96,
             "fade truncates the current alpha each tick, not an elapsed-time interpolation"
         );
         effect.set_active(&scene, &owner, false);
@@ -3143,7 +3144,7 @@ pub(super) mod tests {
             )
         };
         assert!(particle_count.iter().any(|&count| count > 0));
-        a.borrow_mut().advance(0.01, &owner);
+        a.borrow_mut().advance(f32::from_bits(0x3c4e_69a1), &owner);
         {
             let a = a.borrow();
             let objects = &a.dust().draining[0].instance.objects;

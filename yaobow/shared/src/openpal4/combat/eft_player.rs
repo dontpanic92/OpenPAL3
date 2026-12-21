@@ -3513,6 +3513,10 @@ fn sample_position_targets(
     }
 }
 
+pub(crate) fn fade_eft_alpha_byte(alpha: u8, rate: f32, delta: f32) -> u8 {
+    (f32::from(alpha) - rate * delta) as u8
+}
+
 fn uses_byte_fade(kind: &EftObjectKind) -> bool {
     matches!(
         kind,
@@ -3949,12 +3953,10 @@ fn begin_instance_task_tick(
                     && !matches!(kind, EftObjectKind::SequenceAnim(spec) if obj.sequence.sequence_anim_period(spec.fps).is_none())
                     && !matches!(kind, EftObjectKind::Thunder(_) if obj.quad_capacity == 0)
                 {
-                    let alpha = f64::from((obj.cur_color[3] * 255.0).round());
-                    obj.cur_color[3] = (alpha
-                        - f64::from(drain.alpha_rates[obj_idx]) * f64::from(dt))
-                    .max(0.0)
-                    .trunc() as f32
-                        / 255.0;
+                    let alpha = (obj.cur_color[3] * 255.0).round() as u8;
+                    obj.cur_color[3] =
+                        f32::from(fade_eft_alpha_byte(alpha, drain.alpha_rates[obj_idx], dt))
+                            / 255.0;
                     publish_clump_color(obj, &inst.effect.objects[obj_idx].label, obj.cur_color);
                 }
             } else if !matches!(
@@ -10736,9 +10738,9 @@ mod tests {
             begin_instance_drain(instance);
             for (visible, dt, alpha) in [
                 (false, 0.25, 100),
-                (true, 0.016, 97),
-                (true, 0.016, 94),
-                (true, 0.4, 43),
+                (true, 0.016, 98),
+                (true, 0.016, 96),
+                (true, 0.4, 46),
                 (true, 0.5, 0),
             ] {
                 player.active[0].objects[0].visible = visible;
@@ -16414,6 +16416,10 @@ mod tests {
         assert!(player.active[0].objects[0].rump.samples.is_empty());
         assert_eq!(left(4), 0.0);
         assert_eq!(left(0), 20.0 - half_width);
+        for (dt, expected) in [(0.016, 98.0), (0.016, 96.0), (0.4, 46.0)] {
+            player.update(dt);
+            assert_eq!(player.active[0].objects[0].cur_color[3], expected / 255.0);
+        }
     }
 
     #[test]
