@@ -830,6 +830,9 @@ first successful chance. A complete miss retries the slot; a chance that
 truncates to zero or less does not draw from the RNG. If a category runs
 short of eligible items, its unfilled slots do not become offers from
 another category. The host does not reproduce the retail global RNG state.
+Buy keeps sold slots in the selected strategy's stock until a restock.
+If all unsold offers fit, they appear in stock order; otherwise it draws
+from the original slots, retrying sold or already selected slots.
 Players can stage one unit per offer. Yes on a
 nonempty affordable cart deducts the sum of the discounted row prices,
 adds the items through the standard 99-unit stack merge, and returns to the

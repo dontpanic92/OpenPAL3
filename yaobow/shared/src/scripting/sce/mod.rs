@@ -665,16 +665,8 @@ impl SceState {
             log::error!("HockShop Buy display opened without a stock list");
             return false;
         };
-        let mut display = stock.to_vec();
         let count = levels.display_count(grade, &mut rng);
-        if display.len() > count {
-            for index in 0..count {
-                let pick = rng.gen_range(index..display.len());
-                display.swap(index, pick);
-            }
-            display.truncate(count);
-        }
-        self.hockshop_display = display;
+        self.hockshop_display = crate::openpal3::hockshop_buy::display_offers(stock, count, || rng.r#gen());
         true
     }
     pub(crate) fn update_hockshop_buy(&mut self, escape: bool) -> bool {
@@ -698,7 +690,7 @@ impl SceState {
             let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), stock);
             match result {
                 Ok(BuyTransition::ReturnToShop) => {
-                    self.hockshop_display.retain(|id| stock.contains(id));
+                    self.hockshop_display.retain(|&id| stock.contains(&Some(id)));
                     self.hockshop_buy = None;
                 }
                 Ok(BuyTransition::Stay) => {}

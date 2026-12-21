@@ -921,7 +921,7 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
     let data = test_data_with_items(&[ItemDefinition { id: 1, ..Default::default() }]);
     let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 12 }]);
     let mut state = PersistentState::new("pal3".to_owned());
-    let mut stock = vec![1];
+    let mut stock = [Some(1)];
     let frame = |draft: &BuyDraft, x, y, press, down| {
         native.recorder.mouse_pos.replace((x, y));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;

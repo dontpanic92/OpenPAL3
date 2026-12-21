@@ -347,7 +347,7 @@ mod tests {
             bag.add_stack(id, count);
         }
         stock.ensure_grade(1, |_| panic!("existing stock should not be regenerated"));
-        assert!(stock.get(2).unwrap().contains(&6002));
+        assert!(stock.get(2).unwrap().contains(&Some(6002)));
         assert_eq!(generate(&bag, 3), [6414]);
         assert_eq!(generate(&bag, 2), [6005]);
     }

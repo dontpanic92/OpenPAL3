@@ -29,21 +29,53 @@ pub(crate) struct Offer {
 }
 
 #[derive(Default)]
-pub(crate) struct BuyStock(Option<(usize, [Vec<u32>; 4])>);
+pub(crate) struct BuyStock(Option<(usize, [Vec<Option<u32>>; 4])>);
 
 impl BuyStock {
-    pub(crate) fn ensure_grade(&mut self, grade: usize, generate: impl FnMut(usize) -> Vec<u32>) {
+    pub(crate) fn ensure_grade(&mut self, grade: usize, mut generate: impl FnMut(usize) -> Vec<u32>) {
         if self.0.as_ref().is_none_or(|(stocked_grade, _)| *stocked_grade != grade) {
-            self.0 = Some((grade, std::array::from_fn(generate)));
+            self.0 = Some((grade, std::array::from_fn(|strategy| {
+                generate(strategy).into_iter().map(Some).collect()
+            })));
         }
     }
 
-    pub(crate) fn get(&self, strategy: usize) -> Option<&[u32]> {
+    pub(crate) fn get(&self, strategy: usize) -> Option<&[Option<u32>]> {
         self.0.as_ref().map(|(_, lists)| lists[strategy].as_slice())
     }
 
-    pub(crate) fn get_mut(&mut self, strategy: usize) -> Option<&mut Vec<u32>> {
-        self.0.as_mut().map(|(_, lists)| &mut lists[strategy])
+    pub(crate) fn get_mut(&mut self, strategy: usize) -> Option<&mut [Option<u32>]> {
+        self.0.as_mut().map(|(_, lists)| lists[strategy].as_mut_slice())
+    }
+}
+
+pub(crate) fn display_offers(
+    stock: &[Option<u32>],
+    count: usize,
+    mut roll: impl FnMut() -> u32,
+) -> Vec<u32> {
+    let available = stock.iter().flatten().count();
+    if count == 0 || available == 0 {
+        return Vec::new();
+    }
+
+    // Retail draws once before checking whether the unsold rows all fit.
+    let mut draw = roll();
+    if available <= count {
+        return stock.iter().flatten().copied().collect();
+    }
+
+    let mut remaining = stock.to_vec();
+    let mut offers = Vec::with_capacity(count);
+    loop {
+        let index = (draw & 0x7fff) as usize % remaining.len();
+        if let Some(id) = remaining[index].take() {
+            offers.push(id);
+            if offers.len() == count {
+                return offers;
+            }
+        }
+        draw = roll();
     }
 }
 
@@ -93,7 +125,7 @@ impl BuyDraft {
         &mut self,
         action: Action,
         state: &mut PersistentState,
-        stock: &mut Vec<u32>,
+        stock: &mut [Option<u32>],
     ) -> Result<Transition> {
         self.insufficient_funds = false;
         match action {
@@ -122,7 +154,7 @@ impl BuyDraft {
                     .filter(|&total| total >= 0)
                     .context("invalid HockShop Buy total")?;
                 ensure!(
-                    self.staged.iter().all(|id| stock.contains(id)),
+                    self.staged.iter().all(|&id| stock.contains(&Some(id))),
                     "HockShop Buy offer is no longer available"
                 );
                 // Retail 0x46ed16 marks the latest checkout rows before the wallet check.
@@ -145,8 +177,12 @@ impl BuyDraft {
         Ok(Transition::Stay)
     }
 
-    fn return_to_shop(&mut self, stock: &mut Vec<u32>) -> Transition {
-        stock.retain(|id| !self.sold_on_return.contains(id));
+    fn return_to_shop(&mut self, stock: &mut [Option<u32>]) -> Transition {
+        for slot in stock {
+            if slot.is_some_and(|id| self.sold_on_return.contains(&id)) {
+                *slot = None;
+            }
+        }
         self.staged.clear();
         self.sold_on_return.clear();
         Transition::ReturnToShop
@@ -157,9 +193,27 @@ impl BuyDraft {
 mod tests {
     use super::*;
 
-    fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut Vec<u32>, id: u32) {
+    fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut [Option<u32>], id: u32) {
         draft.apply(Action::Select(id), state, stock).unwrap();
         draft.apply(Action::Add, state, stock).unwrap();
+    }
+
+    #[test]
+    fn hockshop_buy_display_retries_sold_and_already_selected_slots() {
+        let stock = [None, Some(101), Some(102), Some(103)];
+        let mut rolls = [4, 3, 3, 1].into_iter();
+        assert_eq!(display_offers(&stock, 2, || rolls.next().unwrap()), [103, 101]);
+        assert_eq!(rolls.next(), None);
+    }
+
+    #[test]
+    fn hockshop_buy_display_keeps_stock_order_when_all_unsold_rows_fit() {
+        let stock = [None, Some(101), None, Some(103)];
+        let mut rolls = [3].into_iter();
+        assert_eq!(display_offers(&stock, 2, || rolls.next().unwrap()), [101, 103]);
+        assert_eq!(rolls.next(), None);
+        assert!(display_offers(&[None; 4], 2, || unreachable!()).is_empty());
+        assert!(display_offers(&stock, 0, || unreachable!()).is_empty());
     }
 
     #[test]
@@ -179,8 +233,8 @@ mod tests {
         );
 
         stock.ensure_grade(2, |_| panic!("same-grade investment should not reroll stock"));
-        assert_eq!(stock.get(1), Some([1, 3].as_slice()));
-        assert_eq!(stock.get(0), Some([2].as_slice()));
+        assert_eq!(stock.get(1), Some([Some(1), Some(3)].as_slice()));
+        assert_eq!(stock.get(0), Some([None, Some(2)].as_slice()));
 
         let mut regenerated = Vec::new();
         stock.ensure_grade(4, |strategy| {
@@ -188,8 +242,8 @@ mod tests {
             vec![1, strategy as u32 + 10]
         });
         assert_eq!(regenerated, [0, 1, 2, 3]);
-        assert_eq!(stock.get(0), Some([1, 10].as_slice()));
-        assert_eq!(stock.get(3), Some([1, 13].as_slice()));
+        assert_eq!(stock.get(0), Some([Some(1), Some(10)].as_slice()));
+        assert_eq!(stock.get(3), Some([Some(1), Some(13)].as_slice()));
     }
 
     #[test]
@@ -201,7 +255,7 @@ mod tests {
 
         let mut state = PersistentState::new("pal3".to_owned());
         state.add_money(-state.money());
-        let mut stock = vec![1];
+        let mut stock = [Some(1)];
         let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 20 }]);
         assert_eq!(draft.button_sound(Action::Checkout), Some("wa001"));
         assert_eq!(draft.button_sound(Action::Clear), Some("wa001"));
@@ -216,7 +270,7 @@ mod tests {
         let mut state = PersistentState::new("pal3".to_owned());
         state.add_money(100);
         let money = state.money();
-        let mut stock = vec![1, 2];
+        let mut stock = [Some(1), Some(2)];
         let offers = vec![Offer { id: 1, price: 20 }, Offer { id: 2, price: 30 }];
         let mut draft = BuyDraft::new(offers.clone());
         assert_eq!(draft.selected, Some(1));
@@ -241,7 +295,7 @@ mod tests {
         );
         assert_eq!(state.money(), money);
         assert!(state.inventory().stacks().is_empty());
-        assert_eq!(stock, [1, 2]);
+        assert_eq!(stock, [Some(1), Some(2)]);
         assert_eq!(BuyDraft::new(offers).total(), Some(0));
     }
 
@@ -249,7 +303,7 @@ mod tests {
     fn hockshop_buy_insufficient_funds_keep_the_cart_and_do_not_partially_settle() {
         let mut state = PersistentState::new("pal3".to_owned());
         state.add_money(-state.money() + 40);
-        let mut stock = vec![1, 2, 3];
+        let mut stock = [Some(1), Some(2), Some(3)];
         let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 18 }, Offer { id: 2, price: 25 }]);
         stage(&mut draft, &mut state, &mut stock, 1);
         draft.apply(Action::Add, &mut state, &mut stock).unwrap();
@@ -265,7 +319,7 @@ mod tests {
         assert_eq!(draft.total(), Some(43));
         assert_eq!(state.money(), 40);
         assert!(state.inventory().stacks().is_empty());
-        assert_eq!(stock, [1, 2, 3]);
+        assert_eq!(stock, [Some(1), Some(2), Some(3)]);
 
         draft
             .apply(Action::Subtract, &mut state, &mut stock)
@@ -280,7 +334,7 @@ mod tests {
         assert_eq!(state.money(), 22);
         assert_eq!(state.inventory().quantity(1), 1);
         assert_eq!(state.inventory().quantity(2), 0);
-        assert_eq!(stock, [2, 3]);
+        assert_eq!(stock, [None, Some(2), Some(3)]);
         assert_eq!(
             draft
                 .apply(Action::Checkout, &mut state, &mut stock)
@@ -295,11 +349,11 @@ mod tests {
         let mut state = PersistentState::new("pal3".to_owned());
         state.add_money(100);
         let money = state.money();
-        let mut stock = vec![2, 1];
+        let mut stock = [Some(2), Some(1)];
         let mut draft = BuyDraft::new(vec![Offer { id: 2, price: 22 }, Offer { id: 1, price: 10 }]);
         stage(&mut draft, &mut state, &mut stock, 1);
         stage(&mut draft, &mut state, &mut stock, 2);
-        stock.remove(1);
+        stock[1] = None;
         assert!(
             draft
                 .apply(Action::Checkout, &mut state, &mut stock)
@@ -307,8 +361,8 @@ mod tests {
         );
         assert_eq!(state.money(), money);
         assert!(state.inventory().stacks().is_empty());
-        assert_eq!(stock, [2]);
-        stock.push(1);
+        assert_eq!(stock, [Some(2), None]);
+        stock[1] = Some(1);
         assert_eq!(
             draft
                 .apply(Action::Checkout, &mut state, &mut stock)
@@ -325,7 +379,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2, 1],
         );
-        assert!(stock.is_empty());
+        assert_eq!(stock, [None, None]);
     }
 
     #[test]
@@ -393,7 +447,8 @@ mod tests {
                 [false, true],
             ),
         ] {
-            let mut stock = initial_stock.clone();
+            let initial_slots = initial_stock.iter().copied().map(Some).collect::<Vec<_>>();
+            let mut stock = initial_slots.clone();
             let mut state = PersistentState::new("pal3".to_owned());
             state.add_money(wallet - state.money());
             state.inventory_mut().add_stack(first.id, 98);
@@ -409,7 +464,7 @@ mod tests {
                     Transition::Stay,
                     "{actions:?}"
                 );
-                assert_eq!(stock, initial_stock, "{actions:?}");
+                assert_eq!(stock, initial_slots, "{actions:?}");
                 assert_eq!(state.money(), wallet, "{actions:?}");
                 assert_eq!(state.inventory().quantity(first.id), 98, "{actions:?}");
                 assert_eq!(state.inventory().quantity(second.id), 0, "{actions:?}");
@@ -435,7 +490,7 @@ mod tests {
                 initial_stock
                     .iter()
                     .copied()
-                    .filter(|&id| { !(sold[0] && id == first.id || sold[1] && id == second.id) })
+                    .map(|id| (!(sold[0] && id == first.id || sold[1] && id == second.id)).then_some(id))
                     .collect::<Vec<_>>(),
                 "{actions:?}"
             );
