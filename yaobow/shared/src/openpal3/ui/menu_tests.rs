@@ -1257,6 +1257,7 @@ fn hockshop_investment_captures_thumb_and_waits_for_an_inside_button_release() {
     assert_eq!(frame(500., 232., false, false, 0), -1);
     assert_eq!(frame(187., 232., true, true, 0), -1);
     assert_eq!(frame(287., 232., false, true, 0), AMOUNT_BASE + 250);
+    assert_eq!(frame(287., 232., false, true, 250), -1, "an unchanged draft emits no event");
     assert_eq!(frame(100., 232., false, true, 250), AMOUNT_BASE);
     assert_eq!(frame(587., 232., false, true, 0), AMOUNT_BASE + 1_000);
     for value in ["500000", "9000", "1000"] {
@@ -1299,11 +1300,16 @@ fn hockshop_investment_reentry_resets_the_thumb_and_caps_draft_at_cash_on_hand()
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_hockshop_investment_artwork_exists() {
+fn shipped_pal3_hockshop_investment_artwork_and_sounds_exist() {
     use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     use mini_fs::StoreExt;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    for cue in ["wa001", "wa005"] {
+        let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
+        assert_eq!(&wav[..4], b"RIFF", "{cue}");
+        assert_eq!(&wav[8..12], b"WAVE", "{cue}");
+    }
     for path in ["Invest/Invest_Frame.tga", "Invest/DragBar_bk.tga", "Control/rawbtn0.tga", "Control/rawbtn1.tga", "Control/rawbtn2.tga", "Control/unrawbtn.tga"] {
         let path = format!("/basedata/basedata/SubGame/HockShop/{path}");
         assert!(vfs.open(&path).is_ok(), "{path}");

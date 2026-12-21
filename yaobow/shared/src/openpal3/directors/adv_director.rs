@@ -783,9 +783,9 @@ impl IDirectorImpl for AdventureDirector {
                 HOCKSHOP_CHAT => {
                     if let Some(proc) = props.sce_vm.state_mut().finish_hockshop_chat() { props.sce_vm.call_proc(proc); }
                 }
-                AMOUNT_BASE..=AMOUNT_END => props.sce_vm.state_mut().select_hockshop_investment(action - AMOUNT_BASE),
-                CONFIRM => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
-                CANCEL => props.sce_vm.state_mut().cancel_hockshop_investment(),
+                AMOUNT_BASE..=AMOUNT_END | CONFIRM | CANCEL => {
+                    props.sce_vm.state_mut().handle_hockshop_investment_action(action);
+                }
                 500..=503 => props.sce_vm.state_mut().select_hockshop_strategy(action - 500),
                 504..=506 => props.sce_vm.state_mut().select_hockshop_modifier(action - 504),
                 _ => {}

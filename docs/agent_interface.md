@@ -854,7 +854,9 @@ GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
 dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
 shop. HockShop investment uses shipped
 `Invest_Frame.tga`, `DragBar_bk.tga`, scrollbar thumb and Yes/No
-atlas sprites at native rectangles, with parent controls inactive. Sale uses
+atlas sprites at native rectangles, with parent controls inactive. A changed
+investment draft requests `wa005` once; accepted Yes and No buttons request
+`wa001` once. The host's Escape shortcut remains silent. Sale uses
 the shipped flag, frame, row art, and native Yes/No/Exit rectangles. Its host
 quantity controls and scroll behavior are not exact retail replicas. The shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/

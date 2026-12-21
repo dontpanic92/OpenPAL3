@@ -479,14 +479,39 @@ impl SceState {
         self.hockshop_exhibit = false;
     }
 
-    pub(crate) fn select_hockshop_investment(&mut self, amount: i32) {
-        if !self.hockshop_invest { return; }
-        let state = self.global_state.persistent_state();
-        let max = commands::HockShopLevels::investment_max(state.hockshop_investment(), state.money());
-        self.hockshop_invest_selected = amount.clamp(0, max);
+    pub(crate) fn handle_hockshop_investment_action(&mut self, action: i32) {
+        use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
+
+        if !self.hockshop_invest {
+            return;
+        }
+        let sound = match action {
+            AMOUNT_BASE..=AMOUNT_END => {
+                let state = self.global_state.persistent_state();
+                let max = commands::HockShopLevels::investment_max(
+                    state.hockshop_investment(),
+                    state.money(),
+                );
+                let amount = (action - AMOUNT_BASE).clamp(0, max);
+                if amount == self.hockshop_invest_selected {
+                    return;
+                }
+                self.hockshop_invest_selected = amount;
+                "wa005"
+            }
+            CONFIRM if self.confirm_hockshop_investment() => "wa001",
+            CANCEL => {
+                self.cancel_hockshop_investment();
+                "wa001"
+            }
+            _ => return,
+        };
+        if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+            log::warn!("Cannot play HockShop investment sound {sound}: {error}");
+        }
     }
-    pub(crate) fn confirm_hockshop_investment(&mut self) -> bool {
-        if !self.hockshop_invest { return false; }
+
+    fn confirm_hockshop_investment(&mut self) -> bool {
         let amount = self.hockshop_invest_selected;
         let before = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         if !self.global_state.persistent_state_mut().invest_hockshop(amount) { return false; }
@@ -495,7 +520,7 @@ impl SceState {
         self.hockshop_invest = false;
         true
     }
-    pub(crate) fn cancel_hockshop_investment(&mut self) {
+    fn cancel_hockshop_investment(&mut self) {
         if !self.hockshop_invest { return; }
         self.hockshop_invest = false;
         self.hockshop_invest_selected = 0;
