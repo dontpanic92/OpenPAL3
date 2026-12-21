@@ -9006,6 +9006,22 @@ fn shipped_combined_skill_501_presents_and_hits_all_enemies() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_skill_501_presents_with_dying_partner() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        501,
+        0,
+        [101, 0, 103, 0, 0],
+        "z08",
+        962,
+        11.,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_skill_502_presents_with_dying_partner() {
     verify_shipped_combined_presentation(
@@ -9180,7 +9196,13 @@ fn verify_shipped_combined_presentation(
         .find(|rule| rule.id == move_id)
         .unwrap();
     let single_enemy = rule.target_mode == 2;
-    if move_id == 501 {
+    let pal3a_501 = game == crate::GameType::PAL3A && move_id == 501;
+    if pal3a_501 {
+        assert_eq!(
+            (rule.action, rule.target_mode, rule.formations),
+            (4103, 3, [2, 3, 0, 0])
+        );
+    } else if move_id == 501 {
         assert_eq!((rule.action, rule.target_mode), (4102, 3));
     }
     if move_id == 502 {
@@ -9298,13 +9320,17 @@ fn verify_shipped_combined_presentation(
     if rule.action != 0 {
         assert!(magic.learn(source as i32, rule.action, &data));
     }
-    let money = if move_id == 501 { 20_000 } else { 0 };
+    let money = if move_id == 501 && !pal3a_501 {
+        20_000
+    } else {
+        0
+    };
     let mut battle = BattleState::new(actors, Opening::PartyReady, 1, money)
         .with_combined_actions(&data)
         .with_party_magic(magic);
     battle.set_game(game);
-    if matches!(move_id, 502 | 507) {
-        let expected = if move_id == 502 { &[2][..] } else { &[1, 2, 4] };
+    if pal3a_501 || matches!(move_id, 502 | 507) {
+        let expected = if move_id == 507 { &[1, 2, 4][..] } else { &[2] };
         assert_eq!(dying_partners, expected);
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
@@ -9470,7 +9496,9 @@ fn verify_shipped_combined_presentation(
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
                 (502..=504 | 506, 3) => SpellTargets::Single(5),
-                (505, 4) => SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10))),
+                (501 | 505, 4) => {
+                    SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)))
+                }
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
             };
             host.queue_player_skill_command(source, rule.action, targets)
@@ -9533,7 +9561,7 @@ fn verify_shipped_combined_presentation(
     let mut draws = QuadSink::default();
     for _ in 0..1800 {
         let _ = host.advance(1. / 60.).unwrap();
-        if spell_combo {
+        if spell_combo || pal3a_501 {
             assert!(
                 host.casts[source].is_none(),
                 "{path}: ordinary spell started"
@@ -9561,6 +9589,9 @@ fn verify_shipped_combined_presentation(
                     assert_eq!(impact.plan.targets.as_slice(), expected_targets);
                     if move_id == 510 {
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
+                    }
+                    if pal3a_501 {
+                        assert_eq!(impact.plan.participants, [0, 2], "{path}");
                     }
                     impact.at
                 });
@@ -9623,7 +9654,12 @@ fn verify_shipped_combined_presentation(
                         } else {
                             assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
                         }
-                        if !single_enemy || move_id == 510 {
+                        if pal3a_501 {
+                            assert!(
+                                after.qi < before.qi && after.mp < before.mp,
+                                "{path}: slot {slot} did not lose both Qi and MP"
+                            );
+                        } else if !single_enemy || move_id == 510 {
                             assert_eq!((after.qi, after.mp), (before.qi, before.mp));
                         }
                     }
