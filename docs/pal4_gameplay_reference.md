@@ -14197,6 +14197,11 @@ stationary Clump. The EFT player marks shared group roots at those
 callbacks and detached afterimage roots on placement/capture. The
 scene coalesces first writes until Vulkan camera begin, then issues
 root sync serials in reverse mark order.
+Warm preparation calls the loaded Clump's reset virtual (`0x006296cf`
+→ `0x006099e0`), which rewrites authored scale, rotation and translation
+before task binding. In both originals a second identical reset of a
+rigid model still queued one atomic callback. Yaobow marks the group
+when restarting rigid as well as skeletal Clumps, before Show.
 
 Cold and warm group preparation attach each Clump's frame to the group
 frame (`0x00628e78`, `0x006296fe`). Descendant writes therefore sync

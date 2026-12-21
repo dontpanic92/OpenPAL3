@@ -3751,8 +3751,8 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         if matches!(&def.kind, EftObjectKind::Clump(_)) {
             if let Some(animation) = &mut obj.clump_animation {
                 animation.rewind();
-                mark_clump_frame(obj.entity.as_ref());
             }
+            mark_clump_frame(obj.entity.as_ref());
             // Reset writes the backing material, not the clump color getter's cache.
             publish_clump_color(obj, &def.label, obj.base_color);
         } else {
@@ -16668,6 +16668,11 @@ mod tests {
         core.sync_deferred_frames();
         assert_eq!(first_atomic(&a), Some((2, 1, 16)));
         assert_eq!(first_atomic(&b), Some((2, 0, 16)));
+
+        restart_instance(&mut player.active[0]);
+        assert!(!a.visible() && !b.visible());
+        core.sync_deferred_frames();
+        assert_eq!(serials(), [Some(3), Some(3)]);
     }
 
     #[test]
