@@ -22403,6 +22403,17 @@ mod tests {
                 .unwrap()
         }
 
+        fn sources(root: &ActiveEftInstance) -> [&EftObjectRuntime; 3] {
+            let group = object(root, "rq").sub_instance.as_deref().unwrap();
+            let first = object(group, "rq").sub_instance.as_deref().unwrap();
+            let second = object(group, "rq2").sub_instance.as_deref().unwrap();
+            [
+                object(first, "mx1"),
+                object(first, "mx"),
+                object(second, "mx2"),
+            ]
+        }
+
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
         let loader = eft_fixture_loader(
@@ -22441,18 +22452,13 @@ mod tests {
             camera = player.active_camera.or(camera);
             scene.inner::<CoreScene>().sync_deferred_frames();
             let Some(root) = player.active.first() else {
-                assert!(t > 4.0, "effect ended before its authored particle hide: {t}");
+                assert!(
+                    t > 4.0,
+                    "effect ended before its authored particle hide: {t}"
+                );
                 break;
             };
-            let group = object(root, "rq").sub_instance.as_deref().unwrap();
-            let first_branch = object(group, "rq").sub_instance.as_deref().unwrap();
-            let second_branch = object(group, "rq2").sub_instance.as_deref().unwrap();
-            let sources = [
-                object(first_branch, "mx1"),
-                object(first_branch, "mx"),
-                object(second_branch, "mx2"),
-            ];
-            for (i, (source, count)) in sources.into_iter().zip([8, 8, 4]).enumerate() {
+            for (i, (source, count)) in sources(root).into_iter().zip([8, 8, 4]).enumerate() {
                 let trail = &source.rump;
                 let visible = trail
                     .clumps
@@ -22507,6 +22513,41 @@ mod tests {
                 expected_slots
             );
             assert!(samples.windows(2).all(|pair| pair[1].0 - pair[0].0 == 2));
+        }
+
+        // Native wrapper replay with the parent visited before both children.
+        for (dt, show_frames, rump_frames) in [
+            (0.05, [19, 19, 16], [19, 19, 42]),
+            (1.0 / 60.0, [60, 62, 49], [60, 62, 127]),
+        ] {
+            let scene = CoreScene::create();
+            let mut player = EftCombatPlayer::new();
+            assert!(player.play_owner_managed_tagged(
+                "stock",
+                "H_TM06.2",
+                Vec3::new_zeros(),
+                target,
+                &scene,
+                &loader,
+            ));
+            let mut shows = [None; 3];
+            let mut rumps = [None; 3];
+            for frame in 1..=140 {
+                player.update(dt);
+                for (i, source) in sources(&player.active[0]).into_iter().enumerate() {
+                    if source.entity.as_ref().unwrap().visible() {
+                        shows[i].get_or_insert(frame);
+                    }
+                    if source.rump.clumps.iter().any(|copy| copy.entity.visible()) {
+                        rumps[i].get_or_insert(frame);
+                    }
+                }
+                if rumps.iter().all(Option::is_some) {
+                    break;
+                }
+            }
+            assert_eq!(shows, show_frames.map(Some), "delta {dt}");
+            assert_eq!(rumps, rump_frames.map(Some), "delta {dt}");
         }
     }
 

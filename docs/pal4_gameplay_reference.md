@@ -14201,6 +14201,21 @@ Gameplay skips them, so the caster attachment does not contribute
 Clump atomics to the deferred queue next to `H_TM06.2`. Other live
 battle effects and scene queues are still outside this fixture.
 
+For `.2` itself, both dumps ran the native `PlayEffectTask` and
+wrapper update on the decoded `rq` path and its `rq`/`rq2` children.
+The fixture logged when `Show` and Rump Start became runnable instead
+of executing their draw endpoints, and replayed all six relative
+wrapper visit orders. With the parent first, at delta 0.05 the source
+Show frames for `mx1`, `mx`, `mx2` were **19, 19, 16** and the Rump
+Start frames were **19, 19, 42**, counting `.2`'s first poll as frame 1.
+At 60 Hz they were **60, 62, 49** and **60, 62, 127**. Yaobow's stock
+test checks the actual source and copy visibility at both frame rates
+against that parent-first case. Visiting either leaf wrapper before
+its parent delays only that branch's onsets by one frame, in both
+native dumps. This isolates an allocator-order dependency; it does not
+establish which branch order a live retail battle takes or capture
+the resulting BSP tie order.
+
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
 17- and 16-entry queues. The tied `hd` pair no longer flipped after the
