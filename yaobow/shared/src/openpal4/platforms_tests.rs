@@ -706,6 +706,47 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
 }
 
 #[test]
+fn floating_carry_keeps_native_heading_when_the_composed_yaw_cancels() {
+    for (heading, delta, facing, x, z) in [
+        (90_f32, -90_f32, 180_f32, 9., 22.),
+        (90., -89.999, 0.001, 9.000035, 22.000017),
+        (90., -90.001, -0.001, 8.999966, 21.999983),
+        (30., -30., 60., 11.232051, 21.866026),
+        (270., 90., 180., 11., 18.),
+    ] {
+        let scene = Pal4Scene::new_empty();
+        let platform = CoreEntity::create("platform".into(), true);
+        let player = scene.players[0].transform();
+        player
+            .borrow_mut()
+            .rotate_axis_angle(&Vec3::UP, heading.to_radians())
+            .set_position(&Vec3::new(2., 3., 1.));
+        *scene.platform_rider.borrow_mut() = Some(PlatformRide {
+            platform: platform.clone(),
+            leader: 0,
+            position: Vec3::new(0., 0., 0.),
+            yaw: 0.,
+            rider_position: player.borrow().position(),
+        });
+        platform
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle(&Vec3::UP, delta.to_radians())
+            .set_position(&Vec3::new(10., 5., 20.));
+        scene.carry_platform_rider();
+
+        let pose = player.borrow();
+        let (sin, cos) = facing.to_radians().sin_cos();
+        assert!((pose.matrix()[0][2] - sin).abs() < 1e-6);
+        assert!((pose.matrix()[2][2] - cos).abs() < 1e-6);
+        let position = pose.position();
+        assert!((position.x - x).abs() < 2e-6);
+        assert_eq!(position.y, 8.);
+        assert!((position.z - z).abs() < 2e-6);
+    }
+}
+
+#[test]
 fn fixed_pitch_and_roll_do_not_tilt_or_rotate_a_translated_rider() {
     for (pitch, roll) in [(35_f32, 33_f32), (180., 180.)] {
         let scene = Pal4Scene::new_empty();

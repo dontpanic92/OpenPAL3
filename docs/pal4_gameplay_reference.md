@@ -4117,6 +4117,14 @@ Clean-room native evidence from the original local executable:
 - Floating update `0x0059c430` captures the prior pose, advances machine
   tasks and transports the current party leader by translation plus yaw
   around the platform pivot. Yaw-only changes do not carry the rider.
+  The position uses the platform's turn even when the heading has a special
+  case: if an upright rider's composed yaw cancels exactly, the decomposed
+  rotation axis has zero Y. The carry code leaves the old yaw in the
+  additive rotation argument (`0x0059c641`–`0x0059c699`, `0x00665990`).
+  In a native FLOAT replay, a rider facing 90 degrees on a deck translating
+  by `(10, 5, 20)` and turning -90 degrees ends facing 180 degrees, while
+  its position still orbits by -90 degrees. Both -89.999 and -90.001
+  degrees use the ordinary composed heading instead.
   Its final service calls refresh `palColorMiniMapManager` and
   `palFloorAttributeProcessor`; they are not camera-follow calls.
   The floating update calls the machine update (`0x0059c46b`) and

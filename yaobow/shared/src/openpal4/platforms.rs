@@ -669,8 +669,27 @@ impl Pal4Scene {
             moved.y,
             position.z - sin * offset.x + cos * offset.z,
         );
+        let frame = player.matrix();
+        let rider_angle = if frame[0][1] == 0.
+            && frame[1][0] == 0.
+            && frame[1][1] > 0.
+            && frame[1][2] == 0.
+            && frame[2][1] == 0.
+        {
+            let heading = frame[0][2].atan2(frame[2][2]);
+            // A zero axis leaves the old heading in the native additive setter's input.
+            if heading != 0.
+                && (f64::from(heading) + f64::from(angle)) % f64::from(std::f32::consts::TAU) == 0.
+            {
+                heading
+            } else {
+                angle
+            }
+        } else {
+            angle
+        };
         player
-            .rotate_axis_angle(&Vec3::UP, angle)
+            .rotate_axis_angle(&Vec3::UP, rider_angle)
             .set_position(&moved);
         ride.rider_position = moved;
         if let Some(game) = &self.game_context {
