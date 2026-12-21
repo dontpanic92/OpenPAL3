@@ -7497,30 +7497,22 @@ struct EftLinearTrack {
 
 impl EftLinearTrack {
     fn new(points: &[[f32; 3]], duration: f32, min_time: f32, result: bool) -> Self {
-        let length: f64 = points
+        let length: f32 = points
             .windows(2)
             .map(|pair| {
-                pair[0]
-                    .into_iter()
-                    .zip(pair[1])
-                    .map(|(a, b)| (f64::from(b) - f64::from(a)).powi(2))
-                    .sum::<f64>()
-                    .sqrt()
+                let delta = Vec3::sub(&vec3_from(pair[1]), &vec3_from(pair[0]));
+                ((delta.z * delta.z + delta.y * delta.y) + delta.x * delta.x).sqrt()
             })
             .sum();
-        let speed = (length / f64::from(duration)) as f32;
+        let speed = length / duration;
         let acceleration = if min_time <= 0.0 {
             0.0
+        } else if result {
+            let final_speed = length / min_time;
+            let travel_time = length / ((final_speed + speed) * 0.5);
+            (final_speed - speed) / travel_time
         } else {
-            let v0 = f64::from(speed);
-            let t = f64::from(min_time);
-            if result {
-                let final_speed = length / t;
-                let travel_time = length / ((final_speed + v0) * 0.5);
-                ((final_speed - v0) / travel_time) as f32
-            } else {
-                (2.0 * (length - v0 * t) / (t * t)) as f32
-            }
+            2.0 * (length - speed * min_time) / (min_time * min_time)
         };
         let position = vec3_from(points[0]);
         Self {
@@ -7535,21 +7527,12 @@ impl EftLinearTrack {
 
     fn advance(&mut self, points: &[[f32; 3]], looping: bool, dt: f32) -> Option<Vec3> {
         let endpoint = vec3_from(*points.get(self.next_point)?);
-        let elapsed = f64::from(self.segment_elapsed);
-        let next_elapsed = elapsed + f64::from(dt);
-        self.segment_elapsed = next_elapsed as f32;
-        let distance = |t| (f64::from(self.speed) + f64::from(self.acceleration) * t * 0.5) * t;
-        let step = distance(next_elapsed) - distance(elapsed);
-        // Native Update spills Y/Z displacement to f32, but retains X in x87.
-        let x = f64::from(self.position.x) + f64::from(self.direction.x) * step;
-        let y = f64::from(self.position.y) + f64::from((f64::from(self.direction.y) * step) as f32);
-        let z = self.position.z + (f64::from(self.direction.z) * step) as f32;
-        self.position = Vec3::new(x as f32, y as f32, z);
-        let remaining = Vec3::new(
-            (f64::from(endpoint.x) - x) as f32,
-            (f64::from(endpoint.y) - y) as f32,
-            endpoint.z - z,
-        );
+        let elapsed = self.segment_elapsed;
+        self.segment_elapsed += dt;
+        let distance = |t| (self.speed + self.acceleration * t * 0.5) * t;
+        let step = distance(self.segment_elapsed) - distance(elapsed);
+        self.position = Vec3::add(&self.position, &Vec3::scalar_mul(step, &self.direction));
+        let remaining = Vec3::sub(&endpoint, &self.position);
         let near = |a: Vec3, b: Vec3| {
             [a.x, a.y, a.z]
                 .into_iter()
@@ -9109,17 +9092,40 @@ mod tests {
     fn eft_track_non_axis_motion_matches_native_position_writes() {
         let points = [[0.0; 3], [1.1, 2.3, 4.9], [12.865, 1.88, 9.156]];
         let mut track = EftLinearTrack::new(&points, 3.0, 0.0, false);
+        assert_eq!(track.speed.to_bits(), 0x40c07215);
         for (dt, expected) in [
-            (0.15, [0x3e37f72e, 0x3ec053df, 0x3f4cdee8]),
-            (0.125, [0x3ea8a295, 0x3f304ce2, 0x3fbbcc54]),
+            (0.15, [0x3e37f72d, 0x3ec053de, 0x3f4cdee7]),
+            (0.125, [0x3ea8a294, 0x3f304ce0, 0x3fbbcc54]),
             (0.75, [0x3f8ccccd, 0x40133333, 0x409ccccd]),
-            (0.5, [0x407b46db, 0x400cbe2c, 0x40bd8424]),
-            (3.0, [0x41a71133, 0x3fcc0004, 0x4140e818]),
+            (0.5, [0x407b46da, 0x400cbe2c, 0x40bd8424]),
+            (3.0, [0x41a71132, 0x3fcc0004, 0x4140e818]),
         ] {
             let p = track.advance(&points, false, dt).unwrap();
             assert_eq!([p.x, p.y, p.z].map(f32::to_bits), expected);
         }
         assert!(track.advance(&points, false, 0.2).is_none());
+
+        for (result, acceleration) in [(false, 0x41f9_7773), (true, 0x4122_273d)] {
+            let track = EftLinearTrack::new(&points, 3.0, 0.9, result);
+            assert_eq!(track.acceleration.to_bits(), acceleration);
+        }
+    }
+
+    #[test]
+    fn eft_track_rounds_displacement_before_adding_position() {
+        let points = [[-1.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let mut track = EftLinearTrack {
+            next_point: 1,
+            speed: f32::from_bits(0x3f7f_fffe),
+            acceleration: 0.0,
+            segment_elapsed: 0.0,
+            position: vec3_from(points[0]),
+            direction: Vec3::EAST,
+        };
+        let position = track
+            .advance(&points, false, f32::from_bits(0x3f80_0001))
+            .unwrap();
+        assert_eq!(position.x.to_bits(), 0);
     }
 
     #[test]

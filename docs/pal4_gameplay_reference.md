@@ -9973,7 +9973,17 @@ non-axis-aligned three-point path executed the original transform and
 normalization with allocation, interface lookup and the position
 receiver substituted. The regression matches all five movement
 publications bit for bit, including the intermediate snap and final
-overshoot. Additional task modes and live placement remain unverified.
+overshoot. With RenderWare's runtime precision initialized, both
+originals round each segment's squared components in Z/Y/X addition
+order before the square root and path-length sum (`0x00624b2a..0x00624b74`).
+The regression's startup speed is `0x40c07215` rather than the wide-mode
+`0x40c07216`. Update rounds the elapsed sum, the distance difference and
+the displacement before adding it to the saved position. With initial
+X `-1`, speed bits `0x3f7ffffe`, unit X direction and delta `0x3f800001`,
+both builds publish zero instead of the wide-mode residual `0xa8800000`.
+For the same three-point startup fixture with minimum time 0.9, the
+two Result branches give acceleration bits `0x41f97773` and `0x4122273d`.
+Additional task modes and live placement remain unverified.
 
 All 30 shipped sampled tracks use type 2, which builds a periodic cubic
 B-spline (`0x007d6c20` → `0x007d61d0`) even when the playback loop flag
