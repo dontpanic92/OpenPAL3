@@ -14244,6 +14244,18 @@ fixture uses the stock Cylinder's authored scale to resync two Clumps
 without changing their matrices. This does not yet account for particle
 or lifecycle writes, so the stock nested group still uses fallback.
 
+Both originals' enabled particle emitter rebuild (`0x006466c0`) also
+invalidated the dirty root of the supplied emitter frame. This probe
+provided the frame link expressly; it does not establish when the stock
+particle wrapper is attached or which `H_TM06.2` callbacks publish it.
+The smooth-stop path calls the native detach helper
+(`0x00629bac` → `0x006939d0`). With a clean parent, that helper queued
+only the detached root and did not sync the old parent's sibling atomic.
+When the old root already had an undrained write, detach prepended the
+new root and left the old root's entry pending. Both builds dispatched
+the old sibling once on the next drain in that case. These two controls
+exercise the frame helper, not the complete StopEffect cleanup.
+
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader
 walks reverse stream attachments before reverse stream children; the
