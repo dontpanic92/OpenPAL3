@@ -14191,6 +14191,16 @@ ordering difference for every camera. Yaobow already checks both the
 atomic sphere and a visible tied leaf; this probe does not establish
 retail view or mixed-scene parity.
 
+The original field viewport setup (`0x005e84d0`) puts its base half-window
+of `0.5` on the longer axis and scales the shorter axis by the viewport
+ratio. Executing the resize path in both dumps gave `(0.5, 0.375)` at
+1024×768, `(0.5, 0.28125)` at 1280×720, and `(0.375, 0.5)` in portrait.
+The original's explicit `widescreen` option multiplies both by `4/3`;
+the supplied 1024×768 config has that option off. Yaobow's field camera
+now uses the non-widescreen window instead of the legacy 45-degree
+projection. This only changes field projection angles, not battle
+projection, camera pose, or scene-specific clip distances.
+
 `Q09.csb::func2001` prepares `MC001` and runs shot `001` first. The
 shipped shot is instant and target-relative, so its header fixes the
 pose without the previous eye. Replaying the original axis rotations
@@ -14235,6 +14245,12 @@ capped alpha and without native sort ownership. This compares two stock
 deferred contributors with reconstructed frames and the native admission,
 not a live mix of scene meshes, billboards, particles, or original GOB
 update timings.
+
+With the same reconstructed shot, placements, and fixture clip distances,
+replacing only the 45-degree window with the original 1024×768 window
+kept 48 visible leaves and 366 tied candidates but admitted 87 atomics
+instead of 51. The new view admitted two more `H_008` placements
+and all 16 atomics of `effect095` instead of three. Both dumps agreed.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation

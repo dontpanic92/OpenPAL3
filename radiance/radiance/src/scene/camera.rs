@@ -17,7 +17,13 @@ pub struct Camera {
     near_clip: f32,
     far_clip: f32,
     orthographic_height: Option<f32>,
-    perspective_vertical_half_tan: Option<f32>,
+    perspective_half_tan: Option<PerspectiveHalfTan>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PerspectiveHalfTan {
+    Vertical(f32),
+    LongestAxis(f32),
 }
 
 /// Six-plane world-space view frustum.
@@ -45,7 +51,7 @@ impl Camera {
             near_clip,
             far_clip,
             orthographic_height: None,
-            perspective_vertical_half_tan: None,
+            perspective_half_tan: None,
         }
     }
 
@@ -59,7 +65,7 @@ impl Camera {
 
     pub fn set_fov43(&mut self, fov: f32) {
         self.orthographic_height = None;
-        self.perspective_vertical_half_tan = None;
+        self.perspective_half_tan = None;
         if (fov - self.fov43).abs() > std::f32::EPSILON {
             self.fov43 = fov;
         }
@@ -71,7 +77,15 @@ impl Camera {
     pub fn set_perspective_vertical_half_tan(&mut self, half_tan: f32) {
         assert!(half_tan.is_finite() && half_tan > 0.);
         self.orthographic_height = None;
-        self.perspective_vertical_half_tan = Some(half_tan);
+        self.perspective_half_tan = Some(PerspectiveHalfTan::Vertical(half_tan));
+        self.update_projection_matrix();
+    }
+
+    /// Perspective with a fixed half-window on the viewport's longer axis.
+    pub fn set_perspective_longest_axis_half_tan(&mut self, half_tan: f32) {
+        assert!(half_tan.is_finite() && half_tan > 0.);
+        self.orthographic_height = None;
+        self.perspective_half_tan = Some(PerspectiveHalfTan::LongestAxis(half_tan));
         self.update_projection_matrix();
     }
 
@@ -206,10 +220,17 @@ impl Camera {
             self.projection = projection;
             return;
         }
-        self.projection = if let Some(half_tan) = self.perspective_vertical_half_tan {
+        self.projection = if let Some(half_tan) = self.perspective_half_tan {
+            let (horizontal, vertical) = match half_tan {
+                PerspectiveHalfTan::Vertical(value) => (value * self.aspect, value),
+                PerspectiveHalfTan::LongestAxis(value) if self.aspect >= 1. => {
+                    (value, value / self.aspect)
+                }
+                PerspectiveHalfTan::LongestAxis(value) => (value * self.aspect, value),
+            };
             Self::perspective_matrix(
-                1. / (half_tan * self.aspect),
-                1. / half_tan,
+                1. / horizontal,
+                1. / vertical,
                 self.near_clip,
                 self.far_clip,
             )
@@ -252,6 +273,32 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn longest_axis_perspective_matches_pal4_field_window_after_resize() {
+        let mut camera = Camera::new_with_params(45_f32.to_radians(), 4. / 3., 1., 1500.);
+        camera.set_perspective_longest_axis_half_tan(0.5);
+        for (aspect, window_x, window_y) in [
+            (4. / 3., 0.5, 0.375),
+            (16. / 9., 0.5, 0.28125),
+            (3. / 4., 0.375, 0.5),
+        ] {
+            camera.set_aspect(aspect);
+            let projection = camera.projection_matrix();
+            assert!((1. / projection[0][0] - window_x).abs() < 1e-6);
+            assert!((1. / projection[1][1] - window_y).abs() < 1e-6);
+            let frustum = camera.frustum();
+            let contains = |x: f32, y: f32| {
+                frustum
+                    .planes
+                    .iter()
+                    .all(|&[nx, ny, nz, d]| nx * x + ny * y - 100. * nz + d >= 0.)
+            };
+            assert!(contains(100. * window_x - 0.1, 100. * window_y - 0.1));
+            assert!(!contains(100. * window_x + 0.1, 0.));
+            assert!(!contains(0., 100. * window_y + 0.1));
+        }
+    }
 
     #[test]
     fn fixed_vertical_perspective_matches_renderware_view_window() {

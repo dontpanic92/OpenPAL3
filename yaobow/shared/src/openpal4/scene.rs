@@ -1079,7 +1079,9 @@ impl Pal4SceneLoader {
             }
         }
 
-        scene.camera_mut().set_fov43(45_f32.to_radians());
+        scene
+            .camera_mut()
+            .set_perspective_longest_axis_half_tan(0.5);
         Ok(())
     }
 
