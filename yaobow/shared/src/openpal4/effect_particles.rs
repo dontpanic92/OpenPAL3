@@ -1126,14 +1126,8 @@ pub(crate) fn transform_point(mat: &Mat44, v: Vec3) -> Vec3 {
 }
 
 pub(crate) fn transform_windows_eft_point(frame: &Mat44, point: Vec3) -> Vec3 {
-    // Both Windows SSE point transforms pair translation with the X product.
-    let component =
-        |row: [f32; 4]| (row[0] * point.x + row[3]) + (row[1] * point.y + row[2] * point.z);
-    Vec3::new(
-        component(frame[0]),
-        component(frame[1]),
-        component(frame[2]),
-    )
+    let [x, y, z] = frame.transform_renderware_point([point.x, point.y, point.z]);
+    Vec3::new(x, y, z)
 }
 
 pub(crate) fn transform_vector(mat: &Mat44, v: Vec3) -> Vec3 {

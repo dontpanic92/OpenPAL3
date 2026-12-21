@@ -112,7 +112,7 @@ fn world_atomic_sphere(world: &Mat44, local: BoundingSphere) -> BoundingSphere {
         scale_sq
     };
     BoundingSphere {
-        center: world_point(world, local.center),
+        center: world.transform_renderware_point(local.center),
         radius: local.radius * scale_sq.sqrt(),
     }
 }
@@ -328,7 +328,7 @@ impl FrameScratch {
                                 distance_sorted_effect: sphere.is_some(),
                                 distance_sq: sphere.map_or(0.0, |sphere| {
                                     let center = atomic_sphere.map_or_else(
-                                        || world_point(&world, sphere.center),
+                                        || world.transform_renderware_point(sphere.center),
                                         |sphere| sphere.center,
                                     );
                                     distance_sq(center, camera_world)
@@ -757,6 +757,27 @@ mod tests {
                 "slot 1"
             ]
         );
+    }
+
+    #[test]
+    fn clump_culling_and_distance_key_share_the_renderware_point_order() {
+        let mut frame = Mat44::new_identity();
+        frame[0] = [1.0, 1.0, 1.0, -16_777_216.0];
+        let sphere = world_atomic_sphere(
+            &frame,
+            BoundingSphere {
+                center: [16_777_216.0, 1.0, 1.0],
+                radius: 1.0,
+            },
+        );
+        assert_eq!(sphere.center, [2.0, 1.0, 1.0]);
+        assert_eq!(distance_sq(sphere.center, [0.0; 3]), 6.0);
+        assert!(atomic_sphere_visible(
+            sphere,
+            &Frustum {
+                planes: [[1.0, 0.0, 0.0, -2.0]; 6],
+            },
+        ));
     }
 
     #[test]

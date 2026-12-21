@@ -13808,8 +13808,15 @@ and rejected spheres strictly outside.
 Yaobow now uses the DFF atomic sphere for visibility of deferred Clump
 draws instead of each material subset's AABB. Like the native sphere
 getter (`0x006b5a80`), it transforms the center and scales the radius
-by the longest world basis axis. For positive normal squared lengths
-that round to a finite value, adding `0x800` to the input's float
+by the longest world basis axis. The sphere getter and the deferred
+key producer both use the same RenderWare point dispatch. With local
+center `(16777216,1,1)`, first matrix row `(1,1,1,-16777216)` and
+camera at the origin, the scalar back end returned center `(0,1,1)`
+and key `2`; both Windows SSE back ends returned `(2,1,1)` and key `6`
+in both originals. Clump admission and sorting now share that Windows
+accumulation order with particle transforms. This affects the center
+and distance key, not the queue's tie history. For positive normal
+squared lengths that round to a finite value, adding `0x800` to the input's float
 bits and clearing the low 12 bits before taking the square root
 reproduces the native table (`0x006943e0`). Emulation in both dumps
 matched the rounded-input result on 4,113 samples including exponent
