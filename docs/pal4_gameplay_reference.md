@@ -13755,8 +13755,20 @@ the base frame-sync and tie allocator callbacks. Consequently,
 neither reverse registration order nor a fixed BSP leaf sort is
 sufficient to reproduce the queue in a moving scene. The camera's
 world sync (`0x006b48d0`) fills the visible-sector list separately.
-It first uses the frustum AABB against the split thresholds, then
-tests candidate leaves against the six camera planes. When both
+
+The frame-root dirty queue contributes another reversal: invalidation
+(`0x00693610`) prepends a clean root, but marking an already dirty
+root does not move it. Camera begin (`0x006910e0`) drains the list via
+`0x006aa000`, before beginning the render pass. Both builds called
+roots `C,B,A` after marks `A,B,A,C`, and `B,C` after the next frame's
+marks `C,B,C`. This fixture substituted the objects' frame callbacks,
+not the dirty-list mutation or drain, and confirmed the sentinel was
+restored. An atomic that syncs from such a callback then prepends its
+sector tie as above. Render registration serials alone cannot capture
+this combination of dirty-root and tie histories.
+
+The camera's world sync first uses the frustum AABB against the split
+thresholds, then tests candidate leaves against the six planes. When both
 children qualify, it visits the camera's side first except in world
 mode 2, which visits the opposite side first. A camera exactly on the
 split belongs to the left side for ordering. The streamed BSP reader
