@@ -1208,7 +1208,12 @@ impl SceState {
         }
         match self.asset_mgr.load_big_map_sce() {
             Ok(sce) => {
-                let mut map = world_map::WorldMapState::new(sce, self.asset_mgr.game());
+                let game = self.asset_mgr.game();
+                world_map::apply_activation_options(
+                    game,
+                    &mut self.global_state.persistent_state_mut(),
+                );
+                let mut map = world_map::WorldMapState::new(sce, game);
                 if let Some(uploader) = &self.world_map_uploader {
                     map.set_uploader(uploader.clone());
                 }
@@ -1252,10 +1257,11 @@ impl SceState {
         let Some(map) = self.world_map.as_mut() else {
             return;
         };
-        map.render_artwork(&self.ui, &self.asset_mgr);
         let choice = {
             let state = self.global_state.persistent_state();
-            map.advance(self.ui.ui(), |id| state.big_map_option(id))
+            let option = |id| state.big_map_option(id);
+            map.render_artwork(&self.ui, &self.asset_mgr, &option);
+            map.advance(self.ui.ui(), option)
         };
         let Some(choice) = choice else {
             return;

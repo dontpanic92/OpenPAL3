@@ -12,6 +12,7 @@ use fileformats::pal3::scene_names::SceneNames;
 
 use super::audio_mix::Pal3AudioMix;
 use super::{
+    PAL3A_G_STORY,
     comdef::{IPal3MenuState, IPal3MenuStateImpl},
     loaders::stats::StatsData,
     states::{global_state::GlobalState, persistent_state::PersistentState},
@@ -25,7 +26,6 @@ pub(crate) fn earth_pearl_proc(game: crate::GameType) -> u32 {
     }
 }
 
-const PAL3A_G_STORY: i16 = i16::MIN;
 const PAL3A_M02_EARTH_PEARL_BLOCK: i32 = 0x29b94;
 
 pub struct Pal3MenuState {

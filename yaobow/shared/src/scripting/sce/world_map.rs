@@ -10,8 +10,36 @@ use radiance_scripting::{
 
 use crate::{
     GameType,
-    openpal3::{asset_manager::AssetManager, loaders::sce_loader::SceFile},
+    openpal3::{
+        PAL3A_G_STORY, asset_manager::AssetManager, loaders::sce_loader::SceFile,
+        states::persistent_state::PersistentState,
+    },
 };
+
+pub(super) fn apply_activation_options(game: GameType, state: &mut PersistentState) {
+    if game != GameType::PAL3A
+        || state.get_global(PAL3A_G_STORY) != Some(60100)
+        || !state
+            .scene_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Q05"))
+        || !state
+            .sub_scene_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Q05"))
+    {
+        return;
+    }
+
+    // PAL3A 0x44f55d rewrites the saved table on entry, leaving slot 3 untouched.
+    for id in 0..PAL3A_ELEMENTS.len() as i32 {
+        let option = match id {
+            2 | 4 | 5 | 7 | 8 => 2,
+            3 => continue,
+            6 => 1,
+            _ => 0,
+        };
+        state.set_big_map_element(game, id, option);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Destination {
@@ -295,6 +323,7 @@ fn hit_element(
     artwork: [f32; 4],
     canvas: [f32; 2],
     point: [f32; 2],
+    visible: impl Fn(i32) -> bool,
 ) -> Option<i32> {
     let [x, y, w, h] = artwork;
     if w <= 0. || h <= 0. || point[0] < x || point[0] >= x + w || point[1] < y || point[1] >= y + h
@@ -307,6 +336,7 @@ fn hit_element(
         .iter()
         .enumerate()
         .rev()
+        .filter(|(id, _)| visible(*id as i32))
         .find_map(|(id, element)| {
             let [x, y, w, h] = element.rect;
             (px >= x as f32 && px < (x + w) as f32 && py >= y as f32 && py < (y + h) as f32)
@@ -376,7 +406,12 @@ impl WorldMapState {
         self.checked = false;
     }
 
-    pub(super) fn render_artwork(&mut self, ui: &UiManager, assets: &AssetManager) {
+    pub(super) fn render_artwork(
+        &mut self,
+        ui: &UiManager,
+        assets: &AssetManager,
+        option: &impl Fn(i32) -> Option<i32>,
+    ) {
         if !self.checked
             && let Some(uploader) = &self.uploader
         {
@@ -428,6 +463,9 @@ impl WorldMapState {
             );
             let canvas = [sprite.width() as f32, sprite.height() as f32];
             for (id, sprite) in &self.element_sprites {
+                if !marker_visible(self.game, *id, option) {
+                    continue;
+                }
                 let Some(element) = elements(self.game).get(*id as usize) else {
                     continue;
                 };
@@ -514,6 +552,7 @@ impl WorldMapState {
                     rect,
                     [sprite.width() as f32, sprite.height() as f32],
                     mouse,
+                    |id| marker_visible(self.game, id, &option),
                 )
                 && Access::from_option(option(id)) == Access::Travel
                 && let Some(destination) = self
@@ -554,6 +593,10 @@ impl WorldMapState {
             });
         choice
     }
+}
+
+fn marker_visible(game: GameType, id: i32, option: &impl Fn(i32) -> Option<i32>) -> bool {
+    game != GameType::PAL3A || Access::from_option(option(id)) != Access::Hidden
 }
 
 fn load_image(vfs: &mini_fs::MiniFs, path: &str) -> anyhow::Result<image::RgbaImage> {
@@ -652,7 +695,8 @@ mod tests {
                 GameType::PAL3,
                 [0., 0., 1536., 1024.],
                 [1536., 1024.],
-                [130., 480.]
+                [130., 480.],
+                |_| true,
             ),
             Some(0)
         );
@@ -661,7 +705,8 @@ mod tests {
                 GameType::PAL3,
                 [0., 0., 1536., 1024.],
                 [1536., 1024.],
-                [210., 180.]
+                [210., 180.],
+                |_| true,
             ),
             Some(9)
         );
@@ -670,7 +715,8 @@ mod tests {
                 GameType::PAL3,
                 [0., 0., 1536., 1024.],
                 [1536., 1024.],
-                [25., 130.]
+                [25., 130.],
+                |_| true,
             ),
             Some(35)
         );
@@ -679,7 +725,8 @@ mod tests {
                 GameType::PAL3,
                 [0., 0., 1536., 1024.],
                 [1536., 1024.],
-                [1250., 205.]
+                [1250., 205.],
+                |_| true,
             ),
             Some(37)
         );
@@ -688,7 +735,8 @@ mod tests {
                 GameType::PAL3A,
                 [0., 0., 1024., 1024.],
                 [1024., 1024.],
-                [380., 510.]
+                [380., 510.],
+                |_| true,
             ),
             Some(0)
         );
@@ -697,7 +745,8 @@ mod tests {
                 GameType::PAL3A,
                 [0., 0., 1024., 1024.],
                 [1024., 1024.],
-                [480., 600.]
+                [480., 600.],
+                |_| true,
             ),
             Some(15)
         );
@@ -706,7 +755,8 @@ mod tests {
                 GameType::PAL3A,
                 [0., 0., 1024., 1024.],
                 [1024., 1024.],
-                [1024., 1024.]
+                [1024., 1024.],
+                |_| true,
             ),
             None
         );
@@ -715,7 +765,8 @@ mod tests {
                 GameType::PAL3A,
                 [100., 50., 512., 512.],
                 [1024., 1024.],
-                [290., 305.]
+                [290., 305.],
+                |_| true,
             ),
             Some(0)
         );
@@ -724,9 +775,7 @@ mod tests {
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_world_map_scripts_supply_native_destination_procedures() {
-        use crate::openpal3::{
-            loaders::sce_loader::sce_load_from_file, states::persistent_state::PersistentState,
-        };
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         for (variable, game, count, proc, point, dimensions) in [
             (
                 "PAL3_ASSET_PATH",
@@ -750,7 +799,10 @@ mod tests {
             let mut map = WorldMapState::new(sce, game);
             assert_eq!(map.destinations.len(), count);
             let canvas = [dimensions.0 as f32, dimensions.1 as f32];
-            let id = hit_element(game, [0., 0., canvas[0], canvas[1]], canvas, point).unwrap();
+            let id = hit_element(game, [0., 0., canvas[0], canvas[1]], canvas, point, |_| {
+                true
+            })
+            .unwrap();
             assert_eq!(id + 100, proc as i32);
             let mut state = PersistentState::new(game.config_key().into());
             for selection in [id.to_string(), proc.to_string(), "唐家堡".into()] {
@@ -781,6 +833,83 @@ mod tests {
                 let path = format!("/basedata/basedata/ui/bigmap/element/{}.tga", element.asset);
                 assert!(load_image(&vfs, &path).is_ok(), "{path}");
             }
+        }
+    }
+
+    #[test]
+    fn q05_override_requires_pal3a_and_exact_story_scene_and_block() {
+        for (game, story, scene, block) in [
+            (GameType::PAL3, Some(60100), "Q05", "Q05"),
+            (GameType::PAL3A, None, "Q05", "Q05"),
+            (GameType::PAL3A, Some(60099), "Q05", "Q05"),
+            (GameType::PAL3A, Some(60101), "Q05", "Q05"),
+            (GameType::PAL3A, Some(60100), "Q05", "Q03"),
+            (GameType::PAL3A, Some(60100), "Q03", "Q05"),
+        ] {
+            let mut state = PersistentState::new(game.config_key().into());
+            state.set_scene_name(scene.into(), block.into());
+            if let Some(story) = story {
+                state.set_global(PAL3A_G_STORY, story);
+            }
+            assert!(state.set_big_map_element(game, 0, 2));
+            apply_activation_options(game, &mut state);
+            assert_eq!(
+                state.big_map_option(0),
+                Some(2),
+                "{} {story:?} {scene}/{block}",
+                game.config_key()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_q05_activation_limits_travel_to_five_routes() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let game = GameType::PAL3A;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let q05 = sce_load_from_file(&vfs, "/scene/sce/Sce/q05.sce");
+        // Celebration sets g_story; the Shengzhou exit invokes SwitchRS(13).
+        assert_eq!(
+            &q05.procs[&2004].inst[8695..8705],
+            &[13, 0, 1, 0, 0xc4, 0xea, 0, 0, 0, 0x80]
+        );
+        assert!(
+            q05.procs[&1501]
+                .inst
+                .ends_with(&[102, 0, 0, 0, 13, 0, 0, 0])
+        );
+
+        let sce = sce_load_from_file(&vfs, "/basedata/basedata/ui/bigmap/bigmap.sce");
+        let mut map = WorldMapState::new(sce, game);
+        let mut state = PersistentState::new(game.config_key().into());
+        state.set_scene_name("q05".into(), "Q05".into());
+        state.set_global(PAL3A_G_STORY, 60100);
+        for id in 0..16 {
+            assert!(state.set_big_map_element(game, id, 2));
+        }
+        apply_activation_options(game, &mut state);
+        let options = [0, 0, 2, 2, 2, 2, 1, 2, 2, 0, 0, 0, 0, 0, 0, 0];
+        let option = |id| state.big_map_option(id);
+        for (id, expected) in (0..16).zip(options) {
+            assert_eq!(option(id), Some(expected), "option for element {id}");
+            assert_eq!(
+                state.big_map_flag(id),
+                expected != 0,
+                "flag for element {id}"
+            );
+            assert_eq!(marker_visible(game, id, &option), expected != 0);
+            let proc = 100 + id as u32;
+            let allowed = [102, 104, 105, 107, 108].contains(&proc);
+            assert_eq!(
+                map.choose(&proc.to_string(), option).is_ok(),
+                allowed,
+                "route {proc}"
+            );
+            assert_eq!(
+                map.take_pending(&option),
+                allowed.then_some(WorldMapChoice::Destination(proc))
+            );
         }
     }
 }

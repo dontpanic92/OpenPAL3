@@ -723,6 +723,9 @@ its low byte. PAL3 has 38 element IDs and PAL3A has 16.
 Option `1` shows a disabled list entry; only option `2` can dispatch the
 element's native `100 + id` procedure. Option `0` omits it from the list,
 and missing or empty routes cannot be selected regardless of the option.
+In PAL3A, opening the map in Shengzhou (`Q05/Q05`) at `g_story == 60100`
+rewrites the saved options. Only routes 102, 104, 105, 107 and 108 allow
+travel; the Inner Shushan marker is visible but cannot be selected.
 The list uses native procedure labels and a host UI over the shipped artwork:
 PAL3 stitches its 6×4 native 256-pixel tiles; PAL3A uses `dadituditu-d.tga`
 with `dadituditu-x.tga` as fallback. Native clickable artwork coordinates are
