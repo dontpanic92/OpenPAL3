@@ -968,15 +968,29 @@ impl BattlePresentationHost {
         }
     }
 
-    /// Native `0x4f8f14..0x4f8f98`: installs the 3D MV3 entity for a summoned enemy
-    /// (`7378` / `7395`) into `slot` (`5..=10`) and clears stale per-slot presentation state.
     pub fn install_summoned_enemy(
         &mut self,
         slot: usize,
         model: String,
         entity: crosscom::ComRc<radiance::comdef::IEntity>,
     ) -> Result<()> {
-        self.arena.replace_enemy_actor(slot, entity)?;
+        let pos = self.replace_enemy_presentation(slot, model, entity)?;
+        if self.commands.battle().game() == crate::GameType::PAL3A
+            && let Some(effects) = &mut self.effects
+        {
+            // PAL3A CreateMonster (0x4ea0a3) emits smoke at the new slot's rest XYZ.
+            effects.spawn_effect_at(321, [-pos.x, pos.y, -pos.z])?;
+        }
+        Ok(())
+    }
+
+    fn replace_enemy_presentation(
+        &mut self,
+        slot: usize,
+        model: String,
+        entity: crosscom::ComRc<radiance::comdef::IEntity>,
+    ) -> Result<Vec3> {
+        let pos = self.arena.replace_enemy_actor(slot, entity)?;
         self.enemy_escapes[slot] = None;
         self.ui.timeline.set_departing(slot, None);
         self.ui.set_slot_model(slot, model);
@@ -991,7 +1005,7 @@ impl BattlePresentationHost {
         self.idle_reactions[slot] = None;
         self.guard_idle_playback[slot] = None;
         self.actor_tasks[slot] = ActorTaskQueue::default();
-        Ok(())
+        Ok(pos)
     }
 
     /// Native `0x4f2e1f -> 0x5136d0 + 0x4f8fa0 -> 0x4f8bb0(slot, role_id)`:
@@ -1013,7 +1027,8 @@ impl BattlePresentationHost {
             .combat_role(role_id)
             .map(|role| role.model.clone())
             .unwrap_or_default();
-        self.install_summoned_enemy(slot, model, entity)
+        self.replace_enemy_presentation(slot, model, entity)
+            .map(|_| ())
     }
 
     /// Native PAL3A `0x4f3463` / `0x4f34db`: replaces a party slot's 3D entity in place

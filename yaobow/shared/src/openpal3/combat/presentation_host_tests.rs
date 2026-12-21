@@ -10865,6 +10865,86 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     assert!(human.visible());
     assert!(host.actor_playback(0).is_ok(), "human must be battle-owned");
     assert_eq!(human.transform().borrow().matrix().floats(), pose.floats());
+
+    // Test the live summon-install callback, not just direct group playback.
+    let make_effects = || {
+        EffectRuntime::new(
+            catalog.clone(),
+            assets.vfs_rc(),
+            assets.component_factory(),
+            host.time,
+        )
+        .unwrap()
+    };
+    let mut expected = make_effects();
+    host.effects = Some(make_effects());
+    let model = &data.combat_role(7364).unwrap().model;
+    let replacement = assets.load_role(model, "z1", model.clone(), true).unwrap();
+    host.apply_boss_transform(5, 7364, &data, replacement)
+        .unwrap();
+    for (slot, role_id) in [(6, 7364), (7, 7365)] {
+        let model = &data.combat_role(role_id).unwrap().model;
+        let entity = assets.load_role(model, "z1", model.clone(), true).unwrap();
+        host.install_summoned_enemy(slot, model.clone(), entity.clone())
+            .unwrap();
+        let pos = entity.transform().borrow().position();
+        assert_ne!([pos.x, pos.y, pos.z], [0.; 3]);
+        expected
+            .spawn_effect_at(321, [-pos.x, pos.y, -pos.z])
+            .unwrap()
+            .unwrap();
+    }
+
+    let camera = host.arena.scene.camera();
+    let mut expected_sink = QuadSink::default();
+    sink.batches.clear();
+    for frame in 1..=60 {
+        let now = host.time + frame as f32 / 60.;
+        expected.world.advance_to(now).unwrap();
+        host.effects
+            .as_mut()
+            .unwrap()
+            .world
+            .advance_to(now)
+            .unwrap();
+        if expected
+            .submit_scene_quads(&mut expected_sink, &camera)
+            .unwrap()
+            > 0
+        {
+            host.effects
+                .as_mut()
+                .unwrap()
+                .submit_scene_quads(&mut sink, &camera)
+                .unwrap();
+            break;
+        }
+    }
+    let expected_draws: Vec<_> = expected_sink.batches.iter().flatten().collect();
+    assert_eq!(
+        expected_draws.len(),
+        16,
+        "eight shipped smoke layers per clone"
+    );
+    assert!(expected_draws.iter().all(|draw| {
+        draw.material().textures()[0]
+            .name()
+            .to_ascii_lowercase()
+            .contains("/effect/yanwu6.")
+    }));
+    let actual_draws: Vec<_> = sink.batches.iter().flatten().collect();
+    assert_eq!(
+        actual_draws.len(),
+        expected_draws.len(),
+        "summon smoke packets (no smoke for boss replacements)"
+    );
+    for (actual, expected) in actual_draws.into_iter().zip(expected_draws) {
+        assert_eq!(
+            actual.material().textures()[0].name(),
+            expected.material().textures()[0].name()
+        );
+        assert_eq!(actual.vertices().data(), expected.vertices().data());
+    }
     host.arena.scene.unload();
 }
 

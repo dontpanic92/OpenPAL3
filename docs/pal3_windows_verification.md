@@ -206,6 +206,10 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 
     The shipped-asset host regression also reproduced an invisible, battle-inactive wolf at the existing immediate swap: the replacement kept the old transform matrix but was still in its newly loaded field-role state. The PAL3A wolf handoff now activates and shows the incoming role, gives playback ownership to combat, and starts the applicable battle idle on transform and revert. The regression checks both directions, the unchanged swap request and matrix, and the existing pulse and effect. No wait was inserted before the swap; turn and camera timing, PAL3, and other model swaps are unchanged.
 
+35. **PAL3A summoned-enemy smoke:** PAL3A's Chong Lou clone skill (`0x4ea0ac`, roles `7364`/`7365`) and the native enemy turn-summon paths (`0x4defa0`, `0x4defef`) use the same `CreateMonster` routine (`0x4e9cd5`). After initializing the summoned role, it calls the effect manager at `0x4ea0a3` with group `321` and the new role's rest XYZ (`actor + 0x1a54`). Two isolated runs of the native tail verified that it uses rest XYZ, not current XYZ. Shipped `flexeff.data` supplies eight smoke quads using `effect/yanwu6.tga` and an audio cue; `efflinker.dat` does not reference group `321`.
+
+    OpenPAL3 now starts that shipped group when a PAL3A summoned enemy is installed, using its chosen formation position. In-place boss transforms and PAL3 do not take this effect path. A shipped-asset regression installs both Chong Lou clone models and compares all 16 submitted smoke packets with the retail group rendered independently at the two new slots. This verifies resource and position binding in CPU submissions, not Windows GPU or audio parity. Summon eligibility, positions, and turn timing are unchanged.
+
 ### SwitchRS factory audit
 
 These are factory selectors, not a list of direct opcode 102 callers. A recognized native selector can be reached through a dedicated opcode or the retail UI without having a direct shipped `SwitchRS` call.
