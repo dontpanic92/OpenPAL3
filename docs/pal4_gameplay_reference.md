@@ -7574,7 +7574,15 @@ height = base_height
          * (1 - elapsed / duration) * 0.5 * amplitude
 ```
 
-Frequency is radians per second, not Hertz. View recomposition
+Frequency is radians per second, not Hertz. The game rounds the phase
+multiply and add separately, uses the rounded elapsed sum for the
+expiry test, and rounds the noise, envelope and amplitude operations
+at single precision. The sine result stays wide until added to the
+noise. Both original builds matched this evaluation on 1,500 sampled
+updates and a separate sequence using M17 `MO002` parameters.
+Elapsed `0x3f7fffff` plus delta `0x33000000` reaches duration `1.0`
+on this tick, not on the next, and still consumes its terminal draw.
+View recomposition
 `0x005e93b0(1)` keeps the distance and orientation and translates the eye
 by the same world-Y delta. This is neither radial zoom nor independent
 XYZ jitter. The runtime preserves orbit parameters, camera mode, per-player

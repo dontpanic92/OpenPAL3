@@ -90,20 +90,20 @@ impl CameraQuake {
         if !self.valid() || !self.enabled || !delta.is_finite() || delta <= 0. {
             return None;
         }
-        let elapsed = f64::from(self.elapsed) + f64::from(delta);
-        let phase = f64::from(self.phase) + f64::from(delta) * f64::from(self.parameters.frequency);
-        if !(phase as f32).is_finite() {
+        let elapsed = self.elapsed + delta;
+        let phase = self.phase + delta * self.parameters.frequency;
+        if !phase.is_finite() {
             return None;
         }
-        self.elapsed = (elapsed as f32).min(self.parameters.duration);
-        self.phase = phase as f32;
-        self.enabled = elapsed < f64::from(self.parameters.duration);
+        self.elapsed = elapsed.min(self.parameters.duration);
+        self.phase = phase;
+        self.enabled = elapsed < self.parameters.duration;
         self.held = true;
-        let noise = f64::from(next_effect_rand(&mut random.state()) % 100) * f64::from(0.01_f32);
-        let envelope = (1. - f64::from(self.elapsed) / f64::from(self.parameters.duration)) * 0.5;
-        self.height = (f64::from(self.base_height)
-            + (noise + phase.sin()) * envelope * f64::from(self.parameters.amplitude))
-            as f32;
+        let noise = (next_effect_rand(&mut random.state()) % 100) as f32 * 0.01;
+        // The native x87 sin stays wide until it is added to the rounded noise.
+        let offset = (f64::from(noise) + f64::from(phase).sin()) as f32;
+        let envelope = (1. - self.elapsed / self.parameters.duration) * 0.5;
+        self.height = self.base_height + offset * envelope * self.parameters.amplitude;
         Some(self.height)
     }
 
@@ -640,13 +640,45 @@ mod tests {
     }
 
     #[test]
-    fn native_height_samples_use_radians_and_the_native_random_recurrence() {
+    fn m17_quake_matches_native_phase_and_height_rounding() {
         let random = Pal4CrtRandom::new();
-        let mut quake = CameraQuake::start(parameters(), 500.).unwrap();
-        let expected = [505.93863, 509.8115, 508.03708];
-        for expected in expected {
-            assert!((quake.advance(0.1, &random).unwrap() - expected).abs() < 0.0001);
+        let parameters = QuakeParameters {
+            duration: 22.,
+            amplitude: 15.,
+            frequency: 55.,
+        };
+        let mut quake = CameraQuake::start(parameters, 0.125).unwrap();
+        for (dt, height, phase) in [
+            (0x3c888889, 0x411251e6, 0x3f6aaaab),
+            (0x3ca0902e, 0x413f77b5, 0x3fff513e),
+            (0x3e800000, 0x4017b117, 0x417bea28),
+            (0x3c9374bc, 0xc0c680dd, 0x4185e099),
+        ] {
+            assert_eq!(
+                quake
+                    .advance(f32::from_bits(dt), &random)
+                    .unwrap()
+                    .to_bits(),
+                height
+            );
+            assert_eq!(quake.phase.to_bits(), phase);
         }
+    }
+
+    #[test]
+    fn quake_expires_when_rounded_elapsed_reaches_duration() {
+        let random = Pal4CrtRandom::new();
+        let mut params = parameters();
+        params.duration = 1.;
+        let mut quake = CameraQuake::start(params, 10.).unwrap();
+        quake.elapsed = f32::from_bits(0x3f7fffff);
+        assert_eq!(
+            quake.advance(f32::from_bits(0x33000000), &random),
+            Some(10.)
+        );
+        assert_eq!(quake.active_height(), Some(10.));
+        assert_eq!(quake.advance(0.1, &random), None);
+        assert_eq!(random.script_integer(0, 32768), 18467);
     }
 
     #[test]
