@@ -5361,6 +5361,25 @@ Neither replay reproduced the historical sustained stop at Z `519.46`.
 The position trace cannot identify whether a carry-only frame rejected the
 attempted step at collision or during support selection.
 
+An isolated native composition used those last carry-only Z samples and
+the following deck Z samples at 10 and 50 ms. It ran the FLOAT update
+from `0x0059c430` through the carry translation call, then the walking
+tail from `0x00427553`. The supplied machine callback advanced the deck
+to the recorded Z, the rider callback applied the calculated delta, and
+the walking tail received a forward request at a controlled 200 units/s
+(2 or 10 units per tick). This matches the sampled deltas and direction,
+not the original input history or the actor controller's speed state.
+At both deltas, forcing zero collision displacement with a deck hit
+and allowing displacement but forcing a support miss produced the same
+carry-only position (Z `530.78003` or `536.41998`, Y `1.193`). The
+former published a walking pose; the latter published none. Supplying
+an accepted static hit instead changed the support registry and grounded
+at Y `0.014`. These are controlled callback outcomes: the replay did
+not run the authored machine clocks, actual BSP/EVF and FLOAT queries,
+or a full retail input-to-motion sequence. In particular it does not
+show that the floating registry has a static wall or that the original
+stopped for either imposed reason.
+
 The missing comparison is a live retail M17/2 capture at both frame deltas,
 or the nearest measured deltas if fixed stepping is unavailable. Start with
 the same leader, deck pose and motion leg, and input edges; match the deck
@@ -5375,9 +5394,9 @@ builds did not reach gameplay: Windows recorded `0xc0000005` for
 `pal4.exe` and `0xc0000096` in `PAL4P.DLL` for `PAL4_ori.exe`;
 `PAL42.exe` had no game window during the 35-second startup observation.
 The installed logs and existing captures contain no matched retail M17/2
-frame trace. A runnable retail session or an existing trace with the fields
-above is required; the OpenPAL4 traces and isolated native dispatch replay
-cannot distinguish a retail wall rejection from a retail support rejection.
+frame trace. An existing trace with those fields or an isolated replay
+that runs the retail machine, controller and original geometry together
+is needed to distinguish a retail collision stop from a support miss.
 
 ### Mixed-yaw and longer sequential paths
 
