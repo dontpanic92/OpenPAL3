@@ -489,20 +489,26 @@ impl Pal3StatusRenderer {
         if sale == 3 && let Some(action) = render_hockshop_settings(&c, buttons.as_ref(), pointer, settings) {
             return action;
         }
-        for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
-            let id = index as i32;
+        const BUTTONS: [(i32, &str, [f64; 4]); 8] = [
+            (0, "典 当", [172., 110., 262., 136.]),
+            (1, "收 购", [172., 136., 262., 162.]),
+            (3, "经 营", [172., 162., 262., 188.]),
+            (4, "增 资", [172., 188., 262., 214.]),
+            (HOCKSHOP_CHAT, "聊 天", [172., 214., 262., 240.]),
+            // Keep the host-only panels below the retail controls.
+            (2, "MelonCutting", [173., 267., 259., 291.]),
+            (6, "Exhibit", [173., 293., 259., 317.]),
+            (5, "Rest", [173., 319., 259., 343.]),
+        ];
+        for (id, name, rect @ [x0, y0, x1, y1]) in BUTTONS {
             let chat = id == HOCKSHOP_CHAT;
-            let enabled = chat || flags & (1 << index) != 0;
-            let captured = matches!(index, 0 | 1 | 4) || chat;
+            let enabled = chat || flags & (1 << id) != 0;
+            let captured = matches!(id, 0 | 1 | 4) || chat;
             let blocked = sale == 3 && captured;
-            let x = 173.;
-            // Keep the host-only Rest control clear of the retail Exit rectangle.
-            let row = if index == 5 { 8 } else { index };
-            let y = 111. + row as f64 * 26.;
-            let over = pointer.over(x, y, 86., 24.);
-            let old_x = 265. + (index as f64 / 4.).floor() * 130.;
-            let old_y = 212. + (index % 4) as f64 * 18.;
-            let old_over = sale != 3 && !chat && pointer.over(old_x, old_y, 110., 18.);
+            let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
+            let old_x = 265. + f64::from(id / 4) * 130.;
+            let old_y = 212. + f64::from(id % 4) * 18.;
+            let old_over = sale != 3 && matches!(id, 2 | 5 | 6) && pointer.over(old_x, old_y, 110., 18.);
             let activated = enabled && if captured {
                 pointer.button(&mut held, id, over || old_over)
             } else {
@@ -511,10 +517,10 @@ impl Pal3StatusRenderer {
             if let Some(art) = buttons.as_ref() {
                 let pressed = down && if captured { held == id } else { over };
                 let state = if !enabled { 3 } else if pressed { 2 } else { usize::from(over) };
-                c.sprite(Some(&art[state]), [x, y, x + 86., y + 24.]);
+                c.sprite(Some(&art[state]), rect);
             }
             if enabled {
-                c.text(x + 5., y + 3., 15., [1., 1., 1., 1.], name);
+                c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], name);
             }
             if activated {
                 if pointer.release {

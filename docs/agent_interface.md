@@ -887,7 +887,10 @@ The operating Exit (`退 出`) button accepts a press and release
 inside its bounds, even with settings open. It saves the shop snapshot,
 closes without invoking opcode 103's continuation, and requests `wa001`
 once. The separate Escape shortcut remains silent.
-The separate Chat (`聊天`) button is available at every operating grade
+The retail operating controls share X 172–262 on the 800×600 canvas. Sale,
+Buy, DealIn, Invest, Chat, and Exit occupy consecutive 26-pixel rows starting
+at Y 110. Host-only preview and Rest controls sit below Exit.
+The separate Chat (`聊 天`) button is available at every operating grade
 when the settings are closed. Sale, Buy, and Chat activate only after a press
 and release inside the same enabled button; pressing alone does not open a
 screen or resume the script. Chat exits the shop and invokes the
