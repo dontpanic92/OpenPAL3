@@ -10657,6 +10657,13 @@ negative range, inactive binding, and near-wrap clock input.
 The reader defaults a missing or nonpositive FPS to 10 and preserves
 signed range, defaulting to 0 (`0x00627490`). In the 499-file corpus,
 all 94 Wobble bindings are cameras: 87 inherited and 7 private.
+The Position dispatch itself is not camera-specific. With a fixed
+clock and an injected Clump Position interface, both builds ran the
+original Start, Update and Clump setter: nonzero range changed its
+stored Y additively, and two zero-range updates each queued one frame
+callback despite leaving the pose unchanged. This synthetic binding
+is not present in the shipped corpus; Yaobow still handles Wobble
+only for cameras.
 Combat applies the write in authored task order before camera
 publication, not as a global XY shake. Non-Windows uses an elapsed
 monotonic millisecond clock with a local epoch; its live phase is not
