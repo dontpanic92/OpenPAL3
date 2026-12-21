@@ -15231,6 +15231,21 @@ The extracted corpus has 100
 HEFs and 499 EFTs with no matching stems, and this is not evidence of a
 shipped combat regression.
 
+The stock particle HEFs are also authored for equipment infusion.
+`Pal4db.db` has 34 `Prescription` rows of type 2 referencing 71 distinct
+HEFs through `PRA_EF2`, `PRA_EF3`, and `PRA_EF4`. Every reference resolves
+to a local particle HEF. Across the shipped rows, each populated column
+corresponds to that row's supported sword, dual-sword, or zither family,
+respectively. The only unreferenced particle stems in this inventory
+are `ZLQ-18`, `ZLQ-20`, `ZLS-18`, and `ZLS-20`. The owned `WL05` weapon
+has a `hook_effectShape` geometry with 20 vertices. Both original builds
+call the model-hook manager from the two equipped-weapon slots
+(`0x529ce9`, `0x529d1f`) in addition to the field-object adapter.
+The current battle equipment path reads only base `Equip` effect names;
+it does not yet wire the equipped instance's infusion prescription to a
+weapon particle HEF. The field playback fixture does not cover that
+ownership path.
+
 ### Immediate field script EFT playback
 
 The neighboring `giEffectPlay`, `giEffectPlayWithPlayer`,
