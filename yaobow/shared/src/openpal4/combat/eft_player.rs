@@ -224,11 +224,11 @@ impl EftClumpAnimation {
         let (wa, wb) = if dot.abs() >= 0.999 {
             (1.0 - weight, weight)
         } else {
-            let angle = dot.abs().acos();
-            let inv_sin = 1.0 / angle.sin();
+            let angle = hanim_acos(dot.abs());
+            let inv_sin = 1.0 / hanim_sin(angle);
             (
-                ((1.0 - weight) * angle).sin() * inv_sin,
-                (weight * angle).sin() * inv_sin,
+                hanim_sin((1.0 - weight) * angle) * inv_sin,
+                hanim_sin(weight * angle) * inv_sin,
             )
         };
         let wb = if dot < 0.0 { -wb } else { wb };
@@ -267,6 +267,39 @@ impl EftClumpAnimation {
         ];
         matrix
     }
+}
+
+fn hanim_acos(dot: f32) -> f32 {
+    // The type-1 interpolator uses the positive half of the acos kernel.
+    if dot <= f32::from_bits(0x2300_0000) {
+        return std::f32::consts::FRAC_PI_2;
+    }
+    let t = if dot < 0.5 {
+        dot * dot
+    } else {
+        (1.0 - dot) * 0.5
+    };
+    let p = (3.479_331e-5 * t + 0.000_791_535) * t - 0.040_055_536;
+    let p = (p * t + 0.201_212_53) * t - 0.325_565_81;
+    let p = (p * t + 0.166_666_67) * t;
+    let q = (((0.077_038_154 * t - 0.688_283_98) * t + 2.020_945_8) * t - 2.403_395) * t + 1.0;
+    let r = p / q;
+    if dot < 0.5 {
+        let half_pi_high = f32::from_bits(0x3fc9_0fda);
+        half_pi_high - (dot - (7.549_789_4e-8 - r * dot))
+    } else {
+        let s = radiance::math::renderware_sqrt(t);
+        let high = f32::from_bits(s.to_bits() & !0xfff);
+        let correction = (t - high * high) / (high + s);
+        ((r * s + correction) + high) * 2.0
+    }
+}
+
+fn hanim_sin(x: f32) -> f32 {
+    let z = x * x;
+    let p = (1.589_691e-10 * z - 2.505_076e-8) * z + 2.755_731_4e-6;
+    let p = ((p * z - 0.000_198_412_7) * z + 0.008_333_334) * z - 0.166_666_67;
+    p * (z * x) + x
 }
 
 struct EftObjectRuntime {
@@ -16448,6 +16481,24 @@ mod tests {
     }
 
     #[test]
+    fn eft_type_one_clump_interpolation_matches_native_wide_rotations() {
+        let frame = |rotation| AnimKeyFrame {
+            rotation,
+            position: Vec3::new_zeros(),
+            timestamp: 0.0,
+        };
+        let identity = frame(Quaternion::new(0.0, 0.0, 0.0, 1.0));
+        for (dot, expected) in [
+            (0.25_f32, [0x3f0cc450, 0xbf55d2f0, 0, 0]),
+            (0.0, [0x3ec3ef10, 0xbf6c8363, 0, 0]),
+        ] {
+            let target = frame(Quaternion::new(0.0, 0.0, (1.0 - dot * dot).sqrt(), dot));
+            let matrix = EftClumpAnimation::type_one_matrix(&identity, &target, 0.375);
+            assert_eq!(matrix[0].map(f32::to_bits), expected);
+        }
+    }
+
+    #[test]
     #[ignore = "requires original effect companions; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_companions_publish_and_rewind_independent_poses() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
@@ -16510,6 +16561,27 @@ mod tests {
             };
             let initial_pose = pose(instance, animation_index);
             assert_eq!(pose(other, second_index), initial_pose);
+            let (spherical_bone, expected_row) = match effect {
+                "M_011" => (34, [0xbe46ea08, 0x3f632aea, 0xbed615ba, 0x3d6cd766]),
+                "H_213" => (3, [0xbb1a3a00, 0x3bbc5dc0, 0x3f7ffebf, 0x3f5aab65]),
+                "OM03" => (2, [0x3f7fd75a, 0xbd103de6, 0, 0]),
+                _ => unreachable!(),
+            };
+            instance.objects[animation_index].visible = true;
+            update_instance_objects(
+                instance,
+                f32::from_bits(0x3c4a11c1),
+                Vec3::EAST,
+                Vec3::UP,
+                None,
+                None,
+            );
+            assert_eq!(
+                pose(instance, animation_index)[spherical_bone][0].map(f32::to_bits),
+                expected_row,
+                "{effect} native spherical sample",
+            );
+            restart_instance(instance);
             // Both native type-1 callbacks agree on these local bone matrices.
             let (time, bone, expected) = match effect {
                 "M_011" => (

@@ -13,7 +13,7 @@ use super::{
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt},
     components::billboard::{BillboardComponent, TreeWind},
-    math::{BoundingSphere, Mat44, Vec3},
+    math::{BoundingSphere, Mat44, Vec3, renderware_sqrt},
     rendering::{BlendMode, DepthMode, RenderObject, ShaderProgram},
     scene::{BspView, BspVisibility, Camera, Frustum},
 };
@@ -99,21 +99,9 @@ fn world_atomic_sphere(world: &Mat44, local: BoundingSphere) -> BoundingSphere {
     let scale_sq = (0..3)
         .map(|axis| m[0][axis].powi(2) + m[1][axis].powi(2) + m[2][axis].powi(2))
         .fold(0.0, f32::max);
-    // The RenderWare sqrt table first rounds a normal input to the nearest
-    // float with its low 12 mantissa bits clear, rounding ties up.
-    let scale_sq = if scale_sq.is_normal() {
-        let rounded = f32::from_bits((scale_sq.to_bits() + 0x800) & !0xfff);
-        if rounded.is_finite() {
-            rounded
-        } else {
-            scale_sq
-        }
-    } else {
-        scale_sq
-    };
     BoundingSphere {
         center: world.transform_renderware_point(local.center),
-        radius: local.radius * scale_sq.sqrt(),
+        radius: local.radius * renderware_sqrt(scale_sq),
     }
 }
 

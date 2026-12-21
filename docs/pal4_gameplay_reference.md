@@ -13642,12 +13642,15 @@ the diagonal is one minus twice the sum of the other two squared
 vector components. At the sampled points the normalized sampler
 differed by up to about 0.00085 in a local matrix entry. EFT type-1
 companions now publish that raw-matrix convention, using linear weights
-at an absolute dot of at least 0.999 and spherical weights otherwise.
-Asset-backed local-matrix fixtures from both dumps cover the positive
-linear branch, a flipped-endpoint linear branch, and the spherical
-branch. The spherical branch uses standard trigonometry rather than
-the native approximation, and the shared scene-ticked armature sampler
-is unchanged.
+at an absolute dot of at least 0.999 and spherical weights otherwise. The type-1 path uses the original
+interpolator's rational acos kernel, including its half-angle
+RenderWare square-root table path, and the original sine polynomial.
+Both original builds supply exact row bits checked at one spherical
+sample in each shipped companion and at synthetic dots 0 and 0.25.
+The existing local-matrix fixtures also cover the positive linear
+branch and a flipped-endpoint linear branch. This does not certify
+every pose bit or live pixels; the shared scene-ticked armature
+sampler is unchanged.
 
 The generic model tick at `0x00609d41` resolves through vtable
 `0x0084c8c0` to `0x006668d0` in both dumps. Its direct branches
