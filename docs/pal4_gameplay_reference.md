@@ -13767,6 +13767,38 @@ restored. An atomic that syncs from such a callback then prepends its
 sector tie as above. Render registration serials alone cannot capture
 this combination of dirty-root and tie histories.
 
+A second native fixture in both builds seeded a shared frame tree and
+used the original frame-object attach routine (`0x00699990`). Attach
+prepends objects on the frame. The root's `A` then `B` attachments
+therefore dispatched as `B,A`, before its first child `L`, grandchild
+`G` and sibling `R`. Marking `R`, the independent root `X`, and then `G`
+produced `X,B,A,L,G,R`: descendant invalidation coalesces at the root
+and dispatches even the siblings and ancestors that were not marked
+individually. A matrix lookup on `L` (`0x00693690`) between the marks
+and drain updated matrices without dispatching callbacks or reordering
+the dirty roots. Reversing the independent root and shared-root marks
+then produced `B,A,L,G,R,X`. Only the object callbacks were substituted;
+the fixture does not establish how the DFF loader orders attachments.
+
+This distinction applies to stock models: all 21 multi-atomic Clumps
+in the extracted EFT DFFs share one streamed frame root. In `H_213`,
+the `MX` object uses `HY/hudie/hudie`, whose eight atomics all attach
+to the same frame and whose only directly bound task is an indefinite
+Show. Its finite local sphere centers are distinct, so it is a
+shared-frame fixture, not evidence of an equal-distance draw.
+
+Transform callbacks and per-frame entity publication are not
+interchangeable. The native Position, Rotate and Scale adapters
+(`0x0060a0b0`, `0x0060a150`, `0x0060a1a0`) route to the model writers:
+Position and Rotate rebuild the frame even for an unchanged input,
+while the all-zero Scale case skips the rebuild. The separate combined
+callback (`0x0060a270`) marks the frame at `0x0060a339` after its enable
+check without comparing old and new transforms. Its stock task
+callers and animation-driven invalidations are not yet established.
+Yaobow still publishes visible Clump matrices each update; treating
+each publication as a native dirty event would manufacture tie
+reinsertions.
+
 The camera's world sync first uses the frustum AABB against the split
 thresholds, then tests candidate leaves against the six planes. When both
 children qualify, it visits the camera's side first except in world
