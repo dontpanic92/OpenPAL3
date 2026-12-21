@@ -22517,9 +22517,43 @@ mod tests {
         }
 
         // Native wrapper replay with the parent visited before both children.
-        for (dt, show_frames, rump_frames) in [
-            (0.05, [19, 19, 16], [19, 19, 42]),
-            (1.0 / 60.0, [60, 62, 49], [60, 62, 127]),
+        for (dt, show_frames, rump_frames, mx2_poses, mx2_capture_polls, mx2_copy_poses) in [
+            (
+                0.05,
+                [19, 19, 16],
+                [19, 19, 42],
+                [
+                    (19, [0xc3285556, 0x412d5555, 0x41000000, 0x41000000]),
+                    (24, [0x430c0000, 0x41700000, 0x41000000, 0x41000000]),
+                    (42, [0x43340000, 0x41700000, 0x41000000, 0x41000000]),
+                    (46, [0x433e0000, 0x41700000, 0x40d80000, 0x40f00000]),
+                    (54, [0x43c30000, 0x41700000, 0x3f000000, 0x40a00000]),
+                ],
+                (43..=52).step_by(1),
+                [
+                    (43, [0x43390000, 0x41000000]),
+                    (46, [0x433e0000, 0x40f00000]),
+                    (52, [0x433e0000, 0x40a00000]),
+                ],
+            ),
+            (
+                1.0 / 60.0,
+                [60, 62, 49],
+                [60, 62, 127],
+                [
+                    (52, [0xc35171c7, 0x412471c7, 0x41000000, 0x41000000]),
+                    (69, [0x430c0000, 0x41700000, 0x41000000, 0x41000000]),
+                    (127, [0x43390009, 0x41700000, 0x41000000, 0x41000000]),
+                    (132, [0x433e000a, 0x41700000, 0x40f2aaab, 0x40faaaab]),
+                    (163, [0x43c30007, 0x41700000, 0x3f00000e, 0x40a00006]),
+                ],
+                (129..=157).step_by(2),
+                [
+                    (129, [0x433c555f, 0x41000000]),
+                    (133, [0x433e000a, 0x40f55556]),
+                    (157, [0x433e000a, 0x40a00006]),
+                ],
+            ),
         ] {
             let scene = CoreScene::create();
             let mut player = EftCombatPlayer::new();
@@ -22531,13 +22565,71 @@ mod tests {
                 &scene,
                 &loader,
             ));
-            for frame in 1..=*rump_frames.iter().max().unwrap() {
+            let last_start = *rump_frames.iter().max().unwrap();
+            let mut captures = Vec::new();
+            let expected_captures: Vec<_> = mx2_capture_polls
+                .zip([3, 2, 1, 0].into_iter().cycle())
+                .collect();
+            let &(finish_poll, final_slot) = expected_captures.last().unwrap();
+            for frame in 1..=mx2_poses.last().unwrap().0 {
+                let before_finish = (frame == finish_poll).then(|| {
+                    let mx2 = sources(&player.active[0])[2];
+                    let copy = &mx2.rump.clumps[final_slot].entity;
+                    assert!(copy.visible());
+                    copy.inner::<CoreEntity>()
+                        .deferred_frame_sync_serial()
+                        .unwrap()
+                });
                 player.update(dt);
-                for (i, (source, copy_count)) in sources(&player.active[0])
-                    .into_iter()
-                    .zip([8, 8, 4])
-                    .enumerate()
+                scene.inner::<CoreScene>().sync_deferred_frames();
+                let sources = sources(&player.active[0]);
+                let mx2 = sources[2];
+                let mut written_slot = None;
+                if let Some(sample) = mx2.rump.samples.first().filter(|sample| sample.age == dt) {
+                    written_slot = Some(sample.slot);
+                }
+                if let Some(before) = before_finish {
+                    // Finish clears samples but the last Update still writes the slot.
+                    let copy = &mx2.rump.clumps[final_slot].entity;
+                    assert!(mx2.rump.samples.is_empty() && !copy.visible());
+                    assert!(
+                        copy.inner::<CoreEntity>()
+                            .deferred_frame_sync_serial()
+                            .unwrap()
+                            > before
+                    );
+                    written_slot = Some(final_slot);
+                }
+                if let Some(slot) = written_slot {
+                    captures.push((frame, slot));
+                }
+                if let Some((_, expected)) = mx2_copy_poses.iter().find(|(poll, _)| *poll == frame)
                 {
+                    let copy = &mx2.rump.clumps[written_slot.unwrap()].entity;
+                    let matrix = *copy.transform().borrow().matrix();
+                    assert_eq!(
+                        [matrix[1][3].to_bits(), matrix[1][1].to_bits()],
+                        *expected,
+                        "{dt}: {frame}, mx2 copy pose"
+                    );
+                }
+                if let Some((_, expected)) = mx2_poses.iter().find(|(poll, _)| *poll == frame) {
+                    let actual = [
+                        mx2.cur_pos.y,
+                        mx2.cur_pos.z,
+                        mx2.cur_scale.x,
+                        mx2.cur_scale.y,
+                    ];
+                    assert_eq!(
+                        actual.map(f32::to_bits),
+                        *expected,
+                        "{dt}: {frame}, mx2 pose {actual:?}"
+                    );
+                }
+                if frame > last_start {
+                    continue;
+                }
+                for (i, (source, copy_count)) in sources.into_iter().zip([8, 8, 4]).enumerate() {
                     let entity = source.entity.as_ref().unwrap();
                     if entity.visible() {
                         assert_eq!(count_deferred_atomics(entity), 1);
@@ -22565,6 +22657,7 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(captures, expected_captures, "delta {dt}");
         }
     }
 

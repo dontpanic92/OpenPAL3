@@ -14232,6 +14232,24 @@ not retail draw order: the queue replay freezes the earlier Yaobow
 EFT owner, and does not run intervening transform or Rump capture
 writes. Native sorting for nested effects remains gated.
 
+An independent `mx2` replay no longer uses that frozen pose. Both
+dumps run the authored Position and Scale tasks through the wrapper
+tree and Clump adapters, drain the source frame, and run Rump Start,
+Update and Finish on four detached copies. The source starts at
+`(0, -230, 10)` at scale 8 and reaches the absolute destination
+`(0, 140, 15)` at polls 24 and 69 at 20 and 60 Hz respectively.
+The first copy is slot 3 at poll 43 or 129, sampling Y `185` or
+`188.33348` respectively. Captures then cycle slots `3, 2, 1, 0`
+on every poll at 20 Hz and every other poll at 60 Hz. The update
+on the finish poll (52 or 157) still writes the slot before hiding
+the copies; at 60 Hz the recycled slot receives the same matrix
+again. The stock regression checks exact source and copy pose bits
+across Position/Scale overlap, all capture polls and slots, and the
+final detached-frame synchronization. The replay models the source
+with no external frame parent and substitutes copy visibility,
+color and owner-registration endpoints. It does not reconstruct the
+other two sources' biased Position samples or the live BSP queue.
+
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
 17- and 16-entry queues. The tied `hd` pair no longer flipped after the
