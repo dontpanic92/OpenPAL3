@@ -22,6 +22,7 @@ use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
+    hockshop_buy::{Action as BuyAction, BuyDraft, Offer as BuyOffer, Transition as BuyTransition},
     hockshop_sale::{Action as SaleAction, SaleDraft, Transition as SaleTransition},
     loaders::sce_loader::SceFile,
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
@@ -214,9 +215,8 @@ pub struct SceState {
     hockshop_invest: bool,
     hockshop_invest_selected: i32,
     hockshop_sale: Option<SaleDraft>,
-    hockshop_buy: bool,
+    hockshop_buy: Option<BuyDraft>,
     hockshop_buy_items: Option<Vec<u32>>,
-    hockshop_buy_selected: Option<u32>,
     hockshop_strategy: usize,
     hockshop_period: usize,
     hockshop_interest: usize,
@@ -369,9 +369,8 @@ impl SceState {
             hockshop_invest: false,
             hockshop_invest_selected: 0,
             hockshop_sale: None,
-            hockshop_buy: false,
+            hockshop_buy: None,
             hockshop_buy_items: None,
-            hockshop_buy_selected: None,
             hockshop_strategy: 0,
             hockshop_period: 1,
             hockshop_interest: 1,
@@ -444,7 +443,7 @@ impl SceState {
                 Err(error) => log::warn!("Cannot load PAL3 HockShop levels: {error:#}"),
             }
         }
-        if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = None; self.hockshop_buy = false; self.hockshop_buy_selected = None; self.hockshop_dealin = false; self.hockshop_melon = false; self.hockshop_exhibit = false; }
+        if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = None; self.hockshop_buy = None; self.hockshop_dealin = false; self.hockshop_melon = false; self.hockshop_exhibit = false; }
         if active && !self.hockshop && self.global_state.persistent_state().hockshop_investment() <= 0 {
             // PAL3 0x523c98 routes unfunded entry to investment, even with no cash.
             self.open_hockshop_investment();
@@ -474,7 +473,7 @@ impl SceState {
         self.hockshop_invest = true;
         self.hockshop_invest_selected = 0;
         self.hockshop_sale = None;
-        self.hockshop_buy = false;
+        self.hockshop_buy = None;
         self.hockshop_dealin = false;
         self.hockshop_melon = false;
         self.hockshop_exhibit = false;
@@ -514,7 +513,7 @@ impl SceState {
             self.hockshop_sale = Some(SaleDraft::new(state.inventory(), &self.asset_mgr.stats_data()));
             self.hockshop_invest = false;
             self.hockshop_invest_selected = 0;
-            self.hockshop_buy = false;
+            self.hockshop_buy = None;
             self.hockshop_dealin = false;
             self.hockshop_melon = false;
             self.hockshop_exhibit = false;
@@ -542,23 +541,62 @@ impl SceState {
         true
     }
     pub(crate) fn enter_hockshop_buy(&mut self) {
+        if !self.prepare_hockshop_display() { return; }
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         let Some(levels) = self.hockshop_levels.as_ref() else { return; };
-        if levels.0[grade].flags & (1 << 1) == 0 { return; }
+        let data = self.asset_mgr.stats_data();
+        let offers = self.hockshop_display.iter().filter_map(|&id| {
+            let price = data.item(id).and_then(|item| levels.buy_price(grade, item.price));
+            if price.is_none() { log::error!("HockShop Buy offer {id} has no valid price"); }
+            Some(BuyOffer { id, price: price? })
+        }).collect();
+        self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_buy_input();
+        self.hockshop_buy = Some(BuyDraft::new(offers));
+        self.hockshop_sale = None;
+        self.hockshop_invest = false;
+        self.hockshop_dealin = false;
+        self.hockshop_melon = false;
+        self.hockshop_exhibit = false;
+    }
+    fn prepare_hockshop_display(&mut self) -> bool {
+        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
+        let Some(levels) = self.hockshop_levels.as_ref() else { return false; };
+        if levels.0[grade].flags & (1 << 1) == 0 { return false; }
         if self.hockshop_buy_items.is_none() {
             let data = self.asset_mgr.stats_data();
             let items = data.items().collect::<Vec<_>>();
             self.hockshop_buy_items = Some(levels.buy_items(grade, self.hockshop_strategy, &items, &mut rand::thread_rng()));
         }
-        self.hockshop_buy = true;
-        self.hockshop_sale = None;
-        self.hockshop_invest = false;
-        self.hockshop_exhibit = false;
-        self.hockshop_buy_selected = None;
-        self.hockshop_dealin = false;
-        self.hockshop_melon = false;
-        self.hockshop_exhibit = false;
         self.refresh_hockshop_display();
+        true
+    }
+    pub(crate) fn update_hockshop_buy(&mut self, escape: bool) -> bool {
+        let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
+        let action = if escape {
+            Some(BuyAction::Exit)
+        } else {
+            let data = self.asset_mgr.stats_data();
+            let money = self.global_state.persistent_state().money();
+            self.ui.with_ui_host(|ui| {
+                self.status_renderer.inner::<Pal3StatusRenderer>()
+                    .render_hockshop_buy(ui, draft, &data, money)
+            }).flatten()
+        };
+        if let Some(action) = action {
+            let Some(stock) = self.hockshop_buy_items.as_mut() else {
+                log::error!("HockShop Buy opened without a stock list");
+                return true;
+            };
+            match draft.apply(action, &mut self.global_state.persistent_state_mut(), stock) {
+                Ok(BuyTransition::ReturnToShop) => {
+                    self.hockshop_display.retain(|id| stock.contains(id));
+                    self.hockshop_buy = None;
+                }
+                Ok(BuyTransition::Stay) => {}
+                Err(err) => log::error!("HockShop Buy checkout failed: {err:#}"),
+            }
+        }
+        true
     }
     fn refresh_hockshop_display(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
@@ -578,8 +616,13 @@ impl SceState {
     pub(crate) fn enter_hockshop_exhibit(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         if !self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 6) != 0) { return; }
-        self.enter_hockshop_buy();
-        self.hockshop_buy = false;
+        if self.prepare_hockshop_display() {
+            self.hockshop_sale = None;
+            self.hockshop_invest = false;
+            self.hockshop_dealin = false;
+            self.hockshop_melon = false;
+        }
+        self.hockshop_buy = None;
         self.hockshop_exhibit = true;
     }
     pub(crate) fn enter_hockshop_rest(&mut self) {
@@ -593,7 +636,7 @@ impl SceState {
         if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 3) != 0) {
             self.hockshop_dealin = true;
             self.hockshop_melon = false;
-            self.hockshop_buy = false;
+            self.hockshop_buy = None;
             self.hockshop_sale = None;
             self.hockshop_invest = false;
         }
@@ -627,27 +670,10 @@ impl SceState {
         if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 2) != 0) {
             self.hockshop_melon = true;
             self.hockshop_dealin = false;
-            self.hockshop_buy = false;
+            self.hockshop_buy = None;
             self.hockshop_sale = None;
             self.hockshop_invest = false;
         }
-    }
-    pub(crate) fn select_hockshop_buy(&mut self, index: i32) {
-        self.hockshop_buy_selected = self.hockshop_display.get(usize::try_from(index).ok().unwrap_or(usize::MAX)).copied();
-    }
-    pub(crate) fn buy_hockshop_item(&mut self) -> Option<i32> {
-        let item = self.hockshop_buy_selected?;
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        let data = self.asset_mgr.stats_data();
-        let price = self.hockshop_levels.as_ref()?.buy_price(grade, data.item(item)?.price)?;
-        let mut state = self.global_state.persistent_state_mut();
-        if state.money() < price { return None; }
-        state.add_money(-price);
-        state.inventory_mut().add_stack(item, 1);
-        if let Some(items) = self.hockshop_buy_items.as_mut() { items.retain(|&id| id != item); }
-        self.hockshop_display.retain(|&id| id != item);
-        self.hockshop_buy_selected = None;
-        Some(price)
     }
     pub fn hockshop_dividend(&self, strategy: usize, period: usize, interest: usize, redemption: usize, principal: i32) -> Option<i32> {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
@@ -724,7 +750,7 @@ impl SceState {
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
         let flags = self.hockshop_levels.as_ref().map(|levels| levels.0[grade].flags).unwrap_or(0);
         let data = self.asset_mgr.stats_data();
-        let items = if self.hockshop_buy || self.hockshop_exhibit {
+        let items = if self.hockshop_exhibit {
             self.hockshop_display.iter().filter_map(|id| data.item(*id).map(|item| format!("{}  {}", item.name, self.hockshop_levels.as_ref().and_then(|levels| levels.buy_price(grade, item.price)).unwrap_or(item.price)))).collect::<Vec<_>>().join("\n")
         } else if self.hockshop_dealin {
             let mut lines = ["灵丹妙药", "南北杂货", "奇珍异宝", "来者不拒"].iter().enumerate().map(|(index, name)| format!("{}{}", if index == self.hockshop_strategy { "*" } else { "" }, name)).collect::<Vec<_>>();
@@ -737,7 +763,7 @@ impl SceState {
             let total = self.hockshop_dividend(self.hockshop_strategy, self.hockshop_period, self.hockshop_interest, self.hockshop_redemption, principal).unwrap_or(0);
             format!("Dividend: {}  Principal: {}", total, principal)
         } else { String::new() };
-        let sale = if self.hockshop_buy { 2 } else if self.hockshop_dealin { 3 } else if self.hockshop_melon { 4 } else if self.hockshop_exhibit { 5 } else { 0 };
+        let sale = if self.hockshop_dealin { 3 } else if self.hockshop_melon { 4 } else if self.hockshop_exhibit { 5 } else { 0 };
         self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags), i32::from(self.hockshop_invest), sale, &items, state.hockshop_investment(), self.hockshop_invest_selected, state.money())).unwrap_or(-1)
     }
     fn render_deal(&self) -> Option<DealAction> {

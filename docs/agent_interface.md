@@ -775,9 +775,15 @@ Yes credits the projected total and removes the staged units, then returns
 to the operating shop (also on an empty checkout). Exit or the host Escape
 shortcut discards the draft and returns without settlement. Both returns
 keep opcode 103 waiting; neither invokes its continuation. The host rejects
-stale inventory or out-of-range totals before making any change. Buy now unlocks at D and above, samples unique native item
-categories with level/strategy weights and the shipped `source.txt`
-exclusions, applies `BuyDiscount`, and purchases selected items for money.
+stale inventory or out-of-range totals before making any change.
+Buy unlocks at D and above, samples stock using HSL level/strategy weights,
+and opens its own screen. Players can stage one unit per offer. Yes on a
+nonempty affordable cart deducts the sum of the discounted row prices,
+adds the items through the standard 99-unit stack merge, marks those
+offers sold, and returns to the operating shop. With insufficient funds,
+Yes leaves the draft and inventory intact; empty Yes also stays in Buy.
+No clears the draft and stays, while Exit or the host Escape shortcut
+discards it and returns. Neither return invokes opcode 103's continuation.
 DealIn now selects the four shipped HSL strategies, regenerates Buy stock
 when changed, and invokes opcode 103's continuation on confirmation;
 MelonCutting previews the native dividend formula and payout

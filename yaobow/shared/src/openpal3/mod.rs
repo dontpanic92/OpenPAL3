@@ -13,6 +13,7 @@ pub mod directors;
 pub(crate) mod encampment;
 pub(crate) mod row;
 pub mod ghost_hunt;
+pub(crate) mod hockshop_buy;
 pub(crate) mod hockshop_sale;
 pub mod loaders;
 mod menu_effects;

@@ -10,6 +10,7 @@ use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteServic
 use super::{
     canvas::{Canvas, Pointer},
     deal::{DealAction, DealView, DealWindow},
+    hockshop_buy::BuyWindow,
     hockshop_sale::SaleWindow,
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
@@ -20,6 +21,7 @@ use super::{
     smelting::{SmeltingView, SmeltingWindow},
 };
 use crate::openpal3::{
+    hockshop_buy::{Action as BuyAction, BuyDraft},
     hockshop_sale::{Action as SaleAction, SaleDraft},
     loaders::stats::StatsData,
     states::inventory::InventoryState,
@@ -62,6 +64,7 @@ pub struct Pal3StatusRenderer {
     hockshop_invest_input: super::hockshop_invest::InvestmentInput,
     hockshop_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
     hockshop_sale: RefCell<SaleWindow>,
+    hockshop_buy: RefCell<BuyWindow>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -95,6 +98,21 @@ impl Pal3StatusRenderer {
     ) -> Option<SaleAction> {
         let c = Canvas::fitted(ui, Some(&self.atlas))?;
         self.hockshop_sale.borrow_mut().draw(&c, &self.sprites, draft, data, inventory, money)
+    }
+
+    pub(crate) fn reset_hockshop_buy_input(&self) {
+        self.hockshop_buy.borrow_mut().reset();
+    }
+
+    pub(crate) fn render_hockshop_buy(
+        &self,
+        ui: &ComRc<IUiHost>,
+        draft: &BuyDraft,
+        data: &StatsData,
+        money: i32,
+    ) -> Option<BuyAction> {
+        let c = Canvas::fitted(ui, Some(&self.atlas))?;
+        self.hockshop_buy.borrow_mut().draw(&c, &self.sprites, draft, data, money)
     }
 
     pub fn create(
@@ -151,6 +169,7 @@ impl Pal3StatusRenderer {
             hockshop_invest_input: Default::default(),
             hockshop_buttons: RefCell::new(None),
             hockshop_sale: RefCell::default(),
+            hockshop_buy: RefCell::default(),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -242,7 +261,7 @@ impl Pal3StatusRenderer {
 }
 
 fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -> i32 {
-    if matches!(sale, 2 | 3 | 5) {
+    if matches!(sale, 3 | 5) {
         let count = items.lines().count();
         let step = if count > 8 { 18. } else { 22. };
         for (index, item) in items.lines().take(10).enumerate() {
@@ -250,13 +269,7 @@ fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -
             let over = (250. .. 550.).contains(&mx) && (y .. y + 20.).contains(&my);
             c.fill([250., y, 550., y + 20.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
             c.text(260., y + 2., 15., [1., 1., 1., 1.], item);
-            if over && c.ui.mouse_clicked(0) && sale != 5 { return if sale == 3 { 500 + index as i32 } else { 100 + index as i32 }; }
-        }
-        if sale == 2 {
-            let over = (250. .. 340.).contains(&mx) && (510. .. 535.).contains(&my);
-            c.fill([250., 510., 340., 535.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-            c.text(265., 513., 15., [1., 1., 1., 1.], "Buy");
-            if over && c.ui.mouse_clicked(0) { return 400; }
+            if over && c.ui.mouse_clicked(0) && sale == 3 { return 500 + index as i32; }
         }
     }
     if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }

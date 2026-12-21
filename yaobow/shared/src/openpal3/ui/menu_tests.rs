@@ -852,8 +852,6 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
-    native.recorder.mouse_pos.replace((300., 520.));
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x13, 0, 2, "item", 0, 0, 0), 400);
     native.recorder.mouse_pos.replace((300., 330.));
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "strategy", 0, 0, 0), 500);
     native.recorder.mouse_pos.replace((300., 418.));
@@ -862,6 +860,75 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
     native.recorder.mouse_pos.replace((400., 235.));
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x6f, 0, 0, "", 0, 0, 0), 5);
+}
+
+#[test]
+fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
+    use crate::openpal3::{
+        hockshop_buy::{Action, BuyDraft, Offer},
+        loaders::stats::test_data_with_items,
+        states::persistent_state::PersistentState,
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let data = test_data_with_items(&[ItemDefinition { id: 1, ..Default::default() }]);
+    let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 12 }]);
+    let mut state = PersistentState::new("pal3".to_owned());
+    let mut stock = vec![1];
+    let frame = |draft: &BuyDraft, x, y, press, down| {
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_buy(&native.ui, draft, &data, 0)
+    };
+    assert_eq!(frame(&draft, 182., 146., true, true), None, "parent Buy is not active");
+    assert_eq!(frame(&draft, 688., 90., true, true), None);
+    assert_eq!(frame(&draft, 688., 90., false, false), None, "a zero row cannot decrement");
+    assert_eq!(frame(&draft, 688., 150., true, true), None);
+    let add = frame(&draft, 688., 150., false, false);
+    assert_eq!(add, Some(Action::Add));
+    draft.apply(add.unwrap(), &mut state, &mut stock).unwrap();
+    assert_eq!(frame(&draft, 688., 150., true, true), None);
+    assert_eq!(frame(&draft, 688., 150., false, false), None, "one unit is the cap");
+    assert_eq!(frame(&draft, 345., 580., true, true), None);
+    assert_eq!(frame(&draft, 560., 580., false, false), None, "release cannot trigger No");
+    for (x, y, action) in [
+        (345., 580., Action::Checkout),
+        (560., 580., Action::Clear),
+        (781., 575., Action::Exit),
+        (688., 90., Action::Subtract),
+    ] {
+        assert_eq!(frame(&draft, x, y, true, true), None);
+        assert_eq!(frame(&draft, x, y, false, false), Some(action));
+        assert_eq!(frame(&draft, x, y, false, false), None);
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_hockshop_buy_uses_retail_child_art() {
+    use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
+    let atlas = TliDict::parse(&bytes);
+    for name in [
+        "ui/Assistant/Communal/BuyFlag.tga",
+        "ui/Assistant/Communal/Buy_Grid.tga",
+        "ui/GameMainUI/Equip/ListFrame.tga",
+        "ui/GameMainUI/Communal/Info.tga",
+        "ui/Assistant/Communal/Add0.tga",
+        "ui/Assistant/Communal/Add1.tga",
+        "ui/Assistant/Communal/Add2.tga",
+        "ui/Assistant/Communal/Sub0.tga",
+        "ui/Assistant/Communal/Sub1.tga",
+        "ui/Assistant/Communal/Sub2.tga",
+        "ui/Assistant/Communal/UnAdd.tga",
+        "ui/Assistant/Communal/UnSub.tga",
+    ] {
+        assert!(atlas.get(name).is_some() || vfs.read_to_end(&format!("/basedata/basedata/{name}")).is_ok(), "{name}");
+    }
 }
 
 #[test]
