@@ -6861,6 +6861,57 @@ fn switch_pass_state_distinguishes_manual_animation_from_linked_activation() {
 }
 
 #[test]
+fn pal3_switch_special_camera_eases_world_rotation_and_starts_native_quake() {
+    use crate::GameType::{PAL3, PAL3A};
+
+    for game in [PAL3, PAL3A] {
+        let mut switch = node(9, 23, u16::MAX);
+        switch.ladder_nav_coord1 = (0, 1);
+        switch.ladder_nav_coord2 = (2, 45);
+        switch.ladder_switch_layer = -20;
+        switch.b49 = (-30i32).to_le_bytes().into_iter().chain([0, 0]).collect();
+        switch.sce_proc_id = 500;
+        let scene = scene_with_nav(
+            vec![switch],
+            "m17",
+            NavFile { version: 1, maps: vec![], unknown2: vec![] },
+            game,
+        );
+        let origin = Vec3::new(10., 20., 30.);
+        scene.set_world_rotation(Vec3::new_zeros(), origin);
+        scene.trigger_mechanism(9);
+        assert_eq!(scene.update_mechanisms(0.5), vec![500]);
+        assert!(Vec3::sub(&scene.world_rotation().unwrap(), &origin).norm() < 0.001);
+        assert_eq!(scene.step_camera_tween(0.), game == PAL3);
+        let mut saved = PersistentState::new(game.app_name().into());
+        scene.snapshot_mechanisms(&mut saved);
+        let state = &saved.mechanism_states("m17", "7").unwrap()[&9];
+        assert_eq!(state.switch_camera.is_some(), game == PAL3);
+        assert!(serde_json::to_value(state).unwrap().get("switch_camera").is_none());
+        scene.update_mechanisms(2.5);
+        let midpoint = if game == PAL3 {
+            Vec3::new(27.5, 0., 0.)
+        } else {
+            origin
+        };
+        assert!((scene.world_rotation().unwrap().x - midpoint.x).abs() < 0.001);
+        assert!((scene.world_rotation().unwrap().y - midpoint.y).abs() < 0.001);
+        assert!((scene.world_rotation().unwrap().z - midpoint.z).abs() < 0.001);
+        scene.update_mechanisms(2.5);
+        let target = if game == PAL3 { Vec3::new(45., -20., -30.) } else { origin };
+        assert!((scene.world_rotation().unwrap().x - target.x).abs() < 0.001);
+        assert!((scene.world_rotation().unwrap().y - target.y).abs() < 0.001);
+        assert!((scene.world_rotation().unwrap().z - target.z).abs() < 0.001);
+        if game == PAL3 {
+            assert!(scene.step_camera_tween(3.));
+            assert!(!scene.step_camera_tween(0.));
+        }
+        scene.snapshot_mechanisms(&mut saved);
+        assert!(saved.mechanism_states("m17", "7").unwrap()[&9].switch_camera.is_none());
+    }
+}
+
+#[test]
 #[ignore = "requires original game assets via PAL3_ASSET_PATH"]
 fn shipped_field_poison_tiles_apply_all_three_native_damage_modes() {
     use crate::openpal3::{

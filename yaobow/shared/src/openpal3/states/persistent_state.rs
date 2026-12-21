@@ -2526,6 +2526,7 @@ mod mechanism_tests {
                     hazard: None,
                     chest: None,
                     moving_floor: None,
+                    switch_camera: None,
                 },
             )]),
         );

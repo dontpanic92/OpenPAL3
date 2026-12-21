@@ -1771,6 +1771,14 @@ impl ScnScene {
             let was_switched = mechanism.state.switched;
             let was_pass_state = mechanism.state.switch_pass_state;
             let was_pose = self.mechanism_script_pose(mechanism);
+            if let Some((rotation, _)) = mechanism.step_switch_camera(delta_sec) {
+                let position = self.mechanism_player.borrow().as_ref().map_or_else(
+                    || self.scene.camera().transform().position(),
+                    |(player, _)| player.transform().borrow().position(),
+                );
+                self.set_world_rotation(position, rotation);
+                self.step_camera_tween(delta_sec.max(0.));
+            }
             if mechanism.kind == 28 {
                 let ground = self
                     .nav
@@ -1927,6 +1935,22 @@ impl ScnScene {
                 }
                 if let Some(proc_id) = mechanism.completion_proc() {
                     procs.push(proc_id);
+                }
+                if mechanism.has_switch_camera() {
+                    let position = self.mechanism_player.borrow().as_ref().map_or_else(
+                        || self.scene.camera().transform().position(),
+                        |(player, _)| player.transform().borrow().position(),
+                    );
+                    self.initialize_player_camera(position);
+                    let rotation = self.adventure_camera.borrow().as_ref().unwrap().world_rotation();
+                    if mechanism.start_switch_camera(rotation) {
+                        self.start_camera_tween(
+                            position,
+                            super::CameraTweenTarget::Quake(12.),
+                            8.,
+                            0,
+                        );
+                    }
                 }
                 if mechanism.target != u16::MAX && mechanism.state.moving_floor.is_none() {
                     links.push((mechanism.target, mechanism.kind, mechanism.state.switched));
@@ -3085,6 +3109,14 @@ impl ScnScene {
             camera.set_world_rotation(rotation);
             camera.apply(&mut self.scene.camera_mut());
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn world_rotation(&self) -> Option<Vec3> {
+        self.adventure_camera
+            .borrow()
+            .as_ref()
+            .map(super::adventure_camera::AdventureCamera::world_rotation)
     }
 
     pub(crate) fn camera_movement_basis(&self) -> Option<radiance::math::Mat44> {

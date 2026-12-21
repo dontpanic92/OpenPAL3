@@ -103,6 +103,14 @@ impl AdventureCamera {
         );
     }
 
+    pub(super) fn world_rotation(&self) -> Vec3 {
+        Vec3::new(
+            self.world_rotation.x.to_degrees(),
+            self.world_rotation.y.to_degrees(),
+            self.world_rotation.z.to_degrees(),
+        )
+    }
+
     pub(super) fn movement_basis(&self) -> Mat44 {
         let mut camera = Camera::new();
         self.pose.apply(&mut camera);

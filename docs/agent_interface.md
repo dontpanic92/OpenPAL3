@@ -969,6 +969,12 @@ Live M18/1 also verified this on layer 1: Right contacted node 10 and
 dispatched procedure 1304. Floor 2 dropped 145 units and closed. Reload
 kept the layer, lowered floor, and spent trigger while restoring authored
 clearance. Arrows and camera follow resumed without movement after release.
+PAL3 kind-23 special mode 2 now starts the shared 8-second, amplitude-12
+camera quake and eases the world rotation from its current value to the
+authored integer X/Y/Z over five seconds (`0x4293e1..0x429495`). The rotation
+retains its endpoint; the transient cue is not saved. The shipped PAL3 scene
+packs contain special mode 1 (global switch) but no mode-2 fixture; this path
+is covered by a native-backed synthetic test. PAL3A does not implement it.
 
 The PAL3A kind-27 manual switch cutaway is scoped to the authored kind-49
 links in M05/3 and M21/1 (`0x428bc8`, `0x42905a`, `0x42922f`). The switch uses

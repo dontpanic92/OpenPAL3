@@ -7,8 +7,8 @@
 //! Plates/hazards: 0x426273/0x429547; linked CVD/movers: 0x42594a/0x42652b.
 //! Type 24 pickups: 0x425e36/0x4289e8; type 26 chests: 0x425f40/0x428bac.
 //! Boarding: 0x42b450/0x42b510; manual switch action: 0x425c89/0x42924b.
-//! The switch's special water/effect parameters are not implemented yet.
-//! Native mechanism camera cues and sound actions are not reproduced here.
+//! PAL3 switch mode 2 runs the native world-rotation/quake cue.
+//! Other mechanism camera cues and sound actions are not reproduced here.
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,15 @@ pub struct MechanismState {
     pub chest: Option<ChestState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_floor: Option<MovingFloorState>,
+    #[serde(skip)]
+    pub switch_camera: Option<SwitchCamera>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SwitchCamera {
+    pub from: Vec3,
+    pub target: Vec3,
+    pub elapsed: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -362,6 +371,7 @@ pub struct Mechanism {
     mode: i32,
     persistent_switch: bool,
     switch_controls_pass_state: bool,
+    switch_camera_target: Option<Vec3>,
     selector_motion: Option<(Vec3, Vec3)>,
     moving_floor: Option<MovingFloorConfig>,
     target_height: f32,
@@ -424,12 +434,30 @@ impl Mechanism {
             log::warn!("PAL3 path transport {} has no valid path", node.index);
             return None;
         }
-        if node.node_type == 23 && node.ladder_nav_coord2.0 != 0 {
+        if game == GameType::PAL3
+            && node.node_type == 23
+            && !matches!(node.ladder_nav_coord2.0, 0 | 1 | 2)
+        {
             log::warn!(
                 "PAL3 switch {} has an unsupported special effect parameter",
                 node.index
             );
         }
+        let switch_camera_target = (game == GameType::PAL3
+            && node.node_type == 23
+            && node.ladder_nav_coord2.0 == 2)
+            .then(|| {
+                let z = node
+                    .b49
+                    .get(..4)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map_or(0, i32::from_le_bytes);
+                Vec3::new(
+                    node.ladder_nav_coord2.1 as f32,
+                    node.ladder_switch_layer as f32,
+                    z as f32,
+                )
+            });
         Some(Self {
             id: node.index,
             kind: node.node_type,
@@ -506,6 +534,7 @@ impl Mechanism {
                     motion: None,
                     link_wait: None,
                 }),
+                switch_camera: None,
             },
             target: node.linked_object_id,
             proc_id: node.sce_proc_id,
@@ -521,6 +550,7 @@ impl Mechanism {
                 } else {
                     node.ladder_nav_coord1.0 == 1
                 },
+            switch_camera_target,
             selector_motion: selector.then(|| {
                 let float = |bits: i32| f32::from_bits(bits as u32);
                 let offset = Vec3::new(
@@ -572,6 +602,7 @@ impl Mechanism {
         let initial_chest = self.state.chest.clone();
         let initial_moving_floor = self.state.moving_floor.clone();
         self.state = state.clone();
+        self.state.switch_camera = None;
         if self.state.native.is_none() {
             self.state.native = initial_native;
         }
@@ -839,6 +870,34 @@ impl Mechanism {
             // Mode 2 publishes immediately; a manual switch waits for its CVD.
             self.publish_switch_pass_state();
         }
+    }
+
+    pub fn start_switch_camera(&mut self, from: Vec3) -> bool {
+        let Some(target) = self.switch_camera_target else {
+            return false;
+        };
+        self.state.switch_camera = Some(SwitchCamera {
+            from,
+            target,
+            elapsed: 0.,
+        });
+        true
+    }
+
+    pub fn has_switch_camera(&self) -> bool {
+        self.switch_camera_target.is_some()
+    }
+
+    pub fn step_switch_camera(&mut self, delta: f32) -> Option<(Vec3, bool)> {
+        let camera = self.state.switch_camera.as_mut()?;
+        camera.elapsed = (camera.elapsed + delta.max(0.)).min(5.);
+        let weight = (1. - (camera.elapsed * 0.2 * std::f32::consts::PI).cos()) * 0.5;
+        let rotation = Vec3::lerp(&camera.from, &camera.target, weight);
+        let done = camera.elapsed >= 5.;
+        if done {
+            self.state.switch_camera = None;
+        }
+        Some((rotation, done))
     }
 
     fn publish_switch_pass_state(&mut self) {
@@ -1402,12 +1461,14 @@ mod tests {
                 hazard: None,
                 chest: None,
                 moving_floor: None,
+                switch_camera: None,
             },
             target: 3,
             proc_id: 500,
             mode: 1,
             persistent_switch: true,
             switch_controls_pass_state: false,
+            switch_camera_target: None,
             selector_motion: None,
             moving_floor: None,
             target_height: 40.,
