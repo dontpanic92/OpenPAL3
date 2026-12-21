@@ -15776,8 +15776,12 @@ operations substituted verified that repeated show/hide commands are
 no-ops, but hide followed immediately by show releases and rebuilds.
 Combat tracks real visibility transitions from animation events, so
 even a `wphide`/`wpshow` pair between two ribbon updates restarts the
-motion baseline. A shipped dual-ribbon weapon regression verifies both
-the same-tick reset and preservation on redundant `wpshow`.
+motion baseline. The former generation stops sampling immediately
+but its visible segments age in the HEF retirement pass; replacement
+or removal of the weapon model does not erase those world-space samples.
+A shipped dual-ribbon weapon regression covers the same-tick reset,
+tail retirement on hide and detach, and preservation on redundant
+`wpshow`.
 
 The manager draw entry calls the equipped-hook pass at `0x62f54e`
 before the ordinary and final EFT lists (`0x62f566`). The hook pass

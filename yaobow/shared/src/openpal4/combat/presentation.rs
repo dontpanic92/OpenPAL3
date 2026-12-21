@@ -4698,10 +4698,9 @@ impl CombatPresentation {
             if !keep {
                 actor.active_model().0.set_visible(false);
                 actor.entity.set_visible(false);
-                self.eft_player
-                    .detach_weapon_trails(&actor.entity, &self.scene);
+                self.eft_player.detach_weapon_trails(&actor.entity);
                 if let Some((_, model, _)) = &actor.alt_model {
-                    self.eft_player.detach_weapon_trails(model, &self.scene);
+                    self.eft_player.detach_weapon_trails(model);
                 }
                 if let Some(effect) = &actor.weapon_effect_eft {
                     self.eft_player.stop_tag(effect.tag);
@@ -5020,7 +5019,7 @@ impl CombatPresentation {
                 if !reuse {
                     if let Some((_, old_ent, _)) = actor.alt_model.take() {
                         old_ent.set_visible(false);
-                        self.eft_player.detach_weapon_trails(&old_ent, &self.scene);
+                        self.eft_player.detach_weapon_trails(&old_ent);
                     }
                     let alt_ent_name = format!("combat_alt_{}_{}", id, alt_name);
                     if let Ok(alt_ent) = self.loader.load_actor(&alt_ent_name, &alt_name, None) {
@@ -6693,11 +6692,14 @@ mod tests {
             .inner::<CoreEntity>()
             .publish_animation_before_scene(0.0);
         events.on_animation_event("wpshow");
-        player.update(0.01);
+        player.update(0.0);
         assert_eq!(
-            visible_trails(),
-            0,
-            "a same-tick hide/show must not bridge hidden poses"
+            trail_orders(true),
+            original_orders
+                .iter()
+                .map(|&(_, order)| (1, order))
+                .collect::<Vec<_>>(),
+            "same-tick hide/show draws only the retiring ribbons, not a bridge between poses"
         );
         actor
             .transform()
@@ -6707,10 +6709,20 @@ mod tests {
             .inner::<CoreEntity>()
             .publish_animation_before_scene(0.0);
         player.update(0.01);
-        let new_orders = trail_orders(true);
+        let new_orders = trail_orders(true)
+            .into_iter()
+            .filter(|order| order.0 == original_orders[0].0)
+            .collect::<Vec<_>>();
         assert_eq!(new_orders.len(), 2, "new motion forms a fresh ribbon");
         assert!(new_orders[0] > last_original_order);
         assert_eq!(new_orders[1], (new_orders[0].0, new_orders[0].1 + 1));
+        player.detach_weapon_trails(&actor);
+        player.update(0.0);
+        assert!(
+            new_orders
+                .iter()
+                .all(|&(_, order)| trail_orders(true).contains(&(1, order)))
+        );
         player.update(1.0);
         assert_eq!(visible_trails(), 0, "stationary history should expire");
 
@@ -7723,6 +7735,7 @@ mod tests {
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     #[cfg(not(vita))]
     fn alternate_action_models_own_their_equipped_weapon_trails() {
+        use super::super::eft_player::{HEF_ACTIVE_PASS, HEF_RETIRED_PASS};
         use super::super::state::BattleConfig;
         use crate::openpal4::gameplay::GameplayCatalog;
 
@@ -7748,19 +7761,26 @@ mod tests {
         );
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         pres.scene.load();
+        let is_trail_in_pass = |root: &ComRc<IEntity>, pass| {
+            root.name().starts_with("eft-quads-")
+                && root
+                    .get_rendering_component()
+                    .and_then(|rendering| rendering.transparent_order(0))
+                    .is_some_and(|(draw_pass, _)| draw_pass == pass)
+        };
         let trail_count = |scene: &ComRc<IScene>| {
             scene
                 .root_entities()
                 .iter()
-                .filter(|root| root.name().starts_with("eft-quads-"))
+                .filter(|root| is_trail_in_pass(root, HEF_ACTIVE_PASS))
                 .count()
         };
         let sword_tip = |model: &ComRc<IEntity>| find_named_child(model, "hook_blade_a").unwrap();
-        let visible_trail = |scene: &ComRc<IScene>| {
+        let visible_trail = |scene: &ComRc<IScene>, pass| {
             scene
                 .root_entities()
                 .iter()
-                .any(|root| root.name().starts_with("eft-quads-") && root.visible())
+                .any(|root| is_trail_in_pass(root, pass) && root.visible())
         };
         let publish = |model: &ComRc<IEntity>| {
             model
@@ -7782,7 +7802,10 @@ mod tests {
         pres.eft_player.update(0.0);
         move_model(&base);
         pres.eft_player.update(0.01);
-        assert!(visible_trail(&pres.scene), "base model produces a strip");
+        assert!(
+            visible_trail(&pres.scene, HEF_ACTIVE_PASS),
+            "base model produces a strip"
+        );
 
         pres.play_actor_clip(0, "T01", Pal4ActorAnimationConfig::PauseOnHold);
         let alternate = pres.actors[&0].active_model().0.clone();
@@ -7792,13 +7815,20 @@ mod tests {
         assert!(registered > base_trails);
         publish(&alternate);
         pres.eft_player.update(0.0);
-        assert!(!visible_trail(&pres.scene), "base history did not transfer");
+        assert!(
+            !visible_trail(&pres.scene, HEF_ACTIVE_PASS),
+            "base history did not transfer"
+        );
+        assert!(
+            visible_trail(&pres.scene, HEF_RETIRED_PASS),
+            "base history still drains"
+        );
         let initial = alt_tip.world_transform().position();
         move_model(&alternate);
         assert!((alt_tip.world_transform().position().x - initial.x - 15.0).abs() < 0.001);
         pres.eft_player.update(0.01);
         assert!(
-            visible_trail(&pres.scene),
+            visible_trail(&pres.scene, HEF_ACTIVE_PASS),
             "alternate produces its own strip"
         );
 
@@ -7807,8 +7837,12 @@ mod tests {
         assert!(!alternate.visible());
         pres.eft_player.update(0.0);
         assert!(
-            !visible_trail(&pres.scene),
+            !visible_trail(&pres.scene, HEF_ACTIVE_PASS),
             "alternate history did not transfer"
+        );
+        assert!(
+            visible_trail(&pres.scene, HEF_RETIRED_PASS),
+            "alternate history still drains"
         );
         pres.play_actor_clip(0, "T01", Pal4ActorAnimationConfig::PauseOnHold);
         assert_eq!(
