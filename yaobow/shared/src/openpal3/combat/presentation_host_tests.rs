@@ -8984,13 +8984,30 @@ fn shipped_combined_actions_play_linked_groups_before_impact_and_restore_layout(
             9.,
         ),
     ] {
-        verify_shipped_combined_presentation(game, path, source, party, clip, effect, delay);
+        verify_shipped_combined_presentation(game, path, 508, source, party, clip, effect, delay);
     }
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_skill_501_presents_and_hits_all_enemies() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        501,
+        0,
+        [101, 104, 0, 0, 0],
+        "z06",
+        439,
+        11.,
+    );
 }
 
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
+    move_id: u32,
     source: usize,
     party: [u32; 5],
     clip: &str,
@@ -9001,6 +9018,7 @@ fn verify_shipped_combined_presentation(
     use super::super::battle::{BattleState, PhysicalActor};
     use super::super::camera::EntryCamera;
     use super::super::commands::BattleCommands;
+    use super::super::magic::SpellTargets;
     use super::super::timeline::Opening;
 
     let assets = Rc::new(AssetManager::new_for_game(
@@ -9012,14 +9030,14 @@ fn verify_shipped_combined_presentation(
         hp: 5000,
         qi: 100,
         mp: 5000,
-        attack: 120,
+        attack: if move_id == 501 { 350 } else { 120 },
         defense: 60,
         speed: 30,
         luck: 20,
         elements: [0; 5],
     };
     let player = PhysicalActor::new(
-        10,
+        if move_id == 501 { 20 } else { 10 },
         party_attrs,
         crate::openpal3::states::stats::Resources {
             hp: 5000,
@@ -9031,8 +9049,12 @@ fn verify_shipped_combined_presentation(
     let rule = data
         .combined_actions()
         .iter()
-        .find(|rule| rule.id == 508)
+        .find(|rule| rule.id == move_id)
         .unwrap();
+    let single_enemy = rule.target_mode == 2;
+    if move_id == 501 {
+        assert_eq!((rule.action, rule.target_mode), (4102, 3));
+    }
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
     } else {
@@ -9063,10 +9085,13 @@ fn verify_shipped_combined_presentation(
         actor.role_id = Some(role);
         actor.formation = rule.formations[index].into();
         actor.weapon_subtype = rule.weapons[index];
-        if game == crate::GameType::PAL3 {
-            actor.poison.active[index] = index != 0;
-        } else if index != 0 {
-            actor.stat_modifiers.active[6] = true;
+        if index != 0 {
+            match rule.conditions[index] {
+                11 => actor.stat_modifiers.active[6] = true,
+                14 => actor.magic_sealed = true,
+                26 => actor.poison.active[index] = true,
+                selector => panic!("unexpected combo {move_id} selector {selector}"),
+            }
         }
         actors[slot] = Some(actor);
     }
@@ -9078,7 +9103,8 @@ fn verify_shipped_combined_presentation(
     if rule.action != 0 {
         assert!(magic.learn(source as i32, rule.action, &data));
     }
-    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0)
+    let money = if move_id == 501 { 20_000 } else { 0 };
+    let mut battle = BattleState::new(actors, Opening::PartyReady, 1, money)
         .with_combined_actions(&data)
         .with_party_magic(magic);
     battle.set_game(game);
@@ -9121,6 +9147,15 @@ fn verify_shipped_combined_presentation(
     host.arena.scene.set_active(true);
     host.ui.enable_player_spells(assets.stats_data());
     host.enable_trial_casting(&assets).unwrap();
+    let link = host.trial_casting.as_ref().unwrap().1.get(move_id).unwrap();
+    assert_eq!(
+        link.stages
+            .iter()
+            .filter(|stage| stage.effect_id >= 0)
+            .map(|stage| stage.effect_id)
+            .collect::<Vec<_>>(),
+        [effect]
+    );
     while !host.entry_finished() {
         let _ = host.advance(1. / 60.).unwrap();
         host.arena.scene.update(1. / 60.);
@@ -9133,6 +9168,7 @@ fn verify_shipped_combined_presentation(
     host.arena.scene.update(1. / 60.);
 
     let enemy5_rest = host.arena.rest_positions[5].unwrap();
+    let enemy10_rest = host.arena.rest_positions[10].unwrap();
     let enemy_center = host.arena.center_enemy_position();
     assert!(
         (enemy5_rest.x - enemy_center.x).abs() > 1.0
@@ -9140,24 +9176,46 @@ fn verify_shipped_combined_presentation(
     );
     assert!(host.arena.actor(10).unwrap().visible());
 
-    let combo_id = if rule.action == 0 {
-        host.commands.queue_attack(source, 5)
-    } else {
-        host.commands.queue_player_spell(
-            source,
-            rule.action,
-            super::super::magic::SpellTargets::Single(5),
-            &data,
-        )
+    match data.magic(rule.action) {
+        None => {
+            assert_eq!(rule.action, 0);
+            host.queued[source] = Some(host.commands.queue_attack(source, 5).unwrap());
+        }
+        Some(def) if def.kind == 0 => {
+            assert_eq!(def.target_mode, 2);
+            let targets = SpellTargets::Group(std::array::from_fn(|slot| {
+                party.get(slot).is_some_and(|&role| role != 0)
+            }));
+            host.queue_player_skill_command(source, rule.action, targets)
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{path}: skill {} prerequisite {}={} rejected: {error:?}",
+                        rule.action, def.prerequisite, def.prerequisite_value
+                    )
+                });
+        }
+        Some(_) => {
+            host.queued[source] = Some(
+                host.commands
+                    .queue_player_spell(source, rule.action, SpellTargets::Single(5), &data)
+                    .unwrap(),
+            );
+        }
     }
-    .unwrap();
-    host.queued[source] = Some(combo_id);
-    let before_hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+    let resources = |host: &BattlePresentationHost, slot| {
+        host.commands.battle().actor(slot).unwrap().vitals.current
+    };
+    let before = [resources(&host, 5), resources(&host, 10)];
+    let source_before = resources(&host, source);
     let mut saw_pose = [false; 5];
     let mut saw_group = false;
+    #[cfg(not(vita))]
+    let mut drew_before_impact = false;
     let mut impact_at = None;
-    let mut saw_impact = false;
-    let mut saw_relocated_and_paused = false;
+    let mut settled = None;
+    let mut saw_layout = false;
+    #[cfg(not(vita))]
+    let mut draws = QuadSink::default();
     for _ in 0..1800 {
         let _ = host.advance(1. / 60.).unwrap();
         for (slot, saw) in saw_pose
@@ -9173,6 +9231,11 @@ fn verify_shipped_combined_presentation(
             if let Some(impact) = &layout.impact {
                 impact_at.get_or_insert_with(|| {
                     assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
+                    assert_eq!(impact.plan.rule.id, move_id);
+                    assert_eq!(
+                        impact.plan.targets.as_slice(),
+                        if single_enemy { &[5][..] } else { &[5, 10] }
+                    );
                     impact.at
                 });
             }
@@ -9185,36 +9248,72 @@ fn verify_shipped_combined_presentation(
                         .any(|&group| effects.world.group_active(group).unwrap());
             }
             let pos5 = host.arena.actor(5).unwrap().transform().borrow().position();
-            if (pos5.x - enemy_center.x).abs() < 1e-3
-                && (pos5.z - enemy_center.z).abs() < 1e-3
-                && !host.arena.actor(10).unwrap().visible()
-                && host.commands.battle().timeline().paused()
+            let expected = if single_enemy {
+                enemy_center
+            } else {
+                enemy5_rest
+            };
+            let slot10 = host.arena.actor(10).unwrap();
+            let pos10 = slot10.transform().borrow().position();
+            let layout_matches = (pos5.x - expected.x).abs() < 1e-3
+                && (pos5.z - expected.z).abs() < 1e-3
+                && (single_enemy || radiance::math::Vec3::sub(&pos10, &enemy10_rest).norm() < 1e-3)
+                && slot10.visible() != single_enemy
+                && host.commands.battle().timeline().paused();
+            if !single_enemy && impact_at.is_some_and(|at| host.time < at) {
+                assert!(
+                    layout_matches,
+                    "{path}: all-enemy layout changed before impact"
+                );
+            }
+            saw_layout |= layout_matches;
+            #[cfg(not(vita))]
+            if move_id == 501
+                && saw_group
+                && !drew_before_impact
+                && impact_at.is_some_and(|at| host.time < at)
             {
-                saw_relocated_and_paused = true;
+                drew_before_impact = host.submit_effect_quads(&mut draws).unwrap() > 0;
             }
         }
         if let Some(at) = impact_at {
-            let hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
+            let current = [resources(&host, 5), resources(&host, 10)];
             if host.time < at {
-                assert_eq!(hp, before_hp, "{path}: damage arrived before link impact");
+                assert_eq!(current, before, "{path}: resources changed before impact");
             } else {
-                assert!(hp < before_hp, "{path}: no damage on the link impact frame");
-                saw_impact = true;
+                let expected = settled.get_or_insert_with(|| {
+                    assert!(current[0].hp < before[0].hp, "{path}: no impact on slot 5");
+                    if single_enemy {
+                        assert_eq!(current[1], before[1], "{path}: extra target hit");
+                    } else {
+                        assert!(current[1].hp < before[1].hp, "{path}: no impact on slot 10");
+                        for (after, before) in current.iter().zip(before) {
+                            assert_eq!((after.qi, after.mp), (before.qi, before.mp));
+                        }
+                    }
+                    current
+                });
+                assert_eq!(&current, expected, "{path}: impact settled more than once");
             }
         }
         host.arena.scene.update(1. / 60.);
-        if saw_impact && !host.has_pending_presentations() {
+        if settled.is_some() && !host.has_pending_presentations() {
             break;
         }
     }
-    assert!(saw_impact, "{path}: timed impact");
+    assert!(settled.is_some(), "{path}: timed impact");
     assert!(saw_group, "{path}: linked effect group {effect}");
+    #[cfg(not(vita))]
+    assert!(
+        move_id != 501 || (drew_before_impact && !draws.batches.is_empty()),
+        "{path}: no CPU quad submission from group {effect}"
+    );
     for (slot, role) in party.into_iter().enumerate() {
         assert_eq!(saw_pose[slot], role != 0, "{path}: slot {slot} clip {clip}");
     }
     assert!(
-        saw_relocated_and_paused,
-        "native 0x4ff3d0 must relocate single enemy target to center slot 10, hide slot 10, and pause timeline"
+        saw_layout,
+        "{path}: incorrect staged layout or unpaused timeline"
     );
     assert!(host.combined_layout.is_none());
     let restored_pos5 = host.arena.actor(5).unwrap().transform().borrow().position();
@@ -9229,6 +9328,11 @@ fn verify_shipped_combined_presentation(
     );
     assert!(!host.has_pending_presentations());
     assert!(host.blocked().is_none());
+    let source_after = resources(&host, source);
+    assert_eq!(
+        (source_after.qi, source_after.mp),
+        (source_before.qi, source_before.mp)
+    );
     host.arena.scene.unload();
 }
 
