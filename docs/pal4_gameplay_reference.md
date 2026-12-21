@@ -4758,13 +4758,19 @@ clipping**, not collision clipping. The reader stores it at object+`0x1a8`.
 Registration at `0x0051c48f` calls `0x00662610`, installing atomic callback
 `0x00662720`; unregistration calls `0x006628c0`. Distance helper `0x00662840`
 transforms the atomic's local bounding-sphere center by its complete world
-matrix and measures its Euclidean distance from the camera. World initialization
-at `0x005b5417` supplies a 1200-unit cutoff. Geometry below it is suppressed;
-the next 50 units ramp alpha from zero to 255 with native 8-bit rounding.
-At full opacity the normal render callback is restored. Entity visibility,
-actual-mesh collision, leader selection and movement remain independent.
-The separate mode-dependent 1800-unit cutoff is not implemented by this slice;
-absent-property defaults and clipped empty/script-only surfaces are unchanged.
+matrix and measures its Euclidean distance from the camera using the native
+square-root lookup. World initialization at `0x005b5417` supplies a 1200-unit
+cutoff; the system setting can select 1800 (see below). Retail calls the original
+renderer at the cutoff with zero opacity and skips it only **beyond** the
+cutoff. In the 50 units on the near side it writes the same byte to all four
+material color channels: truncate `(cutoff - distance) * 0.02f32 * 255 + 0.5`
+without rounding the intermediate values to binary32. A native replay with
+controlled distances and a counted downstream draw verified bytes 255, 127,
+and 0 at cutoff minus 50, cutoff minus 25, and cutoff itself, respectively, at
+both settings. Returning nearer than the ramp restores white.
+OpenPAL4 matches the far-side cutoff and alpha ramp; it still uses Radiance's
+distance calculation and preserves authored RGB. Entity visibility, actual-mesh
+collision, leader selection and movement remain independent.
 
 The DFF loader preserves each static atomic's native sphere center. Clipping
 registration must happen before scene publication, when render objects do not
@@ -4791,12 +4797,11 @@ original `trans19` examine callback `func7007`, not by examining G7 itself
 (it has no examine handler). Its rider, pause, endpoint and manual settlement
 also pass.
 
-Saved-camera inspection of G7's original `2\C.dff` sphere center shows no
-platform at distance 1180, partial transparency at 1225 and full geometry at
-1270, while sibling platforms remain opaque. This uses owned save fixtures;
-PAL4 does not implement the PAL5-only camera-control endpoints. No runtime/VM
-errors occur. Owned validation processes and slots96/97 are cleaned up without
-writing user saves1-5 or changing the pre-existing dirty asset submodule.
+An earlier OpenPAL4 saved-camera inspection of G7's original `2\C.dff`
+observed the then-reversed fade; it was not a retail result. PAL4 does not
+implement the PAL5-only camera-control endpoints. Owned validation processes
+and slots96/97 were cleaned up without writing user saves1-5 or changing the
+pre-existing dirty asset submodule.
 
 ### Stored combined-motion returns
 
@@ -6197,8 +6202,12 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   a script overrides it; selecting a preset again clears the override.
   The flag gates the four-probe follow-camera collision path described above.
 - **`giCameraSetDistOptEnable(bool)` (`0x005d4770` -> `0x00662a00`):** writes
-  `enable & 0xff` to `[render_ctx + 4]`. Stored in transient session state
-  (enabled by default). This flag does not gate follow-camera collision.
+  `enable & 0xff` to   `[render_ctx + 4]`. When zero, the distance-opt atomic callback bypasses
+  culling and material updates but still invokes the underlying renderer
+  (`0x00662730`–`0x00662815`). Native replay confirms that disabling it on
+  an already-faded atomic retains its last RGBA until updates resume.
+  OpenPAL4 stores the flag in transient session state (enabled by default);
+  it does not yet drive the render callback or gate follow-camera collision.
 - **`giCameraRunCircle(bool)` (`0x005e3bc0..0x005e3d37`):** returns `0` if no
   prepared `.cam` entry exists; otherwise clears and arms the camera queue.
   It enumerates the name tree in order (`0x00524e40`, `0x00524e60`): names

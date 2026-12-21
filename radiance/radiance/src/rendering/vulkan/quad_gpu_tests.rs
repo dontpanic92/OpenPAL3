@@ -4325,10 +4325,22 @@ fn check_actor_alpha(
     render(&frames[0], &translucent, half, [1.; 4]);
     render(&frames[1], &translucent, quarter, [1.; 4]);
     if program == ShaderProgram::TexturedNoLight {
-        assert!(fading.set_camera_clip(Some(([0.; 3], 0.))));
-        fading.update_camera_clip(&Mat44::new_identity(), &Vec3::new(25., 0., 0.));
+        assert!(fading.set_camera_clip(Some(([0.; 3], 1200.))));
+        let update_clip = |distance| {
+            fading.update_camera_clip(&Mat44::new_identity(), &Vec3::new(distance, 0., 0.));
+        };
+        update_clip(1175.);
         frames[1].prepare(&[entity.clone()]);
-        render(&frames[1], &translucent, quarter * 128. / 255., [1.; 4]);
+        render(&frames[1], &translucent, quarter * 127. / 255., [1.; 4]);
+        update_clip(1200.);
+        assert!(!fading.camera_clipped());
+        frames[1].prepare(&[entity.clone()]);
+        render(&frames[1], &translucent, 0., [1.; 4]);
+        update_clip(1201.);
+        assert!(fading.camera_clipped());
+        assert!(fading.set_camera_clip(Some(([0.; 3], 1800.))));
+        update_clip(1201.);
+        assert!(!fading.camera_clipped());
         assert!(fading.set_camera_clip(None));
     }
     assert!(set_alpha(Some(-0.25)));

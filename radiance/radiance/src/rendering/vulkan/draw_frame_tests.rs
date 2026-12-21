@@ -285,7 +285,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             .set_position(&crate::math::Vec3::new(100., 200., 300.));
         let center = crate::math::Vec3::new(220., 260., 280.);
         let camera_at = |distance| crate::math::Vec3::new(center.x, center.y + distance, center.z);
-        clipped.update_camera_clip(world.matrix(), &camera_at(1225.));
+        clipped.update_camera_clip(world.matrix(), &camera_at(1175.));
         assert!(!clipped.camera_clipped());
         assert_eq!(
             clipped.material().key().blend,
@@ -296,7 +296,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             crate::rendering::DepthMode::TestOnly
         );
         assert!(
-            (clipped.material().params().tint[3] - base_params.tint[3] * 128. / 255.).abs()
+            (clipped.material().params().tint[3] - base_params.tint[3] * 127. / 255.).abs()
                 < 0.0001
         );
         assert_eq!(sibling.material().params(), base_params);
@@ -314,6 +314,9 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             .buffer
             .read_into_vec(std::mem::size_of::<MaterialParamsGpu>());
         clipped.update_camera_clip(world.matrix(), &camera_at(1200.));
+        assert!(!clipped.camera_clipped());
+        assert_eq!(clipped.material().params().tint[3], 0.);
+        clipped.update_camera_clip(world.matrix(), &camera_at(1201.));
         assert!(clipped.camera_clipped());
         frames[1].prepare(&[clip_entity.clone()]);
         assert_eq!(
@@ -325,20 +328,20 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 .read_into_vec(faded_snapshot.len()),
             faded_snapshot
         );
-        clipped.update_camera_clip(world.matrix(), &camera_at(1250.));
+        clipped.update_camera_clip(world.matrix(), &camera_at(1150.));
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));
         assert_eq!(clipped.material().key(), clip_material.key());
         assert_eq!(clip_material.params(), base_params);
-        clipped.update_camera_clip(world.matrix(), &camera_at(1199.));
+        clipped.update_camera_clip(world.matrix(), &camera_at(1250.));
         assert!(clipped.camera_clipped());
         // Live cutoff update (e.g. PAL4 System Setting 1200 <-> 1800) updates the active threshold.
         assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1800.))));
         clipped.update_camera_clip(world.matrix(), &camera_at(1500.));
-        assert!(clipped.camera_clipped());
+        assert!(!clipped.camera_clipped());
         assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1200.))));
         clipped.update_camera_clip(world.matrix(), &camera_at(1500.));
-        assert!(!clipped.camera_clipped());
+        assert!(clipped.camera_clipped());
         assert!(clipped.set_camera_clip(None));
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));

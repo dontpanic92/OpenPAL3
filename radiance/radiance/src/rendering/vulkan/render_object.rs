@@ -47,7 +47,7 @@ pub struct VulkanRenderObject {
 struct CameraClip {
     center: [f32; 3],
     distance: Cell<f32>,
-    opacity: Cell<f32>,
+    opacity: Cell<Option<f32>>,
     enabled: Cell<bool>,
     material: Rc<VulkanMaterial>,
 }
@@ -152,7 +152,7 @@ impl RenderObject for VulkanRenderObject {
         let Some((center, distance)) = clip else {
             if let Some(clip) = self.camera_clip.get() {
                 clip.enabled.set(false);
-                clip.opacity.set(1.);
+                clip.opacity.set(Some(1.));
             }
             return true;
         };
@@ -171,7 +171,7 @@ impl RenderObject for VulkanRenderObject {
         let clip = self.camera_clip.get_or_init(|| CameraClip {
             center,
             distance: Cell::new(distance),
-            opacity: Cell::new(1.),
+            opacity: Cell::new(Some(1.)),
             enabled: Cell::new(true),
             material: Rc::new(self.material.alpha_blend_variant()),
         });
@@ -313,7 +313,11 @@ impl VulkanRenderObject {
         if let Some(state) = self.color_override.get()
             && let Some(color) = state.color.get()
         {
-            let opacity = self.camera_clip.get().map_or(1., |clip| clip.opacity.get());
+            let opacity = self
+                .camera_clip
+                .get()
+                .and_then(|clip| clip.opacity.get())
+                .unwrap_or(1.);
             let material = if self.material.key().blend == BlendMode::Additive
                 || (color[3] == 255 && opacity == 1.)
             {
@@ -347,7 +351,7 @@ impl VulkanRenderObject {
         if let Some(clip) = self
             .camera_clip
             .get()
-            .filter(|clip| clip.opacity.get() < 1.)
+            .filter(|clip| clip.opacity.get().is_some_and(|opacity| opacity < 1.))
         {
             &clip.material
         } else {
@@ -378,14 +382,15 @@ impl VulkanRenderObject {
             clip.distance.get(),
         );
         clip.opacity.set(opacity);
-        clip.material
-            .update_opacity(self.material.params(), opacity);
+        if let Some(opacity) = opacity {
+            clip.material.update_opacity(self.material.params(), opacity);
+        }
     }
 
     pub(super) fn camera_clipped(&self) -> bool {
         self.camera_clip
             .get()
-            .is_some_and(|clip| clip.opacity.get() == 0.)
+            .is_some_and(|clip| clip.opacity.get().is_none())
     }
 
     pub fn index_buffer(&self) -> &Buffer {
