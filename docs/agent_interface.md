@@ -914,7 +914,7 @@ Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
 no-ops/fallbacks, not missing implementations. The menu Formation panel now
-supports leader/slot editing in both titles; Magic remains browse-only.
+supports leader/slot editing in both titles; Magic supports ordinary field HP healing.
 PAL3 F world interaction now checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
 approach. Colored chests, switches and transports retain live mutable NAV
@@ -942,6 +942,42 @@ pixel transition on the Sword POL texture, with native five-step channel
 updates and flare/star particles. This is separate
 from the completed SwordSkill entry/page gating and from PAL3A's intentional
 absence of that tab.
+
+#### Field Magic
+
+In both titles, select a learned heal and press Enter or click Cast. For a
+single-target heal, select an injured party member with Page Up/Page Down
+or the mouse. Press Space or click Confirm Cast to apply the heal; Escape
+or right-click cancels without spending resources. Party heals affect all
+eligible allies and charge the caster once. The confirmation controls are
+OpenPAL3's; original Windows visuals, sound, and timing remain unverified.
+
+Native PAL3 dispatches list
+activation (`0x3f0`) to `0x4901aa`, separate from browsing (`0x3ef`). Its
+eligibility checks (`0x48c520`, `0x48c610`) admit single/all-ally spells with
+a relevant resource deficit or one of the five poison counters; simply
+targeting allies is not enough. They also check the caster's Qi/MP and
+handle prerequisite `10` separately. PAL3A has corresponding checks at
+`0x488c79`, `0x488f36` and `0x4891e4`; do not infer availability from
+battle casting or use the battle effect formula for field recovery.
+
+PAL3's field settlement applies resource changes and clamps them
+(`0x489430..0x4894da`), then subtracts the caster's costs and updates spell
+use (`0x489656..0x4896fe`). PAL3A uses its own settlement (`0x485f87`),
+with group target filtering at `0x486521..0x48653a` and cost/proficiency
+updates at `0x486752..0x486793`. Both scale the signed GDB resource
+amount by caster level, `0.05f` and `1.5f`, then truncate before applying
+the field variance routine (`0x489030` / `0x485f35`). The variance
+routine rounds the 10% spread to nearest-even, returns zero without
+random draws when spread is zero, and otherwise uses separate magnitude
+and sign draws. Bounded execution of each native routine confirms zero
+and tie-spread cases and both sides of the sign boundary (`511`/`512`).
+The retail databases share
+single-target healing spell `302` and group heals `320` and `324`;
+the Qi-based group-heal records `4102` (PAL3) and `4106` (PAL3A)
+have different costs and both set prerequisite `10`. Pure healing is
+the first implementation slice; revive, poison-only spells, and
+prerequisite-driven casts need their own verified admission and effects.
 
 ### PAL3 / PAL3A ordinary movement and camera
 

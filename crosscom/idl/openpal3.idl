@@ -294,13 +294,18 @@ interface IPal3MenuState: IUnknown {
     int item_price(int id);
     // Original GDB category; zero if metadata is missing.
     int item_category(int id);
-    // Read-only catalog: 0 special skills, 1..6 elemental/mixed spells.
+    // Catalog: 0 special skills, 1..6 elemental/mixed spells.
     int magic_count(int role, int category);
     int magic_item(int role, int category, int index);
     &str magic_name(int id);
     &str magic_description(int id);
     // 0 means unlearned; spells display levels 1..4, learned special skills return 1.
     int magic_level(int role, int id);
+    // Implemented field actions: 0 unavailable, 1 single ally, 2 party.
+    int field_magic_scope(int id);
+    int field_magic_targets(int caster, int id);
+    // Party spells use target -1. Invalid casts leave resources, proficiency and RNG unchanged.
+    bool cast_field_magic(int caster, int id, int target);
     int handbook_count(int category);
     int handbook_id(int category, int index);
     &str handbook_name(int id);

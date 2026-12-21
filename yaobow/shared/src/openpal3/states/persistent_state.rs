@@ -11,6 +11,7 @@ use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
 use crate::openpal3::ui::minimap::MapExploration;
 use crate::ydirs;
 use crosscom::ComRc;
+use fileformats::pal3::gdb::MagicDefinition;
 
 use super::inventory::{InventoryState, linked_items};
 use super::magic::MagicState;
@@ -842,6 +843,85 @@ impl PersistentState {
         &mut self.magic
     }
 
+    pub(crate) fn field_heal_scope(spell: &MagicDefinition) -> i32 {
+        if spell.kind > 3
+            || spell.spec_effect != 0
+            || spell.prerequisite != -1
+            || spell.qi_cost < 0
+            || spell.mp_cost < 0
+            || spell.resource_amounts[0] <= 0
+            || spell.resource_amounts[1..].iter().any(|&amount| amount != 0)
+            || spell.conditions.iter().any(|&condition| condition != 0)
+        {
+            return 0;
+        }
+        match spell.target_mode {
+            1 | 2 => i32::from(spell.target_mode),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn field_heal_targets(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> i32 {
+        if Self::field_heal_scope(spell) == 0
+            || !self.party.contains(caster)
+            || spell.usable_by.get(caster as usize) != Some(&true)
+            || self.magic.progress(caster, spell.id).is_none()
+        {
+            return 0;
+        }
+        let Some(character) = self.stats.character(caster) else { return 0 };
+        let current = character.current();
+        if current.qi < spell.qi_cost || current.mp < spell.mp_cost {
+            return 0;
+        }
+        let mut mask = 0;
+        for role in self.party.members() {
+            if let Some((character, max)) = self.stats.character(role).zip(self.stats.attributes(role, data))
+                && character.current().hp < max.hp
+            {
+                mask |= 1 << role;
+            }
+        }
+        mask
+    }
+
+    pub(crate) fn cast_field_heal(
+        &mut self,
+        caster: i32,
+        target: i32,
+        spell: &MagicDefinition,
+        data: &StatsData,
+        mut draw: impl FnMut() -> u16,
+    ) -> bool {
+        let eligible = self.field_heal_targets(caster, spell, data);
+        let mask = match (Self::field_heal_scope(spell), target) {
+            (1, 0..=4) => eligible & (1 << target),
+            (2, -1) => eligible,
+            _ => 0,
+        };
+        if mask == 0 {
+            return false;
+        }
+        let caster_stats = self.stats.character(caster).unwrap();
+        let level = caster_stats.level();
+        let current = caster_stats.current();
+        // PAL3 0x489461 / PAL3A 0x486553 scale in x87, then truncate.
+        let base = (f64::from(level) * f64::from(0.05_f32)
+            * f64::from(spell.resource_amounts[0]) * 1.5) as i32;
+        for role in 0..5 {
+            if mask & (1 << role) != 0 {
+                let hp = self.stats.character(role).unwrap().current().hp;
+                let heal = field_heal_variance(base, &mut draw);
+                self.stats.set_resource(role, Resource::Hp, hp.saturating_add(heal), data);
+            }
+        }
+        self.stats.set_resource(caster, Resource::Qi, current.qi - spell.qi_cost, data);
+        self.stats.set_resource(caster, Resource::Mp, current.mp - spell.mp_cost, data);
+        self.magic.record_spell_use(caster as usize, spell.id);
+        self.magic.refresh_spell_learning(caster, level, data);
+        true
+    }
+
     pub fn stats_mut(&mut self) -> &mut StatsState {
         &mut self.stats
     }
@@ -1364,6 +1444,33 @@ impl PersistentState {
             format!("{}/{}", scene, sub_scene).to_lowercase(),
             visibility,
         );
+    }
+}
+
+fn field_heal_variance(base: i32, draw: &mut impl FnMut() -> u16) -> i32 {
+    // Both originals store the spread as f32 before x87 FISTP.
+    let spread = ((f64::from(base) * f64::from(0.1_f32)) as f32).round_ties_even() as i32;
+    if spread == 0 {
+        return 0;
+    }
+    let magnitude = i32::from(draw()) % spread;
+    if draw() % 1024 >= 512 {
+        base.saturating_add(magnitude)
+    } else {
+        base - magnitude
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn field_magic_variance_matches_native_rounding_and_sign_boundaries() {
+    for base in [0, 5] {
+        assert_eq!(field_heal_variance(base, &mut || panic!("zero spread drew RNG")), 0);
+    }
+    for (sign, expected) in [(511, 37), (512, 43)] {
+        let mut draws = [7, sign].into_iter();
+        assert_eq!(field_heal_variance(40, &mut || draws.next().unwrap()), expected);
+        assert_eq!(draws.next(), None);
     }
 }
 

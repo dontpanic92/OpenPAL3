@@ -14,7 +14,7 @@ use super::audio_mix::Pal3AudioMix;
 use super::{
     comdef::{IPal3MenuState, IPal3MenuStateImpl},
     loaders::stats::StatsData,
-    states::persistent_state::PersistentState,
+    states::{global_state::GlobalState, persistent_state::PersistentState},
 };
 
 pub(crate) fn earth_pearl_proc(game: crate::GameType) -> u32 {
@@ -34,6 +34,7 @@ pub struct Pal3MenuState {
     scene_names: Rc<SceneNames>,
     descriptions: HashMap<u32, String>,
     magic_descriptions: HashMap<u32, String>,
+    adventure_rng: Rc<Cell<u32>>,
     pending_load: Cell<Option<i32>>,
     pending_return_to_menu: Cell<bool>,
     earth_pearl_available: Cell<bool>,
@@ -82,6 +83,7 @@ impl Pal3MenuState {
             Rc::default(),
             Arc::new(Pal3AudioMix::default()),
             AudioPersistence::Disabled,
+            None,
         )
     }
 
@@ -96,6 +98,7 @@ impl Pal3MenuState {
             Rc::default(),
             audio_mix,
             AudioPersistence::Disabled,
+            None,
         )
     }
 
@@ -111,6 +114,7 @@ impl Pal3MenuState {
             Rc::default(),
             audio_mix,
             AudioPersistence::Path(config_path),
+            None,
         )
     }
 
@@ -119,6 +123,7 @@ impl Pal3MenuState {
         data: Option<Rc<StatsData>>,
         audio_mix: Arc<Pal3AudioMix>,
         scene_names: Rc<SceneNames>,
+        adventure_rng: Rc<Cell<u32>>,
     ) -> ComRc<IPal3MenuState> {
         Self::create_internal(
             state,
@@ -126,6 +131,7 @@ impl Pal3MenuState {
             scene_names,
             audio_mix,
             AudioPersistence::UserConfig,
+            Some(adventure_rng),
         )
     }
 
@@ -135,6 +141,7 @@ impl Pal3MenuState {
         scene_names: Rc<SceneNames>,
         audio_mix: Arc<Pal3AudioMix>,
         audio_persistence: AudioPersistence,
+        adventure_rng: Option<Rc<Cell<u32>>>,
     ) -> ComRc<IPal3MenuState> {
         state.borrow_mut().set_thumbnail(None);
         let descriptions = data
@@ -153,6 +160,7 @@ impl Pal3MenuState {
             scene_names,
             descriptions,
             magic_descriptions,
+            adventure_rng: adventure_rng.unwrap_or_else(|| Rc::new(Cell::new(6))),
             pending_load: Cell::new(None),
             pending_return_to_menu: Cell::new(false),
             earth_pearl_available: Cell::new(false),
@@ -1079,6 +1087,27 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                     i32::from(progress.level.min(3)) + 1
                 }
             })
+    }
+
+    fn field_magic_scope(&self, id: i32) -> i32 {
+        self.data.as_ref().and_then(|data| data.magic(id as u32))
+            .map_or(0, PersistentState::field_heal_scope)
+    }
+
+    fn field_magic_targets(&self, caster: i32, id: i32) -> i32 {
+        let Some(data) = self.data.as_deref() else { return 0 };
+        data.magic(id as u32).map_or(0, |spell| {
+            self.state.borrow().field_heal_targets(caster, spell, data)
+        })
+    }
+
+    fn cast_field_magic(&self, caster: i32, id: i32, target: i32) -> bool {
+        let Some(data) = self.data.as_deref() else { return false };
+        data.magic(id as u32).is_some_and(|spell| {
+            self.state.borrow_mut().cast_field_heal(caster, target, spell, data, || {
+                GlobalState::draw_adventure_rng(&self.adventure_rng)
+            })
+        })
     }
 
     fn handbook_count(&self, category: i32) -> i32 {

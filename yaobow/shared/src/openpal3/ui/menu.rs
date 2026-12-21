@@ -42,6 +42,7 @@ pub(super) struct Menu {
     arrow_time: i32,
     magic_category: i32,
     magic_index: i32,
+    magic_target: Option<FieldMagicTarget>,
     sword_element: usize,
     sword_positive: bool,
     sword_purifying: bool,
@@ -53,6 +54,11 @@ pub(super) struct Menu {
     book_index: usize,
     list_cursor: i32,
     magic_first: i32,
+}
+
+struct FieldMagicTarget {
+    spell: i32,
+    role: i32,
 }
 
 impl Default for Menu {
@@ -86,6 +92,7 @@ impl Default for Menu {
             arrow_time: -1,
             magic_category: 0,
             magic_index: 0,
+            magic_target: None,
             sword_element: 3,
             sword_positive: true,
             sword_purifying: false,
@@ -162,6 +169,7 @@ impl Menu {
         self.sword_confirmation = false;
         self.exit_confirmation = false;
         self.cancel_item();
+        self.magic_target = None;
     }
 
     pub fn select_page(&mut self, game: &ComRc<IPal3MenuState>, page: i32) {
@@ -192,6 +200,7 @@ impl Menu {
         self.list_cursor = -1;
         self.magic_index = 0;
         self.magic_first = 0;
+        self.magic_target = None;
         self.sword_skill_hidden = false;
         self.sword_page = 0;
         self.sword_positive = true;
@@ -299,6 +308,17 @@ impl Menu {
         if !matches!(self.tab, 1..=3) {
             return false;
         }
+        if self.magic_target.is_some() {
+            if keys.space {
+                self.cast_magic(game);
+            } else if keys.page_up || keys.page_down {
+                self.cycle_magic_target(game, keys.page_up);
+            } else {
+                return false;
+            }
+            self.held = -1;
+            return true;
+        }
         if keys.page_up || keys.page_down {
             if self.tab != 1 || self.native_targeting {
                 self.cycle_role(game, keys.page_up);
@@ -362,6 +382,14 @@ impl Menu {
                         .max(self.magic_index - 9);
                     self.description_first = 0;
                 }
+                self.held = -1;
+                if !keys.confirm {
+                    return true;
+                }
+            }
+            if keys.confirm && (0..count).contains(&self.list_cursor) {
+                let spell = game.magic_item(self.role, self.magic_category, self.list_cursor);
+                self.arm_magic(game, spell);
                 self.held = -1;
                 return true;
             }
@@ -444,14 +472,74 @@ impl Menu {
         }
     }
 
+    fn arm_magic(&mut self, game: &ComRc<IPal3MenuState>, spell: i32) {
+        let mask = game.field_magic_targets(self.role, spell);
+        if mask == 0 {
+            self.feedback = "此仙术当前无法施放".into();
+            return;
+        }
+        let role = if game.field_magic_scope(spell) == 2 {
+            -1
+        } else {
+            (0..5)
+                .filter(|&role| mask & (1 << role) != 0)
+                .max_by_key(|&role| (game.role_value(role, 6) - game.role_value(role, 3), -role))
+                .expect("field heal mask contains an eligible party role")
+        };
+        if role >= 0 {
+            self.show_magic_target_page(game, role);
+        }
+        self.magic_target = Some(FieldMagicTarget { spell, role });
+        self.feedback.clear();
+    }
+
+    fn show_magic_target_page(&mut self, game: &ComRc<IPal3MenuState>, role: i32) {
+        self.party_page = if game.member_count() > 4 && game.member_role(4) == role {
+            4
+        } else {
+            0
+        };
+    }
+
+    fn cycle_magic_target(&mut self, game: &ComRc<IPal3MenuState>, previous: bool) {
+        let Some(target) = self.magic_target.as_mut().filter(|target| target.role >= 0) else {
+            return;
+        };
+        let mask = game.field_magic_targets(self.role, target.spell);
+        let count = game.member_count();
+        let Some(current) = (0..count).find(|&i| game.member_role(i) == target.role) else {
+            return;
+        };
+        let role = (1..=count)
+            .map(|step| {
+                game.member_role((current + if previous { count - step } else { step }) % count)
+            })
+            .find(|&role| role >= 0 && mask & (1 << role) != 0);
+        if let Some(role) = role {
+            target.role = role;
+            self.show_magic_target_page(game, role);
+        }
+    }
+
+    fn cast_magic(&mut self, game: &ComRc<IPal3MenuState>) {
+        let Some(target) = self.magic_target.take() else {
+            return;
+        };
+        self.feedback = if game.cast_field_magic(self.role, target.spell, target.role) {
+            "施放成功"
+        } else {
+            "此仙术当前无法施放"
+        }
+        .into();
+    }
+
     fn button(&mut self, id: i32, over: bool, p: Pointer) -> bool {
         p.button(&mut self.held, id, over)
     }
 
     pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, mut p: Pointer) -> bool {
-        if c.ui.mouse_clicked(1)
-            || (self.using_item != 0 && !has_item_target(game, self.using_item))
-        {
+        let right_click = c.ui.mouse_clicked(1);
+        if right_click || (self.using_item != 0 && !has_item_target(game, self.using_item)) {
             self.cancel_item();
             self.held = -1;
             self.feedback.clear();
@@ -459,9 +547,10 @@ impl Menu {
         let exiting = self.exit_confirmation;
         let mut keys = std::mem::take(&mut self.keys);
         let modal = self.browser.is_modal() || exiting || (self.tab == 7 && keys.confirm);
-        if keys.cancel && !modal {
-            if self.using_item != 0 {
+        if (keys.cancel || (right_click && self.magic_target.is_some())) && !modal {
+            if self.using_item != 0 || self.magic_target.is_some() {
                 self.cancel_item();
+                self.magic_target = None;
                 self.held = -1;
                 self.second_click = false;
                 p.press = false;
@@ -528,7 +617,11 @@ impl Menu {
                 self.role = game.member_role(0);
                 if self.tab == 3 {
                     self.magic_index = 0;
+                    self.magic_first = 0;
+                    self.list_cursor = -1;
                     self.description_first = 0;
+                    self.magic_target = None;
+                    self.feedback.clear();
                 }
                 if self.held == 300 {
                     self.held = -1;
@@ -545,7 +638,14 @@ impl Menu {
                     if self.tab == 0 {
                         paint_character(c, game, role, i);
                     }
-                    paint_resources(c, game, role, i, self.role == role);
+                    let highlighted = self.magic_target.as_ref().map_or(self.role == role, |target| {
+                        if target.role == -1 {
+                            game.field_magic_targets(self.role, target.spell) & (1 << role) != 0
+                        } else {
+                            target.role == role
+                        }
+                    });
+                    paint_resources(c, game, role, i, highlighted);
                     let y = 62. + f64::from(i) * 122.;
                     let over = p.over(606., y, 184., 100.);
                     if self.tab == 0 && p.over(f64::from(i) * 148., 0., 148., 330.) {
@@ -555,7 +655,13 @@ impl Menu {
                         self.use_on(game, role);
                         self.held = -1;
                     } else if self.button(30 + i, over, p) {
-                        if self.tab == 1 && self.using_item != 0 {
+                        if let Some(target) = &mut self.magic_target {
+                            if target.role >= 0
+                                && game.field_magic_targets(self.role, target.spell) & (1 << role) != 0
+                            {
+                                target.role = role;
+                            }
+                        } else if self.tab == 1 && self.using_item != 0 {
                             if self.native_targeting {
                                 self.role = role;
                                 self.target_mask =
@@ -1301,9 +1407,10 @@ impl Menu {
                 42.,
                 50.,
             );
-            if self.button(400 + i as i32, over, p) {
+            if self.magic_target.is_none() && self.button(400 + i as i32, over, p) {
                 self.magic_category = *category;
                 self.reset_panel();
+                self.feedback.clear();
             }
         }
         let count = game.magic_count(self.role, self.magic_category);
@@ -1330,10 +1437,17 @@ impl Menu {
                     format!("等级{level}")
                 };
                 c.menu_text(475., y + 5., &status, level > 0);
-                if self.button(450 + i, p.over(232., y, 333., 29.), p) {
+                let over = p.over(232., y, 333., 29.);
+                if self.magic_target.is_none() && over && p.press && self.second_click
+                    && self.list_cursor == i
+                {
+                    self.arm_magic(game, id);
+                    self.held = -1;
+                } else if self.magic_target.is_none() && self.button(450 + row, over, p) {
                     self.magic_index = i;
                     self.list_cursor = i;
                     self.description_first = 0;
+                    self.feedback.clear();
                 }
             }
         }
@@ -1362,7 +1476,24 @@ impl Menu {
                     }
                 }
             });
-            c.menu_text(240., 486., "施放尚未接入（只读）", false);
+            if !self.feedback.is_empty() {
+                c.menu_text(240., 507., &self.feedback, false);
+            }
+            let armed = self.magic_target.is_some();
+            let enabled = armed
+                || (self.list_cursor == self.magic_index
+                    && game.field_magic_targets(self.role, id) != 0);
+            if armed || game.field_magic_scope(id) != 0 {
+                let label = if armed { "确认施放" } else { "施放" };
+                c.menu_text(470., 527., label, enabled);
+                if enabled && self.button(499, p.over(455., 520., 130., 28.), p) {
+                    if armed {
+                        self.cast_magic(game);
+                    } else {
+                        self.arm_magic(game, id);
+                    }
+                }
+            }
         } else {
             c.menu_text(
                 240.,

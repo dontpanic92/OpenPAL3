@@ -1,5 +1,5 @@
 use std::{
-    cell::{Ref, RefCell, RefMut},
+    cell::{Cell, Ref, RefCell, RefMut},
     collections::HashMap,
     rc::Rc,
     sync::Arc,
@@ -73,7 +73,7 @@ pub struct GlobalState {
     ending_music: EndingMusicState,
     story_battle: StoryBattleLifecycle,
     encounter_owner: Option<(BattleId, EncounterRoleOwner)>,
-    crt_rng_seed: u32,
+    crt_rng_seed: Rc<Cell<u32>>,
     default_scene_bgm: HashMap<String, String>,
     default_combat_bgm: HashMap<String, String>,
     current_bgm: Option<String>,
@@ -122,7 +122,7 @@ impl GlobalState {
             ending_music: Default::default(),
             story_battle: StoryBattleLifecycle::default(),
             encounter_owner: None,
-            crt_rng_seed: if cfg!(test) { 6 } else { rand::random() },
+            crt_rng_seed: Rc::new(Cell::new(if cfg!(test) { 6 } else { rand::random() })),
             default_scene_bgm,
             default_combat_bgm,
             current_bgm: None,
@@ -205,22 +205,27 @@ impl GlobalState {
         if self.story_battle.suspended() {
             return Err(LifecycleError::Busy);
         }
-        let mut next_seed = self.crt_rng_seed;
+        let mut next_seed = self.crt_rng_seed.get();
         let enemies = generate_ordinary_enemy_slots(count, palette, &mut next_seed)
             .map_err(|_| LifecycleError::InvalidEnemy)?;
         let restore_input = self.adv_input_enabled();
         let id = self
             .story_battle
             .request_ordinary(enemies, approach, restore_input)?;
-        self.crt_rng_seed = next_seed;
+        self.crt_rng_seed.set(next_seed);
         self.encounter_owner = Some((id, owner));
         self.adv_input.enabled = false;
         Ok(id)
     }
 
     pub(crate) fn next_chest_rng(&mut self) -> u16 {
-        self.crt_rng_seed = self.crt_rng_seed.wrapping_mul(214013).wrapping_add(2531011);
-        ((self.crt_rng_seed >> 16) & 0x7fff) as u16
+        Self::draw_adventure_rng(&self.crt_rng_seed)
+    }
+
+    pub(crate) fn draw_adventure_rng(seed: &Cell<u32>) -> u16 {
+        let next = seed.get().wrapping_mul(214013).wrapping_add(2531011);
+        seed.set(next);
+        ((next >> 16) & 0x7fff) as u16
     }
 
     pub fn take_battle_return(
@@ -472,6 +477,7 @@ impl GlobalState {
             Some(self.asset_mgr.stats_data()),
             self.audio_mix.clone(),
             self.asset_mgr.scene_names(),
+            self.crt_rng_seed.clone(),
         )
     }
 
