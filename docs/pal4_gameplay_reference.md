@@ -14128,7 +14128,7 @@ particle draw order across those hosts.
 
 `Q09/Q09Y` is a stock field case for the next membership check. Its GOB
 data has 60 initially active EFFECT8 records referencing `H_008` (55
-looping and five one-shot), which binds `mx` to the 16-atomic `HY/hd2/hd2`
+with repeat count `-1`, five with count `1`), which binds `mx` to the 16-atomic `HY/hd2/hd2`
 model. That count is authored placements, not a simultaneous queue
 count. Replaying the native BSP loader continuation, camera binding,
 camera begin, and scene draw entry on the shipped 227-leaf BSP agreed
@@ -14171,8 +14171,7 @@ contrast, stock `M17.csb::func7003` explicitly sets and moves
 not a deferred Clump. Neither result rules out indirect frame writes.
 GOB-frame-bound effects still use Yaobow's fallback sort: matrix equality
 cannot recover the external ancestor's write history. The fixture does
-not capture unrelated live scene objects, the retail camera, or
-subsequent one-shot expiry.
+not capture unrelated live scene objects or the retail camera.
 
 A perspective control replaced the permissive fixture planes with the
 original RenderWare camera frame sync (`0x00690310`). The replay supplied
@@ -14204,12 +14203,19 @@ roots (zero-based placement indices 34, 35, 55, 56 among the 60) never
 changed the 51 distance keys. The write to placement 55 did change both
 enqueue and final draw order. Thus an authored view orientation can
 expose the same order dependency without admitting the full world.
-The partial placement, `effect095`, is a one-shot. Removing all five
-one-shot Clumps with native Hide (`0x00609f90`) left 48 entries from
+The partial placement, `effect095`, has repeat count one. Removing all five
+count-one Clumps with native Hide (`0x00609f90`) left 48 entries from
 the three looping placements. After restoring a common pending-root
 order for those survivors, a same-value write to looping `effect092`
 (index 55) still changed both enqueue and final draw order without
-changing a key. This is a removal control, not a replay of expiry time.
+changing a key. This is an injected removal, not natural expiry.
+The stock `mx` Show task has an expectation of `-1`; the native
+completion predicate (`0x005ebef0`) rejects negative expectations, and
+group completion requires every task to finish. Running native group
+updates for 10 seconds at 20 Hz and another 10 at 60 Hz kept all five
+count-one Clumps attached in both builds. The repeat count does not
+give these placements a timeout while Show is running. The stock
+Yaobow regression now checks the same two intervals.
 This reconstructs the shot pose independently of the live cutscene;
 the fixture still does not establish which effects are active at that
 cut, the live projection, or intervening frame writes.

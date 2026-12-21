@@ -17521,6 +17521,7 @@ mod tests {
         let mut player = EftCombatPlayer::new();
         let gob = loader.load_gob("Q09", "Q09Y").unwrap();
         let mut expected_atomics = HashMap::new();
+        let mut count_one_tags = Vec::new();
         for entry in gob.entries.iter().filter(|entry| entry.active != 0) {
             let Some(effect) = entry
                 .get_parameter(Effect::NAME)
@@ -17548,15 +17549,19 @@ mod tests {
                 .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
                 .set_position(&Vec3::from(entry.position));
             let int = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
+            let repeats = int(Effect::TIMES).unwrap();
             assert!(player.play_gob_effect(
                 &name,
                 effect,
-                int(Effect::TIMES).unwrap(),
+                repeats,
                 int(Effect::DISTANCE_CLIP).unwrap_or_default() != 0,
                 &owner,
                 &scene,
                 &loader,
             ));
+            if repeats == 1 {
+                count_one_tags.push(name.clone());
+            }
             assert!(expected_atomics.insert(name, atomics).is_none());
         }
 
@@ -17570,10 +17575,8 @@ mod tests {
         }));
         player.update(0.0);
 
-        assert_eq!(player.active.len(), expected_atomics.len());
-        for inst in &player.active {
+        fn check_mx(inst: &ActiveEftInstance, atomics: usize) {
             let tag = inst.tag.as_deref().unwrap();
-            let atomics = expected_atomics.remove(tag).unwrap();
             let i = inst
                 .effect
                 .objects
@@ -17581,7 +17584,7 @@ mod tests {
                 .position(|obj| obj.label == "mx")
                 .unwrap();
             let entity = inst.objects[i].entity.as_ref().unwrap();
-            assert!(entity.visible());
+            assert!(entity.visible(), "{tag}");
             assert!(
                 inst.objects[i]
                     .clump_color
@@ -17591,7 +17594,31 @@ mod tests {
             );
             assert_eq!(deferred_atomic_counts(entity), (atomics, 0), "{tag}");
         }
+
+        assert_eq!(player.active.len(), expected_atomics.len());
+        for inst in &player.active {
+            let atomics = expected_atomics
+                .remove(inst.tag.as_deref().unwrap())
+                .unwrap();
+            check_mx(inst, atomics);
+        }
         assert!(expected_atomics.is_empty());
+
+        assert_eq!(count_one_tags.len(), 5);
+        for hz in [20, 60] {
+            for _ in 0..10 * hz {
+                player.update(1.0 / hz as f32);
+            }
+            for tag in &count_one_tags {
+                let inst = player
+                    .active
+                    .iter()
+                    .find(|inst| inst.tag.as_deref() == Some(tag.as_str()))
+                    .unwrap_or_else(|| panic!("{tag} retired with an indefinite Show"));
+                assert_eq!(inst.script_repeats, Some(1), "{tag}");
+                check_mx(inst, 16);
+            }
+        }
     }
 
     fn deferred_atomic_counts(entity: &ComRc<IEntity>) -> (usize, usize) {
