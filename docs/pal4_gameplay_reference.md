@@ -9917,6 +9917,13 @@ completion, native Update can read beyond the last point when Autoface
 is set; Yaobow retains the last valid heading instead of reading beyond
 the path. No stock binding in the scanned corpus enables Autoface.
 
+The facing basis normalizes forward, right and up using the runtime
+RenderWare lookup at `0x00607479`, `0x006074cc` and `0x0060751f`. In
+both builds, the oblique direction with bits
+`[0x400a0cc1, 0x411f2f99, 0xc0d0a8e9]` publishes Euler bits
+`[0x42f93ba2, 0x419273b6, 0x43340000]` with game-time precision;
+wider CRT mode instead gives pitch `0x42f93ea4` and yaw `0x419274ab`.
+
 Positive minimum time selects an acceleration at Start
 (`0x00624b78..0x00624be0`). Initial speed is the same rounded
 length-over-duration value; Result changes which acceleration is solved

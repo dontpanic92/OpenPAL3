@@ -146,18 +146,6 @@ pub(crate) fn eft_length_from_squared(squared: f32) -> f32 {
     eft_table_sqrt(squared, false)
 }
 
-pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
-    let squared = ((direction.x as f64 * direction.x as f64
-        + direction.y as f64 * direction.y as f64)
-        + direction.z as f64 * direction.z as f64) as f32;
-    let inverse = eft_table_sqrt(squared, true);
-    Vec3::new(
-        direction.x * inverse,
-        direction.y * inverse,
-        direction.z * inverse,
-    )
-}
-
 pub(crate) fn normalize_eft_direction_rounded(direction: Vec3) -> Vec3 {
     Vec3::scalar_mul(eft_table_sqrt(direction.norm2(), true), &direction)
 }
@@ -1776,7 +1764,7 @@ mod tests {
     }
 
     #[test]
-    fn direction_normalization_matches_emulated_default_precision_lookup_outputs() {
+    fn direction_normalization_matches_emulated_runtime_lookup_outputs() {
         for (direction, expected) in [
             ([0., 0., 0.], [0, 0, 0]),
             ([3., 4., 0.], [0x3f19999a, 0x3f4ccccd, 0]),
@@ -1786,9 +1774,16 @@ mod tests {
             ),
             ([0.1, 0.2, 0.3], [0x3e88d4a3, 0x3f08d4a3, 0x3f4d3ef4]),
             ([1e-12, -2e-12, 3e-12], [0x3e88d9a9, 0xbf08d9a9, 0x3f4d467d]),
+            (
+                [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits),
+                [0x3e36_af20, 0x3f52_a767, 0xbf0a_0fd5],
+            ),
         ] {
-            let result =
-                normalize_eft_direction(Vec3::new(direction[0], direction[1], direction[2]));
+            let result = normalize_eft_direction_rounded(Vec3::new(
+                direction[0],
+                direction[1],
+                direction[2],
+            ));
             assert_eq!(
                 [result.x.to_bits(), result.y.to_bits(), result.z.to_bits()],
                 expected

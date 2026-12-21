@@ -41,7 +41,7 @@ use crate::openpal4::{
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, apply_particle_gravitate, eft_color_bytes,
-        eft_length_from_squared, native_ftol_i32, next_effect_rand, normalize_eft_direction,
+        eft_length_from_squared, native_ftol_i32, next_effect_rand,
         normalize_eft_direction_rounded, particle_emitter_matrix, particle_ramp_color,
         particle_ramp_size, sample_particle_burst, sample_particle_position, sample_particle_ramp,
         sample_particle_rotation, sample_particle_scalar,
@@ -4847,12 +4847,7 @@ fn update_instance_tasks(
                                     obj_rt.camera.saved_rotation = Some(obj_rt.cur_rot);
                                     obj_rt.camera.locked = Some(false);
                                 }
-                                // The facing adapter treats the absolute path point as a direction.
-                                let forward = normalize_eft_direction(vec3_from(facing));
-                                let right =
-                                    normalize_eft_direction(Vec3::cross(&Vec3::UP, &forward));
-                                let up = normalize_eft_direction(Vec3::cross(&forward, &right));
-                                obj_rt.cur_rot = camera_frame_euler(right, up, forward);
+                                obj_rt.cur_rot = camera_track_facing_rotation(vec3_from(facing));
                             }
                         }
                     } else {
@@ -5280,6 +5275,14 @@ fn camera_euler_from_look_at(eye: Vec3, target: Vec3, roll: f32) -> Vec3 {
     let (sin, cos) = roll.to_radians().sin_cos();
     let right = Vec3::add(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up));
     let up = Vec3::cross(&forward, &right);
+    camera_frame_euler(right, up, forward)
+}
+
+fn camera_track_facing_rotation(point: Vec3) -> Vec3 {
+    // The facing adapter treats the absolute path point as a direction.
+    let forward = normalize_eft_direction_rounded(point);
+    let right = normalize_eft_direction_rounded(Vec3::cross(&Vec3::UP, &forward));
+    let up = normalize_eft_direction_rounded(Vec3::cross(&forward, &right));
     camera_frame_euler(right, up, forward)
 }
 
@@ -9104,6 +9107,18 @@ mod tests {
                     assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn eft_camera_track_autoface_uses_runtime_precision_for_its_basis() {
+        let [x, y, z] = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
+        let rotation = camera_track_facing_rotation(Vec3::new(x, y, z));
+        for (actual, expected) in [rotation.x, rotation.y, rotation.z]
+            .into_iter()
+            .zip([0x42f9_3ba2, 0x4192_73b6, 0x4334_0000].map(f32::from_bits))
+        {
+            assert!((actual - expected).abs() < 0.0002, "{actual} != {expected}");
         }
     }
 
