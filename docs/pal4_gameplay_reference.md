@@ -13953,10 +13953,24 @@ blocks without changing camera traversal or any distance key. The native
 the final queue; the tied `hd2` pair kept its order. A stable sort using
 the current enqueue order would miss that swap, and a fixed reversal of
 all ties would incorrectly swap `hd2` as well. This establishes that
-another Clump's resync can change a stationary Clump's draw order. It
-does not identify the mode overrides, other deferred entries, or dirty
-root history in a live field or battle frame. Yaobow's tie order is
-unchanged.
+another Clump's resync can change a stationary Clump's draw order.
+Separating the two models by 800 units on either side of Q01's root
+split supplied a second control: changing only traversal mode swapped
+the two submission blocks and reversed the tied `hd` pair, with all
+33 keys unchanged and no dirty roots added. Thus camera traversal and
+tie reinsertion can independently affect the final permutation.
+Neither fixture captures the other deferred entries or dirty-root
+history in a live field or battle frame. Yaobow's tie order is unchanged.
+
+The three game-side load sites (`0x004449e5`, `0x00518755`,
+`0x0053e3eb`) call the same BSP wrapper loader `0x0065f9b0`.
+It calls `0x00661430` → `0x006b7b50` and stores the returned world
+pointer unchanged at wrapper `+0x10`. Its subsequent OR at `0x006600a5`
+sets world flags at `+0x08`, not the render traversal mode at `+0x0c`.
+The camera reads the latter at `0x006b4975` for each visibility walk.
+These paths are identical in both dumps; they establish where the
+streamed mode 2 enters the wrapper, not whether all later field or
+battle code leaves it intact.
 
 The plane-sector struct holds a byte-offset axis (`0`, `4`, or `8`),
 a split value, child type flags, and optional per-child thresholds.
