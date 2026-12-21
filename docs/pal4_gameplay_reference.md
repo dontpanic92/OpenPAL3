@@ -9826,6 +9826,41 @@ RGB. The fade rate comes from the alpha captured at stop, but each tick
 subtracts it from the current byte alpha. This verifies the source tail
 separately, not its membership in a stock moving-launcher scan.
 
+A manager-level replay in both retail dumps starts from a seeded
+`H_168`-shaped root with two source Strips and one Rump-owned clone.
+Smooth stop (`0x00639b60`) invalidates the caller's handle, erases the
+live entry, destroys the clone and removes it from the Strip list, then
+inserts the detached root with a 0.8-second countdown. The frame adapters
+verify that the restored matrix is the one captured before detachment.
+Native detached expiry (`0x006312a0`) runs before native class traversal
+(`0x00631350`). At 250 ms both outgoing Strips still update on the
+fourth pass, which crosses zero; both are unregistered before the fifth
+pass. The unrelated Strip and a seeded replacement remain in order.
+The fixture runs the native trees, destructors, list erase and Strip
+updates, with initial list insertion, allocation/free, singleton and
+frame/resource callbacks supplied by the harness.
+
+A scan-aligned bridge at 100 ms feeds the authored task-22 translation
+publications into the GOB replay, rather than injecting a displacement.
+Both retail dumps release on scan 21 from the moved launcher pose:
+M17/1 approximately `(294.383, 18.967, 4533.511)` and M17/3
+`(855.100, 196.900, -207.754)`. A fixture leader placed at the first
+moved projectile pose takes the same 100-to-94 HP hit on scan 22.
+On scan 25 the trail detaches from the pre-final-write projectile
+position. Its source Strips update on scans 25 through 32 and are gone
+before the Strip pass on scan 33. At this cadence the authored launcher
+cleanup/rebuilt reset occur on scans 74/75 and 84/85 respectively; the
+detached tail has already expired in this joined replay.
+
+These are separate fixture states joined by scan, position, handle
+liveness and the trail-stop event, not shared live scene state. In
+particular, the warning starts from a seeded countdown, the projectile
+and class lists start from decoded/seeded state, and the harness does
+not run scene-trigger admission, sibling jobs with the shared CRT,
+moving-leader contact, or live warning/trail registration and frame
+ownership through repeated re-arm. The tail result supports the
+existing port ordering; it does not justify opening either gate.
+
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
   enabled (`lava*`, `gravitation*`, `burning*`, `patch*`, `cookie*_2`).
