@@ -14192,6 +14192,22 @@ ordering difference for every camera. Yaobow already checks both the
 atomic sphere and a visible tied leaf; this probe does not establish
 retail view or mixed-scene parity.
 
+`Q09.csb::func2001` prepares `MC001` and runs shot `001` first. The
+shipped shot is instant and target-relative, so its header fixes the
+pose without the previous eye. Replaying the original axis rotations
+and applying that header gave an eye near `(2036.94, 698.88, -1311.96)`.
+Using that pose with the same fixture projection, both dumps visited
+48 leaves, found 352 distinct tied atomics, and queued 51. Three GOB
+placements contributed all 16 atomics and the fourth contributed only
+three. Sequential same-value invalidations of the four admitted GOB
+roots (zero-based placement indices 34, 35, 55, 56 among the 60) never
+changed the 51 distance keys. The write to placement 55 did change both
+enqueue and final draw order. Thus an authored view orientation can
+expose the same order dependency without admitting the full world.
+This reconstructs the shot pose independently of the live cutscene;
+the fixture still does not establish which effects are active at that
+cut, the live projection, or intervening frame writes.
+
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
 `T06`, leaves `EFFECT` empty, and sets `TARGET_EF=H_TM06.2` and
