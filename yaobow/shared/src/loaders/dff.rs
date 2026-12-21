@@ -315,7 +315,7 @@ enum DffHooks {
 }
 
 impl DffHooks {
-    fn uses_eft_static_bin_mesh(self) -> bool {
+    fn uses_eft_bin_mesh(self) -> bool {
         match self {
             #[cfg(feature = "pal4")]
             Self::Pal4Effect => true,
@@ -829,7 +829,7 @@ fn load_clump(
             entity.clone(),
             component_factory,
             geometry,
-            !is_skinned && hooks.uses_eft_static_bin_mesh(),
+            hooks.uses_eft_bin_mesh(),
             hanim_bone.as_ref(),
             armature.clone(),
             vfs,
@@ -1110,7 +1110,7 @@ fn eft_strip_triangles(
     strips: &[fileformats::rwbs::extension::BinMesh],
     vertices: usize,
     materials: usize,
-    raw_triangle_count: usize,
+    static_triangle_count: Option<usize>,
 ) -> anyhow::Result<Vec<Triangle>> {
     fn unordered_vertices(triangle: &Triangle) -> [u16; 3] {
         let mut key = triangle.index;
@@ -1120,11 +1120,13 @@ fn eft_strip_triangles(
 
     let mut triangles = Vec::new();
     let mut seen = vec![false; materials];
-    let sort_lists = strips
-        .iter()
-        .map(|strip| strip.indices.len())
-        .sum::<usize>()
-        > raw_triangle_count.saturating_mul(3);
+    let sort_lists = static_triangle_count.is_some_and(|count| {
+        strips
+            .iter()
+            .map(|strip| strip.indices.len())
+            .sum::<usize>()
+            > count.saturating_mul(3)
+    });
     for strip in strips {
         let material = u16::try_from(strip.material)?;
         let seen = seen
@@ -1163,11 +1165,42 @@ fn eft_strip_triangles(
     Ok(triangles)
 }
 
+fn eft_bin_mesh_triangles(
+    geometry: &fileformats::rwbs::geometry::Geometry,
+    vertices: usize,
+) -> anyhow::Result<Option<Vec<Triangle>>> {
+    let Some(strips) = geometry
+        .extensions
+        .iter()
+        .find_map(|extension| match extension {
+            Extension::BinMeshPlugin(mesh) => mesh.triangle_strips(),
+            _ => None,
+        })
+    else {
+        return Ok(None);
+    };
+    let skinned = geometry
+        .extensions
+        .iter()
+        .any(|extension| matches!(extension, Extension::SkinPlugin(_)));
+    let triangles = eft_strip_triangles(
+        strips,
+        vertices,
+        geometry.materials.len(),
+        (!skinned).then_some(geometry.triangles.len()),
+    )?;
+    anyhow::ensure!(
+        !triangles.is_empty() || geometry.triangles.is_empty(),
+        "BinMesh has no drawable faces"
+    );
+    Ok(Some(triangles))
+}
+
 fn create_geometry(
     entity: ComRc<IEntity>,
     component_factory: &Rc<dyn ComponentFactory>,
     geometry: &fileformats::rwbs::geometry::Geometry,
-    use_eft_static_bin_mesh: bool,
+    use_eft_bin_mesh: bool,
     hanim_bone: Option<&HAnimBone>,
     armature: Option<ComRc<IArmatureComponent>>,
     vfs: &MiniFs,
@@ -1192,34 +1225,14 @@ fn create_geometry(
 
     let vertices = geometry.morph_targets[0].vertices.as_ref().unwrap();
     let normals = geometry.morph_targets[0].normals.as_ref();
-    let ordered_triangles = if use_eft_static_bin_mesh {
-        geometry
-            .extensions
-            .iter()
-            .find_map(|extension| match extension {
-                Extension::BinMeshPlugin(mesh) => mesh.triangle_strips(),
-                _ => None,
-            })
-            .and_then(|strips| {
-                match eft_strip_triangles(
-                    strips,
-                    vertices.len(),
-                    geometry.materials.len(),
-                    geometry.triangles.len(),
-                ) {
-                    Ok(triangles) if !triangles.is_empty() || geometry.triangles.is_empty() => {
-                        Some(triangles)
-                    }
-                    Ok(_) => {
-                        log::warn!("PAL4 EFT BinMesh has no drawable faces in {path:?}");
-                        None
-                    }
-                    Err(error) => {
-                        log::warn!("PAL4 EFT BinMesh rejected for {path:?}: {error:#}");
-                        None
-                    }
-                }
-            })
+    let ordered_triangles = if use_eft_bin_mesh {
+        match eft_bin_mesh_triangles(geometry, vertices.len()) {
+            Ok(triangles) => triangles,
+            Err(error) => {
+                log::warn!("PAL4 EFT BinMesh rejected for {path:?}: {error:#}");
+                None
+            }
+        }
     } else {
         None
     };
@@ -3702,7 +3715,7 @@ mod eft_bin_mesh_tests {
             indices: vec![5, 4, 3, 3, 3, 0, 1, 2],
         };
         let faces = |strip: &BinMesh| {
-            eft_strip_triangles(std::slice::from_ref(strip), 6, 2, 3)
+            eft_strip_triangles(std::slice::from_ref(strip), 6, 2, Some(3))
                 .unwrap()
                 .into_iter()
                 .map(|triangle| (triangle.material, triangle.index))
@@ -3725,7 +3738,24 @@ mod eft_bin_mesh_tests {
             material: 0,
             indices: vec![0, 1, 2, 2, 3, 3],
         };
-        assert!(eft_strip_triangles(&[strip], 3, 1, 1).is_err());
+        assert!(eft_strip_triangles(&[strip], 3, 1, Some(1)).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires original HY/hudie/hudie.dff; set PAL4_ASSET_ROOT"]
+    fn eft_bin_mesh_preserves_long_skinned_butterfly_strip() {
+        let path = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect/clump/HY/hudie/hudie.dff");
+        let clumps = read_dff(&std::fs::read(path).unwrap()).unwrap();
+        let geometry = &clumps[0].geometries[7];
+        let faces = eft_bin_mesh_triangles(geometry, geometry.vertices_count as usize)
+            .unwrap()
+            .unwrap();
+        assert_eq!(faces.len(), 80);
+        assert_eq!(
+            faces[..4].iter().map(|face| face.index).collect::<Vec<_>>(),
+            [[21, 17, 18], [17, 18, 12], [18, 12, 13], [19, 13, 18]]
+        );
     }
 }
 

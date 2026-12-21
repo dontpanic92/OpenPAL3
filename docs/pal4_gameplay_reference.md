@@ -14116,13 +14116,21 @@ None of those shipped converted lists had tied sort keys. The first
 lantern atomic (`HY/deng/deng`) retained the strip; once expanded,
 its first face is `(23, 7, 31)`, not the first raw face.
 
-Yaobow still submits Vulkan triangle lists: it expands static EFT
-strips, advances winding even across degenerate connectors, and
-applies the native vertex-set sort only on the converted-list path.
-Missing or unsupported strips retain raw order; invalid strips or
-ambiguous sort ties log a warning before falling back. This does not
-change skinned EFTs, ordinary DFF models, source vertex order, or the
-deferred queue between atomics.
+The skinned atomic node (`0x00797130`) passes the same geometry header
+to a separate index builder (`0x00798410`), which retains the streamed
+primitive type and only sorts if the input is already a triangle list.
+Both original dumps retained the complete strip for all ten shipped
+skinned geometries at index-buffer unlock. The last two butterfly
+geometries would both convert under the static rule; its last geometry
+has 330 strip indices and 80 drawable triangles, starting with
+`(21, 17, 18)` in the captured order.
+
+Yaobow still submits Vulkan triangle lists: it expands EFT strips,
+advances winding even across degenerate connectors, and applies the
+native vertex-set sort only on the static converted-list path. Missing
+or unsupported strips retain raw order; invalid strips or ambiguous
+sort ties log a warning before falling back. Ordinary DFF models,
+source vertex order and the deferred queue between atomics are unchanged.
 
 Three stock atomics have multiple vertex-bearing morph targets. Their
 geometry extension `0x105` is a RenderWare morph track: native reader
