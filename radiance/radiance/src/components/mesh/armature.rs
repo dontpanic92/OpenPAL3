@@ -42,17 +42,15 @@ pub struct ArmatureComponent {
     animation_length: RefCell<f32>,
     animation_looping: RefCell<bool>,
     renderware_actor_playback: Cell<bool>,
-    /// Remaining cycles for a finite non-looping clip (`>= 1`).
-    /// Decremented on each wrap until `1`, at which point the final
-    /// wrap either holds on the end keyframe (`animation_hold_end`)
-    /// or stops and resets to frame 0.
+    renderware_frame_clock: Cell<bool>,
+    /// Remaining cycles for a finite non-looping clip. The legacy clock
+    /// keeps `1` on completion; the RenderWare frame clock counts to zero.
     animation_repeat_count: RefCell<u32>,
     /// When set (and not looping), the clip plays through its finite
     /// repeat count and then *holds* on its final keyframe instead of
-    /// stopping and snapping back to the start. Used by PAL4 ACTION
-    /// props with a finite `play-times` and `holding-end == 1`, and by
-    /// `giObjectDoAction(..., -1, ...)`. Default `false` preserves the
-    /// actor one-shot behaviour (stop + reset).
+    /// stopping and snapping back to the start. Used by fallback ACTION
+    /// playback and `giObjectDoAction(..., -1, ...)`. Default `false`
+    /// preserves the actor one-shot behaviour (stop + reset).
     animation_hold_end: RefCell<bool>,
     /// When set, the armature's `bones` are ordinary scene-graph *frame*
     /// entities (each carrying an [`HAnimBoneComponent`]) rather than a
@@ -94,6 +92,7 @@ impl ArmatureComponent {
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
             renderware_actor_playback: Cell::new(false),
+            renderware_frame_clock: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
@@ -121,6 +120,7 @@ impl ArmatureComponent {
             animation_length: RefCell::new(0.),
             animation_looping: RefCell::new(false),
             renderware_actor_playback: Cell::new(false),
+            renderware_frame_clock: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
@@ -154,6 +154,7 @@ impl ArmatureComponent {
 
 impl IArmatureComponentImpl for ArmatureComponent {
     fn clear_animation(&self) {
+        self.set_renderware_frame_clock(false);
         self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::NoAnimation);
         for b in &self.bones {
@@ -185,12 +186,16 @@ impl IArmatureComponentImpl for ArmatureComponent {
         self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::Stopped);
         self.reset_animation_state();
+        if self.renderware_frame_clock.get() {
+            self.sample_renderware_frames(0.);
+        }
     }
 }
 
 impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `set_animation`.
     pub fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
+        self.set_renderware_frame_clock(false);
         self.start_pose_blend.take();
         if keyframes.len() != self.bones.len() {
             log::debug!(
@@ -332,6 +337,47 @@ impl ArmatureComponent {
         }
     }
 
+    /// Start a rigid type-1 ACTION clip on the authoritative clip clock.
+    pub fn play_renderware_action(
+        &self,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        duration: f32,
+        play_times: i32,
+    ) {
+        debug_assert!(self.frame_driven && duration.is_finite() && duration > 0.);
+        self.set_animation(keyframes, Vec::new());
+        self.animation_length.replace(duration);
+        self.set_looping(play_times <= 0);
+        self.set_repeat_count(play_times.max(1) as u32);
+        self.set_hold_end(false);
+        self.set_renderware_frame_clock(true);
+        self.sample_renderware_frames(0.);
+    }
+
+    fn set_renderware_frame_clock(&self, enabled: bool) {
+        if self.renderware_frame_clock.replace(enabled) != enabled {
+            for bone in &self.bones {
+                bone.get_component(IHAnimBoneComponent::uuid())
+                    .unwrap()
+                    .query_interface::<IHAnimBoneComponent>()
+                    .unwrap()
+                    .inner::<HAnimBoneComponent>()
+                    .set_renderware_frame_clock(enabled);
+            }
+        }
+    }
+
+    fn sample_renderware_frames(&self, time: f32) {
+        for bone in &self.bones {
+            bone.get_component(IHAnimBoneComponent::uuid())
+                .unwrap()
+                .query_interface::<IHAnimBoneComponent>()
+                .unwrap()
+                .inner::<HAnimBoneComponent>()
+                .sample_at(time);
+        }
+    }
+
     pub fn set_frame_mirrors(&self, mirrors: Vec<(ComRc<IEntity>, ComRc<IEntity>)>) {
         self.frame_mirrors.replace(mirrors);
     }
@@ -443,7 +489,7 @@ impl ArmatureComponent {
         true
     }
 
-    pub(crate) fn is_frame_driven(&self) -> bool {
+    pub fn is_frame_driven(&self) -> bool {
         self.frame_driven
     }
 
@@ -475,6 +521,25 @@ impl ArmatureComponent {
             }
             let new_tick = *self.animation_tick.borrow() + delta_sec;
             let length = *self.animation_length.borrow();
+            if self.renderware_frame_clock.get() {
+                let time = if new_tick >= length {
+                    if !self.animation_looping() {
+                        let remaining = self.animation_repeat_count().saturating_sub(1);
+                        self.animation_repeat_count.replace(remaining);
+                        if remaining == 0 {
+                            self.pause();
+                        }
+                    }
+                    // The native model has already rewound before the GOB
+                    // wrapper decides whether to seek explicitly or just pause.
+                    0.
+                } else {
+                    new_tick
+                };
+                self.animation_tick.replace(time);
+                self.sample_renderware_frames(time);
+                return None;
+            }
             if self.renderware_actor_playback.get()
                 && !self.frame_driven
                 && *self.animation_looping.borrow()

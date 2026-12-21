@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crosscom::ComRc;
 
@@ -13,6 +13,7 @@ pub struct HAnimBoneComponent {
     entity: ComRc<IEntity>,
     id: u32,
     props: RefCell<HAnimBoneProps>,
+    armature_clock: Cell<bool>,
 }
 
 ComObject_HAnimBoneComponent!(super::HAnimBoneComponent);
@@ -217,6 +218,17 @@ impl HAnimBoneComponent {
         self.props.borrow_mut().renderware_type_one = true;
     }
 
+    pub(super) fn set_renderware_frame_clock(&self, enabled: bool) {
+        self.armature_clock.set(enabled);
+        self.props.borrow_mut().renderware_type_one = enabled;
+    }
+
+    pub(super) fn sample_at(&self, time: f32) {
+        let mut props = self.props.borrow_mut();
+        props.last_time = time;
+        props.update(self.entity.clone(), 0.);
+    }
+
     pub(super) fn start_pose(&self) -> Option<AnimKeyFrame> {
         sample_pose(&self.props.borrow().frames, 0.)
     }
@@ -233,6 +245,7 @@ impl HAnimBoneComponent {
         Self {
             entity,
             id,
+            armature_clock: Cell::new(false),
             props: RefCell::new(HAnimBoneProps {
                 bond_pose: Mat44::new_identity(),
                 local_rotation_offset: None,
@@ -328,7 +341,7 @@ impl IComponentImpl for HAnimBoneComponent {
     fn on_unloading(&self) {}
 
     fn on_updating(&self, delta_sec: f32) {
-        if self.props.borrow().frames.is_empty() {
+        if self.armature_clock.get() || self.props.borrow().frames.is_empty() {
             return;
         }
 

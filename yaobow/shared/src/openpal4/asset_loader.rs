@@ -833,6 +833,19 @@ impl AssetLoader {
         Ok(load_anm(&self.vfs, &path)?)
     }
 
+    pub(crate) fn load_object_action(
+        &self,
+        folder: &str,
+        act_name: &str,
+    ) -> anyhow::Result<fileformats::rwbs::anm::AnmAction> {
+        let path = format!("/{}{}.anm", folder, act_name).replace("\\", "/");
+        let bytes = self.vfs.read_to_end(&path)?;
+        read_anm(&bytes)?
+            .into_iter()
+            .next()
+            .with_context(|| format!("no animation in {path}"))
+    }
+
     pub fn load_anm(
         &self,
         actor_name: &str,

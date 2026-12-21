@@ -7321,10 +7321,24 @@ and wait semantics across all three PAL4 animation lifecycles:
   keyframe; `play_times == 0` (or `< -1`) loops indefinitely. `sync != 0`
   yields until completion for finite and `-1` clips.
 - **GOB `ACTION` props (`0x0059a090` / `0x00599d50`):** `action-play-times`
-  defaults to `0`, and any `<= 0` loops indefinitely. A positive count plays
-  `play_times` cycles and then either holds on the final keyframe
-  (`action-holding-end != 0`) or snaps back to `t = 0.0` and pauses
-  (`action-holding-end == 0`).
+  defaults to `0`, and any `<= 0` loops indefinitely. The ordinary ACTION
+  model setup enables rewind (`0x00599eb0`); the inner model tick evaluates
+  the endpoint and rewinds at `elapsed + dt >= duration` before returning
+  completion. With no fallback action, the GOB wrapper decrements a positive
+  count once per wrap and pauses at zero remaining. `action-holding-end`
+  skips the wrapper's explicit seek to zero, but does not prevent the model
+  from having already rewound on this path. This differs from the direct
+  restore-time seek in `0x0059a2a0` and from scripted object actions.
+
+  An instruction probe in both local originals used the packed `OT03/OT03.anm`
+  for `M01/1`'s `title01` (authored count `-1`, holding `0`). It verified
+  the type-1 local transforms and the same zero-time pose on exact and
+  overshooting wraps. With the fixture count overridden to `2`, either
+  holding value paused at zero after two wraps. The probe substitutes the
+  base-object update, hierarchy lookup and world publication; it is not a
+  live D3D frame. Yaobow now gives rigid type-1 default ACTION clips a single
+  armature-driven clock using the ANM header duration. Scripted and other
+  prop playback paths keep their existing clocks.
 
 `ArmatureComponent` now tracks `animation_repeat_count` (`set_repeat_count`),
 and frame-driven armatures cleanly snap to `t = 0.0` and clear their bone
