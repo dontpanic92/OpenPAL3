@@ -204,6 +204,8 @@ pub struct BattleSimulation {
     /// Active story plot value (`script_globals[0]`, matching native `[0x90af48]`),
     /// used by `cbRole::equipWeapon` (`0x539beb`) for Yun Tianhe's `120300` sword split.
     pub story_plot: i32,
+    /// Snapshot of each party role's equipped weapon instance, including reserves.
+    pub(super) weapon_infusions: [Option<i32>; PLAYER_COUNT],
     pub rng: CombatRng,
     timed_actions: bool,
     pending_cast: Option<CastImpact>,
@@ -494,6 +496,11 @@ impl BattleSimulation {
             active_dialogue: None,
             last_commands: HashMap::new(),
             story_plot: state.script_globals().first().copied().unwrap_or(0) as i32,
+            weapon_infusions: std::array::from_fn(|role_slot| {
+                state
+                    .equipped_forged_instance(role_slot, 0)
+                    .and_then(|instance| instance.magic_prescription)
+            }),
             rng,
             timed_actions: false,
             pending_cast: None,
@@ -629,6 +636,7 @@ impl BattleSimulation {
             active_dialogue: None,
             last_commands: HashMap::new(),
             story_plot: 0,
+            weapon_infusions: [None; PLAYER_COUNT],
             rng,
             timed_actions: false,
             pending_cast: None,

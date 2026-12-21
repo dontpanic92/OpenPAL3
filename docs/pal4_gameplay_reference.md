@@ -15237,14 +15237,38 @@ HEFs through `PRA_EF2`, `PRA_EF3`, and `PRA_EF4`. Every reference resolves
 to a local particle HEF. Across the shipped rows, each populated column
 corresponds to that row's supported sword, dual-sword, or zither family,
 respectively. The only unreferenced particle stems in this inventory
-are `ZLQ-18`, `ZLQ-20`, `ZLS-18`, and `ZLS-20`. The owned `WL05` weapon
-has a `hook_effectShape` geometry with 20 vertices. Both original builds
-call the model-hook manager from the two equipped-weapon slots
-(`0x529ce9`, `0x529d1f`) in addition to the field-object adapter.
-The current battle equipment path reads only base `Equip` effect names;
-it does not yet wire the equipped instance's infusion prescription to a
-weapon particle HEF. The field playback fixture does not cover that
-ownership path.
+are `ZLQ-18`, `ZLQ-20`, `ZLS-18`, and `ZLS-20`. Do not infer the
+family from the HEF filename.
+
+The original AddMagic settlement (`0x5913f5..0x5914b1`) switches on the
+equipped instance's type (`+0x94`): sword, dual swords, and zither copy
+`Prescription +0x34/+0x44/+0x54` respectively to the string at
+`Equip +0xf8`. Non-weapons skip the copy. The prescribed name replaces `EA_EF2`,
+not `EA_EF1`. Combat setup passes the installed infusion string
+(`Equip +0xfc`) to each applicable hand owner (`0x539800`). Tianhe and
+Mengli use the left hand, Ziying the right, and Lingsha sets up both
+independently. The hand wrappers (`0x52aab0`, `0x52aa60`) copy the
+base and infused names into separate fields; `0x529c90` registers
+the base HEF (`0x529ce9`) followed by the infusion HEF (`0x529d1f`),
+with the same hand clump passed to both. Executed probes in both
+local dumps matched the three prescription sources, the non-weapon
+skip, and the four hand routes.
+
+The owner stops both handles on hide (`0x52a011`, `0x52a01c`) or model
+teardown (`0x529f72`, `0x529f7d`). A subsequent show rebuilds them
+(`0x529ffb`); redundant show does not. Alternate action models run the
+same equipment setup (`0x539356..0x539367`). Combat now resolves the
+prescription from the equipped item instance at battle entry, including
+reserves, and starts one particle registration per applicable live
+weapon model. Hook metadata is extracted before render-only exclusion
+of untextured helper geometry. Retired emitters freeze their last
+frame and age existing particles without emitting. A stock fixture
+forges actual weapons, checks the independent dual `WL05` emitters,
+zither and sword routes, a coexisting `DG` trail, hide/re-show,
+alternate-model recovery, and a reserve sword with the same base
+equipment ID but a different infusion. This does not establish
+inventory preview or overworld infusion propagation, nor live
+original rendering parity.
 
 ### Immediate field script EFT playback
 

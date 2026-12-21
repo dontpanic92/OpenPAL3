@@ -173,7 +173,7 @@ pub fn create_entity_from_dff_model<P: AsRef<Path>>(
         visible,
         config,
         &chunks,
-        false,
+        DffHooks::None,
     ))
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn create_pal4_object_entity_from_dff_chunks(
         true,
         config,
         chunks,
-        true,
+        DffHooks::Pal4,
     )
 }
 
@@ -236,7 +236,7 @@ pub fn create_entity_from_dff_chunks_ref(
         visible,
         config,
         chunks,
-        false,
+        DffHooks::None,
     )
 }
 
@@ -257,8 +257,38 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
         true,
         config,
         chunks,
-        true,
+        DffHooks::Pal4,
     )
+}
+
+#[cfg(feature = "pal4")]
+pub(crate) fn create_pal4_weapon_entity_from_dff_chunks(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+) -> ComRc<IEntity> {
+    create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        true,
+        config,
+        chunks,
+        DffHooks::Pal4Weapon,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DffHooks {
+    None,
+    #[cfg(feature = "pal4")]
+    Pal4,
+    #[cfg(feature = "pal4")]
+    Pal4Weapon,
 }
 
 fn create_dff_entity(
@@ -269,10 +299,10 @@ fn create_dff_entity(
     visible: bool,
     config: &DffLoaderConfig,
     chunks: &[Clump],
-    pal4_hooks: bool,
+    hooks: DffHooks,
 ) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
-    if pal4_hooks {
+    if hooks != DffHooks::None {
         entity.add_tag(PAL4_EFT_HOOK_MODEL_TAG);
     }
     for (clump_index, chunk) in chunks.iter().enumerate() {
@@ -284,7 +314,7 @@ fn create_dff_entity(
             path,
             config,
             clump_index,
-            pal4_hooks,
+            hooks,
         );
     }
 
@@ -348,7 +378,7 @@ fn load_clump(
     path: &Path,
     config: &DffLoaderConfig,
     clump_index: usize,
-    pal4_hooks: bool,
+    hooks: DffHooks,
 ) {
     let mut root_bone = None;
     let mut root_bone_frame_idx: Option<usize> = None;
@@ -554,7 +584,7 @@ fn load_clump(
         .unwrap_or_else(|| parent.clone());
 
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
-        if pal4_hooks
+        if hooks != DffHooks::None
             && let Some(geometry) = chunk.geometries.get(atomic.geometry as usize)
             && let Some((frame, _)) = entities.get(atomic.frame as usize)
         {
@@ -643,7 +673,23 @@ fn load_clump(
                 .0
                 .add_tag(&format!("{DFF_ATOMIC_TAG}{clump_index}:{atomic_index}"));
         }
-        if check_frame_name(frame) || hidden_mount {
+        #[cfg(not(feature = "pal4"))]
+        let hidden_hook = false;
+        #[cfg(feature = "pal4")]
+        let hidden_hook = hooks == DffHooks::Pal4Weapon
+            && frame
+                .name()
+                .is_some_and(|name| name.to_ascii_lowercase().starts_with("hook_"))
+            && chunk
+                .geometries
+                .get(atomic.geometry as usize)
+                .is_some_and(|geometry| {
+                    geometry
+                        .materials
+                        .iter()
+                        .all(|material| material.texture.is_none())
+                });
+        if check_frame_name(frame) || hidden_mount || hidden_hook {
             continue;
         }
 

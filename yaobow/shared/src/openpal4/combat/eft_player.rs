@@ -1160,7 +1160,7 @@ fn sample_weapon_trail(
     history.append_if_moved(endpoints, life);
 }
 
-struct FieldHefParticle {
+struct HefParticle {
     tag: Option<String>,
     attachment: Option<(ComRc<IEntity>, HefVertexSource)>,
     bias: [f32; 3],
@@ -1172,7 +1172,18 @@ struct FieldHefParticle {
     scene: ComRc<IScene>,
 }
 
-impl FieldHefParticle {
+struct WeaponHefParticle {
+    owner: ComRc<IEntity>,
+    weapon: ComRc<IEntity>,
+    hook: ComRc<IEntity>,
+    tag: String,
+    spec: EftParticle,
+    bias: [f32; 3],
+    revision: Option<Rc<Cell<u64>>>,
+    started_revision: Option<u64>,
+}
+
+impl HefParticle {
     fn refresh_frame(&mut self) {
         let Some((hook, _)) = &self.attachment else {
             return;
@@ -1225,7 +1236,8 @@ pub struct EftCombatPlayer {
     pub(super) live_amf_stop_tags: HashSet<String>,
     active_trails: Vec<ActiveWeaponTrail>,
     retired_weapon_trails: Vec<RetiredWeaponTrail>,
-    field_hef_particles: Vec<FieldHefParticle>,
+    hef_particles: Vec<HefParticle>,
+    weapon_hef_particles: Vec<WeaponHefParticle>,
     task_random_seed: u32,
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
     bias_random: Option<Rc<crate::openpal4::random::EftBiasRandom>>,
@@ -1257,7 +1269,8 @@ impl Default for EftCombatPlayer {
             live_amf_stop_tags: HashSet::new(),
             active_trails: Vec::new(),
             retired_weapon_trails: Vec::new(),
-            field_hef_particles: Vec::new(),
+            hef_particles: Vec::new(),
+            weapon_hef_particles: Vec::new(),
             task_random_seed: 1,
             shared_random: None,
             bias_random: None,
@@ -1771,7 +1784,68 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(in crate::openpal4) fn attach_field_hef_particle(
+    pub(super) fn bind_weapon_hef_particle(
+        &mut self,
+        owner: &ComRc<IEntity>,
+        weapon: &ComRc<IEntity>,
+        hook: ComRc<IEntity>,
+        spec: EftParticle,
+        bias: [f32; 3],
+        revision: Option<Rc<Cell<u64>>>,
+    ) {
+        self.weapon_hef_particles.push(WeaponHefParticle {
+            owner: owner.clone(),
+            weapon: weapon.clone(),
+            hook,
+            tag: format!("weapon-hef:{:p}", weapon.ptr_value()),
+            spec,
+            bias,
+            revision,
+            started_revision: None,
+        });
+    }
+
+    pub(super) fn sync_weapon_hef_particles(
+        &mut self,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) {
+        let mut weapons = std::mem::take(&mut self.weapon_hef_particles);
+        for binding in &mut weapons {
+            let revision = (binding.owner.visible() && binding.weapon.visible()).then(|| {
+                binding
+                    .revision
+                    .as_ref()
+                    .map_or(0, |revision| revision.get())
+            });
+            if revision == binding.started_revision {
+                continue;
+            }
+            if binding.started_revision.is_some() {
+                self.retire_hef_particles(&binding.tag);
+            }
+            binding.started_revision = revision;
+            if revision.is_some()
+                && !self.attach_hef_particle(
+                    binding.tag.clone(),
+                    &binding.weapon,
+                    binding.hook.clone(),
+                    binding.spec.clone(),
+                    binding.bias,
+                    scene,
+                    loader,
+                )
+            {
+                log::warn!(
+                    "Could not register PAL4 infusion HEF on {:?}",
+                    binding.weapon.name()
+                );
+            }
+        }
+        self.weapon_hef_particles = weapons;
+    }
+
+    pub(in crate::openpal4) fn attach_hef_particle(
         &mut self,
         tag: String,
         model: &ComRc<IEntity>,
@@ -1818,7 +1892,7 @@ impl EftCombatPlayer {
             rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, 0));
         }
         scene.add_entity(entity.clone());
-        let mut particle = FieldHefParticle {
+        let mut particle = HefParticle {
             tag: Some(tag),
             attachment: Some((hook, source)),
             bias,
@@ -1839,22 +1913,12 @@ impl EftCombatPlayer {
             }
         }
         self.shared_random = Some(random);
-        self.field_hef_particles.push(particle);
+        self.hef_particles.push(particle);
         true
     }
 
     pub(in crate::openpal4) fn retire_field_hef(&mut self, tag: &str, owner: &ComRc<IEntity>) {
-        for particle in &mut self.field_hef_particles {
-            if particle.tag.as_deref() == Some(tag) {
-                particle.refresh_frame();
-                particle.tag = None;
-                particle.attachment = None;
-                particle.pool.clear();
-                if let Some(entity) = &particle.runtime.quad_entity {
-                    retire_hef_draw(entity);
-                }
-            }
-        }
+        self.retire_hef_particles(tag);
         for trail in &mut self.active_trails {
             if std::ptr::eq(&*trail.owner, &**owner)
                 && let Some(field) = &mut trail.field
@@ -1866,7 +1930,30 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(super) fn detach_weapon_trails(&mut self, owner: &ComRc<IEntity>) {
+    fn retire_hef_particles(&mut self, tag: &str) {
+        for particle in &mut self.hef_particles {
+            if particle.tag.as_deref() == Some(tag) {
+                particle.refresh_frame();
+                particle.tag = None;
+                particle.attachment = None;
+                particle.pool.clear();
+                if let Some(entity) = &particle.runtime.quad_entity {
+                    retire_hef_draw(entity);
+                }
+            }
+        }
+    }
+
+    pub(super) fn detach_weapon_hefs(&mut self, owner: &ComRc<IEntity>) {
+        let mut weapons = std::mem::take(&mut self.weapon_hef_particles);
+        weapons.retain(|binding| {
+            if binding.owner.ptr_value() != owner.ptr_value() {
+                return true;
+            }
+            self.retire_hef_particles(&binding.tag);
+            false
+        });
+        self.weapon_hef_particles = weapons;
         let mut i = 0;
         while i < self.active_trails.len() {
             let trail = &self.active_trails[i];
@@ -1976,10 +2063,11 @@ impl EftCombatPlayer {
     }
 
     pub(in crate::openpal4) fn release_group(&mut self) {
+        self.weapon_hef_particles.clear();
         for tail in self.retired_weapon_trails.drain(..) {
             tail.remove();
         }
-        for particle in self.field_hef_particles.drain(..) {
+        for particle in self.hef_particles.drain(..) {
             particle.remove();
         }
         for trail in self.active_trails.drain(..) {
@@ -3321,14 +3409,14 @@ impl EftCombatPlayer {
         {
             let mut seed = shared_random.as_ref().map(|rng| rng.state());
             let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
-            for particle in &mut self.field_hef_particles {
+            for particle in &mut self.hef_particles {
                 if particle.attachment.is_some() {
                     particle.refresh_pool();
                     particle.step(f64::from(dt), seed);
                 }
             }
         }
-        self.field_hef_particles.retain_mut(|particle| {
+        self.hef_particles.retain_mut(|particle| {
             if particle.attachment.is_none() {
                 // Retirement never emits and therefore does not touch the CRT stream.
                 particle.step(f64::from(dt), &mut self.task_random_seed);
@@ -8269,7 +8357,7 @@ mod tests {
                 is_point,
                 ..Default::default()
             };
-            assert!(player.attach_field_hef_particle(
+            assert!(player.attach_hef_particle(
                 "hef".into(),
                 &model,
                 hook.clone(),
@@ -8278,12 +8366,12 @@ mod tests {
                 &scene,
                 &loader,
             ));
-            let runtime = &player.field_hef_particles[0].runtime;
+            let runtime = &player.hef_particles[0].runtime;
             assert_eq!(runtime.emit_accum, 0.0);
             assert_eq!(runtime.particle_emission.next_gap(), 0.0);
             assert_eq!(random.script_integer(0, 32768), 41);
             player.update(0.0);
-            let effect = &player.field_hef_particles[0];
+            let effect = &player.hef_particles[0];
             let pos = effect.runtime.particles[0].pos;
             assert_eq!([pos.x, pos.y, pos.z], [11.0, 22.0, 33.0]);
             let mut expected = 1;

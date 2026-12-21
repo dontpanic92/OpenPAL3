@@ -303,6 +303,8 @@ pub struct GameplayCatalog {
     pub missions: Vec<MissionDefinition>,
     pub stories: Vec<StoryDefinition>,
     pub prescriptions: BTreeMap<i32, PrescriptionDefinition>,
+    /// AddMagic's `PRA_EF2`, `PRA_EF3`, and `PRA_EF4`, in weapon-family order.
+    pub prescription_weapon_hefs: BTreeMap<i32, [String; 3]>,
     pub tutorials: BTreeMap<i32, String>,
     pub help_categories: Vec<HelpCategory>,
     pub help_tips: Vec<HelpTipDefinition>,
@@ -319,6 +321,20 @@ impl GameplayCatalog {
         self.scene_foot_visuals
             .get(&(scene.to_ascii_uppercase(), section.to_ascii_uppercase()))
             .copied()
+    }
+
+    pub(crate) fn infusion_weapon_hef(
+        &self,
+        prescription: i32,
+        kind: EquipmentType,
+    ) -> Option<&str> {
+        let family = match kind {
+            EquipmentType::Sword => 0,
+            EquipmentType::DualSwords => 1,
+            EquipmentType::Zither => 2,
+            _ => return None,
+        };
+        Some(&self.prescription_weapon_hefs.get(&prescription)?[family])
     }
 
     pub fn player_magics_for_element(&self, element: usize) -> Vec<&MagicDefinition> {
@@ -912,6 +928,16 @@ impl GameplayCatalog {
                 ],
                 bonus_stats,
             };
+            if prescription.kind == 2 {
+                self.prescription_weapon_hefs.insert(
+                    id,
+                    [
+                        row.text("PRA_EF2")?,
+                        row.text("PRA_EF3")?,
+                        row.text("PRA_EF4")?,
+                    ],
+                );
+            }
             ensure!(
                 self.prescriptions.insert(id, prescription).is_none(),
                 "duplicate prescription {id}"

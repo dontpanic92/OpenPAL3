@@ -2111,7 +2111,7 @@ impl Pal4Scene {
             let mut effects = self.field_effects.borrow_mut();
             let effects = effects
                 .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
-            if effects.player.borrow_mut().attach_field_hef_particle(
+            if effects.player.borrow_mut().attach_hef_particle(
                 tag.to_owned(),
                 owner,
                 hook,

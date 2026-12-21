@@ -8,6 +8,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use anyhow::Context;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::{pal4::amf::AmdFile, rwbs::read_dff};
@@ -42,7 +43,7 @@ use crate::{
         Pal4TextureResolver, TextureResolver,
         dff::{
             DffLoaderConfig, PAL4_EFT_HOOK_MODEL_TAG, PAL4_EFT_HOOK_TAG,
-            create_entity_from_dff_chunks,
+            create_entity_from_dff_chunks, create_pal4_weapon_entity_from_dff_chunks,
         },
     },
     openpal4::{
@@ -629,11 +630,13 @@ struct WeaponEffect {
 
 struct CombatWeaponAssets {
     kind: EquipmentType,
+    role_slot: Option<usize>,
     model: String,
     lhand: String,
     rhand: String,
     texture: String,
     trails: [Option<String>; 2],
+    infusion_hef: Option<String>,
 }
 
 impl CombatWeaponAssets {
@@ -649,19 +652,49 @@ impl CombatWeaponAssets {
             loader,
             model,
             self.kind,
+            self.role_slot,
             &self.model,
             &self.lhand,
             &self.rhand,
             &self.texture,
         );
+        let revision = anim.map(|ctrl| {
+            ctrl.inner::<Pal4ActorAnimationController>()
+                .weapon_visibility_revision()
+        });
         if self.trails.iter().any(Option::is_some) {
             let pairs = weapon_blade_pairs(&weapons);
-            let revision = anim.map(|ctrl| {
-                ctrl.inner::<Pal4ActorAnimationController>()
-                    .weapon_visibility_revision()
-            });
             for hef in self.trails.iter().flatten() {
                 player.attach_weapon_trails(hef, model, &pairs, revision.clone(), scene, loader);
+            }
+        }
+        if let Some(name) = self.infusion_hef.as_deref().filter(|name| !name.is_empty()) {
+            let particle = (|| {
+                let bytes = loader
+                    .read_model_hook_effect(name)
+                    .context("missing script")??;
+                let file = fileformats::pal4::eft::EftFile::read(&bytes)?;
+                file.decode_model_hook_particle()
+                    .context("not a particle HEF")
+            })();
+            match particle {
+                Ok((spec, bias)) => {
+                    for weapon in &weapons {
+                        if let Some(hook) = find_hef_particle_hook(weapon) {
+                            player.bind_weapon_hef_particle(
+                                model,
+                                weapon,
+                                hook,
+                                spec.clone(),
+                                bias,
+                                revision.clone(),
+                            );
+                        } else {
+                            log::debug!("No PAL4 infusion HEF hook on {:?}", weapon.name());
+                        }
+                    }
+                }
+                Err(err) => log::warn!("Could not load PAL4 infusion HEF {name:?}: {err:#}"),
             }
         }
         if let Some(ctrl) = anim {
@@ -1303,8 +1336,14 @@ impl CombatPresentation {
                             });
                         }
                     }
+                    let infusion_hef = c
+                        .role_slot
+                        .and_then(|slot| sim.weapon_infusions.get(slot).copied().flatten())
+                        .and_then(|rx| sim.gameplay.infusion_weapon_hef(rx, equip.kind))
+                        .map(str::to_owned);
                     weapon_assets = Some(CombatWeaponAssets {
                         kind: equip.kind,
+                        role_slot: c.role_slot,
                         model: equip.model.clone(),
                         lhand: sim
                             .gameplay
@@ -1321,8 +1360,13 @@ impl CombatPresentation {
                         texture: equip.texture.clone(),
                         trails: [
                             sim.gameplay.equipment_trail_ef1.get(&weapon_id).cloned(),
-                            sim.gameplay.equipment_trail_ef2.get(&weapon_id).cloned(),
+                            if infusion_hef.is_none() {
+                                sim.gameplay.equipment_trail_ef2.get(&weapon_id).cloned()
+                            } else {
+                                None
+                            },
                         ],
+                        infusion_hef,
                     });
                 }
             } else if let Some(role_slot) = c.role_slot {
@@ -1336,11 +1380,13 @@ impl CombatPresentation {
                     }
                     weapon_assets = Some(CombatWeaponAssets {
                         kind,
+                        role_slot: Some(role_slot),
                         model: default_model.into(),
                         lhand: String::new(),
                         rhand: String::new(),
                         texture: default_tex.into(),
                         trails: [None, None],
+                        infusion_hef: None,
                     });
                 }
             }
@@ -2885,6 +2931,8 @@ impl CombatPresentation {
         }
         self.prune_boss_aura_owners();
         self.update_weapon_effects();
+        self.eft_player
+            .sync_weapon_hef_particles(&self.scene, &self.loader);
 
         let current_view = {
             let mut camera = self.scene.camera_mut();
@@ -4698,9 +4746,9 @@ impl CombatPresentation {
             if !keep {
                 actor.active_model().0.set_visible(false);
                 actor.entity.set_visible(false);
-                self.eft_player.detach_weapon_trails(&actor.entity);
+                self.eft_player.detach_weapon_hefs(&actor.entity);
                 if let Some((_, model, _)) = &actor.alt_model {
-                    self.eft_player.detach_weapon_trails(model);
+                    self.eft_player.detach_weapon_hefs(model);
                 }
                 if let Some(effect) = &actor.weapon_effect_eft {
                     self.eft_player.stop_tag(effect.tag);
@@ -5019,7 +5067,7 @@ impl CombatPresentation {
                 if !reuse {
                     if let Some((_, old_ent, _)) = actor.alt_model.take() {
                         old_ent.set_visible(false);
-                        self.eft_player.detach_weapon_trails(&old_ent);
+                        self.eft_player.detach_weapon_hefs(&old_ent);
                     }
                     let alt_ent_name = format!("combat_alt_{}_{}", id, alt_name);
                     if let Ok(alt_ent) = self.loader.load_actor(&alt_ent_name, &alt_name, None) {
@@ -5675,12 +5723,13 @@ fn weapon_model_for_hook<'a>(
     }
 }
 
-/// (`hook_LHWeapon` for Swords on 101/102/106/107, `hook_RHWeapon` for Zither/Konghou on 105,
-/// and both `hook_LHWeapon` + `hook_RHWeapon` for DualSwords on 103/104).
+/// Native `cbRole::equipWeapon` uses the left hook for the zither and
+/// registers the dual-sword models on the left and right hooks independently.
 fn attach_weapon_to_actor(
     loader: &AssetLoader,
     actor: &ComRc<IEntity>,
     weapon_kind: EquipmentType,
+    role_slot: Option<usize>,
     model: &str,
     lhand_model: &str,
     rhand_model: &str,
@@ -5690,9 +5739,9 @@ fn attach_weapon_to_actor(
     if model.is_empty() && lhand_model.is_empty() && rhand_model.is_empty() {
         return attached_entities;
     }
-    let hooks: &[&str] = match weapon_kind {
-        EquipmentType::DualSwords => &["hook_LHWeapon", "hook_RHWeapon"],
-        EquipmentType::Zither => &["hook_RHWeapon"],
+    let hooks: &[&str] = match (weapon_kind, role_slot) {
+        (EquipmentType::Zither, _) | (EquipmentType::Sword, Some(0)) => &["hook_LHWeapon"],
+        (EquipmentType::Sword, Some(3)) => &["hook_RHWeapon"],
         _ => &["hook_LHWeapon", "hook_RHWeapon"],
     };
     for &hook_name in hooks {
@@ -5836,26 +5885,6 @@ fn load_weapon_entity(
     }
     let bytes = vfs.read_to_end(&path).ok()?;
     let mut chunks = read_dff(&bytes).ok()?;
-    for chunk in &mut chunks {
-        chunk.atomics.retain(|atomic| {
-            let helper = chunk
-                .frames
-                .get(atomic.frame as usize)
-                .and_then(|frame| frame.name())
-                .is_some_and(|name| name.to_ascii_lowercase().starts_with("hook_"));
-            let untextured =
-                chunk
-                    .geometries
-                    .get(atomic.geometry as usize)
-                    .is_some_and(|geometry| {
-                        geometry
-                            .materials
-                            .iter()
-                            .all(|material| material.texture.is_none())
-                    });
-            !(helper && untextured)
-        });
-    }
     if !texture.is_empty() {
         let key = format!("pal4-combat-wp:{path}#{texture}");
         for chunk in &mut chunks {
@@ -5871,14 +5900,13 @@ fn load_weapon_entity(
     let factory = loader.component_factory();
     let resolver = WeaponTextureResolver;
     let config = DffLoaderConfig::new(&resolver);
-    Some(create_entity_from_dff_chunks(
+    Some(create_pal4_weapon_entity_from_dff_chunks(
         &factory,
         vfs,
         Path::new(&path),
         format!("combat-weapon-{model}-{hook_name}"),
-        true,
         &config,
-        chunks,
+        &chunks,
     ))
 }
 
@@ -6560,6 +6588,211 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    #[cfg(not(vita))]
+    fn original_equipped_infusions_follow_weapon_hands_and_reserve_promotion() {
+        use super::super::{
+            eft_player::{HEF_ACTIVE_PASS, HEF_RETIRED_PASS},
+            state::{BattleConfig, BattlePhase, CombatCommand},
+        };
+        use crate::openpal4::{
+            gameplay::GameplayCatalog, states::persistent_state::Pal4PersistentState,
+        };
+        use radiance::comdef::IAnimationEventObserver;
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let vfs = packfs::init_virtual_fs(&data, None);
+        let gameplay = Rc::new(GameplayCatalog::load(&vfs).unwrap());
+        let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
+        let loader = original_combat_effect_loader(&data);
+        let mut state = Pal4PersistentState::new("infusion-fixture".into());
+        let rx_id = 8162;
+        state.grant_smith_system(true, true, true, true);
+        state.add_prescription(rx_id);
+        state.add_prescription(8051);
+        state.add_money(100_000);
+        for (role, weapon) in [3505, 3530, 3544, 3505].into_iter().enumerate() {
+            state.player_mut(role).in_team = true;
+            state.set_player_level(role, 30, &gameplay).unwrap();
+            state.add_equipment(weapon, 1);
+            state.equip_from_inventory(role, weapon, &gameplay).unwrap();
+            // Same base sword as Tianhe, but a different equipped instance.
+            let recipe = if role == 3 { 8051 } else { rx_id };
+            for &(id, count) in &gameplay.prescriptions[&recipe].materials {
+                if id > 0 && count > 0 {
+                    state.add_property(id, count, &gameplay).unwrap();
+                }
+            }
+            assert!(state.apply_smith_to_equipped(
+                role,
+                0,
+                recipe,
+                &gameplay,
+                &loader.crt_random()
+            ));
+        }
+        let mut sim = BattleSimulation::from_party_and_monsters(
+            gameplay,
+            catalog.clone(),
+            &state,
+            &[*catalog.monsters.keys().next().unwrap()],
+            BattleConfig {
+                camera: Some("missing_test_intro".into()),
+                ground_camera: Some("missing_test_ground".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.scene.load();
+
+        fn infusion(pres: &CombatPresentation, id: CombatantId) -> Option<&str> {
+            pres.actors[&id]
+                .weapon_assets
+                .as_ref()
+                .unwrap()
+                .infusion_hef
+                .as_deref()
+        }
+        assert_eq!(infusion(&pres, 0), Some("ZL-29"));
+        assert_eq!(infusion(&pres, 1), Some("ZLS-29"));
+        assert_eq!(infusion(&pres, 2), Some("ZLQ-29"));
+        assert!(!pres.actors.contains_key(&3));
+
+        let in_pass = |entity: &ComRc<IEntity>, pass| {
+            entity.name().starts_with("eft-quads-")
+                && entity
+                    .get_rendering_component()
+                    .and_then(|rendering| rendering.transparent_order(0))
+                    .is_some_and(|(draw_pass, _)| draw_pass == pass)
+        };
+        let roots = |scene: &ComRc<IScene>, pass| {
+            scene
+                .root_entities()
+                .into_iter()
+                .filter(|entity| in_pass(entity, pass))
+                .collect::<Vec<_>>()
+        };
+        let step = |pres: &mut CombatPresentation, dt| {
+            pres.eft_player
+                .sync_weapon_hef_particles(&pres.scene, &pres.loader);
+            pres.eft_player.update(dt);
+        };
+        let base_trails = roots(&pres.scene, HEF_ACTIVE_PASS);
+        assert!(!base_trails.is_empty());
+        step(&mut pres, 0.1);
+        let started = roots(&pres.scene, HEF_ACTIVE_PASS)
+            .into_iter()
+            .filter(|root| {
+                !base_trails
+                    .iter()
+                    .any(|base| base.ptr_value() == root.ptr_value())
+            })
+            .collect::<Vec<_>>();
+        let hands = (0..3)
+            .map(|id| {
+                let model = &pres.actors[&id].entity;
+                ["hook_LHWeapon", "hook_RHWeapon"].map(|name| {
+                    find_named_child(model, name).map(|hand| {
+                        hand.children()
+                            .into_iter()
+                            .filter(|weapon| weapon.name().starts_with("combat-weapon-"))
+                            .map(|weapon| {
+                                (weapon.name(), find_hef_particle_hook(&weapon).is_some())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            started.len(),
+            4,
+            "one sword, two separate dual-sword handles, one zither: {hands:?}"
+        );
+        assert!(started.iter().all(|effect| effect.visible()));
+
+        let events = pres.actors[&1]
+            .anim
+            .as_ref()
+            .unwrap()
+            .query_interface::<IAnimationEventObserver>()
+            .unwrap();
+        events.on_animation_event("wphide");
+        step(&mut pres, 0.0);
+        assert!(in_pass(&started[0], HEF_ACTIVE_PASS));
+        assert!(
+            started[1..3]
+                .iter()
+                .all(|effect| in_pass(effect, HEF_RETIRED_PASS))
+        );
+        assert!(in_pass(&started[3], HEF_ACTIVE_PASS));
+        events.on_animation_event("wpshow");
+        step(&mut pres, 0.1);
+        events.on_animation_event("wpshow");
+        step(&mut pres, 0.0);
+        assert_eq!(
+            roots(&pres.scene, HEF_ACTIVE_PASS).len(),
+            base_trails.len() + 4
+        );
+
+        let visible_active = |scene: &ComRc<IScene>| {
+            roots(scene, HEF_ACTIVE_PASS)
+                .into_iter()
+                .filter(|entity| entity.visible())
+                .collect::<Vec<_>>()
+        };
+        let sword_replacement = |pres: &mut CombatPresentation, clip, mode| {
+            let before = visible_active(&pres.scene);
+            pres.play_actor_clip(0, clip, mode);
+            step(pres, 0.0);
+            let new = visible_active(&pres.scene)
+                .into_iter()
+                .filter(|root| !before.iter().any(|old| old.ptr_value() == root.ptr_value()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                new.len(),
+                1,
+                "{clip}: the replacement model starts a new sword emitter"
+            );
+            new.into_iter().next().unwrap()
+        };
+        let alt_sword = sword_replacement(&mut pres, "T01", Pal4ActorAnimationConfig::PauseOnHold);
+        assert!(in_pass(&started[0], HEF_RETIRED_PASS));
+        let base_sword = sword_replacement(&mut pres, "Z01", Pal4ActorAnimationConfig::Looping);
+        assert!(in_pass(&alt_sword, HEF_RETIRED_PASS));
+
+        sim.phase = BattlePhase::AwaitingPlayerCommand(1);
+        let swap = sim
+            .submit_command(
+                1,
+                CombatCommand::Swap {
+                    reserve_role_slot: 3,
+                    out_actor: Some(0),
+                },
+            )
+            .unwrap();
+        pres.on_events(&swap, &sim, &catalog);
+        assert_eq!(infusion(&pres, 3), Some("ZL-01"));
+        let promoted_hand = find_named_child(&pres.actors[&3].entity, "hook_RHWeapon").unwrap();
+        assert!(promoted_hand.children().iter().any(|weapon| {
+            weapon.name().starts_with("combat-weapon-WTC")
+                && find_hef_particle_hook(weapon).is_some()
+        }));
+        step(&mut pres, 0.1);
+        assert!(in_pass(&base_sword, HEF_RETIRED_PASS));
+        assert_eq!(
+            visible_active(&pres.scene).len(),
+            4,
+            "two blades, one zither, and one promoted sword"
+        );
+        step(&mut pres, 30.0);
+        assert!(roots(&pres.scene, HEF_RETIRED_PASS).is_empty());
+        pres.eft_player.release_group();
+        assert!(roots(&pres.scene, HEF_ACTIVE_PASS).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_equipped_weapon_trails_follow_published_blade_sockets() {
         use crate::openpal4::{gameplay::GameplayCatalog, object_blend::tests::eft_fixture_loader};
         use radiance::comdef::IAnimationEventObserver;
@@ -6601,6 +6834,7 @@ mod tests {
                 &loader,
                 &actor,
                 equip.kind,
+                None,
                 &equip.model,
                 &hand(&gameplay.equipment_lhand_models),
                 &hand(&gameplay.equipment_rhand_models),
@@ -6723,7 +6957,7 @@ mod tests {
         assert_eq!(new_orders.len(), 2, "new motion forms a fresh ribbon");
         assert!(new_orders[0] > last_original_order);
         assert_eq!(new_orders[1], (new_orders[0].0, new_orders[0].1 + 1));
-        player.detach_weapon_trails(&actor);
+        player.detach_weapon_hefs(&actor);
         player.update(0.0);
         assert!(
             new_orders
