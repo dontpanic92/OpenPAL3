@@ -81,7 +81,7 @@ impl HockShopLevels {
             };
             pools[category].push(item.id);
         }
-        let mut selected = Vec::new();
+        let mut quotas = [0; 3];
         for _ in 0..level.prop_num {
             let draw = rng.r#gen::<f32>();
             let mut category = 0;
@@ -90,13 +90,16 @@ impl HockShopLevels {
                 cumulative += weight;
                 if draw < cumulative { category = index; break; }
             }
-            let available = |index: usize| pools[index].iter().any(|id| !selected.contains(id));
-            if !available(category) {
-                let Some(index) = (0..3).find(|&index| weights[index] > 0. && available(index)) else { break; };
-                category = index;
+            quotas[category] += 1;
+        }
+        let mut selected = Vec::new();
+        for (mut eligible, quota) in pools.into_iter().zip(quotas) {
+            for _ in 0..quota {
+                if eligible.is_empty() { break; }
+                let id = eligible[rng.gen_range(0..eligible.len())];
+                selected.push(id);
+                eligible.retain(|&candidate| candidate != id);
             }
-            let eligible = pools[category].iter().copied().filter(|id| !selected.contains(id)).collect::<Vec<_>>();
-            selected.push(eligible[rng.gen_range(0..eligible.len())]);
         }
         selected
     }
@@ -239,6 +242,23 @@ mod tests {
     }
 
     #[test]
+    fn hockshop_buy_does_not_backfill_a_category_shortage() {
+        let levels = HockShopLevels::parse(
+            "HL_D\nBuy $1&\nPropNum $4&\nANY\nRESUME $0.75&\nATTACK $0.25&\n&\n#",
+        );
+        let make = |id, category| ItemDefinition { id, category, price: 100, ..Default::default() };
+        let items = [make(5001, 1), make(6201, 2), make(6202, 2), make(6203, 3)];
+        let items = items.iter().collect::<Vec<_>>();
+        let bag = InventoryState::default();
+        // The four draws are 0, 0.25, 0.5, 0.75: three supply slots and one equipment slot.
+        let mut rng = rand::rngs::mock::StepRng::new(0, 1 << 30);
+        assert_eq!(levels.buy_items(1, 3, &items, &bag, &mut rng), [5001, 6201]);
+
+        let mut rng = rand::rngs::mock::StepRng::new(0, 1 << 30);
+        assert_eq!(levels.buy_items(1, 3, &items[1..], &bag, &mut rng), [6201]);
+    }
+
+    #[test]
     fn hockshop_buy_requires_positive_prices_for_supplies_and_equipment_but_not_curios() {
         let levels = HockShopLevels::parse(
             "HL_D\nBuy $1&\nPropNum $3&\n\
@@ -282,7 +302,8 @@ mod tests {
         }
         stock.ensure_grade(1, |_| panic!("existing stock should not be regenerated"));
         assert!(stock.get(2).unwrap().contains(&6002));
-        assert_eq!(generate(&bag, 3), [6414, 6005]);
+        assert_eq!(generate(&bag, 3), [6414]);
+        assert_eq!(generate(&bag, 2), [6005]);
     }
 
     #[test]
