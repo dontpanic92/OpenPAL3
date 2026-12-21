@@ -9773,6 +9773,30 @@ checks that the released projectile uses the new pose. The native run
 injects the pose write and retirement rather than composing task-22
 launcher motion with the native EFT clock.
 
+A separate warning-clock replay replaces the injected retirement with
+the native task scheduler (`0x005ec0b0`), root poll (`0x00630e50`), and
+handle-tree lookup and erase (`0x006392e0`, `0x00632070`). It decodes
+the stock `H_167` graph: Show, first Color and Scale start together;
+the second Color waits for the first Color's completion. Both Color
+legs expect 0.8 seconds and have rollback off. The task group resets
+one EFT tick before the one-shot tree entry is erased. Both retail
+dumps reset/erase on EFT ticks 11/12 at 250 ms, 19/20 at 100 ms and
+51/52 at a 30 Hz step, counting the registration frame's EFT pass
+as tick 1. The handle still resolves after reset.
+
+At 100 ms the clock drives the fixed-pose GOB replay in both authored
+blocks, with GOB before EFT. The launcher still polls live on scan 20,
+sees it gone on scan 21, and starts the trail on scan 21. The first
+moved projectile pose hits on scan 22 (100 to 94 HP). The warning
+runner uses native task clocks and the real list erase in a separate
+emulated manager, substituting Strip task callbacks and resource
+publication; the GOB runner bridges its handle bit. The runs do not
+reconstruct the authored launcher countdown from scene initialization,
+shared CRT outcomes across controller siblings and EFT, the live root
+registration/parent frame of a moving launcher, native trail class
+registration, or the combined return/cleanup/re-arm loop. They do
+not establish a controller admission change.
+
 A separate native motion replay injects a touch on the authored `ctrlr`
 in each block, runs its task-17 list in name-ordered object scans, and
 runs `cookie01_1`'s native reset, task-22 translation, rollback and
@@ -9790,6 +9814,17 @@ translation from clump rotation publication. It does not run the
 launcher warning countdown, real `H_167` retirement, and projectile
 activation/contact in the same scan loop as rollback. Both `ctrlr`
 controllers remain gated.
+
+The trail has a separate stop boundary. In both retail dumps a bounded
+two-Strip probe ran root detach (`0x00629b60`) and the native Strip
+stop/update virtuals (`0x00617d00`, `0x00618c80`). With task-owned clones
+omitted and geometry publication substituted, detach removed the task
+group and returned the standard Strip lifetime of 0.8 seconds (virtual
+`0x00605df0`). Starting the source strips at alpha 100 and 50, quarter-
+second object ticks produced 68/34, 36/18, 4/2, then 0/0 without changing
+RGB. The fade rate comes from the alpha captured at stop, but each tick
+subtracts it from the current byte alpha. This verifies the source tail
+separately, not its membership in a stock moving-launcher scan.
 
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
