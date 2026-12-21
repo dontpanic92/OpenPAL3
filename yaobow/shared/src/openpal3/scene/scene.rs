@@ -4814,11 +4814,11 @@ impl ScnScene {
         }
         let player_rc = RoleController::get_role_controller(player.clone())?;
         let player_ctrl = player_rc.inner::<RoleController>();
+        let player_layer = player_ctrl.nav_layer();
+        let check_clearance = self.asset_mgr.game() == crate::GameType::PAL3A;
         let player_pos = player.transform().borrow().position();
         let player_logical_height = player_ctrl.script_logical_height().unwrap_or_else(|| {
-            self.nav
-                .role_ground_height(player_ctrl.nav_layer(), &player_pos)
-                + 1.0
+            self.nav.role_ground_height(player_layer, &player_pos) + 1.0
         });
         let player_actor = ContactActor {
             position: [player_pos.x, player_pos.y, player_pos.z],
@@ -4879,6 +4879,17 @@ impl ScnScene {
                 blocking_counts,
             };
             if let Some(approach) = owner_state.approach(contact) {
+                // PAL3A 0x415169 tests the monster's X/Z in the leader's layer.
+                // Use live byte-4 clearance alone, not occupancy or floor overrides.
+                if check_clearance
+                    && !self
+                        .nav
+                        .role_cell(player_layer, &enemy_pos)
+                        .and_then(|(x, z)| self.nav.script_path_cell(player_layer, x, z, None))
+                        .is_some_and(|cell| cell.walkable)
+                {
+                    continue;
+                }
                 let owner = EncounterRoleOwner::new(enemy_rc);
                 return Some(WorldEncounterTrigger {
                     source_ordinal,

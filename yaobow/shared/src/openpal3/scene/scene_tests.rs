@@ -1780,10 +1780,67 @@ fn full_role_state_captures_and_restores_28_byte_fields_and_skips_mode_3() {
 }
 
 #[test]
+fn pal3a_world_encounter_checks_monster_cell_on_leader_layer() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (mut scene, actors) = field_encounter_fixture(game);
+        let nav = Rc::get_mut(&mut scene.nav).unwrap();
+        nav.nav_file.maps[0].map[0][1].distance_to_border = 0xff01;
+        nav.reset_script_clearances();
+        let (monster, monster_controller) = &actors[1];
+        let (player, player_controller) = &actors[2];
+        let set_position = |entity: &ComRc<IEntity>, x| {
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 0., 6.));
+        };
+        set_position(&actors[0].0, 500.);
+        set_position(player, 6.);
+        set_position(monster, 12.);
+        monster_controller.inner::<RoleController>().set_nav_layer(1);
+        let admitted = || scene.poll_world_encounter(player, 1, 0).is_some();
+        let pal3 = game == crate::GameType::PAL3;
+        assert_eq!(admitted(), pal3, "byte 4 is 1 despite a nonzero byte 5");
+
+        set_position(monster, 11.97);
+        assert!(admitted(), "the native stride is 12, not the NAV extent");
+        set_position(monster, 12.);
+        scene.nav.set_script_group_passable(255, true);
+        assert!(admitted(), "a live clearance of 2 admits contact");
+        scene.nav.set_script_group_passable(255, false);
+        assert_eq!(admitted(), pal3, "the current clearance is now zero");
+
+        monster_controller.inner::<RoleController>().set_nav_layer(0);
+        player_controller.inner::<RoleController>().set_nav_layer(1);
+        assert!(admitted(), "use the leader's layer, not the monster's");
+
+        set_position(player, 0.);
+        set_position(monster, -11.99);
+        assert!(admitted(), "truncate a negative fractional cell toward zero");
+        set_position(monster, -12.);
+        assert_eq!(admitted(), pal3, "the monster cell is now out of bounds");
+    }
+}
+
+fn field_encounter_fixture(
+    game: crate::GameType,
+) -> (ScnScene, Vec<(ComRc<IEntity>, ComRc<IRoleController>)>) {
+    let (mut scene, actors) = fixture(game);
+    scene.nav = Rc::new(player_navigation_fixture(
+        (0., 0.),
+        (0, 0, 0, 0),
+        (0, 0, 0, 0),
+        0.,
+        0,
+    ));
+    (scene, actors)
+}
+
+#[test]
 fn world_encounter_poll_detects_contact_respects_blockers_and_retires_owner() {
     use crate::openpal3::combat::encounters::EncounterApproach;
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
-        let (scene, instances) = fixture(game);
+        let (scene, instances) = field_encounter_fixture(game);
         // instances[0] is source ordinal 1 (monster b1 == 2),
         // instances[1] is source ordinal 2 (monster b1 == 2),
         // instances[2] is source ordinal 3 (NPC b1 == 1).
@@ -1846,7 +1903,7 @@ fn world_encounter_poll_detects_contact_respects_blockers_and_retires_owner() {
 fn world_encounter_poll_uses_live_script_logical_height_for_vertical_gate() {
     use crate::openpal3::scene::ScriptMotionPose;
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
-        let (scene, instances) = fixture(game);
+        let (scene, instances) = field_encounter_fixture(game);
         let (other_monster, _) = &instances[0];
         let (monster, monster_rc) = &instances[1];
         let (player, player_rc) = &instances[2];
@@ -1920,7 +1977,7 @@ fn world_encounter_poll_uses_live_script_logical_height_for_vertical_gate() {
 fn encounter_approach_follows_look_at_forward_for_enemies_behind() {
     use crate::openpal3::combat::encounters::EncounterApproach;
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
-        let (scene, instances) = fixture(game);
+        let (scene, instances) = field_encounter_fixture(game);
         let (monster, _) = &instances[0];
         let (other_monster, _) = &instances[1];
         let (player, _) = &instances[2];
@@ -2012,7 +2069,7 @@ fn repel_flees_away_from_player_and_returns_home_past_sight_threshold() {
 #[test]
 fn world_encounter_poll_blocks_when_player_plays_native_action_c04() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
-        let (scene, instances) = fixture(game);
+        let (scene, instances) = field_encounter_fixture(game);
         let (other_monster, _) = &instances[0];
         let (monster, _) = &instances[1];
         let (player, player_rc) = &instances[2];
