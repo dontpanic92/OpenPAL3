@@ -6993,6 +6993,20 @@ Native evidence from the original executable:
   zero it clears the owner, but still does not run ordinary movement
   that frame (`0x00424594`–`0x004245b1`). Both retaining and releasing
   the owner clear the outer movement result at `+0x10`.
+  A separate replay in both retail dumps ran the real cursor-cache
+  branch and retained climb update. Any one of `+0x50/+0x54/+0x58`
+  consumes the special route before climb. At `0x004255fc`, the cache
+  clears if `input+0x21d4` is zero and `input+0x21d0` is nonzero,
+  or if `+0x21d4` is nonzero, `+0x18c4` is zero and `+0x18c0`
+  is nonzero. Even on that clearing tick the cursor returns one
+  without installing a persistent owner. The earlier inhibit
+  (`input+0x18b4 > 0` and a nonzero low nibble at `+0x18a8`) bypasses
+  the cache without clearing it. With an already-armed, unpublished
+  climb, that bypass ran the real climb update, reset leap and movement,
+  and published the climb owner. On the next scan the existing owner
+  won before the cursor was queried. This seeds cache and climb state
+  and substitutes input acquisition, pose publication and sibling
+  resets; it does not establish fresh cursor picking or climb activation.
   Only a zero result from the initial special dispatcher reaches the
   ordinary movement virtual. This identifies retail ordering, not a
   port-equivalent result: the port polls scene interaction separately
