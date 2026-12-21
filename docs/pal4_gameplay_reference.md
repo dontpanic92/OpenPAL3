@@ -13867,11 +13867,24 @@ and seeking time zero. With `0x2000` set, the hierarchy matrix updater
 (`0x007937a0`) queues its root directly, and `0x1000` writes mapped
 bone local matrices. It also writes mapped world matrices under the
 combined flags. This path is separate from Revolute and the model UV
-update, and is skipped for hidden sources and afterimages. The
-instruction trace does not establish full-scene atomic dispatch or
-leaf tie order for the animated hierarchies. Yaobow still publishes
-visible Clump matrices every update; treating each publication as a
-native dirty event would manufacture tie reinsertions.
+update, and is skipped for hidden sources and afterimages.
+
+A one-leaf fixture in both originals used the three shipped frame
+trees, HAnim node flags and time-zero keyframes, substituting only the
+tie allocator and sector callback. Applying the same pose twice
+queued the streamed DFF root each time. Reading a bone's world matrix
+before the drain preserved the pose and did not dispatch any atomics.
+For `H_213`, all eight butterfly atomics attach to frame zero, outside
+the HAnim node list. The frame drain still synced them in reverse
+stream order (`7` through `0`), yielding stream order (`0` through `7`)
+in the leaf after head insertion. The crane's root atomic and OM03's
+atomic on the last mapped bone were also reinserted on each identical
+sample. Each drain allocated fresh ties without retaining the old
+entries. This does not establish inter-Clump order with stock level
+sectors, other dirty roots, or the complete deferred draw queue.
+Yaobow still publishes visible Clump matrices each update; treating
+each publication as a native dirty event would manufacture additional
+tie reinsertions.
 
 The camera's world sync first uses the frustum AABB against the split
 thresholds, then tests candidate leaves against the six planes. When both
