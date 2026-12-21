@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use fileformats::pal3::scene_names::SceneNames;
 use imgui::Ui;
 use radiance::radiance::UiManager;
 use radiance_scripting::{
@@ -11,8 +12,8 @@ use radiance_scripting::{
 use crate::{
     GameType,
     openpal3::{
-        G_STORY, asset_manager::AssetManager, loaders::sce_loader::SceFile,
-        states::persistent_state::PersistentState,
+        G_STORY, asset_manager::AssetManager, encampment::language_entry,
+        loaders::sce_loader::SceFile, states::persistent_state::PersistentState,
     },
 };
 
@@ -348,12 +349,127 @@ fn hit_element(
 pub(super) enum WorldMapChoice {
     Cancel,
     Destination(u32),
+    ConfirmationAnswered(Option<u32>),
+}
+
+// SceneName.txt section keys in the retail marker event table at 0x598c14.
+const PAL3_MARKER_SCENES: [&str; 38] = [
+    "Q07", "Q16", "Q02", "M01", "M22", "M18", "M04", "M05", "M03", "Q06", "Q13", "Q12", "M10",
+    "Q14", "M23", "M21", "M24", "M08", "M02", "Q09", "Q11", "M15", "Q04", "M06", "M09", "M20",
+    "Q10", "M16", "Q08", "M11", "M17", "Q05", "M19", "M25", "M26", "Q15", "Q01", "Q03",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerPrompt {
+    Confirm(i32),
+    Unavailable,
+}
+
+impl MarkerPrompt {
+    fn text(self, language: &str, name: &str) -> anyhow::Result<String> {
+        let (prefix, suffix) = match self {
+            Self::Confirm(_) => ("Lang354", "Lang355"),
+            Self::Unavailable => ("Lang381", "Lang382"),
+        };
+        let entry = |key| {
+            language_entry(language, key)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing PAL3 world-map {key}"))
+        };
+        Ok(format!("{}{name}{}", entry(prefix)?, entry(suffix)?))
+    }
+
+    fn load_text(
+        self,
+        id: i32,
+        names: &SceneNames,
+        vfs: &mini_fs::MiniFs,
+    ) -> anyhow::Result<String> {
+        let scene = PAL3_MARKER_SCENES[id as usize];
+        let name = names
+            .lookup(scene, "default")
+            .ok_or_else(|| anyhow::anyhow!("Missing PAL3 world-map name for {scene}"))?;
+        let language = vfs
+            .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+            .map_err(|error| anyhow::anyhow!("Cannot read PAL3 AssisLang.lang: {error}"))?;
+        self.text(&language, name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerAnswer {
+    Yes,
+    No,
+    Acknowledge,
+}
+
+struct MarkerDialog {
+    prompt: MarkerPrompt,
+    text: String,
+    opened_at: f64,
+}
+
+impl MarkerDialog {
+    fn accepts_input(&self, now: f64) -> bool {
+        now > self.opened_at + 0.6
+    }
+
+    fn draw(&self, ui: &Ui) -> Option<MarkerAnswer> {
+        use imgui::{Key, MouseButton};
+
+        let [w, h] = ui.io().display_size;
+        let ready = self.accepts_input(ui.time());
+        let key = |key| ui.is_key_pressed_no_repeat(key);
+        ui.window("##pal3-world-map-marker")
+            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
+            .position_pivot([0.5, 0.5])
+            .title_bar(false)
+            .movable(false)
+            .focused(true)
+            .always_auto_resize(true)
+            .save_settings(false)
+            .build(|| {
+                ui.text(&self.text);
+                match self.prompt {
+                    MarkerPrompt::Confirm(_) => {
+                        let _disabled = ui.begin_disabled(!ready);
+                        let yes = ui.button("是");
+                        ui.same_line();
+                        let no = ui.button("否");
+                        if ready && (yes || key(Key::Enter)) {
+                            Some(MarkerAnswer::Yes)
+                        } else if ready && (no || key(Key::Escape)) {
+                            Some(MarkerAnswer::No)
+                        } else {
+                            None
+                        }
+                    }
+                    MarkerPrompt::Unavailable => (ready
+                        && (ui.is_mouse_clicked(MouseButton::Left)
+                            || [
+                                Key::Enter,
+                                Key::Escape,
+                                Key::Space,
+                                Key::Tab,
+                                Key::UpArrow,
+                                Key::DownArrow,
+                                Key::LeftArrow,
+                                Key::RightArrow,
+                            ]
+                            .into_iter()
+                            .any(key)))
+                    .then_some(MarkerAnswer::Acknowledge),
+                }
+            })
+            .flatten()
+    }
 }
 
 pub(super) struct WorldMapState {
     pub(super) sce: Rc<SceFile>,
     destinations: Vec<Destination>,
     pending: Option<WorldMapChoice>,
+    marker_dialog: Option<MarkerDialog>,
     uploader: Option<SpriteUploader>,
     artwork: Option<ComRc<ISprite>>,
     element_sprites: Vec<(i32, ComRc<ISprite>)>,
@@ -391,6 +507,7 @@ impl WorldMapState {
             sce: Rc::new(sce),
             destinations,
             pending: None,
+            marker_dialog: None,
             uploader: None,
             artwork: None,
             element_sprites: Vec::new(),
@@ -525,9 +642,61 @@ impl WorldMapState {
         Some(choice)
     }
 
+    fn travel_proc(&self, id: i32, option: Option<i32>) -> Option<u32> {
+        if Access::from_option(option) != Access::Travel {
+            return None;
+        }
+        self.destinations
+            .iter()
+            .find(|destination| destination.id == id)
+            .map(|destination| destination.proc)
+    }
+
+    fn marker_prompt(&self, id: i32, option: Option<i32>) -> Option<MarkerPrompt> {
+        if self.game != GameType::PAL3 {
+            return None;
+        }
+        match Access::from_option(option) {
+            Access::ViewOnly => Some(MarkerPrompt::Unavailable),
+            Access::Travel if self.travel_proc(id, option).is_some() => {
+                Some(MarkerPrompt::Confirm(id))
+            }
+            _ => None,
+        }
+    }
+
+    fn answer_marker(
+        &mut self,
+        answer: MarkerAnswer,
+        now: f64,
+        option: &impl Fn(i32) -> Option<i32>,
+    ) -> Option<WorldMapChoice> {
+        let dialog = self.marker_dialog.as_ref()?;
+        if !dialog.accepts_input(now) {
+            return None;
+        }
+        let choice = match (dialog.prompt, answer) {
+            (MarkerPrompt::Confirm(id), MarkerAnswer::Yes) => {
+                let proc = self.travel_proc(id, option(id));
+                if proc.is_none() {
+                    log::warn!("PAL3 world-map marker {id} is no longer travelable");
+                }
+                Some(WorldMapChoice::ConfirmationAnswered(proc))
+            }
+            (MarkerPrompt::Confirm(_), MarkerAnswer::No) => {
+                Some(WorldMapChoice::ConfirmationAnswered(None))
+            }
+            (MarkerPrompt::Unavailable, MarkerAnswer::Acknowledge) => None,
+            _ => return None,
+        };
+        self.marker_dialog = None;
+        choice
+    }
+
     pub(super) fn advance(
         &mut self,
         ui: &Ui,
+        assets: &AssetManager,
         option: impl Fn(i32) -> Option<i32>,
     ) -> Option<WorldMapChoice> {
         if let Some(choice) = self.take_pending(&option) {
@@ -541,7 +710,8 @@ impl WorldMapState {
             ((size[0] - 360.).max(0.)) * 0.5
         };
         let y = ((size[1] - 420.).max(0.)) * 0.5;
-        if ui.is_mouse_clicked(imgui::MouseButton::Left)
+        if self.marker_dialog.is_none()
+            && ui.is_mouse_clicked(imgui::MouseButton::Left)
             && let Some(sprite) = &self.artwork
             && let Some(rect) = artwork_rect(size, [sprite.width() as f32, sprite.height() as f32])
         {
@@ -554,19 +724,33 @@ impl WorldMapState {
                     mouse,
                     |id| marker_visible(option(id)),
                 )
-                && Access::from_option(option(id)) == Access::Travel
-                && let Some(destination) = self
-                    .destinations
-                    .iter()
-                    .find(|destination| destination.id == id)
             {
-                return Some(WorldMapChoice::Destination(destination.proc));
+                let access = option(id);
+                if self.game == GameType::PAL3 {
+                    if let Some(prompt) = self.marker_prompt(id, access) {
+                        match prompt.load_text(id, &assets.scene_names(), assets.vfs()) {
+                            Ok(text) => {
+                                self.marker_dialog = Some(MarkerDialog {
+                                    prompt,
+                                    text,
+                                    opened_at: ui.time(),
+                                });
+                            }
+                            Err(error) => {
+                                log::warn!("Cannot show PAL3 world-map dialog: {error:#}")
+                            }
+                        }
+                    }
+                } else if let Some(proc) = self.travel_proc(id, access) {
+                    return Some(WorldMapChoice::Destination(proc));
+                }
             }
         }
         ui.window("大地图")
             .position([x, y], imgui::Condition::Always)
             .size([360., 420.], imgui::Condition::Always)
             .build(|| {
+                let _disabled = ui.begin_disabled(self.marker_dialog.is_some());
                 let mut available = false;
                 for destination in &self.destinations {
                     let access = Access::from_option(option(destination.id));
@@ -591,6 +775,11 @@ impl WorldMapState {
                     choice = Some(WorldMapChoice::Cancel);
                 }
             });
+        if let Some(dialog) = &self.marker_dialog {
+            return dialog
+                .draw(ui)
+                .and_then(|answer| self.answer_marker(answer, ui.time(), &option));
+        }
         choice
     }
 }
@@ -682,6 +871,150 @@ mod tests {
         assert_eq!(map.pending, Some(WorldMapChoice::Destination(100)));
         assert!(map.choose("cancel", |_| None).is_ok());
         assert_eq!(map.take_pending(&|_| None), Some(WorldMapChoice::Cancel));
+    }
+
+    #[test]
+    fn pal3_marker_confirmation_requires_yes_after_the_guard_and_rechecks_travel() {
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
+        assert_eq!(map.marker_prompt(0, None), None);
+        assert_eq!(map.marker_prompt(0, Some(0)), None);
+        assert_eq!(map.marker_prompt(1, Some(2)), None, "empty route");
+        let prompt = map.marker_prompt(0, Some(2)).unwrap();
+        let dialog = || MarkerDialog {
+            prompt,
+            text: String::new(),
+            opened_at: 4.0,
+        };
+        let enabled = |_| Some(2);
+        map.marker_dialog = Some(dialog());
+        assert_eq!(map.answer_marker(MarkerAnswer::Yes, 4.6, &enabled), None);
+        assert!(map.marker_dialog.is_some());
+        assert_eq!(
+            map.answer_marker(MarkerAnswer::No, 4.601, &enabled),
+            Some(WorldMapChoice::ConfirmationAnswered(None))
+        );
+        assert!(map.marker_dialog.is_none());
+
+        map.marker_dialog = Some(dialog());
+        assert_eq!(
+            map.answer_marker(MarkerAnswer::Yes, 4.601, &|_| Some(1)),
+            Some(WorldMapChoice::ConfirmationAnswered(None))
+        );
+        map.marker_dialog = Some(dialog());
+        assert_eq!(
+            map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
+            Some(WorldMapChoice::ConfirmationAnswered(Some(100)))
+        );
+        assert_eq!(map.answer_marker(MarkerAnswer::Yes, 5.0, &enabled), None);
+    }
+
+    #[test]
+    fn pal3_view_only_marker_is_a_silent_notice_and_pal3a_has_no_marker_dialog() {
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
+        let view_only = |_| Some(1);
+        let prompt = map.marker_prompt(0, view_only(0)).unwrap();
+        assert_eq!(prompt, MarkerPrompt::Unavailable);
+        map.marker_dialog = Some(MarkerDialog {
+            prompt,
+            text: String::new(),
+            opened_at: 0.0,
+        });
+        assert_eq!(
+            map.answer_marker(MarkerAnswer::Acknowledge, 0.6, &view_only),
+            None
+        );
+        assert!(map.marker_dialog.is_some());
+        assert_eq!(
+            map.answer_marker(MarkerAnswer::Acknowledge, 0.601, &view_only),
+            None
+        );
+        assert!(map.marker_dialog.is_none());
+        let mut pal3a = WorldMapState::new(file(), GameType::PAL3A);
+        assert_eq!(pal3a.marker_prompt(0, Some(1)), None);
+        assert_eq!(pal3a.marker_prompt(0, Some(2)), None);
+        assert_eq!(pal3a.travel_proc(0, Some(2)), Some(100));
+        assert!(pal3a.choose("100", |_| Some(2)).is_ok());
+        assert_eq!(
+            pal3a.take_pending(&|_| Some(2)),
+            Some(WorldMapChoice::Destination(100))
+        );
+    }
+
+    #[test]
+    fn marker_dialog_keyboard_and_mouse_inputs_follow_the_native_styles() {
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.io_mut().display_size = [800., 600.];
+        imgui.fonts().build_rgba32_texture();
+        let mut frame = |prompt, key, button, expected| {
+            let io = imgui.io_mut();
+            io.add_mouse_pos_event([10., 10.]);
+            for candidate in [imgui::Key::Enter, imgui::Key::Escape, imgui::Key::Space] {
+                io.add_key_event(candidate, key == Some(candidate));
+            }
+            for candidate in [imgui::MouseButton::Left, imgui::MouseButton::Right] {
+                io.add_mouse_button_event(candidate, button == Some(candidate));
+            }
+            let answer = MarkerDialog {
+                prompt,
+                text: "Marker".into(),
+                opened_at: -1.0,
+            }
+            .draw(imgui.frame());
+            imgui.render();
+            assert_eq!(answer, expected);
+        };
+        let confirm = MarkerPrompt::Confirm(3);
+        frame(confirm, Some(imgui::Key::Space), None, None);
+        frame(
+            confirm,
+            Some(imgui::Key::Escape),
+            None,
+            Some(MarkerAnswer::No),
+        );
+        frame(
+            confirm,
+            Some(imgui::Key::Enter),
+            None,
+            Some(MarkerAnswer::Yes),
+        );
+        let notice = MarkerPrompt::Unavailable;
+        frame(notice, None, Some(imgui::MouseButton::Right), None);
+        frame(
+            notice,
+            None,
+            Some(imgui::MouseButton::Left),
+            Some(MarkerAnswer::Acknowledge),
+        );
+        frame(
+            notice,
+            Some(imgui::Key::Space),
+            None,
+            Some(MarkerAnswer::Acknowledge),
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_marker_dialogs_use_scene_defaults_and_native_fragments() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let scene_text = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/SceneName.txt")
+            .unwrap();
+        let names = SceneNames::parse(&scene_text);
+        for scene in PAL3_MARKER_SCENES {
+            assert!(names.lookup(scene, "default").is_some(), "{scene}");
+        }
+        assert_eq!(
+            MarkerPrompt::Confirm(3).load_text(3, &names, &vfs).unwrap(),
+            "要去“璧山”吗？"
+        );
+        assert_eq!(
+            MarkerPrompt::Unavailable
+                .load_text(31, &names, &vfs)
+                .unwrap(),
+            "不能去“唐家堡”"
+        );
     }
 
     #[test]

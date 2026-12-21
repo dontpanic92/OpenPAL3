@@ -739,10 +739,13 @@ travel; the Inner Shushan marker is visible but cannot be selected.
 The list uses native procedure labels and a host UI over the shipped artwork:
 PAL3 stitches its 6×4 native 256-pixel tiles; PAL3A uses `dadituditu-d.tga`
 with `dadituditu-x.tga` as fallback. Native clickable artwork coordinates are
-now wired from each title's native element rectangles. Artwork clicks, the
-destination list and automation use the same travel gate. The host still
-selects permitted routes directly rather than reproducing the native
-confirmation and unavailable notices.
+now wired from each title's native element rectangles. PAL3 artwork clicks ask
+`要去“<地点>”吗？` for a travelable marker and show `不能去“<地点>”` for a view-only
+marker. The dialogs ignore input through 600 ms. Yes or Enter starts travel;
+No or Escape leaves the map open. Both confirmation answers play `wa001`.
+The view-only notice has no buttons and dismisses silently on a left click,
+Enter, Escape, Space, Tab, or an arrow key. The host destination list, automation,
+and PAL3A artwork retain their direct selection behavior and existing travel gate.
 The agent endpoint accepts a zero-based element ID, native procedure ID, label,
 or `cancel` in `scene`; `block` is ignored for PAL3/PAL3A.
 `SwitchRS` (102) now decodes literals and variables in both titles. Mode 0

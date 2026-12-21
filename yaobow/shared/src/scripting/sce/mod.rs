@@ -1261,22 +1261,33 @@ impl SceState {
             let state = self.global_state.persistent_state();
             let option = |id| state.big_map_option(id);
             map.render_artwork(&self.ui, &self.asset_mgr, &option);
-            map.advance(self.ui.ui(), option)
+            map.advance(self.ui.ui(), &self.asset_mgr, option)
         };
         let Some(choice) = choice else {
             return;
         };
-        match choice {
-            world_map::WorldMapChoice::Cancel => self.world_map = None,
-            world_map::WorldMapChoice::Destination(proc) => {
-                let sce = self.world_map.take().unwrap().sce.clone();
-                if self
-                    .context
-                    .spawn_instance_from_sce(sce, proc, true, &mut self.global_state)
-                    .is_none()
-                {
-                    log::warn!("PAL3 world-map destination procedure {proc} unavailable");
+        use world_map::WorldMapChoice;
+        let proc = match choice {
+            WorldMapChoice::Cancel => {
+                self.world_map = None;
+                return;
+            }
+            WorldMapChoice::Destination(proc) => Some(proc),
+            WorldMapChoice::ConfirmationAnswered(proc) => {
+                if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+                    log::warn!("Cannot play PAL3 world-map answer sound wa001: {error}");
                 }
+                proc
+            }
+        };
+        if let Some(proc) = proc {
+            let sce = self.world_map.take().unwrap().sce.clone();
+            if self
+                .context
+                .spawn_instance_from_sce(sce, proc, true, &mut self.global_state)
+                .is_none()
+            {
+                log::warn!("PAL3 world-map destination procedure {proc} unavailable");
             }
         }
     }
