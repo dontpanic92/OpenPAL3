@@ -14201,10 +14201,11 @@ now uses the non-widescreen window instead of the legacy 45-degree
 projection. This only changes field projection angles, not battle
 projection, camera pose, or scene-specific clip distances.
 
-`Q09.csb::func2001` prepares `MC001` and runs shot `001` first. The
-shipped shot is instant and target-relative, so its header fixes the
-pose without the previous eye. Replaying the original axis rotations
-and applying that header gave an eye near `(2036.94, 698.88, -1311.96)`.
+The Q09Y copy of `MC001/001` is instant and target-relative, so its
+header fixes the pose without the previous eye. Replaying the original
+axis rotations and applying that header gave an eye near
+`(2036.94, 698.88, -1311.96)`. This is the night-block track: the
+day-block `MC001/001` used by `Q09.csb::func2001` is a different pose.
 Using that pose with the same fixture projection, both dumps visited
 48 leaves, found 352 distinct tied atomics, and queued 51. Three GOB
 placements contributed all 16 atomics and the fourth contributed only
@@ -14292,6 +14293,46 @@ Yaobow creates a new `CoreScene` camera per field load (engine defaults
 Applying the stock sky radius directly to each new scene camera would
 miss the original carry and camera isolation, so no projection-clip
 change or native EFT sort eligibility change is made here.
+
+**Stock route to the Q09Y shot.** At progress `90100`, `worldMap.csb::Q09`
+requests `giArenaLoad("Q09", "Q09", "")` at `0x011a`. The shipped
+`Q09_Q09_init` calls `func2001` at `0x025c` on that plot value, and
+`func2001` prepares/runs the daytime `MC001/001` at `0x04b6/0x0526`.
+The night route is instead the `ev_Q09_N11_0` trigger in `N11a.evf`.
+Its `func1028` requests `giArenaLoad("Q09", "Q09Y", "")` at `0x011e` and
+calls `func2005` at `0x0154` when progress is `91000`. That function
+first plays `MC002/003` (`0x0380/0x03f0`), makes the arena ready at
+`0x042c`, and invokes a movie at `0x1c50`. It then prepares Q09Y
+`MC001` at `0x21f8` and launches `001` at `0x2268`, before its next
+arena load (`0x3e18`). The earlier queue fixture matches the night
+track's authored pose, not the first daytime plot shot or the live
+state after the intervening movie.
+
+Both original dumps share the native route: arena entry selects
+`MainCamera` (`0x00518654`), the load path retains the physical block
+for asset lookup (`arena+0xc`) and uses the supplied script-data block
+or falls back to the physical block (`0x00518eb0`, `arena+0xe0`). The
+SCE startup builds `<scene>_<data-block>_init` at `0x0051a3c0`; the stock
+Q09 module does not export `Q09_Q09Y_init`. Night playback is reached
+by the explicit `func1028` → `func2005` call, not by that missing init.
+`giCameraPrepare` clears the **selected** camera's tasks and passes the
+physical scene/block to the camera file loader (`0x005e3959`,
+`0x005e3989`–`0x005e3990`). `giCameraRunSingle` reads manager `+0x30`
+again (`0x005e3a44`), passes the selected wrapper's controller to the
+camera effect (`0x005e3aa9` writes it to effect `+0x48`), and starts
+the selected wrapper's scheduler. Neither call selects `ScriptCamera`.
+
+An original-code control in each dump reselected `MainCamera` through
+the arena-entry selection block and verified that the launch bound its
+controller and resolved that RenderWare camera. Deliberately selecting
+`ScriptCamera` beforehand made the same launch instructions bind the
+other controller. This proves default selection and binding, not the
+identity still selected after the movie or at the first rendered frame.
+To close that gap, capture a retail run of `func1028` at progress `91000`:
+record manager `+0x30` and clip writes at arena entry and movie return,
+the controller passed at `0x005e3aa9` for `MC001/001`, and the active
+RenderWare camera's planes, visible leaves and deferred queue on that
+shot's first field draw (`0x005197f0`).
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
