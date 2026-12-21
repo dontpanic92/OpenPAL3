@@ -9166,6 +9166,22 @@ fn shipped_combined_skill_506_presents_with_both_speed_buffs() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_skill_506_presents_with_poisoned_partner() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        506,
+        3,
+        [101, 0, 0, 104, 0],
+        "z08",
+        998,
+        11.,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_spell_507_presents_with_three_dying_partners() {
     verify_shipped_combined_presentation(
@@ -9266,7 +9282,8 @@ fn verify_shipped_combined_presentation(
     let pal3a_503 = pal3a && move_id == 503;
     let pal3a_504 = pal3a && move_id == 504;
     let pal3a_505 = pal3a && move_id == 505;
-    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=505);
+    let pal3a_506 = pal3a && move_id == 506;
+    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=506);
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9306,7 +9323,11 @@ fn verify_shipped_combined_presentation(
     } else if move_id == 505 {
         assert_eq!((rule.action, rule.target_mode), (4301, 3));
     }
-    if move_id == 506 {
+    if pal3a_506 {
+        assert_eq!((rule.action, rule.target_mode), (4402, 2));
+        assert_eq!(rule.formations, [2, 5, 0, 0]);
+        assert_eq!(rule.weapons, [7, 1, 0, 0]);
+    } else if move_id == 506 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations[0]),
             (4201, 3, 6)
@@ -9439,7 +9460,7 @@ fn verify_shipped_combined_presentation(
         502 if pal3a_502 => &[(1, 6)],
         503 if pal3a_503 => &[(2, 2)],
         504 if !pal3a => &[(1, 0), (2, 2)],
-        506 => &[(0, 6), (2, 6)],
+        506 if !pal3a => &[(0, 6), (2, 6)],
         509 => &[(4, 0), (3, 2), (1, 4)],
         _ => &[],
     };
@@ -9491,6 +9512,18 @@ fn verify_shipped_combined_presentation(
             let partner = battle.actor_mut_for_test(slot).unwrap();
             assert!(partner.set_barrier_condition(slot, barrier, true));
         }
+    }
+    if pal3a_506 {
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            Some(move_id)
+        );
+        assert!(battle.set_poison(0, 1, false).unwrap());
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            None
+        );
+        assert!(battle.set_poison(0, 4, true).unwrap());
     }
     let mut commands = BattleCommands::new(battle);
     commands.set_running(true);
@@ -9697,7 +9730,11 @@ fn verify_shipped_combined_presentation(
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
                     if check_pal3a_settlement {
-                        let partner = if pal3a_502 || pal3a_505 { 1 } else { 2 };
+                        let partner = match move_id {
+                            502 | 505 => 1,
+                            506 => 0,
+                            _ => 2,
+                        };
                         assert_eq!(impact.plan.participants, [source, partner], "{path}");
                     }
                     impact.at
