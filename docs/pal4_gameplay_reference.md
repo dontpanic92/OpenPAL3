@@ -14231,6 +14231,19 @@ advances their shared sync serial. Groups with nested branches still
 fall back as a whole because not all writes to the ancestor are
 represented.
 
+In stock `H_TM06.2`, wrapper `rq` contains two branches with two and one
+`SJ` Clumps respectively. The two-Clump branch also owns three
+DynamicStrips with Revolute tasks. The outer group has Cylinders with
+Rotate/Scale tasks and straight strips with Rotate/Scale tasks. Both
+originals' Cylinder (`0x00643b90`), DynamicStrip (`0x00649450`) and
+straight-strip (`0x00647bb0`) rebuilds called `0x00693610`. A shared-root
+fixture ran each rebuild twice with unchanged local S/R/T; each write
+queued the ancestor and the next drain dispatched its sibling atomic.
+Yaobow records these procedural writes at their task sites. A focused
+fixture uses the stock Cylinder's authored scale to resync two Clumps
+without changing their matrices. This does not yet account for particle
+or lifecycle writes, so the stock nested group still uses fallback.
+
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader
 walks reverse stream attachments before reverse stream children; the

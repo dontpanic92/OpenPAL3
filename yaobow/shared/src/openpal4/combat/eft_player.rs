@@ -4085,6 +4085,15 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
     )
 }
 
+fn rebuilds_procedural_eft_frame(kind: &EftObjectKind) -> bool {
+    match kind {
+        EftObjectKind::SubEffect(_) | EftObjectKind::Cylinder(_) => true,
+        EftObjectKind::DynamicStrip(spec) => dynamic_strip_has_dimensions(spec),
+        EftObjectKind::Strip(spec) => spec.straight_creator && !spec.cylinder_creator,
+        _ => false,
+    }
+}
+
 fn root_effect_frame(inst: &ActiveEftInstance) -> Mat44 {
     if let Some(frame) = inst.drain.as_ref().and_then(|drain| drain.detached_frame) {
         return frame;
@@ -4394,7 +4403,13 @@ fn update_instance_tasks(
     let first_task = message_cursor.unwrap_or(0);
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
     let has_nested = inst.objects.iter().any(|obj| obj.sub_instance.is_some());
-    let root_model = if parent_frame.is_none() && has_nested {
+    let root_model = if parent_frame.is_none()
+        && inst
+            .effect
+            .objects
+            .iter()
+            .any(|obj| rebuilds_procedural_eft_frame(&obj.kind))
+    {
         first_deferred_clump_frame(&inst.objects).cloned()
     } else {
         None
@@ -4453,11 +4468,12 @@ fn update_instance_tasks(
         let Some(obj_rt) = inst.objects.get_mut(task.object_index) else {
             continue;
         };
-        let wrapper_model = if obj_rt.sub_instance.is_some() {
-            group_model
-        } else {
-            None
-        };
+        let procedural_model =
+            if rebuilds_procedural_eft_frame(&inst.effect.objects[task.object_index].kind) {
+                group_model
+            } else {
+                None
+            };
         let previous_end = task_idx
             .checked_sub(1)
             .and_then(|i| inst.task_clocks[i].finished_at);
@@ -4536,7 +4552,7 @@ fn update_instance_tasks(
                         );
                         prepare_playback(sub, out.task_random_seed, out.bias_random);
                     }
-                    mark_clump_frame(wrapper_model);
+                    mark_clump_frame(procedural_model);
                     sub.camera_allowed = inst.camera_allowed;
                     let local =
                         particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale);
@@ -4669,7 +4685,7 @@ fn update_instance_tasks(
                             if state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed)
                             {
                                 obj_rt.clump_frame_written |= is_clump;
-                                mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
+                                mark_clump_frame(procedural_model.or(obj_rt.entity.as_ref()));
                                 obj_rt.clump_retained_scale = None;
                                 if can_face && !params.absolute {
                                     facing_target = Some(state.velocity.map(|axis| axis * 100.0));
@@ -4679,7 +4695,7 @@ fn update_instance_tasks(
                         if just_completed && params.absolute {
                             obj_rt.cur_pos = vec3_from(params.stop_target);
                             obj_rt.clump_frame_written |= is_clump;
-                            mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
+                            mark_clump_frame(procedural_model.or(obj_rt.entity.as_ref()));
                             obj_rt.clump_retained_scale = None;
                         }
                     }
@@ -4697,7 +4713,7 @@ fn update_instance_tasks(
                             obj_rt.cur_rot = wrap_clump_rotation(obj_rt.cur_rot);
                             obj_rt.clump_frame_written = true;
                         }
-                        mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
+                        mark_clump_frame(procedural_model.or(obj_rt.entity.as_ref()));
                         obj_rt.clump_retained_scale = None;
                     }
                     continue;
@@ -4959,7 +4975,7 @@ fn update_instance_tasks(
                             }
                         } else {
                             obj_rt.clump_frame_written |= is_clump;
-                            mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
+                            mark_clump_frame(procedural_model.or(obj_rt.entity.as_ref()));
                             *current = if is_clump {
                                 wrap_clump_rotation(value)
                             } else if clamp_scale {
@@ -5062,7 +5078,7 @@ fn update_instance_tasks(
                         | EftObjectKind::SubEffect(_) => &mut obj_rt.cur_pos,
                         _ => continue,
                     };
-                    mark_clump_frame(wrapper_model);
+                    mark_clump_frame(procedural_model);
                     // The task passes its center channels as rotations and Angle as
                     // the adapter's signed per-axis position correction.
                     *position = orbit_position_step(
@@ -5297,7 +5313,7 @@ fn update_instance_tasks(
                     } else {
                         obj_rt.cur_pos = position;
                         obj_rt.clump_retained_scale = None;
-                        mark_clump_frame(wrapper_model);
+                        mark_clump_frame(procedural_model);
                     }
                 }
             }
@@ -16659,7 +16675,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original H_070.eft and hd.dff; set PAL4_ASSET_ROOT"]
+    #[ignore = "requires original H_070.eft, H_TM06.2.eft and hd.dff; set PAL4_ASSET_ROOT"]
     fn eft_deferred_clump_writes_resync_siblings_in_attachment_order() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use fileformats::pal4::eft::EftSubEffect;
@@ -16756,8 +16772,20 @@ mod tests {
         };
         let child = EftEffect {
             objects: vec![object.clone()],
-            tasks: vec![show.clone()],
+            tasks: vec![EftTask {
+                expect_time: -1.,
+                ..show.clone()
+            }],
             ..Default::default()
+        };
+        let cylinder_effect = loader.load_effect_script("H_TM06.2").unwrap();
+        let cylinder = cylinder_effect
+            .objects
+            .iter()
+            .find(|obj| matches!(obj.kind, EftObjectKind::Cylinder(_)))
+            .unwrap();
+        let EftObjectKind::Cylinder(cylinder_spec) = &cylinder.kind else {
+            unreachable!()
         };
         let mut wrapper = object.clone();
         wrapper.kind = EftObjectKind::SubEffect(EftSubEffect {
@@ -16766,14 +16794,14 @@ mod tests {
             ..Default::default()
         });
         let nested = Rc::new(EftEffect {
-            objects: vec![wrapper, object.clone()],
+            objects: vec![wrapper, object.clone(), cylinder.clone()],
             tasks: vec![
                 EftTask {
                     kind: EftTaskKind::PlayEffect { looping: true },
                     ..show.clone()
                 },
                 EftTask {
-                    expect_time: 2.,
+                    expect_time: 0.25,
                     kind: EftTaskKind::Position {
                         target: [0.; 3],
                         end_velocity: None,
@@ -16785,6 +16813,20 @@ mod tests {
                         is_absolute_target: true,
                     },
                     ..show.clone()
+                },
+                EftTask {
+                    object_index: 2,
+                    wait_mode: 2,
+                    wait_time: 0.5,
+                    expect_time: 1.,
+                    kind: EftTaskKind::Scale {
+                        scale: cylinder_spec.scale,
+                        rollback: false,
+                        time_bias: 0.,
+                        interval: 0.,
+                        interval2: 0.,
+                        is_absolute_target: true,
+                    },
                 },
                 EftTask {
                     object_index: 1,
@@ -16815,6 +16857,14 @@ mod tests {
         assert_eq!(*a.transform().borrow().matrix().floats(), frame);
         assert_eq!(first_atomic(&a), Some((6, 1, 16)));
         assert_eq!(first_atomic(&b), Some((6, 0, 16)));
+        player.update(0.25);
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&a), Some((6, 1, 16)));
+        player.update(0.25);
+        core.sync_deferred_frames();
+        assert_eq!(*a.transform().borrow().matrix().floats(), frame);
+        assert_eq!(first_atomic(&a), Some((7, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((7, 0, 16)));
     }
 
     #[test]
