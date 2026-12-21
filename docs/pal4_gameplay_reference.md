@@ -15311,6 +15311,12 @@ The three end-action commands share the native continuation vtable
 `0x84a530`; its update (`0x5df780`) calls `0x4430f0` only after the
 animation finishes. Yaobow likewise retires the weapon owners when
 the end-action wait completes, not when it starts.
+Both player visibility commands also reach equipped hand teardown
+through world removal (`0x51c155` → `0x4430b0` → `0x4430f0`)
+before either remaining hidden or reinserting the same actor. This
+retires equipped HEFs before the distinct script hand EFT slots
+(`0x443110`). The field fixture covers both requests, including a
+redundant Show and the other player's surviving owner.
 Yaobow does not expose the original debug console commands.
 Live original rendering remains unverified.
 

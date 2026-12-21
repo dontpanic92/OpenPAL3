@@ -2488,6 +2488,13 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn set_script_player_visible(&self, slot: usize, visible: bool) {
+        if let Some(actor) = self.try_get_player(slot) {
+            self.clear_field_weapons(slot);
+            self.set_script_actor_visible(&actor, visible);
+        }
+    }
+
     pub(super) fn set_actor_visible_with_removal(&mut self, actor: &ComRc<IEntity>, visible: bool) {
         self.set_script_actor_visible(actor, visible);
         if let Some(monster) = self
@@ -2667,8 +2674,8 @@ impl Pal4Scene {
             incoming.add_tag(&tag);
         }
 
-        self.detach_script_hand_effects(&outgoing);
         self.clear_field_weapons(slot);
+        self.detach_script_hand_effects(&outgoing);
         if let Some(parent) = &self.party_root {
             incoming.update_world_transform(&parent.world_transform());
             parent
@@ -2716,8 +2723,8 @@ impl Pal4Scene {
             && previous != player_id
             && let Some(actor) = self.players.borrow().get(previous)
         {
-            self.detach_script_hand_effects(actor);
             self.clear_field_weapons(previous);
+            self.detach_script_hand_effects(actor);
         }
         if let Some(ctx) = &self.game_context {
             ctx.inner::<Pal4GameContext>().set_current_leader(player_id);
@@ -5952,13 +5959,23 @@ mod tests {
         assert_eq!(effects(&scene, false, 0).len(), 1);
         assert_eq!(effects(&scene, false, 1).len(), 3);
 
+        for (visible, retired) in [(true, 5), (false, 7)] {
+            scene.update_action_weapons(&loader, &session, 1, "Z05");
+            assert_eq!(effects(&scene, false, 0).len(), 3);
+            scene.set_script_player_visible(1, visible);
+            assert_eq!(scene.get_player(1).visible(), visible);
+            assert!(hands(&scene, 1).is_empty());
+            assert_eq!(effects(&scene, false, 0).len(), 1);
+            assert_eq!(effects(&scene, false, 1).len(), retired);
+        }
+
         scene
             .reload_player_costume(&loader, 0, true)
             .unwrap()
             .unwrap();
         assert!(hands(&scene, 0).is_empty());
         assert!(effects(&scene, false, 0).is_empty());
-        assert_eq!(effects(&scene, false, 1).len(), 4);
+        assert_eq!(effects(&scene, false, 1).len(), 8);
         assert!(effects(&scene, true, 0).is_empty());
         scene.tick_field_effects(30., &mut |_| {});
         assert!(effects(&scene, false, 1).is_empty());

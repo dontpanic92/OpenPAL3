@@ -25,10 +25,10 @@ pub(super) fn player_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 }
 
 fn set_script_player_visible(vm: &ScriptVm<Pal4VmContext>, player_id: usize, visible: bool) {
-    let scene = vm.vm_context().scene.borrow();
-    if let Some(player) = scene.try_get_player(player_id) {
-        scene.set_script_actor_visible(&player, visible);
-    }
+    vm.vm_context()
+        .scene
+        .borrow()
+        .set_script_player_visible(player_id, visible);
 }
 
 pub(super) fn player_attach_collision(
