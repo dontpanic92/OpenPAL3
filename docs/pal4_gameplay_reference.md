@@ -14525,9 +14525,10 @@ The night route is instead the `ev_Q09_N11_0` trigger in `N11a.evf`.
 Its `func1028` requests `giArenaLoad("Q09", "Q09Y", "")` at `0x011e` and
 calls `func2005` at `0x0154` when progress is `91000`. That function
 first plays `MC002/003` (`0x0380/0x03f0`), makes the arena ready at
-`0x042c`, and invokes a movie at `0x1c50`. It then prepares Q09Y
-`MC001` at `0x21f8` and launches `001` at `0x2268`, before its next
-arena load (`0x3e18`). The earlier queue fixture matches the night
+`0x042c`, and invokes a movie at `0x1c50`. After the movie it also runs
+track `005` (`0x1db2`) in the still-prepared `MC002` bank. It later
+prepares Q09Y `MC001` at `0x21f8` and launches `001` at `0x2268`, before
+its next arena load (`0x3e18`). The earlier queue fixture matches the night
 track's authored pose, not the first daytime plot shot or the live
 state after the intervening movie.
 
@@ -14545,17 +14546,36 @@ again (`0x005e3a44`), passes the selected wrapper's controller to the
 camera effect (`0x005e3aa9` writes it to effect `+0x48`), and starts
 the selected wrapper's scheduler. Neither call selects `ScriptCamera`.
 
-An original-code control in each dump reselected `MainCamera` through
-the arena-entry selection block and verified that the launch bound its
-controller and resolved that RenderWare camera. Deliberately selecting
-`ScriptCamera` beforehand made the same launch instructions bind the
-other controller. This proves default selection and binding, not the
-identity still selected after the movie or at the first rendered frame.
-To close that gap, capture a retail run of `func1028` at progress `91000`:
-record manager `+0x30` and clip writes at arena entry and movie return,
-the controller passed at `0x005e3aa9` for `MC001/001`, and the active
-RenderWare camera's planes, visible leaves and deferred queue on that
-shot's first field draw (`0x005197f0`).
+The ordinary field draw calls the arena draw before polling the movie
+(`0x0058e071`, `0x0058e098`). At EOF, movie cleanup (`0x0065c370`)
+closes the decoder, frees the raster, calls `0x005e5c40` to mark the
+wait ready, and clears that callback. The movie continuation
+(`0x005e5b30`) then finishes the wait and restores audio; its
+cancellation callback (`0x005e5bb0`) also cleans up without selecting
+a camera. Neither callback resets the clip planes. In the regular
+field update, the script scheduler runs before the selected camera's
+task scheduler (`0x0058e0e4` before `0x0058e109`). Thus the EOF draw
+itself precedes script resumption; it is not the first draw of `001`.
+
+A composed offline probe in both dumps started with the arena's
+`MainCamera` selection and the Q09Y sky clip. Native EOF and wait
+completion, or cancellation as a control, preserved the selection.
+Native prepare/run bound `001` to `MainCamera`; the field update's
+first camera-task scan wrote the shipped target and distance. Its
+RenderWare camera reached both arena draw (`0x005197f0`) and the EFT
+draw call (`0x005198d4`) with near/far `5/11278.1767578125`. An
+explicit `ScriptCamera` control instead kept that selection through
+EOF and reached both draw calls with its untouched `5/45000`. No
+post-entry write to manager `+0x30` occurred in these probes.
+
+The probe supplies the decoder's terminal state and the decoded
+`001` record, invokes the post-movie camera calls separately rather
+than running all of `func2005`, and substitutes the camera-basis
+upload and world/effect draw endpoints. It resolves the movie's
+camera handoff and identifies the draw camera in that composition.
+It does not establish exact intervening scene or effect state, or
+the first shot frame's visible leaves and deferred permutation.
+The older `1/1500` fixture queue counts are not that frame's counts.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
