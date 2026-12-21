@@ -14174,6 +14174,24 @@ cannot recover the external ancestor's write history. The fixture does
 not capture unrelated live scene objects, the retail camera, or
 subsequent one-shot expiry.
 
+A perspective control replaced the permissive fixture planes with the
+original RenderWare camera frame sync (`0x00690310`). The replay supplied
+an axis-aligned camera with an 800:600 view-window ratio and near/far
+clips of 1/1500; these are fixture settings, not the live Q09Y camera.
+Both builds agreed: one view visited six leaves with 147 distinct tied
+atomics but enqueued only 16. Panning 180 units sideways still visited six
+leaves with 147 candidates but enqueued none. A farther view visited seven
+leaves with 150 candidates and admitted 32 atomics from two placements.
+For each view, filtering the visited ties by the generated sphere planes
+reproduced the exact enqueue sequence. The world visitor tests each
+atomic's sphere (`0x00690070`) before its draw callback and stamps the
+atomic even on rejection. In the 16- and 32-atomic views, invalidating
+the unchanged last GOB did not change the final draw permutation. The
+broad-frustum order counterexample therefore does not imply a visible
+ordering difference for every camera. Yaobow already checks both the
+atomic sphere and a visible tied leaf; this probe does not establish
+retail view or mixed-scene parity.
+
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
 `T06`, leaves `EFFECT` empty, and sets `TARGET_EF=H_TM06.2` and
