@@ -9116,6 +9116,22 @@ fn shipped_combined_spell_509_presents_against_center_enemy() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_spell_510_presents_with_knocked_out_partners() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        510,
+        0,
+        [101, 0, 106, 107, 102],
+        "z06",
+        447,
+        10.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9194,6 +9210,9 @@ fn verify_shipped_combined_presentation(
     if move_id == 509 {
         assert_eq!((rule.action, rule.target_mode), (325, 2));
     }
+    if move_id == 510 {
+        assert_eq!((rule.action, rule.target_mode), (327, 2));
+    }
     let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
@@ -9213,17 +9232,25 @@ fn verify_shipped_combined_presentation(
     enemy5.formation = 1;
     let mut enemy10 = enemy5.clone();
     enemy10.formation = 6;
+    if move_id == 510 {
+        // The self-targeted spell must redirect to the boss, not the higher-HP enemy.
+        enemy5.is_boss = true;
+        enemy10.vitals.current.hp += 1000;
+        enemy10.vitals.maximum.hp += 1000;
+    }
     let protected_target = (move_id == 505).then_some(10);
     if let Some(slot) = protected_target {
         assert!(enemy10.set_barrier_condition(slot, 1, true));
     }
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
     let mut dying_partners = Vec::new();
+    let mut ko_partners = Vec::new();
     for (slot, &role) in party.iter().enumerate().filter(|(_, role)| **role != 0) {
         let mut actor = player.clone();
         actor.role_id = Some(role);
         if let Some(index) = rule.roles.iter().position(|&id| role == id) {
             actor.formation = match rule.formations[index] {
+                0 if move_id == 510 => index as i32 + 1,
                 7 if move_id == 507 => index as i32 + 1,
                 8 if move_id == 509 => [1, 2, 5][index - 1],
                 formation => formation.into(),
@@ -9245,6 +9272,10 @@ fn verify_shipped_combined_presentation(
                     23 => {
                         actor.vitals.current.hp = actor.vitals.maximum.hp / 10 - 1;
                         dying_partners.push(slot);
+                    }
+                    24 => {
+                        actor.vitals.current.hp = 0;
+                        ko_partners.push(slot);
                     }
                     26 => actor.poison.active[index] = true,
                     selector => panic!("unexpected combo {move_id} selector {selector}"),
@@ -9275,6 +9306,13 @@ fn verify_shipped_combined_presentation(
     if matches!(move_id, 502 | 507) {
         let expected = if move_id == 502 { &[2][..] } else { &[1, 2, 4] };
         assert_eq!(dying_partners, expected);
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            None
+        );
+    }
+    if move_id == 510 {
+        assert_eq!(ko_partners, [2, 3, 4]);
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             None
@@ -9403,7 +9441,22 @@ fn verify_shipped_combined_presentation(
         );
     }
 
-    let spell_combo = matches!(move_id, 507 | 509);
+    if !ko_partners.is_empty() {
+        let battle = host.commands.battle();
+        for &slot in &ko_partners {
+            let actor = battle.actor(slot).unwrap();
+            assert_eq!(actor.native_condition(25), Some(true));
+            assert!(!actor.vitals.enabled);
+            assert!(!actor.vitals.removed);
+            assert!(host.arena.actor(slot).is_some());
+        }
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            Some(move_id)
+        );
+    }
+
+    let spell_combo = matches!(move_id, 507 | 509 | 510);
     let selected_enemy = if move_id == 509 { 10 } else { 5 };
     let relocates_enemy = single_enemy && selected_enemy != 10;
     match data.magic(rule.action) {
@@ -9429,11 +9482,17 @@ fn verify_shipped_combined_presentation(
                 });
         }
         Some(def) if spell_combo => {
-            assert_eq!(def.target_mode, 3);
+            let spell_target = if move_id == 510 {
+                assert_eq!(def.target_mode, 1);
+                source
+            } else {
+                assert_eq!(def.target_mode, 3);
+                selected_enemy
+            };
             host.queue_player_spell_command(
                 source,
                 rule.action,
-                SpellTargets::Single(selected_enemy),
+                SpellTargets::Single(spell_target),
             )
             .unwrap();
         }
@@ -9487,7 +9546,12 @@ fn verify_shipped_combined_presentation(
         {
             let role =
                 RoleController::get_role_controller(host.arena.actor(slot).unwrap()).unwrap();
-            *saw |= role.inner::<RoleController>().active_animation_name() == clip;
+            let expected_clip = match (move_id, slot) {
+                (510, 2) => "z5081",
+                (510, 3 | 4) => "z5111",
+                _ => clip,
+            };
+            *saw |= role.inner::<RoleController>().active_animation_name() == expected_clip;
         }
         if let Some(layout) = &host.combined_layout {
             if let Some(impact) = &layout.impact {
@@ -9495,6 +9559,9 @@ fn verify_shipped_combined_presentation(
                     assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
                     assert_eq!(impact.plan.rule.id, move_id);
                     assert_eq!(impact.plan.targets.as_slice(), expected_targets);
+                    if move_id == 510 {
+                        assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
+                    }
                     impact.at
                 });
             }
@@ -9556,7 +9623,7 @@ fn verify_shipped_combined_presentation(
                         } else {
                             assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
                         }
-                        if !single_enemy {
+                        if !single_enemy || move_id == 510 {
                             assert_eq!((after.qi, after.mp), (before.qi, before.mp));
                         }
                     }
@@ -9581,7 +9648,7 @@ fn verify_shipped_combined_presentation(
         assert_eq!(
             saw_pose[slot],
             role != 0 && rule.roles.contains(&role),
-            "{path}: slot {slot} clip {clip}"
+            "{path}: unexpected animation coverage for combo {move_id} slot {slot}"
         );
     }
     assert!(
@@ -9601,6 +9668,11 @@ fn verify_shipped_combined_presentation(
     );
     assert!(!host.has_pending_presentations());
     assert!(host.blocked().is_none());
+    for slot in ko_partners {
+        let actor = host.commands.battle().actor(slot).unwrap();
+        assert_eq!(actor.native_condition(25), Some(true));
+        assert!(!actor.vitals.enabled);
+    }
     let source_after = resources(&host, source);
     assert_eq!(
         (source_after.qi, source_after.mp),
