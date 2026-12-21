@@ -40,6 +40,9 @@ pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
 }
 
 pub(crate) const HOCKSHOP_CHAT: i32 = 7;
+pub(crate) const HOCKSHOP_EXIT: i32 = 8;
+const HOCKSHOP_EXIT_RECT: [f64; 4] = [172., 240., 262., 266.];
+const HOCKSHOP_EXIT_LABEL: &str = "退 出";
 
 pub struct Pal3StatusRenderer {
     atlas: ComRc<IPal3UiAtlas>,
@@ -66,6 +69,7 @@ pub struct Pal3StatusRenderer {
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     hockshop_invest_input: super::hockshop_invest::InvestmentInput,
     raw_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
+    hockshop_exit_held: Cell<i32>,
     hockshop_sale: RefCell<SaleWindow>,
     hockshop_buy: RefCell<BuyWindow>,
     hud_pressed: Cell<bool>,
@@ -139,6 +143,10 @@ impl Pal3StatusRenderer {
 
     pub(crate) fn reset_hockshop_investment_input(&self) {
         self.hockshop_invest_input.reset();
+    }
+
+    pub(crate) fn reset_hockshop_exit_input(&self) {
+        self.hockshop_exit_held.set(-1);
     }
 
     pub(crate) fn render_hockshop_dividend(
@@ -277,6 +285,7 @@ impl Pal3StatusRenderer {
             hockshop_invest: RefCell::new(None),
             hockshop_invest_input: Default::default(),
             raw_buttons: RefCell::new(None),
+            hockshop_exit_held: Cell::new(-1),
             hockshop_sale: RefCell::default(),
             hockshop_buy: RefCell::default(),
             hud_pressed: Cell::new(false),
@@ -389,9 +398,13 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
     fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
 
     fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
-        let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) else { return -1 };
+        let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) else {
+            self.reset_hockshop_exit_input();
+            return -1;
+        };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
         if invest != 0 {
+            self.reset_hockshop_exit_input();
             let mut art = self.hockshop_invest.borrow_mut();
             if art.is_none() {
                 let frame = self.sprites.load_sprite("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga");
@@ -408,15 +421,37 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        if !self.paint_hockshop_dialog(&c, [250., 200., 550., 300.]) { return -1; }
+        if !self.paint_hockshop_dialog(&c, [250., 200., 550., 300.]) {
+            self.reset_hockshop_exit_input();
+            return -1;
+        }
         self.prepare_raw_buttons();
         let buttons = self.raw_buttons.borrow();
+        let press = ui.mouse_clicked(0);
+        let down = ui.mouse_down(0);
+        let pointer = Pointer { x: mx, y: my, press, down, release: !press && !down };
+        let [x0, y0, x1, y1] = HOCKSHOP_EXIT_RECT;
+        let enabled = flags != 0;
+        let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
+        let mut held = if enabled && !press { self.hockshop_exit_held.get() } else { -1 };
+        let exit = enabled && pointer.button(&mut held, HOCKSHOP_EXIT, over);
+        self.hockshop_exit_held.set(if pointer.release { -1 } else { held });
+        if let Some(art) = buttons.as_ref() {
+            let state = if !enabled { 3 } else if held == HOCKSHOP_EXIT && down { 2 } else { usize::from(over) };
+            c.sprite(Some(&art[state]), HOCKSHOP_EXIT_RECT);
+        }
+        c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], HOCKSHOP_EXIT_LABEL);
+        if exit {
+            return HOCKSHOP_EXIT;
+        }
         for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
             let chat = index as i32 == HOCKSHOP_CHAT;
             let enabled = (chat || flags & (1 << index) != 0)
                 && !(sale == 3 && (matches!(index, 0 | 1 | 4) || chat));
             let x = 173.;
-            let y = 111. + index as f64 * 26.;
+            // Keep the host-only Rest control clear of the retail Exit rectangle.
+            let row = if index == 5 { 8 } else { index };
+            let y = 111. + row as f64 * 26.;
             let over = (x .. x + 86.).contains(&mx) && (y .. y + 24.).contains(&my);
             if let Some(art) = buttons.as_ref() {
                 let state = if !enabled { 3 } else if over && ui.mouse_down(0) { 2 } else if over { 1 } else { 0 };

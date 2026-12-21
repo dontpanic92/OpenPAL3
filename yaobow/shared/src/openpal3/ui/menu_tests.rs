@@ -895,6 +895,46 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 }
 
 #[test]
+fn hockshop_operating_exit_requires_capture_and_works_with_settings_open() {
+    use crate::openpal3::ui::HOCKSHOP_EXIT;
+
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    let frame = |flags, panel, x, press, down| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, 250.));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.render_hockshop(native.ui.clone(), flags, 0, panel, "", 0, 0, 0)
+    };
+    let shows_art = |name| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id(&format!("/basedata/basedata/SubGame/HockShop/Control/{name}.tga"))
+                && [*x0, *y0, *x1, *y1] == [172., 240., 262., 266.]));
+
+    assert_eq!(frame(0x6f, 0, 150., true, true), -1);
+    assert!(shows_art("rawbtn0"));
+    assert_eq!(frame(0x6f, 0, 180., false, false), -1);
+    assert!(shows_art("rawbtn1"));
+    assert_eq!(frame(0x6f, 0, 180., true, true), -1);
+    assert!(shows_art("rawbtn2"));
+    assert_eq!(frame(0x6f, 0, 150., false, false), -1);
+    assert_eq!(frame(0x6f, 0, 180., false, false), -1);
+    assert_eq!(frame(0, 0, 180., true, true), -1);
+    assert!(shows_art("unrawbtn"));
+    assert_eq!(frame(0, 0, 180., false, false), -1);
+    assert_eq!(frame(0x6f, 0, 180., true, true), -1);
+    renderer.reset_hockshop_exit_input();
+    assert_eq!(frame(0x6f, 0, 180., false, false), -1);
+    for panel in [0, 3] {
+        assert_eq!(frame(0x6f, panel, 180., true, true), -1);
+        assert_eq!(frame(0x6f, panel, 180., false, false), HOCKSHOP_EXIT);
+        assert_eq!(frame(0x6f, panel, 180., false, false), -1);
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     use crate::{openpal3::ui::HOCKSHOP_CHAT, scripting::sce::commands::HockShopLevels};
@@ -903,11 +943,16 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
     let levels = HockShopLevels::load(&vfs).unwrap();
     let lang = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang").unwrap();
-    for (index, label) in [(161, "经 营"), (163, "聊 天")] {
-        assert!(lang.lines().any(|line| line.trim() == format!("Lang{index} ${label}&")));
+    for (index, label) in [(161, "经 营"), (163, "聊 天"), (166, "退 出")] {
+        assert_eq!(
+            lang.lines().find(|line| line.trim_start().starts_with(&format!("Lang{index}"))).map(str::trim),
+            Some(format!("Lang{index} ${label}&").as_str()),
+        );
     }
-    let art = vfs.read_to_end("/basedata/basedata/SubGame/HockShop/Control/rawbtn0.tga").unwrap();
-    image::load_from_memory_with_format(&art, image::ImageFormat::Tga).unwrap();
+    for name in ["rawbtn0", "rawbtn1", "rawbtn2", "unrawbtn"] {
+        let art = vfs.read_to_end(format!("/basedata/basedata/SubGame/HockShop/Control/{name}.tga")).unwrap();
+        image::load_from_memory_with_format(&art, image::ImageFormat::Tga).unwrap();
+    }
     for cue in ["wa001", "wa004"] {
         let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
         assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()), "{cue}");

@@ -868,7 +868,10 @@ four stock lists immediately; an investment that stays in the same grade
 leaves the lists and sold rows alone.
 Admitted toggle, strategy, and modifier actions each request `wa001` once.
 The host's modifier controls still cycle their values without closing the
-settings. Its Escape shortcut does not request the retail Exit cue.
+settings. The operating Exit (`退 出`) button accepts a press and release
+inside its bounds, even with settings open. It saves the shop snapshot,
+closes without invoking opcode 103's continuation, and requests `wa001`
+once. The separate Escape shortcut remains silent.
 The separate Chat (`聊天`) button is available at every operating grade
 when the settings are closed. Chat exits the shop and invokes the
 positive opcode 103 continuation, then requests `wa001` once. Without a

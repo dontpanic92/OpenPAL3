@@ -773,7 +773,7 @@ impl IDirectorImpl for AdventureDirector {
         };
         if props.sce_vm.state().hockshop() && !dividend_handled {
             use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
-            use crate::openpal3::ui::HOCKSHOP_CHAT;
+            use crate::openpal3::ui::{HOCKSHOP_CHAT, HOCKSHOP_EXIT};
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
             let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape)
                 || props.sce_vm.state_mut().update_hockshop_buy(escape);
@@ -787,6 +787,7 @@ impl IDirectorImpl for AdventureDirector {
                 5 => props.sce_vm.state_mut().enter_hockshop_rest(),
                 6 => props.sce_vm.state_mut().enter_hockshop_exhibit(),
                 HOCKSHOP_CHAT => props.sce_vm.state_mut().finish_hockshop_chat(),
+                HOCKSHOP_EXIT => props.sce_vm.state_mut().finish_hockshop_exit(),
                 AMOUNT_BASE..=AMOUNT_END | CONFIRM | CANCEL => {
                     props.sce_vm.state_mut().handle_hockshop_investment_action(action);
                 }

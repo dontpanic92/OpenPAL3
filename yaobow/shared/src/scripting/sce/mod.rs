@@ -512,6 +512,7 @@ impl SceState {
     }
     pub(crate) fn deal(&self) -> bool { self.deal }
     pub(crate) fn set_hockshop(&mut self, active: bool) {
+        self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_exit_input();
         if active && self.hockshop_levels.is_none() {
             match commands::HockShopLevels::load(self.asset_mgr.vfs()) {
                 Ok(levels) => self.hockshop_levels = Some(levels),
@@ -853,6 +854,15 @@ impl SceState {
                 }
             },
         );
+    }
+    pub(crate) fn finish_hockshop_exit(&mut self) {
+        if !self.hockshop_operating() || self.hockshop_levels.is_none() {
+            return;
+        }
+        self.set_hockshop(false);
+        if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+            log::warn!("Cannot play HockShop Exit sound wa001: {error}");
+        }
     }
     pub(crate) fn enter_hockshop_melon(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());

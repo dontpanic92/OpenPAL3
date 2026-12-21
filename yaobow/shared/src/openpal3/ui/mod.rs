@@ -20,5 +20,5 @@ pub use start_menu::Pal3StartMenuDirector;
 pub use save_font::SaveFont;
 pub use save_load::SaveBrowserSound;
 pub use status::Pal3StatusRenderer;
-pub(crate) use status::HOCKSHOP_CHAT;
+pub(crate) use status::{HOCKSHOP_CHAT, HOCKSHOP_EXIT};
 pub(crate) use status::draw_row_hud;
