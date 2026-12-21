@@ -135,26 +135,31 @@ impl CameraCollision {
         }
     }
 
-    fn cast(&self, origin: Vec3, away: Vec3, limit: f32) -> Option<f32> {
+    fn cast_segment(&self, origin: Vec3, delta: Vec3) -> Option<f32> {
         let mut nearest = None;
         for sector in &self.meshes {
             if matches!(sector.evf, Some((_, false))) {
                 continue;
             }
-            let bound = nearest.unwrap_or(limit);
-            if sector.intersects(origin, away, bound)
-                && let Some(hit) = sector.cast(origin, away, limit, bound)
+            let bound = nearest.unwrap_or(1.);
+            if sector.intersects(origin, delta, bound)
+                && let Some(hit) = sector.cast(origin, delta, bound)
             {
                 nearest = Some(hit);
             }
         }
         nearest
     }
+
+    #[cfg(test)]
+    fn cast(&self, origin: Vec3, away: Vec3, limit: f32) -> Option<f32> {
+        self.cast_segment(origin, Vec3::scalar_mul(limit, &away))
+            .map(|fraction| limit * fraction)
+    }
 }
 
 impl CameraMesh {
-    fn cast(&self, origin: Vec3, away: Vec3, limit: f32, bound: f32) -> Option<f32> {
-        let delta = Vec3::scalar_mul(limit, &away);
+    fn cast(&self, origin: Vec3, delta: Vec3, bound: f32) -> Option<f32> {
         self.indices
             .iter()
             .filter_map(|indices| {
@@ -175,22 +180,21 @@ impl CameraMesh {
                 let cross = Vec3::cross(&from_a, &ab);
                 let v = Vec3::dot(&delta, &cross) / det;
                 let fraction = Vec3::dot(&ac, &cross) / det;
-                let distance = fraction * limit;
                 (v >= -EDGE_EPSILON
                     && u + v <= 1. + EDGE_EPSILON
                     && fraction >= -EDGE_EPSILON
-                    && distance <= bound + EDGE_EPSILON * limit)
-                    .then(|| distance.clamp(0., bound))
+                    && fraction <= bound + EDGE_EPSILON)
+                    .then(|| fraction.clamp(0., bound))
             })
             .min_by(f32::total_cmp)
     }
 
-    fn intersects(&self, origin: Vec3, away: Vec3, mut end: f32) -> bool {
+    fn intersects(&self, origin: Vec3, delta: Vec3, mut end: f32) -> bool {
         let mut start = 0.0f32;
         for (origin, dir, min, max) in [
-            (origin.x, away.x, self.min.x, self.max.x),
-            (origin.y, away.y, self.min.y, self.max.y),
-            (origin.z, away.z, self.min.z, self.max.z),
+            (origin.x, delta.x, self.min.x, self.max.x),
+            (origin.y, delta.y, self.min.y, self.max.y),
+            (origin.z, delta.z, self.min.z, self.max.z),
         ] {
             if dir == 0. {
                 if origin < min || origin > max {
@@ -231,17 +235,37 @@ pub(super) struct CameraAxes {
 }
 
 impl CameraAxes {
-    fn probe_starts(&self) -> [Vec3; 4] {
+    fn probes(&self, radius: f32) -> [[Vec3; 2]; 4] {
+        // Retail spills one component of each scaled vector before adding it.
+        let offset = |point: Vec3, axis: Vec3, scale: f32, spill_x: bool| {
+            let component = |p: f32, v: f32, spill| {
+                let product = f64::from(v) * f64::from(scale);
+                let product = if spill {
+                    f64::from(product as f32)
+                } else {
+                    product
+                };
+                (f64::from(p) + product) as f32
+            };
+            Vec3::new(
+                component(point.x, axis.x, spill_x),
+                component(point.y, axis.y, false),
+                component(point.z, axis.z, !spill_x),
+            )
+        };
         [
-            self.up,
-            Vec3::scalar_mul(-1., &self.up),
-            Vec3::scalar_mul(-1., &self.right),
-            self.right,
+            (self.up, false),
+            (Vec3::scalar_mul(-1., &self.up), true),
+            (Vec3::scalar_mul(-1., &self.right), true),
+            (self.right, false),
         ]
-        .map(|axis| Vec3::add(&self.target, &Vec3::scalar_mul(PROBE_OFFSET, &axis)))
+        .map(|(axis, spill_x)| {
+            let start = offset(self.target, axis, PROBE_OFFSET, spill_x);
+            [start, offset(start, self.away, radius, !spill_x)]
+        })
     }
 
-    fn cache_box_contains(&self, starts: [Vec3; 4], radius: f32, point: Vec3) -> bool {
+    fn cache_box_contains(&self, radius: f32, point: Vec3) -> bool {
         let forward = Vec3::scalar_mul(-1., &self.away);
         let basis = [self.right, self.up, forward];
         let displacement = Vec3::scalar_mul(radius, &self.away);
@@ -272,13 +296,11 @@ impl CameraAxes {
         };
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
-        for start in starts {
-            for endpoint in [start, Vec3::add(&start, &displacement)] {
-                let local = transform([endpoint.x, endpoint.y, endpoint.z], inverse_position);
-                for (i, local) in local.into_iter().enumerate() {
-                    min[i] = min[i].min(local);
-                    max[i] = max[i].max(local);
-                }
+        for endpoint in self.probes(radius).into_iter().flatten() {
+            let local = transform([endpoint.x, endpoint.y, endpoint.z], inverse_position);
+            for (i, local) in local.into_iter().enumerate() {
+                min[i] = min[i].min(local);
+                max[i] = max[i].max(local);
             }
         }
         let center = std::array::from_fn::<_, 3, _>(|i| {
@@ -328,14 +350,14 @@ impl FollowCameraCollision {
             desired
         };
         let mut primary = None;
-        let mut nearest = trial;
-        let starts = axes.probe_starts();
-        for start in starts {
-            if let Some(distance) = geometry.cast(start, axes.away, trial)
-                && (primary.is_none() || distance < nearest)
+        let mut nearest = f32::INFINITY;
+        for [start, end] in axes.probes(trial) {
+            let delta = Vec3::sub(&end, &start);
+            if let Some(fraction) = geometry.cast_segment(start, delta)
+                && fraction < nearest
             {
-                nearest = distance;
-                primary = Some(Vec3::add(&start, &Vec3::scalar_mul(distance, &axes.away)));
+                nearest = fraction;
+                primary = Some(Vec3::add(&start, &Vec3::scalar_mul(fraction, &delta)));
             }
         }
         if let Some(point) = primary {
@@ -345,7 +367,7 @@ impl FollowCameraCollision {
         } else if recovering {
             self.radius = self
                 .hit
-                .filter(|hit| axes.cache_box_contains(starts, old_radius, hit.point))
+                .filter(|hit| axes.cache_box_contains(old_radius, hit.point))
                 .map_or(trial, |hit| hit.radius);
         }
         if recovering {
@@ -569,5 +591,43 @@ mod tests {
             let radius = state.update(&clear, &axes, orbit, true, 0.1);
             assert_eq!(radius, if holds { 40. } else { 50.69 });
         }
+    }
+
+    #[test]
+    fn oblique_probe_segments_match_retail_endpoint_bits() {
+        let vec = |bits: [u32; 3]| {
+            let [x, y, z] = bits.map(f32::from_bits);
+            Vec3::new(x, y, z)
+        };
+        let axes = CameraAxes {
+            target: Vec3::new(8.125, 7.625, -4.25),
+            away: vec([0xbf1d_f1ff, 0x3ec3_9a6a, 0xbf30_22fe]),
+            right: vec([0x3f3e_9805, 0, 0xbf2a_e8c8]),
+            up: vec([0x3e82_9668, 0x3f6c_94e3, 0x3e91_a0c3]),
+        };
+        let endpoints = axes
+            .probes(f32::from_bits(0x42a4_b3b6))
+            .map(|pair| pair.map(|v| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]));
+        assert_eq!(
+            endpoints,
+            [
+                [
+                    [0x413f_0cb7, 0x41ab_9a16, 0x3ba6_0c00],
+                    [0xc21b_78a2, 0x4253_a547, 0xc262_9ef0],
+                ],
+                [
+                    [0x4089_e692, 0xc0c6_6857, 0xc108_14c2],
+                    [0xc239_fefd, 0x41ca_1662, 0xc282_54a9],
+                ],
+                [
+                    [0xc040_d228, 0x40f4_0000, 0x40b7_99b3],
+                    [0xc257_48f2, 0x421c_583c, 0xc24b_b0eb],
+                ],
+                [
+                    [0x419a_1a45, 0x40f4_0000, 0xc163_ccda],
+                    [0xc1fc_5d5b, 0x421c_583c, 0xc28d_cbac],
+                ],
+            ]
+        );
     }
 }

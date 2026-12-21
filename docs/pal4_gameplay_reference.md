@@ -5951,6 +5951,11 @@ the final radius is published by a pose rebuild.
 
 The four probes run parallel to the camera axis, starting 14.96 units
 from the aim point in up, down, left, right order (`0x005e9640`).
+For up and right, the builder rounds the Z offset before adding it to
+the aim point, then rounds the X travel before adding it to the start.
+Down and left swap those two spill axes. The other products stay wide
+through their additions. OpenPAL4 uses the resulting segment endpoints
+both for the raycasts and for the recovery box.
 The world-hit scan (`0x005e9930`) keeps the first hit on an equal segment
 fraction. A native probe with only the world query substituted selected
 the left hit at equal depth, then the right hit when it was closer.
