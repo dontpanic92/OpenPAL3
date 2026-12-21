@@ -13767,6 +13767,12 @@ texture UVs on each quad (`0x0064984b..0x006499bb`). Unicorn fixtures ran
 the native unsampled row builder with a preallocated vector and the real CRT.
 Five fixtures match Rust row counts, selected coordinates, and final CRT
 state, including reversed ranges, equal ranges, and locked/unlocked ends.
+The gradual-width loop (`0x0064a193..0x0064a1e6`) divides the width
+difference by the segment count, then halves it. It rounds the
+per-row offset before adding or subtracting it. Both originals with
+runtime precision initialized publish final X edges of `-0.125` and
+`0.125` for widths 0.25/0.75 over three segments, rather than the
+wider-mode edge bits `0xbdffffff` and `0x3dffffff`.
 The locked last row skips center jitter and gradual range draws; non-gradual
 range still draws before that decision. The native Thunder list traverses
 registered objects FIFO (`0x006317b0..0x006317c9`). Yaobow advances timers in

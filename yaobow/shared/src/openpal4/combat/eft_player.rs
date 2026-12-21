@@ -7180,11 +7180,11 @@ fn build_thunder_rows(
     }
     let last = rows.len() - 1;
     if spec.size_gradual {
-        let taper = ((f64::from(max_width) - f64::from(min_width)) * 0.5 / last as f64) as f32;
+        let taper = (max_width - min_width) / last as f32 * 0.5;
         for (index, row) in rows.iter_mut().enumerate().skip(1) {
-            let offset = f64::from(taper) * index as f64;
-            row[0].x = (f64::from(row[0].x) + offset) as f32;
-            row[1].x = (f64::from(row[1].x) - offset) as f32;
+            let offset = taper * index as f32;
+            row[0].x += offset;
+            row[1].x -= offset;
         }
     }
     if spec.range_gradual {
@@ -11104,6 +11104,26 @@ mod tests {
             assert!((end.y - 50.0).abs() < 1e-5);
             assert!((end.z - last[1]).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn thunder_gradual_width_rounds_each_row_offset_before_applying_it() {
+        let spec = EftThunder {
+            size_gradual: true,
+            section_min_width: 0.25,
+            section_max_width: 0.75,
+            section_min_height: 0.375,
+            section_max_height: 0.375,
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        build_thunder_rows(&mut rows, &mut 42, &spec, 1.0, 4);
+
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[3].map(|point| point.x.to_bits()),
+            [0xbe00_0000, 0x3e00_0000]
+        );
     }
 
     #[test]
