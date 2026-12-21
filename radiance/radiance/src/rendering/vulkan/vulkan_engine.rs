@@ -233,6 +233,9 @@ impl RenderingEngine for VulkanRenderingEngine {
         let result = crate::perf::time("vulkan.render.objects_total_ns", || {
             self.render_objects(
                 camera.as_ref().map(|c| &**c),
+                scene
+                    .as_ref()
+                    .is_none_or(|s| s.camera_distance_opt_enabled()),
                 entities,
                 lighting,
                 water_time,
@@ -397,8 +400,12 @@ impl VulkanRenderingEngine {
         };
 
         // Editor render-target preview doesn't run a shadow pass.
-        self.scratch
-            .bucketize_visible(&entities, &scene.camera(), None);
+        self.scratch.bucketize_visible(
+            &entities,
+            &scene.camera(),
+            scene.camera_distance_opt_enabled(),
+            None,
+        );
         let (
             ambient,
             gpu_lights,
@@ -875,6 +882,7 @@ impl VulkanRenderingEngine {
     fn render_objects(
         &mut self,
         camera: Option<&Camera>,
+        camera_distance_opt_enabled: bool,
         entities: Vec<ComRc<IEntity>>,
         lighting: SceneLightsSnapshot,
         water_time: Option<f32>,
@@ -914,7 +922,8 @@ impl VulkanRenderingEngine {
         // UBOs so off-screen geometry skips matrix uploads and material/object
         // bookkeeping entirely.
         if let Some(cam) = camera {
-            self.scratch.bucketize_visible(&entities, cam, shadow_sun);
+            self.scratch
+                .bucketize_visible(&entities, cam, camera_distance_opt_enabled, shadow_sun);
         } else {
             self.scratch.clear_scene();
         }

@@ -135,6 +135,7 @@ impl FrameScratch {
         &mut self,
         entities: &[ComRc<IEntity>],
         camera: &Camera,
+        camera_distance_opt_enabled: bool,
         shadow_sun: Option<Vec3>,
     ) {
         self.clear_scene();
@@ -205,9 +206,11 @@ impl FrameScratch {
                 } else {
                     world
                 };
-                vro.update_camera_clip(&world, &eye);
-                if vro.camera_clipped() {
-                    continue;
+                if camera_distance_opt_enabled {
+                    vro.update_camera_clip(&world, &eye);
+                    if vro.camera_clipped() {
+                        continue;
+                    }
                 }
                 total_count += 1;
                 let material = vro.material();

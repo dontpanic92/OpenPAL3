@@ -4785,8 +4785,10 @@ the same grayscale value, and returning nearer than the ramp restored white.
 OpenPAL4 uses the byte for all three material RGB channels in the ramp, not
 just alpha. The ordinary clipped material is white on the near side and keeps
 its original pipeline there. The change is instance-local: texture cutouts,
-unclipped siblings and existing model-alpha composition are preserved. Radiance
-still calculates the distance; the script override is not wired to rendering.
+unclipped siblings and existing model-alpha composition are preserved.
+When scripts disable distance optimization, the renderer still draws these
+meshes subject to ordinary visibility and frustum checks, retaining their last
+material color without sampling the camera distance.
 Entity visibility, actual-mesh collision, leader selection and movement remain
 independent.
 
@@ -6218,14 +6220,17 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   Preset selection (`0x005eab30`) replaces that flag: modes 0 and 5 enable
   it; modes 1 through 4 disable it. OpenPAL4 uses the preset default unless
   a script overrides it; selecting a preset again clears the override.
-  The flag gates the four-probe follow-camera collision path described above.
+  The flag gates the four-probe follow-camera collision path at `0x005e86b9`,
+  independently of the renderer's distance-optimization setting.
 - **`giCameraSetDistOptEnable(bool)` (`0x005d4770` -> `0x00662a00`):** writes
-  `enable & 0xff` to   `[render_ctx + 4]`. When zero, the distance-opt atomic callback bypasses
+  `enable & 0xff` to `[render_ctx + 4]`. When zero, the distance-opt atomic callback bypasses
   culling and material updates but still invokes the underlying renderer
   (`0x00662730`–`0x00662815`). Native replay confirms that disabling it on
   an already-faded atomic retains its last RGBA until updates resume.
-  OpenPAL4 stores the flag in transient session state (enabled by default);
-  it does not yet drive the render callback or gate follow-camera collision.
+  OpenPAL4 publishes the transient session flag to the scene renderer. Main
+  and offscreen Vulkan passes bypass distance optimization on registered meshes
+  without clearing their tint or skipping ordinary visibility and frustum checks.
+  Re-enabling samples the current camera distance on the next draw.
 - **`giCameraRunCircle(bool)` (`0x005e3bc0..0x005e3d37`):** returns `0` if no
   prepared `.cam` entry exists; otherwise clears and arms the camera queue.
   It enumerates the name tree in order (`0x00524e40`, `0x00524e60`): names

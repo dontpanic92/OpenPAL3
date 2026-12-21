@@ -1992,7 +1992,7 @@ fn check_pal3_geometry(
 
             let mut scratch = super::super::culling::FrameScratch::new();
             let sun = Vec3::new(1., 1., 0.);
-            scratch.bucketize_visible(&[sprite], &camera, Some(sun));
+            scratch.bucketize_visible(&[sprite], &camera, true, Some(sun));
             let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
                 panic!("visible flame did not reach draw preparation");
             };
@@ -2677,7 +2677,7 @@ fn check_grass(
         entity.set_rendering_component(Some(Rc::new(component)));
         let sun = Vec3::new(1.0, 0.0, 0.0);
         let mut scratch = super::super::culling::FrameScratch::new();
-        scratch.bucketize_visible(&[entity], &camera, Some(sun));
+        scratch.bucketize_visible(&[entity], &camera, true, Some(sun));
         assert!(scratch.visible_for_prepare.is_empty());
         let (_, _, volumes) = super::super::culling::compute_cascades(&camera, sun).unwrap();
         scratch.cull_shadow_casters(&volumes);
@@ -4221,7 +4221,7 @@ fn check_actor_alpha(
             .set_position(&Vec3::new(0., 0., -2.));
         entity.update_world_transform(&Transform::new());
         let mut scratch = super::super::culling::FrameScratch::new();
-        scratch.bucketize_visible(&[entity.clone()], &camera, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None);
         assert_eq!(scratch.cutout.len(), 1);
         assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
         assert_eq!(scratch.transparent_ordered.len(), 1);

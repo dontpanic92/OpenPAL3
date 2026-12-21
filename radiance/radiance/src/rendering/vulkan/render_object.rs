@@ -48,7 +48,8 @@ pub struct VulkanRenderObject {
 struct CameraClip {
     center: [f32; 3],
     distance: Cell<f32>,
-    sample: Cell<CameraClipSample>,
+    fade: Cell<Option<u8>>,
+    culled: Cell<bool>,
     enabled: Cell<bool>,
     translucent: Rc<VulkanMaterial>,
     white: OnceCell<Rc<VulkanMaterial>>,
@@ -154,7 +155,8 @@ impl RenderObject for VulkanRenderObject {
         let Some((center, distance)) = clip else {
             if let Some(clip) = self.camera_clip.get() {
                 clip.enabled.set(false);
-                clip.sample.set(CameraClipSample::Near);
+                clip.fade.set(None);
+                clip.culled.set(false);
             }
             return true;
         };
@@ -173,7 +175,8 @@ impl RenderObject for VulkanRenderObject {
         let clip = self.camera_clip.get_or_init(|| CameraClip {
             center,
             distance: Cell::new(distance),
-            sample: Cell::new(CameraClipSample::Near),
+            fade: Cell::new(None),
+            culled: Cell::new(false),
             enabled: Cell::new(true),
             translucent: Rc::new(self.material.alpha_blend_variant()),
             white: OnceCell::new(),
@@ -314,10 +317,7 @@ impl VulkanRenderObject {
             return material;
         }
         let clip = self.camera_clip.get().filter(|clip| clip.enabled.get());
-        let fade = clip.and_then(|clip| match clip.sample.get() {
-            CameraClipSample::Fade(byte) => Some(byte),
-            _ => None,
-        });
+        let fade = clip.and_then(|clip| clip.fade.get());
         if let Some(state) = self.color_override.get()
             && let Some(color) = state.color.get()
         {
@@ -351,7 +351,7 @@ impl VulkanRenderObject {
                 return &state.material;
             }
         }
-        if let Some(clip) = clip.filter(|clip| clip.sample.get() != CameraClipSample::Culled) {
+        if let Some(clip) = clip {
             let byte = fade.unwrap_or(255);
             let gain = f32::from(byte) / 255.;
             let mut params = self.material.params();
@@ -389,16 +389,18 @@ impl VulkanRenderObject {
                 + world[2][2] * clip.center[2]
                 + world[2][3],
         );
-        clip.sample.set(camera_clip_sample(
-            Vec3::sub(&center, camera).norm(),
-            clip.distance.get(),
-        ));
+        let sample = camera_clip_sample(Vec3::sub(&center, camera).norm(), clip.distance.get());
+        clip.culled.set(sample == CameraClipSample::Culled);
+        // A skipped draw does not overwrite the last tint.
+        match sample {
+            CameraClipSample::Near => clip.fade.set(None),
+            CameraClipSample::Fade(byte) => clip.fade.set(Some(byte)),
+            CameraClipSample::Culled => {}
+        }
     }
 
     pub(super) fn camera_clipped(&self) -> bool {
-        self.camera_clip
-            .get()
-            .is_some_and(|clip| clip.sample.get() == CameraClipSample::Culled)
+        self.camera_clip.get().is_some_and(|clip| clip.culled.get())
     }
 
     pub fn index_buffer(&self) -> &Buffer {

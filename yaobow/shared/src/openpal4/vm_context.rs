@@ -1066,9 +1066,21 @@ impl Pal4VmContext {
         );
     }
 
-    pub fn sync_camera_clip_distance(&self) {
-        let distance = self.persistent_state().camera_clip_distance();
-        self.scene.borrow().sync_camera_clip_distance(distance);
+    pub fn sync_camera_render_settings(&self) {
+        let session = self.session.borrow();
+        let scene = self.scene.borrow();
+        scene.sync_camera_clip_distance(session.state().camera_clip_distance());
+        scene
+            .scene
+            .set_camera_distance_opt_enabled(session.camera_dist_opt_enabled());
+    }
+
+    pub(super) fn set_camera_dist_opt_enabled(&self, enabled: bool) {
+        self.session.borrow().set_camera_dist_opt_enabled(enabled);
+        self.scene
+            .borrow()
+            .scene
+            .set_camera_distance_opt_enabled(enabled);
     }
 
     pub fn adjust_camera_ypr(&mut self, yaw: f32, pitch: f32, roll: f32, keep_target: bool) {
@@ -5332,19 +5344,62 @@ mod tests {
     }
 
     #[test]
-    fn camera_collide_and_dist_opt_default_enabled_and_toggle() {
-        use crate::openpal4::session::Pal4Session;
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn camera_dist_opt_syscall_updates_scene_independently_of_collision() {
+        use super::*;
+        use crate::openpal4::{platforms::tests::UnrenderedFactory, scripting};
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
+            scene::DefaultSceneManager,
+        };
 
-        let session = Pal4Session::new();
-        assert!(session.camera_collide_enabled());
-        assert!(session.camera_dist_opt_enabled());
-        session.set_camera_collide_enabled(false);
-        session.set_camera_dist_opt_enabled(false);
-        assert!(!session.camera_collide_enabled());
-        assert!(!session.camera_dist_opt_enabled());
-        session.set_camera_collide_enabled(true);
-        session.set_camera_dist_opt_enabled(true);
-        assert!(session.camera_collide_enabled());
-        assert!(session.camera_dist_opt_enabled());
+        let root_path = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root_path, None),
+        );
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        let scene = Pal4Scene::new_empty();
+        let root = scene.scene.clone();
+        let ctx = Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            session.clone(),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        );
+        let mut vm = scripting::create_script_vm(ctx);
+        let bindings = scripting::create_context();
+        let name = "giCameraSetDistOptEnable";
+        let set_dist_opt = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap();
+        assert!(session.borrow().camera_collide_enabled());
+        assert!(session.borrow().camera_dist_opt_enabled());
+        assert!(root.camera_distance_opt_enabled());
+        for collide in [false, true] {
+            session.borrow().set_camera_collide_enabled(collide);
+            for (arg, enabled) in [(0x100_i32, false), (0x102, true)] {
+                vm.stack_push(arg);
+                (set_dist_opt.func)(name, &mut vm);
+                assert_eq!(session.borrow().camera_dist_opt_enabled(), enabled);
+                assert_eq!(root.camera_distance_opt_enabled(), enabled);
+                assert_eq!(session.borrow().camera_collide_enabled(), collide);
+            }
+        }
     }
 }

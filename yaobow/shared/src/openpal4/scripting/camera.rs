@@ -92,8 +92,6 @@ pub(super) fn camera_set_dist_opt_enable(
 ) -> Pal4FunctionState {
     as_params!(vm, enable_dist_opt: i32);
     vm.vm_context
-        .session_handle()
-        .borrow()
         .set_camera_dist_opt_enabled(enable_dist_opt & 0xff != 0);
     Pal4FunctionState::Completed
 }

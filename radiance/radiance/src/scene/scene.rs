@@ -25,6 +25,7 @@ pub struct CoreScene {
     visible: bool,
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
+    camera_distance_opt_enabled: Cell<bool>,
     lighting: RefCell<crate::scene::SceneLighting>,
     water_time: Cell<Option<f32>>,
     anchored_light: RefCell<Option<(SceneLight, Option<ComRc<IEntity>>)>>,
@@ -42,6 +43,7 @@ impl CoreScene {
             visible: true,
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
+            camera_distance_opt_enabled: Cell::new(true),
             lighting: RefCell::new(crate::scene::SceneLighting::default()),
             water_time: Cell::new(None),
             anchored_light: RefCell::new(None),
@@ -319,6 +321,12 @@ pub trait ISceneExt {
     /// Mutable counterpart to [`camera`].
     fn camera_mut(&self) -> RefMut<'_, Camera>;
 
+    /// Whether registered meshes update their camera-distance fade and culling.
+    fn camera_distance_opt_enabled(&self) -> bool;
+
+    /// Suspend or resume camera-distance optimization without removing registrations.
+    fn set_camera_distance_opt_enabled(&self, enabled: bool);
+
     /// Get-or-create the scene's [`CollisionWorldComponent`] — the
     /// scene-level aggregator for colliders and trigger volumes. The
     /// component is hosted on the scene itself; the first call attaches
@@ -370,6 +378,14 @@ impl ISceneExt for ComRc<IScene> {
     }
     fn camera_mut(&self) -> RefMut<'_, Camera> {
         self.inner::<CoreScene>().camera_mut()
+    }
+    fn camera_distance_opt_enabled(&self) -> bool {
+        self.inner::<CoreScene>().camera_distance_opt_enabled.get()
+    }
+    fn set_camera_distance_opt_enabled(&self, enabled: bool) {
+        self.inner::<CoreScene>()
+            .camera_distance_opt_enabled
+            .set(enabled);
     }
     fn collision_world(&self) -> ComRc<crate::comdef::ICollisionWorldComponent> {
         use crate::comdef::ICollisionWorldComponent;

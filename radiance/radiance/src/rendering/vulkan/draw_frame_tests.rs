@@ -344,6 +344,39 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert!(clipped.set_camera_clip(Some(([10., 20., 30.], 1200.))));
         clipped.update_camera_clip(world.matrix(), &camera_at(1500.));
         assert!(clipped.camera_clipped());
+
+        let mut scratch = super::super::culling::FrameScratch::new();
+        let scene = crate::scene::CoreScene::create();
+        use crate::comdef::ISceneExt;
+        let mut bucketize = |distance: f32, enabled| {
+            scene.set_camera_distance_opt_enabled(enabled);
+            scene
+                .camera_mut()
+                .transform_mut()
+                .set_position(&crate::math::Vec3::new(10., 20., 30. + distance))
+                .look_at(&crate::math::Vec3::new(0., 0., 0.));
+            scratch.bucketize_visible(
+                std::slice::from_ref(&clip_entity),
+                &scene.camera(),
+                scene.camera_distance_opt_enabled(),
+                None,
+            );
+            scratch
+                .visible_for_prepare
+                .iter()
+                .any(|(object, _)| Rc::ptr_eq(object, &clipped))
+        };
+        assert!(bucketize(1175., true));
+        assert_eq!(clipped.material().params().tint, [127. / 255.; 4]);
+        assert!(!bucketize(1201., true));
+        assert!(bucketize(1201., false), "bypass a previous distance cull");
+        assert_eq!(clipped.material().params().tint, [127. / 255.; 4]);
+        assert!(bucketize(1100., false), "draw without refreshing the tint");
+        assert_eq!(clipped.material().params().tint, [127. / 255.; 4]);
+        assert!(!bucketize(1201., true));
+        assert!(bucketize(1100., true));
+        assert_eq!(clipped.material().params().tint, [1.; 4]);
+
         assert!(clipped.set_camera_clip(None));
         assert!(!clipped.camera_clipped());
         assert!(Rc::ptr_eq(clipped.material_rc(), &clip_material));

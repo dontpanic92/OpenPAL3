@@ -36,7 +36,7 @@ use std::{
 };
 
 use crosscom::ComRc;
-use radiance::comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayerImpl};
+use radiance::comdef::{IDirector, IDirectorImpl, ISceneExt, IUiHost, IUiLayerImpl};
 
 use crate::scripting::angelscript::ScriptVm;
 
@@ -739,6 +739,7 @@ pub(crate) fn swap_pal4_scene(
     // scene, no manual stop pass required.
 
     let scene_root = scene.scene.clone();
+    scene_root.set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
     *scene_cell.borrow_mut() = scene;
     scene_manager.push_scene(scene_root);
 
