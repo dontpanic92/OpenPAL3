@@ -742,8 +742,10 @@ its native menu feature is enabled. Mode 15 shows the native Game Over artwork
 in both titles with a five-second fade; input after 4.5 seconds returns to the
 status menu. PAL3 stretches the artwork vertically; PAL3A centers its native
 600-pixel height. PAL3A mode 17 opens the standalone JusticeBook without the
-status toolbar. It starts at the first category and record; its own
-`UI/Menu/Sub_Exit` button returns to adventure. PAL3 modes 8 and 11 route to
+status toolbar. It pauses field music and loops `P58`. Click the cover to open
+the first category and record, or select a category tab directly. Page turns use
+the shipped CVD animations. Its `UI/Menu/Sub_Exit` button returns to adventure
+and resumes the paused field track without restarting it. PAL3 modes 8 and 11 route to
 the existing Appraisal and Skiing minigames (without queuing a script wait). Mode 13 opens
 the world map in both titles. PAL3 mode 10 opens Encampment without adding an
 opcode 106 script wait. PAL3 mode 12 is the Row minigame; PAL3A mode 12

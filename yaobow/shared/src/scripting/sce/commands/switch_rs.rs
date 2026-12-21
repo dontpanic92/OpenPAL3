@@ -176,6 +176,23 @@ impl SceCommand for SceCommandSwitchRs {
                 .unwrap_or(0),
             ScalarOperand::Variable(var) => state.context().get_local(var).unwrap_or(0),
         };
+        if game == GameType::PAL3A {
+            let renderer = state.status_renderer();
+            let book_open = renderer
+                .inner::<crate::openpal3::ui::Pal3StatusRenderer>()
+                .justice_book_open();
+            match action(game, mode) {
+                SwitchAction::Handbook if !book_open => {
+                    state.global_state_mut().start_justice_book_music();
+                }
+                SwitchAction::Handbook | SwitchAction::Unsupported => {}
+                _ if book_open => {
+                    renderer.set_menu_open(false);
+                    state.global_state_mut().stop_justice_book_music();
+                }
+                _ => {}
+            }
+        }
         state.set_smelting(action(game, mode) == SwitchAction::Smelting);
         state.set_deal(action(game, mode) == SwitchAction::Deal);
         state.set_hockshop(action(game, mode) == SwitchAction::HockShop);

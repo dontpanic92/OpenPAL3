@@ -78,6 +78,14 @@ pub struct Pal3StatusRenderer {
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
 impl Pal3StatusRenderer {
+    pub(crate) fn justice_book_open(&self) -> bool {
+        self.menu_open.get()
+            && self.menu_page.get().map_or_else(
+                || self.menu.borrow().is_handbook(),
+                |page| page == 6,
+            )
+    }
+
     pub(crate) fn atlas(&self) -> &IPal3UiAtlas {
         &self.atlas
     }

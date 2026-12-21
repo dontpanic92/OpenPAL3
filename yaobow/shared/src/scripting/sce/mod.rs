@@ -1843,6 +1843,7 @@ impl SceState {
             }
             renderer.set_menu_open(false);
         }
+        self.stop_closed_justice_book_music();
         let sounds = self
             .menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
@@ -2000,6 +2001,19 @@ impl SceState {
         self.status_renderer.clone()
     }
 
+    fn justice_book_open(&self) -> bool {
+        self.asset_mgr.game() == crate::GameType::PAL3A
+            && self.status_renderer
+                .inner::<crate::openpal3::ui::Pal3StatusRenderer>()
+                .justice_book_open()
+    }
+
+    fn stop_closed_justice_book_music(&mut self) {
+        if !self.justice_book_open() {
+            self.global_state.stop_justice_book_music();
+        }
+    }
+
     pub fn take_menu_load(&self) -> Option<i32> {
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
@@ -2035,6 +2049,7 @@ impl SceState {
             .render_preview(
                 self.status_renderer.is_menu_open(),
                 self.deal || matches!(self.smelting.phase, SmeltingPhase::Result { .. }),
+                self.justice_book_open(),
                 engine,
             );
     }

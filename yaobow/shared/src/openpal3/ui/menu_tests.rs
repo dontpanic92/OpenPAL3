@@ -2272,7 +2272,7 @@ fn switch_rs_pal3a_standalone_handbook_uses_native_art_without_toolbar_tab() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. }
             if *texture_com_id == sprite_id("UI/Menu/background.tga"))));
-    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. }
             if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
@@ -2286,6 +2286,11 @@ fn switch_rs_pal3a_standalone_handbook_uses_native_art_without_toolbar_tab() {
     // The old status toolbar cannot switch the standalone book to Inventory.
     native.frame(185., 570., true, 32);
     native.frame(185., 570., false, 48);
+    let host = native.game.inner::<Pal3MenuState>();
+    assert!(host.take_menu_sounds().is_empty());
+    native.frame(576., 298., true, 49);
+    native.frame(576., 298., false, 50);
+    assert_eq!(host.take_menu_sounds(), ["wa016"]);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. }
             if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
@@ -2328,6 +2333,11 @@ fn pal3a_switch_rs_handbook_reentry_starts_at_the_first_category() {
     assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
     native.frame(0., 0., false, 64);
     native.frame(0., 0., false, 80);
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
+    native.frame(576., 298., true, 96);
+    native.frame(576., 298., false, 112);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. }
             if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
@@ -2349,10 +2359,30 @@ fn pal3a_handbook_renders_unlocked_gdb_record() {
     assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
     native.frame(0., 0., false, 0);
     native.frame(0., 0., false, 16);
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "God")));
+    native.frame(576., 298., true, 32);
+    native.frame(576., 298., false, 48);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "God")));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "record")));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "精 42")));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Spell")));
+
+    let host = native.game.inner::<Pal3MenuState>();
+    assert_eq!(host.take_menu_sounds(), ["wa016"]);
+    native.frame(695., 380., true, 64);
+    native.frame(695., 380., false, 80);
+    assert_eq!(host.take_menu_sounds(), ["wa016"]);
+    native.frame(0., 0., false, 96);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Immortal1.tga"))));
+    native.frame(75., 380., true, 112);
+    native.frame(75., 380., false, 128);
+    assert_eq!(host.take_menu_sounds(), ["wa016"]);
+    native.frame(0., 0., false, 144);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "God")));
 }
 
 #[test]

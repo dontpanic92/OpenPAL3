@@ -68,6 +68,7 @@ pub struct GlobalState {
 
     asset_mgr: Rc<AssetManager>,
     bgm_source: Box<dyn AudioMemorySource>,
+    justice_book_music: Option<(Box<dyn AudioMemorySource>, bool)>,
     sound_sources: Vec<Rc<RefCell<Box<dyn AudioMemorySource>>>>,
     combat_audio: CombatAudioBank,
     ending_music: EndingMusicState,
@@ -117,6 +118,7 @@ impl GlobalState {
             role_controlled,
             asset_mgr,
             bgm_source,
+            justice_book_music: None,
             sound_sources,
             combat_audio: CombatAudioBank::default(),
             ending_music: Default::default(),
@@ -304,7 +306,46 @@ impl GlobalState {
         let data = self.asset_mgr.load_music_data(name);
         self.bgm_source.set_data(data, AudioCodec::Mp3);
         self.bgm_source.play(true);
+        if let Some((_, resume_field_music)) = &mut self.justice_book_music {
+            self.bgm_source.pause();
+            *resume_field_music = true;
+        }
         self.current_bgm = Some(name.to_owned());
+    }
+
+    pub(crate) fn start_justice_book_music(&mut self) {
+        if self.asset_mgr.game() != crate::GameType::PAL3A || self.justice_book_music.is_some() {
+            return;
+        }
+        let data = match self.asset_mgr.try_load_music_data("P58") {
+            Ok(data) => data,
+            Err(error) => {
+                log::warn!("Cannot load PAL3A JusticeBook music P58: {error}");
+                return;
+            }
+        };
+        // PAL3A pauses the field stream instead of replacing its source.
+        let mut book = mixed_source(
+            self.audio_engine.create_source(),
+            self.audio_mix.clone(),
+            AudioChannel::Music,
+        );
+        book.set_data(data, AudioCodec::Mp3);
+        let resume_field_music = self.bgm_source.state() == AudioSourceState::Playing;
+        if resume_field_music {
+            self.bgm_source.pause();
+        }
+        book.play(true);
+        self.justice_book_music = Some((book, resume_field_music));
+    }
+
+    pub(crate) fn stop_justice_book_music(&mut self) {
+        if let Some((mut book, resume_field_music)) = self.justice_book_music.take() {
+            book.stop();
+            if resume_field_music && self.bgm_source.state() == AudioSourceState::Paused {
+                self.bgm_source.resume();
+            }
+        }
     }
 
     pub fn combat_bgm(&self, scene_name: &str) -> Option<&str> {
@@ -328,6 +369,7 @@ impl GlobalState {
         let Ok(data) = self.asset_mgr.try_load_music_data(name) else {
             return false;
         };
+        self.stop_justice_book_music();
         if self.pre_combat_bgm.is_none() {
             self.pre_combat_bgm = self.current_bgm.clone();
         }
@@ -339,6 +381,7 @@ impl GlobalState {
     /// Restore adventure BGM after returning from battle (matching native
     /// `SoundMgr` resuming scene/script stream 0/2 when combat stream 1 stops).
     pub fn restore_adventure_bgm(&mut self) {
+        self.stop_justice_book_music();
         self.bgm_source.stop();
         if let Some(name) = self.pre_combat_bgm.take() {
             if let Ok(data) = self.asset_mgr.try_load_music_data(&name) {
@@ -551,6 +594,9 @@ impl GlobalState {
         if self.bgm_source.state() == AudioSourceState::Playing {
             self.bgm_source.update();
         }
+        if let Some((book, _)) = &mut self.justice_book_music {
+            book.update();
+        }
 
         self.remove_stopped_sound_sources();
         for source in &mut self.sound_sources {
@@ -663,6 +709,95 @@ fn parse_music_section(mapping: &str, section: &str) -> HashMap<String, String> 
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_justice_book_music_resumes_only_its_paused_field_source() {
+        use radiance::audio::AudioCustomDecoderSource;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Audio(Arc<Mutex<Vec<(usize, &'static str)>>>);
+        struct Source {
+            log: Arc<Mutex<Vec<(usize, &'static str)>>>,
+            id: usize,
+            state: AudioSourceState,
+        }
+        impl AudioEngine for Audio {
+            fn create_source(&self) -> Box<dyn AudioMemorySource> {
+                let mut log = self.0.lock().unwrap();
+                let id = log.iter().filter(|(_, event)| *event == "create").count();
+                log.push((id, "create"));
+                Box::new(Source { log: self.0.clone(), id, state: AudioSourceState::Stopped })
+            }
+            fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
+                unreachable!()
+            }
+        }
+        impl Source {
+            fn record(&self, event: &'static str) {
+                self.log.lock().unwrap().push((self.id, event));
+            }
+        }
+        impl AudioSource for Source {
+            fn update(&mut self) {}
+            fn play(&mut self, looping: bool) {
+                assert!(looping);
+                self.state = AudioSourceState::Playing;
+                self.record("play");
+            }
+            fn restart(&mut self) {
+                panic!("book exit must not restart field music");
+            }
+            fn pause(&mut self) {
+                self.state = AudioSourceState::Paused;
+                self.record("pause");
+            }
+            fn resume(&mut self) {
+                self.state = AudioSourceState::Playing;
+                self.record("resume");
+            }
+            fn stop(&mut self) {
+                self.state = AudioSourceState::Stopped;
+                self.record("stop");
+            }
+            fn state(&self) -> AudioSourceState {
+                self.state
+            }
+        }
+        impl AudioMemorySource for Source {
+            fn set_data(&mut self, data: Vec<u8>, _: AudioCodec) {
+                assert_eq!(data.len(), 3_485_063);
+                self.record("P58");
+            }
+        }
+
+        let game = crate::GameType::PAL3A;
+        let assets = Rc::new(AssetManager::new_for_game(
+            Rc::new(crate::openpal3::scene::mechanism_tests::UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None)),
+            game,
+        ));
+        let persistent = Rc::new(RefCell::new(PersistentState::new(game.app_name().into())));
+        let audio = Rc::new(Audio::default());
+        let mut global = GlobalState::new(assets, audio.clone(), persistent);
+        global.bgm_source.play(true);
+        global.start_justice_book_music();
+        global.start_justice_book_music();
+        assert_eq!(global.bgm_source.state(), AudioSourceState::Paused);
+        global.stop_justice_book_music();
+        global.stop_justice_book_music();
+        assert_eq!(global.bgm_source.state(), AudioSourceState::Playing);
+        global.bgm_source.pause();
+        global.start_justice_book_music();
+        global.stop_justice_book_music();
+        assert_eq!(global.bgm_source.state(), AudioSourceState::Paused);
+        assert_eq!(*audio.0.lock().unwrap(), [
+            (0, "create"), (0, "play"), (1, "create"), (1, "P58"),
+            (0, "pause"), (1, "play"), (1, "stop"), (0, "resume"),
+            (0, "pause"), (2, "create"), (2, "P58"), (2, "play"), (2, "stop"),
+        ]);
+    }
 
     #[test]
     fn adventure_control_reads_menu_leader_changes_for_both_titles() {

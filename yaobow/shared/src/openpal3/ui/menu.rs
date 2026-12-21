@@ -7,12 +7,24 @@ use super::{
     save_load::{self, AudioControls, Browser, BrowserKeys, SlotAction},
     save_font::SaveFont,
 };
-use crate::openpal3::comdef::IPal3MenuState;
+use crate::openpal3::{
+    comdef::IPal3MenuState,
+    menu_preview::BookClip,
+    menu_state::Pal3MenuState,
+};
 
 const ROOT: &str = "ui/GameMainUI/";
 const COMMON: &str = "ui/GameMainUI/Communal/";
 const TOOLBAR: &str = "ui/GameMainUI/Communal/StpCtl/";
 const PAL3A_BOOK_EXIT: [f64; 4] = [745., 539., 56., 62.];
+const PAL3A_BOOK_COVER: [f64; 4] = [449., 116., 258., 371.];
+
+#[derive(Clone, Copy)]
+enum JusticeBook {
+    Closed,
+    Turning { category: usize, record: usize },
+    Open,
+}
 
 pub(super) struct Menu {
     pub keys: BrowserKeys,
@@ -53,6 +65,7 @@ pub(super) struct Menu {
     sword_page: i32,
     book_category: usize,
     book_index: usize,
+    justice_book: JusticeBook,
     list_cursor: i32,
     magic_first: i32,
 }
@@ -103,6 +116,7 @@ impl Default for Menu {
             sword_page: 0,
             book_category: 0,
             book_index: 0,
+            justice_book: JusticeBook::Closed,
             list_cursor: -1,
             magic_first: 0,
         }
@@ -148,6 +162,9 @@ impl Menu {
     }
 
     pub fn on_open(&mut self, game: &ComRc<IPal3MenuState>) {
+        if self.is_handbook() && game.is_pal3a() {
+            self.tab = 0;
+        }
         self.audio.finish(game);
         game.sword_purify_cancel();
         self.exit_confirmation = false;
@@ -180,6 +197,7 @@ impl Menu {
         if self.tab == 6 && page == 6 && game.is_pal3a() {
             return;
         }
+
         if (0..=7).contains(&page)
             && (game.menu_page_available(page) || (page == 6 && game.is_pal3a()))
         {
@@ -191,6 +209,10 @@ impl Menu {
                 self.browser.begin_adventure(game.save_slots(), game.is_pal3a(), true);
             }
         }
+    }
+
+    pub(super) fn is_handbook(&self) -> bool {
+        self.tab == 6
     }
 
     fn cancel_item(&mut self) {
@@ -233,6 +255,8 @@ impl Menu {
             6 if game.is_pal3a() => {
                 self.book_category = 0;
                 self.book_index = 0;
+                self.justice_book = JusticeBook::Closed;
+                game.inner::<Pal3MenuState>().request_justice_book_clip(BookClip::Cover);
                 self.held = -1;
             }
             _ => {}
@@ -562,11 +586,41 @@ impl Menu {
             if keys.cancel {
                 return false;
             }
-            if self.panel_keys(game, keys) {
-                p.press = false;
-                p.release = false;
+            c.blit("UI/Menu/background.tga", 0., 0., 800., 600.);
+            let host = game.inner::<Pal3MenuState>();
+            let (texture, playing) = host.justice_book_frame();
+            if texture != 0 {
+                c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
             }
-            self.paint_handbook(c, game, p);
+            if let JusticeBook::Turning { category, record } = self.justice_book
+                && !playing
+            {
+                self.book_category = category;
+                self.book_index = record;
+                self.justice_book = JusticeBook::Open;
+            }
+            match self.justice_book {
+                JusticeBook::Closed => {
+                    let [x, y, w, h] = PAL3A_BOOK_COVER;
+                    if p.press && p.over(x, y, w, h) {
+                        self.turn_justice_book(game, BookClip::Opening, 0, 0);
+                    } else if let Some(category) =
+                        self.paint_book_tabs(c, "UI/SubGame/JusticeBook/", p, None)
+                    {
+                        self.turn_justice_book(game, BookClip::Next, category, 0);
+                    }
+                }
+                JusticeBook::Open => {
+                    if self.panel_keys(game, keys) {
+                        p.press = false;
+                        p.release = false;
+                    }
+                    if matches!(self.justice_book, JusticeBook::Open) {
+                        self.paint_handbook(c, game, p);
+                    }
+                }
+                JusticeBook::Turning { .. } => {}
+            }
             let [x, y, w, h] = PAL3A_BOOK_EXIT;
             let over = p.over(x, y, w, h);
             c.blit(
@@ -1813,51 +1867,47 @@ impl Menu {
 
     fn paint_handbook(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
         let root = if game.is_pal3a() { "UI/SubGame/JusticeBook/" } else { "ui/GameMainUI/JusticeBook/" };
-        if game.is_pal3a() {
-            c.blit("UI/Menu/background.tga", 0., 0., 800., 600.);
-        }
         if !game.is_pal3a() {
             let texture = game.handbook_turn(0);
             if texture != 0 { c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
         }
-        for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"]
-            .iter()
-            .enumerate()
-        {
-            let y = 86. + i as f64 * 50.;
-            let over = p.over(706., y, 82., 25.);
-            c.blit(
-                &format!(
-                    "{root}{name}{}.tga",
-                    if self.book_category == i { "1" } else { "0" }
-                ),
-                706.,
-                y,
-                82.,
-                25.,
-            );
-            if over && self.book_category != i { c.blit(&format!("{root}Pass{name}0.tga"), 706., y, 82., 25.); }
-            if self.button(460 + i as i32, over, p) {
-                self.book_category = i;
+        if let Some(category) = self.paint_book_tabs(c, root, p, Some(self.book_category)) {
+            if game.is_pal3a() {
+                if category != self.book_category {
+                    let clip = if category < self.book_category { BookClip::Previous } else { BookClip::Next };
+                    self.turn_justice_book(game, clip, category, 0);
+                    return;
+                }
+            } else {
+                self.book_category = category;
                 self.book_index = 0;
             }
         }
         let count = game.handbook_count(self.book_category as i32) as usize;
-        if count == 0 {
+        if count == 0 && !game.is_pal3a() {
             c.blit(&format!("{root}UnUp.tga"), 68., 368., 22., 36.);
             c.blit(&format!("{root}UnDw.tga"), 690., 368., 22., 36.);
             c.menu_text(156., 500., "图鉴记录尚未解锁", true);
             return;
         }
-        self.book_index = self.book_index.min(count - 1);
+        self.book_index = self.book_index.min(count.saturating_sub(1));
         let up = p.over(68., 368., 22., 36.);
         let down = p.over(690., 368., 22., 36.);
-        let up_art = if self.book_index == 0 { "UnUp".to_owned() } else { format!("Pgup{}", if up && p.down { 2 } else if up { 1 } else { 0 }) };
-        let down_art = if self.book_index + 1 == count { "UnDw".to_owned() } else { format!("Pgdw{}", if down && p.down { 2 } else if down { 1 } else { 0 }) };
+        let can_go_back = self.book_index > 0 || (game.is_pal3a() && self.book_category > 0);
+        let can_go_forward = self.book_index + 1 < count || (game.is_pal3a() && self.book_category < 5);
+        let up_art = if can_go_back { format!("Pgup{}", variant(up, p.down)) } else { "UnUp".to_owned() };
+        let down_art = if can_go_forward { format!("Pgdw{}", variant(down, p.down)) } else { "UnDw".to_owned() };
         c.blit(&format!("{root}{up_art}.tga"), 68., 368., 22., 36.);
         c.blit(&format!("{root}{down_art}.tga"), 690., 368., 22., 36.);
         if self.button(470, p.over(68., 368., 22., 36.), p) { self.move_handbook(game, -1); }
         if self.button(471, p.over(690., 368., 22., 36.), p) { self.move_handbook(game, 1); }
+        if game.is_pal3a() && matches!(self.justice_book, JusticeBook::Turning { .. }) {
+            return;
+        }
+        if count == 0 {
+            c.menu_text(156., 500., "图鉴记录尚未解锁", true);
+            return;
+        }
         let id = game.handbook_id(self.book_category as i32, self.book_index as i32);
         let preview = game.handbook_preview_texture(id);
         if preview != 0 { c.image(preview, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
@@ -1881,14 +1931,59 @@ impl Menu {
         }
     }
 
+    fn paint_book_tabs(&mut self, c: &Canvas, root: &str, p: Pointer, selected: Option<usize>) -> Option<usize> {
+        let mut clicked = None;
+        for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"].into_iter().enumerate() {
+            let y = 86. + i as f64 * 50.;
+            let over = p.over(706., y, 82., 25.);
+            let active = selected == Some(i);
+            c.blit(&format!("{root}{name}{}.tga", u8::from(active)), 706., y, 82., 25.);
+            if over && !active {
+                c.blit(&format!("{root}Pass{name}0.tga"), 706., y, 82., 25.);
+            }
+            if self.button(460 + i as i32, over, p) {
+                clicked = Some(i);
+            }
+        }
+        clicked
+    }
+
     fn move_handbook(&mut self, game: &ComRc<IPal3MenuState>, direction: i32) {
         let count = game.handbook_count(self.book_category as i32) as usize;
+        if game.is_pal3a() {
+            let (category, record) = if direction < 0 {
+                if self.book_index > 0 {
+                    (self.book_category, self.book_index - 1)
+                } else if self.book_category > 0 {
+                    let category = self.book_category - 1;
+                    let count = game.handbook_count(category as i32) as usize;
+                    (category, count.saturating_sub(1))
+                } else {
+                    return;
+                }
+            } else if self.book_index + 1 < count {
+                (self.book_category, self.book_index + 1)
+            } else if self.book_category < 5 {
+                (self.book_category + 1, 0)
+            } else {
+                return;
+            };
+            let clip = if direction < 0 { BookClip::Previous } else { BookClip::Next };
+            self.turn_justice_book(game, clip, category, record);
+            return;
+        }
         if count == 0 { return; }
         let next = if direction < 0 { self.book_index.saturating_sub(1) } else { (self.book_index + 1).min(count - 1) };
         if next != self.book_index {
             self.book_index = next;
-            if !game.is_pal3a() { game.handbook_turn(direction); }
+            game.handbook_turn(direction);
         }
+    }
+
+    fn turn_justice_book(&mut self, game: &ComRc<IPal3MenuState>, clip: BookClip, category: usize, record: usize) {
+        let host = game.inner::<Pal3MenuState>();
+        host.request_justice_book_clip(clip);
+        self.justice_book = JusticeBook::Turning { category, record };
     }
 
     fn paint_rwts(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {

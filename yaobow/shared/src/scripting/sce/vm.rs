@@ -124,6 +124,7 @@ impl SceVm {
     }
 
     pub fn update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        self.state.stop_closed_justice_book_music();
         self.state.global_state_mut().update(delta_sec);
         if self.state.global_state().story_battle().suspended() {
             return None;

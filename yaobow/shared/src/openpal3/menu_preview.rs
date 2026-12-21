@@ -26,6 +26,29 @@ enum Selection {
     Page(i32),
     Handbook(i32),
     HandbookTurn(i32),
+    JusticeBook(BookClip),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BookClip {
+    Cover,
+    Opening,
+    Previous,
+    Next,
+}
+
+impl BookClip {
+    fn asset(self) -> &'static str {
+        match self {
+            Self::Cover | Self::Opening => "close",
+            Self::Previous => "pgup",
+            Self::Next => "pgdw",
+        }
+    }
+
+    fn path(self) -> String {
+        format!("/basedata/basedata/UI/SubGame/JusticeBook/CVD/{}.CVD", self.asset())
+    }
 }
 
 struct ActivePreview {
@@ -50,6 +73,8 @@ pub(crate) struct MenuPreview {
     requested_turn: Cell<Option<i32>>,
     book_turn: Option<ActivePreview>,
     book_turn_direction: Option<i32>,
+    requested_book_clip: Cell<Option<BookClip>>,
+    playing_book_clip: Option<BookClip>,
     angle: f32,
     last_frame: Instant,
     sword_image: Option<(u64, image::RgbaImage)>,
@@ -67,6 +92,8 @@ impl MenuPreview {
             requested_turn: Cell::new(None),
             book_turn: None,
             book_turn_direction: None,
+            requested_book_clip: Cell::new(None),
+            playing_book_clip: None,
             angle: 0.,
             last_frame: Instant::now(),
             sword_image: None,
@@ -100,6 +127,18 @@ impl MenuPreview {
         self.book_turn.as_ref().map_or(0, |preview| preview.texture.texture_id())
     }
 
+    pub(crate) fn request_justice_book_clip(&self, clip: BookClip) {
+        self.requested_book_clip.set(Some(clip));
+    }
+
+    pub(crate) fn justice_book_frame(&self) -> (i32, bool) {
+        (
+            self.book_turn.as_ref().map_or(0, |preview| preview.texture.texture_id()),
+            self.requested_book_clip.get().is_some_and(|clip| clip != BookClip::Cover)
+                || self.playing_book_clip.is_some(),
+        )
+    }
+
     pub fn set_sword_texture(&mut self, image: &image::RgbaImage, revision: u64) {
         if self.sword_image.as_ref().is_some_and(|(old, _)| *old == revision) { return; }
         self.sword_image = Some((revision, image.clone()));
@@ -123,7 +162,7 @@ impl MenuPreview {
         }
     }
 
-    pub fn render(&mut self, open: bool, engine: &mut dyn RenderingEngine) {
+    pub fn render(&mut self, open: bool, justice_book: bool, engine: &mut dyn RenderingEngine) {
         // UI requests arrive while its texture cache is borrowed; prepare only
         // in the host's next pre-update, before entering another UI frame.
         let now = Instant::now();
@@ -131,7 +170,9 @@ impl MenuPreview {
         self.last_frame = now;
         let selection = self.requested.take().filter(|_| open);
         let turn = self.requested_turn.take().filter(|_| open);
-        if !open {
+        if self.assets.game() == crate::GameType::PAL3A {
+            self.render_justice_book(justice_book, dt, engine);
+        } else if !open {
             self.book_turn = None;
             self.book_turn_direction = None;
         } else if let Some(direction) = turn {
@@ -140,7 +181,7 @@ impl MenuPreview {
                 self.book_turn_direction = Some(direction);
             }
         }
-        if let Some(turn) = &mut self.book_turn {
+        if self.assets.game() != crate::GameType::PAL3A && let Some(turn) = &mut self.book_turn {
             let moving = matches!(self.book_turn_direction, Some(-1 | 1));
             turn.scene.update(if moving { dt } else { 0. });
             engine.render_scene_to_target(turn.scene.clone(), &mut **turn.target.borrow_mut());
@@ -169,6 +210,41 @@ impl MenuPreview {
         }
         preview.scene.update(if matches!(self.selected, Some(Selection::Handbook(_))) { dt } else { 0. });
         engine.render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
+    }
+
+    fn render_justice_book(&mut self, open: bool, dt: f32, engine: &mut dyn RenderingEngine) {
+        use super::scene::cvd_entity::{animation_duration, animation_finished, set_animation_time, start_once};
+        let request = self.requested_book_clip.take();
+        if !open {
+            self.book_turn = None;
+            self.playing_book_clip = None;
+            return;
+        }
+        if let Some(clip) = request {
+            if clip != BookClip::Opening || self.book_turn.is_none() {
+                self.book_turn = self.prepare(Selection::JusticeBook(clip));
+            }
+            self.playing_book_clip = None;
+            if let Some(preview) = &self.book_turn {
+                if clip == BookClip::Cover {
+                    set_animation_time(&preview.entity, 0.);
+                } else {
+                    start_once(&preview.entity);
+                    self.playing_book_clip = Some(clip);
+                }
+            }
+        }
+        if let Some(preview) = &mut self.book_turn {
+            if let Some(clip) = self.playing_book_clip {
+                preview.scene.update(if request.is_some() { 0. } else { dt });
+                if animation_finished(&preview.entity) {
+                    self.playing_book_clip = None;
+                    let pose = if clip == BookClip::Opening { animation_duration(&preview.entity) } else { 0. };
+                    set_animation_time(&preview.entity, pose);
+                }
+            }
+            engine.render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
+        }
     }
 
     fn prepare(&self, selection: Selection) -> Option<ActivePreview> {
@@ -245,9 +321,15 @@ impl MenuPreview {
                 if direction != 0 { super::scene::cvd_entity::start_once(&entity); }
                 (entity, (126., 566., 298.))
             }
+            Selection::JusticeBook(clip) => {
+                let entity = load_justice_book_clip(&self.assets, clip)
+                    .map_err(|error| log::warn!("Cannot load PAL3A JusticeBook {}: {error}", clip.asset()))
+                    .ok()?;
+                (entity, (126., 576., 298.))
+            }
         };
         let scene = CoreScene::create();
-        if matches!(selection, Selection::Page(_) | Selection::Handbook(_) | Selection::HandbookTurn(_)) {
+        if matches!(selection, Selection::Page(_) | Selection::Handbook(_) | Selection::HandbookTurn(_) | Selection::JusticeBook(_)) {
             scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
         }
         scene.add_entity(entity.clone());
@@ -273,9 +355,10 @@ impl MenuPreview {
                 // Native 0x439930: screen anchor -> orthographic look-at.
                 let x = -(x * 2. / 800. - 1.) * size;
                 let y = -(1. - y * 2. / 600.) * size;
+                let lift = if matches!(selection, Selection::JusticeBook(_)) { 0. } else { 600. };
                 camera
                     .transform_mut()
-                    .set_position(&Vec3::new(x, y + 600., 1600.))
+                    .set_position(&Vec3::new(x, y + lift, 1600.))
                     .look_at(&Vec3::new(x, y, 0.));
             }
         }
@@ -292,6 +375,19 @@ impl MenuPreview {
             target,
         })
     }
+}
+
+fn load_justice_book_clip(assets: &AssetManager, clip: BookClip) -> anyhow::Result<ComRc<IEntity>> {
+    use mini_fs::StoreExt;
+    let path = clip.path();
+    super::scene::create_cvd_entity_from_open_file(
+        assets.component_factory(),
+        assets.texture_source(),
+        std::path::Path::new(&path),
+        assets.vfs().open(&path)?,
+        path.clone(),
+        true,
+    )
 }
 
 fn apply_sword_texture_to_entity(entity: &ComRc<IEntity>, image: &image::RgbaImage) -> bool {
@@ -427,6 +523,37 @@ mod tests {
             scene.update(duration + 1.);
             assert!(super::super::scene::cvd_entity::animation_finished(&entity));
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_justice_book_cover_and_page_clips_have_playable_tracks() {
+        use super::super::scene::cvd_entity::{
+            animation_duration, animation_finished, set_animation_time, start_once,
+        };
+        let assets = AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None)),
+            crate::GameType::PAL3A,
+        );
+        for clip in [BookClip::Opening, BookClip::Previous, BookClip::Next] {
+            let entity = load_justice_book_clip(&assets, clip).unwrap();
+            let scene = CoreScene::create();
+            scene.add_entity(entity.clone());
+            scene.load();
+            let duration = animation_duration(&entity);
+            assert!(duration.is_finite() && duration > 0., "{}", clip.asset());
+            set_animation_time(&entity, 0.);
+            scene.update(duration);
+            assert!(!animation_finished(&entity), "the cover pose must stay pinned");
+            start_once(&entity);
+            scene.update(duration * 0.75);
+            assert!(!animation_finished(&entity));
+            scene.update(duration * 0.26);
+            assert!(animation_finished(&entity));
+            scene.unload();
+        }
+        assert!(assets.load_snd_data("wa016").is_ok());
     }
 
     #[test]

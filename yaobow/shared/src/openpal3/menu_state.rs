@@ -329,6 +329,7 @@ impl Pal3MenuState {
         &self,
         open: bool,
         deal: bool,
+        justice_book: bool,
         engine: &mut dyn radiance::rendering::RenderingEngine,
     ) {
         if open != self.menu_was_open.replace(open) || !open {
@@ -348,8 +349,21 @@ impl Pal3MenuState {
             if let Some(visuals) = self.sword_visuals.borrow().as_ref() {
                 preview.set_sword_texture(visuals.image(), visuals.revision());
             }
-            preview.render(open || deal, engine);
+            preview.render(open || deal, justice_book, engine);
         }
+    }
+
+    pub(crate) fn request_justice_book_clip(&self, clip: super::menu_preview::BookClip) {
+        if clip != super::menu_preview::BookClip::Cover {
+            self.sounds.borrow_mut().push("wa016");
+        }
+        if let Some(preview) = self.preview.borrow().as_ref() {
+            preview.request_justice_book_clip(clip);
+        }
+    }
+
+    pub(crate) fn justice_book_frame(&self) -> (i32, bool) {
+        self.preview.borrow().as_ref().map_or((0, false), |preview| preview.justice_book_frame())
     }
 
     pub fn take_menu_sounds(&self) -> Vec<&'static str> {
