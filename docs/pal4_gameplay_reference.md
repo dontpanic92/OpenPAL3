@@ -14329,6 +14329,13 @@ queued the ancestor and the next drain dispatched its sibling atomic.
 Yaobow records these procedural writes at their task sites. A focused
 fixture uses the stock Cylinder's authored scale to resync two Clumps
 without changing their matrices.
+An additional fixture plays the unmodified stock effect with a fixed
+clock, draining after each 10 ms update. It checks the three slot
+groups appear and retire around their authored root-relative windows
+(1.0–2.5, 1.05–2.55, and 2.1–2.6 seconds), and that their captures
+reach the detached frames while the camera and a particle emitter
+are active. This validates Yaobow's combined playback; it is not
+a native capture or mixed-pass queue comparison.
 
 Both originals' enabled particle emitter rebuild (`0x006466c0`) also
 invalidated the dirty root of the supplied emitter frame. The actual

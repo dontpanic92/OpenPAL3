@@ -22160,6 +22160,109 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original H_TM06.2.eft and SJ.dff; set PAL4_ASSET_ROOT"]
+    fn eft_stock_h_tm06_2_captures_and_retires_nested_afterimages() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        fn object<'a>(inst: &'a ActiveEftInstance, label: &str) -> &'a EftObjectRuntime {
+            inst.effect
+                .objects
+                .iter()
+                .zip(&inst.objects)
+                .find_map(|(def, runtime)| (def.label == label).then_some(runtime))
+                .unwrap()
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let target = Vec3::new(0.0, 0.0, 200.0);
+        assert!(player.play_owner_managed_tagged(
+            "stock",
+            "H_TM06.2",
+            Vec3::new_zeros(),
+            target,
+            &scene,
+            &loader,
+        ));
+        let mut camera = Some(EftCameraPose {
+            eye: Vec3::new(0.0, 500.0, 800.0),
+            look_at: target,
+            up: Some(Vec3::UP),
+        });
+        let mut first = [None; 3];
+        let mut last = [None; 3];
+        let mut captured_while_camera_and_particle_visible = [false; 3];
+        for frame in 0..=500 {
+            let t = frame as f32 * 0.01;
+            player.update_with_camera_ticks(
+                if frame == 0 { 0.0 } else { 0.01 },
+                Vec3::EAST,
+                Vec3::UP,
+                camera,
+                || 1000,
+            );
+            camera = player.active_camera.or(camera);
+            scene.inner::<CoreScene>().sync_deferred_frames();
+            let Some(root) = player.active.first() else {
+                assert!(t > 4.0, "effect ended before its authored particle hide: {t}");
+                break;
+            };
+            let group = object(root, "rq").sub_instance.as_deref().unwrap();
+            let first_branch = object(group, "rq").sub_instance.as_deref().unwrap();
+            let second_branch = object(group, "rq2").sub_instance.as_deref().unwrap();
+            let sources = [
+                object(first_branch, "mx1"),
+                object(first_branch, "mx"),
+                object(second_branch, "mx2"),
+            ];
+            for (i, (source, count)) in sources.into_iter().zip([8, 8, 4]).enumerate() {
+                let trail = &source.rump;
+                let visible = trail
+                    .clumps
+                    .iter()
+                    .filter(|copy| copy.entity.visible())
+                    .count();
+                if visible == 0 {
+                    assert!(trail.samples.is_empty());
+                    continue;
+                }
+                assert_eq!(visible, count);
+                first[i].get_or_insert(t);
+                last[i] = Some(t);
+                if let Some(sample) = trail.samples.last() {
+                    let copy = &trail.clumps[sample.slot].entity;
+                    assert_eq!(
+                        copy.transform().borrow().matrix().floats(),
+                        sample.frame.floats()
+                    );
+                    captured_while_camera_and_particle_visible[i] |=
+                        player.active_camera.is_some() && object(root, "lz2").visible;
+                }
+            }
+        }
+        for (i, ((start, end), (expected_start, expected_end))) in first
+            .into_iter()
+            .zip(last)
+            .zip([(1.0, 2.5), (1.05, 2.55), (2.1, 2.6)])
+            .enumerate()
+        {
+            assert!(
+                (start.unwrap() - expected_start).abs() <= 0.05,
+                "{i}: {start:?}"
+            );
+            assert!((end.unwrap() - expected_end).abs() <= 0.05, "{i}: {end:?}");
+        }
+        assert_eq!(captured_while_camera_and_particle_visible, [true; 3]);
+    }
+
+    #[test]
     #[ignore = "requires extracted original H_TM06.2.eft; set PAL4_ASSET_ROOT"]
     fn eft_released_roots_keep_distinct_nested_clump_colors() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
