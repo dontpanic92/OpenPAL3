@@ -14365,6 +14365,11 @@ wrapper function (`0x00660890`), as do the other two direct call sites
 (`0x0044477d`, `0x004449f1`). It removes/adds the camera
 (`0x006b5380` / `0x006b5350`), writing the world **pointer** to the
 camera plugin's own `+0x0c`. Those writes do not target the world mode.
+The two other direct add-camera call sites in both dumps use that
+same helper: `0x0041f272` moves a camera to the world returned by the
+other camera's plugin getter, and `0x005fbb1c` attaches a newly created
+camera to a world passed into its setup function. Neither binding
+writes the world mode directly.
 The plugin installs camera begin `0x006b48d0` at `0x006b4859`; begin
 reads the mode at `0x006b4975` for traversal and again at `0x006b4afb`
 for render state. The wrapper's update (`0x00660b00`) advances material
