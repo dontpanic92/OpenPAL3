@@ -1023,12 +1023,37 @@ impl BattlePresentationHost {
         slot: usize,
         entity: crosscom::ComRc<radiance::comdef::IEntity>,
     ) -> Result<()> {
+        let wolf_handoff = if slot == 0 && self.commands.battle().game() == crate::GameType::PAL3A {
+            let actor = self
+                .commands
+                .battle()
+                .actor(slot)
+                .context("Missing transforming actor")?;
+            let idle = idle_clip_with(self.commands.battle().action_clips(), slot, actor);
+            let controller = RoleController::get_role_controller(entity.clone())
+                .context("Missing transformed role controller")?;
+            if !controller.inner::<RoleController>().prepare_anim(idle) {
+                bail!("Missing transformed role idle {idle}");
+            }
+            Some((controller, idle))
+        } else {
+            None
+        };
         self.arena.replace_party_actor(slot, entity)?;
         self.effect_action_starts[slot] = None;
         self.action_poses[slot] = None;
         self.reaction_playback[slot] = None;
         self.idle_reactions[slot] = None;
         self.guard_idle_playback[slot] = None;
+        if let Some((controller, idle)) = wolf_handoff {
+            self.preparation_idle_playback[slot] = None;
+            let role = controller.inner::<RoleController>();
+            role.set_auto_play_idle(false);
+            role.set_native_presence(1);
+            if !role.try_play_anim(idle, RoleAnimationRepeatMode::Loop) {
+                bail!("Cannot start transformed role idle {idle}");
+            }
+        }
         Ok(())
     }
 

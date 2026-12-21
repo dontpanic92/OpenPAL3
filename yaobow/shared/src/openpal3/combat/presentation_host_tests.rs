@@ -10805,9 +10805,24 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     assert!(host.ui.choose_five_wheel_transform(&host.commands));
     host.dispatch_pending_ui_command(&mut PresentationHostStep::default())
         .unwrap();
+    let before = host.arena.actor(0).unwrap();
+    let pose = *before.transform().borrow().matrix();
+    let swap = host.advance(0.).unwrap().party_transforms;
+    assert_eq!(swap, [(0, "107")]);
+    let wolf = assets
+        .load_role(swap[0].1, "z1", "wolf".into(), true)
+        .unwrap();
+    host.apply_party_transform(0, wolf.clone()).unwrap();
+    assert_eq!(wolf.transform().borrow().matrix().floats(), pose.floats());
+    assert!(!before.visible());
+    assert!(wolf.visible());
+    assert!(host.actor_playback(0).is_ok(), "wolf must be battle-owned");
     assert_eq!(
-        host.commands.battle_mut().take_pending_party_transforms(),
-        [(0, "107")]
+        RoleController::get_role_controller(wolf.clone())
+            .unwrap()
+            .inner::<RoleController>()
+            .active_animation_name(),
+        "z03"
     );
     assert_eq!(host.party_lineup_pulse, Some(FiveLineupPulse::show(2.0)));
     assert_eq!(host.enemy_lineup_pulse, None);
@@ -10838,7 +10853,39 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     host.advance_five_lineup_pulses(remaining);
     assert_eq!(host.party_lineup_pulse, None);
     assert!(party_quads.iter().all(|quad| !quad.visible()));
+
+    host.commands.battle_mut().revert_wolf_transform(0);
+    let revert = host.advance(0.).unwrap().party_transforms;
+    assert_eq!(revert, [(0, "101")]);
+    let human = assets
+        .load_role(revert[0].1, "z1", "human".into(), true)
+        .unwrap();
+    host.apply_party_transform(0, human.clone()).unwrap();
+    assert!(!wolf.visible());
+    assert!(human.visible());
+    assert!(host.actor_playback(0).is_ok(), "human must be battle-owned");
+    assert_eq!(human.transform().borrow().matrix().floats(), pose.floats());
     host.arena.scene.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_variance_clips_have_no_authored_work_marker() {
+    use mini_fs::StoreExt;
+
+    let assets = AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    );
+    for model in ["101", "107"] {
+        let mut clip = assets.vfs().open(&assets.mv3_path(model, "z20")).unwrap();
+        let mv3 = fileformats::mv3::read_mv3(&mut clip).unwrap();
+        assert!(mv3.action_desc.is_empty(), "{model}/z20");
+    }
 }
 
 #[test]
