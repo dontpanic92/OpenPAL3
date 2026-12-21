@@ -1,6 +1,10 @@
 use std::collections::HashMap;
 
 use crate::scripting::sce::{SceCommand, SceState, vm::ScriptInstanceId};
+use crate::{
+    GameType,
+    openpal3::{G_STORY, states::persistent_state::PersistentState},
+};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use imgui::Ui;
@@ -126,6 +130,7 @@ enum Phase {
 pub(crate) enum ChatRestEvent {
     Close,
     Chat(u32),
+    ScriptedRest(u32),
     Enough(u32),
     NotEnough(u32),
     Finish(u32, i32),
@@ -162,16 +167,20 @@ impl ChatRestState {
         }
     }
 
-    fn choose(&mut self, choice: i32) -> Option<ChatRestEvent> {
-        match choice {
-            0 => Some(ChatRestEvent::Chat(self.config.chat_proc)),
-            1 => {
-                self.phase = Phase::ConfirmRest;
-                None
-            }
-            2 => Some(ChatRestEvent::Close),
-            _ => None,
+    fn request_rest(&mut self, game: GameType, state: &PersistentState) -> Option<ChatRestEvent> {
+        if game == GameType::PAL3A
+            && state.get_global(G_STORY) == Some(140300)
+            && state
+                .scene_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Q10"))
+            && state
+                .sub_scene_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("N02"))
+        {
+            return Some(ChatRestEvent::ScriptedRest(2007));
         }
+        self.phase = Phase::ConfirmRest;
+        None
     }
 
     fn confirm_rest(&mut self, accepted: bool, money: i32) -> ChatRestEvent {
@@ -201,7 +210,8 @@ impl ChatRestState {
         ui: &Ui,
         delta: f32,
         fast_forward: bool,
-        money: i32,
+        game: GameType,
+        state: &PersistentState,
         mut alive: impl FnMut(ScriptInstanceId) -> bool,
     ) -> Option<ChatRestEvent> {
         match self.phase {
@@ -220,26 +230,26 @@ impl ChatRestState {
                     .build(|| match self.phase {
                         Phase::Choice => {
                             if ui.button("聊天") {
-                                event = self.choose(0);
+                                event = Some(ChatRestEvent::Chat(self.config.chat_proc));
                             }
                             ui.same_line();
                             if ui.button("住宿") {
-                                event = self.choose(1);
+                                event = self.request_rest(game, state);
                             }
                             ui.same_line();
                             if ui.button("离开") {
-                                event = self.choose(2);
+                                event = Some(ChatRestEvent::Close);
                             }
                         }
                         Phase::ConfirmRest => {
                             ui.text_wrapped(&self.config.rest);
                             ui.text(format!("住宿共需 {} 文钱", self.config.price));
                             if ui.button("确定") {
-                                event = Some(self.confirm_rest(true, money));
+                                event = Some(self.confirm_rest(true, state.money()));
                             }
                             ui.same_line();
                             if ui.button("取消") {
-                                event = Some(self.confirm_rest(false, money));
+                                event = Some(self.confirm_rest(false, state.money()));
                             }
                         }
                         _ => unreachable!(),
@@ -260,6 +270,7 @@ impl ChatRestState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal3::loaders::{sce_loader::sce_load_from_file, stats::test_data};
 
     #[test]
     fn rest_config_parses_native_fields_and_invalid_price_defaults_to_zero() {
@@ -273,29 +284,47 @@ mod tests {
 
     #[test]
     fn rest_requires_confirmation_and_finishes_after_the_native_second() {
+        use crate::openpal3::states::stats::Resource;
+        let mut persistent = PersistentState::new(GameType::PAL3.config_key().into());
+        let data = test_data();
+        persistent.add_money(49 - persistent.money());
+        persistent.set_global(G_STORY, 11101);
+        for resource in [Resource::Hp, Resource::Mp, Resource::Qi] {
+            persistent.stats_mut().set_resource(0, resource, 1, &data);
+        }
+        let resources = persistent.stats().character(0).unwrap().current();
         let config = ChatRestConfig {
             chat_proc: 8,
             price: 50,
             rest: String::new(),
         };
         let mut state = ChatRestState::new(config.clone(), 10, 11, 12);
-        assert!(matches!(state.choose(0), Some(ChatRestEvent::Chat(8))));
-        assert!(state.choose(1).is_none());
+        assert!(state.request_rest(GameType::PAL3, &persistent).is_none());
         assert_eq!(state.phase, Phase::ConfirmRest);
         assert!(matches!(
-            state.confirm_rest(false, 50),
+            state.confirm_rest(false, persistent.money()),
             ChatRestEvent::Close
         ));
+        assert_eq!(state.phase, Phase::ConfirmRest);
         let mut state = ChatRestState::new(config.clone(), 10, 11, 12);
-        assert!(state.choose(1).is_none());
+        assert!(state.request_rest(GameType::PAL3, &persistent).is_none());
         assert!(matches!(
-            state.confirm_rest(true, 49),
+            state.confirm_rest(true, persistent.money()),
             ChatRestEvent::NotEnough(11)
         ));
-        let mut state = ChatRestState::new(config.clone(), 10, 11, 12);
-        assert!(state.choose(1).is_none());
+        assert_eq!(state.phase, Phase::ConfirmRest);
+        assert_eq!(persistent.money(), 49);
+        assert_eq!(persistent.get_global(G_STORY), Some(11101));
+        assert_eq!(
+            persistent.stats().character(0).unwrap().current(),
+            resources
+        );
+
+        let mut state = ChatRestState::new(config, 10, 11, 12);
+        assert!(state.request_rest(GameType::PAL3, &persistent).is_none());
+        persistent.add_money(1);
         assert!(matches!(
-            state.confirm_rest(true, 50),
+            state.confirm_rest(true, persistent.money()),
             ChatRestEvent::Enough(10)
         ));
         assert_eq!(state.phase, Phase::Waiting);
@@ -305,14 +334,11 @@ mod tests {
             state.finish_rest(0.01, false),
             Some(ChatRestEvent::Finish(12, 50))
         ));
-        let mut state = ChatRestState::new(config, 10, 11, 12);
-        assert!(matches!(state.choose(2), Some(ChatRestEvent::Close)));
     }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
     fn shipped_q09_rest_uses_authored_price_and_continuations() {
-        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         const CONFIG: &str = "DealScript\\rest\\q09rest.txt";
         for (variable, sce_path, chat, [enough, not_enough, after]) in [
             (
@@ -349,8 +375,14 @@ mod tests {
                     .any(|proc| proc.inst.windows(opcode.len()).any(|bytes| bytes == opcode))
             );
 
+            let game = if variable == "PAL3A_ASSET_PATH" {
+                GameType::PAL3A
+            } else {
+                GameType::PAL3
+            };
+            let persistent = PersistentState::new(game.config_key().into());
             let mut rest = ChatRestState::new(config, enough, not_enough, after);
-            assert!(rest.choose(1).is_none());
+            assert!(rest.request_rest(game, &persistent).is_none());
             assert!(
                 matches!(rest.confirm_rest(true, 50), ChatRestEvent::Enough(id) if id == enough)
             );
@@ -358,6 +390,82 @@ mod tests {
             assert!(
                 matches!(rest.finish_rest(1.01, false), Some(ChatRestEvent::Finish(id, 50)) if id == after)
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_story_scripts_observe_inn_settlement_values() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let scs = vfs.read_to_end("/basedata/basedata/init.scs").unwrap();
+        assert!(scs[7..].starts_with(b"g_story\0"));
+        let data = test_data();
+        for (scene, setter, reader, before, after) in [
+            ("Q01", 1009, 398, 11101i32, 11200i32),
+            ("Q13", 117, 1002, 120301i32, 120302i32),
+        ] {
+            let sce = sce_load_from_file(&vfs, format!("/scene/{scene}/{scene}.sce"));
+            let command = |opcode, value: i32| {
+                [
+                    vec![opcode, 0, 1, 0],
+                    value.to_le_bytes().to_vec(),
+                    G_STORY.to_le_bytes().to_vec(),
+                ]
+                .concat()
+            };
+            let write = command(13, before);
+            assert!(
+                sce.procs[&setter]
+                    .inst
+                    .windows(write.len())
+                    .any(|bytes| bytes == write)
+            );
+            let read = command(8, after);
+            assert!(
+                sce.procs[&reader]
+                    .inst
+                    .windows(read.len())
+                    .any(|bytes| bytes == read)
+            );
+
+            let mut persistent = PersistentState::new(GameType::PAL3.config_key().into());
+            persistent.set_global(G_STORY, before);
+            persistent.settle_inn_rest(&data, 0);
+            assert_eq!(persistent.get_global(G_STORY), Some(after));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_q10_rest_bypasses_the_confirmation_only_at_the_authored_story_gate() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = sce_load_from_file(&vfs, "/scene/sce/Sce/q10.sce");
+        assert!(sce.procs[&5031].inst.starts_with(&[119, 0, 0, 0]));
+        assert!(sce.procs[&2007].inst[8..].starts_with(&[8, 0, 1, 0, 0x0c, 0x24, 2, 0, 0, 0x80]));
+        let config = ChatRestConfig::load(&vfs, "DealScript\\rest\\q10rest.txt").unwrap();
+        for (game, scene, block, story, bypass) in [
+            (GameType::PAL3A, "q10", "n02", 140300, true),
+            (GameType::PAL3A, "Q10", "N02", 140299, false),
+            (GameType::PAL3A, "Q10", "N02", 140301, false),
+            (GameType::PAL3A, "Q10", "N01", 140300, false),
+            (GameType::PAL3A, "Q09", "N02", 140300, false),
+            (GameType::PAL3, "Q10", "N02", 140300, false),
+        ] {
+            let mut persistent = PersistentState::new(game.config_key().into());
+            persistent.set_scene_name(scene.into(), block.into());
+            persistent.set_global(G_STORY, story);
+            persistent.add_money(-persistent.money());
+            let mut rest = ChatRestState::new(config.clone(), 5032, 5033, 5034);
+            let event = rest.request_rest(game, &persistent);
+            if bypass {
+                assert!(matches!(event, Some(ChatRestEvent::ScriptedRest(2007))));
+                assert_eq!(rest.phase, Phase::Choice);
+            } else {
+                assert!(event.is_none());
+                assert_eq!(rest.phase, Phase::ConfirmRest);
+            }
+            assert_eq!(persistent.money(), 0);
+            assert_eq!(persistent.get_global(G_STORY), Some(story));
         }
     }
 }

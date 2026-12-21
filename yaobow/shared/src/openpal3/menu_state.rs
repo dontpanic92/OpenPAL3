@@ -12,7 +12,7 @@ use fileformats::pal3::scene_names::SceneNames;
 
 use super::audio_mix::Pal3AudioMix;
 use super::{
-    PAL3A_G_STORY,
+    G_STORY,
     comdef::{IPal3MenuState, IPal3MenuStateImpl},
     loaders::stats::StatsData,
     states::{global_state::GlobalState, persistent_state::PersistentState},
@@ -241,7 +241,7 @@ impl Pal3MenuState {
                 .iter()
                 .any(|name| scene_name.eq_ignore_ascii_case(name))
                 || (scene_name.eq_ignore_ascii_case("M02")
-                    && self.state.borrow().get_global(PAL3A_G_STORY)
+                    && self.state.borrow().get_global(G_STORY)
                         == Some(PAL3A_M02_EARTH_PEARL_BLOCK))
         } else {
             scene_name.eq_ignore_ascii_case("M22")
@@ -1695,11 +1695,11 @@ mod tests {
         }
         menu.set_earth_pearl_context(2, "M02", true);
         assert!(ui.can_use_item(-1, 6427));
-        state.borrow_mut().set_global(PAL3A_G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK);
+        state.borrow_mut().set_global(G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK);
         menu.set_earth_pearl_context(2, "M02", true);
         assert!(!ui.can_use_item(-1, 6427));
         assert!(ui.can_use_item(-1, 6405));
-        state.borrow_mut().set_global(PAL3A_G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK - 1);
+        state.borrow_mut().set_global(G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK - 1);
         menu.set_earth_pearl_context(2, "M02", true);
         assert!(ui.can_use_item(-1, 6427));
         menu.set_earth_pearl_context(2, "M22", false);
@@ -1721,7 +1721,7 @@ mod tests {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
         let scs = vfs.read_to_end("/basedata/basedata/init.scs").unwrap();
         assert!(scs[7..].starts_with(b"g_story"));
-        assert_eq!(PAL3A_G_STORY, -32768);
+        assert_eq!(G_STORY, -32768);
     }
 
     #[test]

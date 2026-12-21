@@ -974,7 +974,11 @@ rest and leave choices. Rest shows the innkeeper's prompt and the price before
 checking money. Cancel closes without spending, restoring resources, or running
 a continuation. Confirm runs the configured enough/not-enough script. The
 host waits for the enough script, then after more than one second restores
-party HP/MP (not Qi), deducts the price, and starts the after-rest script.
+party HP/MP (not Qi) and deducts the price. Paid settlement then updates
+`g_story` from `11101` to `11200` or `120301` to `120302` before starting the
+after-rest script. In PAL3A `Q10/N02` at `g_story == 140300`, choosing Rest
+instead immediately starts scene procedure 2007, without a confirmation,
+charge, or ordinary rest settlement.
 The host dialog does not reproduce the retail transition visuals or sounds.
 
 ### Current PAL3 / PAL3A parity disposition

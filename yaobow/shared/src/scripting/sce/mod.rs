@@ -1283,9 +1283,15 @@ impl SceState {
 
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {
         let Some(rest) = &mut self.chat_rest else { return };
-        let money = self.global_state.persistent_state().money();
         let context = &self.context;
-        let event = rest.advance(self.ui.ui(), delta, self.fast_forward, money, |id| context.is_instance_alive(id));
+        let event = rest.advance(
+            self.ui.ui(),
+            delta,
+            self.fast_forward,
+            self.asset_mgr.game(),
+            &self.global_state.persistent_state(),
+            |id| context.is_instance_alive(id),
+        );
         let Some(event) = event else { return };
         use commands::ChatRestEvent;
         match event {
@@ -1293,6 +1299,12 @@ impl SceState {
             ChatRestEvent::Chat(proc) | ChatRestEvent::NotEnough(proc) => {
                 if proc != 0 {
                     self.context.spawn_instance(proc, false, &mut self.global_state);
+                }
+                self.chat_rest = None;
+            }
+            ChatRestEvent::ScriptedRest(proc) => {
+                if self.context.spawn_instance(proc, false, &mut self.global_state).is_none() {
+                    log::warn!("PAL3A scripted inn rest procedure {proc} unavailable");
                 }
                 self.chat_rest = None;
             }
@@ -1304,10 +1316,7 @@ impl SceState {
             }
             ChatRestEvent::Finish(proc, price) => {
                 let data = self.asset_mgr.stats_data();
-                let mut persistent = self.global_state.persistent_state_mut();
-                persistent.restore_rest_party(&data);
-                persistent.add_money(-price);
-                drop(persistent);
+                self.global_state.persistent_state_mut().settle_inn_rest(&data, price);
                 if proc != 0 {
                     self.context.spawn_instance(proc, false, &mut self.global_state);
                 }

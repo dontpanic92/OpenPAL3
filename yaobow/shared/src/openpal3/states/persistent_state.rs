@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::openpal3::comdef::IRoleController;
+use crate::openpal3::{G_STORY, comdef::IRoleController};
 use crate::openpal3::loaders::stats::StatsData;
 use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
 use crate::openpal3::task_journal::TaskJournal;
@@ -1396,9 +1396,15 @@ impl PersistentState {
         }
     }
 
-    pub(crate) fn restore_rest_party(&mut self, data: &StatsData) {
+    pub(crate) fn settle_inn_rest(&mut self, data: &StatsData, price: i32) {
         self.restore_attribute(6, 0, data);
         self.restore_attribute(6, 2, data);
+        self.add_money(-price);
+        match self.get_global(G_STORY) {
+            Some(11101) => self.set_global(G_STORY, 11200),
+            Some(120301) => self.set_global(G_STORY, 120302),
+            _ => {}
+        }
     }
 
     pub fn average_level(&mut self, role_id: i32, offset: i32, data: &StatsData) -> bool {
@@ -2573,7 +2579,7 @@ mod gameplay_tests {
     }
 
     #[test]
-    fn rest_restores_party_hp_and_mp_but_keeps_qi() {
+    fn inn_rest_restores_party_hp_and_mp_but_keeps_qi() {
         let data = test_data();
         let mut state = PersistentState::new(PAL3_APP_NAME.into());
         state.party_mut().set_in_team(2, true);
@@ -2582,10 +2588,35 @@ mod gameplay_tests {
                 state.stats_mut().set_resource(role, resource, 1, &data);
             }
         }
-        state.restore_rest_party(&data);
+        state.add_money(50 - state.money());
+        state.set_global(G_STORY, 11101);
+        state.settle_inn_rest(&data, 50);
+        assert_eq!(state.money(), 0);
+        assert_eq!(state.get_global(G_STORY), Some(11200));
         assert_eq!(state.stats().character(0).unwrap().current(), Resources { hp: 88, qi: 1, mp: 29 });
         assert_eq!(state.stats().character(2).unwrap().current(), Resources { hp: 206, qi: 1, mp: 78 });
         assert_eq!(state.stats().character(1).unwrap().current(), Resources { hp: 1, qi: 1, mp: 1 });
+    }
+
+    #[test]
+    fn paid_inn_rest_changes_only_the_two_native_story_values() {
+        let data = test_data();
+        let mut state = PersistentState::new(PAL3_APP_NAME.into());
+        state.settle_inn_rest(&data, 0);
+        assert_eq!(state.get_global(G_STORY), None);
+        for (before, after) in [
+            (11100, 11100),
+            (11101, 11200),
+            (11102, 11102),
+            (120300, 120300),
+            (120301, 120302),
+            (120302, 120302),
+            (140300, 140300),
+        ] {
+            state.set_global(G_STORY, before);
+            state.settle_inn_rest(&data, 0);
+            assert_eq!(state.get_global(G_STORY), Some(after), "story {before}");
+        }
     }
 
     #[test]

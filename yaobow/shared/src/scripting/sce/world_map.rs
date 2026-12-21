@@ -11,14 +11,14 @@ use radiance_scripting::{
 use crate::{
     GameType,
     openpal3::{
-        PAL3A_G_STORY, asset_manager::AssetManager, loaders::sce_loader::SceFile,
+        G_STORY, asset_manager::AssetManager, loaders::sce_loader::SceFile,
         states::persistent_state::PersistentState,
     },
 };
 
 pub(super) fn apply_activation_options(game: GameType, state: &mut PersistentState) {
     if game != GameType::PAL3A
-        || state.get_global(PAL3A_G_STORY) != Some(60100)
+        || state.get_global(G_STORY) != Some(60100)
         || !state
             .scene_name()
             .is_some_and(|s| s.eq_ignore_ascii_case("Q05"))
@@ -849,7 +849,7 @@ mod tests {
             let mut state = PersistentState::new(game.config_key().into());
             state.set_scene_name(scene.into(), block.into());
             if let Some(story) = story {
-                state.set_global(PAL3A_G_STORY, story);
+                state.set_global(G_STORY, story);
             }
             assert!(state.set_big_map_element(game, 0, 2));
             apply_activation_options(game, &mut state);
@@ -884,7 +884,7 @@ mod tests {
         let mut map = WorldMapState::new(sce, game);
         let mut state = PersistentState::new(game.config_key().into());
         state.set_scene_name("q05".into(), "Q05".into());
-        state.set_global(PAL3A_G_STORY, 60100);
+        state.set_global(G_STORY, 60100);
         for id in 0..16 {
             assert!(state.set_big_map_element(game, id, 2));
         }

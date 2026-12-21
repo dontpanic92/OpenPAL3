@@ -30,4 +30,4 @@ pub(crate) mod task_journal;
 pub mod ui;
 pub mod ui_atlas;
 
-pub(crate) const PAL3A_G_STORY: i16 = i16::MIN;
+pub(crate) const G_STORY: i16 = i16::MIN;
