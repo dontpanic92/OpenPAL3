@@ -20,7 +20,7 @@ use fileformats::{
         gob::GobFile,
         ltmap::LtMapCfg,
     },
-    rwbs::{clump::Clump, read_dff, uva::UvAnimDict},
+    rwbs::{clump::Clump, read_anm, read_dff, uva::UvAnimDict},
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -37,7 +37,7 @@ use radiance::{
 use crate::{
     loaders::{
         Pal4TextureResolver, TextureResolver,
-        anm::{load_amf, load_anm},
+        anm::{load_amf, load_anm, load_anm_action},
         bsp::{create_entity_from_bsp_model, create_entity_from_bsp_model_with_sector},
         dff::{
             DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model,
@@ -1198,6 +1198,34 @@ impl AssetLoader {
             }
         }
         None
+    }
+
+    pub(super) fn load_effect_clump_animation(
+        &self,
+        rel_path: &str,
+    ) -> anyhow::Result<Option<(f32, Vec<Vec<AnimKeyFrame>>)>> {
+        let normalized = rel_path.trim().replace('\\', "/");
+        let stem = normalized.trim_start_matches('/');
+        let path = format!("/gamedata/effect/Effect/clump/{stem}.anm");
+        if !self.vfs.exists(&path) {
+            return Ok(None);
+        }
+        let data = self
+            .vfs
+            .read_to_end(&path)
+            .with_context(|| format!("reading {path}"))?;
+        let clips = read_anm(&data).with_context(|| format!("parsing {path}"))?;
+        let clip = clips
+            .first()
+            .with_context(|| format!("no animation in {path}"))?;
+        anyhow::ensure!(
+            clip.duration.is_finite()
+                && clip.duration > 0.0
+                && !clip.keyframes.is_empty()
+                && clip.keyframes[0].ts == 0.0,
+            "invalid animation duration or tracks in {path}"
+        );
+        Ok(Some((clip.duration, load_anm_action(clip))))
     }
 
     /// Loads and decodes a PAL4 `.eft` effect script from

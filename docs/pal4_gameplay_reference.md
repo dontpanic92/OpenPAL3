@@ -13468,6 +13468,31 @@ apart from the four-slot source pool. The shipped regression verifies
 world-fixed placement, independent tint, smooth-stop visibility,
 and slot reuse after release.
 
+Clump models can also have a same-stem skeletal `.anm` companion.
+Native preparation appends `.anm` (`0x008b4be4`) and tries it after
+the required DFF (`0x006095cc..0x00609627`). A present clip is bound
+to the model's HAnim hierarchy and sampled at time zero. All three
+locally shipped companions are referenced by EFTs: the crane in
+`M_011`, the butterfly in `H_213`, and the model in `OM03`.
+The Clump's object update advances the source, not its afterimages.
+`ShowobjTask` sets the update flag and `HideobjTask` clears it
+(`0x00609f00`, `0x00609f90`); draw suppression alone is a separate
+flag. Reset seeks to zero (`0x00609a60`). Both original dumps, with
+substituted HAnim callbacks, pass the full delta only below the
+clip duration; at equality or beyond they seek to zero without
+carrying overshoot. Yaobow samples these clips on the EFT clock,
+not the scene clock. The asset regression checks independent
+instances, actual bone poses, hide/resume, exact wrap and restart.
+Rendered interpolation against a running original remains unverified.
+
+The generic model tick at `0x00609d41` resolves through vtable
+`0x0084c8c0` to `0x006668d0` in both dumps. Its direct branches
+are model UV advancement (`0x00664c80`) and optional model
+animation/mixing (`0x005fbd60`); the Clump-specific HAnim path
+then uses the separate companion described above. No new CRT or
+MT draw was found in the resolved model receiver itself; this does
+not establish cross-class RNG parity through all backend callbacks.
+
 Billboard, straight-strip, and Cylinder copies have independent draws
 in Yaobow. The Billboard (`0x00605150`) and Strip (`0x00618e00`) draw
 wrappers check group `DistanceClip` against the world origin of their

@@ -19,7 +19,8 @@ use fileformats::pal4::eft::{
 };
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec},
-    comdef::{IEntity, IEntityExt, IScene, ISceneExt},
+    comdef::{IArmatureComponent, IEntity, IEntityExt, IScene, ISceneExt},
+    components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimKeyFrame},
     math::{Mat44, Transform, Vec2, Vec3},
     rendering::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
@@ -123,12 +124,73 @@ struct EftCameraRuntime {
     registration_order: u64,
 }
 
+struct EftClumpAnimation {
+    armature: ComRc<IArmatureComponent>,
+    tracks: Vec<Vec<AnimKeyFrame>>,
+    duration: f32,
+    elapsed: f32,
+}
+
+impl EftClumpAnimation {
+    fn load(
+        loader: &AssetLoader,
+        name: &str,
+        entity: &ComRc<IEntity>,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some((duration, tracks)) = loader.load_effect_clump_animation(name)? else {
+            return Ok(None);
+        };
+        let armature = Self::armature(entity)
+            .ok_or_else(|| anyhow::anyhow!("animation companion without a model armature"))?;
+        let bone_count = armature.inner::<ArmatureComponent>().bones().len();
+        anyhow::ensure!(
+            tracks.len() == bone_count,
+            "animation track count ({}) does not match model bones ({})",
+            tracks.len(),
+            bone_count
+        );
+        let mut animation = Self {
+            armature,
+            tracks,
+            duration,
+            elapsed: 0.0,
+        };
+        animation.rewind();
+        Ok(Some(animation))
+    }
+
+    fn armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
+        entity
+            .get_component(IArmatureComponent::uuid())?
+            .query_interface()
+    }
+
+    fn rewind(&mut self) {
+        self.elapsed = 0.0;
+        self.publish();
+    }
+
+    fn advance(&mut self, dt: f32) {
+        let next = self.elapsed + dt;
+        // The native Clump tick resets to zero at the end and drops overshoot.
+        self.elapsed = if next >= self.duration { 0.0 } else { next };
+        self.publish();
+    }
+
+    fn publish(&self) {
+        self.armature
+            .inner::<ArmatureComponent>()
+            .publish_sampled_pose(&self.tracks, self.elapsed);
+    }
+}
+
 struct EftObjectRuntime {
     sound: Option<EftSound>,
     visible: bool,
     entity: Option<ComRc<IEntity>>,
     clump_slot: Option<(String, usize)>,
     clump_color: Option<ClumpColorModel>,
+    clump_animation: Option<EftClumpAnimation>,
     clump_retained_scale: Option<Vec3>,
     /// Dynamic 3D billboard quad entity for Particle / Billboard emitters (depth-tested).
     quad_entity: Option<ComRc<IEntity>>,
@@ -2384,6 +2446,19 @@ impl EftCombatPlayer {
                 model
             });
             let mut rump = EftRumpTrail::default();
+            let clump_animation = if let EftObjectKind::Clump(c) = &obj.kind
+                && let Some(entity) = entity.as_ref()
+            {
+                match EftClumpAnimation::load(loader, &c.file_name, entity) {
+                    Ok(animation) => animation,
+                    Err(err) => {
+                        log::warn!("PAL4 EFT clump '{}' animation: {err:#}", c.file_name);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             if let EftObjectKind::Clump(c) = &obj.kind
                 && clump_color.is_some()
             {
@@ -2397,6 +2472,13 @@ impl EftCombatPlayer {
                         self.rump_clump_pool.get_mut(&key).unwrap()[slot].1 = false;
                         break;
                     };
+                    if let Some(animation) = &clump_animation
+                        && let Some(armature) = EftClumpAnimation::armature(&entity)
+                    {
+                        armature
+                            .inner::<ArmatureComponent>()
+                            .publish_sampled_pose(&animation.tracks, 0.0);
+                    }
                     rump.clumps.push(EftRumpClump {
                         entity,
                         color,
@@ -2446,6 +2528,7 @@ impl EftCombatPlayer {
                 entity,
                 clump_slot,
                 clump_color,
+                clump_animation,
                 clump_retained_scale: None,
                 quad_entity,
                 quad_capacity,
@@ -3290,6 +3373,9 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         obj.cur_scale = obj.base_scale;
         obj.clump_retained_scale = None;
         if matches!(&def.kind, EftObjectKind::Clump(_)) {
+            if let Some(animation) = &mut obj.clump_animation {
+                animation.rewind();
+            }
             // Reset writes the backing material, not the clump color getter's cache.
             publish_clump_color(obj, &def.label, obj.base_color);
         } else {
@@ -4877,6 +4963,9 @@ fn update_instance_objects(
             entity.set_visible(obj_rt.visible);
             if obj_rt.visible {
                 entity.transform().borrow_mut().set_matrix(object_frame);
+                if let Some(animation) = &mut obj_rt.clump_animation {
+                    animation.advance(dt);
+                }
             }
         }
 
@@ -7805,6 +7894,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -7844,6 +7934,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -7883,6 +7974,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -8208,6 +8300,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -8406,6 +8499,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -9216,6 +9310,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -10319,6 +10414,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -10448,6 +10544,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -11162,6 +11259,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -11230,6 +11328,7 @@ mod tests {
                 entity: None,
                 clump_slot: None,
                 clump_color: None,
+                clump_animation: None,
                 clump_retained_scale: None,
                 quad_entity: None,
                 quad_capacity: 0,
@@ -15176,6 +15275,96 @@ mod tests {
         assert!(roots.take_root(r"VARIANT\FX").is_some());
         assert!(roots.take_root(r"VARIANT\FX").is_none());
         assert!(roots.take_root("VARIANT/FX").is_some());
+    }
+
+    #[test]
+    #[ignore = "requires original effect companions; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_clump_companions_publish_and_rewind_independent_poses() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let origin = Vec3::new_zeros();
+        fn clump_owner<'a>(
+            instance: &'a mut ActiveEftInstance,
+            name: &str,
+        ) -> Option<(&'a mut ActiveEftInstance, usize)> {
+            if let Some(index) = instance.effect.objects.iter().position(|object| {
+                matches!(&object.kind, EftObjectKind::Clump(clump) if clump.file_name.eq_ignore_ascii_case(name))
+            }) {
+                return Some((instance, index));
+            }
+            instance
+                .objects
+                .iter_mut()
+                .filter_map(|object| object.sub_instance.as_deref_mut())
+                .find_map(|sub| clump_owner(sub, name))
+        }
+        for (effect, name) in [
+            ("M_011", r"HY\xianhe\XH"),
+            ("H_213", r"HY\hudie\hudie"),
+            ("OM03", r"HY\OM03\OM03"),
+        ] {
+            let mut player = EftCombatPlayer::new();
+            for tag in ["first", "second"] {
+                assert!(
+                    player.play_owner_managed_tagged(tag, effect, origin, origin, &scene, &loader)
+                );
+            }
+            let (first, second) = player.active.split_at_mut(1);
+            let (instance, animation_index) =
+                clump_owner(&mut first[0], name).expect("stock clump");
+            let (other, second_index) =
+                clump_owner(&mut second[0], name).expect("second stock clump");
+            let pose = |instance: &ActiveEftInstance, index: usize| {
+                instance.objects[index]
+                    .clump_animation
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{effect}: missing model animation"))
+                    .armature
+                    .inner::<ArmatureComponent>()
+                    .bones()
+                    .iter()
+                    .map(|bone| {
+                        let transform = bone.transform();
+                        let matrix = transform.borrow();
+                        std::array::from_fn::<_, 4, _>(|row| matrix.matrix()[row])
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let initial_pose = pose(instance, animation_index);
+            assert_eq!(pose(other, second_index), initial_pose);
+            let object = &mut instance.objects[animation_index];
+            let duration = object.clump_animation.as_ref().unwrap().duration;
+            object.visible = true;
+            update_instance_objects(instance, duration * 0.5, Vec3::EAST, Vec3::UP, None, None);
+            assert_ne!(
+                pose(instance, animation_index),
+                initial_pose,
+                "{effect}: no bone moved"
+            );
+            let advanced_pose = pose(instance, animation_index);
+            scene.update(duration * 0.25);
+            assert_eq!(pose(instance, animation_index), advanced_pose);
+            instance.objects[animation_index].visible = false;
+            update_instance_objects(instance, duration * 0.5, Vec3::EAST, Vec3::UP, None, None);
+            assert_eq!(pose(instance, animation_index), advanced_pose);
+            instance.objects[animation_index].visible = true;
+            update_instance_objects(instance, duration * 0.5, Vec3::EAST, Vec3::UP, None, None);
+            assert_eq!(pose(instance, animation_index), initial_pose);
+            update_instance_objects(instance, duration * 1.25, Vec3::EAST, Vec3::UP, None, None);
+            assert_eq!(pose(instance, animation_index), initial_pose);
+            update_instance_objects(instance, duration * 0.3, Vec3::EAST, Vec3::UP, None, None);
+            restart_instance(instance);
+            assert_eq!(pose(instance, animation_index), initial_pose);
+            assert_eq!(pose(other, second_index), initial_pose);
+        }
     }
 
     #[test]

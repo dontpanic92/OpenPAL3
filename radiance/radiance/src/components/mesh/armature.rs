@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     event::{AnimationEvent, AnimationEventManager},
-    hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt, sample_pose},
+    hanim_bone::{HAnimBoneComponent, IHAnimBoneComponentExt, publish_pose, sample_pose},
     skinned_mesh::{AnimKeyFrame, AnimationState},
 };
 
@@ -366,6 +366,18 @@ impl IArmatureComponentExt for ComRc<crate::comdef::IArmatureComponent> {
 }
 
 impl ArmatureComponent {
+    /// Publish an externally clocked clip without installing scene-ticked tracks.
+    pub fn publish_sampled_pose(&self, tracks: &[Vec<AnimKeyFrame>], time: f32) {
+        for (bone, frames) in self.bones.iter().zip(tracks) {
+            if let Some(pose) = sample_pose(frames, time) {
+                publish_pose(bone, &pose, None);
+            }
+        }
+        if !self.frame_driven {
+            self.publish_detached_pose();
+        }
+    }
+
     fn publish_detached_pose(&self) {
         self.root_bone.update_world_transform(&Transform::new());
         for (bone, frame) in self.frame_mirrors.borrow().iter() {

@@ -13,7 +13,7 @@ pub struct AnmAction {
     #[bw(calc(keyframes.len() as u32))]
     kf_num: u32,
     flags: u32,
-    duration: f32,
+    pub duration: f32,
 
     #[br(count = kf_num)]
     pub keyframes: Vec<AnmKeyFrame>,
