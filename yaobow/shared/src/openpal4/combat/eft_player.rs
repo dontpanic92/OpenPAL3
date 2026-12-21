@@ -1224,7 +1224,7 @@ impl EftCombatPlayer {
         )
     }
 
-    pub(super) fn play_placed(
+    fn play_placed(
         &mut self,
         effect_name: &str,
         anchor_pos: Vec3,
@@ -1256,20 +1256,42 @@ impl EftCombatPlayer {
         scene: &ComRc<IScene>,
         loader: &AssetLoader,
     ) -> bool {
-        if !self.play_internal(
-            None,
+        self.play_bound(
+            Some(owner),
             effect_name,
             anchor_pos,
             target_pos,
-            false,
-            EftLifetime::Once,
+            placement,
+            None,
+            scene,
+            loader,
+        )
+    }
+
+    pub(super) fn play_bound(
+        &mut self,
+        owner: Option<EftActionOwner>,
+        effect_name: &str,
+        anchor_pos: Vec3,
+        target_pos: Vec3,
+        placement: EftRootPlacement,
+        bound_t1: Option<ComRc<IEntity>>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        if !self.play_placed(
+            effect_name,
+            anchor_pos,
+            target_pos,
             placement,
             scene,
             loader,
         ) {
             return false;
         }
-        self.active.last_mut().unwrap().action = Some(owner);
+        let instance = self.active.last_mut().unwrap();
+        instance.action = owner;
+        instance.bound_t1 = bound_t1;
         true
     }
 
@@ -1952,6 +1974,16 @@ impl EftCombatPlayer {
             )
             .map(root_effect_frame)
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn cast_t1_position(&self, owner: EftActionOwner) -> Option<Vec3> {
+        self.active
+            .iter()
+            .find(|instance| instance.action == Some(owner))?
+            .bound_t1
+            .as_ref()
+            .map(|entity| entity.transform().borrow().position())
     }
 
     /// Returns `true` if at least one active instance with `tag` actually owns renderable

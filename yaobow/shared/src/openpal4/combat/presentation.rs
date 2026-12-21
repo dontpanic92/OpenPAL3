@@ -3661,7 +3661,7 @@ impl CombatPresentation {
         if let EftRootPlacement::Socket { scale, .. } = &mut placement {
             *scale = self.monster_eft_scale(actor);
         }
-        self.play_placed_eft(effect_name, (anchor, facing, placement), owner)
+        self.play_placed_eft(effect_name, (anchor, facing, placement), owner, None)
     }
 
     fn deliver_cast_impact(
@@ -4083,10 +4083,8 @@ impl CombatPresentation {
         target: Option<CombatantId>,
         action: Option<EftActionOwner>,
     ) -> bool {
-        let root_bind = self
-            .actors
-            .get(&target.unwrap_or(caster))
-            .and_then(|actor| cast_root_placement(actor, bind));
+        let actor = self.actors.get(&target.unwrap_or(caster));
+        let root_bind = actor.and_then(|actor| cast_root_placement(actor, bind));
         let (anchor_pos, target_pos, placement) = if let Some(placement) = root_bind {
             placement
         } else if let Some(t) = target {
@@ -4109,7 +4107,16 @@ impl CombatPresentation {
                 .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
             (c_pos, facing, EftRootPlacement::Facing)
         };
-        self.play_placed_eft(effect_name, (anchor_pos, target_pos, placement), action)
+        // Native hook_ef_pos snapshots the root but binds T1 to the live actor.
+        let bound_t1 = actor
+            .filter(|_| bind.eq_ignore_ascii_case("hook_ef_pos"))
+            .map(|actor| actor.active_model().0.clone());
+        self.play_placed_eft(
+            effect_name,
+            (anchor_pos, target_pos, placement),
+            action,
+            bound_t1,
+        )
     }
 
     fn play_placed_eft(
@@ -4117,27 +4124,18 @@ impl CombatPresentation {
         effect_name: &str,
         (anchor_pos, target_pos, placement): CastRootFrame,
         action: Option<EftActionOwner>,
+        bound_t1: Option<ComRc<IEntity>>,
     ) -> bool {
-        if let Some(action) = action {
-            self.eft_player.play_for_action(
-                action,
-                effect_name,
-                anchor_pos,
-                target_pos,
-                placement,
-                &self.scene,
-                &self.loader,
-            )
-        } else {
-            self.eft_player.play_placed(
-                effect_name,
-                anchor_pos,
-                target_pos,
-                placement,
-                &self.scene,
-                &self.loader,
-            )
-        }
+        self.eft_player.play_bound(
+            action,
+            effect_name,
+            anchor_pos,
+            target_pos,
+            placement,
+            bound_t1,
+            &self.scene,
+            &self.loader,
+        )
     }
 
     pub(super) fn prepare_effect_draws(&mut self) {
@@ -10042,17 +10040,16 @@ mod tests {
                 action: Some(action),
             }
         ));
-        assert!(pres.play_bound_eft(
-            "H_401_X01_1",
-            "hook_ef_pos",
-            0,
-            Some(0),
-            Some(EftActionOwner::Cast(action, Some(0))),
-        ));
+        let owner = EftActionOwner::Cast(action, Some(0));
+        assert!(pres.play_bound_eft("H_TM06.2", "hook_ef_pos", 0, Some(0), Some(owner)));
 
+        let live_pos = Vec3::new(16.0, 29.0, -31.0);
         model_transform
             .borrow_mut()
-            .set_matrix(Mat44::new_identity());
+            .set_matrix(Mat44::new_identity())
+            .set_position(&live_pos);
+        let t1 = pres.eft_player.cast_t1_position(owner).unwrap();
+        assert_eq!([t1.x, t1.y, t1.z], [live_pos.x, live_pos.y, live_pos.z]);
         let numbered = pres.eft_player.tag_root_frame(&slot.tag()).unwrap();
         let direct = pres.eft_player.cast_root_frames(action)[0];
         for (frame, y) in [(numbered, 20.0), (direct, 2.0)] {

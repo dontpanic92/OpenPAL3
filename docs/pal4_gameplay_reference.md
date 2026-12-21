@@ -14164,6 +14164,18 @@ owner. This identifies the stock battle call site for the `.2` fixture;
 the earlier 23-atomic replay still did not execute that stunt's launch
 or capture its live target frame and neighboring queue entries.
 
+A follow-up ran the per-target stunt block (`0x0055baa4`) through
+`playEffectAtBind` in both dumps using row 5521 and a fixture target.
+The real battle getter selected `+0x1a8`. The call registered `.2` for
+one play, bound `T1` to the actor's live target interface, set the root
+position to the actor's X/Z with Y=2, copied its full rotation, and
+started the handle in that order. Resource registration and handle
+endpoints were substituted; this is not a replay of retail animation
+timing or the rendered battle. Yaobow now preserves the separate live
+`T1` reference for `hook_ef_pos` while retaining the fixed root frame.
+This only wires the root binding: it does not infer a live target for
+an already retired actor or change nested target lookup.
+
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
 17- and 16-entry queues. The tied `hd` pair no longer flipped after the
