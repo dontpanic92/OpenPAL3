@@ -99,6 +99,12 @@ impl Default for ActiveStatus {
     }
 }
 
+impl ActiveStatus {
+    pub(super) fn modifies_resource_limits(&self) -> bool {
+        self.stat_deltas.contains_key("CA_MAX_HP") || self.stat_deltas.contains_key("CA_MAX_MP")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CombatantStats {
     pub level: i32,
@@ -334,11 +340,8 @@ impl Combatant {
         if self.hp <= 0 {
             return HpState::Defeated;
         }
-        if self.stats.max_hp <= 0 {
-            return HpState::Normal;
-        }
         // Native updateHpState (0x5845b0) rounds HP to f32, but not the ratio or max HP.
-        let ratio = f64::from(self.hp as f32) / f64::from(self.stats.max_hp);
+        let ratio = f64::from(self.hp as f32) / f64::from(self.effective_max_hp());
         if ratio <= f64::from(0.20_f32) {
             HpState::Critical
         } else if ratio <= f64::from(0.40_f32) {
@@ -665,6 +668,13 @@ impl Combatant {
             self.atb_progress = 0.0;
         }
         self.hp - before
+    }
+
+    pub(super) fn clamp_rebuilt_resources(&mut self) {
+        // Native battle rebuilds restore raw resources, bypassing hit and poison decorators.
+        self.hp = self.hp.clamp(0, self.effective_max_hp());
+        self.mp = self.mp.clamp(0, self.effective_max_mp());
+        self.rage = self.rage.clamp(0, 100);
     }
 
     pub fn apply_mp_delta(&mut self, delta: i32) -> i32 {

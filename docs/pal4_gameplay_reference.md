@@ -316,7 +316,7 @@ combat model or a visual-parity result.
 | `giAddPlayerEquip` callback `0x005d4350` -> `0x004c3d20` / `0x0042e5e0` | Creates a new equipment instance and writes its instance ID into a character position. It does not consume a backpack copy or use the menu's level eligibility path. Replaced instances remain owned and become available in the backpack. Negative player IDs are ignored. |
 | Position selection `0x0042e540` | Weapon/head/body/feet occupy positions 0..3. An accessory uses position 4 if empty, otherwise 5 if empty, otherwise replaces position 4. Two copies of the same equipment definition can occupy both accessory positions because native state stores instance IDs, not definition IDs. |
 | Menu eligibility `0x00450806..0x0045082d`, replacement `0x0044f970` | The character-specific level limit must be positive and no greater than the character's level. Menu equipping writes an existing owned instance into the selected position, leaving the replaced instance owned but unequipped. The foundation exposes a validated backpack-to-equipped transaction separately from script grants. |
-| Recalculation `0x0043ecc0` -> `0x0042e630` / `0x004ce900` | Copy base stats, add equipped-instance integer/rate modifiers, then apply active effects and constrain resources. The current foundation implements unmodified database equipment contributions; forging, injected equipment skills, and combat status effects are not implemented. |
+| Recalculation `0x0043ecc0` -> `0x0042e630` / `0x005888b0` | Copy base stats, add equipped-instance modifiers, replay phase-one skill rows, then restore and clamp current resources. Yaobow keeps transient combat modifiers separate from persistent stats. See the verified resource slice below; general phase-one callback replay is still open. |
 | `giAddProperty` / `giDelProperty` callbacks `0x005d3840` / `0x005d3970` | Third argument is a boolean controlling acquisition/removal notification, not persistence. The inventory mutation happens before that branch. Negative amounts reverse add/remove direction. |
 | Property storage `0x004c6860` / `0x004c6a30` | A property stack is capped at 99, for both new and existing stacks; removal deletes exhausted stacks. |
 | `giAddEquipment` / `giRemoveEquipment` callbacks `0x005d4440` / `0x005d75a0` | Second argument is also a notification boolean. False must not reverse or suppress the mutation. Add creates one instance; remove selects one matching unequipped instance, leaving equipped copies alone. |
@@ -326,6 +326,35 @@ from the mounted database. The persistent model keeps progression/base and
 effective contributions separate, represents six equipped positions, and
 keeps backpack counts separate from script-equipped grants. Save JSON includes
 these fields; this schema change intentionally has no legacy-save migration.
+
+#### Active-status resource rebuild
+
+The persistent role (`0x0043ecc0`), battle monster (`0x00531130`), and
+battle role (`0x00538520`) rebuild distinct effective stat blocks. The
+phase-one dispatcher walks everlasting 8-byte rows before timed 12-byte
+rows (`0x005888b0`), admitting only records with an owner and a matching
+skill trigger. Stock rows `7027`/`7028` are everlasting phase-one
+function `9100` modifiers for maximum HP/MP, respectively. Mode 3 reads
+the source block (`+4`); mode 1 reads the effective block (`+0x154`).
+
+Both supplied builds were replayed with fixture stat writes at the skill
+function dispatcher and equipment/presentation services substituted.
+With unequal caps in both orders, all three paths preserved the saved
+resources when the caps rose and clamped HP, MP, and rage independently
+on removal. The HP-cap references in the secondary MP fallback branches
+were not reached: the preceding restore already bounded MP. The native
+same-ID phase-one refresh clamps after removing the old row and before
+inserting its replacement (`0x00588b10`); timed expiration also rebuilds
+after removal (`0x005887ad`). Battle restore bypasses the normal resource
+change decorators. HP classification reads the effective maximum through
+virtual `+0x30` (`0x005845dc`).
+
+Yaobow now clamps battle resources when a maximum modifier is removed by
+refresh, dispel, explicit skill removal, or expiry. This does not emit a
+damage/healing event or modify the persistent stat block. HP classification
+uses the effective maximum. The replay verifies rebuild and restore, not
+the exact callback arithmetic, conversion, and ordering of mixed stat
+modifiers; those remain open.
 
 The phase-two state work did not expose a menu or implement item effects.
 The phase-three slice below adds those interfaces for verified recovery forms.

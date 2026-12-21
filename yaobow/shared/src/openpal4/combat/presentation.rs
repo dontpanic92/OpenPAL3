@@ -12210,6 +12210,12 @@ mod tests {
         assert_eq!(native_idle_clip_for(&c), "Z01");
         c.hp = 21;
         assert_eq!(native_idle_clip_for(&c), "Z01");
+        c.statuses.push(super::super::state::ActiveStatus {
+            stat_deltas: [("CA_MAX_HP".to_owned(), 20.0)].into(),
+            ..Default::default()
+        });
+        assert_eq!(native_idle_clip_for(&c), "Z11");
+        c.statuses.clear();
         c.hp = 20;
         assert_eq!(native_idle_clip_for(&c), "Z11");
         c.stats.max_hp = 50_000_004;

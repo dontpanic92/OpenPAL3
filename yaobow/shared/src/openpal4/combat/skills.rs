@@ -995,12 +995,8 @@ fn execute_single_skill(
             let mutex_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
-                    tgt.statuses.retain(|s| {
-                        let drop_it = mutex_ids.is_empty() || mutex_ids.contains(&s.mutex_id);
-                        if drop_it {
-                            events.push(status_expired(tid, s));
-                        }
-                        !drop_it
+                    remove_statuses(tgt, events, |s| {
+                        mutex_ids.is_empty() || mutex_ids.contains(&s.mutex_id)
                     });
                 }
             }
@@ -1129,13 +1125,9 @@ fn execute_single_skill(
             let skill_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             for &tid in targets {
                 if let Some(tgt) = sim.combatant_mut(tid) {
-                    tgt.statuses.retain(|s| {
-                        let drop_it = skill_ids.contains(&s.skill_id)
-                            || (skill.mutex > 0 && s.mutex_id == skill.mutex);
-                        if drop_it {
-                            events.push(status_expired(tid, s));
-                        }
-                        !drop_it
+                    remove_statuses(tgt, events, |s| {
+                        skill_ids.contains(&s.skill_id)
+                            || (skill.mutex > 0 && s.mutex_id == skill.mutex)
                     });
                 }
             }
@@ -1208,13 +1200,7 @@ fn execute_single_skill(
             let skill_ids: Vec<i32> = p.iter().map(|&v| v as i32).filter(|&id| id > 0).collect();
             if !skill_ids.is_empty() {
                 if let Some(c) = sim.combatant_mut(caster_id) {
-                    c.statuses.retain(|s| {
-                        let drop_it = skill_ids.contains(&s.skill_id);
-                        if drop_it {
-                            events.push(status_expired(caster_id, s));
-                        }
-                        !drop_it
-                    });
+                    remove_statuses(c, events, |s| skill_ids.contains(&s.skill_id));
                 }
             }
         }
@@ -1387,16 +1373,12 @@ fn attach_status(
         if kind.is_poison() && tgt.has_status(StatusKind::ImmunePoison) {
             return;
         }
-        tgt.statuses.retain(|s| {
-            let replaced = if status.mutex_id > 0 {
+        remove_statuses(tgt, events, |s| {
+            if status.mutex_id > 0 {
                 s.mutex_id == status.mutex_id
             } else {
                 s.skill_id == skill_id
-            };
-            if replaced {
-                events.push(status_expired(target_id, s));
             }
-            !replaced
         });
         tgt.statuses.push(status);
         events.push(CombatEvent::StatusApplied {
@@ -1405,6 +1387,25 @@ fn attach_status(
             kind,
             duration: dur,
         });
+    }
+}
+
+pub(super) fn remove_statuses(
+    target: &mut Combatant,
+    events: &mut Vec<CombatEvent>,
+    mut remove: impl FnMut(&ActiveStatus) -> bool,
+) {
+    let mut rebuild_resources = false;
+    target.statuses.retain(|status| {
+        if !remove(status) {
+            return true;
+        }
+        events.push(status_expired(target.id, status));
+        rebuild_resources |= status.modifies_resource_limits();
+        false
+    });
+    if rebuild_resources {
+        target.clamp_rebuilt_resources();
     }
 }
 
@@ -1522,8 +1523,8 @@ fn apply_stat_param(
     magic_atk_mult: &mut f32,
 ) {
     // Original `pal4_dump.exe` `0x005806f0` 5-way mode switch (`0x005807e0`):
-    // 0 = flat add, 1 = proportional to base stat (`target+0x154`), 2 = set,
-    // 3 = proportional to current stat (`target+0x4`), 4 = proportional to max HP/MP.
+    // Native mode 1 reads the effective block (+0x154), mode 3 the source block (+4).
+    // The modifier snapshot below does not distinguish those two baselines.
     let proportional = mode == 1 || mode == 3 || mode == 4;
     let (key, base) = match stat_code {
         // Authoritative 77-code table from `pal4_dump.exe` `0x008f7958` (`0x005806d0`):
@@ -2246,6 +2247,81 @@ mod tests {
         execute_skill_chain(&mut sim, 0, 7231, None, 0.0, &[1], &mut events, 0);
         assert!(sim.combatant(1).unwrap().alive());
         assert_eq!(sim.combatant(1).unwrap().hp, 1);
+    }
+
+    #[test]
+    fn refreshing_and_removing_maximum_skills_clamps_only_affected_resources() {
+        let mut gp = GameplayCatalog::default();
+        for (id, code) in [(7027, 1.0), (7028, 5.0)] {
+            gp.skills.insert(
+                id,
+                SkillDefinition {
+                    kind: 1,
+                    function: 9100,
+                    trigger: 1,
+                    duration: -1,
+                    parameters: [1.0, 0.0, 0.0, code, 0.2, 3.0, 0.0, 0.0, 0.0],
+                    attached: 0,
+                    mutex: 0,
+                    status: 0,
+                },
+            );
+        }
+        gp.skills.insert(
+            1,
+            SkillDefinition {
+                kind: 0,
+                function: 9131,
+                trigger: 0,
+                duration: 0,
+                parameters: [7028.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                attached: 0,
+                mutex: 0,
+                status: 0,
+            },
+        );
+        let mut actor = make_unit(0, CombatSide::Player, 105);
+        actor.stats.max_hp = 105;
+        actor.stats.max_mp = 500;
+        actor.mp = 500;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![actor],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        for skill in [7027, 7028] {
+            execute_skill_chain(&mut sim, 0, skill, None, 0.0, &[0], &mut events, 0);
+        }
+        let actor = sim.combatant_mut(0).unwrap();
+        assert_eq!((actor.hp, actor.mp), (105, 500));
+        actor.hp = 126;
+        actor.mp = 600;
+        actor.statuses.push(ActiveStatus {
+            kind: StatusKind::WaterPoison,
+            ..Default::default()
+        });
+
+        execute_skill_chain(&mut sim, 0, 7027, None, 0.0, &[0], &mut events, 0);
+        let actor = sim.combatant(0).unwrap();
+        assert_eq!(
+            (actor.hp, actor.mp, actor.effective_max_hp()),
+            (105, 600, 126)
+        );
+        assert!(!actor.took_damage);
+
+        execute_skill_chain(&mut sim, 0, 1, None, 0.0, &[0], &mut events, 0);
+        let actor = sim.combatant(0).unwrap();
+        assert_eq!(
+            (actor.hp, actor.mp, actor.effective_max_mp()),
+            (105, 500, 500)
+        );
+        assert_eq!((actor.stats.max_hp, actor.stats.max_mp), (105, 500));
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            CombatEvent::HpChanged { .. } | CombatEvent::MpChanged { .. }
+        )));
     }
 
     #[test]

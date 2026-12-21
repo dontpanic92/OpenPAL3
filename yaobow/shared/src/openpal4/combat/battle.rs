@@ -3890,12 +3890,9 @@ impl BattleSimulation {
                 }
                 if s.remaining_turns > 0 {
                     s.remaining_turns -= 1;
-                    if s.remaining_turns == 0 {
-                        expired.push(super::skills::status_expired(actor_id, s));
-                    }
                 }
             }
-            c.statuses.retain(|s| s.remaining_turns != 0);
+            super::skills::remove_statuses(c, &mut expired, |s| s.remaining_turns == 0);
         }
         for delta in periodic_deltas {
             if delta < 0 {
@@ -7810,6 +7807,33 @@ mod tests {
             sim2.combatant(1).unwrap().rage >= 15,
             "Joint Attack partner must gain rage on hit"
         );
+    }
+
+    #[test]
+    fn turn_start_expiration_clamps_mp_to_the_remaining_limit() {
+        use crate::openpal4::combat::state::ActiveStatus;
+
+        let mut player = make_combatant(0, CombatSide::Player, 100, 1000, 50);
+        player.stats.max_mp = 60;
+        player.mp = 80;
+        player.statuses.push(ActiveStatus {
+            skill_id: 1,
+            stat_deltas: [("CA_MAX_MP".to_owned(), 20.0)].into(),
+            ..Default::default()
+        });
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(GameplayCatalog::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![player],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        sim.tick_actor_statuses(0, &mut events);
+        assert_eq!(sim.combatant(0).unwrap().mp, 60);
+        assert!(matches!(
+            events.as_slice(),
+            [CombatEvent::StatusExpired { skill_id: 1, .. }]
+        ));
     }
 
     #[test]
