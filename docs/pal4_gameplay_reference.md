@@ -14279,6 +14279,11 @@ repeat-touch status handle reaches that setter through `0x00639690`;
 the translation-only GOB poll calls it after task evaluation
 (`0x00629cb0`). Yaobow records both publications at those call sites
 rather than waiting for the composed model transform to change.
+An intervening world-matrix read (`0x00693690` → `0x006aa280`)
+recomputed the child matrix in both builds without dispatching the
+sibling atomic or removing the pending root from the dirty list.
+This keeps such reads, including those in particle paths, separate
+from the later atomic tie reinsertion.
 
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader
