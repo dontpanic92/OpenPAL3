@@ -349,7 +349,7 @@ fn hit_element(
 pub(super) enum WorldMapChoice {
     Cancel,
     Destination(u32),
-    ConfirmationAnswered(Option<u32>),
+    ConfirmationAnswered,
 }
 
 // SceneName.txt section keys in the retail marker event table at 0x598c14.
@@ -358,6 +358,68 @@ const PAL3_MARKER_SCENES: [&str; 38] = [
     "Q14", "M23", "M21", "M24", "M08", "M02", "Q09", "Q11", "M15", "Q04", "M06", "M09", "M20",
     "Q10", "M16", "Q08", "M11", "M17", "Q05", "M19", "M25", "M26", "Q15", "Q01", "Q03",
 ];
+
+const SPIRIT_DIRECTIONS: [&str; 4] = ["lu", "ld", "ru", "rd"];
+
+fn pal3_marker_center(id: usize) -> [i32; 2] {
+    let [x, y, w, h] = PAL3_ELEMENTS[id].rect;
+    [x + w - w / 2, y + h - h / 2]
+}
+
+fn spirit_image_path(direction: &str, frame: usize) -> String {
+    format!("/basedata/basedata/ui/bigmap/spirit_{direction}{frame}.tga")
+}
+
+struct SpiritTravel {
+    marker: i32,
+    position: [f32; 2],
+    target: [i32; 2],
+    direction: usize,
+    frame: usize,
+    frame_time: f32,
+}
+
+impl SpiritTravel {
+    fn new(origin: [i32; 2], marker: i32) -> Self {
+        let target = pal3_marker_center(marker as usize);
+        let direction = match target[0].cmp(&origin[0]) {
+            std::cmp::Ordering::Less => usize::from(target[1] > origin[1]),
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 2 + usize::from(target[1] > origin[1]),
+        };
+        Self {
+            marker,
+            position: origin.map(|p| p as f32),
+            target,
+            direction,
+            frame: 0,
+            frame_time: 0.,
+        }
+    }
+
+    fn pixels(&self) -> [i32; 2] {
+        self.position.map(|p| p as i32)
+    }
+
+    fn advance(&mut self, delta: f32) -> bool {
+        let delta = if delta.is_finite() { delta.max(0.) } else { 0. };
+        let step = 120. * delta;
+        // PAL3 0x449fe0 compares integer positions but keeps a float accumulator per axis.
+        for (position, target) in self.position.iter_mut().zip(self.target) {
+            match (*position as i32).cmp(&target) {
+                std::cmp::Ordering::Less => *position = (*position + step).min(target as f32),
+                std::cmp::Ordering::Equal => {}
+                std::cmp::Ordering::Greater => *position = (*position - step).max(target as f32),
+            }
+        }
+        self.frame_time += delta;
+        if self.frame_time > 0.2 {
+            self.frame_time = 0.;
+            self.frame ^= 1;
+        }
+        self.pixels() == self.target
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MarkerPrompt {
@@ -470,6 +532,9 @@ pub(super) struct WorldMapState {
     destinations: Vec<Destination>,
     pending: Option<WorldMapChoice>,
     marker_dialog: Option<MarkerDialog>,
+    spirit_origin: [i32; 2],
+    spirit_travel: Option<SpiritTravel>,
+    spirit_frames: [[Option<ComRc<ISprite>>; 2]; 4],
     uploader: Option<SpriteUploader>,
     artwork: Option<ComRc<ISprite>>,
     element_sprites: Vec<(i32, ComRc<ISprite>)>,
@@ -508,6 +573,9 @@ impl WorldMapState {
             destinations,
             pending: None,
             marker_dialog: None,
+            spirit_origin: [0; 2],
+            spirit_travel: None,
+            spirit_frames: Default::default(),
             uploader: None,
             artwork: None,
             element_sprites: Vec::new(),
@@ -520,15 +588,21 @@ impl WorldMapState {
         self.uploader = Some(uploader);
         self.artwork = None;
         self.element_sprites.clear();
+        self.spirit_frames = Default::default();
         self.checked = false;
     }
 
-    pub(super) fn render_artwork(
-        &mut self,
-        ui: &UiManager,
-        assets: &AssetManager,
-        option: &impl Fn(i32) -> Option<i32>,
-    ) {
+    pub(super) fn set_spirit_origin(&mut self, scene: Option<&str>) {
+        if self.game == GameType::PAL3
+            && let Some(id) = PAL3_MARKER_SCENES
+                .iter()
+                .position(|key| scene.is_some_and(|scene| key.eq_ignore_ascii_case(scene)))
+        {
+            self.spirit_origin = pal3_marker_center(id);
+        }
+    }
+
+    pub(super) fn prepare_artwork(&mut self, assets: &AssetManager) {
         if !self.checked
             && let Some(uploader) = &self.uploader
         {
@@ -558,7 +632,33 @@ impl WorldMapState {
                     }
                 }
             }
+            if self.game == GameType::PAL3 {
+                self.spirit_frames = SPIRIT_DIRECTIONS.map(|direction| {
+                    std::array::from_fn(|frame| {
+                        let path = spirit_image_path(direction, frame);
+                        match load_image(assets.vfs(), &path) {
+                            Ok(image) => {
+                                let (width, height) = image.dimensions();
+                                let sprite = uploader.upload(image.into_raw(), width, height);
+                                if sprite.is_none() {
+                                    log::warn!("Cannot upload PAL3 world-map Spirit frame {path}");
+                                }
+                                sprite
+                            }
+                            Err(error) => {
+                                log::warn!(
+                                    "Cannot load PAL3 world-map Spirit frame {path}: {error:#}"
+                                );
+                                None
+                            }
+                        }
+                    })
+                });
+            }
         }
+    }
+
+    pub(super) fn render_artwork(&self, ui: &UiManager, option: &impl Fn(i32) -> Option<i32>) {
         let Some(sprite) = &self.artwork else { return };
         ui.with_ui_host(|host| {
             let (w, h) = (host.display_size_x() as f32, host.display_size_y() as f32);
@@ -593,6 +693,24 @@ impl WorldMapState {
                     y + ey as f32 * height / canvas[1],
                     x + (ex + ew) as f32 * width / canvas[0],
                     y + (ey + eh) as f32 * height / canvas[1],
+                    sprite.u0(),
+                    sprite.v0(),
+                    sprite.u1(),
+                    sprite.v1(),
+                );
+            }
+            if let Some(travel) = &self.spirit_travel
+                && let Some(sprite) = &self.spirit_frames[travel.direction][travel.frame]
+            {
+                let [px, py] = travel.pixels().map(|p| p as f32);
+                let sx = width / canvas[0];
+                let sy = height / canvas[1];
+                host.image_rect(
+                    sprite.com_id(),
+                    x + px * sx,
+                    y + py * sy,
+                    x + (px + 64.) * sx,
+                    y + (py + 64.) * sy,
                     sprite.u0(),
                     sprite.v0(),
                     sprite.u1(),
@@ -677,20 +795,39 @@ impl WorldMapState {
         }
         let choice = match (dialog.prompt, answer) {
             (MarkerPrompt::Confirm(id), MarkerAnswer::Yes) => {
-                let proc = self.travel_proc(id, option(id));
-                if proc.is_none() {
+                if self.travel_proc(id, option(id)).is_some() {
+                    self.spirit_travel = Some(SpiritTravel::new(self.spirit_origin, id));
+                } else {
                     log::warn!("PAL3 world-map marker {id} is no longer travelable");
                 }
-                Some(WorldMapChoice::ConfirmationAnswered(proc))
+                Some(WorldMapChoice::ConfirmationAnswered)
             }
             (MarkerPrompt::Confirm(_), MarkerAnswer::No) => {
-                Some(WorldMapChoice::ConfirmationAnswered(None))
+                Some(WorldMapChoice::ConfirmationAnswered)
             }
             (MarkerPrompt::Unavailable, MarkerAnswer::Acknowledge) => None,
             _ => return None,
         };
         self.marker_dialog = None;
         choice
+    }
+
+    pub(super) fn advance_spirit(
+        &mut self,
+        delta: f32,
+        option: &impl Fn(i32) -> Option<i32>,
+    ) -> Option<u32> {
+        let travel = self.spirit_travel.as_mut()?;
+        if !travel.advance(delta) {
+            return None;
+        }
+        let id = travel.marker;
+        self.spirit_travel = None;
+        let proc = self.travel_proc(id, option(id));
+        if proc.is_none() {
+            log::warn!("PAL3 world-map marker {id} is no longer travelable on arrival");
+        }
+        proc
     }
 
     pub(super) fn advance(
@@ -711,6 +848,7 @@ impl WorldMapState {
         };
         let y = ((size[1] - 420.).max(0.)) * 0.5;
         if self.marker_dialog.is_none()
+            && self.spirit_travel.is_none()
             && ui.is_mouse_clicked(imgui::MouseButton::Left)
             && let Some(sprite) = &self.artwork
             && let Some(rect) = artwork_rect(size, [sprite.width() as f32, sprite.height() as f32])
@@ -750,7 +888,8 @@ impl WorldMapState {
             .position([x, y], imgui::Condition::Always)
             .size([360., 420.], imgui::Condition::Always)
             .build(|| {
-                let _disabled = ui.begin_disabled(self.marker_dialog.is_some());
+                let _disabled =
+                    ui.begin_disabled(self.marker_dialog.is_some() || self.spirit_travel.is_some());
                 let mut available = false;
                 for destination in &self.destinations {
                     let access = Access::from_option(option(destination.id));
@@ -891,21 +1030,62 @@ mod tests {
         assert!(map.marker_dialog.is_some());
         assert_eq!(
             map.answer_marker(MarkerAnswer::No, 4.601, &enabled),
-            Some(WorldMapChoice::ConfirmationAnswered(None))
+            Some(WorldMapChoice::ConfirmationAnswered)
         );
         assert!(map.marker_dialog.is_none());
+        assert!(map.spirit_travel.is_none());
 
         map.marker_dialog = Some(dialog());
         assert_eq!(
             map.answer_marker(MarkerAnswer::Yes, 4.601, &|_| Some(1)),
-            Some(WorldMapChoice::ConfirmationAnswered(None))
+            Some(WorldMapChoice::ConfirmationAnswered)
         );
-        map.marker_dialog = Some(dialog());
-        assert_eq!(
-            map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
-            Some(WorldMapChoice::ConfirmationAnswered(Some(100)))
-        );
-        assert_eq!(map.answer_marker(MarkerAnswer::Yes, 5.0, &enabled), None);
+        assert!(map.spirit_travel.is_none());
+
+        map.set_spirit_origin(Some("m01"));
+        for arrival_option in [Some(1), Some(2)] {
+            map.marker_dialog = Some(dialog());
+            assert_eq!(
+                map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
+                Some(WorldMapChoice::ConfirmationAnswered)
+            );
+            assert_eq!(map.spirit_travel.as_ref().unwrap().pixels(), [742, 472]);
+            assert_eq!(map.answer_marker(MarkerAnswer::Yes, 5.0, &enabled), None);
+            assert_eq!(map.advance_spirit(4.5, &enabled), None);
+            assert_eq!(
+                map.advance_spirit(0.25, &|_| arrival_option),
+                (arrival_option == Some(2)).then_some(100),
+            );
+            assert!(map.spirit_travel.is_none());
+            assert_eq!(map.advance_spirit(1., &enabled), None);
+        }
+    }
+
+    #[test]
+    fn pal3_world_map_spirit_matches_retail_pixel_steps_and_frame_clock() {
+        let mut travel = SpiritTravel::new(pal3_marker_center(0), 3);
+        assert_eq!(travel.pixels(), [180, 509]);
+        assert_eq!(SPIRIT_DIRECTIONS[travel.direction], "ru");
+        assert_eq!(travel.frame, 0);
+        assert!(!travel.advance(0.125));
+        assert_eq!(travel.pixels(), [195, 494]);
+        assert_eq!(travel.frame, 0);
+        assert!(!travel.advance(0.25));
+        assert_eq!(travel.pixels(), [225, 472]);
+        assert_eq!(travel.frame, 1);
+        assert!(!travel.advance(4.));
+        assert_eq!(travel.pixels(), [705, 472]);
+        assert_eq!(travel.frame, 0);
+        assert!(!travel.advance(0.25));
+        assert_eq!(travel.pixels(), [735, 472]);
+        assert!(travel.advance(0.059));
+        assert_eq!(travel.pixels(), [742, 472]);
+
+        let mut travel = SpiritTravel::new([181, 509], 0);
+        assert!(travel.advance(0.005), "retail compares truncated pixels");
+        assert_eq!(travel.pixels(), [180, 509]);
+        let travel = SpiritTravel::new([180, 472], 0);
+        assert_eq!(SPIRIT_DIRECTIONS[travel.direction], "lu");
     }
 
     #[test]
@@ -1126,6 +1306,19 @@ mod tests {
             ),
             Some(0)
         );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_world_map_spirit_has_two_frames_per_direction() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        for direction in SPIRIT_DIRECTIONS {
+            for frame in 0..2 {
+                let path = spirit_image_path(direction, frame);
+                assert_eq!(load_image(&vfs, &path).unwrap().dimensions(), (64, 64));
+            }
+            assert!(vfs.read_to_end(&spirit_image_path(direction, 2)).is_err());
+        }
     }
 
     #[test]

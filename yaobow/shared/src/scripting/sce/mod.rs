@@ -1214,6 +1214,7 @@ impl SceState {
                     &mut self.global_state.persistent_state_mut(),
                 );
                 let mut map = world_map::WorldMapState::new(sce, game);
+                map.set_spirit_origin(self.global_state.persistent_state().scene_name().as_deref());
                 if let Some(uploader) = &self.world_map_uploader {
                     map.set_uploader(uploader.clone());
                 }
@@ -1253,32 +1254,38 @@ impl SceState {
         map.choose(selection, |id| state.big_map_option(id))
     }
 
-    pub(crate) fn update_world_map(&mut self) {
+    pub(crate) fn update_world_map(&mut self, delta: f32) {
+        use world_map::WorldMapChoice;
         let Some(map) = self.world_map.as_mut() else {
             return;
         };
-        let choice = {
+        let (choice, arrival) = {
             let state = self.global_state.persistent_state();
             let option = |id| state.big_map_option(id);
-            map.render_artwork(&self.ui, &self.asset_mgr, &option);
-            map.advance(self.ui.ui(), &self.asset_mgr, option)
+            map.prepare_artwork(&self.asset_mgr);
+            let choice = map.advance(self.ui.ui(), &self.asset_mgr, option);
+            let arrival = match choice {
+                None | Some(WorldMapChoice::ConfirmationAnswered) => {
+                    map.advance_spirit(delta, &option)
+                }
+                _ => None,
+            };
+            map.render_artwork(&self.ui, &option);
+            (choice, arrival)
         };
-        let Some(choice) = choice else {
-            return;
-        };
-        use world_map::WorldMapChoice;
         let proc = match choice {
-            WorldMapChoice::Cancel => {
+            Some(WorldMapChoice::Cancel) => {
                 self.world_map = None;
                 return;
             }
-            WorldMapChoice::Destination(proc) => Some(proc),
-            WorldMapChoice::ConfirmationAnswered(proc) => {
+            Some(WorldMapChoice::Destination(proc)) => Some(proc),
+            Some(WorldMapChoice::ConfirmationAnswered) => {
                 if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
                     log::warn!("Cannot play PAL3 world-map answer sound wa001: {error}");
                 }
-                proc
+                arrival
             }
+            None => arrival,
         };
         if let Some(proc) = proc {
             let sce = self.world_map.take().unwrap().sce.clone();

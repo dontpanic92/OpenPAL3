@@ -743,6 +743,9 @@ now wired from each title's native element rectangles. PAL3 artwork clicks ask
 `要去“<地点>”吗？` for a travelable marker and show `不能去“<地点>”` for a view-only
 marker. The dialogs ignore input through 600 ms. Yes or Enter starts travel;
 No or Escape leaves the map open. Both confirmation answers play `wa001`.
+On Yes, the directional Spirit sprite flies from the current scene's marker
+to the selected marker. The map stays in place, and the route procedure runs
+only after the sprite arrives and the destination is still travelable.
 The view-only notice has no buttons and dismisses silently on a left click,
 Enter, Escape, Space, Tab, or an arrow key. The host destination list, automation,
 and PAL3A artwork retain their direct selection behavior and existing travel gate.

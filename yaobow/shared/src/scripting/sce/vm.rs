@@ -130,7 +130,7 @@ impl SceVm {
             return None;
         }
         self.state.update_chat_rest(delta_sec);
-        self.state.update_world_map();
+        self.state.update_world_map(delta_sec);
         if !self.state.asset_mgr().game().is_pal3_family() {
             self.draw_curtain();
         }
