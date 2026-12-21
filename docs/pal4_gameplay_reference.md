@@ -7317,14 +7317,22 @@ and wait semantics across all three PAL4 animation lifecycles:
   In a `101/C02` instruction probe in both originals, a one-cycle action
   (automatic rewind disabled by the script setup) stayed at the endpoint,
   while a two-cycle action rewound on each cycle, including the last.
-  Equality and overshoot both raised model completion. The task poll that
+  Equality and overshoot both raised model completion. Both originals also
+  dispatched stock `101/C02` markers `FR`, `FL` once per cycle and
+  `101/J14`'s `hold` once per cycle with counts 1, 2 and 3. Crossing the
+  first marker separately did not count a cycle. `M01::func2004` at
+  `0x14f4` calls the `J14` case with count 1 and sync off; the other
+  counts in this marker probe were fixture inputs. The actor task does
+  not explicitly pause or seek at completion, unlike the GOB wrapper.
+  The task poll that
   counted the final cycle did not signal completion; the next poll requested
   `C01`, tried `Z01` if that failed, then signaled completion. The probe
   substitutes the action-selection callback, so it establishes the ordering
   and fallback names, not the resulting pose or live frame scheduling.
   Yaobow's positive-count field-script actions now retain that final-cycle
   pose until the actor task's next update, then select the default clip
-  before releasing the sync wait. The same task runs for asynchronous
+  before releasing the sync wait; the armature uses an internal paused
+  state to keep that pose pinned until the handoff. The same task runs for asynchronous
   calls. Combat one-shots and pause-on-hold use their existing paths.
 - **Object `DoAction` (`giObjectDoAction` `0x005e5e30`, task update
   `0x005e6060`):** signature is `(object, action, play_times: int, sync: bool)`.
@@ -7346,7 +7354,13 @@ and wait semantics across all three PAL4 animation lifecycles:
   for `M01/1`'s `title01` (authored count `-1`, holding `0`). It verified
   the type-1 local transforms and the same zero-time pose on exact and
   overshooting wraps. With the fixture count overridden to `2`, either
-  holding value paused at zero after two wraps. The probe substitutes the
+  holding value paused at zero after two wraps. A census of the 271 packed
+  GOB blocks found 382 ACTION entries: 371 at `-1`, seven at `1`,
+  three at `0` and one at `-11`. All seven positive entries have
+  default play disabled, so none enters finite autoplay at load. For
+  example, `M07::func7001` starts `huaRongDoor01_key` and
+  `M10::func7013` starts `treasure01` with script count `-1`, not their
+  GOB count `1`. The probe substitutes the
   base-object update, hierarchy lookup and world publication; it is not a
   live D3D frame. Yaobow now gives rigid type-1 default ACTION clips a single
   armature-driven clock using the ANM header duration. Scripted and other

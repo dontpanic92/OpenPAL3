@@ -4193,14 +4193,20 @@ mod tests {
     #[ignore = "requires original PAL4 actors; set PAL4_ASSET_ROOT"]
     fn shipped_finite_actor_actions_wait_for_the_default_handoff() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
-        use radiance::components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimationState};
+        use radiance::components::mesh::{
+            armature::ArmatureComponent, skinned_mesh::AnimationState,
+        };
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
             "/gamedata/PALActor",
             mini_fs::LocalFs::new(root.join("gamedata/PALActor")),
         ));
-        for (model, fallback) in [("101", "C01"), ("407", "Z01")] {
+        for (model, clip, fallback) in [
+            ("101", "C02", "C01"),
+            ("101", "J14", "C01"),
+            ("407", "C02", "Z01"),
+        ] {
             let entity = loader.load_actor(model, model, None).unwrap();
             let armature = object_armature(&entity).unwrap();
             let armature_inner = armature.inner::<ArmatureComponent>();
@@ -4216,14 +4222,30 @@ mod tests {
                 .filter_map(|track| track.last())
                 .map(|key| key.timestamp)
                 .fold(0., f32::max);
-            for count in [1, 2] {
+            let first_marker = loader.load_amf(model, clip).into_iter().next();
+            if clip == "J14" {
+                assert_eq!(first_marker.as_ref().unwrap().name, "hold");
+            }
+            for count in [1, 2, 3] {
                 for overshoot in [0., 0.125] {
-                    actor.play_script_action("C02", count).unwrap();
+                    actor.play_script_action(clip, count).unwrap();
                     let length = armature_inner.animation_length();
                     assert_ne!(length, fallback_length);
                     assert!(!actor.do_action_sync_completed(count));
                     for cycle in 1..=count {
-                        scene.update(length + overshoot);
+                        let before_boundary = if let Some(marker) = &first_marker {
+                            scene.update(marker.tick);
+                            assert_eq!(armature_inner.animation_tick(), marker.tick);
+                            assert_eq!(armature.animation_state(), AnimationState::Playing);
+                            assert_eq!(
+                                armature_inner.animation_repeat_count(),
+                                (count - cycle + 1) as u32
+                            );
+                            marker.tick
+                        } else {
+                            0.
+                        };
+                        scene.update(length - before_boundary + overshoot);
                         assert_eq!(
                             armature_inner.animation_repeat_count(),
                             (count - cycle) as u32
