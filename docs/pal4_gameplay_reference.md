@@ -13755,6 +13755,27 @@ the base frame-sync and tie allocator callbacks. Consequently,
 neither reverse registration order nor a fixed BSP leaf sort is
 sufficient to reproduce the queue in a moving scene. The camera's
 world sync (`0x006b48d0`) fills the visible-sector list separately.
+It first uses the frustum AABB against the split thresholds, then
+tests candidate leaves against the six camera planes. When both
+children qualify, it visits the camera's side first except in world
+mode 2, which visits the opposite side first. A camera exactly on the
+split belongs to the left side for ordering. The streamed BSP reader
+sets mode 2 by default (`0x006b7cce`). Both native dumps returned
+`LR, LR, RL` for a left/on/right camera in mode 1 and `RL, RL, LR`
+in mode 2, with seeded planes, a cached camera frame and the base
+sync/render-state callbacks substituted. A leaf tangent to a camera
+plane remained in the visible array.
+
+The plane-sector struct holds a byte-offset axis (`0`, `4`, or `8`),
+a split value, child type flags, and optional per-child thresholds.
+Native loading (`0x006b83c0`) uses both stored thresholds only when
+the world enables sector overlap; otherwise it uses the split value
+for both. Yaobow now decodes that axis from the payload rather than
+mistaking the preceding `STRUCT` chunk tag for it. All 13 extracted
+BSP files use the overlap flag. Of their 363 plane nodes, 170 supply
+thresholds distinct from the split; `Q01/Q01` alone has 84 leaves.
+The loader still flattens those leaves into render geometry, so this
+decoding fix alone does not reproduce camera traversal or tie order.
 
 Three stock atomics have multiple vertex-bearing morph targets. Their
 geometry extension `0x105` is a RenderWare morph track: native reader

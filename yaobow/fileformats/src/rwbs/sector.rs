@@ -18,11 +18,9 @@ pub enum Sector {
 
 #[derive(Debug, Serialize)]
 pub struct PlaneSector {
+    /// Byte offset of the split axis in a RenderWare vector: 0, 4, or 8.
     pub sector_type: u32,
-    pub unknown: u32,
     pub value: f32,
-    pub unknown2: f32,
-    pub unknown3: u32,
     pub left_child_type: u32,
     pub right_child_type: u32,
     pub left_value: f32,
@@ -40,15 +38,30 @@ impl PlaneSector {
     }
 
     pub fn read(cursor: &mut dyn Read, flag: FormatFlag) -> anyhow::Result<Self> {
+        let header = ChunkHeader::read(cursor)?;
+        check_ty!(header.ty, ChunkType::STRUCT);
+        let overlap = flag.contains(FormatFlag::SECTORS_OVERLAP);
+        anyhow::ensure!(
+            header.length == 24 || (!overlap && header.length == 16),
+            "invalid BSP plane sector struct length {}",
+            header.length
+        );
+
         let sector_type = cursor.read_u32_le()?;
-        let unknown = cursor.read_u32_le()?;
-        let unknown2 = cursor.read_f32::<LittleEndian>()?;
-        let unknown3 = cursor.read_u32_le()?;
         let value = cursor.read_f32::<LittleEndian>()?;
         let left_child_type = cursor.read_u32_le()?;
         let right_child_type = cursor.read_u32_le()?;
-        let left_value = cursor.read_f32::<LittleEndian>()?;
-        let right_value = cursor.read_f32::<LittleEndian>()?;
+        let (left_value, right_value) = if header.length == 24 {
+            let left = cursor.read_f32::<LittleEndian>()?;
+            let right = cursor.read_f32::<LittleEndian>()?;
+            if overlap {
+                (left, right)
+            } else {
+                (value, value)
+            }
+        } else {
+            (value, value)
+        };
 
         let left_child = if left_child_type != 0 {
             let _ = AtomicSector::read_header(cursor)?;
@@ -72,10 +85,7 @@ impl PlaneSector {
 
         Ok(Self {
             sector_type,
-            unknown,
             value,
-            unknown2,
-            unknown3,
             left_child_type,
             right_child_type,
             left_value,
@@ -83,6 +93,58 @@ impl PlaneSector {
             left_child,
             right_child,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(ty: ChunkType, body: &[u8]) -> Vec<u8> {
+        [
+            ty.0.to_le_bytes().as_slice(),
+            (body.len() as u32).to_le_bytes().as_slice(),
+            &0u32.to_le_bytes(),
+            body,
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn plane_sector_reads_axis_and_effective_overlap_bounds() {
+        let leaf = chunk(
+            ChunkType::ATOMIC_SECTOR,
+            &[
+                chunk(ChunkType::STRUCT, &[0; 44]),
+                chunk(ChunkType::EXTENSION, &[]),
+            ]
+            .concat(),
+        );
+        let values = [
+            8,
+            3.0f32.to_bits(),
+            1,
+            1,
+            4.0f32.to_bits(),
+            2.0f32.to_bits(),
+        ];
+        for (flag, size, bounds) in [
+            (FormatFlag::SECTORS_OVERLAP, 6, (4.0, 2.0)),
+            (FormatFlag(0), 6, (3.0, 3.0)),
+            (FormatFlag(0), 4, (3.0, 3.0)),
+        ] {
+            let body: Vec<_> = values[..size]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect();
+            let stream = [chunk(ChunkType::STRUCT, &body), leaf.clone(), leaf.clone()].concat();
+            let mut cursor = stream.as_slice();
+            let plane = PlaneSector::read(&mut cursor, flag).unwrap();
+            assert_eq!(plane.sector_type, 8);
+            assert_eq!(plane.value, 3.0);
+            assert_eq!((plane.left_value, plane.right_value), bounds);
+            assert!(cursor.is_empty());
+        }
     }
 }
 
