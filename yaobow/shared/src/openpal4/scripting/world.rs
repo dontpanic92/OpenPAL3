@@ -280,7 +280,7 @@ pub(super) fn effect_play_with_player(
 ) -> Pal4FunctionState {
     as_params!(vm, file_str: i32, repeats: i32, player_id: i32);
     play_at_actor(vm, file_str, repeats, |scene| {
-        scene.players.get(player_id as usize).cloned()
+        scene.try_get_player(player_id as usize)
     })
 }
 
@@ -290,9 +290,7 @@ pub(super) fn effect_play_with_current_player(
 ) -> Pal4FunctionState {
     as_params!(vm, file_str: i32, repeats: i32);
     let leader = vm.vm_context().leader();
-    play_at_actor(vm, file_str, repeats, |scene| {
-        scene.players.get(leader).cloned()
-    })
+    play_at_actor(vm, file_str, repeats, |scene| scene.try_get_player(leader))
 }
 
 pub(super) fn effect_play_with_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -411,7 +409,7 @@ pub(super) fn effect_attach_to_player(
 ) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, effect_file_str: i32, left: i32);
     attach_hand_effect(vm, effect_file_str, left, |scene| {
-        scene.players.get(player_id as usize).cloned()
+        scene.try_get_player(player_id as usize)
     })
 }
 
@@ -422,7 +420,7 @@ pub(super) fn effect_attach_to_current_player(
     as_params!(vm, effect_file_str: i32, left: i32);
     let leader = vm.vm_context().leader();
     attach_hand_effect(vm, effect_file_str, left, |scene| {
-        scene.players.get(leader).cloned()
+        scene.try_get_player(leader)
     })
 }
 
@@ -431,7 +429,7 @@ pub(super) fn effect_detach_from_player(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     as_params!(vm, player_id: i32);
-    detach_hand_effects(vm, |scene| scene.players.get(player_id as usize).cloned())
+    detach_hand_effects(vm, |scene| scene.try_get_player(player_id as usize))
 }
 
 pub(super) fn effect_detach_from_current_player(
@@ -439,7 +437,7 @@ pub(super) fn effect_detach_from_current_player(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     let leader = vm.vm_context().leader();
-    detach_hand_effects(vm, |scene| scene.players.get(leader).cloned())
+    detach_hand_effects(vm, |scene| scene.try_get_player(leader))
 }
 
 pub(super) fn effect_attach_to_npc(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

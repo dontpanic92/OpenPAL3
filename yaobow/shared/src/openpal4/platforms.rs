@@ -570,7 +570,7 @@ impl Pal4Scene {
         }) {
             return;
         }
-        let Some(player) = self.players.get(leader) else {
+        let Some(player) = self.try_get_player(leader) else {
             return;
         };
         let point = player.transform().borrow().position();
@@ -659,7 +659,7 @@ impl Pal4Scene {
             return;
         }
         let angle = yaw(&ride.platform) - ride.yaw;
-        let player = self.players[ride.leader].transform();
+        let player = self.get_player(ride.leader).transform();
         let mut player = player.borrow_mut();
         let moved = Vec3::add(&player.position(), &delta);
         let offset = Vec3::sub(&moved, &position);

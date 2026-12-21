@@ -75,7 +75,10 @@ pub struct PartySnapshot {
 }
 
 use super::{
-    actor::{IPal4ActorAnimationControllerExt, Pal4ActorAnimation, Pal4ActorAnimationConfig},
+    actor::{
+        IPal4ActorAnimationControllerExt, Pal4ActorAnimation, Pal4ActorAnimationConfig,
+        Pal4ActorAnimationController,
+    },
     asset_loader::AssetLoader,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
     scene::{Pal4Scene, object_armature, play_object_animation_repeated},
@@ -1051,6 +1054,39 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Player(player))
     }
 
+    pub(super) fn set_player_costume(&mut self, slot: i32, alternate: bool) {
+        let slot = slot as usize;
+        let (outgoing, incoming) = {
+            let mut scene = self.scene.borrow_mut();
+            match scene.reload_player_costume(&self.loader, slot, alternate) {
+                Ok(Some(outgoing)) => (outgoing, scene.get_player(slot)),
+                Ok(None) => return,
+                Err(error) => {
+                    log::warn!("Could not reload PAL4 player costume in slot {slot}: {error:#}");
+                    return;
+                }
+            }
+        };
+        if let Some(movement) = self
+            .moving_entities
+            .borrow_mut()
+            .get_mut(&ActorId::Player(slot))
+        {
+            movement.entity = incoming.clone();
+        }
+        for blend in &mut self.actor_blends {
+            if blend.entity.ptr_value() == outgoing.ptr_value() {
+                blend.entity = incoming.clone();
+                blend.model = super::object_blend::Model::new_clump(&incoming);
+                blend.publish_alpha(super::object_blend::linear_blend_alpha(
+                    f64::from(blend.elapsed),
+                    blend.duration,
+                    !blend.visible,
+                ));
+            }
+        }
+    }
+
     pub(super) fn delete_script_npc(&mut self, name: &str) {
         let Some(npc) = self.scene.borrow_mut().delete_script_npc(name) else {
             return;
@@ -1479,28 +1515,24 @@ impl Pal4VmContext {
 
     pub fn player_do_action(&mut self, player: i32, action: &str, flag: i32) -> bool {
         let player = self.map_player(player);
-        let metadata = self.scene.borrow().get_player_metadata(player);
-        let anm = match self.loader.load_anm(metadata.actor_name(), action) {
+        let Some(controller) = self.scene.borrow().get_player_controller(player) else {
+            return false;
+        };
+        let (model, _) = controller
+            .inner::<Pal4ActorAnimationController>()
+            .model_asset();
+        let anm = match self.loader.load_anm(model, action) {
             Ok(anm) => anm,
             Err(e) => {
-                log::warn!(
-                    "player_do_action: cannot load action '{}' for '{}': {:#}",
-                    action,
-                    metadata.actor_name(),
-                    e
-                );
+                log::warn!("player_do_action: cannot load action '{action}' for '{model}': {e:#}",);
                 return false;
             }
         };
-        let events = self.loader.load_amf(metadata.actor_name(), action);
+        let events = self.loader.load_amf(model, action);
         let config = Pal4ActorAnimationConfig::from_script_flag(flag);
 
-        if let Some(controller) = self.scene.borrow().get_player_controller(player) {
-            controller.play_animation(anm, events, config);
-            true
-        } else {
-            false
-        }
+        controller.play_animation(anm, events, config);
+        true
     }
 
     pub fn player_do_action_sync_completed(&mut self, player: i32, flag: i32) -> bool {

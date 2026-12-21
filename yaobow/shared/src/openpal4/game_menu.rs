@@ -1640,8 +1640,8 @@ impl super::comdef::IPal4ScriptFactoryImpl for Pal4NativeFactory {
         super::party_controller::Pal4PartyController::create(
             game,
             input,
-            [e0, e1, e2, e3],
-            [a0, a1, a2, a3],
+            Rc::new(RefCell::new([e0, e1, e2, e3])),
+            Some([a0, a1, a2, a3]),
             camera,
             None,
         )

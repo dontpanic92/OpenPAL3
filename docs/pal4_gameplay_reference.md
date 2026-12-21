@@ -14963,9 +14963,13 @@ for slot 0 of Garb2 at `0x005d5857`–`0x005d58bc` and slot 2 of Garb1 at
 `giAllPlayerGarb2` in `func2004`, and `giPlayerGarb1` for players 0
 and 2 in `func2023` and player 1 in `func2025`. Q06's only indexed
 hand effect, player 0's `H_130` in `func2029`, has an explicit detach
-in the same function and no intervening costume command. Yaobow's
-costume commands are still stubs; unconditional hand cleanup there
-would not model the original's reload guard.
+in the same function and no intervening costume command. Yaobow
+stages the replacement model and initial pose before changing
+ownership, drains the previous sockets only on a successful model
+change, and preserves transform and visibility. Party control, field
+sound proximity and scripted actions read the replacement actor.
+Costume persistence across scene changes and save restoration is not
+covered by this live-reload path.
 
 Player and NPC blend-in remove and reinsert their actor at registration
 (`0x005e2516`, `0x005e3827`); blend-out removes the actor when the

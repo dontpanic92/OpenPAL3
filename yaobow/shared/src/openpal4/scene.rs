@@ -285,11 +285,14 @@ pub fn assign_monster_formation_slots(
     assigned
 }
 
+pub(super) type PlayerEntities = Rc<RefCell<[ComRc<IEntity>; 4]>>;
+
 pub struct Pal4Scene {
     pub(crate) scene: ComRc<IScene>,
     pub(crate) scene_name: String,
     pub(crate) block_name: String,
-    pub(crate) players: [ComRc<IEntity>; 4],
+    players: PlayerEntities,
+    party_root: Option<ComRc<IEntity>>,
     pub(crate) player_interaction_diameters: [f32; 4],
     pub(crate) events: Vec<EvfEvent>,
     pub(crate) module: Option<Rc<RefCell<ScriptModule>>>,
@@ -595,12 +598,13 @@ impl Pal4Scene {
             scene: CoreScene::create(),
             scene_name: String::new(),
             block_name: String::new(),
-            players: [
+            players: Rc::new(RefCell::new([
                 CoreEntity::create("".to_string(), false),
                 CoreEntity::create("".to_string(), false),
                 CoreEntity::create("".to_string(), false),
                 CoreEntity::create("".to_string(), false),
-            ],
+            ])),
+            party_root: None,
             events: vec![],
             player_interaction_diameters: [0.; 4],
             module: None,
@@ -708,7 +712,8 @@ pub struct Pal4SceneLoader {
     // stage that produces them and consumed by the finaliser.
     scene: Option<ComRc<IScene>>,
     camera_collision: CameraCollision,
-    players: Option<[ComRc<IEntity>; 4]>,
+    players: Option<PlayerEntities>,
+    party_root: Option<ComRc<IEntity>>,
     events: Vec<EvfEvent>,
     game_context: Option<ComRc<IPal4GameContext>>,
     actor_controller: Option<ComRc<IPal4ActorController>>,
@@ -822,6 +827,7 @@ impl Pal4SceneLoader {
             scene: None,
             camera_collision: CameraCollision::default(),
             players: None,
+            party_root: None,
             events: Vec::new(),
             game_context: None,
             actor_controller: None,
@@ -1092,12 +1098,12 @@ impl Pal4SceneLoader {
     fn stage_players_events_controller(&mut self) -> anyhow::Result<()> {
         let scene = self.scene.as_ref().expect("stage_bsp must run first");
 
-        let players = [
+        let players = Rc::new(RefCell::new([
             load_player(&self.asset_loader, Player::YunTianhe),
             load_player(&self.asset_loader, Player::HanLingsha),
             load_player(&self.asset_loader, Player::LiuMengli),
             load_player(&self.asset_loader, Player::MurongZiying),
-        ];
+        ]));
 
         // `<block>.evf` is optional on disk: several PAL4 blocks ship
         // none at all (e.g. `scenedata/M06/3A`, `M06/1E`). Treat a
@@ -1163,23 +1169,9 @@ impl Pal4SceneLoader {
         let actor_controller = if self.actor_controller_factory.is_some() {
             let input_service = InputService::create(self.input.clone());
             let camera_ctrl = wrap_scene_camera(scene.clone());
-            let anims: [ComRc<IPal4ActorAnimationController>; 4] = std::array::from_fn(|i| {
-                game.foot_visuals.borrow_mut().bind_actor(i, &players[i]);
-                let controller = players[i]
-                    .get_component(IPal4ActorAnimationController::uuid())
-                    .and_then(|c| c.query_interface::<IPal4ActorAnimationController>())
-                    .expect("player must carry an IPal4ActorAnimationController component");
-                controller
-                    .inner::<super::actor::Pal4ActorAnimationController>()
-                    .set_field_footsteps(super::floor_audio::FieldFootsteps::new(
-                        game.floor_surface.clone(),
-                        game.foot_visuals.clone(),
-                        players[i].transform(),
-                        game.leader_index(),
-                        i,
-                    ));
-                controller
-            });
+            for (slot, player) in players.borrow().iter().enumerate() {
+                bind_player_footsteps(game, slot, player);
+            }
             let leap_marker = self.asset_loader.load_object(
                 "PAL4LeapPreview",
                 "gamedata\\PALObject\\JDumy\\",
@@ -1195,7 +1187,7 @@ impl Pal4SceneLoader {
                 game_context.clone(),
                 input_service.clone(),
                 players.clone(),
-                anims,
+                None,
                 camera_ctrl.clone(),
                 leap_marker,
             );
@@ -1206,14 +1198,15 @@ impl Pal4SceneLoader {
             // Party root entity owns the four players as children and
             // hosts the single controller component.
             let party_root = CoreEntity::create("PartyRoot".to_string(), true);
-            for p in &players {
+            for p in players.borrow().iter() {
                 party_root.attach(p.clone());
             }
             party_root.add_component(IPal4ActorController::uuid(), component);
-            scene.add_entity(party_root);
+            scene.add_entity(party_root.clone());
+            self.party_root = Some(party_root);
             Some(controller)
         } else {
-            for p in &players {
+            for p in players.borrow().iter() {
                 scene.add_entity(p.clone());
             }
             None
@@ -1453,7 +1446,10 @@ impl Pal4SceneLoader {
                         Codec::Wav,
                         config,
                         move |delta, position, state| {
-                            let target = players[leader.get()].transform().borrow().position();
+                            let target = players.borrow()[leader.get()]
+                                .transform()
+                                .borrow()
+                                .position();
                             let x = f64::from(target.x - position.x);
                             let y = f64::from(target.y - position.y);
                             let z = f64::from(target.z - position.z);
@@ -1852,6 +1848,7 @@ impl Pal4SceneLoader {
             scene_name: self.scene_name.clone(),
             block_name: self.block_name.clone(),
             players,
+            party_root: self.party_root.take(),
             player_interaction_diameters,
             events: std::mem::take(&mut self.events),
             module: Some(module),
@@ -1876,7 +1873,21 @@ fn actor_bottom_effect_tag(actor: &ComRc<IEntity>) -> String {
     format!("actor-bottom:{:p}", actor.ptr_value())
 }
 
-fn actor_animation_controller(
+fn bind_player_footsteps(game: &Pal4GameContext, slot: usize, player: &ComRc<IEntity>) {
+    game.foot_visuals.borrow_mut().bind_actor(slot, player);
+    actor_animation_controller(player)
+        .expect("player must carry an IPal4ActorAnimationController component")
+        .inner::<Pal4ActorAnimationController>()
+        .set_field_footsteps(super::floor_audio::FieldFootsteps::new(
+            game.floor_surface.clone(),
+            game.foot_visuals.clone(),
+            player.transform(),
+            game.leader_index(),
+            slot,
+        ));
+}
+
+pub(super) fn actor_animation_controller(
     actor: &ComRc<IEntity>,
 ) -> Option<ComRc<IPal4ActorAnimationController>> {
     actor
@@ -2175,7 +2186,75 @@ impl Pal4Scene {
     }
 
     pub fn get_player(&self, player_id: usize) -> ComRc<IEntity> {
-        self.players[player_id].clone()
+        self.players.borrow()[player_id].clone()
+    }
+
+    pub(super) fn try_get_player(&self, player_id: usize) -> Option<ComRc<IEntity>> {
+        self.players.borrow().get(player_id).cloned()
+    }
+
+    pub(super) fn reload_player_costume(
+        &mut self,
+        loader: &Rc<AssetLoader>,
+        slot: usize,
+        alternate: bool,
+    ) -> anyhow::Result<Option<ComRc<IEntity>>> {
+        let models = if alternate {
+            ["102", "104", "107"]
+        } else {
+            ["101", "103", "106"]
+        };
+        let Some(&model) = models.get(slot) else {
+            return Ok(None);
+        };
+        let outgoing = self.get_player(slot);
+        let controller = actor_animation_controller(&outgoing)
+            .ok_or_else(|| anyhow::anyhow!("No loaded PAL4 player in slot {slot}"))?;
+        if controller
+            .inner::<Pal4ActorAnimationController>()
+            .model_asset()
+            .0
+            == model
+        {
+            return Ok(None);
+        }
+
+        let incoming = loader.load_actor(&outgoing.name(), model, None)?;
+        actor_animation_controller(&incoming)
+            .expect("loaded PAL4 actor lacks an animation controller")
+            .inner::<Pal4ActorAnimationController>()
+            .initialize_authored_default_animation()?;
+        incoming
+            .transform()
+            .borrow_mut()
+            .set_matrix(*outgoing.transform().borrow().matrix());
+        incoming.set_visible(outgoing.visible());
+        incoming.set_enabled(outgoing.enabled());
+        for tag in outgoing.tags() {
+            incoming.add_tag(&tag);
+        }
+
+        self.detach_script_hand_effects(&outgoing);
+        if let Some(parent) = &self.party_root {
+            incoming.update_world_transform(&parent.world_transform());
+            parent
+                .inner::<CoreEntity>()
+                .replace_child(&outgoing, incoming.clone());
+        } else {
+            incoming.update_world_transform(&Transform::new());
+            self.scene.remove_entity(&outgoing);
+            self.scene.add_entity(incoming.clone());
+        }
+        self.player_interaction_diameters[slot] = loader.actor_interaction_diameter(model);
+        if let Some(game) = &self.game_context {
+            let game = game.inner::<Pal4GameContext>();
+            game.set_player_diameters(self.player_interaction_diameters);
+            if self.actor_controller.is_some() {
+                bind_player_footsteps(game, slot, &incoming);
+            }
+        }
+        self.players.borrow_mut()[slot] = incoming;
+        Ok(Some(outgoing))
     }
 
     /// Single party-wide actor controller, or `None` for the empty
@@ -2189,7 +2268,7 @@ impl Pal4Scene {
         // the destination is in the party. Insertion does not clear its hands.
         if in_team
             && previous != player_id
-            && let Some(actor) = self.players.get(previous)
+            && let Some(actor) = self.players.borrow().get(previous)
         {
             self.detach_script_hand_effects(actor);
         }
@@ -2242,7 +2321,7 @@ impl Pal4Scene {
         if let Some(controller) = actor_animation_controller(&npc) {
             if let Err(error) = controller
                 .inner::<Pal4ActorAnimationController>()
-                .initialize_dynamic_npc_animation()
+                .initialize_authored_default_animation()
             {
                 log::warn!(
                     "Could not load initial PAL4 dynamic NPC animation for {model:?}: {error:#}"
@@ -2632,9 +2711,7 @@ impl Pal4Scene {
         &self,
         player_id: usize,
     ) -> Option<ComRc<IPal4ActorAnimationController>> {
-        self.players[player_id]
-            .get_component(IPal4ActorAnimationController::uuid())?
-            .query_interface::<IPal4ActorAnimationController>()
+        actor_animation_controller(&self.get_player(player_id))
     }
 
     pub fn get_npc_controller(&self, name: &str) -> Option<ComRc<IPal4ActorAnimationController>> {
@@ -2685,7 +2762,7 @@ impl Pal4Scene {
             return None;
         }
 
-        let position = self.players[leader].world_transform().position();
+        let position = self.get_player(leader).world_transform().position();
         self.interaction_at(position, self.player_interaction_diameters[leader])
     }
 
@@ -4740,6 +4817,112 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original actors 101/102 and H_TL03.2; set PAL4_ASSET_ROOT"]
+    fn stock_player_costume_reload_drains_only_on_model_change() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/PALActor",
+                    mini_fs::LocalFs::new(&data.join("PALActor")),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&data.join("effect/Effect")),
+                ),
+        );
+        let mut scene = Pal4Scene::new_empty();
+        let original = load_player(&loader, Player::YunTianhe);
+        scene.players.borrow_mut()[0] = original.clone();
+        let party_root = CoreEntity::create("PartyRoot".into(), true);
+        let same_named_prop = CoreEntity::create(original.name(), true);
+        party_root.attach(same_named_prop.clone());
+        party_root.attach(original.clone());
+        scene.scene.add_entity(party_root.clone());
+        scene.party_root = Some(party_root.clone());
+        original
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(40., 20., -17.))
+            .rotate_axis_angle_local(&Vec3::UP, 0.6);
+        party_root.update_world_transform(&Transform::new());
+
+        scene.attach_script_hand_effect(&loader, &original, "H_TL03.2", true);
+        let tag = script_hand_effect_tag(&original, true);
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let frame = *group.player.borrow().tag_root_frame(&tag).unwrap().floats();
+        assert!(
+            scene
+                .reload_player_costume(&loader, 0, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(group.player.borrow().has_tag(&tag));
+        assert_eq!(scene.get_player(0).ptr_value(), original.ptr_value());
+
+        scene
+            .reload_player_costume(&loader, 0, true)
+            .unwrap()
+            .unwrap();
+        let replacement = scene.get_player(0);
+        let controller = scene.get_player_controller(0).unwrap();
+        assert_eq!(
+            controller
+                .inner::<Pal4ActorAnimationController>()
+                .model_asset()
+                .0,
+            "102"
+        );
+        assert!(!replacement.visible());
+        assert!(!replacement.enabled());
+        assert_eq!(
+            replacement.world_transform().matrix().floats(),
+            original.world_transform().matrix().floats()
+        );
+        assert_eq!(
+            party_root.children()[0].ptr_value(),
+            same_named_prop.ptr_value()
+        );
+        assert_eq!(
+            party_root.children()[1].ptr_value(),
+            replacement.ptr_value()
+        );
+        assert!(!group.player.borrow().has_tag(&tag));
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_TL03.2")
+                .unwrap()
+                .floats(),
+            &frame,
+        );
+
+        assert!(
+            scene
+                .reload_player_costume(&loader, 3, true)
+                .unwrap()
+                .is_none()
+        );
+        replacement.set_enabled(true);
+        replacement.set_visible(true);
+        scene
+            .reload_player_costume(&loader, 0, false)
+            .unwrap()
+            .unwrap();
+        let restored = scene.get_player(0);
+        assert!(restored.visible());
+        assert!(restored.enabled());
+        assert_eq!(
+            restored.world_transform().matrix().floats(),
+            original.world_transform().matrix().floats()
+        );
+    }
+
+    #[test]
     #[ignore = "requires original actor 106, H_TL03.2 and H_138_1; set PAL4_ASSET_ROOT"]
     fn stock_field_hand_effects_follow_hooks_and_drain_independent_slots() {
         use super::super::{
@@ -4761,7 +4944,7 @@ mod tests {
         );
         let mut scene = Pal4Scene::new_empty();
         let actor = loader.load_actor("LiuMengli", "106", None).unwrap();
-        scene.players[2] = actor.clone();
+        scene.players.borrow_mut()[2] = actor.clone();
         scene.scene.add_entity(actor.clone());
         let right = find_eft_socket(&actor, "hook_ef_rhand").unwrap();
         let left = find_eft_socket(&actor, "hook_ef_lhand").unwrap();
@@ -4842,7 +5025,7 @@ mod tests {
         }
 
         let incoming = loader.load_actor("incoming", "106", None).unwrap();
-        scene.players[1] = incoming.clone();
+        scene.players.borrow_mut()[1] = incoming.clone();
         scene.scene.add_entity(incoming.clone());
         scene.attach_script_hand_effect(&loader, &actor, "H_TL03.2", true);
         scene.attach_script_hand_effect(&loader, &incoming, "H_138_1", false);

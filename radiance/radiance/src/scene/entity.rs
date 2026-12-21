@@ -18,6 +18,7 @@ enum EntityPendingChange {
     RemoveComponent(Uuid),
     AttachChild(ComRc<IEntity>),
     DetachFirstByName(String),
+    ReplaceChild(ComRc<IEntity>, ComRc<IEntity>),
 }
 
 pub struct CoreEntity {
@@ -94,6 +95,40 @@ impl CoreEntity {
 
     pub fn detach_first(&self, name: &str) -> Option<ComRc<IEntity>> {
         self.apply_or_queue_detach_first_by_name(name)
+    }
+
+    pub fn replace_child(&self, old: &ComRc<IEntity>, new: ComRc<IEntity>) {
+        if self.mutations.is_iterating() {
+            self.mutations
+                .enqueue(EntityPendingChange::ReplaceChild(old.clone(), new));
+        } else {
+            self.replace_child_immediate(old, new);
+        }
+    }
+
+    fn replace_child_immediate(&self, old: &ComRc<IEntity>, new: ComRc<IEntity>) {
+        let index = self
+            .props()
+            .children
+            .iter()
+            .position(|child| child.ptr_value() == old.ptr_value());
+        let Some(index) = index else {
+            log::warn!(
+                "Cannot replace missing child {} on {}",
+                old.name(),
+                self.name()
+            );
+            return;
+        };
+        if old.ptr_value() == new.ptr_value() {
+            return;
+        }
+        new.inner::<CoreEntity>().invalidate_world_transform();
+        self.props_mut().children[index] = new.clone();
+        if self.loaded.get() {
+            old.unload();
+            new.load();
+        }
     }
 
     fn detach_first_immediate(&self, name: &str) -> Option<ComRc<IEntity>> {
@@ -174,6 +209,7 @@ impl CoreEntity {
             EntityPendingChange::DetachFirstByName(name) => {
                 let _ = self.detach_first_immediate(&name);
             }
+            EntityPendingChange::ReplaceChild(old, new) => self.replace_child_immediate(&old, new),
         });
     }
 

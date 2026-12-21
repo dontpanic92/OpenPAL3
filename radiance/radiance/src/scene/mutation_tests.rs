@@ -174,6 +174,62 @@ fn snapshot(events: &Rc<RefCell<Vec<Event>>>) -> Vec<Event> {
 }
 
 #[test]
+fn deferred_child_replacement_keeps_order_and_swaps_lifecycle_once() {
+    use crate::{comdef::IEntityExt, scene::CoreEntity};
+
+    let parent = CoreEntity::create("parent".into(), true);
+    let sibling = CoreEntity::create("same".into(), true);
+    let old = CoreEntity::create("same".into(), true);
+    let new = CoreEntity::create("same".into(), true);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    old.add_component(
+        test_uuid(1),
+        make_recording_component("old", events.clone()),
+    );
+    new.add_component(
+        test_uuid(1),
+        make_recording_component("new", events.clone()),
+    );
+    parent.attach(sibling.clone());
+    parent.attach(old.clone());
+    let parent_copy = parent.clone();
+    let old_copy = old.clone();
+    let new_copy = new.clone();
+    parent.add_component(
+        test_uuid(2),
+        make_recording_component_with_hooks(
+            "parent",
+            events.clone(),
+            ComponentHooks {
+                on_updating: Some(Box::new(move |_| {
+                    parent_copy
+                        .inner::<CoreEntity>()
+                        .replace_child(&old_copy, new_copy.clone());
+                    assert_eq!(parent_copy.children()[1].ptr_value(), old_copy.ptr_value());
+                })),
+                ..Default::default()
+            },
+        ),
+    );
+    parent.load();
+    events.borrow_mut().clear();
+    parent.inner::<CoreEntity>().update_fast(0.);
+    assert_eq!(
+        snapshot(&events),
+        vec![
+            Event::Updating("old"),
+            Event::Updating("parent"),
+            Event::Unloading("old"),
+            Event::Loading("new"),
+        ]
+    );
+    assert_eq!(parent.children()[0].ptr_value(), sibling.ptr_value());
+    assert_eq!(parent.children()[1].ptr_value(), new.ptr_value());
+    parent.remove_component(test_uuid(2));
+    parent.unload();
+}
+
+#[test]
 fn iter_guard_increments_and_decrements_depth_atomically() {
     let queue = MutationQueue::<()>::new();
     assert_eq!(queue.depth.get(), 0);

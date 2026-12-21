@@ -443,11 +443,14 @@ fn original_m17_item_controllers_require_all_rendered_targets_before_admission()
             assert!(!target.visible() && !target.enabled());
         }
         let position = source.world_transform().position();
-        scene.players[0]
+        scene
+            .get_player(0)
             .transform()
             .borrow_mut()
             .set_position(&position);
-        scene.players[0].update_world_transform(&Transform::new());
+        scene
+            .get_player(0)
+            .update_world_transform(&Transform::new());
         assert!(scene.test_interaction(input(false), 0).is_none());
         assert!(matches!(
             scene.test_interaction(input(true), 0),
@@ -459,11 +462,14 @@ fn original_m17_item_controllers_require_all_rendered_targets_before_admission()
         source.set_enabled(false);
         assert!(scene.test_interaction(input(true), 0).is_none());
         source.set_enabled(true);
-        scene.players[0]
+        scene
+            .get_player(0)
             .transform()
             .borrow_mut()
             .set_position(&Vec3::add(&position, &Vec3::new(1000., 0., 0.)));
-        scene.players[0].update_world_transform(&Transform::new());
+        scene
+            .get_player(0)
+            .update_world_transform(&Transform::new());
         assert!(scene.test_interaction(input(true), 0).is_none());
     }
 }
@@ -551,11 +557,14 @@ fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates
         );
         let depth = world.dynamic_floor_hit(&ray).unwrap().1;
         let contact = Vec3::new(ray.x, ray.y - depth + 8., ray.z);
-        scene.players[0]
+        scene
+            .get_player(0)
             .transform()
             .borrow_mut()
             .set_position(&contact);
-        scene.players[0].update_world_transform(&Transform::new());
+        scene
+            .get_player(0)
+            .update_world_transform(&Transform::new());
         assert!(
             scene.test_interaction(input(true), 0).is_none(),
             "unregistered mesh"
@@ -571,11 +580,14 @@ fn original_m14_transport_buttons_use_real_meshes_and_physical_interaction_gates
             Some(super::super::scene::SceneInteraction::Traversal(_))
         ));
         for offset in [Vec3::new(61., 0., 0.), Vec3::new(0., 1000., 0.)] {
-            scene.players[0]
+            scene
+                .get_player(0)
                 .transform()
                 .borrow_mut()
                 .set_position(&Vec3::add(&contact, &offset));
-            scene.players[0].update_world_transform(&Transform::new());
+            scene
+                .get_player(0)
+                .update_world_transform(&Transform::new());
             assert!(
                 scene.test_interaction(input(true), 0).is_none(),
                 "range/height guard"
@@ -665,7 +677,8 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
         .inner::<CollisionWorldComponent>()
         .attach_static_floor(&floor);
     let platform = CoreEntity::create("platform".into(), true);
-    scene.players[0]
+    scene
+        .get_player(0)
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(2., 3., 0.));
@@ -681,7 +694,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
         .borrow_mut()
         .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2);
     scene.carry_platform_rider();
-    let position = scene.players[0].transform().borrow().position();
+    let position = scene.get_player(0).transform().borrow().position();
     assert_eq!([position.x, position.y, position.z], [2., 3., 0.]);
     assert!(session.borrow().take_minimap_updates().is_empty());
     platform
@@ -689,7 +702,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
         .borrow_mut()
         .set_position(&Vec3::new(10., 5., 20.));
     scene.carry_platform_rider();
-    let position = scene.players[0].transform().borrow().position();
+    let position = scene.get_player(0).transform().borrow().position();
     assert!((position.x - 10.).abs() < 0.0001);
     assert_eq!(position.y, 8.);
     assert!((position.z - 18.).abs() < 0.0001);
@@ -706,7 +719,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
     assert_eq!(game.movement_ground(0, position), Some(8.));
     assert_eq!(game.floor_surface.borrow().sound(), Some("WF013"));
     assert_eq!(game.floor_surface.borrow().arena_alpha(), 102);
-    for player in &scene.players[1..] {
+    for player in (1..4).map(|slot| scene.get_player(slot)) {
         assert_eq!(
             player.transform().borrow().matrix().floats(),
             Transform::new().matrix().floats()
@@ -715,7 +728,7 @@ fn platform_carries_only_the_boarded_leader_and_transports_yaw_with_translation(
     scene.clear_platform_rider_for(&platform);
     assert!(scene.platform_rider.borrow().is_none());
     scene.carry_platform_rider();
-    let unchanged = scene.players[0].transform().borrow().position();
+    let unchanged = scene.get_player(0).transform().borrow().position();
     assert_eq!(
         [position.x, position.y, position.z],
         [unchanged.x, unchanged.y, unchanged.z]
@@ -775,7 +788,7 @@ fn fixed_pitch_and_roll_do_not_tilt_or_rotate_a_translated_rider() {
             .rotate_axis_angle_local(&Vec3::UP, 273_f32.to_radians())
             .rotate_axis_angle_local(&Vec3::EAST, pitch.to_radians())
             .set_position(&Vec3::new(100., 200., 300.));
-        let player = scene.players[0].transform();
+        let player = scene.get_player(0).transform();
         player
             .borrow_mut()
             .rotate_axis_angle_local(&Vec3::UP, 0.4)
@@ -892,7 +905,8 @@ fn original_rendered_platform_reactivation_filters_collision_and_clears_the_ride
             })
             .unwrap();
         let (_, depth) = world.dynamic_floor_hit(&origin).unwrap();
-        scene.players[0]
+        scene
+            .get_player(0)
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(origin.x, origin.y - depth + 8., origin.z));
@@ -1019,7 +1033,8 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
                     })
                 })
                 .unwrap_or_else(|| panic!("{name} has no contact near its pivot"));
-            scene.players[0]
+            scene
+                .get_player(0)
                 .transform()
                 .borrow_mut()
                 .set_position(&point);
@@ -1041,7 +1056,7 @@ fn original_fixed_surfaces_use_full_mesh_pose_without_tasks_or_disappearance() {
                 entry.position[2] + 3.,
             ));
             scene.carry_platform_rider();
-            let carried = scene.players[0].transform().borrow().position();
+            let carried = scene.get_player(0).transform().borrow().position();
             assert!(
                 (carried.x - point.x - 10.).abs() < 0.001
                     && (carried.y - point.y - 2.).abs() < 0.001
@@ -1311,7 +1326,8 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
             .unwrap(),
     );
     assert!(world.attach_dynamic_collider(&upper));
-    scene.players[0]
+    scene
+        .get_player(0)
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(0., 10000. - depth + 8., 0.));
@@ -1448,7 +1464,7 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         .borrow_mut()
         .set_position(&Vec3::new(10., 0., 0.));
     scene.carry_platform_rider();
-    assert_eq!(scene.players[0].transform().borrow().position().x, 10.);
+    assert_eq!(scene.get_player(0).transform().borrow().position().x, 10.);
 }
 
 #[test]
@@ -1503,13 +1519,14 @@ fn stationary_rider_survives_a_missed_query_but_a_moved_or_disabled_rider_does_n
         .borrow_mut()
         .set_position(&Vec3::new(20., 0., 0.));
     scene.carry_platform_rider();
-    assert_eq!(scene.players[0].transform().borrow().position().x, 20.);
+    assert_eq!(scene.get_player(0).transform().borrow().position().x, 20.);
     scene.prepare_platform_rider(1);
     assert!(scene.platform_rider.borrow().is_none());
     *scene.platform_rider.borrow_mut() = Some(ride());
     scene.prepare_platform_rider(0);
     assert!(scene.platform_rider.borrow().is_none());
-    scene.players[0]
+    scene
+        .get_player(0)
         .transform()
         .borrow_mut()
         .set_position(&Vec3::new(0., 0., 0.));

@@ -399,7 +399,7 @@ impl Pal4ActorAnimationController {
             .publish_start_pose();
     }
 
-    pub(super) fn initialize_dynamic_npc_animation(&self) -> anyhow::Result<()> {
+    pub(super) fn initialize_authored_default_animation(&self) -> anyhow::Result<()> {
         let (_, animation) = self
             .asset_loader
             .load_actor_start_animation(&self.actor_name)?;

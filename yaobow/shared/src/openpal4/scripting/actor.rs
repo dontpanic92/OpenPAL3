@@ -26,8 +26,8 @@ pub(super) fn player_set_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
 
 fn set_script_player_visible(vm: &ScriptVm<Pal4VmContext>, player_id: usize, visible: bool) {
     let scene = vm.vm_context().scene.borrow();
-    if let Some(player) = scene.players.get(player_id) {
-        scene.set_script_actor_visible(player, visible);
+    if let Some(player) = scene.try_get_player(player_id) {
+        scene.set_script_actor_visible(&player, visible);
     }
 }
 
@@ -160,21 +160,29 @@ pub(super) fn player_current_random_position(
     Pal4FunctionState::Completed
 }
 
-pub(super) fn all_player_garb2(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn all_player_garb2(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    for slot in 0..3 {
+        vm.vm_context.set_player_costume(slot, true);
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn player_garb2(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_player_id:i32);
+    as_params!(vm, player_id: i32);
+    vm.vm_context.set_player_costume(player_id, true);
     Pal4FunctionState::Completed
 }
 
-pub(super) fn all_player_garb1(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn all_player_garb1(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    for slot in 0..3 {
+        vm.vm_context.set_player_costume(slot, false);
+    }
     Pal4FunctionState::Completed
 }
 
 pub(super) fn player_garb1(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_player_id:i32);
+    as_params!(vm, player_id: i32);
+    vm.vm_context.set_player_costume(player_id, false);
     Pal4FunctionState::Completed
 }
 

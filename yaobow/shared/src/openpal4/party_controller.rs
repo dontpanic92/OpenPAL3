@@ -12,6 +12,7 @@ use super::comdef::{
 };
 use super::game_context::Pal4GameContext;
 use super::leap::{LeapStep, SpacePulse};
+use super::scene::{PlayerEntities, actor_animation_controller};
 
 const KEY_SPACE: i32 = 0;
 const KEY_A: i32 = 1;
@@ -50,8 +51,8 @@ const ANIM_CFG_LOOPING: i32 = 1;
 pub(crate) struct Pal4PartyController {
     game: ComRc<IPal4GameContext>,
     input: ComRc<IInputService>,
-    entities: [ComRc<IEntity>; 4],
-    animations: [ComRc<IPal4ActorAnimationController>; 4],
+    entities: PlayerEntities,
+    factory_animations: Option<[ComRc<IPal4ActorAnimationController>; 4]>,
     camera: ComRc<ICameraControl>,
     leap_marker: Option<ComRc<IEntity>>,
     leap_input: Cell<SpacePulse>,
@@ -67,8 +68,8 @@ impl Pal4PartyController {
     pub fn create(
         game: ComRc<IPal4GameContext>,
         input: ComRc<IInputService>,
-        entities: [ComRc<IEntity>; 4],
-        animations: [ComRc<IPal4ActorAnimationController>; 4],
+        entities: PlayerEntities,
+        factory_animations: Option<[ComRc<IPal4ActorAnimationController>; 4]>,
         camera: ComRc<ICameraControl>,
         leap_marker: Option<ComRc<IEntity>>,
     ) -> ComRc<IPal4ActorController> {
@@ -76,7 +77,7 @@ impl Pal4PartyController {
             game,
             input,
             entities,
-            animations,
+            factory_animations,
             camera,
             leap_marker,
             leap_input: Cell::default(),
@@ -106,6 +107,13 @@ impl Pal4PartyController {
             }
         }
         marker.set_visible(target.is_some());
+    }
+
+    fn animation(&self, slot: usize) -> Option<ComRc<IPal4ActorAnimationController>> {
+        if let Some(animations) = &self.factory_animations {
+            return Some(animations[slot].clone());
+        }
+        actor_animation_controller(&self.entities.borrow()[slot])
     }
 
     fn update_camera(&self, tx: f32, ty: f32, tz: f32, dt: f32) {
@@ -203,8 +211,10 @@ impl IComponentImpl for Pal4PartyController {
             self.update_leap_marker(None, 0.);
             return;
         }
-        let entity = &self.entities[leader];
-        let anim = &self.animations[leader];
+        let entity = self.entities.borrow()[leader].clone();
+        let Some(anim) = self.animation(leader) else {
+            return;
+        };
         let cx = entity.position_x();
         let cy = entity.position_y();
         let cz = entity.position_z();
@@ -375,8 +385,9 @@ impl IPal4ActorControllerImpl for Pal4PartyController {
         if lock {
             self.speed.set(0.);
             self.facing_seeded.set(false);
-            if let Some(leader) = self.leader() {
-                let anim = &self.animations[leader];
+            if let Some(leader) = self.leader()
+                && let Some(anim) = self.animation(leader)
+            {
                 if !self.game.inner::<Pal4GameContext>().leap_in_flight(leader)
                     && anim.current_id() != ANIM_IDLE
                 {
@@ -440,6 +451,7 @@ mod tests {
 
     use super::super::platforms::tests::UnrenderedFactory;
     use super::*;
+    use radiance::comdef::IEntity;
 
     struct Input;
     impl InputEngine for Input {
@@ -501,8 +513,8 @@ mod tests {
         let controller = Pal4PartyController::create(
             game.clone(),
             InputService::create(Rc::new(RefCell::new(input))),
-            entities.clone(),
-            animations.clone(),
+            Rc::new(RefCell::new(entities.clone())),
+            Some(animations.clone()),
             camera,
             None,
         );
