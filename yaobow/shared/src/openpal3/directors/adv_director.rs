@@ -943,9 +943,11 @@ impl AdventureDirectorProps {
             || (self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left)
                 && (self.encampment.as_ref().unwrap().phase() != IntroPhase::Remark
                     || self.encampment.as_ref().unwrap().remark_hit(self.ui.ui().io().mouse_pos)));
-        if click { self.encampment.as_mut().unwrap().click_wheel(); }
-        let wheel = self.encampment.as_mut().unwrap().wheel();
-        wheel.update(dt);
+        let arena = self.encampment.as_mut().unwrap();
+        // The native table handles its click after the pointer child advances.
+        arena.wheel().update(dt);
+        if click { arena.click_wheel(); }
+        let wheel = arena.wheel();
         if wheel.awaiting_settlement() {
             use rand::Rng;
             let mut random = rand::thread_rng();

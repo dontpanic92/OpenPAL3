@@ -879,8 +879,15 @@ queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
 scene, five native role models and selected flag, freezes adventure, waits until
 Escape, and restores the previous scene. The native wheel/gameplay UI remains
 partly implemented: shipped Remark/TurnTable/Pointer and role-head artwork now
-render, with rotated pointer visuals and present-party role sampling. Four
-matching portraits (`0x52d200`) give Jingtian or Changqing full HP/Qi/MP, or
+render, with rotated pointer visuals and present-party role sampling. The
+pointer has its own angle: the parent changes speed using elapsed time
+(`0x52c480`), and the child adds that speed once per update and wraps to zero
+at 359° (`0x442ff0`). Clicking brakes the pointer; when speed reaches zero
+the angle freezes. The result uses `360 - pointer angle` (`0x52c5ff`): 0%
+through 180°, 30% through 270°, 50% through 318.6°, 75% through 354.2°, and
+100% through 359°, with 0% above 359°. Settlement and the display use that
+same frozen pointer. Four matching portraits (`0x52d200`) give Jingtian or
+Changqing full HP/Qi/MP, or
 give Xuejian, Long Kui, or Zixuan +10 persistent affection and an extra HP
 recovery before the party-wide recovery (`0x52d230..0x52d492`). Mixed portraits
 give only the party recovery. Native UI setup `0x52beb0` gives
@@ -897,7 +904,9 @@ Space, Tab or Escape dismisses it and starts the wheel. Rust now uses the
 shipped prompt artwork and text (text rect `[256,228,544,290]`).
 The native Remark (`0x80ac07`), wheel (`0x80ac01`), and result dialog have
 separate control paths (`0x52ca10`, `0x52c6fd`); the host input shortcuts and
-result interaction are not an exact reproduction of those paths.
+result interaction are not an exact reproduction of those paths. The original
+reads the result dialog response after granting the rewards; dismissal does
+not determine the payout.
 `Specify_Compos` calls `0x47e030` with its operand, queues the UI wait object
 at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
 `AddSkill` notice with the role and item names. The Rust PAL3 handlers now

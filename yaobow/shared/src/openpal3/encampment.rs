@@ -64,7 +64,7 @@ impl RewardLabels {
             recover: label("Lang156")?, all: label("Lang185")? })
     }
 
-    fn text(&self, role: Option<i32>, reward: f32) -> String {
+    fn text(&self, role: Option<i32>, reward: i32) -> String {
         let mut text = String::from("\n");
         if let Some(role) = role.and_then(|role| usize::try_from(role).ok()).filter(|&role| role < self.roles.len()) {
             if role == 0 || role == 4 {
@@ -73,7 +73,7 @@ impl RewardLabels {
                 text.push_str(&format!("            {}{}+{JACKPOT_FAVOR}\n", self.roles[role], self.affection));
             }
         }
-        text.push_str(&format!("          {}{}{}{}%", self.all, self.recover, self.essence, reward as i32));
+        text.push_str(&format!("          {}{}{}{reward}%", self.all, self.recover, self.essence));
         text
     }
 }
@@ -150,34 +150,64 @@ pub(super) fn language_entry<'a>(language: &'a str, key: &str) -> Option<&'a str
 }
 
 pub(crate) struct Wheel {
-    pub(crate) progress: f32,
-    pub(crate) running: bool,
-    pub(crate) completed: bool,
-    pub(crate) direction: bool,
-    pub(crate) limit: f32,
-    pub(crate) roles: [i32; 4],
+    pointer_angle: f32,
+    speed: f32,
+    running: bool,
+    completed: bool,
+    braking: bool,
+    speed_limit: f32,
+    roles: [i32; 4],
 }
 
 impl Default for Wheel {
-    fn default() -> Self { Self { progress: 0., running: false, completed: false, direction: true, limit: 10., roles: [-1; 4] } }
+    fn default() -> Self {
+        Self {
+            pointer_angle: 0.,
+            speed: 0.,
+            running: false,
+            completed: false,
+            braking: false,
+            speed_limit: 10.,
+            roles: [-1; 4],
+        }
+    }
 }
 
 impl Wheel {
-    pub(crate) fn start(&mut self) { self.running = true; }
+    fn start(&mut self) { self.running = true; }
+
     pub(crate) fn update(&mut self, dt: f32) {
-        if self.running {
-            self.progress = if self.direction { (self.progress + dt.max(0.) * 0.08).min(self.limit) }
-                else { (self.progress - dt.max(0.) * 0.08).max(0.) };
+        if !self.running || !dt.is_finite() || dt <= 0. {
+            return;
         }
-        if self.running && !self.direction && self.progress == 0. { self.running = false; self.completed = true; }
-    }
-    pub(crate) fn reward(&self) -> f32 {
-        let angle = 360. - self.progress * 36.6;
-        if angle <= 180. { 0. } else if angle < 270. { 30. }
-        else if angle < 318.6 { 50. } else if angle < 354.2 { 75. } else { 100. }
+        // PAL3 0x52c480 updates speed first; child 0x442ff0 advances the
+        // angle once per update and discards overshoot at 359 degrees.
+        let step = f64::from(dt * 36.6) * f64::from(0.08_f32);
+        let speed = f64::from(self.speed);
+        self.speed = if self.braking {
+            (speed - step).max(0.) as f32
+        } else {
+            (speed + step).min(f64::from(self.speed_limit)) as f32
+        };
+        if self.speed == 0. {
+            self.running = false;
+            self.completed = true;
+            return;
+        }
+        let angle = f64::from(self.pointer_angle) + f64::from(self.speed);
+        self.pointer_angle = if angle >= 359. { 0. } else { angle as f32 };
     }
 
-    pub(crate) fn angle(&self) -> f32 { 360. - self.progress * 36.6 }
+    fn reward(&self) -> i32 {
+        match 360. - self.pointer_angle {
+            angle if angle <= 180. => 0,
+            angle if angle <= 270. => 30,
+            angle if angle <= 318.6 => 50,
+            angle if angle <= 354.2 => 75,
+            angle if angle <= 359. => 100,
+            _ => 0,
+        }
+    }
 
     pub(crate) fn select_roles(&mut self, roles: i32, draw: &mut impl FnMut() -> i32) {
         for slot in &mut self.roles {
@@ -214,7 +244,7 @@ impl Wheel {
             return;
         }
         self.select_roles(party.iter().fold(0, |mask, role| mask | (1 << role)), draw);
-        let reward = self.reward() as i32;
+        let reward = self.reward();
         match self.reward_role() {
             Some(role @ (0 | 4)) => {
                 for resource in [Resource::Hp, Resource::Qi, Resource::Mp] {
@@ -234,7 +264,9 @@ impl Wheel {
         }
     }
 
-    pub(crate) fn reset(&mut self) { self.progress = 0.; self.running = false; self.completed = false; self.direction = true; self.limit = 5.; self.roles = [-1; 4]; }
+    fn reset(&mut self) {
+        *self = Self { speed_limit: 5., ..Self::default() };
+    }
 }
 
 impl Encampment {
@@ -255,7 +287,7 @@ impl Encampment {
             }
             IntroPhase::Prompt => {}
             IntroPhase::Wheel if !self.wheel.running && !self.wheel.completed => self.wheel.start(),
-            IntroPhase::Wheel if self.wheel.running => self.wheel.direction = false,
+            IntroPhase::Wheel if self.wheel.running => self.wheel.braking = true,
             IntroPhase::Wheel => {}
         }
     }
@@ -339,7 +371,7 @@ impl Encampment {
                 draw(head, WheelLayout::HEADS[index])?;
             }
         }
-        let radians = self.wheel.angle().to_radians();
+        let radians = -self.wheel.pointer_angle.to_radians();
         let pivot = WheelLayout::center(WheelLayout::POINTER);
         let point = |x: f32, y: f32| [pivot[0] + (x - pivot[0]) * radians.cos() - (y - pivot[1]) * radians.sin(),
             pivot[1] + (x - pivot[0]) * radians.sin() + (y - pivot[1]) * radians.cos()];
@@ -405,25 +437,92 @@ mod tests {
     #[test]
     fn encampment_native_reward_notice_includes_role_and_all_party_recovery() {
         let labels = RewardLabels::parse("Lang064 $景天&\nLang065 $雪见&\nLang066 $龙葵&\nLang067 $紫萱&\nLang068 $长卿&\nLang014 $精&\nLang154 $精气神全满&\nLang155 $好感&\nLang156 $恢复&\nLang185 $全体&").unwrap();
-        assert_eq!(labels.text(None, 50.), "\n          全体恢复精50%");
-        assert_eq!(labels.text(Some(0), 75.), "\n          景天精气神全满\n          全体恢复精75%");
-        assert_eq!(labels.text(Some(3), 100.), "\n            紫萱好感+10\n          全体恢复精100%");
+        assert_eq!(labels.text(None, 50), "\n          全体恢复精50%");
+        assert_eq!(labels.text(Some(0), 75), "\n          景天精气神全满\n          全体恢复精75%");
+        assert_eq!(labels.text(Some(3), 100), "\n            紫萱好感+10\n          全体恢复精100%");
     }
 
     #[test]
-    fn encampment_wheel_start_click_decay_and_native_reward_thresholds() {
-        let mut wheel = Wheel::default();
-        assert!(!wheel.running);
-        wheel.start();
-        wheel.update(1.);
-        assert!((wheel.progress - 0.08).abs() < 0.0001);
-        wheel.direction = false;
-        wheel.update(1.);
-        assert_eq!(wheel.progress, 0.);
-        assert!(wheel.completed);
-        for (progress, reward) in [(0., 100.), (1., 75.), (2., 50.), (3., 30.), (5., 0.)] {
-            wheel.progress = progress;
+    fn encampment_pointer_and_rewards_match_retail_frame_traces() {
+        let data = super::super::loaders::stats::test_data();
+        // PAL3 0x52c480 followed by 0x442ff0 per frame, with non-wheel calls stubbed.
+        for (spin_frames, stop_frame, angle, reward) in [
+            (60, 121, 175.67998, 30),
+            (125, 251, 42.016815, 50),
+            (150, 301, 18.446411, 75),
+            (250, 455, 319.426, 0),
+        ] {
+            let mut wheel = Wheel::default();
+            wheel.start();
+            for frame in 0..stop_frame {
+                if frame == spin_frames {
+                    wheel.braking = true;
+                }
+                assert!(!wheel.completed);
+                wheel.update(1. / 60.);
+            }
+            assert!(wheel.completed);
+            assert_eq!(wheel.speed, 0.);
+            assert!((wheel.pointer_angle - angle).abs() < 0.001);
             assert_eq!(wheel.reward(), reward);
+
+            let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+            state.party_mut().set_in_team(1, true);
+            state.stats_mut().fill_all_resources(&data);
+            let max = [0, 1, 2].map(|role| state.stats().character(role).unwrap().current());
+            for role in 0..3 {
+                state.stats_mut().set_resource(role, Resource::Hp, 1, &data);
+            }
+            let mut portraits = [0, 1, 1, 1].into_iter();
+            wheel.settle(&mut state, &data, &mut || portraits.next().unwrap());
+            wheel.update(1.);
+            wheel.settle(&mut state, &data, &mut || panic!("round already settled"));
+            assert!((wheel.pointer_angle - angle).abs() < 0.001);
+            for (role, max) in max.into_iter().enumerate() {
+                let current = state.stats().character(role as i32).unwrap().current();
+                let hp = if role == 2 { 1 } else { (1 + max.hp * reward / 100).min(max.hp) };
+                assert_eq!((current.hp, current.qi, current.mp), (hp, max.qi, max.mp));
+                assert_eq!(state.favor(role as i32), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn encampment_reward_sectors_include_the_upper_bound_and_do_not_wrap() {
+        for (edge, below, above) in [
+            (180., 0, 30),
+            (270., 30, 50),
+            (318.6, 50, 75),
+            (354.2, 75, 100),
+            (359., 100, 0),
+        ] {
+            for (sector, reward) in [(edge - 0.01, below), (edge, below), (edge + 0.01, above)] {
+                let wheel = Wheel { pointer_angle: 360. - sector, ..Default::default() };
+                assert_eq!(wheel.reward(), reward, "sector {sector}");
+            }
+        }
+        assert_eq!(Wheel::default().reward(), 0);
+    }
+
+    #[test]
+    fn encampment_pointer_discards_wrap_overshoot_and_does_not_move_at_rest() {
+        for (angle, expected) in [(356., 358.), (357., 0.), (358., 0.)] {
+            let mut wheel = Wheel {
+                pointer_angle: angle,
+                speed: 2.,
+                speed_limit: 2.,
+                running: true,
+                ..Default::default()
+            };
+            wheel.update(f32::NAN);
+            wheel.update(0.);
+            assert_eq!(wheel.pointer_angle, angle);
+            wheel.update(1. / 60.);
+            assert_eq!(wheel.pointer_angle, expected);
+            wheel.braking = true;
+            wheel.update(1.);
+            assert!(wheel.completed);
+            assert_eq!(wheel.pointer_angle, expected);
         }
     }
 
@@ -444,7 +543,7 @@ mod tests {
         assert_eq!(wheel.reward_role(), Some(4));
         wheel.reset();
         assert_eq!(wheel.roles, [-1; 4]);
-        assert_eq!(wheel.limit, 5.);
+        assert_eq!(wheel.speed_limit, 5.);
         assert_eq!(wheel.reward_role(), None);
     }
 
@@ -459,7 +558,7 @@ mod tests {
             let max_hp = state.stats().character(role).unwrap().current().hp;
             state.stats_mut().set_resource(role, Resource::Hp, 0, &data);
 
-            let mut wheel = Wheel { progress: 3., ..Default::default() };
+            let mut wheel = Wheel { pointer_angle: 175.68, ..Default::default() };
             wheel.settle(&mut state, &data, &mut || panic!("round has not completed"));
             assert_eq!(state.favor(role), 97);
 
@@ -521,7 +620,7 @@ mod tests {
         let sprites = arena.sprites.as_ref().unwrap();
         assert_eq!(sprites.notes.len(), 9);
         assert_eq!(sprites.prompt, "轮盘旋转开始后点击左键令其停止。指针停止的区域决定恢复量多少。");
-        assert_eq!(sprites.reward.text(None, 50.), "\n          全体恢复精50%");
+        assert_eq!(sprites.reward.text(None, 50), "\n          全体恢复精50%");
         arena.reset();
         assert_eq!(arena.phase(), IntroPhase::Remark);
         arena.leave(&scenes);
