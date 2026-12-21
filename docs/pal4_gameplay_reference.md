@@ -9968,7 +9968,11 @@ Track Start and Update use RenderWare normalization (`0x00694260`) for
 the segment and remaining directions. Its reciprocal square root
 rounds into a 4096-entry table initialized at `0x00694710`, rather than
 using an exact unit-vector division. All inverse table entries matched
-the synthesis already used by the particle runtime. An emulated
+the synthesis already used by the particle runtime. For Track, the table
+index uses the staged X/Y/Z sum of squares. In both original builds,
+direction bits `[0x400a0cc1, 0x411f2f99, 0xc0d0a8e9]` give squared
+length `0x43122800` after startup, selecting the next reciprocal-table
+entry compared with the wider result `0x431227ff`. An emulated
 non-axis-aligned three-point path executed the original transform and
 normalization with allocation, interface lookup and the position
 receiver substituted. The regression matches all five movement

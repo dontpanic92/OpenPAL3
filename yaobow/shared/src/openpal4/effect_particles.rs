@@ -145,6 +145,10 @@ fn eft_direction_sqrt(direction: Vec3, inverse: bool) -> f32 {
     let squared = ((direction.x as f64 * direction.x as f64
         + direction.y as f64 * direction.y as f64)
         + direction.z as f64 * direction.z as f64) as f32;
+    eft_table_sqrt(squared, inverse)
+}
+
+fn eft_table_sqrt(squared: f32, inverse: bool) -> f32 {
     if squared == 0.0 {
         return 0.0;
     }
@@ -184,6 +188,10 @@ pub(crate) fn normalize_eft_direction(direction: Vec3) -> Vec3 {
         direction.y * inverse,
         direction.z * inverse,
     )
+}
+
+pub(crate) fn normalize_eft_direction_rounded(direction: Vec3) -> Vec3 {
+    Vec3::scalar_mul(eft_table_sqrt(direction.norm2(), true), &direction)
 }
 
 pub(crate) fn apply_particle_gravitate(pos: &mut Vec3, target: Vec3, distance: f64) {

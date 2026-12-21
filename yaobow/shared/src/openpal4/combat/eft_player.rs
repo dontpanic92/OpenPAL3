@@ -41,9 +41,10 @@ use crate::openpal4::{
     effect_cache::{ReleasedEffectObject, ReleasedEffectRoot},
     effect_particles::{
         GRAVITATE_EPS, ParticleEmissionControl, apply_particle_gravitate, eft_color_bytes,
-        native_ftol_i32, next_effect_rand, normalize_eft_direction, particle_emitter_matrix,
-        particle_ramp_color, particle_ramp_size, sample_particle_burst, sample_particle_position,
-        sample_particle_ramp, sample_particle_rotation, sample_particle_scalar,
+        native_ftol_i32, next_effect_rand, normalize_eft_direction,
+        normalize_eft_direction_rounded, particle_emitter_matrix, particle_ramp_color,
+        particle_ramp_size, sample_particle_burst, sample_particle_position, sample_particle_ramp,
+        sample_particle_rotation, sample_particle_scalar,
         transform_point as transform_particle_point, transform_vector as transform_particle_vector,
     },
     object_blend::Model as ClumpColorModel,
@@ -7520,7 +7521,7 @@ impl EftLinearTrack {
             speed,
             acceleration,
             segment_elapsed: 0.0,
-            direction: normalize_eft_direction(Vec3::sub(&vec3_from(points[1]), &position)),
+            direction: normalize_eft_direction_rounded(Vec3::sub(&vec3_from(points[1]), &position)),
             position,
         }
     }
@@ -7540,7 +7541,7 @@ impl EftLinearTrack {
                 .all(|(a, b)| (f64::from(a) - f64::from(b)).abs() < f64::from(0.01_f32))
         };
         if near(remaining, Vec3::new(0.0, 0.0, 0.0))
-            || !near(normalize_eft_direction(remaining), self.direction)
+            || !near(normalize_eft_direction_rounded(remaining), self.direction)
         {
             self.next_point += 1;
             if self.next_point == points.len() && looping {
@@ -7550,7 +7551,7 @@ impl EftLinearTrack {
             if let Some(&next) = points.get(self.next_point) {
                 self.position = vec3_from(points[self.next_point - 1]);
                 self.direction =
-                    normalize_eft_direction(Vec3::sub(&vec3_from(next), &self.position));
+                    normalize_eft_direction_rounded(Vec3::sub(&vec3_from(next), &self.position));
             }
         }
         Some(self.position)
@@ -9109,6 +9110,16 @@ mod tests {
             let track = EftLinearTrack::new(&points, 3.0, 0.9, result);
             assert_eq!(track.acceleration.to_bits(), acceleration);
         }
+    }
+
+    #[test]
+    fn eft_track_normalization_uses_the_rounded_reciprocal_table_index() {
+        let endpoint = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
+        let track = EftLinearTrack::new(&[[0.0; 3], endpoint], 3.0, 0.0, false);
+        assert_eq!(
+            [track.direction.x, track.direction.y, track.direction.z].map(f32::to_bits),
+            [0x3e36_af20, 0x3f52_a767, 0xbf0a_0fd5]
+        );
     }
 
     #[test]
