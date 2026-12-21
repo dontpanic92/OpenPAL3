@@ -4668,9 +4668,8 @@ impl ScnScene {
         role.advance_hy_follow(target, forward, target_controller.state(), delta);
     }
 
-    /// Native 0x407350..0x4073d1 battle-arena terrain lookup: read raw byte 5
-    /// (`distance_to_border >> 8`) of the nav tile under `role_id` on its
-    /// current nav layer, defaulting to `2` when out of bounds or missing.
+    /// PAL3 0x407350 / PAL3A 0x408a94 sample byte 5 of the raw NAV tile on
+    /// the role's current layer, using a fixed 12-unit stride and fallback 2.
     pub fn combat_terrain_at_role(&self, role_id: i32) -> u8 {
         let Some(entity) = self.get_role_entity(role_id) else {
             return 2;
@@ -4678,31 +4677,30 @@ impl ScnScene {
         let layer = RoleController::get_role_controller(entity.clone()).map_or(0, |controller| {
             controller.inner::<RoleController>().nav_layer()
         });
-        if self.nav.nav_file.maps.get(layer).is_none() {
-            return 2;
-        }
         let pos = entity.transform().borrow().position();
-        let (x, z) = self.scene_coord_to_nav_coord(layer, &pos);
-        self.terrain_at_nav_coord(layer, x, z).unwrap_or(2)
+        self.nav
+            .role_cell(layer, &pos)
+            .and_then(|(x, z)| self.terrain_at_cell(layer, x, z))
+            .unwrap_or(2)
     }
 
     pub(crate) fn field_terrain_at_position(&self, layer: usize, pos: &Vec3) -> Option<u8> {
         let min = self.nav.nav_file.maps.get(layer)?.min_coord;
         // The native field sampler divides by 12, independent of NAV extents.
-        self.terrain_at_nav_coord(layer, (pos.x - min.x) / 12., (pos.z - min.z) / 12.)
+        let x = (pos.x - min.x) / 12.;
+        let z = (pos.z - min.z) / 12.;
+        if !x.is_finite() || !z.is_finite() {
+            return None;
+        }
+        self.terrain_at_cell(layer, x as i32, z as i32)
     }
 
-    fn terrain_at_nav_coord(&self, layer: usize, nav_x: f32, nav_z: f32) -> Option<u8> {
+    fn terrain_at_cell(&self, layer: usize, x: i32, z: i32) -> Option<u8> {
         let map = self.nav.nav_file.maps.get(layer)?;
-        if !nav_x.is_finite() || !nav_z.is_finite() {
+        if x < 0 || z < 0 || x as u32 >= map.width || z as u32 >= map.height {
             return None;
         }
-        let tx = nav_x as i32;
-        let tz = nav_z as i32;
-        if tx < 0 || tz < 0 || tx as u32 >= map.width || tz as u32 >= map.height {
-            return None;
-        }
-        Some((map.map[tz as usize][tx as usize].distance_to_border >> 8) as u8)
+        Some((map.map[z as usize][x as usize].distance_to_border >> 8) as u8)
     }
 
     /// Resolve a loaded PAL3 encounter source slot now, not a role ID on return.

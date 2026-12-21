@@ -1,7 +1,10 @@
 use super::*;
 use crate::openpal3::{
     asset_manager::AssetManager,
-    combat::lifecycle::{BattleSettings, LifecycleError, StoryBattleLifecycle},
+    combat::{
+        encounters::EncounterApproach,
+        lifecycle::{BattleSettings, LifecycleError, StoryBattleLifecycle},
+    },
     scene::{RoleController, encounter_owner_fixture, mechanism_tests::UnusedFactory},
     states::{persistent_state::PersistentState, stats::Resource},
 };
@@ -1164,7 +1167,14 @@ fn run_shipped_ordinary_world_encounter_trial(
     let player = scn
         .get_role_entity(state.role_controlled())
         .expect("controlled party leader must exist");
-    player.transform().borrow_mut().set_position(&monster_pos);
+    let mut contact_pos = monster_pos;
+    if game == crate::GameType::PAL3 {
+        // Still within the normal contact radius, but on opposite sides of the
+        // fixed 12-unit and extent-derived X tile boundaries in shipped M01/1.
+        contact_pos.x += 6.;
+        contact_pos.z -= 10.;
+    }
+    player.transform().borrow_mut().set_position(&contact_pos);
     // Ensure a second monster exists if present so we can verify selective owner retirement.
     let other_monster = scn
         .scn_roles()
@@ -1177,6 +1187,20 @@ fn run_shipped_ordinary_world_encounter_trial(
     let trigger = scn
         .poll_world_encounter(&player, state.role_input_counter(), 0)
         .expect("walking into a shipped monster must trigger a world encounter");
+    if game == crate::GameType::PAL3 {
+        assert_eq!(
+            (trigger.source_ordinal, trigger.count, trigger.palette),
+            (0, 1, [7301, 0, 0])
+        );
+        assert_eq!(trigger.approach, EncounterApproach::Normal);
+        let terrain = scn.combat_terrain_at_role(state.role_controlled());
+        let config = super::super::arena::ArenaConfig::load(&assets).unwrap();
+        let selection = config.select(scene_name, sub_scene, terrain).unwrap();
+        assert_eq!(
+            (terrain, selection.name.as_str(), selection.element),
+            (2, "z01", 4)
+        );
+    }
     let player_pose = adventure_pose(&player);
     let other_pose = other_monster.as_ref().map(adventure_pose);
     assert!(monster_entity.visible());
@@ -1222,9 +1246,14 @@ fn run_shipped_ordinary_world_encounter_trial(
     assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
     assert_eq!(driver.active.as_ref().unwrap().id, id);
     assert!(!adventure.is_active());
-    let opening = driver.active.as_ref().unwrap().host.commands().battle().opening();
+    let active = driver.active.as_ref().unwrap();
+    let battle = active.host.commands().battle();
+    if game == crate::GameType::PAL3 {
+        assert_eq!(battle.ground_element(), 5);
+    }
+    let opening = battle.opening();
     for slot in 0..ACTOR_SLOTS {
-        let Some(entity) = driver.active.as_ref().unwrap().host.arena().actor(slot) else {
+        let Some(entity) = active.host.arena().actor(slot) else {
             continue;
         };
         let matrix = entity.transform().borrow().matrix().floats().to_owned();
