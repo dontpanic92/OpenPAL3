@@ -9052,6 +9052,22 @@ fn shipped_combined_skill_504_presents_with_both_partner_buffs() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_skill_505_presents_and_respects_physical_barrier() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        505,
+        2,
+        [101, 104, 106, 0, 0],
+        "z06",
+        449,
+        11.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9115,6 +9131,9 @@ fn verify_shipped_combined_presentation(
             (4103, 3, 6)
         );
     }
+    if move_id == 505 {
+        assert_eq!((rule.action, rule.target_mode), (4301, 3));
+    }
     let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
@@ -9134,6 +9153,10 @@ fn verify_shipped_combined_presentation(
     enemy5.formation = 1;
     let mut enemy10 = enemy5.clone();
     enemy10.formation = 6;
+    let protected_target = (move_id == 505).then_some(10);
+    if let Some(slot) = protected_target {
+        assert!(enemy10.set_barrier_condition(slot, 1, true));
+    }
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
     let mut dying_partner = None;
     for (slot, &role) in party.iter().enumerate().filter(|(_, role)| **role != 0) {
@@ -9151,6 +9174,9 @@ fn verify_shipped_combined_presentation(
                     11 => actor.stat_modifiers.active[6] = true,
                     13 => assert!(actor.set_hold_condition(true)),
                     14 => actor.magic_sealed = true,
+                    selector @ (20 | 21) => {
+                        assert!(actor.set_barrier_condition(slot, (selector - 19) as usize, true));
+                    }
                     23 => {
                         actor.vitals.current.hp = actor.vitals.maximum.hp / 10 - 1;
                         dying_partner = Some(slot);
@@ -9205,6 +9231,23 @@ fn verify_shipped_combined_presentation(
                 "{path}: missing required buff in slot {slot}"
             );
             battle.set_actor_for_test(slot, Some(partner));
+        }
+    }
+    if move_id == 505 {
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            Some(move_id)
+        );
+        for (slot, barrier) in [(0, 1), (1, 2)] {
+            let partner = battle.actor_mut_for_test(slot).unwrap();
+            assert!(partner.set_barrier_condition(slot, barrier, false));
+            assert_eq!(
+                battle.unsupported_action_redirect(source, rule.action),
+                None,
+                "{path}: missing required barrier in slot {slot}"
+            );
+            let partner = battle.actor_mut_for_test(slot).unwrap();
+            assert!(partner.set_barrier_condition(slot, barrier, true));
         }
     }
     let mut commands = BattleCommands::new(battle);
@@ -9297,6 +9340,7 @@ fn verify_shipped_combined_presentation(
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
                 (502..=504, 3) => SpellTargets::Single(5),
+                (505, 4) => SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10))),
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
             };
             host.queue_player_skill_command(source, rule.action, targets)
@@ -9409,6 +9453,11 @@ fn verify_shipped_combined_presentation(
                         let after = current[slot].unwrap();
                         if heals_allies {
                             assert!(after.hp > before.hp, "{path}: slot {slot} not healed");
+                        } else if protected_target == Some(slot) {
+                            assert_eq!(
+                                after.hp, before.hp,
+                                "{path}: barrier failed in slot {slot}"
+                            );
                         } else {
                             assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
                         }
