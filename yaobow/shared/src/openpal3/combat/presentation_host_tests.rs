@@ -9290,7 +9290,6 @@ fn verify_shipped_combined_presentation(
     use super::super::battle::{BattleState, PhysicalActor};
     use super::super::camera::EntryCamera;
     use super::super::commands::BattleCommands;
-    use super::super::magic::SpellTargets;
     use super::super::timeline::Opening;
 
     let assets = Rc::new(AssetManager::new_for_game(
@@ -9332,7 +9331,7 @@ fn verify_shipped_combined_presentation(
     let pal3a_505 = pal3a && move_id == 505;
     let pal3a_506 = pal3a && move_id == 506;
     let pal3a_507 = pal3a && move_id == 507;
-    let submit_through_ui = move_id == 508;
+    let is_508 = move_id == 508;
     let pal3a_509 = pal3a && move_id == 509;
     let pal3a_510 = pal3a && move_id == 510;
     let pal3_510 = !pal3a && move_id == 510;
@@ -9392,7 +9391,7 @@ fn verify_shipped_combined_presentation(
     } else if move_id == 507 {
         assert_eq!((rule.action, rule.target_mode), (309, 2));
     }
-    if submit_through_ui {
+    if is_508 {
         assert_eq!(
             (rule.action, rule.target_mode),
             (if pal3a { 319 } else { 0 }, 2)
@@ -9472,7 +9471,7 @@ fn verify_shipped_combined_presentation(
                     11 if move_id == 506
                         || pal3a_502
                         || pal3a_507
-                        || (pal3a && submit_through_ui) =>
+                        || (pal3a && is_508) =>
                     {
                         assert!(actor.stat_modifiers.set(6, true, false));
                     }
@@ -9722,67 +9721,50 @@ fn verify_shipped_combined_presentation(
         );
     }
 
-    let spell_combo =
-        pal3a_503 || pal3a_509 || pal3a_510 || (!pal3a && matches!(move_id, 507 | 509 | 510));
     let selected_enemy = if pal3a_503 || (!pal3a && move_id == 509) {
         10
     } else {
         5
     };
     let relocates_enemy = single_enemy && selected_enemy != 10;
-    let enemy_group = || SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)));
-    if submit_through_ui {
-        assert!(host.select_source(source), "{path}: source selection");
-    }
-    match data.magic(rule.action) {
+    assert!(
+        host.select_source(source),
+        "{path}: {move_id} source selection"
+    );
+    let selected = match data.magic(rule.action) {
         None => {
             assert_eq!(rule.action, 0);
-            assert!(submit_through_ui);
-            assert!(
-                host.select_attack_target(selected_enemy),
-                "{path}: attack target selection"
-            );
-        }
-        Some(def) if def.kind == 0 => {
-            let targets = match (move_id, def.target_mode) {
-                (501, 2) => SpellTargets::Group(std::array::from_fn(|slot| {
-                    party.get(slot).is_some_and(|&role| role != 0)
-                })),
-                (502..=506, 3) => SpellTargets::Single(selected_enemy),
-                (501 | 504 | 505 | 507, 4) => enemy_group(),
-                (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
-            };
-            host.queue_player_skill_command(source, rule.action, targets)
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "{path}: skill {} prerequisite {}={} rejected: {error:?}",
-                        rule.action, def.prerequisite, def.prerequisite_value
-                    )
-                });
-        }
-        Some(def) if spell_combo => {
-            let targets = if pal3a_509 || pal3a_510 {
-                assert_eq!(def.target_mode, 4);
-                enemy_group()
-            } else if pal3_510 {
-                assert_eq!(def.target_mode, 1);
-                SpellTargets::Single(source)
-            } else {
-                assert_eq!(def.target_mode, 3);
-                SpellTargets::Single(selected_enemy)
-            };
-            host.queue_player_spell_command(source, rule.action, targets)
-                .unwrap();
+            host.select_attack_target(selected_enemy)
         }
         Some(def) => {
-            assert!(submit_through_ui);
-            assert_eq!(def.target_mode, 3);
-            assert!(
-                host.select_spell_target(rule.action, selected_enemy),
-                "{path}: spell target selection"
-            );
+            // Confirm the caller's target, not the combined move's redirected target.
+            let target = match def.target_mode {
+                1 | 2 => source,
+                3 | 4 => selected_enemy,
+                mode => panic!("{path}: unexpected caller target mode {mode} for {move_id}"),
+            };
+            if def.kind == 0 {
+                assert!(
+                    host.ui.open_skill(&host.commands),
+                    "{path}: {move_id} skill menu"
+                );
+                assert!(
+                    host.ui.begin_skill(&host.commands, rule.action),
+                    "{path}: {move_id} skill selection (prerequisite {}={})",
+                    def.prerequisite,
+                    def.prerequisite_value,
+                );
+                host.ui.choose_target(&host.commands, target)
+            } else {
+                host.select_spell_target(rule.action, target)
+            }
         }
-    }
+    };
+    assert!(
+        selected,
+        "{path}: {move_id} caller {} target selection",
+        rule.action
+    );
     let resources = |host: &BattlePresentationHost, slot| {
         host.commands.battle().actor(slot).unwrap().vitals.current
     };
@@ -9811,23 +9793,20 @@ fn verify_shipped_combined_presentation(
     let mut draws = QuadSink::default();
     for _ in 0..1800 {
         let step = host.advance(1. / 60.).unwrap();
-        if submit_through_ui {
-            if let Some(result) = step.ui_command {
-                assert!(!ui_submitted);
-                result.unwrap_or_else(|error| panic!("{path}: UI command rejected: {error:?}"));
-                ui_submitted = true;
-            }
-            assert!(
-                host.melees[source].is_none(),
-                "{path}: ordinary attack started"
-            );
+        if let Some(result) = step.ui_command {
+            assert!(!ui_submitted, "{path}: {move_id} dispatched twice");
+            result
+                .unwrap_or_else(|error| panic!("{path}: {move_id} UI command rejected: {error:?}"));
+            ui_submitted = true;
         }
-        if spell_combo || pal3a || submit_through_ui {
-            assert!(
-                host.casts[source].is_none(),
-                "{path}: ordinary cast started"
-            );
-        }
+        assert!(
+            host.melees[source].is_none(),
+            "{path}: {move_id} ordinary attack started"
+        );
+        assert!(
+            host.casts[source].is_none(),
+            "{path}: {move_id} ordinary cast started"
+        );
         for (slot, saw) in saw_pose
             .iter_mut()
             .enumerate()
@@ -9848,8 +9827,8 @@ fn verify_shipped_combined_presentation(
                     assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
                     assert_eq!(impact.plan.rule.id, move_id);
                     assert_eq!(impact.plan.targets.as_slice(), expected_targets);
-                    if submit_through_ui {
-                        assert!(ui_submitted);
+                    assert!(ui_submitted, "{path}: {move_id} bypassed UI dispatch");
+                    if is_508 {
                         let participants: &[usize] = if pal3a { &[1, 0, 4] } else { &[0, 1, 2, 3] };
                         assert_eq!(impact.plan.participants, participants, "{path}");
                     }
@@ -9862,7 +9841,7 @@ fn verify_shipped_combined_presentation(
                         assert_eq!(impact.plan.participants, [0, 1, 2, 3], "{path}");
                     } else if pal3a_510 {
                         assert_eq!(impact.plan.participants, [0, 1, 3, 4], "{path}");
-                    } else if pal3a && !submit_through_ui {
+                    } else if pal3a && !is_508 {
                         let partner = match move_id {
                             502 | 505 => 1,
                             506 => 0,
@@ -9932,7 +9911,7 @@ fn verify_shipped_combined_presentation(
                                 after.qi < before.qi && after.mp < before.mp,
                                 "{path}: slot {slot} did not lose both Qi and MP"
                             );
-                        } else if !single_enemy || pal3_510 || submit_through_ui {
+                        } else if !single_enemy || pal3_510 || is_508 {
                             assert_eq!((after.qi, after.mp), (before.qi, before.mp));
                         }
                     }
