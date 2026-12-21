@@ -1706,7 +1706,8 @@ impl Pal4VmContext {
 
     pub fn player_do_action(&mut self, player: i32, action: &str, flag: i32) -> bool {
         let player = self.map_player(player);
-        let Some(controller) = self.scene.borrow().get_player_controller(player) else {
+        let scene = self.scene.borrow();
+        let Some(controller) = scene.get_player_controller(player) else {
             return false;
         };
         let (model, _) = controller
@@ -1716,6 +1717,7 @@ impl Pal4VmContext {
             Ok(anm) => anm,
             Err(e) => {
                 log::warn!("player_do_action: cannot load action '{action}' for '{model}': {e:#}",);
+                scene.update_action_weapons(&self.loader, &self.session.borrow(), player, action);
                 return false;
             }
         };
@@ -1723,6 +1725,7 @@ impl Pal4VmContext {
         let config = Pal4ActorAnimationConfig::from_script_flag(flag);
 
         controller.play_animation(anm, events, config);
+        scene.update_action_weapons(&self.loader, &self.session.borrow(), player, action);
         true
     }
 
@@ -1862,6 +1865,7 @@ impl Pal4VmContext {
 
     pub fn player_act_completed(&mut self, player: i32) -> bool {
         let player = self.map_player(player);
+        let scene = self.scene.borrow();
 
         // A disabled entity is skipped by the scene-graph update walk
         // (`CoreEntity::update` early-returns on `!enabled()`), so its
@@ -1870,15 +1874,14 @@ impl Pal4VmContext {
         // member with `giPlayerEnable(_, 0)` while an action is still
         // pending and then call `giPlayerEndAction` on it (Q04C's
         // `func2002`); without this guard the script wedges forever.
-        if !self.scene.borrow().get_player(player).enabled() {
-            return true;
+        let completed = !scene.get_player(player).enabled()
+            || scene
+                .get_player_controller(player)
+                .is_none_or(|controller| controller.animation_completed());
+        if completed {
+            scene.clear_field_weapons(player);
         }
-
-        self.scene
-            .borrow()
-            .get_player_controller(player)
-            .map(|c| c.animation_completed())
-            .unwrap_or(true)
+        completed
     }
 
     pub fn player_set_direction(&mut self, player: i32, direction: f32) {

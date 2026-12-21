@@ -5770,7 +5770,10 @@ fn attach_weapon_to_actor(
     attached_entities
 }
 
-fn find_named_child(entity: &ComRc<IEntity>, target: &str) -> Option<ComRc<IEntity>> {
+pub(in crate::openpal4) fn find_named_child(
+    entity: &ComRc<IEntity>,
+    target: &str,
+) -> Option<ComRc<IEntity>> {
     find_model_node(entity, &|name| name.eq_ignore_ascii_case(target))
 }
 
@@ -5862,7 +5865,7 @@ pub(in crate::openpal4) fn weapon_blade_pairs(
         .collect()
 }
 
-fn load_weapon_entity(
+pub(in crate::openpal4) fn load_weapon_entity(
     loader: &AssetLoader,
     model: &str,
     texture: &str,

@@ -336,6 +336,10 @@ const END_ACTION_TIMEOUT_SEC: f32 = 10.0;
 pub(super) fn player_end_action(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32);
 
+    wait_player_end_action(vm, player_id)
+}
+
+fn wait_player_end_action(vm: &mut ScriptVm<Pal4VmContext>, player_id: i32) -> Pal4FunctionState {
     // PAL4 cutscenes pair `giPlayerDoAction(_, _, -1)` (which
     // starts an animation in `PauseOnHold` mode — playback
     // pauses at the "hold" event marker) with a later
@@ -387,30 +391,7 @@ pub(super) fn player_current_end_action(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    // Mirror `player_end_action`'s implicit unhold for the current
-    // leader — **once**, before yielding. Re-issuing it from inside
-    // the continuation re-`play()`s the armature every frame, so the
-    // moment playback reaches `Stopped` it is flipped straight back
-    // to `Playing` and `player_act_completed` never observes the end:
-    // the script wedges forever (M06's `func7002` lamp puzzle).
-    vm.vm_context.player_unhold_act(-1);
-
-    let mut waited = 0.0f32;
-    Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-        if vm.vm_context.player_act_completed(-1) {
-            ContinuationState::Completed
-        } else {
-            waited += delta_sec;
-            if waited > END_ACTION_TIMEOUT_SEC {
-                log::warn!(
-                    "giPlayerCurrentEndAction: action did not complete within {}s; continuing",
-                    END_ACTION_TIMEOUT_SEC
-                );
-                return ContinuationState::Completed;
-            }
-            ContinuationState::Loop
-        }
-    }))
+    wait_player_end_action(vm, -1)
 }
 
 pub(super) fn player_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
@@ -637,8 +618,7 @@ pub(super) fn player_end_action_repeat(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     as_params!(vm, player_id: i32);
-    vm.vm_context.player_unhold_act(player_id);
-    Pal4FunctionState::Completed
+    wait_player_end_action(vm, player_id)
 }
 
 pub(super) fn player_end_move(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {

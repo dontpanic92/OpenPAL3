@@ -15274,19 +15274,36 @@ names to `0x442860`/`0x442b00`. Those functions register up to two
 handles on their own hand clump. Replacement and hand teardown use
 timed retirement (`0x442a1c`, `0x442cc9`, `0x442e04`, `0x442ea4`), not
 the battle destroy path. `giPlayerDoAction`, `giPlayerCurrentDoAction`,
-and `giNpcResetDir` contain field guards (`0x5df3e2`, `0x5df85e`,
-`0x5e4f20`) that select this equipment setup on a case-insensitive
+and `giPlayerDoActionRepeat` contain field guards (`0x5df3e2`,
+`0x5df85e`, `0x5e4f20`) that select this equipment setup on a case-insensitive
 whole-name match for `Z01`, `Z03`, `Z05`, or `J31`.
+The repeat entry is `0x5e4ec0` (registration pointer `0x5da480`);
+the nearby `giNpcResetDir` at `0x5e4c20` is a different routine.
 Other clips clear both hand owners through `0x43ebf0` → `0x4430f0`.
 Both dumps agreed in executed probes, including lowercase, suffixed,
-and empty requests. The separate `takeonWPN`/`takeoffWPN` command
-registrations (`0x5ba648..0x5ba679`) address the current field role
-directly. The shipped `M06::func7001` passes `z03` to
+and empty requests. The separate debug commands `takeonWPN`/`takeoffWPN`
+are registered with `palConsole` (`0x418af0`/`0x418ec0`,
+`0x5ba648..0x5ba679`) in both dumps. They address the current field role
+directly and are not AngelScript exports. The shipped `M06::func7001` passes `z03` to
 `giPlayerCurrentDoAction` at `0x01f8` (literal index 254), so the guard has
-a stock field-script trigger. The guards are not evidence that every idle transition
-invokes this path or that an inventory preview registers HEFs.
-The Yaobow field weapon trigger wiring and live original rendering
-remain open.
+a stock field-script trigger. The guards do not run on general idle
+transitions or prove that inventory previews register HEFs.
+
+Yaobow applies the guard to the three player action commands and
+looks up the equipped weapon and infusion at each request. The left
+loader (`0x442b00`) targets `hook_LHWeapon` for Tianhe, Mengli, and
+Lingsha; the right loader (`0x442860`) targets `hook_RHWeapon` for
+Ziying and Lingsha. The field loaders invert the weapon's `hook_hand`
+mount. The left grip rotates about X by +90 degrees, or -90 degrees for
+Lingsha; the right grip uses +90 degrees about X then 180 degrees about Z.
+Both HEF slots bind to the resulting weapon clump. Replacement and
+model removal retire the previous hands without cutting their tails.
+The three end-action commands share the native continuation vtable
+`0x84a530`; its update (`0x5df780`) calls `0x4430f0` only after the
+animation finishes. Yaobow likewise retires the weapon owners when
+the end-action wait completes, not when it starts.
+Yaobow does not expose the original debug console commands.
+Live original rendering remains unverified.
 
 ### Immediate field script EFT playback
 

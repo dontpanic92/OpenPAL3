@@ -33,7 +33,7 @@ use super::{
     camera_collision::CameraCollision,
     combat::{
         eft_player::{EftCameraPose, EftCombatPlayer, parse_hef_strip_system},
-        presentation::weapon_blade_pairs,
+        presentation::{find_eft_socket, find_named_child, load_weapon_entity, weapon_blade_pairs},
     },
     comdef::{
         IPal4ActorAnimationController, IPal4ActorController, IPal4GameContext,
@@ -326,8 +326,20 @@ pub struct Pal4Scene {
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
+    field_weapons: RefCell<[Vec<FieldWeapon>; 4]>,
     effect_playback_seq: Rc<Cell<u64>>,
     applied_clip_distance: Cell<f32>,
+}
+
+struct FieldWeapon {
+    socket: ComRc<IEntity>,
+    model: ComRc<IEntity>,
+}
+
+impl FieldWeapon {
+    fn effect_tag(&self) -> String {
+        format!("field-weapon:{:p}", self.model.ptr_value())
+    }
 }
 
 pub(super) struct FieldEffects {
@@ -630,6 +642,7 @@ impl Pal4Scene {
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
             field_effects: RefCell::new(None),
+            field_weapons: RefCell::default(),
             effect_playback_seq: Rc::new(Cell::new(0)),
             applied_clip_distance: Cell::new(1200.),
         }
@@ -1903,6 +1916,7 @@ impl Pal4SceneLoader {
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
             field_effects: RefCell::new(self.field_effects.take()),
+            field_weapons: RefCell::default(),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
             applied_clip_distance: Cell::new(1200.),
         })
@@ -2161,6 +2175,123 @@ impl Pal4Scene {
             let mut player = group.player.borrow_mut();
             player.drain_tag(tag);
             player.retire_field_hef(tag, owner);
+        }
+    }
+
+    pub(super) fn update_action_weapons(
+        &self,
+        loader: &Rc<AssetLoader>,
+        session: &Pal4Session,
+        slot: usize,
+        action: &str,
+    ) {
+        if !["Z01", "Z03", "Z05", "J31"]
+            .iter()
+            .any(|clip| action.eq_ignore_ascii_case(clip))
+        {
+            self.clear_field_weapons(slot);
+            return;
+        }
+        let Some(id) = session.state().equipped_item_at(slot, 0) else {
+            return;
+        };
+        let catalog = session.catalog();
+        let Some(equip) = catalog.equipment.get(&id) else {
+            log::warn!("Unknown PAL4 field weapon ID {id} for player {slot}");
+            return;
+        };
+        let actor = self.get_player(slot);
+        let left = "hook_LHWeapon";
+        let right = "hook_RHWeapon";
+        let hands: &[(&str, &str)] = match slot {
+            Self::ID_YUN_TIANHE | Self::ID_LIU_MENGLI => &[(left, &equip.model)],
+            Self::ID_HAN_LINGSHA => &[
+                (
+                    left,
+                    catalog
+                        .equipment_lhand_models
+                        .get(&id)
+                        .unwrap_or(&equip.model),
+                ),
+                (
+                    right,
+                    catalog
+                        .equipment_rhand_models
+                        .get(&id)
+                        .unwrap_or(&equip.model),
+                ),
+            ],
+            Self::ID_MURONG_ZIYING => &[(right, &equip.model)],
+            _ => unreachable!("invalid PAL4 player slot {slot}"),
+        };
+        let infusion = session
+            .state()
+            .equipped_forged_instance(slot, 0)
+            .and_then(|instance| instance.magic_prescription)
+            .and_then(|recipe| catalog.infusion_weapon_hef(recipe, equip.kind));
+        let effects = [
+            catalog.equipment_trail_ef1.get(&id).map(String::as_str),
+            infusion.or_else(|| catalog.equipment_trail_ef2.get(&id).map(String::as_str)),
+        ];
+        self.clear_field_weapons(slot);
+        for &(hand, asset) in hands {
+            let Some(socket) = find_named_child(&actor, hand) else {
+                log::warn!(
+                    "Missing PAL4 field weapon socket {hand} on {}",
+                    actor.name()
+                );
+                continue;
+            };
+            let Some(model) = load_weapon_entity(loader, asset, &equip.texture, hand) else {
+                log::warn!("Could not load PAL4 field weapon {asset:?}");
+                continue;
+            };
+            model.update_world_transform(&Transform::new());
+            let Some(anchor) = find_eft_socket(&model, "hook_hand") else {
+                log::warn!("Missing hook_hand on PAL4 field weapon {asset:?}");
+                continue;
+            };
+            // Native hand loaders invert the weapon mount before applying the grip rotations.
+            let mut mount =
+                Transform::from_matrix(Mat44::inversed(anchor.world_transform().matrix()));
+            let right = hand == "hook_RHWeapon";
+            let x = if !right && slot == Self::ID_HAN_LINGSHA {
+                -90.0_f32
+            } else {
+                90.0_f32
+            };
+            mount.rotate_axis_angle(&Vec3::new(1., 0., 0.), x.to_radians());
+            if right {
+                mount.rotate_axis_angle(&Vec3::new(0., 0., 1.), std::f32::consts::PI);
+            }
+            model.transform().borrow_mut().set_matrix(*mount.matrix());
+            socket.attach(model.clone());
+            model.update_world_transform(&socket.world_transform());
+            let weapon = FieldWeapon { socket, model };
+            let tag = weapon.effect_tag();
+            for name in effects
+                .into_iter()
+                .flatten()
+                .filter(|name| !name.is_empty())
+            {
+                if !self.try_play_field_object_hef(loader, name, &tag, &weapon.model) {
+                    log::warn!("Could not register PAL4 field weapon HEF {name:?} on {asset:?}");
+                }
+            }
+            self.field_weapons.borrow_mut()[slot].push(weapon);
+        }
+    }
+
+    pub(super) fn clear_field_weapons(&self, slot: usize) {
+        for weapon in self.field_weapons.borrow_mut()[slot].drain(..) {
+            self.drain_object_script_effect(&weapon.effect_tag(), &weapon.model);
+            if let Some(model) = weapon
+                .socket
+                .inner::<CoreEntity>()
+                .detach_first(&weapon.model.name())
+            {
+                model.unload();
+            }
         }
     }
 
@@ -2537,6 +2668,7 @@ impl Pal4Scene {
         }
 
         self.detach_script_hand_effects(&outgoing);
+        self.clear_field_weapons(slot);
         if let Some(parent) = &self.party_root {
             incoming.update_world_transform(&parent.world_transform());
             parent
@@ -2585,6 +2717,7 @@ impl Pal4Scene {
             && let Some(actor) = self.players.borrow().get(previous)
         {
             self.detach_script_hand_effects(actor);
+            self.clear_field_weapons(previous);
         }
         if let Some(ctx) = &self.game_context {
             ctx.inner::<Pal4GameContext>().set_current_leader(player_id);
@@ -5702,6 +5835,134 @@ mod tests {
         assert_eq!(replacement.position_x(), 900.);
         scene.refresh_field_pet(&loader, false, 0).unwrap();
         assert!(!scene.has_field_pet());
+    }
+
+    #[test]
+    #[ignore = "requires original actors, weapons and HEFs; set PAL4_ASSET_ROOT"]
+    fn stock_field_action_weapons_own_and_retire_their_hefs() {
+        use super::super::{
+            actor::IPal4ActorAnimationControllerExt, object_blend::tests::eft_fixture_loader,
+        };
+
+        let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let catalog = Rc::new(
+            super::super::gameplay::GameplayCatalog::load(&packfs::init_virtual_fs(&data, None))
+                .unwrap(),
+        );
+        let mut vfs = mini_fs::MiniFs::new(false);
+        for (dir, archive) in [
+            ("PALActor", "PALActor.cpk"),
+            ("PALWeapon", "palweapon.cpk"),
+            ("effect/Effect", "Effect.cpk"),
+        ] {
+            vfs = vfs.mount(
+                &format!("/gamedata/{dir}"),
+                packfs::cpk::CpkFs::new(data.join("gamedata").join(archive)).unwrap(),
+            );
+        }
+        let loader = eft_fixture_loader(vfs);
+        let mut session = Pal4Session::new();
+        session.install_catalog(catalog.clone()).unwrap();
+        let state = session.state_mut();
+        state.grant_smith_system(true, true, true, true);
+        state.add_prescription(8162);
+        state.add_money(100_000);
+        for (role, weapon) in [3505, 3530].into_iter().enumerate() {
+            state.player_mut(role).in_team = true;
+            state.set_player_level(role, 30, &catalog).unwrap();
+            state.add_equipment(weapon, 1);
+            state.equip_from_inventory(role, weapon, &catalog).unwrap();
+            for &(id, count) in &catalog.prescriptions[&8162].materials {
+                if id > 0 && count > 0 {
+                    state.add_property(id, count, &catalog).unwrap();
+                }
+            }
+            assert!(state.apply_smith_to_equipped(role, 0, 8162, &catalog, &loader.crt_random()));
+        }
+
+        let mut scene = Pal4Scene::new_empty();
+        for slot in 0..2 {
+            let actor = load_player(&loader, scene.get_player_metadata(slot), false).unwrap();
+            actor.set_visible(true);
+            actor.set_enabled(true);
+            scene.scene.add_entity(actor.clone());
+            scene.players.borrow_mut()[slot] = actor;
+        }
+        scene.scene.load();
+        // M06::func7001 passes this spelling through giPlayerCurrentDoAction.
+        let clip = "z03";
+        scene.get_player_controller(0).unwrap().play_animation(
+            loader.load_anm("101", clip).unwrap(),
+            loader.load_amf("101", clip),
+            super::super::actor::Pal4ActorAnimationConfig::from_script_flag(1),
+        );
+        scene.update_action_weapons(&loader, &session, 0, clip);
+        scene.update_action_weapons(&loader, &session, 1, "Z05");
+        let hands = |scene: &Pal4Scene, slot: usize| {
+            scene.field_weapons.borrow()[slot]
+                .iter()
+                .map(|weapon| weapon.socket.name())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hands(&scene, 0), ["hook_LHWeapon"]);
+        assert_eq!(hands(&scene, 1), ["hook_LHWeapon", "hook_RHWeapon"]);
+        for weapon in scene.field_weapons.borrow().iter().flatten() {
+            let mount = find_eft_socket(&weapon.model, "hook_hand").unwrap();
+            let offset = Vec3::sub(
+                &mount.world_transform().position(),
+                &weapon.socket.world_transform().position(),
+            );
+            assert!(
+                offset.norm() < 0.001,
+                "misaligned field weapon grip: {offset:?}"
+            );
+        }
+        let effects = |scene: &Pal4Scene, ribbon: bool, pass: u8| {
+            scene
+                .scene
+                .root_entities()
+                .into_iter()
+                .filter(|root| {
+                    let name = root.name();
+                    name.starts_with("eft-quads-")
+                        && name.starts_with("eft-quads-weapon-") == ribbon
+                        && root
+                            .get_rendering_component()
+                            .and_then(|rendering| rendering.transparent_order(0))
+                            .is_some_and(|(draw_pass, _)| draw_pass == pass)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(effects(&scene, false, 0).len(), 3);
+        assert!(!effects(&scene, true, 0).is_empty());
+        scene.tick_field_effects(0.1, &mut |_| {});
+        assert!(
+            effects(&scene, false, 0)
+                .iter()
+                .all(|effect| effect.visible())
+        );
+        let dual_weapon = scene.field_weapons.borrow()[1][0].model.clone();
+
+        scene.update_action_weapons(&loader, &session, 0, "z03");
+        assert_eq!(effects(&scene, false, 0).len(), 3);
+        assert_eq!(effects(&scene, false, 1).len(), 1);
+        scene.update_action_weapons(&loader, &session, 1, "Z05_suffix");
+        assert!(hands(&scene, 1).is_empty());
+        assert!(find_named_child(&scene.get_player(1), &dual_weapon.name()).is_none());
+        assert_eq!(effects(&scene, false, 0).len(), 1);
+        assert_eq!(effects(&scene, false, 1).len(), 3);
+
+        scene
+            .reload_player_costume(&loader, 0, true)
+            .unwrap()
+            .unwrap();
+        assert!(hands(&scene, 0).is_empty());
+        assert!(effects(&scene, false, 0).is_empty());
+        assert_eq!(effects(&scene, false, 1).len(), 4);
+        assert!(effects(&scene, true, 0).is_empty());
+        scene.tick_field_effects(30., &mut |_| {});
+        assert!(effects(&scene, false, 1).is_empty());
+        assert!(effects(&scene, true, 1).is_empty());
     }
 
     #[test]
