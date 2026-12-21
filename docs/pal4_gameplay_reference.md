@@ -13666,10 +13666,16 @@ numeric fields, and the positivity test after integer conversion for local
 model, target lock, and gradual width/range.
 Initialization (`0x006495e8`) stores `1/fps` for positive rates and
 zero otherwise. The timer adds the update delta to stored f32 elapsed
-in wider precision and compares the sum to that interval before rounding.
-At or above the interval it resets to zero, discarding overshoot
-(`0x00649760`). The draw regenerates bolt geometry only when the stored
-timer is strictly between `-0.0001f32` and `0.0001f32` (`0x00649790`).
+in the 24-bit precision mode set by RenderWare startup. At or above
+the interval it resets to zero, discarding overshoot (`0x00649760`).
+Both original builds reset from elapsed bits `0x3b4ccccd` and delta
+bits `0x3cb33333` at 40 FPS, but not one float below that delta. A
+matching 30 FPS boundary also distinguishes the startup mode from
+the CRT's 53-bit mode. The shipped `H_188` regression exercises the
+40 FPS case through nested playback and verifies that the shared CRT
+advances only when the draw refreshes. The draw regenerates bolt
+geometry only when the stored timer is strictly between
+`-0.0001f32` and `0.0001f32` (`0x00649790`).
 An empty bolt does not bypass this gate. Native emulation exercised
 30/40 FPS, sub-unit and zero rates, long frames, and the epsilon boundary,
 stopping before geometry on either branch.

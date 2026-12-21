@@ -7231,12 +7231,8 @@ fn build_thunder_rows(
 
 fn advance_thunder_refresh(elapsed: &mut f32, fps: f32, dt: f32) {
     let interval = if fps > 0.0 { fps.recip() } else { 0.0 };
-    let total = f64::from(*elapsed) + f64::from(dt);
-    *elapsed = if total >= f64::from(interval) {
-        0.0
-    } else {
-        total as f32
-    };
+    let total = *elapsed + dt;
+    *elapsed = if total >= interval { 0.0 } else { total };
 }
 
 fn thunder_refresh_due(elapsed: f32) -> bool {
@@ -10671,6 +10667,16 @@ mod tests {
                     refresh,
                     "fps={fps}, dt={dt}, elapsed={elapsed}",
                 );
+            }
+        }
+        for (fps, elapsed, deadline_tick, held) in [
+            (30.0, 0x3b88_8889, 0x3cee_eeef, 0x3d08_8888),
+            (40.0, 0x3b4c_cccd, 0x3cb3_3333, 0x3ccc_cccc),
+        ] {
+            for (dt, expected) in [(deadline_tick - 1, held), (deadline_tick, 0)] {
+                let mut elapsed = f32::from_bits(elapsed);
+                advance_thunder_refresh(&mut elapsed, fps, f32::from_bits(dt));
+                assert_eq!(elapsed.to_bits(), expected, "fps={fps}, dt={dt:#x}");
             }
         }
     }
@@ -19821,7 +19827,8 @@ mod tests {
             inst: &mut ActiveEftInstance,
             play_nested: bool,
         ) -> Option<&mut EftObjectRuntime> {
-            inst.effect
+            let bolt = inst
+                .effect
                 .objects
                 .iter()
                 .zip(&mut inst.objects)
@@ -19835,7 +19842,11 @@ mod tests {
                         }
                         Some(bolt)
                     }
-                })
+                });
+            if play_nested && bolt.is_some() {
+                inst.nested_objects_pending = true;
+            }
+            bolt
         }
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
@@ -19872,13 +19883,30 @@ mod tests {
         assert_eq!(bolt.thunder_points.len(), 2);
         assert!(!bolt.visible);
         bolt.visible = true;
-        let seed = next_player.task_random_seed;
+        let random = loader.crt_random();
+        let seed = *random.state();
         next_player.prepare_effect_draws(origin);
-        assert_eq!(next_player.task_random_seed, seed);
+        assert_eq!(*random.state(), seed);
         let bolt = thunder(&mut next_player.active[0], false).unwrap();
         assert!(bolt.quad_entity.as_ref().unwrap().visible());
         assert_eq!(bolt.thunder_points[0][0].x, 1.0);
         assert_eq!(bolt.thunder_points[1][1].y, 4.0);
+
+        for (dt, refresh) in [(0x3cb3_3332, false), (0x3cb3_3333, true)] {
+            let instance = &mut next_player.active[0];
+            let bolt = thunder(instance, true).unwrap();
+            bolt.thunder_timer = f32::from_bits(0x3b4c_cccd);
+            update_instance_objects(
+                instance,
+                f32::from_bits(dt),
+                Vec3::EAST,
+                Vec3::UP,
+                None,
+                None,
+            );
+            next_player.prepare_effect_draws(origin);
+            assert_eq!(*random.state() != seed, refresh);
+        }
 
         assert!(next_player.play_looping_tagged(
             "cold",
