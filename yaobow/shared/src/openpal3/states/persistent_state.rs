@@ -284,6 +284,8 @@ pub struct PersistentState {
     sword_cultivation_count: i32,
     #[serde(default, deserialize_with = "deserialize_composition_skills")]
     composition_skills: [u8; 5],
+    #[serde(default = "super::super::composition::initial_rates")]
+    pub(crate) composition_rates: [[f32; 5]; 8],
     #[serde(default, skip_serializing_if = "TaskJournal::is_empty")]
     task_journal: TaskJournal,
     #[serde(
@@ -383,6 +385,7 @@ impl PersistentState {
             sword_cultivation: [[false; 3]; 5],
             sword_cultivation_count: 0,
             composition_skills: [0; 5],
+            composition_rates: super::super::composition::initial_rates(),
             task_journal: TaskJournal::default(),
             big_map_options: Vec::new(),
             big_map_flags: Vec::new(),

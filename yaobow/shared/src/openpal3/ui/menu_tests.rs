@@ -4795,6 +4795,71 @@ fn shipped_magic_composition_catalog_is_role_specific_and_read_only() {
 }
 
 #[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates() {
+    use common::store_ext::StoreExt2;
+    use crate::openpal3::composition::Blocked;
+
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
+    let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
+    let data = Rc::new(StatsData::load_for_game(&bytes, &combat, crate::GameType::PAL3).unwrap());
+    let native = StatusHarness::new(Some(data), &[0x1839, 0x183e]);
+    let host = native.game.inner::<Pal3MenuState>();
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+    let mut menu = Menu { tab: 3, magic_category: 7, list_cursor: 0, ..Default::default() };
+    assert_eq!(host.compose(0, 0x183a), Err(Blocked::Unavailable));
+    native.state.borrow_mut().set_composition_skill(0, 0);
+    native.state.borrow_mut().set_composition_skill(0, 7);
+    native.state.borrow_mut().set_composition_skill(1, 0);
+    let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    menu.keys.cancel = true;
+    assert!(menu.paint(&c, &native.game, idle));
+    assert!(menu.composition_dialog.is_none());
+    assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    menu.tick(100, false);
+    menu.paint(&c, &native.game, Pointer { x: 290., y: 288., press: true, down: true, ..idle });
+    menu.paint(&c, &native.game, Pointer { x: 290., y: 288., release: true, ..idle });
+    assert_eq!(native.state.borrow().inventory().quantity(0x1839), 1);
+    assert_eq!(native.state.borrow().inventory().quantity(0x183a), 1);
+    assert_eq!(native.game.composition_percent(0, 0x183a), 61);
+    assert_eq!(native.game.composition_percent(1, 0x183a), 80);
+
+    menu.tick(5100, false);
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert!(menu.composition_dialog.is_some());
+    assert_eq!(host.take_menu_sounds(), ["wa002", "wa002"]);
+    menu.tick(5101, false);
+    menu.paint(&c, &native.game, idle);
+    assert!(menu.composition_dialog.is_none());
+    assert_eq!(host.take_menu_sounds(), ["wa006"]);
+    assert_eq!(host.compose(0, 0x183a), Err(Blocked::Ingredients));
+
+    // The second admitted roll is 529; three identical inputs are lost even on failure.
+    assert_eq!(host.compose(0, 0x1840), Ok(false));
+    assert_eq!(native.state.borrow().inventory().quantity(0x183e), 0);
+    assert_eq!(native.state.borrow().inventory().quantity(0x1840), 0);
+    let saved = serde_json::to_value(&*native.state.borrow()).unwrap();
+    let restored: PersistentState = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(restored.composition_rates[7][0], 0.05f32 + 0.01);
+    assert_eq!(restored.composition_rates[7][1], 0.05);
+    let mut legacy = saved;
+    legacy.as_object_mut().unwrap().remove("composition_rates");
+    let restored: PersistentState = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.composition_rates[0][0], 0.6);
+}
+
+#[test]
 #[ignore = "requires PAL3A_ASSET_PATH"]
 fn shipped_pal3a_journal_scrolls_nine_revealed_tasks_without_mutating_save() {
     use common::store_ext::StoreExt2;

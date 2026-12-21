@@ -999,10 +999,12 @@ Combined Actions catalog. The menu reads the selected role's eight lesson bits
 in recipe order (`0x48c2fc`, `0x48cee0`). `Specify_Compos` maps the eight
 product operands to those bits (`0x47e190`); existing saves keep their valid
 lessons when converted to native order. OpenPAL3 shows only that role's learned
-products, with retail item descriptions, required quantities and initial
+products, with retail item descriptions, required quantities and current
 role-specific success percentages (`0x487480`, `0x40931c`, `0x48c3dc`).
-Viewing a recipe does not attempt synthesis, spend ingredients, or alter rates;
-the original synthesis execution and rate progression are not implemented here.
+Viewing a recipe does not spend ingredients or alter rates. Activate its
+selected row and confirm Yes to attempt synthesis; No leaves the bag and rate
+untouched. Each admitted attempt raises the saved rate before rolling and
+consumes ingredients on either outcome; only success grants the product.
 PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 (`0x48a02b`, dispatch `0x48ba34`); it does not expose PAL3's synthesis category.
 `ShowChatRest` (119) loads the shared inn configuration and presents chat,

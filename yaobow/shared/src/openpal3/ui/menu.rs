@@ -26,6 +26,12 @@ enum JusticeBook {
     Open,
 }
 
+#[derive(Clone, Copy)]
+enum CompositionDialog {
+    Confirm { role: i32, product: i32 },
+    Resolving { started: i32, success: bool },
+}
+
 pub(super) struct Menu {
     pub keys: BrowserKeys,
     tab: i32,
@@ -56,6 +62,8 @@ pub(super) struct Menu {
     magic_category: i32,
     magic_index: i32,
     magic_target: Option<FieldMagicTarget>,
+    composition_dialog: Option<CompositionDialog>,
+    now: i32,
     sword_element: usize,
     sword_positive: bool,
     sword_purifying: bool,
@@ -105,6 +113,8 @@ impl Default for Menu {
             magic_category: 0,
             magic_index: 0,
             magic_target: None,
+            composition_dialog: None,
+            now: 0,
             sword_element: 3,
             sword_positive: true,
             sword_purifying: false,
@@ -127,6 +137,7 @@ impl Menu {
     }
 
     pub fn tick(&mut self, now: i32, down: bool) {
+        self.now = now;
         self.second_click = false;
         if !down {
             if self.was_down {
@@ -164,6 +175,7 @@ impl Menu {
         self.audio.finish(game);
         game.sword_purify_cancel();
         self.exit_confirmation = false;
+        self.composition_dialog = None;
         self.held = -1;
         self.click_cycle = 0;
         self.was_down = false;
@@ -177,6 +189,7 @@ impl Menu {
 
     pub fn on_close(&mut self, game: &ComRc<IPal3MenuState>) {
         self.audio.finish(game);
+        self.composition_dialog = None;
         game.sword_purify_cancel();
         self.sword_purifying = false;
         self.sword_confirmation = false;
@@ -415,9 +428,13 @@ impl Menu {
                     return true;
                 }
             }
-            if keys.confirm && self.magic_category != 7 && (0..count).contains(&self.list_cursor) {
+            if keys.confirm && (0..count).contains(&self.list_cursor) {
                 let spell = game.magic_item(self.role, self.magic_category, self.list_cursor);
-                self.arm_magic(game, spell);
+                if self.magic_category == 7 {
+                    self.confirm_composition(game, spell);
+                } else {
+                    self.arm_magic(game, spell);
+                }
                 self.held = -1;
                 return true;
             }
@@ -616,7 +633,21 @@ impl Menu {
             );
             return !self.button(20, over, p);
         }
-        let modal = self.browser.is_modal() || exiting || (self.tab == 7 && keys.confirm);
+        let composition_dialog = self.composition_dialog;
+        let dialog_pointer = p;
+        if composition_dialog.is_some() {
+            p = Pointer {
+                x: -1.,
+                y: -1.,
+                press: false,
+                release: false,
+                down: false,
+            };
+        }
+        let modal = composition_dialog.is_some()
+            || self.browser.is_modal()
+            || exiting
+            || (self.tab == 7 && keys.confirm);
         if (keys.cancel || (right_click && self.magic_target.is_some())) && !modal {
             if self.using_item != 0 || self.magic_target.is_some() {
                 self.cancel_item();
@@ -935,6 +966,16 @@ impl Menu {
                 self.exit_confirmation = false;
             }
         }
+        if self.composition_dialog.is_some() {
+            self.paint_composition_dialog(
+                c,
+                game,
+                dialog_pointer,
+                keys,
+                right_click,
+                composition_dialog.is_some(),
+            );
+        }
         if close {
             self.audio.finish(game);
         }
@@ -962,7 +1003,7 @@ impl Menu {
                 }
             }
         }
-        if !p.down {
+        if !dialog_pointer.down {
             self.held = -1;
         }
         self.second_click = false;
@@ -1505,7 +1546,7 @@ impl Menu {
                     composition || level > 0 || i == self.magic_index,
                 );
                 let status = if composition {
-                    format!("{}%", game.composition_initial_percent(self.role, id))
+                    format!("{}%", game.composition_percent(self.role, id))
                 } else if level == 0 {
                     "未习得".into()
                 } else if self.magic_category == 0 {
@@ -1515,10 +1556,14 @@ impl Menu {
                 };
                 c.menu_text(475., y + 5., &status, composition || level > 0);
                 let over = p.over(232., y, 333., 29.);
-                if !composition && self.magic_target.is_none() && over && p.press && self.second_click
+                if self.magic_target.is_none() && over && p.press && self.second_click
                     && self.list_cursor == i
                 {
-                    self.arm_magic(game, id);
+                    if composition {
+                        self.confirm_composition(game, id);
+                    } else {
+                        self.arm_magic(game, id);
+                    }
                     self.held = -1;
                 } else if self.magic_target.is_none() && self.button(450 + row, over, p) {
                     self.magic_index = i;
@@ -1596,6 +1641,69 @@ impl Menu {
                 },
                 false,
             );
+        }
+    }
+
+    fn confirm_composition(&mut self, game: &ComRc<IPal3MenuState>, product: i32) {
+        let host = game.inner::<Pal3MenuState>();
+        match host.check_composition(self.role, product) {
+            Ok(()) => {
+                self.feedback.clear();
+                host.composition_sound("wa002");
+                self.composition_dialog = Some(CompositionDialog::Confirm {
+                    role: self.role,
+                    product,
+                });
+            }
+            Err(error) => self.feedback = error.message().into(),
+        }
+    }
+
+    fn paint_composition_dialog(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        keys: BrowserKeys,
+        right_click: bool,
+        was_open: bool,
+    ) {
+        let Some(dialog) = self.composition_dialog else {
+            return;
+        };
+        let host = game.inner::<Pal3MenuState>();
+        match dialog {
+            CompositionDialog::Confirm { role, product } => {
+                let prompt = format!("{}：您确定吗？！", game.item_name(product));
+                save_load::paint_confirmation(c, p, &prompt);
+                if !was_open {
+                    return;
+                }
+                if keys.cancel || right_click || self.button(531, save_load::confirmation_no(p), p) {
+                    self.composition_dialog = None;
+                } else if keys.confirm || self.button(530, save_load::confirmation_yes(p), p) {
+                    match host.compose(role, product) {
+                        Ok(success) => {
+                            self.composition_dialog = Some(CompositionDialog::Resolving {
+                                started: self.now,
+                                success,
+                            });
+                        }
+                        Err(error) => {
+                            self.composition_dialog = None;
+                            self.feedback = error.message().into();
+                        }
+                    }
+                }
+            }
+            CompositionDialog::Resolving { started, success } => {
+                // Retail 0x48f26b publishes the result strictly after 5000 ms.
+                if elapsed(self.now, started) > 5000 {
+                    self.composition_dialog = None;
+                    self.feedback = if success { "合成成功！" } else { "合成失败！" }.into();
+                    host.composition_sound(if success { "wa006" } else { "wa007" });
+                }
+            }
         }
     }
 

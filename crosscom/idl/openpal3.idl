@@ -298,7 +298,7 @@ interface IPal3MenuState: IUnknown {
     int magic_count(int role, int category);
     int magic_item(int role, int category, int index);
     int composition_ingredient(int product, int slot);
-    int composition_initial_percent(int role, int product);
+    int composition_percent(int role, int product);
     &str magic_name(int id);
     &str magic_description(int id);
     // 0 means unlearned; spells display levels 1..4, learned special skills return 1.

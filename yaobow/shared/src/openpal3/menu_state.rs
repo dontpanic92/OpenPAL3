@@ -14,6 +14,7 @@ use super::audio_mix::Pal3AudioMix;
 use super::{
     G_STORY,
     comdef::{IPal3MenuState, IPal3MenuStateImpl},
+    composition::{self, Blocked, RECIPES},
     loaders::stats::StatsData,
     states::{global_state::GlobalState, persistent_state::PersistentState},
 };
@@ -230,6 +231,45 @@ impl Pal3MenuState {
         super::composition::RECIPES.iter().enumerate()
             .filter(move |&(index, _)| enabled && state.composition_skill(role, index as i32))
             .map(|(_, recipe)| recipe.product)
+    }
+
+    fn learned_recipe(&self, role: i32, product: i32) -> Result<usize, Blocked> {
+        let index = composition::recipe_index(product).ok_or(Blocked::Unavailable)?;
+        let state = self.state.borrow();
+        if self
+            .data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3)
+            && state.party().contains(role)
+            && state.composition_skill(role, index)
+        {
+            Ok(index as usize)
+        } else {
+            Err(Blocked::Unavailable)
+        }
+    }
+
+    pub(crate) fn check_composition(&self, role: i32, product: i32) -> Result<(), Blocked> {
+        let index = self.learned_recipe(role, product)?;
+        RECIPES[index].check(self.state.borrow().inventory())
+    }
+
+    pub(crate) fn compose(&self, role: i32, product: i32) -> Result<bool, Blocked> {
+        let index = self.learned_recipe(role, product)?;
+        let mut state = self.state.borrow_mut();
+        let recipe = &RECIPES[index];
+        recipe.check(state.inventory())?;
+        let rate = &mut state.composition_rates[index][role as usize];
+        *rate = (*rate + 0.01).min(1.0);
+        let threshold = composition::roll_threshold(*rate);
+        let success = threshold != 0
+            && GlobalState::draw_adventure_rng(&self.adventure_rng) % 1024 < threshold;
+        recipe.consume(state.inventory_mut(), success);
+        Ok(success)
+    }
+
+    pub(crate) fn composition_sound(&self, cue: &'static str) {
+        self.sounds.borrow_mut().push(cue);
     }
 
     pub(crate) fn set_earth_pearl_context(
@@ -1105,12 +1145,10 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             .unwrap_or(0)
     }
 
-    fn composition_initial_percent(&self, role: i32, product: i32) -> i32 {
-        use super::composition::{RECIPES, recipe_index};
-        recipe_index(product)
-            .and_then(|index| RECIPES[index as usize].initial_rates.get(role as usize))
-            // PAL3 multiplies the stored f32 in x87 precision, then truncates.
-            .map_or(0, |&rate| (f64::from(rate) * 100.) as i32)
+    fn composition_percent(&self, role: i32, product: i32) -> i32 {
+        self.learned_recipe(role, product).map_or(0, |index| {
+            composition::percent(self.state.borrow().composition_rates[index][role as usize])
+        })
     }
 
     fn journal_count(&self) -> i32 {
