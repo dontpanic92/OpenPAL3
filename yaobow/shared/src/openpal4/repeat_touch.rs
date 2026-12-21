@@ -1,5 +1,10 @@
+use anyhow::Context;
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use mini_fs::MiniFs;
 use radiance::comdef::{IArmatureComponent, IUiHost};
+
+use crate::loaders::cegui::sequence::SequenceAnimation;
 
 use super::native_ui::{NativeLayout, Rect, Sprite};
 
@@ -7,6 +12,7 @@ pub(super) const EFFECT_TAG: &str = "special-touch:repeat-penalty";
 const SPEED: f64 = 0.6666666865348816;
 const START_X: f32 = 14.;
 const END_X: f32 = 269.;
+const CLICK_BUTTON: &str = "kuaisuanniu";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -36,6 +42,69 @@ pub(super) enum Outcome {
     ClickClosed,
 }
 
+struct ClickButton {
+    frames: Vec<(Sprite, f32)>,
+    period: f32,
+    elapsed: f32,
+    frame: Option<usize>,
+}
+
+impl ClickButton {
+    fn load(art: &NativeLayout, vfs: &MiniFs) -> anyhow::Result<Self> {
+        let name = art.property(CLICK_BUTTON, "SegImage");
+        anyhow::ensure!(!name.is_empty(), "missing click button SegImage");
+        let path = format!("/gamedata/ui/sequence_images/{name}.seqimage");
+        let sequence = SequenceAnimation::parse(&vfs.read_to_end(&path)?)
+            .with_context(|| format!("loading {path}"))?;
+        anyhow::ensure!(sequence.loops == 0, "expected a looping click button");
+        let base = art.property(CLICK_BUTTON, "Image");
+        let base = crate::loaders::cegui::layout::parse_image_ref(&base)
+            .context("missing click button base image")?;
+        let frames: Vec<_> = sequence
+            .frames
+            .into_iter()
+            .map(|(image, duration)| {
+                (
+                    art.capture(CLICK_BUTTON, &image.set, &image.image),
+                    duration,
+                )
+            })
+            .collect();
+        art.image(CLICK_BUTTON, 0, &base.set, &base.image);
+        anyhow::ensure!(
+            frames.iter().all(|(sprite, _)| sprite.texture() != 0),
+            "unresolved click button frame in {path}"
+        );
+        Ok(Self {
+            period: frames.iter().map(|(_, duration)| duration).sum(),
+            frames,
+            elapsed: 0.,
+            frame: None,
+        })
+    }
+
+    fn advance(&mut self, dt: f32) {
+        self.elapsed += dt;
+        // The native update subtracts at most one period and keeps the last image
+        // if no frame covers the resulting phase.
+        if self.elapsed > self.period {
+            self.elapsed -= self.period;
+        }
+        let mut end = 0.;
+        for (index, (_, duration)) in self.frames.iter().enumerate() {
+            end += f64::from(*duration);
+            if end > f64::from(self.elapsed) {
+                self.frame = Some(index);
+                break;
+            }
+        }
+    }
+
+    fn sprite(&self) -> Option<&Sprite> {
+        self.frame.map(|index| &self.frames[index].0)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RepeatTouch {
     active: Option<(Mode, f32)>,
@@ -46,6 +115,7 @@ pub(super) struct RepeatTouch {
     frozen: Option<ComRc<IArmatureComponent>>,
     art: [Option<NativeLayout>; 2],
     click_fill: Sprite,
+    click_button: Option<ClickButton>,
 }
 
 impl RepeatTouch {
@@ -76,11 +146,15 @@ impl RepeatTouch {
         self.art[mode.layout_index()].as_ref()
     }
 
-    pub(super) fn set_art(&mut self, mode: Mode, art: NativeLayout) {
+    pub(super) fn set_art(&mut self, mode: Mode, art: NativeLayout, vfs: &MiniFs) {
         if mode == Mode::Click {
             // ImgBar is frame-only; capture its authored fill from the shared atlas.
             self.click_fill = art.capture("di", "youshang0", "nenliangtiao");
             art.image("di", 0, "youshang0", "nenliangditiao");
+            match ClickButton::load(&art, vfs) {
+                Ok(button) => self.click_button = Some(button),
+                Err(error) => log::warn!("PAL4 click-game button animation: {error:#}"),
+            }
         }
         self.art[mode.layout_index()] = Some(art);
     }
@@ -92,6 +166,11 @@ impl RepeatTouch {
         mouse_pressed: bool,
         mouse_released: bool,
     ) -> Option<Outcome> {
+        if self.mode() == Some(Mode::Click)
+            && let Some(button) = self.click_button.as_mut()
+        {
+            button.advance(dt);
+        }
         if std::mem::take(&mut self.just_opened) {
             return None;
         }
@@ -175,8 +254,15 @@ impl RepeatTouch {
             if mode != Mode::Click && name == "ImgPointer" {
                 rect.x = bar.x + pointer_x(progress);
             }
-            art.draw_sprite(i, 0)
-                .draw(ui, rect, screen.x, screen.y, scale);
+            if mode == Mode::Click
+                && name == CLICK_BUTTON
+                && let Some(sprite) = self.click_button.as_ref().and_then(ClickButton::sprite)
+            {
+                sprite.draw(ui, rect, screen.x, screen.y, scale);
+            } else {
+                art.draw_sprite(i, 0)
+                    .draw(ui, rect, screen.x, screen.y, scale);
+            }
             if mode == Mode::Click && name == "di" && progress > 0. {
                 self.click_fill.draw_fraction(
                     ui,
@@ -289,5 +375,75 @@ mod tests {
             touch.tick(0.5, false, false, false),
             Some(Outcome::ClickClosed)
         );
+    }
+
+    #[test]
+    fn click_button_keeps_native_frame_boundaries_and_retains_phase_when_detached() {
+        let mut touch = RepeatTouch::default();
+        touch.click_button = Some(ClickButton {
+            frames: vec![(Sprite::default(), 0.1); 2],
+            period: 0.2,
+            elapsed: 0.,
+            frame: None,
+        });
+        let frame = |touch: &RepeatTouch| touch.click_button.as_ref().unwrap().frame;
+        touch.start(Mode::Click);
+        assert_eq!(frame(&touch), None);
+        for (dt, expected) in [
+            (0., 0),
+            (0.1, 1),
+            (0.1, 1),
+            (0.55, 1),
+            (0., 1),
+            (0., 1),
+            (0.05, 0),
+        ] {
+            touch.tick(dt, false, false, false);
+            assert_eq!(frame(&touch), Some(expected), "delta {dt}");
+        }
+        touch.tick(0.1, false, false, false);
+        for _ in 0..36 {
+            touch.tick(0., true, false, false);
+        }
+        assert_eq!(touch.mode(), None);
+        touch.tick(0.15, false, false, false);
+        touch.start(Mode::Click);
+        touch.tick(0., false, false, false);
+        assert_eq!(frame(&touch), Some(1));
+        touch.tick(0.15, false, false, false);
+        assert_eq!(frame(&touch), Some(0));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn shipped_click_button_resolves_both_sequence_frames_in_its_layout_atlas() {
+        use crate::loaders::cegui::{layout, ui_layout_handle::ImagesetIndex};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let layout = layout::load_layout(&vfs, Mode::Click.layout_path()).unwrap();
+        let window = layout
+            .windows
+            .iter()
+            .find(|win| win.name == CLICK_BUTTON)
+            .unwrap();
+        let name = window.seg_image.as_ref().unwrap();
+        let base = window.image.as_ref().unwrap();
+        let path = format!("/gamedata/ui/sequence_images/{name}.seqimage");
+        let sequence = SequenceAnimation::parse(&vfs.read_to_end(&path).unwrap()).unwrap();
+        let mut index = ImagesetIndex::new("/gamedata/ui/imagesets".into());
+        let (atlas, _) = index.load(&vfs, &base.set).unwrap();
+        assert_eq!(sequence.loops, 0);
+        assert_eq!(
+            sequence
+                .frames
+                .iter()
+                .map(|(image, duration)| (image.image.as_str(), *duration))
+                .collect::<Vec<_>>(),
+            [("kuaisuanniu1", 0.1), ("kuaisuanniu2", 0.1)],
+        );
+        for (image, _) in sequence.frames {
+            assert_eq!(image.set, base.set);
+            assert!(atlas.images.contains_key(&image.image), "{}", image.image);
+        }
     }
 }

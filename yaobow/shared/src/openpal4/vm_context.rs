@@ -514,6 +514,7 @@ impl Pal4VmContext {
                         cache,
                     ),
                 ),
+                self.loader.vfs(),
             );
         }
         touch.start(mode);

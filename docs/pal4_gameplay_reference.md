@@ -15220,8 +15220,19 @@ The window also closes at 30 seconds (`0x0049f080..0x0049f156`).
 Normal closure stops the remaining DoT, unfreezes animation,
 smooth-stops the effect, and plays `WA31.wav`, regardless of how
 the window closed (`0x00426ba8..0x00426be1`). The bar uses the
-authored energy sprite; the native button's sequence animation
-has not been verified.
+authored energy sprite. The `kuaisuanniu` button plays the two
+0.1-second frames in `kuaisuanniu.seqimage`. `OIRAMLOOK.dll`'s
+`OLStaticSequence::updateSelf` (`0x1010f7e0`) runs the sequence clock
+(`0x100fe760`): it selects the first cumulative frame end strictly
+greater than the stored phase, subtracts at most one period per
+pulse only when the phase exceeds the period, and retains the
+published image when no frame matches. An instruction probe confirmed
+the exact frame boundaries and the behavior after a late pulse. Both
+original builds attach/detach the existing dialog without rebuilding
+its sequence (`0x0049f030`, `0x004bad80`); the CEGUI time pulse only
+traverses the attached window tree. Yaobow preserves the phase across
+reopens and uses the authored images and durations. Running-original
+visual acceptance remains open.
 
 ### Authored field GOB effect coverage
 
