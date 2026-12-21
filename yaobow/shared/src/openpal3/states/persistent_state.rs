@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::loaders::stats::StatsData;
 use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
+use crate::openpal3::ui::minimap::MapExploration;
 use crate::ydirs;
 use crosscom::ComRc;
 
@@ -311,6 +312,8 @@ pub struct PersistentState {
     scene_object_visibility: HashMap<String, HashMap<u16, bool>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     scene_object_positions: HashMap<String, HashMap<u16, Vec3>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    minimap_exploration: BTreeMap<String, MapExploration>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     scene_carry_platform_layers: HashMap<String, BTreeMap<u16, u16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,6 +376,7 @@ impl PersistentState {
             scene_mechanisms: HashMap::new(),
             scene_object_visibility: HashMap::new(),
             scene_object_positions: HashMap::new(),
+            minimap_exploration: BTreeMap::new(),
             scene_carry_platform_layers: HashMap::new(),
             type37_global_switch: None,
         }
@@ -1287,6 +1291,16 @@ impl PersistentState {
 
     pub fn set_type37_global_switch(&mut self, enabled: Option<bool>) {
         self.type37_global_switch = enabled;
+    }
+
+    pub(crate) fn minimap_exploration(
+        &mut self,
+        scene: &str,
+        sub_scene: &str,
+    ) -> &mut MapExploration {
+        self.minimap_exploration
+            .entry(format!("{scene}/{sub_scene}").to_ascii_lowercase())
+            .or_default()
     }
 
     pub(crate) fn script_object_positions(

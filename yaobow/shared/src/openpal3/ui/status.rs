@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{comdef::IUiHost, input::Key};
 use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteService};
 
 use super::{
@@ -9,6 +9,7 @@ use super::{
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
     menu::{Menu, description_lines, resource_fraction},
+    minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
     save_load::BrowserKeys,
 };
 use crate::openpal3::comdef::{
@@ -33,6 +34,8 @@ pub struct Pal3StatusRenderer {
     mp: Option<ComRc<ISprite>>,
     notes: [Option<ComRc<ISprite>>; 9],
     chest_bubble: Option<ComRc<ISprite>>,
+    minimap: RefCell<MinimapHud>,
+    ghost_minimap: RefCell<MinimapHud>,
     faces: [Option<ComRc<ISprite>>; 15],
     menu: RefCell<Menu>,
     loading: RefCell<LoadingScreen>,
@@ -81,6 +84,8 @@ impl Pal3StatusRenderer {
                 sprites.load_sprite(&format!("/basedata/basedata/ui/flex/Note{i}.tga"))
             }),
             chest_bubble: sprites.load_sprite("/basedata/basedata/ui/combat/dialog.tga"),
+            minimap: RefCell::default(),
+            ghost_minimap: RefCell::default(),
             faces: std::array::from_fn(|i| {
                 let role = i / 3;
                 let variant = i % 3;
@@ -104,6 +109,49 @@ impl Pal3StatusRenderer {
             menu_needs_refresh: Cell::new(false),
             input,
         })
+    }
+
+    fn minimap(&self, style: MinimapStyle) -> &RefCell<MinimapHud> {
+        match style {
+            MinimapStyle::GhostHunt => &self.ghost_minimap,
+            _ => &self.minimap,
+        }
+    }
+
+    pub(crate) fn prepare_minimap(&self, style: MinimapStyle) {
+        self.minimap(style).borrow().prepare(&self.sprites, style);
+    }
+
+    pub(crate) fn reset_ghost_minimap(&self) {
+        self.ghost_minimap.borrow_mut().reset();
+    }
+
+    pub(crate) fn render_minimap(
+        &self,
+        ui: &ComRc<IUiHost>,
+        scene: &crate::openpal3::scene::ScnScene,
+        state: Option<&mut crate::openpal3::states::persistent_state::PersistentState>,
+        view: MapView,
+        style: MinimapStyle,
+        pointer_blocked: bool,
+        dt: f32,
+    ) -> bool {
+        let exploration = state
+            .filter(|_| !view.reveal_all)
+            .map(|state| state.minimap_exploration(scene.name(), scene.sub_name()));
+        // PAL3A's M shortcut also works in PAL3 as an intentional control modernization.
+        let toggle = self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.key_pressed(Key::M as i32));
+        self.minimap(style).borrow_mut().paint(
+            ui,
+            (scene.minimap_layers(), exploration),
+            view,
+            style,
+            MapInput { toggle, pointer_blocked },
+            dt,
+        )
     }
 }
 

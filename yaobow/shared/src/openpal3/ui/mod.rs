@@ -4,6 +4,7 @@ mod gallery;
 mod loading;
 mod kill_flyer;
 mod menu;
+pub(crate) mod minimap;
 mod save_load;
 mod start_menu;
 mod status;

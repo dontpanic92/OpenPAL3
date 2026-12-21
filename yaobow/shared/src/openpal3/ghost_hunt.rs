@@ -25,9 +25,11 @@ use super::{
     loaders::scn_loader::ScnFile,
     scene::{RoleAnimationRepeatMode, RoleController, ScnScene, cvd_entity},
     states::{inventory::InventoryState, persistent_state::PersistentState},
+    ui::minimap::MapView,
 };
 
 pub const ARENA: (&str, &str) = ("y01", "1");
+const PREVIEW_CAMERA_OFFSET: Vec3 = Vec3 { x: 400., y: 400., z: 400. };
 
 // PAL3A 0x517126 and 0x517162 choose different layer-zero cells from 0x5f4338.
 const ROUND_SPAWNS: [(i32, i32); 6] = [
@@ -476,6 +478,8 @@ pub(crate) struct GhostHuntArena {
     pub(crate) shop_quantity: i32,
     pub(crate) owns_bgm: bool,
     countdown_elapsed: f32,
+    minimap_camera: Option<Vec3>,
+    minimap_heading: [f32; 2],
 }
 
 impl GhostHuntArena {
@@ -510,6 +514,8 @@ impl GhostHuntArena {
             shop_quantity: 1,
             owns_bgm: false,
             countdown_elapsed: 0.,
+            minimap_camera: None,
+            minimap_heading: [0., 1.],
         };
         arena.preview_camera();
         Ok(arena)
@@ -570,12 +576,40 @@ impl GhostHuntArena {
         camera.set_fov43(30_f32.to_radians());
         camera
             .transform_mut()
-            .set_position(&Vec3::add(&target, &Vec3::new(400., 400., 400.)))
+            .set_position(&Vec3::add(&target, &PREVIEW_CAMERA_OFFSET))
             .look_at(&target);
     }
 
     pub(crate) fn scene(&self) -> ComRc<IScene> {
         self.scene.clone()
+    }
+
+    pub(crate) fn minimap_view(&mut self) -> (&ScnScene, MapView) {
+        let scn = self.component.inner::<ScnScene>();
+        let pose = self.round.as_ref().map(|round| {
+            let transform = round.tools.role.transform();
+            let transform = transform.borrow();
+            let m = transform.matrix();
+            (transform.position(), [-m[0][2], -m[2][2]])
+        });
+        let (center, facing) = pose.unwrap_or_else(|| {
+            let eye = self.scene.camera().transform().position();
+            let center = Vec3::sub(&eye, &PREVIEW_CAMERA_OFFSET);
+            if let Some(previous) = self.minimap_camera.replace(center) {
+                let motion = Vec3::sub(&center, &previous);
+                if motion.x.hypot(motion.z) >= 1. {
+                    self.minimap_heading = [motion.x, motion.z];
+                }
+            }
+            (center, self.minimap_heading)
+        });
+        if pose.is_some() {
+            self.minimap_camera = None;
+        }
+        let target = self.round.as_ref()
+            .and_then(|round| round.ghosts.iter().find(|ghost| ghost.boss))
+            .map(|ghost| ghost.entity.transform().borrow().position());
+        (scn, MapView { center, facing, target, reveal_all: true })
     }
 
     pub(crate) fn round_counters(&self) -> Option<(u32, i32)> {
@@ -2259,6 +2293,12 @@ mod tests {
         let mut arena = GhostHuntArena::enter(&assets, &scenes).unwrap();
         assert!(arena.owns_current_scene(&scenes));
         assert!(!field.is_active());
+        let (_, setup_map) = arena.minimap_view();
+        assert!(setup_map.reveal_all && setup_map.target.is_none());
+        arena.pan_setup(Vec3::new(1., 0., 0.), 0.1);
+        let (_, panned_map) = arena.minimap_view();
+        assert!((panned_map.center.x - setup_map.center.x - 32.5).abs() < 0.001);
+        assert!(panned_map.facing[0] > 0. && panned_map.facing[1] == 0.);
         assert!(!scenes.scene().unwrap().entities().is_empty());
         assert!(
             !arena
@@ -2276,6 +2316,10 @@ mod tests {
         assert_eq!(bag.quantity(SHADOW_TOOL), 1);
         arena.start(assets.clone()).unwrap();
         let player = arena.round.as_ref().unwrap().tools.role.clone();
+        let boss = arena.round.as_ref().unwrap().ghosts[0].entity.clone();
+        let (_, round_map) = arena.minimap_view();
+        assert!(Vec3::sub(&round_map.center, &player.transform().borrow().position()).norm() < 0.001);
+        assert!(Vec3::sub(&round_map.target.unwrap(), &boss.transform().borrow().position()).norm() < 0.001);
         assert_eq!(arena.round_counters(), Some((300, 100)));
         assert!(!arena.tick_countdown(0.75));
         assert_eq!(arena.round_counters(), Some((300, 100)));

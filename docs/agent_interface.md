@@ -645,6 +645,17 @@ effect in both titles. It persists across save/load, follows the controlled
 role 40 units above its position, and removes the effect when disabled. Native
 PAL3 and PAL3A use the same particle and height offset. PAL3 ships `slht.par`;
 the PAL3A archive lacks it, so its flag still persists and clears without drawing.
+Both titles draw a field minimap in the bottom-left HUD using their shipped map
+shutter, compass and player arrow. Click the compass to open or close it. The
+map is drawn from scene NAV layers and pans around the controlled role. It
+continues revealing cells with the shutter closed and retains exploration per
+scene and block across visits and save/load. Older saves start without any
+recorded exploration. **M** also toggles the shutter in both titles: native to
+PAL3A and added to PAL3 as a control modernization. The PAL3A Ghost
+Hunt arena (`Y01/1`) starts fully revealed, uses its own shutter artwork, centers
+on the setup camera when placing traps, and shows the ghost boss when its
+marker fits inside the map.
+
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
 sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),

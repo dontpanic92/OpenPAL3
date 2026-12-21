@@ -1302,18 +1302,42 @@ impl SceState {
         self.dialog_renderer.clear_avatar();
     }
 
-    /// Compose the top-right status indicator for this frame. Called only
+    /// Compose the field HUD for this frame. Called only
     /// when the player has control (no SCE proc running).
     pub fn render_status(&mut self, delta_sec: f32, scene_manager: ComRc<ISceneManager>) {
+        use crate::openpal3::{
+            ghost_hunt::ARENA,
+            ui::minimap::{MapView, MinimapStyle},
+        };
+
         let renderer = self.status_renderer.clone();
         let menu = self.menu_state.clone();
         let menu = menu.inner::<crate::openpal3::menu_state::Pal3MenuState>();
-        let role_position = scene_manager
-            .get_resolved_role(self, -1)
-            .map(|role| role.transform().borrow().position());
+        let role_pose = scene_manager.get_resolved_role(self, -1).map(|role| {
+            let transform = role.transform();
+            let transform = transform.borrow();
+            let m = transform.matrix();
+            (transform.position(), [-m[0][2], -m[2][2]])
+        });
+        let role_position = role_pose.map(|(position, _)| position);
         let return_proc = crate::openpal3::menu_state::earth_pearl_proc(self.asset_mgr.game());
         let can_call_return = !self.context.is_running() && self.context.has_proc(return_proc);
         let scn_scene = scene_manager.scn_scene();
+        let game = self.asset_mgr.game();
+        let style = if game == crate::GameType::PAL3A {
+            MinimapStyle::Pal3a
+        } else {
+            MinimapStyle::Pal3
+        };
+        let minimap = game.is_pal3_family()
+            && role_pose.is_some()
+            && scn_scene.as_ref().is_some_and(|scene| {
+                scene.inner::<crate::openpal3::scene::ScnScene>().nav().layer_count() > 0
+            });
+        let status = minimap.then(|| renderer.inner::<crate::openpal3::ui::Pal3StatusRenderer>());
+        if let Some(status) = status {
+            status.prepare_minimap(style);
+        }
         if let Some(scene) = &scn_scene {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
             menu.set_earth_pearl_context(scene.scene_type(), scene.name(), can_call_return);
@@ -1372,6 +1396,30 @@ impl SceState {
                 self.menu_state.clone(),
                 portrait_rgb,
             );
+            if !renderer.is_menu_open()
+                && !renderer.is_game_over()
+                && let (Some(status), Some(scene), Some((position, facing))) =
+                    (status, &scn_scene, role_pose)
+            {
+                let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
+                let reveal_all = style == MinimapStyle::Pal3a
+                    && scene.name().eq_ignore_ascii_case(ARENA.0)
+                    && scene.sub_name() == ARENA.1;
+                status.render_minimap(
+                    ui_host,
+                    scene,
+                    Some(&mut self.global_state.persistent_state_mut()),
+                    MapView {
+                        center: position,
+                        facing,
+                        target: reveal_all.then(|| scene.minimap_first_role_position()).flatten(),
+                        reveal_all,
+                    },
+                    style,
+                    false,
+                    delta_sec,
+                );
+            }
             if let Some((text, _)) = &self.mechanism_notice {
                 renderer.render_notice(ui_host.clone(), text);
             }

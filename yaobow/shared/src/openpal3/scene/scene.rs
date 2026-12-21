@@ -3321,6 +3321,16 @@ impl ScnScene {
         &self.nav
     }
 
+    pub(crate) fn minimap_layers(&self) -> &[crate::openpal3::loaders::nav_loader::NavMap] {
+        &self.nav.nav_file.maps
+    }
+
+    pub(crate) fn minimap_first_role_position(&self) -> Option<Vec3> {
+        let roles = self.source_role_entities.borrow();
+        let role = roles.first()?.as_ref()?;
+        Some(role.transform().borrow().position())
+    }
+
     pub(crate) fn player_movement_target(
         &self,
         layer: usize,

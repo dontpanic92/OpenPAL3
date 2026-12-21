@@ -23,6 +23,7 @@ use crate::{
         },
         scene::{LadderTestResult, RoleController, RoleState},
         states::{global_state::GlobalState, persistent_state::PersistentState},
+        ui::{Pal3StatusRenderer, minimap::MinimapStyle},
     },
     scripting::sce::{
         fade::FadeController,
@@ -40,6 +41,7 @@ use radiance::{
     math::{Mat44, Vec3},
     radiance::UiManager,
 };
+use radiance_scripting::UiManagerImmediateExt;
 
 #[cfg(feature = "agent")]
 use crate::agent_common::AgentBridge;
@@ -1130,8 +1132,20 @@ impl AdventureDirectorProps {
             })
             .unwrap_or(false)
             || escape;
+        let pointer_blocked = ui.io().want_capture_mouse;
+        let status = self.sce_vm.state().status_renderer();
+        let status = status.inner::<Pal3StatusRenderer>();
+        let style = MinimapStyle::GhostHunt;
+        status.prepare_minimap(style);
+        let (scn, view) = arena.minimap_view();
+        let minimap_click = self
+            .ui
+            .with_ui_host(|ui_host| {
+                status.render_minimap(ui_host, scn, None, view, style, pointer_blocked, delta_sec)
+            })
+            .unwrap_or(false);
         let scene_click =
-            !ui.io().want_capture_mouse && ui.is_mouse_clicked(imgui::MouseButton::Left);
+            !pointer_blocked && !minimap_click && ui.is_mouse_clicked(imgui::MouseButton::Left);
         let (size, mouse) = (ui.io().display_size, ui.io().mouse_pos);
         if !advance {
             return;
@@ -2037,6 +2051,11 @@ impl AdventureDirectorProps {
             match GhostHuntArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager) {
                 Ok(mut arena) => {
                     arena.load_campaign_progress();
+                    self.sce_vm
+                        .state()
+                        .status_renderer()
+                        .inner::<Pal3StatusRenderer>()
+                        .reset_ghost_minimap();
                     // PAL3A 0x515fb3 starts Music\P53.mp3 for the arena.
                     arena.owns_bgm = self.sce_vm.global_state_mut().play_temporary_bgm("P53");
                     self.ghost_hunt = Some(arena);
