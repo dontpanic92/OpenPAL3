@@ -6551,9 +6551,8 @@ impl EftDynamicStripTrail {
         self.age_samples(dt);
         if spec.fps != 0 {
             let period = (1.0 / f64::from(spec.fps)) as f32;
-            let elapsed = f64::from(self.cadence_elapsed) + f64::from(dt);
-            self.cadence_elapsed = elapsed as f32;
-            if elapsed < f64::from(period) {
+            self.cadence_elapsed += dt;
+            if self.cadence_elapsed < period {
                 return;
             }
             self.cadence_elapsed = 0.0;
@@ -6566,20 +6565,21 @@ impl EftDynamicStripTrail {
 
     fn age_samples(&mut self, dt: f32) {
         self.samples.retain_mut(|(_, remaining)| {
-            let next = f64::from(*remaining) - f64::from(dt);
-            *remaining = next as f32;
-            next > 0.0
+            *remaining -= dt;
+            *remaining > 0.0
         });
     }
 
     fn append_if_moved(&mut self, endpoints: [Vec3; 2], life: f32) {
-        const ENDPOINT_EPSILON: f64 = 0.0001_f32 as f64;
+        const ENDPOINT_EPSILON: f32 = 0.0001;
+        // The native test rounds the interval around the current endpoint,
+        // so an endpoint exactly on either bound admits a sample.
         if let Some(previous) = self.last_endpoints
             && previous.into_iter().zip(endpoints).all(|(old, new)| {
                 [old.x, old.y, old.z]
                     .into_iter()
                     .zip([new.x, new.y, new.z])
-                    .all(|(old, new)| (f64::from(old) - f64::from(new)).abs() < ENDPOINT_EPSILON)
+                    .all(|(old, new)| new - ENDPOINT_EPSILON < old && old < new + ENDPOINT_EPSILON)
             })
         {
             return;
@@ -6624,50 +6624,6 @@ fn update_dynamic_strip_quad_mesh(
     );
 }
 
-fn ribbon_alpha(life: f32, alpha: u8) -> impl Fn(f32) -> u8 {
-    fn significand_and_exponent(value: f32) -> (u128, i32) {
-        let bits = value.to_bits();
-        let fraction = bits & 0x7f_ffff;
-        let exponent = ((bits >> 23) & 0xff) as i32;
-        if exponent == 0 {
-            (fraction.into(), -149)
-        } else {
-            ((fraction | 0x80_0000).into(), exponent - 150)
-        }
-    }
-
-    // 0x648ea5 uses a 64-bit x87 significand for 1/life and for the
-    // final multiply. Even a full-life sample can truncate to alpha - 1.
-    let (reciprocal, scale) = if life.is_finite() && life > 0.0 {
-        let (denominator, exponent) = significand_and_exponent(life);
-        let shift = 64 + denominator.ilog2();
-        let numerator = 1u128 << shift;
-        let quotient = numerator / denominator;
-        let remainder = numerator % denominator;
-        let reciprocal = quotient
-            + u128::from(
-                2 * remainder > denominator || (2 * remainder == denominator && quotient & 1 != 0),
-            );
-        (reciprocal, shift as i32 + exponent)
-    } else {
-        (0, 0)
-    };
-
-    move |remaining| {
-        let (significand, remaining_exponent) = significand_and_exponent(remaining);
-        let product = u128::from(alpha) * significand * reciprocal;
-        let discard = 64u32.saturating_sub(product.leading_zeros());
-        let rounded = if discard == 0 {
-            product
-        } else {
-            let halfway = 1u128 << (discard - 1);
-            (product + halfway - 1 + ((product >> discard) & 1)) >> discard
-        };
-        let shift = scale - remaining_exponent - discard as i32;
-        rounded.checked_shr(shift as u32).unwrap_or(0) as u8
-    }
-}
-
 fn update_strip_history_mesh(
     entity: &ComRc<IEntity>,
     trail: &EftDynamicStripTrail,
@@ -6694,9 +6650,13 @@ fn update_strip_history_mesh(
     let Some(ro) = rc.render_objects().first() else {
         return;
     };
-    let alpha = ribbon_alpha(life, (argb >> 24) as u8);
+    let alpha = (argb >> 24) as f32;
+    let reciprocal_life = 1.0 / life;
     let rgb = argb & 0x00ff_ffff;
-    let color = |remaining| rgb | (u32::from(alpha(remaining)) << 24);
+    let color = |remaining| {
+        let alpha = native_ftol_i32(f64::from((alpha * remaining) * reciprocal_life)) as u8;
+        rgb | (u32::from(alpha) << 24)
+    };
     let [u_inset, v_inset] = trail.uv_inset;
     let step = f64::from(1.0_f32 / seg_count as f32);
     let u = |i| (f64::from(u_inset) + i as f64 * step).min(1.0) as f32;
@@ -13119,6 +13079,50 @@ mod tests {
     }
 
     #[test]
+    fn eft_dynamic_strip_admits_motion_on_the_rounded_cadence_boundary() {
+        let spec = EftDynamicStrip {
+            width: 2.0,
+            life: 0.5,
+            fps: 10,
+            ..Default::default()
+        };
+        let previous = f32::from_bits(0x3c4ccccd);
+        let frame = |z| *Transform::new().translate(&Vec3::new(0.0, 0.0, z)).matrix();
+        for (dt, admitted) in [(0x3db33332, false), (0x3db33333, true)] {
+            let mut trail = EftDynamicStripTrail::default();
+            trail.update(true, &frame(0.0), &spec, previous);
+            trail.update(true, &frame(1.0), &spec, f32::from_bits(dt));
+            assert_eq!(trail.samples.len(), if admitted { 2 } else { 1 });
+            if admitted {
+                assert_eq!(trail.samples[1].0[0].z, 1.0);
+                assert_eq!(trail.samples[1].1, 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn eft_dynamic_strip_uses_rounded_world_endpoint_bounds() {
+        let spec = EftDynamicStrip {
+            width: 2.0,
+            life: 0.5,
+            ..Default::default()
+        };
+        for (z, first, second) in [
+            (1024.0, &[0.375][..], &[0.25][..]),
+            (2048.0, &[0.375, 0.5][..], &[0.25, 0.375, 0.5][..]),
+            (-2048.0, &[0.375, 0.5][..], &[0.25, 0.375, 0.5][..]),
+        ] {
+            let frame = *Transform::new().translate(&Vec3::new(0.0, 0.0, z)).matrix();
+            let mut trail = EftDynamicStripTrail::default();
+            for expected in [first, second] {
+                trail.update(true, &frame, &spec, 0.125);
+                let lives: Vec<_> = trail.samples.iter().map(|(_, life)| *life).collect();
+                assert_eq!(lives, expected, "world Z={z}");
+            }
+        }
+    }
+
+    #[test]
     fn eft_waits_on_actual_smooth_stop_completion_but_absolute_tasks_remain_independent() {
         let mut player = nested_sub_effect_player();
         let parent = &mut player.active[0];
@@ -17980,7 +17984,7 @@ mod tests {
                 .iter()
                 .map(|(pair, life)| (pair[0].x, *life))
                 .collect::<Vec<_>>(),
-            [(201.0, 0.125), (202.0, 0.375), (200.0, 0.5)]
+            [(201.0, 0.125), (201.0, 0.25), (202.0, 0.375), (200.0, 0.5)]
         );
     }
 
@@ -18144,17 +18148,20 @@ mod tests {
         let older = Vec3::new_zeros();
         let newer = Vec3::new(0.0, 0.0, 1.0);
         let life = 0.03;
-        trail.samples = vec![([older; 2], life / 2.0), ([newer; 2], life)];
         let entity = CoreEntity::create("strip-native-alpha".into(), false);
         let draw = capture_quad_mesh(&entity, 1);
-
-        update_strip_history_mesh(&entity, &trail, 1, false, life, 0x8011_2233);
-
-        let mut vertices = draw.0.borrow_mut();
-        for (index, alpha) in [127, 63, 127, 127].into_iter().enumerate() {
-            vertices.set_component(index, VertexComponents::DIFFUSE_ARGB, |argb: &mut u32| {
-                assert_eq!(*argb, u32::from_be_bytes([alpha, 0x11, 0x22, 0x33]));
-            });
+        for (argb, remaining, expected) in [
+            (0x8011_2233, [life / 2.0, life], [128, 64, 128, 128]),
+            (0x6411_2233, [f32::from_bits(0x3bff9724); 2], [26; 4]),
+        ] {
+            trail.samples = vec![([older; 2], remaining[0]), ([newer; 2], remaining[1])];
+            update_strip_history_mesh(&entity, &trail, 1, false, life, argb);
+            let mut vertices = draw.0.borrow_mut();
+            for (index, alpha) in expected.into_iter().enumerate() {
+                vertices.set_component(index, VertexComponents::DIFFUSE_ARGB, |argb: &mut u32| {
+                    assert_eq!(*argb, u32::from_be_bytes([alpha, 0x11, 0x22, 0x33]));
+                });
+            }
         }
     }
 

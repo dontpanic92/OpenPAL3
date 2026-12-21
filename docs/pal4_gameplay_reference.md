@@ -12603,13 +12603,19 @@ transforms are not established by these probes.
 
 DynamicStrip's sample-admission loop (`0x00648b10`–`0x00648d04`)
 compares the world translations of both endpoint frames, not the
-distance traveled by the strip center. It admits a sample when any
-component changes by at least `0.0001` from the last accepted pair.
-The last pair survives removal of expired entries. Emulation of the
-native loop with supplied frame translations confirmed both directions
-at the threshold, motion at only one endpoint, and no automatic
-resampling after expiration. Combat now tests both transformed edges
-of the authored width, including rotation without center movement.
+distance traveled by the strip center. It skips a sample only if all
+six previous components are strictly within the current component's
+`±0.0001` bounds, rounded in the 24-bit precision mode established by
+RenderWare. At world Z `±2048`, one bound rounds to the endpoint itself,
+so both original dumps admit even an unchanged pair. At Z `1024`, an
+unchanged pair does not qualify. The last pair survives removal of
+expired entries. Combat tests both transformed edges of the authored
+width, including rotation without center movement. With a 0.5-second
+life and 0.125-second ticks, both native builds keep only the seeded
+sample at Z 1024. At Z ±2048 they add a second, full-life sample on
+the first update and another on the second. The same first-tick
+duplicate occurs with endpoints at X 201 and 2201, even though the
+other endpoint remains within its rounded bounds.
 The native draw loop (`0x00648e6c`–`0x006490aa`) submits the stored
 endpoint pair from each adjacent sample. Yaobow now retains both edges
 through rendering rather than rebuilding a camera-facing ribbon from
@@ -12632,14 +12638,14 @@ intermediate U of `0.501953125` in ordinary mode.
 
 The native update (`0x006489e0`) inserts the first pair before aging
 live samples. It subtracts the tick delta from each sample's remaining
-life, stores the result as a float, then compares the still-unrounded
-x87 result to zero (`0x00648a92..0x00648aa7`). Yaobow likewise removes
-samples whose wide subtraction yields zero or less.
+life and removes samples at zero or below (`0x00648a92..0x00648aa7`).
 Pairs admitted later in the same tick start at full life. With a
 0.5-second lifetime and a 0.125-second first tick, the emulated first pair
 had 0.375 seconds left. At nonzero authored FPS the cadence gate opens at
-`elapsed >= 1 / fps` and clears its clock rather than keeping the excess.
-Yaobow now follows this timing for visible strips. All 301 authored `Attr_StripSystem_Fps`
+`elapsed >= 1 / fps` using the rounded sum and clears its clock rather
+than keeping the excess. In both original builds at 10 FPS, prior bits
+`0x3c4ccccd` plus delta `0x3db33332` hold; delta `0x3db33333` admits
+the new pair. All 301 authored `Attr_StripSystem_Fps`
 properties across the 499 shipped EFTs were zero; weapon HEFs were
 excluded.
 
@@ -15516,8 +15522,8 @@ by `101T02`.
 
 The strip update (`0x6489e0`) stores both hook world positions, ages the
 first sample immediately, and keeps its last admitted positions after
-history expires. It appends a new full-life sample only when an endpoint
-component changes by at least `0.0001` (f32 constant at `0x84c474`); the
+history expires. It appends a new full-life sample when a previous
+endpoint is outside the strict rounded bounds described above; the
 equipment wrapper sets no fixed sampling period. A native instruction
 probe substituted the frame getters and list allocator to verify first
 sample aging, stationary expiry, and movement after expiry. Yaobow now
@@ -15526,12 +15532,15 @@ world-space samples instead of a target-directed swing arc. The original
 renderer (`0x648d20`) walks newest to oldest, uses half-texel offsets and
 authored alpha scaled by remaining sample life. Normal DynamicStrip
 calls the same writer (`0x60e472`). At `0x648ea5..0x648ed0`, the writer
-rounds `1 / life` to an x87 64-bit significand, multiplies it by the
-remaining time times the authored alpha byte, then truncates the result.
-Execution of both alpha writes with life `0.03` and authored alpha 128
-produced 127 for a fresh sample and 63 at half life; binary64 instead
-gives 128 and 64. Combat now reproduces the native roundings without
-requiring an x87 host.
+multiplies the rounded reciprocal of life by the rounded product of
+remaining time and authored alpha, then truncates. Executing the
+original RenderWare precision setup, writer and CRT conversion in
+both builds gave 128 for a fresh sample and 64 at half life with
+life `0.03` and authored alpha 128. The extended 64-significand-bit
+mode instead produced 127 and 63. A second probe at life `0.03`,
+remaining bits `0x3bff9724` and authored alpha 100 yields byte 26
+in runtime mode, but 25 in both wider modes. The asymmetric vertex
+alpha assignment is unchanged.
 
 The original weapon visibility toggle (`0x529fe0`) releases the equipped
 handles on hide and rebuilds them on show; it does not preserve stale
