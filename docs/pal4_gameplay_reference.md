@@ -5349,8 +5349,13 @@ At the lip, also record the selected collision registry, wall-stage stop
 result, EVF bypass flag before/after dispatch, and selected ground owner
 and height. Continue past the first accepted static step or record the
 input and deck motion through any stop and recovery. The installed retail
-launches did not reach gameplay; neither the OpenPAL4 traces nor the
-isolated native dispatch replay fill this gap.
+builds did not reach gameplay: Windows recorded `0xc0000005` for
+`pal4.exe` and `0xc0000096` in `PAL4P.DLL` for `PAL4_ori.exe`;
+`PAL42.exe` had no game window during the 35-second startup observation.
+The installed logs and existing captures contain no matched retail M17/2
+frame trace. A runnable retail session or an existing trace with the fields
+above is required; the OpenPAL4 traces and isolated native dispatch replay
+cannot distinguish a retail wall rejection from a retail support rejection.
 
 ### Mixed-yaw and longer sequential paths
 
