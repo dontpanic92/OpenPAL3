@@ -870,6 +870,71 @@ mod tests {
     }
 
     #[test]
+    fn oblique_static_wall_matches_native_displacement_and_evf_dispatch() {
+        use radiance::{
+            comdef::IStaticMeshComponent,
+            components::mesh::{Geometry, StaticMeshComponent},
+            rendering::SimpleMaterialDef,
+            scene::CoreEntity,
+        };
+
+        let scene = CoreScene::create();
+        let wall = CoreEntity::create("wall".into(), true);
+        let mesh = Geometry::new(
+            &[
+                Vec3::new(0., 0., -100.),
+                Vec3::new(0., 100., -100.),
+                Vec3::new(0., 100., 100.),
+                Vec3::new(0., 0., 100.),
+            ],
+            None,
+            &[],
+            vec![0, 1, 2, 0, 2, 3],
+            SimpleMaterialDef::create2("wall", None),
+        );
+        wall.add_component(
+            IStaticMeshComponent::uuid(),
+            ComRc::from_object(StaticMeshComponent::new(
+                wall.clone(),
+                vec![mesh],
+                Rc::new(UnrenderedFactory(false)),
+            )),
+        );
+        scene
+            .collision_world()
+            .inner::<CollisionWorldComponent>()
+            .attach_collider(&wall);
+        let context = Pal4GameContext::create(scene);
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        let from = Vec3::new(-24., 0., 0.);
+        for (attempt, expected, events) in [
+            (Vec3::new(12., 0., 20.), Vec3::new(6., 0., 20.), &["far"][..]),
+            (Vec3::new(30., 0., 10.), Vec3::new_zeros(), &[][..]),
+            (Vec3::new(12., 0., 1.), Vec3::new_zeros(), &["near"][..]),
+        ] {
+            for (id, name, z) in [(0, "far", 37.), (1, "near", -17.)] {
+                game.attach_movement_evf(
+                    id,
+                    MovementEvfKind::Script(name.into()),
+                    vec![
+                        Vec3::new(-24., 0., z),
+                        Vec3::new(-24., 100., z),
+                        Vec3::new(-12., 100., z),
+                        Vec3::new(-12., 0., z),
+                    ],
+                    vec![0, 1, 2, 0, 2, 3],
+                );
+            }
+            let accepted = game.resolve_movement_step(0, from, attempt);
+            assert!(Vec3::sub(&accepted, &expected).norm() < 0.001);
+            assert_eq!(game.take_pending_events(), events);
+            game.detach_movement_evf(0);
+            game.detach_movement_evf(1);
+        }
+    }
+
+    #[test]
     fn static_wall_upper_probe_resolves_edge_only_contact_at_actor_scaled_height() {
         let walls = static_wall(56., 80.);
         let from = Vec3::new(-24., 0., 0.);

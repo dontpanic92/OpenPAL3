@@ -5193,8 +5193,31 @@ scan-stop flag at `0x00428e65`–`0x00428e73`, not the wall routine's return
 value. The direct lower-probe hit sets that flag (`0x005fe89f`–`0x005fe8c6`);
 sphere separation and the follow-up upper-probe hit do not, even when
 they zero the displacement. OpenPAL4 likewise passes the resolved
-displacement to the EVF scan unless the direct hit stops it. The first list
-registers `*_intri.dff` atomics (`0x00518ac5`–`0x00518b20`); no such members
+displacement to the EVF scan unless the direct hit stops it.
+
+An isolated native dispatcher replay used a wall at X=0, an actor diameter
+of 80 at `(-24, 0, 0)`, and script EVFs at Z=37 and Z=-17. The native
+normalization tables were initialized; the fixture supplied line and
+sphere results for those panels, not populated retail scene atomics or
+RenderWare triangle enumeration. The headless port test uses the same
+panels as real collision meshes:
+
+| Attempted step | Step sent to grounding | Script EVF outcome |
+|---|---|---|
+| `(12, 0, 20)` | `(6, 0, 20)` | Upper recheck misses; scan fires the far event using the corrected step. |
+| `(30, 0, 10)` | `(0, 0, 0)` | Direct lower ray stops the scan; neither event fires. |
+| `(12, 0, 1)` | `(0, 0, 0)` | Upper recheck hits; scan still fires the near event from the unmoved probes. |
+
+A separate injected zero step from `(-12, 0, 0)` did produce a six-unit
+native separation, while the port skips wall separation at zero stride.
+That call alone does not establish a stationary walking correction:
+the native tail multiplies already-selected direction and stride values
+(`0x00427553`–`0x0042758c`), and the upstream condition for submitting
+and committing a zero stride in ordinary field input was not established.
+The port's zero-stride policy is unchanged.
+
+The first list registers `*_intri.dff` atomics
+(`0x00518ac5`–`0x00518b20`); no such members
 were found in the surveyed retail PALWorld and scene packages, so OpenPAL4
 does not add a speculative collision stage for them. The original EVF registration
 (`0x0051b43b`–`0x0051b47d`) skips class 5 entirely for movement collision.
