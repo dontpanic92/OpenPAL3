@@ -12,7 +12,7 @@ use super::{
     actor_animation::ActorAnimation,
     actor_tasks::{ActorTaskCallback, ActorTaskMode, ActorTaskQueue},
     battle::{AttackReport, BattleState, PhysicalActor},
-    blink_travel::ActorBlinkTravel,
+    blink_travel::{ActorBlinkTravel, blink_departure_particle},
     commands::{ActionId, AttackMarkers, BattleCommands, CommandError},
     ending_group::EndingGroup,
     group_scheduler::GroupRoot,
@@ -961,6 +961,18 @@ impl MeleePresentation {
                 };
             }
             Phase::StartReturn => {
+                if self.game == crate::GameType::PAL3A
+                    && self.source >= 5
+                    && self.enemy_role == Some(713)
+                {
+                    let departure = self.entity.transform().borrow().position();
+                    // PAL3A 0x4f136a schedules a blink home. Bind only the
+                    // departure art without changing the existing return travel.
+                    if super::movement::length(Vec3::sub(&self.rest, &departure)) >= 2. {
+                        result.travel_particle =
+                            Some(blink_departure_particle(self.source, departure));
+                    }
+                }
                 let mut travel = ActorTravel::new_with_clips(
                     self.entity.clone(),
                     self.source,

@@ -38,6 +38,11 @@ pub struct BlinkStep {
     pub particle: Option<(u32, Vec3)>,
 }
 
+pub(super) fn blink_departure_particle(slot: usize, mut position: Vec3) -> (u32, Vec3) {
+    position.y -= 20.;
+    (if slot == 0 { 222 } else { 221 }, position)
+}
+
 /// Scalar 0x50c970 plus 0x50ab10 alpha policy.
 #[derive(Clone)]
 pub struct BlinkTravel {
@@ -123,9 +128,10 @@ impl BlinkTravel {
                 name: "we014",
                 looping: false,
             });
-            let mut particle_position = reflected(self.position);
-            particle_position.y -= 20.;
-            step.particle = Some((if self.slot == 0 { 222 } else { 221 }, particle_position));
+            step.particle = Some(blink_departure_particle(
+                self.slot,
+                reflected(self.position),
+            ));
         }
         let maximum = if condition23 { 0.44f32 } else { 1. };
         // Rounding delta*2.5 first loses the native strict-zero crossing at 0.4s.

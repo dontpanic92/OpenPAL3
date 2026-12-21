@@ -10857,6 +10857,174 @@ fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_boss_713_draws_return_effect_at_departure() {
+    use super::super::{
+        arena::ArenaConfig, battle::PhysicalActor, movement::length, timeline::READY_THRESHOLD,
+    };
+    use crate::openpal3::states::stats::{Attributes, Resources};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let boss = data.combat_role(713).unwrap();
+    assert_eq!(boss.model, "B13");
+    let mut actors = std::array::from_fn(|_| None);
+    let mut formation = [None; ACTOR_SLOTS];
+    for (slot, role_id) in [(0, None), (5, Some(713))] {
+        let mut actor = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 10000,
+                attack: 350,
+                defense: 30,
+                speed: 20,
+                ..Default::default()
+            },
+            Resources {
+                hp: 10000,
+                ..Default::default()
+            },
+        );
+        actor.formation = 1;
+        actor.role_id = role_id;
+        actors[slot] = Some(actor);
+        formation[slot] = Some(1);
+    }
+    let config = ArenaConfig::load(&assets).unwrap();
+    let (mut arena, entry) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "q01", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    for (slot, model) in [(0, "101"), (5, boss.model.as_str())] {
+        arena
+            .add_actor(
+                slot,
+                assets.load_role(model, "z1", model.into(), true).unwrap(),
+            )
+            .unwrap();
+    }
+    let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut host =
+        Box::new(BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap());
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+    // Isolate return artwork from the role's separate attack-marker cue, which
+    // also uses guang1.tga.
+    host.effects = Some(
+        EffectRuntime::new(
+            assets.combat_effect_catalog(),
+            assets.vfs_rc(),
+            assets.component_factory(),
+            host.time,
+        )
+        .unwrap(),
+    );
+    for _ in 0..180 {
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        if host.entry_finished() {
+            break;
+        }
+    }
+    assert!(host.entry_finished());
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(5, READY_THRESHOLD, 0, false);
+    host.queue_attack(5, 0).unwrap();
+    let attacker = host.arena.actor(5).unwrap();
+    let rest = host.arena.rest_positions[5].unwrap();
+    let packets = |sink: &QuadSink| {
+        sink.batches
+            .iter()
+            .flatten()
+            .filter_map(|draw| {
+                draw.material().textures()[0]
+                    .name()
+                    .to_ascii_lowercase()
+                    .ends_with("/effect/guang1.tga")
+                    .then(|| draw.vertices().data().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut saw_hit = false;
+    let mut departure = None;
+    for _ in 0..600 {
+        host.arena.scene.update(1. / 60.);
+        let before = attacker.transform().borrow().position();
+        let report = host.advance(1. / 60.).unwrap();
+        assert!(host.blocked().is_none(), "{:?}", host.blocked());
+        for (_, step) in report.melees {
+            if saw_hit && step.travel.is_some_and(|travel| travel.start_animation) {
+                departure = Some((host.time, before));
+            }
+            saw_hit |= step.hits.iter().any(|hit| hit.hp_change < 0);
+        }
+        if departure.is_some() {
+            break;
+        }
+        let mut sink = QuadSink::default();
+        host.effects
+            .as_mut()
+            .unwrap()
+            .submit_scene_quads(&mut sink, &host.arena.scene.camera())
+            .unwrap();
+        assert!(
+            packets(&sink).is_empty(),
+            "return art appeared before departure"
+        );
+    }
+    let (start, pos) = departure.expect("boss must complete its attack and begin returning");
+    assert!(length(Vec3::sub(&pos, &rest)) >= 2.);
+    let moved_to = attacker.transform().borrow().position();
+    assert!(length(Vec3::sub(&moved_to, &pos)) > 0.);
+    let mut reference = EffectRuntime::new(
+        assets.combat_effect_catalog(),
+        assets.vfs_rc(),
+        assets.component_factory(),
+        start,
+    )
+    .unwrap();
+    reference
+        .spawn_effect_at(221, [-pos.x, pos.y - 20., -pos.z])
+        .unwrap()
+        .unwrap();
+    let camera = host.arena.scene.camera();
+    let effects = host.effects.as_mut().unwrap();
+    let mut saw_artwork = false;
+    for frame in 0..60 {
+        let now = start + frame as f32 / 60.;
+        let mut actual = QuadSink::default();
+        let mut expected = QuadSink::default();
+        effects.world.advance_to(now).unwrap();
+        reference.world.advance_to(now).unwrap();
+        effects.submit_scene_quads(&mut actual, &camera).unwrap();
+        reference
+            .submit_scene_quads(&mut expected, &camera)
+            .unwrap();
+        let expected = packets(&expected);
+        assert!(packets(&actual) == expected, "departure frame {frame}");
+        saw_artwork |= !expected.is_empty();
+    }
+    assert!(saw_artwork, "shipped group 221 must draw");
+    drop(camera);
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_enemy_attack_marker_draws_ground_cue_at_target_rest() {
     use super::super::{arena::ArenaConfig, battle::PhysicalActor, timeline::READY_THRESHOLD};
     use crate::openpal3::states::stats::{Attributes, Resources};

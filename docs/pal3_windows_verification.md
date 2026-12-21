@@ -236,6 +236,10 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 
     The host now starts this visual at the existing enemy melee marker, independent of the hit result. The shipped regression checks roles `7312` (`dongdongbo.tga`, hit) and `7301` (`boom13.tga`, miss), no pre-marker artwork, and draw packets at the retail ground anchor rather than the displaced target. Enemy cue audio, PAL3, damage, and turn timing are unchanged. This verifies CPU draw submission, not Windows GPU blending.
 
+43. **PAL3A boss 713 melee return:** After the attack callback, the return dispatcher (`0x4f105b`) selects role `713` at `0x4f136a` and registers blink callback `0x50061b` with the attacker's rest position as the destination. The callback bypasses the effect below two world units (`0x5006ea`); otherwise its first update starts group `221` for a nonzero actor slot at `0x500818`. Isolated execution of the call tail with distinct current and rest positions confirmed the anchor uses current X/Z and current Y minus 20. Shipped group `221` contains three `guang1.tga` quads.
+
+    The host starts the departure artwork on boss `713`'s existing melee return step, using the position before movement. The shipped `B13` regression isolates this effect from the separate attack-marker cue, verifies no pre-return artwork, and compares CPU draw packets against the retail group at the departure position. The host still uses its existing return movement and pose; this does not add the retail blink/fade, the approach effect, or a scheduler wait. Damage, turn timing, and PAL3 are unchanged. Retail GPU blending remains unverified.
+
 ### SwitchRS factory audit
 
 These are factory selectors, not a list of direct opcode 102 callers. A recognized native selector can be reached through a dedicated opcode or the retail UI without having a direct shipped `SwitchRS` call.
