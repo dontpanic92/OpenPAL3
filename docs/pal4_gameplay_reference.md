@@ -14743,6 +14743,10 @@ visual comparisons remain open. No parity todo is closed.
 The original lifetime initializer `0x6467ac..0x6467ea` always draws once,
 even for zero bias, then stores
 `draw * (bias - -bias) * f32(1/32767) + base - bias` as f32.
+The running game's x87 mode rounds each operation before the next.
+Both original builds publish `0xbdcb4332` for base `0.2`, bias `0.3`
+and the first real CRT draw from seed 1; the wider CRT arithmetic
+publishes `0xbdcb4331` with the same post-draw RNG state.
 Speed and XYZ direction initialization use the same arithmetic and follow
 that draw. Combat now samples lifetime before those velocity attributes
 instead of fixing every particle to the base lifetime. Nonpositive
@@ -14839,7 +14843,10 @@ retains a `2^-46` residual in the unspilled channels. This does not
 change initialization or RNG consumption.
 
 Angle initialization `0x64716f..0x647210` draws start/end only when
-`2DRotateGradual > 0`, retaining end wider until writing its rate.
+`2DRotateGradual > 0`. The end is retained in a register, but runtime
+arithmetic rounds it before subtracting the start. In both original
+builds, start `0.3` with bias `0.4` and draw `12345` samples to
+`0x3e4e3c06`, not the wider CRT mode's `0x3e4e3c04`.
 The rate is end minus start, **not divided by lifetime**. Update
 `0x645246..0x64525d` adds rate times delta to the current angle.
 Constant mode retains the authored angle without treating it as

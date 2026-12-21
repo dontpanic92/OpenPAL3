@@ -24,7 +24,7 @@ pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
 pub(crate) use super::random::next_effect_rand;
 
 pub(crate) fn sample_particle_scalar(base: f32, bias: f32, draw: u32) -> f32 {
-    sample_particle_scalar_wide(base, bias, draw) as f32
+    draw as f32 * (bias - -bias) * (1.0 / 32767.) + base - bias
 }
 
 pub(crate) fn eft_color_bytes(color: [f32; 4]) -> [u8; 4] {
@@ -37,11 +37,6 @@ pub(crate) fn eft_color_bytes(color: [f32; 4]) -> [u8; 4] {
             0
         }
     })
-}
-
-fn sample_particle_scalar_wide(base: f32, bias: f32, draw: u32) -> f64 {
-    draw as f64 * (bias as f64 - -(bias as f64)) * (1.0f32 / 32767.) as f64 + base as f64
-        - bias as f64
 }
 
 pub(crate) fn sample_particle_ramp<const N: usize>(
@@ -87,8 +82,8 @@ pub(crate) fn sample_particle_rotation(
     mut next_rand: impl FnMut() -> u32,
 ) -> (f32, f32) {
     let start = sample_particle_scalar(start, start_bias, next_rand());
-    let end = sample_particle_scalar_wide(end, end_bias, next_rand());
-    (start, (end - start as f64) as f32)
+    let end = sample_particle_scalar(end, end_bias, next_rand());
+    (start, end - start)
 }
 
 pub(crate) fn sample_particle_position(
@@ -1605,7 +1600,7 @@ mod tests {
         assert!(draws.next().is_none());
         let mut draws = [12345, 23456].into_iter();
         let (angle, rate) = sample_particle_rotation(0.3, 2.7, 0.4, 0.8, || draws.next().unwrap());
-        assert_eq!([angle.to_bits(), rate.to_bits()], [0x3e4e3c04, 0x40360339]);
+        assert_eq!([angle.to_bits(), rate.to_bits()], [0x3e4e3c06, 0x40360339]);
         assert!(draws.next().is_none());
         let mut seed = 1;
         assert_eq!(
@@ -1634,6 +1629,7 @@ mod tests {
             (0., 0., 0, 0),
             (0., 1., 0, 0xbf800000),
             (0., 1., 32767, 0x3f800000),
+            (0.2, 0.3, 41, 0xbdcb4332),
             (0.1, 0.3, 12345, 0x3cd56810),
             (4., -2., 23456, 0x4048be92),
         ] {
