@@ -1059,6 +1059,12 @@ struct ActiveWeaponTrail {
     capacity: usize,
     color: [u8; 4],
     life: f32,
+    field: Option<FieldHefRibbon>,
+}
+
+struct FieldHefRibbon {
+    scene: ComRc<IScene>,
+    retire_remaining: Option<f32>,
 }
 
 fn weapon_trail_draw_key(sequence: u64, pair_index: usize) -> (u8, u64) {
@@ -1068,7 +1074,7 @@ fn weapon_trail_draw_key(sequence: u64, pair_index: usize) -> (u8, u64) {
 }
 
 #[derive(Clone)]
-pub(super) struct WeaponBladeSockets {
+pub(in crate::openpal4) struct WeaponBladeSockets {
     pub weapon: ComRc<IEntity>,
     pub endpoints: [ComRc<IEntity>; 2],
 }
@@ -1561,6 +1567,39 @@ impl EftCombatPlayer {
         let Some(cfg) = cfg else {
             return false;
         };
+        self.attach_hef_ribbons(
+            &cfg,
+            owner,
+            pairs,
+            visibility_revision,
+            scene,
+            loader,
+            false,
+        )
+    }
+
+    pub(in crate::openpal4) fn attach_field_hef_strip(
+        &mut self,
+        cfg: &HefStripConfig,
+        owner: &ComRc<IEntity>,
+        pairs: &[WeaponBladeSockets],
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.attach_hef_ribbons(cfg, owner, pairs, None, scene, loader, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach_hef_ribbons(
+        &mut self,
+        cfg: &HefStripConfig,
+        owner: &ComRc<IEntity>,
+        pairs: &[WeaponBladeSockets],
+        visibility_revision: Option<Rc<Cell<u64>>>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+        field: bool,
+    ) -> bool {
         #[cfg(not(vita))]
         {
             let Some((texture, dims)) =
@@ -1597,6 +1636,10 @@ impl EftCombatPlayer {
                     capacity,
                     color: cfg.color,
                     life: cfg.life,
+                    field: field.then(|| FieldHefRibbon {
+                        scene: scene.clone(),
+                        retire_remaining: None,
+                    }),
                 });
             }
 
@@ -1604,14 +1647,24 @@ impl EftCombatPlayer {
         }
         #[cfg(vita)]
         {
-            let _ = (owner, visibility_revision, scene, cfg);
+            let _ = (owner, pairs, visibility_revision, scene, cfg, loader, field);
             false
+        }
+    }
+
+    pub(in crate::openpal4) fn retire_field_hef_strip(&mut self, owner: &ComRc<IEntity>) {
+        for trail in &mut self.active_trails {
+            if std::ptr::eq(&*trail.owner, &**owner)
+                && let Some(field) = &mut trail.field
+            {
+                field.retire_remaining.get_or_insert(trail.life);
+            }
         }
     }
 
     pub(super) fn detach_weapon_trails(&mut self, owner: &ComRc<IEntity>, scene: &ComRc<IScene>) {
         self.active_trails.retain(|trail| {
-            if !std::ptr::eq(&*trail.owner, &**owner) {
+            if trail.field.is_some() || !std::ptr::eq(&*trail.owner, &**owner) {
                 return true;
             }
             scene.remove_entities_by_name(&trail.entity.name());
@@ -1712,6 +1765,9 @@ impl EftCombatPlayer {
     pub(in crate::openpal4) fn release_group(&mut self) {
         for trail in self.active_trails.drain(..) {
             trail.entity.set_visible(false);
+            if let Some(field) = trail.field {
+                field.scene.remove_entity(&trail.entity);
+            }
         }
         let mut roots = std::mem::take(&mut self.active);
         // Shutdown destroys action pipelines before clearing the group. Each
@@ -3045,37 +3101,49 @@ impl EftCombatPlayer {
             self.release_instance(inst);
         }
 
-        // Update active `.hef` weapon blade-trail ribbons (`Equip.EA_EF1` / `EA_EF2`).
-        for trail in &mut self.active_trails {
-            let visibility_change =
-                trail
-                    .visibility_revision
-                    .as_mut()
-                    .and_then(|(revision, last)| {
-                        let revision = revision.get();
-                        (std::mem::replace(last, revision) != revision).then_some(revision)
-                    });
-            let visible = trail.owner.visible() && trail.blade.weapon.visible();
-            if visibility_change.is_some() || !visible {
-                trail.history.samples.clear();
-                trail.history.last_endpoints = None;
-            }
-            if let Some(sequence) = visibility_change
-                && let Some(rendering) = trail.entity.get_rendering_component()
+        self.active_trails.retain_mut(|trail| {
+            if let Some(field) = &mut trail.field
+                && let Some(remaining) = &mut field.retire_remaining
             {
-                rendering
-                    .set_transparent_order(0, weapon_trail_draw_key(sequence, trail.pair_index));
+                trail.history.age_samples(dt);
+                *remaining -= dt;
+                if *remaining <= 0. {
+                    field.scene.remove_entity(&trail.entity);
+                    return false;
+                }
+            } else {
+                let visibility_change =
+                    trail
+                        .visibility_revision
+                        .as_mut()
+                        .and_then(|(revision, last)| {
+                            let revision = revision.get();
+                            (std::mem::replace(last, revision) != revision).then_some(revision)
+                        });
+                let visible = trail.owner.visible() && trail.blade.weapon.visible();
+                if visibility_change.is_some() || !visible {
+                    trail.history.samples.clear();
+                    trail.history.last_endpoints = None;
+                }
+                if let Some(sequence) = visibility_change
+                    && let Some(rendering) = trail.entity.get_rendering_component()
+                {
+                    rendering.set_transparent_order(
+                        0,
+                        weapon_trail_draw_key(sequence, trail.pair_index),
+                    );
+                }
+                if !visible {
+                    trail.entity.set_visible(false);
+                    return true;
+                }
+                let endpoints = trail
+                    .blade
+                    .endpoints
+                    .each_ref()
+                    .map(|socket| socket.world_transform().position());
+                sample_weapon_trail(&mut trail.history, endpoints, trail.life, dt);
             }
-            if !visible {
-                trail.entity.set_visible(false);
-                continue;
-            }
-            let endpoints = trail
-                .blade
-                .endpoints
-                .each_ref()
-                .map(|socket| socket.world_transform().position());
-            sample_weapon_trail(&mut trail.history, endpoints, trail.life, dt);
             trail
                 .history
                 .grow_mesh(&trail.entity, &mut trail.capacity, false);
@@ -3088,7 +3156,8 @@ impl EftCombatPlayer {
                 trail.life,
                 u32::from_be_bytes([a, r, g, b]),
             );
-        }
+            true
+        });
     }
 
     pub(in crate::openpal4) fn prepare_effect_draws(&mut self, eye: Vec3) {

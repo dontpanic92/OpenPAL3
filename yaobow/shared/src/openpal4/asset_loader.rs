@@ -1290,16 +1290,20 @@ impl AssetLoader {
         Some(self.read_combat_effect_script(effect_name)?.decode())
     }
 
-    pub(super) fn has_model_hook_effect_candidate(&self, effect_name: &str) -> bool {
-        eft_script_name(effect_name).is_some_and(|name| {
-            ["/gamedata/effect/Effect/script", "/gamedata/effect/script"]
-                .into_iter()
-                .any(|directory| {
-                    self.vfs
-                        .try_open_files(&effect_script_candidates(directory, &name, "hef"))
-                        .is_ok()
-                })
-        })
+    pub(super) fn read_model_hook_effect(
+        &self,
+        effect_name: &str,
+    ) -> Option<std::io::Result<Vec<u8>>> {
+        let name = eft_script_name(effect_name)?;
+        let mut file = ["/gamedata/effect/Effect/script", "/gamedata/effect/script"]
+            .into_iter()
+            .find_map(|directory| {
+                self.vfs
+                    .try_open_files(&effect_script_candidates(directory, &name, "hef"))
+                    .ok()
+            })?;
+        let mut bytes = Vec::new();
+        Some(file.read_to_end(&mut bytes).map(|_| bytes))
     }
 
     fn read_combat_effect_script(&self, effect_name: &str) -> Option<EftFile> {

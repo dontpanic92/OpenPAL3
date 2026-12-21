@@ -5784,7 +5784,9 @@ fn find_model_node(
     }
 }
 
-fn weapon_blade_pairs(weapons: &[ComRc<IEntity>]) -> Vec<WeaponBladeSockets> {
+pub(in crate::openpal4) fn weapon_blade_pairs(
+    weapons: &[ComRc<IEntity>],
+) -> Vec<WeaponBladeSockets> {
     let find = |a, b| {
         weapons.iter().find_map(|weapon| {
             Some(WeaponBladeSockets {

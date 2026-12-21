@@ -15126,14 +15126,21 @@ instructions, not searching literals; the same scan found 793 calls to
 "$HOME/data/PAL4" --callsys giEffectPlayWithOBJ` (or
 `--callsys giEffectStopWithOBJ`). This does not rule out other script
 builds or native callers. Yaobow implements the position-only EFT
-fallback for names without a HEF candidate. Each object owns one tagged
-root; replacement and explicit stop release that registration and drain
-its tail without touching other objects. Startup copies the object's
-current script position without parenting the root. The extracted
-corpus has 100 HEFs and 499 EFTs with no matching stems. If a HEF
-candidate exists, Yaobow warns rather than bypassing native HEF
-precedence. HEF registration, playback, and retirement remain open;
-this is not evidence of a shipped combat regression.
+fallback for names without a HEF candidate or a recognized HEF strip
+without its required primary blade sockets. Each object owns one
+registration; replacement and explicit stop retire it without touching
+other objects. EFT startup copies the object's current script position
+without parenting the root. HEF strips (`Hook_Tag=1`) bind A/B and
+optionally C/D (`0x648860`, `0x63bd80..0x63be06`), ignoring the EFT
+repeat argument. Stop sets the shared non-emitting flag and starts a
+retirement clock equal to the strip lifetime (`0x63bb10`, `0x63a28b`);
+existing samples keep aging, but no new segment is appended
+(`0x648a92..0x648b0a`). The manager updates the tail before expiring the
+registration on the deadline (`0x630d3c..0x630d6c`). Yaobow plays and
+retires these ribbons through the same mesh path as weapon trails.
+For unimplemented particle HEFs it warns rather than bypassing HEF
+precedence. The extracted corpus has 100 HEFs and 499 EFTs with no
+matching stems, and this is not evidence of a shipped combat regression.
 
 ### Immediate field script EFT playback
 

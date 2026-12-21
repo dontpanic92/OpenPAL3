@@ -31,7 +31,10 @@ use super::{
     actor::Pal4ActorAnimationController,
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
-    combat::eft_player::{EftCameraPose, EftCombatPlayer},
+    combat::{
+        eft_player::{EftCameraPose, EftCombatPlayer, parse_hef_strip_system},
+        presentation::weapon_blade_pairs,
+    },
     comdef::{
         IPal4ActorAnimationController, IPal4ActorController, IPal4GameContext,
         IPal4ObjectComponent, IPal4ScriptFactory,
@@ -2058,13 +2061,38 @@ impl Pal4Scene {
             return;
         };
         let tag = Self::object_script_effect_tag(&owner);
-        self.drain_object_script_effect(&tag);
-        // A present HEF may claim the request before the position-only EFT fallback.
-        if loader.has_model_hook_effect_candidate(name) {
-            log::warn!(
-                "PAL4 model-hook HEF playback is not supported for {name:?} on {object_name:?}"
-            );
-            return;
+        self.drain_object_script_effect(&tag, &owner);
+        if let Some(hef) = loader.read_model_hook_effect(name) {
+            let bytes = match hef {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    log::warn!("Could not read PAL4 model-hook HEF {name:?}: {err}");
+                    return;
+                }
+            };
+            let Some(strip) = parse_hef_strip_system(&bytes) else {
+                log::warn!(
+                    "PAL4 model-hook HEF {name:?} on {object_name:?} is not a supported ribbon"
+                );
+                return;
+            };
+            let pairs = weapon_blade_pairs(std::slice::from_ref(&owner));
+            if !pairs.is_empty() {
+                let mut effects = self.field_effects.borrow_mut();
+                let effects = effects.get_or_insert_with(|| {
+                    FieldEffects::new(loader, self.effect_playback_seq.clone())
+                });
+                if !effects.player.borrow_mut().attach_field_hef_strip(
+                    &strip,
+                    &owner,
+                    &pairs,
+                    &self.scene,
+                    loader,
+                ) {
+                    log::warn!("Could not play PAL4 field-object HEF {name:?} for {object_name:?}");
+                }
+                return;
+            }
         }
         let position = owner.transform().borrow().position();
         let mut effects = self.field_effects.borrow_mut();
@@ -2084,13 +2112,15 @@ impl Pal4Scene {
 
     pub(super) fn stop_script_effect_with_object(&self, object_name: &str) {
         if let Some(owner) = self.get_object(object_name) {
-            self.drain_object_script_effect(&Self::object_script_effect_tag(&owner));
+            self.drain_object_script_effect(&Self::object_script_effect_tag(&owner), &owner);
         }
     }
 
-    fn drain_object_script_effect(&self, tag: &str) {
+    fn drain_object_script_effect(&self, tag: &str, owner: &ComRc<IEntity>) {
         if let Some(group) = self.field_effects.borrow().as_ref() {
-            group.player.borrow_mut().drain_tag(tag);
+            let mut player = group.player.borrow_mut();
+            player.drain_tag(tag);
+            player.retire_field_hef_strip(owner);
         }
     }
 
@@ -4764,6 +4794,73 @@ mod tests {
         add_test_object(&scene, owner, Mat44::new_identity());
         scene.play_script_effect_with_object(&loader, "H_190", -1, "owner");
         assert!(scene.field_effects.borrow().is_none());
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    #[ignore = "requires extracted original DG-01.hef and Effect.cpk; set PAL4_ASSET_ROOT"]
+    fn field_object_hef_ribbons_retire_independently_at_the_authored_lifetime() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+
+        let gamedata =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/effect",
+                    packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&gamedata.join("effect/Effect")),
+                ),
+        );
+        let name = "DG-01";
+        let bytes = loader.read_model_hook_effect(name).unwrap().unwrap();
+        let life = parse_hef_strip_system(&bytes).unwrap().life;
+        let scene = Pal4Scene::new_empty();
+        let owner = CoreEntity::create("owner".into(), true);
+        for (hook, x) in [
+            ("hook_blade_a", 0.),
+            ("hook_blade_b", 4.),
+            ("hook_blade_c", 8.),
+            ("hook_blade_d", 12.),
+        ] {
+            let socket = CoreEntity::create(hook.into(), true);
+            socket.set_position(x, 0., 0.);
+            owner.attach(socket);
+        }
+        add_test_object(&scene, owner.clone(), Mat44::new_identity());
+        scene.scene.load();
+        scene.play_script_effect_with_object(&loader, name, 1, "owner");
+        let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let ribbons = || {
+            scene
+                .scene
+                .root_entities()
+                .iter()
+                .filter(|root| root.name().starts_with("eft-quads-weapon-"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let first = ribbons();
+        assert_eq!(first.len(), 2);
+        owner.update_world_transform(&Transform::new());
+        effects.player.borrow_mut().update(0.);
+        owner.set_position(0., 2., 0.);
+        owner.update_world_transform(&Transform::new());
+        effects.player.borrow_mut().update(life * 0.125);
+        assert!(first.iter().all(|ribbon| ribbon.visible()));
+
+        scene.play_script_effect_with_object(&loader, name, 1, "owner");
+        assert_eq!(ribbons().len(), 4);
+        effects.player.borrow_mut().update(life * 0.5);
+        assert!(first.iter().all(|ribbon| ribbon.visible()));
+        effects.player.borrow_mut().update(life * 0.5);
+        assert_eq!(ribbons().len(), 2);
+        scene.stop_script_effect_with_object("owner");
+        effects.player.borrow_mut().update(life);
+        assert!(ribbons().is_empty());
     }
 
     #[test]
