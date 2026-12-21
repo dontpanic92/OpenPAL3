@@ -9198,6 +9198,22 @@ fn shipped_combined_spell_507_presents_with_three_dying_partners() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_skill_507_presents_with_both_speed_buffs() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        507,
+        2,
+        [101, 0, 103, 104, 0],
+        "z08",
+        1014,
+        7.5,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_spell_509_presents_against_center_enemy() {
     verify_shipped_combined_presentation(
@@ -9283,7 +9299,8 @@ fn verify_shipped_combined_presentation(
     let pal3a_504 = pal3a && move_id == 504;
     let pal3a_505 = pal3a && move_id == 505;
     let pal3a_506 = pal3a && move_id == 506;
-    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=506);
+    let pal3a_507 = pal3a && move_id == 507;
+    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=507);
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9333,7 +9350,11 @@ fn verify_shipped_combined_presentation(
             (4201, 3, 6)
         );
     }
-    if move_id == 507 {
+    if pal3a_507 {
+        assert_eq!((rule.action, rule.target_mode), (4305, 3));
+        assert_eq!(rule.formations, [6, 2, 5, 0]);
+        assert_eq!(rule.weapons, [5, 0, 10, 0]);
+    } else if move_id == 507 {
         assert_eq!((rule.action, rule.target_mode), (309, 2));
     }
     if move_id == 509 {
@@ -9387,14 +9408,18 @@ fn verify_shipped_combined_presentation(
                 8 if move_id == 509 => [1, 2, 5][index - 1],
                 formation => formation.into(),
             };
-            actor.weapon_subtype = rule.weapons[index];
+            actor.weapon_subtype = if pal3a_507 && rule.weapons[index] == 0 {
+                1
+            } else {
+                rule.weapons[index]
+            };
             if index != 0 {
                 match rule.conditions[index] {
                     selector @ (5 | 7 | 9) => {
                         let modifier = (selector - 5) as usize;
                         assert!(actor.stat_modifiers.set(modifier, true, false));
                     }
-                    11 if move_id == 506 || pal3a_502 => {
+                    11 if move_id == 506 || pal3a_502 || pal3a_507 => {
                         assert!(actor.stat_modifiers.set(6, true, false));
                     }
                     11 => actor.stat_modifiers.active[6] = true,
@@ -9461,6 +9486,7 @@ fn verify_shipped_combined_presentation(
         503 if pal3a_503 => &[(2, 2)],
         504 if !pal3a => &[(1, 0), (2, 2)],
         506 if !pal3a => &[(0, 6), (2, 6)],
+        507 if pal3a_507 => &[(0, 6), (3, 6)],
         509 => &[(4, 0), (3, 2), (1, 4)],
         _ => &[],
     };
@@ -9621,7 +9647,7 @@ fn verify_shipped_combined_presentation(
         );
     }
 
-    let spell_combo = pal3a_503 || matches!(move_id, 507 | 509 | 510);
+    let spell_combo = pal3a_503 || (!pal3a && matches!(move_id, 507 | 509 | 510));
     let selected_enemy = if pal3a_503 || move_id == 509 { 10 } else { 5 };
     let relocates_enemy = single_enemy && selected_enemy != 10;
     match data.magic(rule.action) {
@@ -9635,7 +9661,7 @@ fn verify_shipped_combined_presentation(
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
                 (502..=506, 3) => SpellTargets::Single(selected_enemy),
-                (501 | 504 | 505, 4) => {
+                (501 | 504 | 505 | 507, 4) => {
                     SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)))
                 }
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
@@ -9729,7 +9755,9 @@ fn verify_shipped_combined_presentation(
                     if move_id == 510 {
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
-                    if check_pal3a_settlement {
+                    if pal3a_507 {
+                        assert_eq!(impact.plan.participants, [2, 0, 3], "{path}");
+                    } else if check_pal3a_settlement {
                         let partner = match move_id {
                             502 | 505 => 1,
                             506 => 0,
