@@ -10,6 +10,15 @@ const RECOVERY_MIN: f32 = 5.;
 const RECOVERY_RATE: f32 = 106.9;
 const BOX_EPSILON: f32 = 0.005;
 
+fn probe_hit_point(start: Vec3, delta: Vec3, fraction: f32) -> Vec3 {
+    // Both retail hit wrappers spill Z's product but keep X/Y wide through the add.
+    Vec3::new(
+        fraction.mul_add(delta.x, start.x),
+        fraction.mul_add(delta.y, start.y),
+        start.z + fraction * delta.z,
+    )
+}
+
 #[derive(Default)]
 pub(super) struct CameraCollision {
     meshes: Vec<CameraMesh>,
@@ -357,7 +366,7 @@ impl FollowCameraCollision {
                 && fraction < nearest
             {
                 nearest = fraction;
-                primary = Some(Vec3::add(&start, &Vec3::scalar_mul(fraction, &delta)));
+                primary = Some(probe_hit_point(start, delta, fraction));
             }
         }
         if let Some(point) = primary {
@@ -628,6 +637,21 @@ mod tests {
                     [0xc1fc_5d5b, 0x421c_583c, 0xc28d_cbac],
                 ],
             ]
+        );
+    }
+
+    #[test]
+    fn probe_hit_point_matches_retail_world_and_evf_wrappers() {
+        let start = f32::from_bits(0xc06a_25ed);
+        let delta = f32::from_bits(0x4106_4f78) - start;
+        let point = probe_hit_point(
+            Vec3::new(start, start, start),
+            Vec3::new(delta, delta, delta),
+            f32::from_bits(0x3f5c_ae6f),
+        );
+        assert_eq!(
+            [point.x.to_bits(), point.y.to_bits(), point.z.to_bits()],
+            [0x40d7_68b9, 0x40d7_68b9, 0x40d7_68ba],
         );
     }
 }

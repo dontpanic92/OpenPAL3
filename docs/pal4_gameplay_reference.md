@@ -5959,6 +5959,11 @@ both for the raycasts and for the recovery box.
 The world-hit scan (`0x005e9930`) keeps the first hit on an equal segment
 fraction. A native probe with only the world query substituted selected
 the left hit at equal depth, then the right hit when it was closer.
+The BSP wrapper (`0x005fdc80`) and the EVF wrapper (`0x00660d00`)
+both store the segment delta, then compute the hit position from the
+fraction. X and Y keep the product wide through the add; Z rounds the
+product first. With identical inputs on all axes, the native hit bits
+are `(0x40d768b9, 0x40d768b9, 0x40d768ba)` in both wrappers.
 The closest segment hit is
 converted to distance from the unoffset aim point, floored at 19, and
 cached together with its world-space point. The conversion calls the
