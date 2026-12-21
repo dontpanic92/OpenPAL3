@@ -10662,8 +10662,9 @@ clock and an injected Clump Position interface, both builds ran the
 original Start, Update and Clump setter: nonzero range changed its
 stored Y additively, and two zero-range updates each queued one frame
 callback despite leaving the pose unchanged. This synthetic binding
-is not present in the shipped corpus; Yaobow still handles Wobble
-only for cameras.
+is not present in the shipped corpus. Yaobow now handles the verified
+Clump Position adapter as well as both camera adapters; a zero offset
+still invalidates the Clump frame and rebuilds any retained zero scale.
 Combat applies the write in authored task order before camera
 publication, not as a global XY shake. Non-Windows uses an elapsed
 monotonic millisecond clock with a local epoch; its live phase is not

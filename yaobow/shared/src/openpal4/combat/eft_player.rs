@@ -5167,20 +5167,29 @@ fn update_instance_tasks(
                 }
             }
             EftTaskKind::Wobble { fps, range } => {
-                if !just_started
-                    && active_window
-                    && obj_rt.camera_active
-                    && let EftObjectKind::Camera(camera) =
-                        &inst.effect.objects[task.object_index].kind
-                {
+                if just_started || !active_window {
+                    continue;
+                }
+                let offset = || {
                     let phase =
                         f64::from((out.wobble_ticks)()) * f64::from(*fps) * f64::from(0.001_f32);
-                    let y = (phase.sin() * f64::from(*range)) as f32;
-                    if camera.inherit_current {
-                        obj_rt.cam_cur_pos = Vec3::new(0.0, y, 0.0);
-                    } else {
-                        obj_rt.cam_cur_pos.y += y;
+                    (phase.sin() * f64::from(*range)) as f32
+                };
+                match &inst.effect.objects[task.object_index].kind {
+                    EftObjectKind::Camera(camera) if obj_rt.camera_active => {
+                        if camera.inherit_current {
+                            obj_rt.cam_cur_pos = Vec3::new(0.0, offset(), 0.0);
+                        } else {
+                            obj_rt.cam_cur_pos.y += offset();
+                        }
                     }
+                    EftObjectKind::Clump(_) if obj_rt.entity.is_some() => {
+                        obj_rt.cur_pos.y += offset();
+                        obj_rt.clump_retained_scale = None;
+                        obj_rt.clump_frame_written = true;
+                        mark_clump_frame(obj_rt.entity.as_ref());
+                    }
+                    _ => {}
                 }
             }
             EftTaskKind::SlowMotion { scale_time } => {
@@ -8887,6 +8896,51 @@ mod tests {
                     45.0
                 };
                 assert_eq!([eye.x, eye.y, eye.z], [12.0, expected_y, expected_z]);
+            }
+        }
+    }
+
+    #[test]
+    fn wobble_clump_position_rebuilds_even_at_zero_range() {
+        use fileformats::pal4::eft::EftClump;
+        use radiance::scene::CoreScene;
+
+        for (range, positions) in [(0.0, [-8.0, -8.0]), (2.0, [-6.317058, -4.634116])] {
+            let mut player = scale_task_player(false, false, 0.5, 0.0, 0.0, 0.0);
+            let root = &mut player.active[0];
+            root.anchor_pos = Vec3::new_zeros();
+            root.yaw_rad = 0.0;
+            root.parent_scale = Vec3::new(1.0, 1.0, 1.0);
+            let effect = Rc::make_mut(&mut root.effect);
+            effect.objects[0].kind = EftObjectKind::Clump(EftClump::default());
+            effect.tasks[0].kind = EftTaskKind::Wobble { fps: 1.0, range };
+            let object = &mut root.objects[0];
+            object.cur_pos = Vec3::new(4.0, -8.0, 3.0);
+            object.cur_rot = Vec3::new_zeros();
+            object.cur_scale = Vec3::new_zeros();
+            object.clump_retained_scale = Some(Vec3::new(0.75, 0.0, 2.0));
+            object.sub_instance = None;
+            object.visible = true;
+            let entity = CoreEntity::create("wobble-clump".into(), false);
+            object.entity = Some(entity.clone());
+            let scene = CoreScene::create();
+            let scene = scene.inner::<CoreScene>();
+            scene.track_deferred_frame(&entity);
+            let serial = || entity.inner::<CoreEntity>().deferred_frame_sync_serial();
+            player.update_with_camera_ticks(0.0, Vec3::EAST, Vec3::UP, None, || {
+                panic!("startup must not sample the clock")
+            });
+            scene.sync_deferred_frames();
+            let initial = serial();
+            assert_ne!(entity.transform().borrow().matrix()[0][0], 0.0);
+            for (i, y) in positions.into_iter().enumerate() {
+                player.update_with_camera_ticks(0.25, Vec3::EAST, Vec3::UP, None, || 1000);
+                scene.sync_deferred_frames();
+                let transform = entity.transform();
+                let transform = transform.borrow();
+                assert_eq!(transform.matrix()[0][0], 0.0);
+                assert!((transform.position().y - y).abs() < 1e-6);
+                assert_eq!(serial(), initial.map(|serial| serial + 1 + i as u64));
             }
         }
     }
