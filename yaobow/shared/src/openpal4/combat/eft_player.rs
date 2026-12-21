@@ -1727,6 +1727,35 @@ impl EftCombatPlayer {
         )
     }
 
+    pub(in crate::openpal4) fn play_fast_mode_effect(
+        &mut self,
+        tag: &str,
+        owner: &ComRc<IEntity>,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        self.stop_tag(tag);
+        if !self.play_internal(
+            Some(tag),
+            "flash",
+            GOB_EFFECT_LOCAL_OFFSET,
+            GOB_EFFECT_LOCAL_OFFSET,
+            true,
+            EftLifetime::Script(1),
+            EftRootPlacement::Facing,
+            scene,
+            loader,
+        ) {
+            return false;
+        }
+        // The controller parents the already-started root, not its pre-roll.
+        self.active.last_mut().unwrap().root_orientation = Some(EftRootOrientation::ActorHook {
+            hook: owner.clone(),
+            bottom: false,
+        });
+        true
+    }
+
     pub(in crate::openpal4) fn play_gob_effect(
         &mut self,
         tag: &str,

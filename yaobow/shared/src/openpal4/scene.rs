@@ -217,6 +217,7 @@ pub struct FieldMonster {
 /// Horizontal contact radius between player and field monster collision
 /// cylinders (distinct from `mstInfo.mst` `+0x3c` chain-battle radius).
 const FIELD_MONSTER_CONTACT_RADIUS: f32 = 30.0;
+const FAST_MODE_EFFECT_TAG: &str = "field-locomotion:flash";
 
 /// Vertical height tolerance (`2 * actor_half_height` in `pal4_dump.exe`
 /// `0x434101..0x43414f`, `0x443790`).
@@ -2040,6 +2041,28 @@ impl Pal4Scene {
     ) {
         let position = actor.transform().borrow().position();
         self.play_script_effect(loader, name, repeats, position);
+    }
+
+    pub(super) fn select_fast_mode_effect(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: Option<&ComRc<IEntity>>,
+    ) {
+        let mut effects = self.field_effects.borrow_mut();
+        if let Some(owner) = owner {
+            let group = effects
+                .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+            if !group.player.borrow_mut().play_fast_mode_effect(
+                FAST_MODE_EFFECT_TAG,
+                owner,
+                &self.scene,
+                loader,
+            ) {
+                log::warn!("Could not play PAL4 Fast-mode EFT flash");
+            }
+        } else if let Some(group) = effects.as_ref() {
+            group.player.borrow_mut().stop_tag(FAST_MODE_EFFECT_TAG);
+        }
     }
 
     pub(super) fn start_repeat_touch_effect(
@@ -4695,6 +4718,47 @@ mod tests {
         drop(scene);
         assert!(loader.released_effect_roots.borrow_mut().take("H_190"));
         assert!(!loader.released_effect_roots.borrow_mut().take("H_190"));
+    }
+
+    #[test]
+    #[ignore = "requires extracted original H_190 as a test-only EFT definition; set PAL4_ASSET_ROOT"]
+    fn fast_mode_effect_rebinds_one_root_and_hard_stops_on_exit() {
+        let loader = field_script_effect_fixture(&["H_190"]);
+        loader.insert_effect_script_fixture(
+            "flash",
+            Rc::new(loader.load_effect_script("H_190").unwrap()),
+        );
+        let scene = Pal4Scene::new_empty();
+        let first = scene.get_player(0);
+        first.set_position(10., 20., 30.);
+        first.update_world_transform(&Transform::new());
+        scene.select_fast_mode_effect(&loader, Some(&first));
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .tag_root_frames(FAST_MODE_EFFECT_TAG)
+                .len(),
+            1
+        );
+        let next = scene.get_player(1);
+        next.set_position(40., 50., 60.);
+        next.transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, 1.);
+        next.update_world_transform(&Transform::new());
+        scene.select_fast_mode_effect(&loader, Some(&next));
+        let frames = group.player.borrow().tag_root_frames(FAST_MODE_EFFECT_TAG);
+        let expected = *next
+            .world_transform()
+            .translate_local(&Vec3::new(0., 1., 1.))
+            .matrix();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].floats(), expected.floats());
+        scene.select_fast_mode_effect(&loader, None);
+        assert!(!group.player.borrow().has_tag(FAST_MODE_EFFECT_TAG));
+        assert!(loader.released_effect_roots.borrow_mut().take("FLASH"));
     }
 
     fn stage_stock_field_actors(scene_name: &str, block: &str) -> Pal4Scene {

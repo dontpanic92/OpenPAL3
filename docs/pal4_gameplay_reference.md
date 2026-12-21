@@ -15165,9 +15165,14 @@ icons to both controllers, retaining its existing movement ramp and
 collision handling. This does not implement the separate authored
 pet movement branch or prove a shipped live caller for that branch.
 Native fast mode also requests a one-play `flash` EFT and parents it
-to the leader model (`0x00425f20`); leaving/reselecting fast mode
-stops that controller handle. No `flash.eft` was found in the local
-extracted tree, so this visual is not reproduced by a substitute.
+to the leader model after start (`0x00425f20`); leaving/reselecting
+Fast stops that controller handle immediately. The movement setter
+bypasses this request during timed Walk and refreshes it when the
+saved mode is restored. Yaobow makes the same resource request,
+tracks the attached model, and retires the old handle on replacement.
+No `flash.eft` was found in the extracted tree or the original local
+CPKs, so the control path is covered with an injected test definition
+only; the shipped visual is not reproduced by a substitute.
 
 `giArenaReady` (`0x005d24a0`) reaches the pet reanchor at `0x005d27ea`
 in both executables. With a bound leader, `0x0043dad0` copies its

@@ -104,6 +104,7 @@ pub struct Pal4VmContext {
     pub(crate) scene: Rc<RefCell<Pal4Scene>>,
     pub(crate) dialog_box: DialogBox,
     field_pet_requested: bool,
+    field_fast_effect_owner: Option<*const std::ffi::c_void>,
 
     component_factory: Rc<dyn ComponentFactory>,
     pub(crate) audio_engine: Rc<dyn AudioEngine>,
@@ -436,6 +437,7 @@ impl Pal4VmContext {
             bgm_source: None,
             bgm_current: None,
             field_pet_requested: false,
+            field_fast_effect_owner: None,
             script_music_active: false,
             bgm_baseline_track: None,
             pending_music_scene: None,
@@ -580,6 +582,7 @@ impl Pal4VmContext {
             let leader = self.session.borrow().state().leader();
             self.scene.borrow().follow_repeat_touch_effect(leader);
         }
+        self.sync_field_fast_effect(expired);
         let sound = match outcome {
             None => return,
             Some(Outcome::ClickClosed) => {
@@ -623,6 +626,23 @@ impl Pal4VmContext {
     fn play_repeat_touch_sound(&mut self, sound: &str) {
         if let Err(error) = self.play_sound(sound) {
             log::warn!("Could not play PAL4 repeat-touch sound {sound}: {error:#}");
+        }
+    }
+
+    fn sync_field_fast_effect(&mut self, restore: bool) {
+        use super::session::FieldLocomotion;
+
+        let session = self.session.borrow();
+        if session.repeat_touch().borrow().slowed() {
+            return;
+        }
+        let scene = self.scene.borrow();
+        let owner = (session.field_locomotion() == FieldLocomotion::Fast)
+            .then(|| scene.get_player(session.state().leader()));
+        let key = owner.as_ref().map(ComRc::ptr_value);
+        if restore || key != self.field_fast_effect_owner {
+            self.field_fast_effect_owner = key;
+            scene.select_fast_mode_effect(&self.loader, owner.as_ref());
         }
     }
 
@@ -2183,6 +2203,7 @@ impl Pal4VmContext {
     /// alone so the upcoming re-evaluation can keep it seamless when it
     /// resolves to the same track.
     pub fn note_block_loaded(&mut self, scene_name: &str) {
+        self.field_fast_effect_owner = None;
         if let Some(mut effects) = self.field_effects.take() {
             effects.release_group();
         }
