@@ -266,28 +266,10 @@ impl IComponentImpl for Pal4PartyController {
             return;
         }
 
-        let mut lx = 0.;
-        let mut lz = 0.;
-        if self.input.key_down(KEY_W) {
-            lz -= 1.;
-        }
-        if self.input.key_down(KEY_S) {
-            lz += 1.;
-        }
-        if self.input.key_down(KEY_A) {
-            lx -= 1.;
-        }
-        if self.input.key_down(KEY_D) {
-            lx += 1.;
-        }
-        let raw_lx = self.input.axis(AXIS_LX);
-        if raw_lx > DEADZONE || raw_lx < -DEADZONE {
-            lx += raw_lx;
-        }
-        let raw_ly = self.input.axis(AXIS_LY);
-        if raw_ly > DEADZONE || raw_ly < -DEADZONE {
-            lz -= raw_ly;
-        }
+        let [mut lx, mut lz] = match WalkInput::sample(&self.input) {
+            WalkInput::Idle => [0., 0.],
+            WalkInput::Requested(direction) => direction,
+        };
         let local_mag_sq = lx * lx + lz * lz;
         if local_mag_sq > 0. {
             let mag = local_mag_sq.sqrt();
@@ -379,6 +361,28 @@ impl IComponentImpl for Pal4PartyController {
             anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
         }
         self.update_camera(accepted[0], accepted[1], accepted[2], dt);
+    }
+}
+
+enum WalkInput {
+    Idle,
+    Requested([f32; 2]),
+}
+
+impl WalkInput {
+    fn sample(input: &IInputService) -> Self {
+        let [forward, back, left, right] =
+            [KEY_W, KEY_S, KEY_A, KEY_D].map(|key| input.key_down(key));
+        let [stick_x, stick_y] = [AXIS_LX, AXIS_LY].map(|axis| input.axis(axis));
+        let x_active = stick_x > DEADZONE || stick_x < -DEADZONE;
+        let y_active = stick_y > DEADZONE || stick_y < -DEADZONE;
+        if !(forward || back || left || right || x_active || y_active) {
+            return Self::Idle;
+        }
+
+        let lx = f32::from(i8::from(right) - i8::from(left)) + if x_active { stick_x } else { 0. };
+        let lz = f32::from(i8::from(back) - i8::from(forward)) - if y_active { stick_y } else { 0. };
+        Self::Requested([lx, lz])
     }
 }
 
@@ -522,6 +526,23 @@ mod tests {
             None,
         );
         (controller, animations, entities, game)
+    }
+
+    #[test]
+    fn walk_request_distinguishes_opposing_directions_from_idle_before_projection() {
+        for (keys, expected) in [
+            (&[][..], None),
+            (&[Key::W][..], Some([0., -1.])),
+            (&[Key::W, Key::A, Key::S, Key::D][..], Some([0., 0.])),
+        ] {
+            let (controller, _, _, _) = setup_with_keys(0., keys);
+            let input = &controller.inner::<Pal4PartyController>().input;
+            let request = match WalkInput::sample(input) {
+                WalkInput::Idle => None,
+                WalkInput::Requested(direction) => Some(direction),
+            };
+            assert_eq!(request, expected);
+        }
     }
 
     #[test]

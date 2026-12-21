@@ -7009,9 +7009,10 @@ Native evidence from the original executable:
   and one with all four directions held, dispatching forward then action
   3. The other handler (`0x00428270`) can set the same result after
   recording a camera-derived direction rather than moving the actor.
-  The port currently sums opposing directions before testing for movement,
-  so its input vector is zero for all four directions held. Neither that
-  vector nor accepted displacement can substitute for the native result.
+  The port now preserves a `WalkInput::Requested` for opposing directions
+  even when their sum is zero, before projecting the vector. This is
+  directional input evidence, not the full native result: it does not
+  reproduce the alternate handler or the dispatcher priority.
   The port's `Pal4PartyController::on_updating` exposes three different
   points in the walk path, none equivalent to the native result. Before
   collision, `has_input` describes the already-summed camera-relative
@@ -7057,11 +7058,10 @@ Native evidence from the original executable:
   ordinary movement on that release tick.
   Passing an enum between the director and `PartyRoot` would therefore
   either report a decision after its side effects or require changing
-  which updates run. The separate leap selection is one producer;
-  explicit claims from the interaction and ordinary movement producers
-  are still needed. The typed selector is a starting point for the
-  existing examine route, not a substitute for the retail cursor claim or
-  its priority rules.
+  which updates run. Leap selection and directional requests are inputs
+  to a future decision, not a shared claim. The typed selector is a
+  starting point for the existing examine route, not a substitute for
+  the retail cursor claim or its priority rules.
   An engine pre-director phase is also too early. `CoreEngine::update`
   has polled devices then, but the PAL4 director has not yet established
   the effective field/camera clocks or processed menu input, including a
