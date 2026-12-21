@@ -10772,9 +10772,13 @@ database links establish that a stock encounter grants either stunt.
 Offensive cast items arm their clock and launch `EFF15` on `Z09`'s
 `atk` prefix (`0x0055e234..0x0055e2d2`). The task accumulates delta only
 after arming and applies the item once at elapsed `> PA_ATK_DELAY`.
-Both local builds compare the unrounded x87 sum, rejecting equality
-(`0x0055e37d..0x0055e3b1`), unlike the throw's inclusive flight
-deadline. `EFF15` messages do not apply the item. A
+Both local builds compare the elapsed sum at the 24-bit precision set
+by RenderWare (`0x0055e37d..0x0055e3b1`). At a 0.125-second delay,
+elapsed 0.0625 plus delta bits `0x3d800001` rounds to equality, so
+the item is not applied. Delta bits `0x3d800002` from the same
+elapsed time advances past the delay and latches the item. The
+throw's separate flight deadline remains inclusive. `EFF15` messages
+do not apply the item. A
 cross-side impact launches `EFF14` on `hook_ef_chest`. The native
 registration filters by effect and selected actor, stores the exact
 handle, and matches it in the completion callbacks

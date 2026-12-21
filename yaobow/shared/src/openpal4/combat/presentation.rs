@@ -3525,9 +3525,9 @@ impl CombatPresentation {
                 let Some(previous) = *elapsed else {
                     return;
                 };
-                let advanced = f64::from(previous) + f64::from(dt);
-                let reached = advanced > f64::from(*delay);
-                *elapsed = (!reached).then_some(advanced as f32);
+                let advanced = previous + dt;
+                let reached = advanced > *delay;
+                *elapsed = (!reached).then_some(advanced);
                 reached
             }
             Some(ItemClock::Throw {
@@ -9523,7 +9523,7 @@ mod tests {
                 assert!(sim.has_pending_action());
                 assert_eq!(sim.live_item_count(2, item), 2);
             }
-            let step = 0.0625;
+            let step = 0.0625_f32;
             assert!(pres.update_live(step, false, &mut sim).1.is_empty());
             if let Some((_, model)) = &projectile {
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
@@ -9535,7 +9535,12 @@ mod tests {
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
                 assert!(pres.update_live(step, false, &mut sim).1.is_empty());
             } else {
-                assert!(pres.update_live(step, false, &mut sim).1.is_empty());
+                let rounded_equality = f32::from_bits(step.to_bits() + 1);
+                assert!(
+                    pres.update_live(rounded_equality, false, &mut sim)
+                        .1
+                        .is_empty()
+                );
                 assert!(pres.update_live(0.0, false, &mut sim).1.is_empty());
             }
             assert_eq!(sim.combatant(1).unwrap().hp, 50);
@@ -9543,7 +9548,7 @@ mod tests {
             let impact_step = if thrown {
                 f32::from_bits(0x3e8002ea) - 0.25
             } else {
-                step
+                f32::from_bits(0x3280_0000)
             };
             let (_, hit) = pres.update_live(impact_step, false, &mut sim);
             assert!(matches!(
