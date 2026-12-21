@@ -5968,12 +5968,12 @@ does not issue a second touch on that branch.
 OpenPAL4 retains the original task-0 `H_187`/`-1` metadata and uses the field
 EFT player for a separate looping root per authored leg and per return leg.
 Each started root follows the full obstacle frame, including on hidden
-owners. Forward and return groups each keep their roots through leg
-completion, then release them at the owner frame captured at group cleanup.
-Cancellation also freezes the frame before the particle tail drains. The
-original `lava03` fixture drives the movement/cleanup hooks directly and
-verifies both overlapping roots, distinct return handles, frozen drain
-frames, and retirement of the original EFT's render objects.
+owners. The outbound group drains at group disposal. Return roots follow the
+owner into the next outbound cycle under distinct handles and detach when
+that cycle's task 6 disposes the retained return group. Draining and
+cancellation freeze the owner frame before the particle tail runs. The
+original `lava03` fixture verifies the four simultaneous bound roots and
+selective drain with the shipped EFT in OpenPAL4's field effect player.
 
 The isolated M14 runner now follows the mixed-group scan at `0x005ec0b0`:
 startup and update are separate scans, the last finish is recognized on a
@@ -5985,9 +5985,11 @@ rollback runs the copied second wait, inverse descent, inverse rise, copied
 first wait, reset, then generated cleanup. At cleanup startup, the obstacle
 virtual `+0x44` rebuilds the primary group and samples fresh waits
 (`0x005970a0` → `0x005a1580` → `0x0059f2e0`; task 19 at `0x005a0902`).
-The machine resumes the new primary on the update after it recognizes and
-disposes the finished return group (`0x0059f039`–`0x0059f105`). The nested
-`lava04` has no rollback and instead settles after its outbound group.
+`0x005a158e` re-arms the primary before the cleanup callback returns. The
+next machine update picks it via `0x0059f039` → `0x0059f105` without
+recognizing or draining the old return group. The next task 6 clears that
+group at `0x0059719b` before copying a new return. The nested `lava04` has
+no rollback and instead settles after its outbound group.
 
 The retail obstacle contact callback runs after the machine has updated
 the owner's pose (`0x005a3fd0`–`0x005a407c`). The horizontal radius is
@@ -6020,12 +6022,27 @@ destructors are called on scan 13, and the child is no longer busy after
 scan 14. Reversing the registry as a control delays those events one scan.
 The original-asset OpenPAL4 regression matches that child trace.
 
-Both controllers and their movement targets still fail closed. The
-pair replay does not run `antoLava`'s six-target dispatch, either parent
-return/re-arm chain, moving-leader integration, or the real EFT manager in
-the same native frame loop. Admission still needs those composed
-dependencies, including the separate M14/1 `autoLava` sequence. Static
-obstacle contact and the separate `H_187` wall host are unchanged.
+An isolated native return replay uses the full authored task-17 dispatch
+lists (six targets for M14/3 `antoLava`, thirteen for M14/1 `autoLava`).
+It runs the native machine, scheduler, task-6 return constructors and
+cleanup/re-arm for `lava03` (including `lava04`) and `lava01`, respectively.
+At 250 ms per scan the `lava03` cleanup re-arms on scan 83; the two return
+handles remain bound alongside the next outbound pair until the next
+task 6 on scan 120. The equivalent `lava01` scans are 62 and 91. The
+return constructors copy distinct injected waits in reverse order, and the
+rebuilt primary uses fresh samples. `lava04` is touched once per outbound
+cycle, not by the return.
+
+Both controllers and their movement targets still fail closed. In the
+return replay the controller touch is injected, sibling touches are
+recorded without running their programs, the property builder supplies
+decoded task fields and controlled wait samples, and the scene effect
+manager is a handle recorder at the native create/bind/drain boundaries.
+This does not establish the scene-init trigger, shared CRT draw order across
+sibling programs, a moving leader, or real EFT task/object and drain ticks
+in the same native field loop. The OpenPAL4 fixture exercises the real
+shipped effect separately. Static obstacle contact and the separate
+`H_187` wall host are unchanged.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and

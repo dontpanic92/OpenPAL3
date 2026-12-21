@@ -67,6 +67,7 @@ const LAVA_MOVE_EFFECT: &str = "H_187";
 #[derive(Default)]
 struct LavaMoveEffects {
     attached: Vec<usize>,
+    retained_return: Vec<usize>,
     pending: Vec<(usize, LavaMoveEffectEvent)>,
 }
 
@@ -85,15 +86,31 @@ impl LavaMoveEffects {
     }
 
     fn release_group(&mut self, entity: &ComRc<IEntity>) {
-        if self.attached.is_empty() {
-            return;
+        Self::release(&mut self.pending, &mut self.attached, entity);
+    }
+
+    fn release_return(&mut self, entity: &ComRc<IEntity>) {
+        Self::release(&mut self.pending, &mut self.retained_return, entity);
+    }
+
+    fn release_all(&mut self, entity: &ComRc<IEntity>) {
+        self.release_group(entity);
+        self.release_return(entity);
+    }
+
+    fn release(
+        pending: &mut Vec<(usize, LavaMoveEffectEvent)>,
+        group: &mut Vec<usize>,
+        entity: &ComRc<IEntity>,
+    ) {
+        if !group.is_empty() {
+            let frame = *entity.transform().borrow().matrix();
+            pending.extend(
+                group
+                    .drain(..)
+                    .map(|task| (task, LavaMoveEffectEvent::Release(frame))),
+            );
         }
-        let frame = *entity.transform().borrow().matrix();
-        self.pending.extend(
-            self.attached
-                .drain(..)
-                .map(|task| (task, LavaMoveEffectEvent::Release(frame))),
-        );
     }
 
     fn tag(entity: &ComRc<IEntity>, task: usize) -> String {
@@ -133,7 +150,7 @@ impl LavaMoveEffects {
         }
         let transform = entity.transform();
         let frame = transform.borrow();
-        for &task in &self.attached {
+        for &task in self.attached.iter().chain(&self.retained_return) {
             effects.update_field_obstacle_effect(&Self::tag(entity, task), &frame);
         }
     }
@@ -741,7 +758,7 @@ impl ObjectObstacle {
 
     pub(crate) fn cancel(&mut self, entity: &ComRc<IEntity>) {
         self.set_motion_effect(None);
-        self.lava_move_effects.release_group(entity);
+        self.lava_move_effects.release_all(entity);
         self.start_pending = false;
         self.running = false;
         self.rolling_back = false;
@@ -1073,10 +1090,7 @@ impl ObjectObstacle {
                 {
                     scan.start_return(&self.tasks);
                 }
-                CompoundGroup::Return => {
-                    // Cleanup has re-armed the primary group. It doesn't scan until next update.
-                    *scan = LavaScan::new(self.tasks.len(), scan.rollback_group_relative);
-                }
+                CompoundGroup::Return => unreachable!("cleanup switches to the rebuilt primary"),
                 _ => scan.group = CompoundGroup::Settled,
             }
             return;
@@ -1100,7 +1114,18 @@ impl ObjectObstacle {
                     clock.ready_mode_one(predecessor, 0.0)
                 };
                 if ready {
-                    self.start_lava_step(step, entity, random);
+                    if matches!(step, LavaStep::Cleanup) {
+                        // Native cleanup re-arms primary immediately; the next Task 6 owns
+                        // disposal of the still-attached return group's roots.
+                        self.sample_program_waits(random);
+                        self.saved_starts.clear();
+                        self.lava_move_effects
+                            .retained_return
+                            .append(&mut self.lava_move_effects.attached);
+                        *scan = LavaScan::new(self.tasks.len(), scan.rollback_group_relative);
+                        return;
+                    }
+                    self.start_lava_step(step, entity);
                     clock.phase = TaskPhase::Running;
                 }
                 continue;
@@ -1113,7 +1138,7 @@ impl ObjectObstacle {
         }
     }
 
-    fn start_lava_step(&mut self, step: LavaStep, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
+    fn start_lava_step(&mut self, step: LavaStep, entity: &ComRc<IEntity>) {
         match step {
             LavaStep::Outbound(task) if !matches!(self.tasks[task], ObstacleTask::Rollback) => {
                 self.task_index = task;
@@ -1125,17 +1150,12 @@ impl ObjectObstacle {
                     lava_effect: true, ..
                 } => {
                     self.task_start_pos = entity.transform().borrow().position();
-                    self.lava_move_effects.attach(task, entity);
+                    self.lava_move_effects.attach(self.tasks.len() + task, entity);
                 }
                 _ => {}
             },
-            LavaStep::Cleanup => {
-                // The obstacle's +0x44 rebuild (0x0059f2e0) samples the new
-                // primary waits here, after the return has used the copied samples.
-                self.sample_program_waits(random);
-                self.saved_starts.clear();
-            }
-            LavaStep::Outbound(_) => {}
+            LavaStep::Outbound(_) => self.lava_move_effects.release_return(entity),
+            LavaStep::Cleanup => unreachable!("cleanup switches to the rebuilt primary"),
         }
     }
 
@@ -1150,7 +1170,7 @@ impl ObjectObstacle {
         let (index, returning) = match step {
             LavaStep::Outbound(index) => (index, false),
             LavaStep::Return(index) => (index, true),
-            LavaStep::Cleanup => return true,
+            LavaStep::Cleanup => unreachable!("cleanup switches to the rebuilt primary"),
         };
         match &self.tasks[index] {
             ObstacleTask::Wait { .. } => {
@@ -1360,7 +1380,7 @@ impl ObjectObstacle {
 
     fn finish_group(&mut self, entity: &ComRc<IEntity>) {
         self.set_motion_effect(None);
-        self.lava_move_effects.release_group(entity);
+        self.lava_move_effects.release_all(entity);
         self.running = false;
         self.start_pending = self.repeat && self.research_remaining != 0;
     }
@@ -1397,7 +1417,9 @@ impl ObjectObstacle {
     }
 
     pub(super) fn has_lava_move_effects(&self) -> bool {
-        !self.lava_move_effects.pending.is_empty() || !self.lava_move_effects.attached.is_empty()
+        !self.lava_move_effects.pending.is_empty()
+            || !self.lava_move_effects.attached.is_empty()
+            || !self.lava_move_effects.retained_return.is_empty()
     }
 
     pub(super) fn sync_lava_move_effects(
@@ -1408,7 +1430,7 @@ impl ObjectObstacle {
         loader: &AssetLoader,
     ) {
         if !entity.enabled() {
-            self.lava_move_effects.release_group(entity);
+            self.lava_move_effects.release_all(entity);
         }
         self.lava_move_effects.sync(entity, effects, scene, loader);
     }
@@ -2781,13 +2803,16 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_lava03_scans_both_groups_and_contacts_only_at_the_published_pose() {
+        use super::super::world_effect::tests::original_field_fixture;
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
 
-        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let (scene, loader) = original_field_fixture();
+        let mut eft = EftCombatPlayer::new_field(scene.clone());
         let read = |block| {
             GobFile::read(&mut std::io::Cursor::new(
-                vfs.read_to_end(&format!("/gamedata/scenedata/M14/{block}/GameObjs.gob"))
+                loader.vfs()
+                    .read_to_end(&format!("/gamedata/scenedata/M14/{block}/GameObjs.gob"))
                     .unwrap(),
             ))
             .unwrap()
@@ -2872,9 +2897,7 @@ mod tests {
             (0.25, low.y, 2, false, false),
             (0.25, low.y, 2, false, false), // generated reset starts
             (0., low.y, 2, false, false),
-            (0.25, low.y, 2, false, false), // terminal cleanup starts
-            (0., low.y, 2, false, false),
-            (0., low.y, 0, false, false), // return recognized and cleaned up
+            (0.25, low.y, 0, false, false), // cleanup arms primary but leaves return roots bound
         ];
         for (frame, (delta, expected_y, roots, touch, hit)) in frames.into_iter().enumerate() {
             let links = lava.advance_tasks(&parent_entity, delta, &random);
@@ -2943,16 +2966,58 @@ mod tests {
                 frame < 32,
                 "only cleanup startup should resample waits (frame {frame})"
             );
+            lava.sync_lava_move_effects(&parent_entity, &mut eft, &scene, &loader);
+            eft.update(delta);
         }
         let scan = lava.lava_scan.as_ref().unwrap();
         assert!(matches!(scan.group, CompoundGroup::Outbound));
         assert_eq!(scan.tasks[0].1.phase, TaskPhase::Waiting);
+        assert_eq!(lava.lava_move_effects.retained_return.len(), 2);
         lava.advance_tasks(&parent_entity, 0., &random);
         assert_eq!(
             lava.lava_scan.as_ref().unwrap().tasks[0].1.phase,
             TaskPhase::Running
         );
         assert!(lava.running() && !child.running());
+        let retained_tags: Vec<_> = lava
+            .lava_move_effects
+            .retained_return
+            .iter()
+            .map(|&id| LavaMoveEffects::tag(&parent_entity, id))
+            .collect();
+        let mut started_overlap = false;
+        let mut drained_return = false;
+        for _ in 0..64 {
+            lava.advance_tasks(&parent_entity, 0.25, &random);
+            lava.sync_lava_move_effects(&parent_entity, &mut eft, &scene, &loader);
+            let effects = &lava.lava_move_effects;
+            if effects.retained_return.is_empty() {
+                assert_eq!(
+                    effects.attached.len(),
+                    2,
+                    "new outbound roots still bound at Task 6"
+                );
+                assert!(retained_tags.iter().all(|tag| !eft.has_tag(tag)));
+                assert!(
+                    effects.attached.iter().all(|&id| {
+                        eft.has_tag(&LavaMoveEffects::tag(&parent_entity, id))
+                    })
+                );
+                assert!(started_overlap);
+                drained_return = true;
+                break;
+            }
+            assert!(retained_tags.iter().all(|tag| eft.has_tag(tag)));
+            if effects.attached.len() == 2 {
+                assert_eq!(
+                    eft.test_root_frames().filter(|(tag, _)| tag.is_some()).count(),
+                    4
+                );
+                started_overlap = true;
+            }
+            eft.update(0.25);
+        }
+        assert!(drained_return, "the next Task 6 must release the retained return roots");
 
         // M14/1 lava01's final task is mode two. With the barrier's own delay zero
         // it starts on the last wait's finish scan; the standard mode-one variant cannot.
