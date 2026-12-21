@@ -193,15 +193,25 @@ impl ComponentFactory for UnrenderedFactory {
     fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {}
     fn create_render_object(
         &self,
-        _: VertexBuffer,
+        vertices: VertexBuffer,
         _: Vec<u32>,
         _: &MaterialDef,
         _: bool,
     ) -> RenderObjectHandle {
-        unreachable!()
+        struct CpuObject(RefCell<VertexBuffer>);
+        impl radiance::rendering::RenderObject for CpuObject {
+            fn update_vertices(&self, updater: &dyn Fn(std::cell::RefMut<VertexBuffer>)) {
+                updater(self.0.borrow_mut());
+            }
+        }
+        RenderObjectHandle::from_dyn(Rc::new(CpuObject(RefCell::new(vertices))))
     }
-    fn create_rendering_component(&self, _: Vec<RenderObjectHandle>) -> RenderingComponent {
-        unreachable!()
+    fn create_rendering_component(&self, objects: Vec<RenderObjectHandle>) -> RenderingComponent {
+        let mut component = RenderingComponent::new();
+        for object in objects {
+            component.push_render_object(object);
+        }
+        component
     }
     fn create_video_player(&self) -> Box<VideoPlayer> {
         Box::new(VideoPlayer::new())

@@ -5410,6 +5410,17 @@ clear path: 5.534 forward and 13.282 up. The descending segment landed
 second approach over unsupported terrain started M03's original `danger`
 script, which restored the exact recorded origin through the reset hook.
 
+The shipped M14/3 `jump01` volume also admits a fall independently of the
+lava controllers. In an OpenPAL4 headless replay, a short eastward leap from
+the floor near `(1855.813, -279.666, -325.407)` entered the failure branch on
+airborne step 38 at 50 ms per step. Another input sample held the failed pose
+instead of handing off to walking. The field event queue dispatched M14's
+original `danger` once; its waits ran to completion with the world ticking,
+and the script restored the exact launch position and reopened control.
+The reset preserved class-2 contact and left the leap override off. This uses
+controlled input on shipped collision geometry, not a recorded retail jump
+or a lava controller contact.
+
 The exploration HUD uses `portrait.xml`'s 56×42 `ImgJumpHint`, cycling
 the three `tiaoyuetishi` frames at the shipped 0.2/0.2/0.4-second
 intervals. Retail adds the leader's cached clump-local maximum Y

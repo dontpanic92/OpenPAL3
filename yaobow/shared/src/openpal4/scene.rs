@@ -3988,6 +3988,128 @@ mod tests {
     use radiance::math::Transform;
 
     #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m14_airborne_fall_runs_stock_danger_recovery() {
+        use super::super::{
+            leap::{LeapInput, LeapStep},
+            platforms::tests::UnrenderedFactory,
+            scripting,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = Pal4Scene::load(&loader, input.clone(), "M14", "3", "3", None).unwrap();
+        let context = scene.game_context.as_ref().unwrap().clone();
+        let game = context.inner::<Pal4GameContext>();
+        game.set_player_diameters([80.; 4]);
+        let player = scene.get_player(0);
+        let collision = scene.scene.collision_world();
+        let world = collision.inner::<CollisionWorldComponent>();
+        // Fixed input on authored M14/3 terrain beside jump01, not a recorded player trace.
+        let ray = Vec3::new(1855.8125, -200., -325.40686);
+        let depth = world.static_floor_depth(&ray).unwrap();
+        let origin = Vec3::new(ray.x, ray.y - depth, ray.z);
+        game.resolve_movement_step(0, origin, Vec3::new_zeros());
+        assert!(game.leap_zone_contact(0));
+        let facing = Vec3::EAST;
+        let fallen = {
+            let mut leap = game.leaps[0].borrow_mut();
+            let mut pos = origin;
+            assert!(matches!(
+                leap.step(game, 0, pos, facing, None, 0.05, LeapInput::Held, || false),
+                LeapStep::Walk
+            ));
+            assert!(matches!(
+                leap.step(game, 0, pos, facing, None, 0.05, LeapInput::Release, || {
+                    false
+                }),
+                LeapStep::Takeoff
+            ));
+            for _ in 1..38 {
+                let LeapStep::Airborne(to) =
+                    leap.step(game, 0, pos, facing, None, 0.05, LeapInput::Idle, || false)
+                else {
+                    panic!("expected airborne progression before the failure threshold");
+                };
+                pos = to;
+            }
+            let LeapStep::Fall(fallen) =
+                leap.step(game, 0, pos, facing, None, 0.05, LeapInput::Idle, || false)
+            else {
+                panic!("expected to fall beyond the authored edge");
+            };
+            assert!(matches!(
+                leap.step(game, 0, fallen, facing, None, 0.05, LeapInput::Held, || {
+                    false
+                }),
+                LeapStep::Hold
+            ));
+            fallen
+        };
+        player.set_position(fallen.x, fallen.y, fallen.z);
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session.borrow_mut().state_mut().set_player_locked(false);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            ui,
+            input,
+            audio,
+            session,
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        ));
+        vm.queue_pending_scene_events();
+        assert_eq!(vm.active_scene_events("M14"), ["danger"]);
+        let mut saw_lock = false;
+        for _ in 0..200 {
+            vm.execute_script_tick(0.05);
+            vm.update_world(0.05, 0.05, !vm.is_idle());
+            saw_lock |= vm.vm_context.is_player_locked();
+            if vm.is_idle() {
+                break;
+            }
+        }
+        assert!(saw_lock, "danger must lock control");
+        assert!(vm.is_idle(), "danger must run through its waits");
+        assert!(
+            !vm.vm_context.is_player_locked(),
+            "danger must reopen control"
+        );
+        assert!(!game.leap_in_flight(0));
+        assert!(game.leap_zone_contact(0));
+        assert!(!game.leaps[0].borrow().override_enabled);
+        assert_eq!(
+            [
+                player.position_x(),
+                player.position_y(),
+                player.position_z()
+            ],
+            [origin.x, origin.y, origin.z]
+        );
+        vm.queue_pending_scene_events();
+        assert!(vm.is_idle(), "the recovered fall must not dispatch again");
+    }
+
+    #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m17_far_landing_step_boundary() {
         use super::super::platforms::tests::UnrenderedFactory;
