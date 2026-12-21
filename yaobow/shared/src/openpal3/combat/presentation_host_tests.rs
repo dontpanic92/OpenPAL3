@@ -8963,7 +8963,7 @@ fn shipped_target_selection_highlights_single_and_group_actors_and_clears() {
 
 #[test]
 #[ignore = "requires local shipped PAL3 and PAL3A assets"]
-fn shipped_combined_actions_play_linked_groups_before_impact_and_restore_layout() {
+fn shipped_combined_508_ui_submits_linked_groups_before_impact_and_restores_layout() {
     for (game, path, source, party, clip, effect, delay) in [
         (
             crate::GameType::PAL3,
@@ -9332,10 +9332,10 @@ fn verify_shipped_combined_presentation(
     let pal3a_505 = pal3a && move_id == 505;
     let pal3a_506 = pal3a && move_id == 506;
     let pal3a_507 = pal3a && move_id == 507;
+    let submit_through_ui = move_id == 508;
     let pal3a_509 = pal3a && move_id == 509;
     let pal3a_510 = pal3a && move_id == 510;
     let pal3_510 = !pal3a && move_id == 510;
-    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=507 | 509..=510);
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9391,6 +9391,12 @@ fn verify_shipped_combined_presentation(
         assert_eq!(rule.weapons, [5, 0, 10, 0]);
     } else if move_id == 507 {
         assert_eq!((rule.action, rule.target_mode), (309, 2));
+    }
+    if submit_through_ui {
+        assert_eq!(
+            (rule.action, rule.target_mode),
+            (if pal3a { 319 } else { 0 }, 2)
+        );
     }
     if pal3a_509 {
         assert_eq!((rule.action, rule.target_mode), (333, 3));
@@ -9452,7 +9458,7 @@ fn verify_shipped_combined_presentation(
                 8 if move_id == 509 => [1, 2, 5][index - 1],
                 formation => formation.into(),
             };
-            actor.weapon_subtype = if check_pal3a_settlement && rule.weapons[index] == 0 {
+            actor.weapon_subtype = if pal3a && rule.weapons[index] == 0 {
                 1
             } else {
                 rule.weapons[index]
@@ -9463,7 +9469,11 @@ fn verify_shipped_combined_presentation(
                         let modifier = (selector - 5) as usize;
                         assert!(actor.stat_modifiers.set(modifier, true, false));
                     }
-                    11 if move_id == 506 || pal3a_502 || pal3a_507 => {
+                    11 if move_id == 506
+                        || pal3a_502
+                        || pal3a_507
+                        || (pal3a && submit_through_ui) =>
+                    {
                         assert!(actor.stat_modifiers.set(6, true, false));
                     }
                     11 => actor.stat_modifiers.active[6] = true,
@@ -9535,6 +9545,7 @@ fn verify_shipped_combined_presentation(
         504 if !pal3a => &[(1, 0), (2, 2)],
         506 if !pal3a => &[(0, 6), (2, 6)],
         507 if pal3a_507 => &[(0, 6), (3, 6)],
+        508 if pal3a => &[(0, 6), (4, 6)],
         509 if pal3a_509 => &[(1, 0), (2, 0), (3, 0)],
         509 => &[(4, 0), (3, 2), (1, 4)],
         _ => &[],
@@ -9720,10 +9731,17 @@ fn verify_shipped_combined_presentation(
     };
     let relocates_enemy = single_enemy && selected_enemy != 10;
     let enemy_group = || SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)));
+    if submit_through_ui {
+        assert!(host.select_source(source), "{path}: source selection");
+    }
     match data.magic(rule.action) {
         None => {
             assert_eq!(rule.action, 0);
-            host.queued[source] = Some(host.commands.queue_attack(source, 5).unwrap());
+            assert!(submit_through_ui);
+            assert!(
+                host.select_attack_target(selected_enemy),
+                "{path}: attack target selection"
+            );
         }
         Some(def) if def.kind == 0 => {
             let targets = match (move_id, def.target_mode) {
@@ -9756,11 +9774,12 @@ fn verify_shipped_combined_presentation(
             host.queue_player_spell_command(source, rule.action, targets)
                 .unwrap();
         }
-        Some(_) => {
-            host.queued[source] = Some(
-                host.commands
-                    .queue_player_spell(source, rule.action, SpellTargets::Single(5), &data)
-                    .unwrap(),
+        Some(def) => {
+            assert!(submit_through_ui);
+            assert_eq!(def.target_mode, 3);
+            assert!(
+                host.select_spell_target(rule.action, selected_enemy),
+                "{path}: spell target selection"
             );
         }
     }
@@ -9782,8 +9801,7 @@ fn verify_shipped_combined_presentation(
     let source_before = resources(&host, source);
     let mut saw_pose = [false; 5];
     let mut saw_group = false;
-    #[cfg(not(vita))]
-    let expect_quads = move_id != 508;
+    let mut ui_submitted = false;
     #[cfg(not(vita))]
     let mut drew_before_impact = false;
     let mut impact_at = None;
@@ -9792,8 +9810,19 @@ fn verify_shipped_combined_presentation(
     #[cfg(not(vita))]
     let mut draws = QuadSink::default();
     for _ in 0..1800 {
-        let _ = host.advance(1. / 60.).unwrap();
-        if spell_combo || check_pal3a_settlement {
+        let step = host.advance(1. / 60.).unwrap();
+        if submit_through_ui {
+            if let Some(result) = step.ui_command {
+                assert!(!ui_submitted);
+                result.unwrap_or_else(|error| panic!("{path}: UI command rejected: {error:?}"));
+                ui_submitted = true;
+            }
+            assert!(
+                host.melees[source].is_none(),
+                "{path}: ordinary attack started"
+            );
+        }
+        if spell_combo || pal3a || submit_through_ui {
             assert!(
                 host.casts[source].is_none(),
                 "{path}: ordinary cast started"
@@ -9819,6 +9848,11 @@ fn verify_shipped_combined_presentation(
                     assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
                     assert_eq!(impact.plan.rule.id, move_id);
                     assert_eq!(impact.plan.targets.as_slice(), expected_targets);
+                    if submit_through_ui {
+                        assert!(ui_submitted);
+                        let participants: &[usize] = if pal3a { &[1, 0, 4] } else { &[0, 1, 2, 3] };
+                        assert_eq!(impact.plan.participants, participants, "{path}");
+                    }
                     if pal3_510 {
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
@@ -9828,7 +9862,7 @@ fn verify_shipped_combined_presentation(
                         assert_eq!(impact.plan.participants, [0, 1, 2, 3], "{path}");
                     } else if pal3a_510 {
                         assert_eq!(impact.plan.participants, [0, 1, 3, 4], "{path}");
-                    } else if check_pal3a_settlement {
+                    } else if pal3a && !submit_through_ui {
                         let partner = match move_id {
                             502 | 505 => 1,
                             506 => 0,
@@ -9866,11 +9900,7 @@ fn verify_shipped_combined_presentation(
             }
             saw_layout |= layout_matches;
             #[cfg(not(vita))]
-            if expect_quads
-                && saw_group
-                && !drew_before_impact
-                && impact_at.is_some_and(|at| host.time < at)
-            {
+            if saw_group && !drew_before_impact && impact_at.is_some_and(|at| host.time < at) {
                 drew_before_impact = host.submit_effect_quads(&mut draws).unwrap() > 0;
             }
         }
@@ -9897,12 +9927,12 @@ fn verify_shipped_combined_presentation(
                         } else {
                             assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
                         }
-                        if check_pal3a_settlement {
+                        if pal3a {
                             assert!(
                                 after.qi < before.qi && after.mp < before.mp,
                                 "{path}: slot {slot} did not lose both Qi and MP"
                             );
-                        } else if !single_enemy || pal3_510 {
+                        } else if !single_enemy || pal3_510 || submit_through_ui {
                             assert_eq!((after.qi, after.mp), (before.qi, before.mp));
                         }
                     }
@@ -9930,7 +9960,7 @@ fn verify_shipped_combined_presentation(
     assert!(saw_group, "{path}: linked effect group {effect}");
     #[cfg(not(vita))]
     assert!(
-        !expect_quads || (drew_before_impact && !draws.batches.is_empty()),
+        drew_before_impact && !draws.batches.is_empty(),
         "{path}: no CPU quad submission from group {effect}"
     );
     for (slot, role) in party.into_iter().enumerate() {
