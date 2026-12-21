@@ -278,16 +278,13 @@ impl Default for NumberPulse {
 impl NumberPulse {
     pub(in crate::openpal4) fn advance(&mut self, dt: f32) {
         if self.phase >= 0.0 {
-            let elapsed = self.phase as f64 + dt as f64;
-            self.scale = dt.mul_add(5.0, self.scale);
-            // The original compares the x87 sum before rounding it to f32.
-            self.phase = if elapsed > 0.1_f32 as f64 {
-                -0.0001
-            } else {
-                elapsed as f32
-            };
+            self.phase += dt;
+            self.scale += 5.0 * dt;
+            if self.phase > 0.1 {
+                self.phase = -0.0001;
+            }
         } else if self.phase > -0.1 {
-            self.scale = dt.mul_add(-5.0, self.scale);
+            self.scale -= 5.0 * dt;
             self.phase -= dt;
         }
     }
@@ -7058,6 +7055,32 @@ mod tests {
         ] {
             pulse.advance(dt);
             assert!((pulse.scale - scale).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn number_pulse_keeps_growing_at_rounded_deadline_equality() {
+        for (dt, phase, next_scale) in [
+            (0x3d99_999a, 0x3dcc_cccd, 1.95_f32),
+            (0x3d99_999b, 0xb8d1_b717, 1.70_f32),
+        ] {
+            let mut pulse = NumberPulse {
+                phase: 0.025,
+                scale: 1.45,
+            };
+            pulse.advance(f32::from_bits(dt));
+            assert_eq!(pulse.phase.to_bits(), phase);
+            pulse.advance(0.025);
+            assert!((pulse.scale - next_scale).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn number_pulse_rounds_the_scale_step_before_both_legs() {
+        for (phase, scale) in [(0.0, 0x3fc6_6660), (-0.0001, 0x3fac_ccd4)] {
+            let mut pulse = NumberPulse { phase, scale: 1.45 };
+            pulse.advance(f32::from_bits(0x3ca3_d6ba));
+            assert_eq!(pulse.scale.to_bits(), scale);
         }
     }
 

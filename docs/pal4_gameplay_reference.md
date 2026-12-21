@@ -11453,7 +11453,13 @@ return clock has advanced less than 0.1 seconds (`0x004270a0`).
 Neither leg clamps the size or splits the threshold-crossing
 tick. In a native probe, updates of 0.09, 0.02, 0.08 and 0.09
 seconds produced scales 1.45, 1.55, 1.15 and 0.70, and later
-ticks retained 0.70. Delayed numbers don't pulse until active.
+ticks retained 0.70. Delayed numbers don't pulse until active. With
+RenderWare's runtime precision initialized, both original builds keep
+growing when the outbound sum rounds to exactly 0.1. From phase 0.025,
+delta bits `0x3d99999a` leave phase at `0x3dcccccd`, while
+`0x3d99999b` starts the return. The scale step also rounds before
+addition or subtraction: from 1.45 with delta `0x3ca3d6ba`, the two
+legs publish scale bits `0x3fc66660` and `0x3facccd4`, respectively.
 
 The four shipped popup fonts use 19x25 cells at 800x600, including
 the sign. The original CEGUI mapping defaults omitted
