@@ -22,7 +22,7 @@ use super::{
     smelting::{SmeltingView, SmeltingWindow},
 };
 use crate::openpal3::{
-    hockshop_buy::{Action as BuyAction, BuyDraft},
+    hockshop_buy::{Action as BuyAction, BuyDraft, STRATEGY_CHOICE_ORDER},
     hockshop_sale::{Action as SaleAction, SaleDraft},
     loaders::stats::StatsData,
     states::inventory::InventoryState,
@@ -379,24 +379,21 @@ impl Pal3StatusRenderer {
     }
 }
 
-fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -> i32 {
-    if matches!(sale, 3 | 5) {
+fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) {
+    if sale == 5 {
         let count = items.lines().count();
         let step = if count > 8 { 18. } else { 22. };
-        let rows = if sale == 3 { 4 } else { 10 };
-        for (index, item) in items.lines().take(rows).enumerate() {
+        for (index, item) in items.lines().take(10).enumerate() {
             let y = 320. + index as f64 * step;
             let over = (250. .. 550.).contains(&mx) && (y .. y + 20.).contains(&my);
             c.fill([250., y, 550., y + 20.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
             c.text(260., y + 2., 15., [1., 1., 1., 1.], item);
-            if over && c.ui.mouse_clicked(0) && sale == 3 { return 500 + index as i32; }
         }
     }
     if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }
-    -1
 }
 
-fn render_hockshop_modifiers(
+fn render_hockshop_settings(
     c: &Canvas,
     art: Option<&[ComRc<ISprite>; 4]>,
     pointer: Pointer,
@@ -410,18 +407,23 @@ fn render_hockshop_modifiers(
         pointer.press && pointer.over(x, y, 90., 26.)
     };
     let mut action = None;
-    for (group, label) in ["当 期", "利 率", "拆当率"].into_iter().enumerate() {
+    for (group, label) in ["当 期", "利 率", "拆当率", "经营重点"].into_iter().enumerate() {
         let y = 162. + 28. * group as f64;
         if button(264., y, label, open.is_some_and(|(active, _)| group == active)) {
             action = Some(504 + group as i32);
         }
     }
     if let Some((group, selected)) = open {
-        let labels = if group == 0 { ["长", "中", "短"] } else { ["高", "中", "低"] };
-        for (choice, label) in labels.into_iter().enumerate() {
+        let (labels, values): (&[&str], &[usize]) = match group {
+            0 => (&["长", "中", "短"], &[0, 1, 2]),
+            1 | 2 => (&["高", "中", "低"], &[0, 1, 2]),
+            3 => (&["灵丹妙药", "南北杂货", "奇珍异宝", "来者不拒"], &STRATEGY_CHOICE_ORDER),
+            _ => return action,
+        };
+        for (choice, (&label, &value)) in labels.iter().zip(values).enumerate() {
             let y = 162. + 28. * (group + choice) as f64;
-            if button(356., y, label, choice == selected) {
-                action = Some(507 + choice as i32);
+            if button(356., y, label, value == selected) {
+                action = Some(508 + choice as i32);
             }
         }
     }
@@ -429,7 +431,7 @@ fn render_hockshop_modifiers(
 }
 
 impl Pal3StatusRenderer {
-    pub(crate) fn paint_hockshop(&self, ui: &ComRc<IUiHost>, flags: i32, invest: bool, sale: i32, items: &str, total: i32, selected: i32, money: i32, modifiers: Option<(usize, usize)>) -> i32 {
+    pub(crate) fn paint_hockshop(&self, ui: &ComRc<IUiHost>, flags: i32, invest: bool, sale: i32, items: &str, total: i32, selected: i32, money: i32, settings: Option<(usize, usize)>) -> i32 {
         let Some(c) = Canvas::fitted(ui, Some(&self.atlas)) else {
             self.reset_hockshop_operating_input();
             return -1;
@@ -478,7 +480,7 @@ impl Pal3StatusRenderer {
         if exit {
             return HOCKSHOP_EXIT;
         }
-        if sale == 3 && let Some(action) = render_hockshop_modifiers(&c, buttons.as_ref(), pointer, modifiers) {
+        if sale == 3 && let Some(action) = render_hockshop_settings(&c, buttons.as_ref(), pointer, settings) {
             return action;
         }
         for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
@@ -509,7 +511,8 @@ impl Pal3StatusRenderer {
             }
         }
         self.hockshop_operating_held.set(if pointer.release { -1 } else { held });
-        render_hockshop_panel(&c, sale, items, mx, my)
+        render_hockshop_panel(&c, sale, items, mx, my);
+        -1
     }
 }
 

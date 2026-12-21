@@ -861,9 +861,11 @@ Yes cue after setting the notice, not a second error cue. Changing a Buy row's
 quantity between zero and one requests `wa004` once; disabled controls and the
 host's Escape shortcut remain silent. PAL3A's HockShop opcode is a no-op.
 DealIn (`经营`) toggles the inline operating settings at grades C, B, and A.
-Choosing one of the four HSL strategies closes the settings and keeps
-opcode 103 waiting. Each strategy keeps its own Buy stock and sold rows
-when switching away and back. Raising the investment grade regenerates all
+Press `经营重点` to open the strategy list in retail order: `灵丹妙药`,
+`南北杂货`, `奇珍异宝`, `来者不拒`. Opening it hides the modifier choices.
+Picking a strategy closes settings and keeps opcode 103 waiting; pressing
+the current choice restores the default `来者不拒`. Each strategy keeps its own
+Buy stock and sold rows when switching away and back. Raising the investment grade regenerates all
 four stock lists immediately; an investment that stays in the same grade
 leaves the lists and sold rows alone.
 Admitted toggle, strategy, and modifier actions each request `wa001` once.

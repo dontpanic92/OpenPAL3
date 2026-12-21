@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::states::persistent_state::PersistentState;
 
 pub(crate) const TRANSITION_SOUND: &str = "wa001";
+pub(crate) const STRATEGY_CHOICE_ORDER: [usize; 4] = [1, 2, 3, 0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -45,6 +46,14 @@ impl Default for HockShopSnapshot {
 }
 
 impl HockShopSnapshot {
+    pub(crate) fn select_strategy_option(&mut self, choice: usize) -> bool {
+        let Some(&strategy) = STRATEGY_CHOICE_ORDER.get(choice) else {
+            return false;
+        };
+        self.strategy = if self.strategy == strategy { 0 } else { strategy };
+        true
+    }
+
     pub(crate) fn modifiers(&self) -> [usize; 3] {
         [self.period, self.interest, self.redemption]
     }
@@ -257,6 +266,24 @@ mod tests {
                 assert_eq!(shop.modifiers(), expected);
             }
         }
+    }
+
+    #[test]
+    fn hockshop_strategy_selection_uses_display_order_without_mutating_stock() {
+        let mut shop = HockShopSnapshot { period: 0, interest: 2, redemption: 1, ..Default::default() };
+        shop.stock.ensure_grade(2, |strategy| vec![300 + strategy as u32, 500 + strategy as u32]);
+        shop.stock.get_mut(2).unwrap()[0] = None;
+        for (row, value) in [1, 2, 3, 0].into_iter().enumerate() {
+            shop.strategy = (value + 1) % 4;
+            assert!(shop.select_strategy_option(row));
+            assert_eq!(shop.strategy, value);
+            assert_eq!(shop.stock.get(shop.strategy).unwrap()[1], Some(500 + value as u32));
+            assert!(shop.select_strategy_option(row));
+            assert_eq!(shop.strategy, 0);
+        }
+        assert!(!shop.select_strategy_option(4));
+        assert_eq!(shop.modifiers(), [0, 2, 1]);
+        assert_eq!(shop.stock.get(2).unwrap(), [None, Some(502)]);
     }
 
     #[test]

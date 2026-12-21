@@ -884,11 +884,11 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
-    native.recorder.mouse_pos.replace((300., 330.));
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "strategy", 0, 0, 0), 500);
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = false;
     native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 4, "Dividend: 20", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
     native.recorder.mouse_pos.replace((400., 235.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x6f, 0, 0, "", 0, 0, 0), 5);
 }
 
@@ -995,8 +995,42 @@ fn hockshop_modifiers_show_only_the_open_group_and_choose_on_press() {
         for choice in 0..3 {
             let pointer_y = y + 28. * choice as f32 + 5.;
             assert_eq!(frame(3, Some((group, 1)), 400., pointer_y, false), -1);
-            assert_eq!(frame(3, Some((group, 1)), 400., pointer_y, true), 507 + choice as i32);
+            assert_eq!(frame(3, Some((group, 1)), 400., pointer_y, true), 508 + choice as i32);
         }
+    }
+}
+
+#[test]
+fn hockshop_strategy_choices_use_retail_order_bounds_and_open_group() {
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    let frame = |open, x, y, press| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        renderer.paint_hockshop(&native.ui, 0x6f, false, 3, "", 0, 0, 0, open)
+    };
+    assert_eq!(frame(None, 270., 251., true), 507);
+    assert_eq!(frame(Some((3, 0)), 270., 251., true), 507);
+    assert_eq!(frame(Some((3, 0)), 270., 195., true), 505);
+    assert_eq!(frame(None, 400., 251., true), -1);
+    assert_eq!(frame(Some((0, 1)), 400., 251., true), -1);
+    assert_eq!(frame(Some((3, 0)), 300., 335., true), -1, "old fallback list is gone");
+
+    for (row, label) in ["灵丹妙药", "南北杂货", "奇珍异宝", "来者不拒"].into_iter().enumerate() {
+        let y = 246. + 28. * row as f32;
+        assert_eq!(frame(Some((3, 0)), 400., y + 5., false), -1);
+        let art = if row == 3 { "rawbtn2" } else { "rawbtn0" };
+        let calls = native.recorder.calls.borrow();
+        assert!(calls.iter().any(|call| matches!(call,
+            UiCall::TextAt { s, x, y: top, .. } if s == label && *x == 361. && *top == y + 3.)));
+        assert!(calls.iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(&format!("/basedata/basedata/SubGame/HockShop/Control/{art}.tga"))
+                    && [*x0, *y0, *x1, *y1] == [356., y, 446., y + 26.])));
+        drop(calls);
+        assert_eq!(frame(Some((3, 0)), 400., y + 5., true), 508 + row as i32);
     }
 }
 
@@ -1011,8 +1045,8 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     let lang = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang").unwrap();
     for (index, label) in [
         (161, "经 营"), (163, "聊 天"), (166, "退 出"), (167, "当 期"), (168, "利 率"),
-        (169, "拆当率"), (171, " 长 "), (172, " 中 "), (173, " 短 "), (174, " 高 "),
-        (175, " 中 "), (176, " 低 "),
+        (169, "拆当率"), (170, "经营重点"), (171, " 长 "), (172, " 中 "), (173, " 短 "), (174, " 高 "),
+        (175, " 中 "), (176, " 低 "), (177, "灵丹妙药"), (178, "南北杂货"), (179, "奇珍异宝"), (180, "来者不拒"),
     ] {
         assert_eq!(
             lang.lines().find(|line| line.trim_start().starts_with(&format!("Lang{index}"))).map(str::trim),
@@ -1036,7 +1070,7 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         native.recorder.mouse_pos.replace((x, y));
         native.renderer.render_hockshop(
             native.ui.clone(), i32::from(levels.0[grade].flags),
-            0, panel, "灵丹妙药\n南北杂货\n奇珍异宝\n来者不拒", 0, 0, 0,
+            0, panel, "", 0, 0, 0,
         )
     };
     for grade in 0..5 {
@@ -1045,11 +1079,7 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         assert_eq!(click(grade, 0, 180., 198.), if grade >= 2 { 3 } else { -1 });
     }
     assert_eq!(click(2, 3, 180., 198.), 3, "the inline settings toggle can close itself");
-    for row in 0..4 {
-        let y = 330. + 22. * f32::from(row as u8);
-        assert_eq!(click(2, 3, 300., y), 500 + row, "admitted strategy");
-        assert_eq!(click(2, 0, 300., y), -1, "closed settings cannot change options");
-    }
+    assert_eq!(click(2, 3, 270., 250.), 507, "settings admit the strategy group");
     for (x, y) in [(180., 303.), (180., 120.), (180., 145.), (180., 225.)] {
         assert_eq!(click(2, 3, x, y), -1, "blocked action must wait for release");
     }

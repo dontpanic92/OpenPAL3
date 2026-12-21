@@ -792,9 +792,8 @@ impl IDirectorImpl for AdventureDirector {
                 AMOUNT_BASE..=AMOUNT_END | CONFIRM | CANCEL => {
                     props.sce_vm.state_mut().handle_hockshop_investment_action(action);
                 }
-                500..=503 => props.sce_vm.state_mut().select_hockshop_strategy(action - 500),
-                504..=506 => props.sce_vm.state_mut().toggle_hockshop_modifier_group((action - 504) as usize),
-                507..=509 => props.sce_vm.state_mut().select_hockshop_modifier((action - 507) as usize),
+                504..=507 => props.sce_vm.state_mut().toggle_hockshop_settings_group((action - 504) as usize),
+                508..=511 => props.sce_vm.state_mut().select_hockshop_setting((action - 508) as usize),
                 _ => {}
             }
             if escape && !child_handled {
