@@ -328,9 +328,7 @@ impl DustTaskRuntime {
                             clock.color = objects.color(task.object);
                             clock.alpha = f32::from(clock.color[3]) * (1. / 255.);
                             let target = f32::from(target) * (1. / 255.);
-                            clock.alpha_velocity = ((f64::from(target) - f64::from(clock.alpha))
-                                / f64::from(task.duration))
-                                as f32;
+                            clock.alpha_velocity = (target - clock.alpha) * task.duration.recip();
                         }
                         Action::Scale { .. } => {}
                     }

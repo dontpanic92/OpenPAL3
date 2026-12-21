@@ -12761,9 +12761,12 @@ Start `0x0061c350` passes Total to the object's color interface and reads
 its current byte RGBA. It captures those bytes normalized by `1/255`.
 Alpha-only copies the captured RGB into the effective target: it preserves
 startup RGB, not RGB subsequently written by another task. The task keeps
-its own float accumulator and computes `(effective_target - capture) /
-duration`; it does not feed displayed, byte-rounded colors back into its
-integration. Rollback chooses a duration using the CRT draw at
+its own float accumulator and multiplies `(effective_target - capture)`
+by a single rounded reciprocal of duration (`0x0061c486` and `0x0061ca92`);
+dividing each channel directly can change the displayed byte. Both
+original builds publish 44 instead of 43 in the regression fade from
+alpha 247 to 17. The task does not feed displayed, byte-rounded colors
+back into its integration. Rollback chooses a duration using the CRT draw at
 `0x0061c453`; the return leg reuses that duration.
 
 Update `0x0061c510` spills RGB products to float before addition and keeps

@@ -701,12 +701,13 @@ impl EftColorTaskState {
     }
 
     fn set_velocity(&mut self) {
+        let inverse_duration = if self.duration != 0.0 {
+            self.duration.recip()
+        } else {
+            0.0
+        };
         for i in 0..4 {
-            self.velocity[i] = if self.duration != 0.0 {
-                (self.target[i] - self.start[i]) / self.duration
-            } else {
-                0.0
-            };
+            self.velocity[i] = (self.target[i] - self.start[i]) * inverse_duration;
         }
     }
 
@@ -14127,6 +14128,22 @@ mod tests {
         assert_eq!(state.value[3].to_bits(), 0x3c60_e0e0);
         let alpha = player.active[0].objects[0].cur_color[3];
         assert_eq!(eft_color_bytes([0., 0., 0., alpha])[3], 3);
+    }
+
+    #[test]
+    fn eft_change_color_uses_the_native_reciprocal_for_velocity() {
+        let mut player = color_task_player(true, false, f32::from_bits(0x408d_cd1c), 0.0, 0.0, 0.0);
+        player.active[0].objects[0].cur_color = rgba_u8_to_f32([255, 255, 255, 247]);
+        let effect = Rc::make_mut(&mut player.active[0].effect);
+        let EftTaskKind::ChangeColor { end_rgba, .. } = &mut effect.tasks[0].kind else {
+            unreachable!();
+        };
+        end_rgba[3] = 17;
+
+        player.update(0.0);
+        player.update(f32::from_bits(0x407a_ed2f));
+
+        assert_task_color(&player, [255, 255, 255, 44]);
     }
 
     #[test]
