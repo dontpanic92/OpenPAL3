@@ -9020,6 +9020,22 @@ fn shipped_combined_skill_502_presents_with_dying_partner() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_skill_503_presents_and_heals_all_allies() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        503,
+        4,
+        [101, 0, 0, 107, 102],
+        "z06",
+        441,
+        7.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9074,6 +9090,10 @@ fn verify_shipped_combined_presentation(
     if move_id == 502 {
         assert_eq!((rule.action, rule.target_mode), (4101, 3));
     }
+    if move_id == 503 {
+        assert_eq!((rule.action, rule.target_mode), (4502, 1));
+    }
+    let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
     } else {
@@ -9094,28 +9114,31 @@ fn verify_shipped_combined_presentation(
     enemy10.formation = 6;
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
     let mut dying_partner = None;
-    for (index, &role) in rule
-        .roles
-        .iter()
-        .enumerate()
-        .filter(|(_, role)| **role != 0)
-    {
-        let slot = party.iter().position(|&id| role == id).unwrap();
+    for (slot, &role) in party.iter().enumerate().filter(|(_, role)| **role != 0) {
         let mut actor = player.clone();
         actor.role_id = Some(role);
-        actor.formation = rule.formations[index].into();
-        actor.weapon_subtype = rule.weapons[index];
-        if index != 0 {
-            match rule.conditions[index] {
-                11 => actor.stat_modifiers.active[6] = true,
-                14 => actor.magic_sealed = true,
-                23 => {
-                    actor.vitals.current.hp = actor.vitals.maximum.hp / 10 - 1;
-                    dying_partner = Some(slot);
+        if let Some(index) = rule.roles.iter().position(|&id| role == id) {
+            actor.formation = rule.formations[index].into();
+            actor.weapon_subtype = rule.weapons[index];
+            if index != 0 {
+                match rule.conditions[index] {
+                    11 => actor.stat_modifiers.active[6] = true,
+                    13 => assert!(actor.set_hold_condition(true)),
+                    14 => actor.magic_sealed = true,
+                    23 => {
+                        actor.vitals.current.hp = actor.vitals.maximum.hp / 10 - 1;
+                        dying_partner = Some(slot);
+                    }
+                    26 => actor.poison.active[index] = true,
+                    selector => panic!("unexpected combo {move_id} selector {selector}"),
                 }
-                26 => actor.poison.active[index] = true,
-                selector => panic!("unexpected combo {move_id} selector {selector}"),
             }
+        } else {
+            assert!(heals_allies);
+            actor.formation = 3;
+        }
+        if heals_allies {
+            actor.vitals.current.hp /= 2;
         }
         actors[slot] = Some(actor);
     }
@@ -9228,7 +9251,7 @@ fn verify_shipped_combined_presentation(
                 (501, 2) => SpellTargets::Group(std::array::from_fn(|slot| {
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
-                (502, 3) => SpellTargets::Single(5),
+                (502 | 503, 3) => SpellTargets::Single(5),
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
             };
             host.queue_player_skill_command(source, rule.action, targets)
@@ -9250,7 +9273,18 @@ fn verify_shipped_combined_presentation(
     let resources = |host: &BattlePresentationHost, slot| {
         host.commands.battle().actor(slot).unwrap().vitals.current
     };
-    let before = [resources(&host, 5), resources(&host, 10)];
+    let expected_targets: &[usize] = match rule.target_mode {
+        1 => &[0, 3, 4],
+        2 => &[5],
+        3 => &[5, 10],
+        mode => panic!("unexpected target mode {mode} for {move_id}"),
+    };
+    let snapshot = |host: &BattlePresentationHost| {
+        std::array::from_fn::<_, ACTOR_SLOTS, _>(|slot| {
+            host.commands.battle().actor(slot).map(|a| a.vitals.current)
+        })
+    };
+    let before = snapshot(&host);
     let source_before = resources(&host, source);
     let mut saw_pose = [false; 5];
     let mut saw_group = false;
@@ -9277,10 +9311,7 @@ fn verify_shipped_combined_presentation(
                 impact_at.get_or_insert_with(|| {
                     assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
                     assert_eq!(impact.plan.rule.id, move_id);
-                    assert_eq!(
-                        impact.plan.targets.as_slice(),
-                        if single_enemy { &[5][..] } else { &[5, 10] }
-                    );
+                    assert_eq!(impact.plan.targets.as_slice(), expected_targets);
                     impact.at
                 });
             }
@@ -9306,10 +9337,7 @@ fn verify_shipped_combined_presentation(
                 && slot10.visible() != single_enemy
                 && host.commands.battle().timeline().paused();
             if !single_enemy && impact_at.is_some_and(|at| host.time < at) {
-                assert!(
-                    layout_matches,
-                    "{path}: all-enemy layout changed before impact"
-                );
+                assert!(layout_matches, "{path}: group layout changed before impact");
             }
             saw_layout |= layout_matches;
             #[cfg(not(vita))]
@@ -9322,17 +9350,24 @@ fn verify_shipped_combined_presentation(
             }
         }
         if let Some(at) = impact_at {
-            let current = [resources(&host, 5), resources(&host, 10)];
+            let current = snapshot(&host);
             if host.time < at {
                 assert_eq!(current, before, "{path}: resources changed before impact");
             } else {
                 let expected = settled.get_or_insert_with(|| {
-                    assert!(current[0].hp < before[0].hp, "{path}: no impact on slot 5");
-                    if single_enemy {
-                        assert_eq!(current[1], before[1], "{path}: extra target hit");
-                    } else {
-                        assert!(current[1].hp < before[1].hp, "{path}: no impact on slot 10");
-                        for (after, before) in current.iter().zip(before) {
+                    for slot in 0..ACTOR_SLOTS {
+                        if !expected_targets.contains(&slot) {
+                            assert_eq!(current[slot], before[slot], "{path}: extra target hit");
+                            continue;
+                        }
+                        let before = before[slot].unwrap();
+                        let after = current[slot].unwrap();
+                        if heals_allies {
+                            assert!(after.hp > before.hp, "{path}: slot {slot} not healed");
+                        } else {
+                            assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
+                        }
+                        if !single_enemy {
                             assert_eq!((after.qi, after.mp), (before.qi, before.mp));
                         }
                     }
@@ -9354,7 +9389,11 @@ fn verify_shipped_combined_presentation(
         "{path}: no CPU quad submission from group {effect}"
     );
     for (slot, role) in party.into_iter().enumerate() {
-        assert_eq!(saw_pose[slot], role != 0, "{path}: slot {slot} clip {clip}");
+        assert_eq!(
+            saw_pose[slot],
+            role != 0 && rule.roles.contains(&role),
+            "{path}: slot {slot} clip {clip}"
+        );
     }
     assert!(
         saw_layout,
