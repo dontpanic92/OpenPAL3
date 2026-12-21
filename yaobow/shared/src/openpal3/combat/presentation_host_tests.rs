@@ -9036,6 +9036,22 @@ fn shipped_combined_skill_503_presents_and_heals_all_allies() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_skill_504_presents_with_both_partner_buffs() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        504,
+        0,
+        [101, 104, 106, 0, 0],
+        "z06",
+        442,
+        12.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9093,6 +9109,12 @@ fn verify_shipped_combined_presentation(
     if move_id == 503 {
         assert_eq!((rule.action, rule.target_mode), (4502, 1));
     }
+    if move_id == 504 {
+        assert_eq!(
+            (rule.action, rule.target_mode, rule.formations[0]),
+            (4103, 3, 6)
+        );
+    }
     let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
@@ -9122,6 +9144,10 @@ fn verify_shipped_combined_presentation(
             actor.weapon_subtype = rule.weapons[index];
             if index != 0 {
                 match rule.conditions[index] {
+                    selector @ (5 | 7) => {
+                        let modifier = (selector - 5) as usize;
+                        assert!(actor.stat_modifiers.set(modifier, true, false));
+                    }
                     11 => actor.stat_modifiers.active[6] = true,
                     13 => assert!(actor.set_hold_condition(true)),
                     14 => actor.magic_sealed = true,
@@ -9161,6 +9187,25 @@ fn verify_shipped_combined_presentation(
             battle.unsupported_action_redirect(source, rule.action),
             None
         );
+    }
+    if move_id == 504 {
+        assert_eq!(
+            battle.unsupported_action_redirect(source, rule.action),
+            Some(move_id)
+        );
+        for (slot, modifier) in [(1, 0), (2, 2)] {
+            let partner = battle.actor(slot).unwrap().clone();
+            assert!(partner.stat_modifiers.active[modifier]);
+            let mut unbuffed = partner.clone();
+            unbuffed.stat_modifiers.set(modifier, false, false);
+            battle.set_actor_for_test(slot, Some(unbuffed));
+            assert_eq!(
+                battle.unsupported_action_redirect(source, rule.action),
+                None,
+                "{path}: missing required buff in slot {slot}"
+            );
+            battle.set_actor_for_test(slot, Some(partner));
+        }
     }
     let mut commands = BattleCommands::new(battle);
     commands.set_running(true);
@@ -9251,7 +9296,7 @@ fn verify_shipped_combined_presentation(
                 (501, 2) => SpellTargets::Group(std::array::from_fn(|slot| {
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
-                (502 | 503, 3) => SpellTargets::Single(5),
+                (502..=504, 3) => SpellTargets::Single(5),
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
             };
             host.queue_player_skill_command(source, rule.action, targets)
