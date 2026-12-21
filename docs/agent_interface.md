@@ -840,6 +840,11 @@ offered for purchase by the host.
 Buy keeps sold slots in the selected strategy's stock until a restock.
 If all unsold offers fit, they appear in stock order; otherwise it draws
 from the original slots, retrying sold or already selected slots.
+Leaving HockShop snapshots all four strategy lists, including sold slots,
+and the selected strategy, period, interest, and redemption settings.
+Reloading a save restores that snapshot; older saves without one use the
+existing defaults and generate stock as needed. Offer selection and pending
+carts are not saved.
 Players can stage one unit per offer. Yes on a
 nonempty affordable cart deducts the sum of the discounted row prices,
 adds the items through the standard 99-unit stack merge, and returns to the

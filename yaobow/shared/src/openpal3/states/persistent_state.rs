@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::openpal3::{G_STORY, comdef::IRoleController};
+use crate::openpal3::hockshop_buy::HockShopSnapshot;
 use crate::openpal3::loaders::stats::StatsData;
 use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
 use crate::openpal3::task_journal::TaskJournal;
@@ -250,6 +251,8 @@ pub struct PersistentState {
     money: i32,
     #[serde(default)]
     hockshop_investment: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hockshop_snapshot: Option<HockShopSnapshot>,
     #[serde(default)]
     handbook_records: Vec<u32>,
     #[serde(default)]
@@ -369,6 +372,7 @@ impl PersistentState {
             party: PartyState::default(),
             money: 0,
             hockshop_investment: 0,
+            hockshop_snapshot: None,
             handbook_records: Vec::new(),
             favor: [0; 5],
             favor_extra: 0,
@@ -794,6 +798,21 @@ impl PersistentState {
     }
 
     pub fn hockshop_investment(&self) -> i32 { self.hockshop_investment }
+
+    pub(crate) fn hockshop_snapshot(&self) -> HockShopSnapshot {
+        match self.hockshop_snapshot.as_ref() {
+            Some(snapshot) if snapshot.valid_settings() => snapshot.clone(),
+            Some(_) => {
+                log::warn!("Ignoring HockShop save snapshot with invalid settings");
+                HockShopSnapshot::default()
+            }
+            None => HockShopSnapshot::default(),
+        }
+    }
+
+    pub(crate) fn set_hockshop_snapshot(&mut self, snapshot: HockShopSnapshot) {
+        self.hockshop_snapshot = Some(snapshot);
+    }
 
     pub fn handbook_records(&self) -> &[u32] { &self.handbook_records }
 

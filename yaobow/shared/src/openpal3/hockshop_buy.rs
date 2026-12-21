@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 
 use super::states::persistent_state::PersistentState;
 
@@ -28,7 +29,28 @@ pub(crate) struct Offer {
     pub price: i32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct HockShopSnapshot {
+    pub stock: BuyStock,
+    pub strategy: usize,
+    pub period: usize,
+    pub interest: usize,
+    pub redemption: usize,
+}
+
+impl Default for HockShopSnapshot {
+    fn default() -> Self {
+        Self { stock: BuyStock::default(), strategy: 0, period: 1, interest: 1, redemption: 1 }
+    }
+}
+
+impl HockShopSnapshot {
+    pub(crate) fn valid_settings(&self) -> bool {
+        self.strategy < 4 && [self.period, self.interest, self.redemption].into_iter().all(|index| index < 3)
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct BuyStock(Option<(usize, [Vec<Option<u32>>; 4])>);
 
 impl BuyStock {
@@ -196,6 +218,39 @@ mod tests {
     fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut [Option<u32>], id: u32) {
         draft.apply(Action::Select(id), state, stock).unwrap();
         draft.apply(Action::Add, state, stock).unwrap();
+    }
+
+    #[test]
+    fn hockshop_exit_snapshot_roundtrips_stock_holes_empty_lists_and_settings() {
+        let app = crate::GameType::PAL3.app_name();
+        let mut state = PersistentState::new(app.into());
+        state.set_scene_name("Q10".into(), "Q10".into());
+        let path = std::env::temp_dir().join(format!("openpal3-hockshop-{}.json", std::process::id()));
+        state.save_to_path(&path).unwrap();
+        let legacy = PersistentState::load_from_path(app, &path).unwrap().hockshop_snapshot();
+        assert!(legacy.stock.get(0).is_none());
+        assert_eq!([legacy.strategy, legacy.period, legacy.interest, legacy.redemption], [0, 1, 1, 1]);
+
+        let mut shop = HockShopSnapshot { strategy: 3, period: 1, interest: 2, redemption: 0, ..legacy };
+        shop.stock.ensure_grade(2, |strategy| match strategy {
+            0 => vec![6000, 6001, 6002],
+            1 => vec![],
+            2 => vec![6020, 6021],
+            3 => vec![6030],
+            _ => unreachable!(),
+        });
+        shop.stock.get_mut(0).unwrap()[1] = None;
+        state.set_hockshop_snapshot(shop);
+        state.save_to_path(&path).unwrap();
+        let loaded = PersistentState::load_from_path(app, &path);
+        std::fs::remove_file(&path).unwrap();
+        let mut reopened = loaded.unwrap().hockshop_snapshot();
+        reopened.stock.ensure_grade(2, |_| panic!("restored stock must not be rerolled"));
+        assert_eq!([reopened.strategy, reopened.period, reopened.interest, reopened.redemption], [3, 1, 2, 0]);
+        assert_eq!(reopened.stock.get(0).unwrap(), [Some(6000), None, Some(6002)]);
+        assert_eq!(reopened.stock.get(1).unwrap(), []);
+        assert_eq!(reopened.stock.get(2).unwrap(), [Some(6020), Some(6021)]);
+        assert_eq!(reopened.stock.get(3).unwrap(), [Some(6030)]);
     }
 
     #[test]
