@@ -14164,10 +14164,15 @@ ancestor again. The second write did not reorder the two pending roots,
 and only the first placement's 16 keys changed.
 
 These are injected writes to reconstructed GOB transforms, not writes
-observed during stock Q09Y play. GOB-frame-bound effects still use
-Yaobow's fallback sort: matrix equality cannot recover the external
-ancestor's write history. The fixture does not capture unrelated live
-scene objects, the retail camera, or subsequent one-shot expiry.
+observed during stock Q09Y play. `Q09.csb` contains no direct GOB
+position, movement, scale, reset, or player/NPC attachment calls. In
+contrast, stock `M17.csb::func7003` explicitly sets and moves
+`M17/5`'s `mark01`, but that EFFECT8 instance uses the `H_168` strip,
+not a deferred Clump. Neither result rules out indirect frame writes.
+GOB-frame-bound effects still use Yaobow's fallback sort: matrix equality
+cannot recover the external ancestor's write history. The fixture does
+not capture unrelated live scene objects, the retail camera, or
+subsequent one-shot expiry.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
