@@ -9,8 +9,13 @@ use radiance::{
 };
 use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
-use super::asset_manager::AssetManager;
+use super::{
+    asset_manager::AssetManager,
+    loaders::stats::StatsData,
+    states::{persistent_state::PersistentState, stats::Resource},
+};
 
+const JACKPOT_FAVOR: i32 = 10;
 pub(crate) const ENCAMPMODEL: &str = "SubGame/Encampment/Encamp_scene/Encamp_scene.pol";
 pub(crate) const FLAGS: [&str; 4] = [
     "SubGame/Encampment/EncampFlag/WZ07/WZ07.pol",
@@ -65,7 +70,7 @@ impl RewardLabels {
             if role == 0 || role == 4 {
                 text.push_str(&format!("          {}{}\n", self.roles[role], self.full));
             } else {
-                text.push_str(&format!("            {}{}+10\n", self.roles[role], self.affection));
+                text.push_str(&format!("            {}{}+{JACKPOT_FAVOR}\n", self.roles[role], self.affection));
             }
         }
         text.push_str(&format!("          {}{}{}{}%", self.all, self.recover, self.essence, reward as i32));
@@ -191,6 +196,44 @@ impl Wheel {
         (0..5).find(|&role| self.selected(role))
     }
 
+    pub(crate) fn awaiting_settlement(&self) -> bool {
+        self.completed && self.roles[0] < 0
+    }
+
+    pub(crate) fn settle(
+        &mut self,
+        state: &mut PersistentState,
+        data: &StatsData,
+        draw: &mut impl FnMut() -> i32,
+    ) {
+        if !self.awaiting_settlement() {
+            return;
+        }
+        let party: Vec<_> = state.party().members().collect();
+        if party.is_empty() {
+            return;
+        }
+        self.select_roles(party.iter().fold(0, |mask, role| mask | (1 << role)), draw);
+        let reward = self.reward() as i32;
+        match self.reward_role() {
+            Some(role @ (0 | 4)) => {
+                for resource in [Resource::Hp, Resource::Qi, Resource::Mp] {
+                    state.stats_mut().restore_resource(role, resource, data);
+                }
+            }
+            // PAL3 0x52d326/0x52d38f/0x52d3f0: favor and a separate HP
+            // recovery before the party-wide recovery at 0x52d43a.
+            Some(role @ (1..=3)) => {
+                state.add_favor(role, JACKPOT_FAVOR);
+                state.stats_mut().encampment_reward(role, reward, data);
+            }
+            _ => {}
+        }
+        for role in party {
+            state.stats_mut().encampment_reward(role, reward, data);
+        }
+    }
+
     pub(crate) fn reset(&mut self) { self.progress = 0.; self.running = false; self.completed = false; self.direction = true; self.limit = 5.; self.roles = [-1; 4]; }
 }
 
@@ -216,12 +259,6 @@ impl Encampment {
             IntroPhase::Wheel => {}
         }
     }
-
-    pub(crate) fn select_roles(&mut self, roles: i32, draw: &mut impl FnMut() -> i32) {
-        if self.wheel.roles[0] < 0 && self.wheel.completed { self.wheel.select_roles(roles, draw); }
-    }
-
-    pub(crate) fn selected_roles(&self) -> [i32; 4] { self.wheel.roles }
 
     pub(crate) fn reset(&mut self) { self.wheel.reset(); self.phase = IntroPhase::Remark; self.prompt_age = 0.; }
 }
@@ -409,6 +446,47 @@ mod tests {
         assert_eq!(wheel.roles, [-1; 4]);
         assert_eq!(wheel.limit, 5.);
         assert_eq!(wheel.reward_role(), None);
+    }
+
+    #[test]
+    fn encampment_matching_favor_portraits_award_ten_once_in_addition_to_hp() {
+        let data = super::super::loaders::stats::test_data();
+        for role in 1..=3 {
+            let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+            state.party_mut().set_in_team(role, true);
+            state.add_favor(role, 97);
+            state.stats_mut().fill_all_resources(&data);
+            let max_hp = state.stats().character(role).unwrap().current().hp;
+            state.stats_mut().set_resource(role, Resource::Hp, 0, &data);
+
+            let mut wheel = Wheel { progress: 3., ..Default::default() };
+            wheel.settle(&mut state, &data, &mut || panic!("round has not completed"));
+            assert_eq!(state.favor(role), 97);
+
+            wheel.completed = true;
+            wheel.settle(&mut state, &data, &mut || role);
+            assert_eq!(state.favor(role), 107);
+            assert_eq!(state.favor(0), 0);
+            assert_eq!(state.stats().character(role).unwrap().current().hp, 2 * (30 * max_hp / 100));
+
+            wheel.settle(&mut state, &data, &mut || panic!("round already settled"));
+            assert_eq!(state.favor(role), 107);
+        }
+    }
+
+    #[test]
+    fn encampment_mixed_portraits_and_full_recovery_jackpots_do_not_award_favor() {
+        let data = super::super::loaders::stats::test_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        for role in [1, 4] {
+            state.party_mut().set_in_team(role, true);
+        }
+        for portraits in [[1, 1, 1, 0], [0; 4], [4; 4]] {
+            let mut wheel = Wheel { completed: true, ..Default::default() };
+            let mut draws = portraits.into_iter();
+            wheel.settle(&mut state, &data, &mut || draws.next().unwrap());
+            assert_eq!([state.favor(0), state.favor(1), state.favor(4)], [0; 3]);
+        }
     }
 
     #[test]

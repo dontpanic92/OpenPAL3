@@ -879,8 +879,11 @@ queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
 scene, five native role models and selected flag, freezes adventure, waits until
 Escape, and restores the previous scene. The native wheel/gameplay UI remains
 partly implemented: shipped Remark/TurnTable/Pointer and role-head artwork now
-render, with rotated pointer visuals and present-party role sampling. The native
-role-dependent resource rewards are wired. Native UI setup `0x52beb0` gives
+render, with rotated pointer visuals and present-party role sampling. Four
+matching portraits (`0x52d200`) give Jingtian or Changqing full HP/Qi/MP, or
+give Xuejian, Long Kui, or Zixuan +10 persistent affection and an extra HP
+recovery before the party-wide recovery (`0x52d230..0x52d492`). Mixed portraits
+give only the party recovery. Native UI setup `0x52beb0` gives
 Remark `[125,172,675,428]`, TurnTable `[200,160,618,578]`, Pointer
 `[383,272,431,464]` (pivot `407,368`), and four 78×78 role heads at
 `[370,160]`, `[202,336]`, `[370,496]`, `[538,336]`. The native reward
@@ -892,6 +895,9 @@ confirmation prompt is `[250,200,550,328]` (`0x2d38`), with native
 Clicking Remark opens it; after the native 600 ms guard, mouse-left, Enter,
 Space, Tab or Escape dismisses it and starts the wheel. Rust now uses the
 shipped prompt artwork and text (text rect `[256,228,544,290]`).
+The native Remark (`0x80ac07`), wheel (`0x80ac01`), and result dialog have
+separate control paths (`0x52ca10`, `0x52c6fd`); the host input shortcuts and
+result interaction are not an exact reproduction of those paths.
 `Specify_Compos` calls `0x47e030` with its operand, queues the UI wait object
 at `0xdc0de8+0x48`, and on selection sets a skill bit and displays the localized
 `AddSkill` notice with the role and item names. The Rust PAL3 handlers now

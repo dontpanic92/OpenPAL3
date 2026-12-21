@@ -944,29 +944,13 @@ impl AdventureDirectorProps {
                 && (self.encampment.as_ref().unwrap().phase() != IntroPhase::Remark
                     || self.encampment.as_ref().unwrap().remark_hit(self.ui.ui().io().mouse_pos)));
         if click { self.encampment.as_mut().unwrap().click_wheel(); }
-        self.encampment.as_mut().unwrap().wheel().update(dt);
-        if self.encampment.as_mut().unwrap().wheel().completed && self.encampment.as_ref().unwrap().selected_roles()[0] < 0 {
-            let roles = self.sce_vm.global_state().persistent_state().party().members()
-                .fold(0, |mask, role| mask | (1 << role));
-            let mut random = rand::thread_rng();
+        let wheel = self.encampment.as_mut().unwrap().wheel();
+        wheel.update(dt);
+        if wheel.awaiting_settlement() {
             use rand::Rng;
-            self.encampment.as_mut().unwrap().select_roles(roles, &mut || random.gen_range(0..5));
-            let reward_role = self.encampment.as_mut().unwrap().wheel().reward_role();
-            let reward = self.encampment.as_mut().unwrap().wheel().reward();
-            if let Some(role) = reward_role {
-                let mut state = self.sce_vm.global_state_mut().persistent_state_mut();
-                if role == 0 || role == 4 {
-                    for resource in [crate::openpal3::states::stats::Resource::Hp, crate::openpal3::states::stats::Resource::Qi, crate::openpal3::states::stats::Resource::Mp] {
-                        state.stats_mut().restore_resource(role, resource, &assets.stats_data());
-                    }
-                } else {
-                    state.stats_mut().encampment_reward(role, reward as i32, &assets.stats_data());
-                }
-            }
+            let mut random = rand::thread_rng();
             let mut state = self.sce_vm.global_state_mut().persistent_state_mut();
-            for present in state.party().members().collect::<Vec<_>>() {
-                state.stats_mut().encampment_reward(present, reward as i32, &assets.stats_data());
-            }
+            wheel.settle(&mut state, &assets.stats_data(), &mut || random.gen_range(0..5));
         }
         true
     }
