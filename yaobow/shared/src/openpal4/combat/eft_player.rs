@@ -6784,9 +6784,9 @@ impl EftSequencePlayback {
     }
 
     fn advance(&mut self, dt: f32, period: f32) {
-        // Native stores the rounded sum, but compares the unrounded sum.
-        let elapsed = f64::from(self.elapsed) + f64::from(dt);
-        if elapsed >= f64::from(period) {
+        // RenderWare startup sets x87 precision to 24 bits before this add.
+        let elapsed = self.elapsed + dt;
+        if elapsed >= period {
             let bottom_row = self.grid.1.wrapping_sub(1);
             let (mut col, mut row) = self.cell.unwrap_or((0, bottom_row));
             col = col.wrapping_add(1);
@@ -6800,7 +6800,7 @@ impl EftSequencePlayback {
             self.cell = Some((col, row));
             self.elapsed = 0.0;
         } else {
-            self.elapsed = elapsed as f32;
+            self.elapsed = elapsed;
         }
     }
 
@@ -17238,7 +17238,7 @@ mod tests {
         for (visible, dt, expected) in [
             (false, 0.5, None),
             (true, 0.0625, Some(first)),
-            (true, below_half_period, Some(first)),
+            (true, below_half_period, Some(second)),
             (true, 0.0, Some(second)),
             (true, 0.5, Some(third)),
             (true, 0.0625, Some(third)),
@@ -17303,6 +17303,18 @@ mod tests {
         player.active[0].objects[0].visible = true;
         player.update(native_period);
         assert_eq!(player.active[0].objects[0].sequence.uv_rect()[0], 0.5);
+    }
+
+    #[test]
+    fn eft_atlas_compares_the_renderware_precision_clock_sum() {
+        let period = 0.1_f32;
+        let initial_elapsed = f32::from_bits(0x3c4c_cccd);
+        for (dt, expected_u) in [(0x3db3_3332, 0.0), (0x3db3_3333, 0.25)] {
+            let mut playback = EftSequencePlayback::from_atlas((256, 256), [64.0, 64.0]);
+            playback.advance(initial_elapsed, period);
+            playback.advance(f32::from_bits(dt), period);
+            assert_eq!(playback.uv_rect()[0], expected_u);
+        }
     }
 
     #[test]
@@ -17507,6 +17519,17 @@ mod tests {
         player.update(0.0);
         assert_eq!(player.active[0].objects[0].sequence.uv_rect(), first);
         player.update(0.0625);
+        let vertices = draw.0.borrow();
+        let tl = vertices.tex_coord(0).unwrap();
+        let br = vertices.tex_coord(3).unwrap();
+        assert_eq!([tl.x, tl.y, br.x, br.y], second);
+        drop(vertices);
+
+        restart_instance(&mut player.active[0]);
+        player.active[0].objects[0].visible = true;
+        player.update(f32::from_bits(0x3c4c_cccd));
+        assert_eq!(player.active[0].objects[0].sequence.uv_rect(), first);
+        player.update(f32::from_bits(0x3db3_3333));
         let vertices = draw.0.borrow();
         let tl = vertices.tex_coord(0).unwrap();
         let br = vertices.tex_coord(3).unwrap();

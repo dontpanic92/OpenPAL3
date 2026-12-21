@@ -13880,10 +13880,15 @@ first rounded to float. Combat retains the integer through period
 calculation; a regression checks one cell advance at the native
 boundary and no advance one float below it.
 
-The object's update (`0x00615490`) only advances enabled playback. It
-stores the rounded elapsed sum but compares the unrounded sum against
-the stored frame period. At or above the period it advances exactly
-one cell and clears the accumulator, discarding any excess time. Columns
+The object's update (`0x00615490`) only advances enabled playback. Like
+the straight Strip update (`0x00618c80`), it stores and compares the
+same elapsed sum in the 24-bit precision mode set by RenderWare startup
+(`0x00841404`). Emulation in both builds advanced at the stock 10 FPS
+period from elapsed bits `0x3c4ccccd` with delta bits `0x3db33333`,
+but not one float below that delta. Leaving the original in the CRT's
+53-bit mode delayed the middle case by one update. At or above the
+period it advances exactly one cell and clears the accumulator,
+discarding any excess time. Columns
 increase; on wrap, the row decreases and wraps back to the bottom.
 Reset (`0x00615360`) restores the initial cell, UVs, and elapsed time.
 An emulated 100x80 atlas with 40x30 cells verified partial ticks, a
