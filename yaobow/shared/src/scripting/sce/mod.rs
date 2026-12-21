@@ -1214,7 +1214,7 @@ impl SceState {
                     &mut self.global_state.persistent_state_mut(),
                 );
                 let mut map = world_map::WorldMapState::new(sce, game);
-                map.set_spirit_origin(self.global_state.persistent_state().scene_name().as_deref());
+                map.set_pal3_scene(self.global_state.persistent_state().scene_name().as_deref());
                 if let Some(uploader) = &self.world_map_uploader {
                     map.set_uploader(uploader.clone());
                 }
@@ -1264,6 +1264,9 @@ impl SceState {
             let option = |id| state.big_map_option(id);
             map.prepare_artwork(&self.asset_mgr);
             let choice = map.advance(self.ui.ui(), &self.asset_mgr, option);
+            if choice.is_none() {
+                map.advance_scroll(self.ui.ui(), delta);
+            }
             let arrival = match choice {
                 None | Some(WorldMapChoice::ConfirmationAnswered) => {
                     map.advance_spirit(delta, &option)

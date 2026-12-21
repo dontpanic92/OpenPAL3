@@ -4,7 +4,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal3::scene_names::SceneNames;
 use imgui::Ui;
-use radiance::radiance::UiManager;
+use radiance::{comdef::IUiHost, radiance::UiManager};
 use radiance_scripting::{
     UiManagerImmediateExt, comdef::services::ISprite, services::sprite::SpriteUploader,
 };
@@ -308,15 +308,111 @@ fn elements(game: GameType) -> &'static [Element] {
 
 fn artwork_rect(viewport: [f32; 2], artwork: [f32; 2]) -> Option<[f32; 4]> {
     let [w, h] = viewport;
+    fit_artwork([if w >= 760. { w - 360. } else { w }, h], artwork)
+}
+
+fn fit_artwork([w, h]: [f32; 2], artwork: [f32; 2]) -> Option<[f32; 4]> {
     let [aw, ah] = artwork;
     if w <= 0. || h <= 0. || aw <= 0. || ah <= 0. {
         return None;
     }
-    let area = if w >= 760. { w - 360. } else { w };
-    let scale = (area / aw).min(h / ah);
+    let scale = (w / aw).min(h / ah);
     let width = aw * scale;
     let height = ah * scale;
-    Some([(area - width) * 0.5, (h - height) * 0.5, width, height])
+    Some([(w - width) * 0.5, (h - height) * 0.5, width, height])
+}
+
+const PAL3_MAP_SIZE: [f32; 2] = [1536., 1024.];
+const PAL3_VIEW_SIZE: [f32; 2] = [800., 600.];
+
+#[derive(Clone, Copy)]
+struct MapView {
+    screen: [f32; 4],
+    origin: [f32; 2],
+    size: [f32; 2],
+}
+
+impl MapView {
+    fn view_point(self, point: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, y, w, h] = self.screen;
+        if !(point[0] >= x && point[0] < x + w && point[1] >= y && point[1] < y + h) {
+            return None;
+        }
+        Some([
+            (point[0] - x) * self.size[0] / w,
+            (point[1] - y) * self.size[1] / h,
+        ])
+    }
+
+    fn map_point(self, point: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, y] = self.view_point(point)?;
+        Some([x + self.origin[0], y + self.origin[1]])
+    }
+
+    fn edge_direction(self, point: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, y] = self.view_point(point)?;
+        // Keep the one-native-pixel edge reachable when the host scales the crop down.
+        let edge_x = (self.size[0] / self.screen[2]).max(1.);
+        let edge_y = (self.size[1] / self.screen[3]).max(1.);
+        let third = |p, split| {
+            if p < split {
+                -1.
+            } else if p >= 2. * split {
+                1.
+            } else {
+                0.
+            }
+        };
+        if y >= self.size[1] - edge_y {
+            Some([third(x, 266.), 1.])
+        } else if y < edge_y {
+            Some([third(x, 266.), -1.])
+        } else if x >= self.size[0] - edge_x {
+            Some([1., third(y, 200.)])
+        } else if x < edge_x {
+            Some([-1., third(y, 200.)])
+        } else {
+            None
+        }
+    }
+
+    fn clip_sprite(self, bounds: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
+        let [x, y, w, h] = bounds;
+        let [left, top] = self.origin;
+        let x0 = x.max(left);
+        let y0 = y.max(top);
+        let x1 = (x + w).min(left + self.size[0]);
+        let y1 = (y + h).min(top + self.size[1]);
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let [sx, sy, sw, sh] = self.screen;
+        let screen_x = |x| sx + (x - left) * sw / self.size[0];
+        let screen_y = |y| sy + (y - top) * sh / self.size[1];
+        Some((
+            [screen_x(x0), screen_y(y0), screen_x(x1), screen_y(y1)],
+            [(x0 - x) / w, (y0 - y) / h, (x1 - x) / w, (y1 - y) / h],
+        ))
+    }
+
+    fn draw(self, host: &ComRc<IUiHost>, sprite: &ComRc<ISprite>, bounds: [f32; 4], dpi: f32) {
+        let Some(([x0, y0, x1, y1], [u0, v0, u1, v1])) = self.clip_sprite(bounds) else {
+            return;
+        };
+        let u = |p| sprite.u0() + p * (sprite.u1() - sprite.u0());
+        let v = |p| sprite.v0() + p * (sprite.v1() - sprite.v0());
+        host.image_rect(
+            sprite.com_id(),
+            x0 / dpi,
+            y0 / dpi,
+            x1 / dpi,
+            y1 / dpi,
+            u(u0),
+            v(v0),
+            u(u1),
+            v(v1),
+        );
+    }
 }
 
 fn hit_element(
@@ -333,6 +429,10 @@ fn hit_element(
     }
     let px = (point[0] - x) * canvas[0] / w;
     let py = (point[1] - y) * canvas[1] / h;
+    hit_map_point(game, [px, py], visible)
+}
+
+fn hit_map_point(game: GameType, [px, py]: [f32; 2], visible: impl Fn(i32) -> bool) -> Option<i32> {
     elements(game)
         .iter()
         .enumerate()
@@ -555,6 +655,7 @@ pub(super) struct WorldMapState {
     spirit_animation: SpiritAnimation,
     spirit_travel: Option<SpiritTravel>,
     spirit_frames: [[Option<ComRc<ISprite>>; 2]; 4],
+    scroll: [f32; 2],
     uploader: Option<SpriteUploader>,
     artwork: Option<ComRc<ISprite>>,
     element_sprites: Vec<(i32, ComRc<ISprite>)>,
@@ -597,6 +698,7 @@ impl WorldMapState {
             spirit_animation: SpiritAnimation::default(),
             spirit_travel: None,
             spirit_frames: Default::default(),
+            scroll: [0.; 2],
             uploader: None,
             artwork: None,
             element_sprites: Vec::new(),
@@ -613,13 +715,59 @@ impl WorldMapState {
         self.checked = false;
     }
 
-    pub(super) fn set_spirit_origin(&mut self, scene: Option<&str>) {
+    pub(super) fn set_pal3_scene(&mut self, scene: Option<&str>) {
         if self.game == GameType::PAL3
+            && let Some(scene) = scene
             && let Some(id) = PAL3_MARKER_SCENES
                 .iter()
-                .position(|key| scene.is_some_and(|scene| key.eq_ignore_ascii_case(scene)))
+                .position(|key| key.eq_ignore_ascii_case(scene))
         {
             self.spirit_rest_position = pal3_marker_center(id);
+            let [x, y, w, h] = PAL3_ELEMENTS[id].rect;
+            self.scroll = [
+                (x + w) as f32 - PAL3_VIEW_SIZE[0],
+                (y + h) as f32 - PAL3_VIEW_SIZE[1],
+            ]
+            .map(|p| p.max(0.));
+        }
+    }
+
+    fn pal3_view(&self, [w, h]: [f32; 2]) -> Option<MapView> {
+        Some(MapView {
+            screen: fit_artwork([if w >= 760. { w - 370. } else { w }, h], PAL3_VIEW_SIZE)?,
+            origin: self.scroll.map(f32::trunc),
+            size: PAL3_VIEW_SIZE,
+        })
+    }
+
+    pub(super) fn advance_scroll(&mut self, ui: &Ui, delta: f32) {
+        if self.artwork.is_none() {
+            return;
+        }
+        self.scroll_at(ui.io().display_size, ui.io().mouse_pos, delta);
+    }
+
+    fn scroll_at(&mut self, viewport: [f32; 2], mouse: [f32; 2], delta: f32) {
+        if self.game != GameType::PAL3
+            || self.marker_dialog.is_some()
+            || self.spirit_travel.is_some()
+            || !delta.is_finite()
+            || delta <= 0.
+        {
+            return;
+        }
+        let Some(direction) = self
+            .pal3_view(viewport)
+            .and_then(|view| view.edge_direction(mouse))
+        else {
+            return;
+        };
+        // Retail rejects a step that reaches or crosses a bound, but can keep the other axis.
+        for axis in 0..2 {
+            let next = self.scroll[axis] + direction[axis] * (240. * delta);
+            if next > 0. && next < PAL3_MAP_SIZE[axis] - PAL3_VIEW_SIZE[axis] {
+                self.scroll[axis] = next;
+            }
         }
     }
 
@@ -682,24 +830,28 @@ impl WorldMapState {
     pub(super) fn render_artwork(&self, ui: &UiManager, option: &impl Fn(i32) -> Option<i32>) {
         let Some(sprite) = &self.artwork else { return };
         ui.with_ui_host(|host| {
-            let (w, h) = (host.display_size_x() as f32, host.display_size_y() as f32);
-            let Some([x, y, width, height]) =
-                artwork_rect([w, h], [sprite.width() as f32, sprite.height() as f32])
-            else {
-                return;
-            };
-            host.image_rect(
-                sprite.com_id(),
-                x,
-                y,
-                x + width,
-                y + height,
-                sprite.u0(),
-                sprite.v0(),
-                sprite.u1(),
-                sprite.v1(),
-            );
             let canvas = [sprite.width() as f32, sprite.height() as f32];
+            let (view, dpi) = if self.game == GameType::PAL3 {
+                let Some(view) = self.pal3_view(ui.ui().io().display_size) else {
+                    return;
+                };
+                let dpi = ui.dpi_scale();
+                (view, if dpi > 0. { dpi } else { 1. })
+            } else {
+                let viewport = [host.display_size_x() as f32, host.display_size_y() as f32];
+                let Some(screen) = artwork_rect(viewport, canvas) else {
+                    return;
+                };
+                (
+                    MapView {
+                        screen,
+                        origin: [0.; 2],
+                        size: canvas,
+                    },
+                    1.,
+                )
+            };
+            view.draw(host, sprite, [0., 0., canvas[0], canvas[1]], dpi);
             for (id, sprite) in &self.element_sprites {
                 if !marker_visible(option(*id)) {
                     continue;
@@ -707,37 +859,14 @@ impl WorldMapState {
                 let Some(element) = elements(self.game).get(*id as usize) else {
                     continue;
                 };
-                let [ex, ey, ew, eh] = element.rect;
-                host.image_rect(
-                    sprite.com_id(),
-                    x + ex as f32 * width / canvas[0],
-                    y + ey as f32 * height / canvas[1],
-                    x + (ex + ew) as f32 * width / canvas[0],
-                    y + (ey + eh) as f32 * height / canvas[1],
-                    sprite.u0(),
-                    sprite.v0(),
-                    sprite.u1(),
-                    sprite.v1(),
-                );
+                view.draw(host, sprite, element.rect.map(|p| p as f32), dpi);
             }
             if self.game == GameType::PAL3
                 && let Some(sprite) = &self.spirit_frames[self.spirit_animation.direction]
                     [self.spirit_animation.frame]
             {
                 let [px, py] = self.spirit_pixels().map(|p| p as f32);
-                let sx = width / canvas[0];
-                let sy = height / canvas[1];
-                host.image_rect(
-                    sprite.com_id(),
-                    x + px * sx,
-                    y + py * sy,
-                    x + (px + 64.) * sx,
-                    y + (py + 64.) * sy,
-                    sprite.u0(),
-                    sprite.v0(),
-                    sprite.u1(),
-                    sprite.v1(),
-                );
+                view.draw(host, sprite, [px, py, 64., 64.], dpi);
             }
         });
     }
@@ -889,17 +1018,19 @@ impl WorldMapState {
             && self.spirit_travel.is_none()
             && ui.is_mouse_clicked(imgui::MouseButton::Left)
             && let Some(sprite) = &self.artwork
-            && let Some(rect) = artwork_rect(size, [sprite.width() as f32, sprite.height() as f32])
         {
             let mouse = ui.io().mouse_pos;
+            let visible = |id| marker_visible(option(id));
+            let hit = if self.game == GameType::PAL3 {
+                self.pal3_view(size)
+                    .and_then(|view| hit_map_point(self.game, view.map_point(mouse)?, visible))
+            } else {
+                let canvas = [sprite.width() as f32, sprite.height() as f32];
+                artwork_rect(size, canvas)
+                    .and_then(|rect| hit_element(self.game, rect, canvas, mouse, visible))
+            };
             if !(mouse[0] >= x && mouse[0] < x + 360. && mouse[1] >= y && mouse[1] < y + 420.)
-                && let Some(id) = hit_element(
-                    self.game,
-                    rect,
-                    [sprite.width() as f32, sprite.height() as f32],
-                    mouse,
-                    |id| marker_visible(option(id)),
-                )
+                && let Some(id) = hit
             {
                 let access = option(id);
                 if self.game == GameType::PAL3 {
@@ -975,7 +1106,7 @@ fn load_image(vfs: &mini_fs::MiniFs, path: &str) -> anyhow::Result<image::RgbaIm
 fn load_artwork(vfs: &mini_fs::MiniFs, game: GameType) -> Option<image::RgbaImage> {
     let result = match game {
         GameType::PAL3 => (|| -> anyhow::Result<image::RgbaImage> {
-            let mut image = image::RgbaImage::new(1536, 1024);
+            let mut image = image::RgbaImage::new(PAL3_MAP_SIZE[0] as u32, PAL3_MAP_SIZE[1] as u32);
             for index in 0..24 {
                 let path = format!("/basedata/basedata/ui/bigmap/map/bigmap{index}.tga");
                 let tile = load_image(vfs, &path)?;
@@ -1081,7 +1212,7 @@ mod tests {
         assert!(map.spirit_travel.is_none());
 
         for arrival_option in [Some(1), Some(2)] {
-            map.set_spirit_origin(Some("m01"));
+            map.set_pal3_scene(Some("m01"));
             map.marker_dialog = Some(dialog());
             assert_eq!(
                 map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
@@ -1120,10 +1251,86 @@ mod tests {
     }
 
     #[test]
+    fn pal3_world_map_edge_scroll_matches_retail_bands_speed_and_bounds() {
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
+        let viewport = [1170., 600.];
+        for (mouse, start, delta, expected) in [
+            ([1., 300.], [300., 200.], 0.1, [300., 200.]),
+            ([798., 300.], [300., 200.], 0.1, [300., 200.]),
+            ([800., 300.], [300., 200.], 0.1, [300., 200.]), // Outside host crop.
+            ([799., 300.], [300., 200.], 0.05, [312., 200.]),
+            ([0., 199.], [300., 200.], 0.1, [276., 176.]),
+            ([0., 200.], [300., 200.], 0.1, [276., 200.]),
+            ([0., 400.], [300., 200.], 0.1, [276., 224.]),
+            ([265., 0.], [300., 200.], 0.1, [276., 176.]),
+            ([266., 0.], [300., 200.], 0.1, [300., 176.]),
+            ([531., 0.], [300., 200.], 0.1, [300., 176.]),
+            ([532., 0.], [300., 200.], 0.1, [324., 176.]),
+            ([799., 599.], [300., 200.], 0.1, [324., 224.]),
+            ([0., 300.], [24., 200.], 0.1, [24., 200.]),
+            ([799., 300.], [712., 200.], 0.1, [712., 200.]),
+            ([799., 599.], [720., 200.], 0.1, [720., 224.]),
+            ([799., 0.], [300., 24.], 0.1, [324., 24.]),
+            ([400., 599.], [300., 400.], 0.1, [300., 400.]),
+        ] {
+            map.scroll = start;
+            map.scroll_at(viewport, mouse, delta);
+            assert_eq!(map.scroll, expected, "mouse={mouse:?}, offset={start:?}");
+        }
+
+        map.scroll = [300., 200.];
+        map.scroll_at([770., 300.], [399., 150.], 0.1);
+        assert_eq!(
+            map.scroll,
+            [324., 200.],
+            "scaled-down edge remains reachable"
+        );
+    }
+
+    #[test]
+    fn pal3_world_map_crop_shares_coordinates_and_locks_scroll_during_modal_and_flight() {
+        let viewport = [1170., 600.];
+        let mouse = [799., 300.];
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
+        map.set_pal3_scene(Some("q16"));
+        assert_eq!(map.scroll, [558., 79.]);
+        let view = map.pal3_view(viewport).unwrap();
+        let point = view.map_point([736., 544.]).unwrap();
+        assert_eq!(point, [1294., 623.]);
+        assert_eq!(hit_map_point(GameType::PAL3, point, |_| true), Some(1));
+        assert_eq!(
+            view.clip_sprite([1342., 663., 64., 64.]),
+            Some(([784., 584., 800., 600.], [0., 0., 0.25, 0.25]))
+        );
+        assert_eq!(view.clip_sprite([0., 0., 64., 64.]), None);
+        map.scroll_at(viewport, mouse, 0.1);
+        assert_eq!(map.scroll, [582., 79.]);
+        assert_eq!(map.spirit_pixels(), [1294, 623]);
+
+        map.marker_dialog = Some(MarkerDialog {
+            prompt: MarkerPrompt::Confirm(2),
+            text: String::new(),
+            opened_at: 0.,
+        });
+        map.scroll_at(viewport, mouse, 0.1);
+        assert_eq!(map.scroll, [582., 79.]);
+        map.answer_marker(MarkerAnswer::Yes, 0.7, &|_| Some(2));
+        map.scroll_at(viewport, mouse, 0.1);
+        assert_eq!(map.scroll, [582., 79.]);
+        assert!(map.spirit_travel.is_some());
+        assert_eq!(map.advance_spirit(0.125, &|_| Some(2)), None);
+        assert_eq!(map.spirit_pixels(), [1279, 632]);
+
+        let mut pal3a = WorldMapState::new(file(), GameType::PAL3A);
+        pal3a.scroll_at(viewport, mouse, 0.1);
+        assert_eq!(pal3a.scroll, [0.; 2]);
+    }
+
+    #[test]
     fn pal3_world_map_idle_spirit_keeps_animating_behind_marker_dialogs() {
         let mut map = WorldMapState::new(file(), GameType::PAL3);
         assert_eq!(map.spirit_pixels(), [0, 0]);
-        map.set_spirit_origin(Some("q07"));
+        map.set_pal3_scene(Some("q07"));
         assert_eq!(map.spirit_pixels(), [180, 509]);
         assert_eq!(SPIRIT_DIRECTIONS[map.spirit_animation.direction], "lu");
         let enabled = |_| Some(2);
@@ -1159,7 +1366,7 @@ mod tests {
             text: String::new(),
             opened_at: 0.,
         };
-        map.set_spirit_origin(Some("Q07"));
+        map.set_pal3_scene(Some("Q07"));
         map.advance_spirit(0.21, &option);
         map.advance_spirit(0.1, &option);
         map.marker_dialog = Some(dialog());

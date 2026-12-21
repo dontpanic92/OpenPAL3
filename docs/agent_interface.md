@@ -737,8 +737,11 @@ In PAL3A, opening the map in Shengzhou (`Q05/Q05`) at `g_story == 60100`
 rewrites the saved options. Only routes 102, 104, 105, 107 and 108 allow
 travel; the Inner Shushan marker is visible but cannot be selected.
 The list uses native procedure labels and a host UI over the shipped artwork:
-PAL3 stitches its 6×4 native 256-pixel tiles; PAL3A uses `dadituditu-d.tga`
-with `dadituditu-x.tga` as fallback. Native clickable artwork coordinates are
+PAL3 stitches its 6×4 native 256-pixel tiles and shows the retail 800×600 crop
+beside the list. Hover an outer edge of the artwork to scroll; its outer thirds
+scroll diagonally when both axes can move. Scrolling pauses during marker dialogs
+and Spirit flight. PAL3A uses `dadituditu-d.tga` with `dadituditu-x.tga` as fallback.
+Native clickable artwork coordinates are
 now wired from each title's native element rectangles. PAL3 artwork clicks ask
 `要去“<地点>”吗？` for a travelable marker and show `不能去“<地点>”` for a view-only
 marker. The dialogs ignore input through 600 ms. Yes or Enter starts travel;
