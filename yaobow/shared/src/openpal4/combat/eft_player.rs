@@ -5331,7 +5331,10 @@ fn update_instance_tasks(
                     } else {
                         obj_rt.cur_pos = position;
                         obj_rt.clump_retained_scale = None;
-                        mark_clump_frame(procedural_model);
+                        if matches!(kind, EftObjectKind::Clump(_)) {
+                            obj_rt.clump_frame_written = true;
+                        }
+                        mark_clump_frame(procedural_model.or(obj_rt.entity.as_ref()));
                     }
                 }
             }
@@ -16708,6 +16711,9 @@ mod tests {
         let (index, object) = original.objects.iter().enumerate().find(|(_, object)| {
             matches!(&object.kind, EftObjectKind::Clump(clump) if clump.file_name.eq_ignore_ascii_case(r"HY\hd\hd"))
         }).unwrap();
+        let EftObjectKind::Clump(clump) = &object.kind else {
+            unreachable!();
+        };
         let show = original
             .tasks
             .iter()
@@ -16872,6 +16878,26 @@ mod tests {
                     object_index: 1,
                     ..show.clone()
                 },
+                EftTask {
+                    object_index: 1,
+                    wait_mode: 2,
+                    wait_time: 1.5,
+                    expect_time: 1.,
+                    kind: EftTaskKind::Track {
+                        points: vec![
+                            clump.position,
+                            [clump.position[0] + 1., clump.position[1], clump.position[2]],
+                        ],
+                        track_time: 1.,
+                        looping: false,
+                        result_relative: false,
+                        track_type: 1,
+                        autoface: false,
+                        sampled: false,
+                        sampled_points: None,
+                        min_time: 0.,
+                    },
+                },
             ],
             ..Default::default()
         });
@@ -16913,6 +16939,13 @@ mod tests {
         assert_eq!(*a.transform().borrow().matrix().floats(), frame);
         assert_eq!(first_atomic(&a), Some((8, 1, 16)));
         assert_eq!(first_atomic(&b), Some((8, 0, 16)));
+
+        let tracked_frame = *b.transform().borrow().matrix().floats();
+        player.update(0.25);
+        core.sync_deferred_frames();
+        assert_eq!(*b.transform().borrow().matrix().floats(), tracked_frame);
+        assert_eq!(first_atomic(&a), Some((9, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((9, 0, 16)));
 
         let retired = player.active.pop().unwrap();
         player.release_instance(retired);

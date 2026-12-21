@@ -9991,6 +9991,17 @@ loaded and active, for both private and inherited cameras. Direct
 execution in both originals confirmed that rejection preserves the
 previous translation. The Track clock still advances; a camera that
 starts mid-track receives the current position, not a restarted path.
+
+The Clump Track translation adapter (`0x0060a6d0`) calls the model's
+absolute Position setter (`0x00665800`). Executing two identical
+translations in both originals left the matrix unchanged but queued
+and then dispatched the atomic on each camera drain. Yaobow marks
+the shared Clump root at Track publication so that comparison
+against the already published matrix cannot suppress a native write.
+The regression uses two shipped `hd` Clumps and a synthetic Track:
+none of the 499 scanned effect definitions binds Track to a non-dummy
+Clump.
+
 Sampled Camera Autoface passes the next modeled point directly as a
 direction, without subtracting the eye. After translation, the facing
 adapter builds a normalized basis around world Y and publishes absolute
