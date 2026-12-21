@@ -6648,14 +6648,29 @@ Native evidence from the original executable:
   In the frame dispatcher, `0x00426900` can consume the update at
   `0x00424432`, before yaw and either peek-cancellation path. The special
   route `0x00424ab0` checks an existing owner at `+0x2dc`, then calls the
-  cursor-based interaction query `0x00425020`, then tries the `+0x294`
-  controller's virtual at `0x00424b08`. A successful `+0x294` start resets
-  the two ordinary controllers and takes `+0x2dc` ownership. Only a
-  zero result from the special route reaches the ordinary movement
-  virtual. This identifies the retail ordering, not a port-equivalent
-  result: the complete jump/interaction eligibility-to-ownership mapping
-  and the port equivalent of the pre-movement result producer are still
-  missing. A primary-button hold alone cannot substitute for either.
+  cursor-based interaction query `0x00425020`, then tries the climb
+  controller at `+0x294` (`0x00421d30`, via vtable `0x008435a4`).
+  Only after those paths decline does it call the leap controller's
+  gate `0x00422f70` and, on zero, its update `0x004223f0` at `+0x8c`
+  (vtable `0x008435f4`). A successful climb resets leap and movement;
+  a successful leap resets climb and movement. Both publish their own
+  controller pointer to `+0x2dc`.
+  An isolated execution with the real vtables and leap gate verified
+  the order for an existing owner, a cursor query that consumes the
+  update, successful climb, disabled leap, successful leap, and a
+  failed leap attempt. Stateful controller callbacks were substituted
+  to control those outcomes. The real cancellation tail clears the
+  peek fields before updating a special owner; if that update returns
+  zero it clears the owner, but still does not run ordinary movement
+  that frame (`0x00424594`–`0x004245b1`). Both retaining and releasing
+  the owner clear the outer movement result at `+0x10`.
+  Only a zero result from the initial special dispatcher reaches the
+  ordinary movement virtual. This identifies retail ordering, not a
+  port-equivalent result: the port polls scene interaction separately
+  in the director, its leap step is local to the party update, and it
+  has neither the same cursor interaction claims nor the native
+  pre-movement result. An active leap, held button, or script lock
+  cannot substitute for that combined frame decision.
   An isolated retail branch replay with an injected arena getter verified
   that null and `TYPE=1` skip both the ordinary peek and the keyboard-yaw
   helper (`0x00424497`–`0x004244c5`); types 0 and 2 reach both.
