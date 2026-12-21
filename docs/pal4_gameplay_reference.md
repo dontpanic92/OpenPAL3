@@ -14241,13 +14241,18 @@ fixture ran each rebuild twice with unchanged local S/R/T; each write
 queued the ancestor and the next drain dispatched its sibling atomic.
 Yaobow records these procedural writes at their task sites. A focused
 fixture uses the stock Cylinder's authored scale to resync two Clumps
-without changing their matrices. This does not yet account for particle
-or lifecycle writes, so the stock nested group still uses fallback.
+without changing their matrices.
 
 Both originals' enabled particle emitter rebuild (`0x006466c0`) also
-invalidated the dirty root of the supplied emitter frame. This probe
-provided the frame link expressly; it does not establish when the stock
-particle wrapper is attached or which `H_TM06.2` callbacks publish it.
+invalidated the dirty root of the supplied emitter frame. The actual
+frame getter (`0x00611c40`) returns this same frame to the group
+attachment path (`0x00628e61` / `0x006296e7`). The fixture exercised the
+original Position, Rotate and Scale adapters with unchanged channels;
+each caused a sibling atomic sync at drain. Yaobow now records those
+emitter task writes, and the shared-root regression covers an isolated
+Scale write using a particle binding from `H_TM06.2`. This is not a
+stock playback trace: its particle bindings use Show, Decress and Hide
+rather than S/R/T tasks, and lifecycle and placement writes remain open.
 The smooth-stop path calls the native detach helper
 (`0x00629bac` → `0x006939d0`). With a clean parent, that helper queued
 only the detached root and did not sync the old parent's sibling atomic.

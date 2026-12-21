@@ -4087,7 +4087,9 @@ fn has_persistent_position(kind: &EftObjectKind) -> bool {
 
 fn rebuilds_procedural_eft_frame(kind: &EftObjectKind) -> bool {
     match kind {
-        EftObjectKind::SubEffect(_) | EftObjectKind::Cylinder(_) => true,
+        EftObjectKind::SubEffect(_) | EftObjectKind::Cylinder(_) | EftObjectKind::Particle(_) => {
+            true
+        }
         EftObjectKind::DynamicStrip(spec) => dynamic_strip_has_dimensions(spec),
         EftObjectKind::Strip(spec) => spec.straight_creator && !spec.cylinder_creator,
         _ => false,
@@ -16778,13 +16780,21 @@ mod tests {
             }],
             ..Default::default()
         };
-        let cylinder_effect = loader.load_effect_script("H_TM06.2").unwrap();
-        let cylinder = cylinder_effect
+        let procedural_effect = loader.load_effect_script("H_TM06.2").unwrap();
+        let cylinder = procedural_effect
             .objects
             .iter()
             .find(|obj| matches!(obj.kind, EftObjectKind::Cylinder(_)))
             .unwrap();
         let EftObjectKind::Cylinder(cylinder_spec) = &cylinder.kind else {
+            unreachable!()
+        };
+        let particle = procedural_effect
+            .objects
+            .iter()
+            .find(|obj| matches!(obj.kind, EftObjectKind::Particle(_)))
+            .unwrap();
+        let EftObjectKind::Particle(particle_spec) = &particle.kind else {
             unreachable!()
         };
         let mut wrapper = object.clone();
@@ -16794,7 +16804,7 @@ mod tests {
             ..Default::default()
         });
         let nested = Rc::new(EftEffect {
-            objects: vec![wrapper, object.clone(), cylinder.clone()],
+            objects: vec![wrapper, object.clone(), cylinder.clone(), particle.clone()],
             tasks: vec![
                 EftTask {
                     kind: EftTaskKind::PlayEffect { looping: true },
@@ -16818,9 +16828,23 @@ mod tests {
                     object_index: 2,
                     wait_mode: 2,
                     wait_time: 0.5,
-                    expect_time: 1.,
+                    expect_time: 0.25,
                     kind: EftTaskKind::Scale {
                         scale: cylinder_spec.scale,
+                        rollback: false,
+                        time_bias: 0.,
+                        interval: 0.,
+                        interval2: 0.,
+                        is_absolute_target: true,
+                    },
+                },
+                EftTask {
+                    object_index: 3,
+                    wait_mode: 2,
+                    wait_time: 1.,
+                    expect_time: 0.25,
+                    kind: EftTaskKind::Scale {
+                        scale: particle_spec.scale,
                         rollback: false,
                         time_bias: 0.,
                         interval: 0.,
@@ -16865,6 +16889,14 @@ mod tests {
         assert_eq!(*a.transform().borrow().matrix().floats(), frame);
         assert_eq!(first_atomic(&a), Some((7, 1, 16)));
         assert_eq!(first_atomic(&b), Some((7, 0, 16)));
+        player.update(0.25);
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&a), Some((7, 1, 16)));
+        player.update(0.25);
+        core.sync_deferred_frames();
+        assert_eq!(*a.transform().borrow().matrix().floats(), frame);
+        assert_eq!(first_atomic(&a), Some((8, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((8, 0, 16)));
     }
 
     #[test]
