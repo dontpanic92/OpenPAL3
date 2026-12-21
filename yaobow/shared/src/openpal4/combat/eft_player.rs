@@ -16143,6 +16143,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original H_070.eft and hd.dff; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_clump_replaces_the_streamed_model_root() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::scene::CoreScene;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        let origin = Vec3::new(10.0, 20.0, 30.0);
+        assert!(player.play_owner_managed_tagged("root", "H_070", origin, origin, &scene, &loader));
+        player.update(0.0);
+        let instance = &player.active[0];
+        let index = instance.effect.objects.iter().position(|object| {
+            matches!(&object.kind, EftObjectKind::Clump(clump) if clump.file_name.eq_ignore_ascii_case(r"HY\hd\hd"))
+        }).unwrap();
+        let clump = instance.objects[index].entity.as_ref().unwrap();
+        let root_frame = &clump.children()[0];
+        assert_eq!(
+            root_frame.world_transform().matrix().floats(),
+            clump.world_transform().matrix().floats()
+        );
+
+        let ordinary = loader.load_effect_clump("hd").unwrap();
+        let ordinary_root = &ordinary.children()[0];
+        assert_eq!(ordinary_root.transform().borrow().matrix()[1][2], 1.0);
+        assert_eq!(ordinary_root.transform().borrow().matrix()[1][3], 2.4263916);
+        assert_eq!(
+            root_frame.children()[0]
+                .transform()
+                .borrow()
+                .matrix()
+                .floats(),
+            ordinary_root.children()[0]
+                .transform()
+                .borrow()
+                .matrix()
+                .floats()
+        );
+    }
+
+    #[test]
     #[ignore = "requires original H_068.eft and OQ18.dff; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_morph_track_does_not_change_culling_sphere() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;

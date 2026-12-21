@@ -12642,6 +12642,19 @@ The shipped-task regression verifies that the combat scene entity
 publishes these translations and holds the last destination between
 tasks and after Stop. Clump face-target rotation remains separate.
 
+The model's Position writer resets the streamed Clump root to identity
+at `0x00665861` before applying the live scale, rotation, and translation.
+Cold EFT preparation (`0x00609715..0x00609735`) and reset
+(`0x006099fd..0x00609a1f`) both issue the model writes, ending with
+Position. Running the original writer in both builds with the streamed
+`SJ`, `hd`, and `hd2` root matrices gave the same new basis `(2, 3, 4)`
+and translation `(10, 20, 30)`, without retaining the streamed basis or
+offset. Yaobow represents the live EFT transform on the containing
+entity, so its EFT Clump loader keeps frame zero at identity and
+preserves the other authored frames. Ordinary DFF loads keep their
+streamed root. An owned-asset regression checks the `H_070` root with
+its rotated and translated `hd` DFF.
+
 Cylinder Position getter/setter `0x0060c7c0` / `0x0060c870` operate on
 the cylinder data vector at `+0x24` through `0x00642d20`; reset
 `0x0060c4c0` reapplies the authored vector. SequnceAnimObject uses
@@ -13795,15 +13808,18 @@ in the extracted EFT DFFs share one streamed frame root. In `H_213`,
 the `MX` object uses `HY/hudie/hudie`, whose eight atomics all attach
 to the same frame and whose only directly bound task is an indefinite
 Show. Its finite local sphere centers are distinct, so it is a
-shared-frame fixture, not evidence of an equal-distance draw.
+shared-frame fixture, not evidence of an equal-distance draw. Its
+eight geometries are skinned; Yaobow already creates separate mesh
+entities for them, rather than replacing a static mesh on that frame.
 `H_070` (`HY/hd/hd`) and `H_008` (`HY/hd2/hd2`) are stronger tie
 candidates: the first two streamed atomics in each use distinct
 sibling frames. Using the authored target-zero spheres and frame
-records, both original builds produced bit-identical centers and
+records with the streamed root replaced as on EFT preparation, both
+original builds produced bit-identical centers and
 distance keys for the pair across three outer model transforms and
 two camera positions per transform (`0x0069aac0`, `0x0065ef90`).
 For an identity outer transform and camera `(0, 0, -10)`, the squared
-distance keys are `0x42f327cc` and `0x42ec7f4f`, respectively.
+distance keys are `0x4312565f` and `0x42a3a3f6`, respectively.
 
 On Show, the world-add path (`0x006608e0` → `0x006b53d0`) assigns
 the world to each atomic and marks its frame, but does not insert

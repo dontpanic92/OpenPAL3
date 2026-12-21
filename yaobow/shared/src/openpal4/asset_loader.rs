@@ -41,7 +41,8 @@ use crate::{
         bsp::{create_entity_from_bsp_model, create_entity_from_bsp_world, load_bsp_model},
         dff::{
             DffLoaderConfig, create_entity_from_dff_model,
-            create_pal4_actor_entity_from_dff_chunks, create_pal4_object_entity_from_dff_chunks,
+            create_pal4_actor_entity_from_dff_chunks, create_pal4_effect_entity_from_dff_model,
+            create_pal4_object_entity_from_dff_chunks,
         },
         smp::load_smp,
     },
@@ -1200,10 +1201,17 @@ impl AssetLoader {
             let path = format!("/gamedata/effect/Effect/clump/{trimmed}.{ext}");
             if self.vfs.exists(&path) {
                 let tag = trimmed.rsplit('/').next().unwrap_or(trimmed);
-                if let Some(entity) =
-                    self.try_load_dff_with_fog_exemption(path, format!("eft_{tag}"), true)
-                {
-                    return Some(entity);
+                let mut config = DffLoaderConfig::new(&self.texture_resolver);
+                config.fog_exempt = true;
+                match create_pal4_effect_entity_from_dff_model(
+                    &self.component_factory,
+                    &self.vfs,
+                    Path::new(&path),
+                    format!("eft_{tag}"),
+                    &config,
+                ) {
+                    Ok(entity) => return Some(entity),
+                    Err(error) => log::warn!("try_load_dff: failed to load {path}: {error:#}"),
                 }
             }
         }

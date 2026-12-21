@@ -178,6 +178,27 @@ pub fn create_entity_from_dff_model<P: AsRef<Path>>(
 }
 
 #[cfg(feature = "pal4")]
+pub(crate) fn create_pal4_effect_entity_from_dff_model(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    config: &DffLoaderConfig,
+) -> anyhow::Result<ComRc<IEntity>> {
+    let chunks = read_dff_model(vfs, path)?;
+    Ok(create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        true,
+        config,
+        &chunks,
+        DffHooks::Pal4Effect,
+    ))
+}
+
+#[cfg(feature = "pal4")]
 pub(crate) fn create_pal4_object_entity_from_dff_chunks(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
@@ -289,6 +310,18 @@ enum DffHooks {
     Pal4,
     #[cfg(feature = "pal4")]
     Pal4Weapon,
+    #[cfg(feature = "pal4")]
+    Pal4Effect,
+}
+
+impl DffHooks {
+    fn captures_hef_hooks(self) -> bool {
+        match self {
+            #[cfg(feature = "pal4")]
+            Self::Pal4 | Self::Pal4Weapon => true,
+            _ => false,
+        }
+    }
 }
 
 fn create_dff_entity(
@@ -302,7 +335,7 @@ fn create_dff_entity(
     hooks: DffHooks,
 ) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
-    if hooks != DffHooks::None {
+    if hooks.captures_hef_hooks() {
         entity.add_tag(PAL4_EFT_HOOK_MODEL_TAG);
     }
     for (clump_index, chunk) in chunks.iter().enumerate() {
@@ -394,6 +427,12 @@ fn load_clump(
                 entity.add_tag(&prt);
             }
             let mut m = frame_transform(f);
+            #[cfg(feature = "pal4")]
+            if hooks == DffHooks::Pal4Effect && i == 0 {
+                // The EFT model setters replace the streamed Clump root.
+                // The containing entity supplies the live effect transform.
+                m = Mat44::new_identity();
+            }
             // For clump-root frames, optionally strip the translation
             // column. PAL4 game-object DFFs bake a small world-rest
             // pivot into the root frame that the original engine
@@ -584,7 +623,7 @@ fn load_clump(
         .unwrap_or_else(|| parent.clone());
 
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
-        if hooks != DffHooks::None
+        if hooks.captures_hef_hooks()
             && let Some(geometry) = chunk.geometries.get(atomic.geometry as usize)
             && let Some((frame, _)) = entities.get(atomic.frame as usize)
         {
