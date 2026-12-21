@@ -210,6 +210,10 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 
     OpenPAL3 now starts that shipped group when a PAL3A summoned enemy is installed, using its chosen formation position. In-place boss transforms and PAL3 do not take this effect path. A shipped-asset regression installs both Chong Lou clone models and compares all 16 submitted smoke packets with the retail group rendered independently at the two new slots. This verifies resource and position binding in CPU submissions, not Windows GPU or audio parity. Summon eligibility, positions, and turn timing are unchanged.
 
+36. **PAL3A enemy self-destruct artwork:** For role `7312`, command `0x105`, and spell `308`, the retail spell resolver calls `HandleSuicide` (`0x4e2b95..0x4e2bb6` → `0x4ea12e`). Before applying the caster's HP loss, it starts groups `324` and `325` at `0x4ea1a9` and `0x4ea1d2`, using current XYZ (`actor + 0x1a48`) rather than rest XYZ. Isolated execution of the handler confirmed both calls in order with different current and rest positions, and no calls when any of its three native state checks blocked the branch.
+
+    The shipped PAL3A `flexeff.data` supplies the `heiquan.tga` quads in `324`, and the `14g.tga` quad, S-Particle, nested callback, and audio cue in `325`. Neither group is linked by `efflinker.dat`. The host starts both groups at the caster's current position on the existing self-destruct outcome, before death presentation. The shipped regression casts spell `308` from a displaced `7312` and compares CPU draw packets against both groups rendered independently at that position. The change does not alter damage, death or spell timing, or PAL3's separate spell `210` path. Live retail Windows compositing and audio were not verified.
+
 ### SwitchRS factory audit
 
 These are factory selectors, not a list of direct opcode 102 callers. A recognized native selector can be reached through a dedicated opcode or the retail UI without having a direct shipped `SwitchRS` call.

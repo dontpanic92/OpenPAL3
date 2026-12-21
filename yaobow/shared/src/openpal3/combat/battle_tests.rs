@@ -2926,6 +2926,7 @@ fn pal3a_enemy_spell_specials_7345_free_cast_7312_suicide_and_7811_quad_buff() {
         )
         .expect("7345 spell should resolve");
     assert_eq!(r_7345.mp_change, 0);
+    assert!(!r_7345.pal3a_self_destruct);
     assert_eq!(r_7345.qi_change, 0);
     assert_eq!(battle.actor(5).unwrap().vitals.current.mp, 100);
     assert_eq!(battle.actor(5).unwrap().vitals.current.qi, 100);
@@ -2947,6 +2948,7 @@ fn pal3a_enemy_spell_specials_7345_free_cast_7312_suicide_and_7811_quad_buff() {
         )
         .expect("7312 spell 308 should resolve");
     assert_eq!(r_7312.mp_change, -25);
+    assert!(r_7312.pal3a_self_destruct);
     assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 0);
 
     // 3. Enemy 7811 (`0x1e83`) hit by pure `elements[2]` spell gains states 6, 8, 10, 12 (`0x4e2a22`).
@@ -3020,7 +3022,7 @@ fn pal3_enemy_7312_self_destructs_on_spell_210_not_308() {
     assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 500);
 
     // Spell 210 (`0xd2`) triggers native PAL3 `0x4f13e1` -> `0x4f90f0` (`HandleSuicide`).
-    battle
+    let report = battle
         .resolve_enemy_spell(
             5,
             &profile,
@@ -3030,6 +3032,7 @@ fn pal3_enemy_7312_self_destructs_on_spell_210_not_308() {
             &data,
         )
         .expect("7312 spell 210 should resolve");
+    assert!(!report.pal3a_self_destruct);
     assert_eq!(battle.actor(5).unwrap().vitals.current.hp, 0);
 }
 

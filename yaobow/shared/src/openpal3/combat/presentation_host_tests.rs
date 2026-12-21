@@ -10503,6 +10503,205 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
+    use super::super::{arena::ArenaConfig, battle::PhysicalActor};
+    use crate::openpal3::states::stats::{Attributes, Resources};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let links = assets.combat_effect_links();
+    assert!(links.iter().all(|link| {
+        link.stages
+            .iter()
+            .all(|stage| !matches!(stage.effect_id, 324 | 325))
+    }));
+    let role = data.combat_role(7312).unwrap();
+    let profile = EnemyAiProfile::from_role(role);
+    let mut actors = std::array::from_fn(|_| None);
+    let mut formation = [None; ACTOR_SLOTS];
+    let attrs = Attributes {
+        hp: 10000,
+        mp: 10000,
+        speed: 20,
+        ..Default::default()
+    };
+    let resources = Resources {
+        hp: 10000,
+        mp: 10000,
+        ..Default::default()
+    };
+    for (slot, role_id) in [(0, 101), (5, role.id)] {
+        let mut actor = PhysicalActor::new(30, attrs, resources);
+        actor.role_id = Some(role_id);
+        actor.formation = 1;
+        actors[slot] = Some(actor);
+        formation[slot] = Some(1);
+    }
+    let config = ArenaConfig::load(&assets).unwrap();
+    let (mut arena, entry) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "q01", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    for (slot, model) in [(0, "101"), (5, role.model.as_str())] {
+        arena
+            .add_actor(
+                slot,
+                assets.load_role(model, "z1", model.into(), true).unwrap(),
+            )
+            .unwrap();
+    }
+    let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+    let mut host = BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap();
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+    host.enable_trial_casting(&assets).unwrap();
+    for _ in 0..180 {
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        if host.entry_finished() {
+            break;
+        }
+    }
+    assert!(host.entry_finished());
+    let mut targets = [false; ACTOR_SLOTS];
+    targets[0] = true;
+    assert_eq!(data.magic(308).unwrap().target_mode, 4);
+    let cast = host
+        .commands
+        .queue_enemy_spell(5, &profile, 308, SpellTargets::Group(targets), &data)
+        .unwrap();
+    host.queued[5] = Some(cast);
+    let caster = host.arena.actor(5).unwrap();
+    let rest = caster.transform().borrow().position();
+    let mut origin = None;
+    for _ in 0..1200 {
+        host.arena.scene.update(1. / 60.);
+        if host.casts[5].is_some() {
+            caster.transform().borrow_mut().set_position(&Vec3::new(
+                rest.x + 17.,
+                rest.y + 2.,
+                rest.z - 53.,
+            ));
+        }
+        let pos = caster.transform().borrow().position();
+        let start = host.time;
+        host.advance(1. / 60.).unwrap();
+        if host.commands.battle().actor(5).unwrap().vitals.current.hp == 0 {
+            origin = Some((start, [-pos.x, pos.y, -pos.z]));
+            break;
+        }
+    }
+    let (start, pos) = origin.expect("spell 308 must self-destruct");
+    assert_ne!(pos, [-rest.x, rest.y, -rest.z]);
+    let mut reference = EffectRuntime::new(
+        assets.combat_effect_catalog(),
+        assets.vfs_rc(),
+        assets.component_factory(),
+        start,
+    )
+    .unwrap();
+    for id in [324, 325] {
+        reference.spawn_effect_at(id, pos).unwrap().unwrap();
+    }
+
+    let camera = host.arena.scene.camera();
+    let effects = host.effects.as_mut().unwrap();
+    let mut seen = [false; 2];
+    for frame in 0..120 {
+        let now = host.time + frame as f32 / 60.;
+        let mut actual = QuadSink::default();
+        let mut expected = QuadSink::default();
+        effects.world.advance_to(now).unwrap();
+        reference.world.advance_to(now).unwrap();
+        effects.submit_scene_quads(&mut actual, &camera).unwrap();
+        reference
+            .submit_scene_quads(&mut expected, &camera)
+            .unwrap();
+        for (index, texture) in ["/effect/heiquan.tga", "/effect/14g.tga"]
+            .into_iter()
+            .enumerate()
+        {
+            let vertices = |sink: &QuadSink| {
+                sink.batches
+                    .iter()
+                    .flatten()
+                    .filter(|draw| {
+                        draw.material().textures()[0]
+                            .name()
+                            .to_ascii_lowercase()
+                            .ends_with(texture)
+                    })
+                    .map(|draw| draw.vertices().data().to_vec())
+                    .collect::<Vec<_>>()
+            };
+            let expected = vertices(&expected);
+            assert_eq!(vertices(&actual), expected, "{texture} at frame {frame}");
+            seen[index] |= !expected.is_empty();
+        }
+        if seen == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(seen, [true; 2], "both retail groups must draw");
+    host.arena.scene.unload();
+}
+
+#[cfg(not(vita))]
+#[derive(Default)]
+struct QuadSink {
+    batches: Vec<Vec<radiance::rendering::Pal3QuadDraw>>,
+}
+
+#[cfg(not(vita))]
+impl radiance::rendering::RenderingEngine for QuadSink {
+    fn submit_quads(
+        &mut self,
+        draws: Vec<radiance::rendering::Pal3QuadDraw>,
+    ) -> Result<(), Vec<radiance::rendering::Pal3QuadDraw>> {
+        self.batches.push(draws);
+        Ok(())
+    }
+    fn begin_frame(&mut self) {}
+    fn end_frame(&mut self) {}
+    fn render(
+        &mut self,
+        _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
+        _: radiance::scene::Viewport,
+        _: radiance::imgui::ImguiFrame,
+    ) {
+    }
+    fn render_scene_to_target(
+        &mut self,
+        _: crosscom::ComRc<radiance::comdef::IScene>,
+        _: &mut dyn radiance::rendering::RenderTarget,
+    ) {
+    }
+    fn view_extent(&self) -> (u32, u32) {
+        (800, 600)
+    }
+    fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
+        Rc::new(UnusedFactory)
+    }
+    fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
+        None
+    }
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     use super::super::arena::{ArenaConfig, BattleArena};
     use super::super::battle::{BattleState, PhysicalActor};
@@ -10512,43 +10711,6 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     use super::super::timeline::Opening;
     use fileformats::pal3::effect::EffectKind;
     use mini_fs::StoreExt;
-    use radiance::rendering::{Pal3QuadDraw, RenderingEngine};
-
-    #[derive(Default)]
-    struct QuadSink {
-        batches: Vec<Vec<Pal3QuadDraw>>,
-    }
-
-    impl RenderingEngine for QuadSink {
-        fn submit_quads(&mut self, draws: Vec<Pal3QuadDraw>) -> Result<(), Vec<Pal3QuadDraw>> {
-            self.batches.push(draws);
-            Ok(())
-        }
-        fn begin_frame(&mut self) {}
-        fn end_frame(&mut self) {}
-        fn render(
-            &mut self,
-            _: Option<crosscom::ComRc<radiance::comdef::IScene>>,
-            _: radiance::scene::Viewport,
-            _: radiance::imgui::ImguiFrame,
-        ) {
-        }
-        fn render_scene_to_target(
-            &mut self,
-            _: crosscom::ComRc<radiance::comdef::IScene>,
-            _: &mut dyn radiance::rendering::RenderTarget,
-        ) {
-        }
-        fn view_extent(&self) -> (u32, u32) {
-            (800, 600)
-        }
-        fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
-            Rc::new(UnusedFactory)
-        }
-        fn capture_last_frame(&mut self) -> Option<radiance::rendering::CapturedFrame> {
-            None
-        }
-    }
 
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),

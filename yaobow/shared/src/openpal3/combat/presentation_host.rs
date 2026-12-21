@@ -4185,6 +4185,19 @@ impl BattlePresentationHost {
             .as_ref()
             .and_then(|callback| callback.effect.as_ref())
         {
+            if effect.pal3a_self_destruct
+                && let Some(effects) = &mut self.effects
+            {
+                // HandleSuicide uses the caster's current XYZ before death presentation.
+                let caster = self
+                    .arena
+                    .actor(slot)
+                    .context("Missing self-destruct caster")?;
+                let pos = caster.transform().borrow().position();
+                for id in [324, 325] {
+                    effects.spawn_effect_at(id, [-pos.x, pos.y, -pos.z])?;
+                }
+            }
             if effect.formations_shuffled {
                 self.finish_lineup_moves_for_snap(report)?;
                 self.arena.sync_party_formations(self.commands.battle());

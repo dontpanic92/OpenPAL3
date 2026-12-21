@@ -3641,6 +3641,7 @@ impl BattleState {
             mp_change: 0,
             flee_requested: false,
             formations_shuffled: false,
+            pal3a_self_destruct: false,
         };
         for target in selected {
             let missed = !spell.allow_moving_target && !at_rest[target];
@@ -3844,6 +3845,7 @@ impl BattleState {
             && !caster_escaped
             && caster_hp > 0
         {
+            report.pal3a_self_destruct = self.game == crate::GameType::PAL3A;
             self.apply_hp_with_notices(
                 source,
                 caster_hp.wrapping_neg(),
