@@ -9,6 +9,7 @@ const PRIMARY_MIN: f32 = 19.;
 const RECOVERY_MIN: f32 = 5.;
 const RECOVERY_RATE: f32 = 106.9;
 const BOX_EPSILON: f32 = 0.005;
+const EDGE_EPSILON: f32 = 1e-5;
 
 fn probe_hit_point(start: Vec3, delta: Vec3, fraction: f32) -> Vec3 {
     // Both retail hit wrappers spill Z's product but keep X/Y wide through the add.
@@ -145,14 +146,20 @@ impl CameraCollision {
     }
 
     fn cast_segment(&self, origin: Vec3, delta: Vec3) -> Option<f32> {
-        let mut nearest = None;
+        let mut nearest: Option<f32> = None;
         for sector in &self.meshes {
             if matches!(sector.evf, Some((_, false))) {
                 continue;
             }
-            let bound = nearest.unwrap_or(1.);
+            let segment_end = if sector.front_only {
+                1. + EDGE_EPSILON
+            } else {
+                1.
+            };
+            let bound = nearest.map_or(segment_end, |value| value.min(segment_end));
             if sector.intersects(origin, delta, bound)
                 && let Some(hit) = sector.cast(origin, delta, bound)
+                && nearest.is_none_or(|value| hit < value)
             {
                 nearest = Some(hit);
             }
@@ -182,24 +189,30 @@ impl CameraMesh {
                 }
                 let from_a = Vec3::sub(&origin, &a);
                 let u = Vec3::dot(&from_a, &cross) / det;
-                const EDGE_EPSILON: f32 = 1e-5;
                 if !(-EDGE_EPSILON..=1. + EDGE_EPSILON).contains(&u) {
                     return None;
                 }
                 let cross = Vec3::cross(&from_a, &ab);
                 let v = Vec3::dot(&delta, &cross) / det;
                 let fraction = Vec3::dot(&ac, &cross) / det;
-                (v >= -EDGE_EPSILON
-                    && u + v <= 1. + EDGE_EPSILON
-                    && fraction >= -EDGE_EPSILON
-                    && fraction <= bound + EDGE_EPSILON)
-                    .then(|| fraction.clamp(0., bound))
+                if v < -EDGE_EPSILON || u + v > 1. + EDGE_EPSILON || fraction < -EDGE_EPSILON {
+                    return None;
+                }
+                if self.front_only {
+                    // The BSP callback ranks the raw fraction, including endpoint slack.
+                    (fraction <= bound).then_some(fraction)
+                } else {
+                    (fraction <= bound + EDGE_EPSILON).then(|| fraction.clamp(0., bound))
+                }
             })
             .min_by(f32::total_cmp)
     }
 
     fn intersects(&self, origin: Vec3, delta: Vec3, mut end: f32) -> bool {
-        let mut start = 0.0f32;
+        let mut start = if self.front_only { -EDGE_EPSILON } else { 0. };
+        if start > end {
+            return false;
+        }
         for (origin, dir, min, max) in [
             (origin.x, delta.x, self.min.x, self.max.x),
             (origin.y, delta.y, self.min.y, self.max.y),
@@ -653,5 +666,32 @@ mod tests {
             [point.x.to_bits(), point.y.to_bits(), point.z.to_bits()],
             [0x40d7_68b9, 0x40d7_68b9, 0x40d7_68ba],
         );
+    }
+
+    #[test]
+    fn bsp_triangle_keeps_retail_fractions_just_beyond_probe_endpoints() {
+        let mut world = CameraCollision::default();
+        world
+            .add_mesh(
+                vec![
+                    Vec3::new(-1., -1., 0.),
+                    Vec3::new(-1., 1., 0.),
+                    Vec3::new(1., -1., 0.),
+                ],
+                vec![[0, 1, 2]],
+                true,
+                None,
+            )
+            .unwrap();
+        for (start, end, expected) in [
+            (5e-6, 1.000005, Some(0xb6a7_c5ac)),
+            (2e-5, 1.00002, None),
+            (-1., -5e-6, Some(0x3f80_002a)),
+            (-1., -2e-5, None),
+        ] {
+            let origin = Vec3::new(-0.1, -0.1, start);
+            let delta = Vec3::new(0., 0., end - start);
+            assert_eq!(world.cast_segment(origin, delta).map(f32::to_bits), expected);
+        }
     }
 }

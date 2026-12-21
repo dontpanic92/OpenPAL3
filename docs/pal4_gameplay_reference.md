@@ -5964,6 +5964,11 @@ both store the segment delta, then compute the hit position from the
 fraction. X and Y keep the product wide through the add; Z rounds the
 product first. With identical inputs on all axes, the native hit bits
 are `(0x40d768b9, 0x40d768b9, 0x40d768ba)` in both wrappers.
+The BSP triangle test admits small excursions beyond either endpoint
+and publishes the raw fraction rather than clamping it. A native single-leaf
+fixture against a Z=0 triangle returned `0xb6a7c5ac` for a probe
+starting 0.000005 beyond the plane, and `0x3f80002a` for one ending
+0.000005 short. Increasing either gap to 0.00002 missed.
 The closest segment hit is
 converted to distance from the unoffset aim point, floored at 19, and
 cached together with its world-space point. The conversion calls the
