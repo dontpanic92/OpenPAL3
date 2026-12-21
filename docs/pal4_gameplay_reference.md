@@ -10906,10 +10906,13 @@ throw a duration of about 0.250022 seconds, not 0.25. The projectile advances
 linearly by velocity times delta and applies the item once when the
 stored elapsed time reaches distance divided by 600
 (`0x0055d59d..0x0055d63a`, `0x0055d660`, `0x0055da40..0x0055daac`).
-Both builds keep the velocity-times-delta products for X and Y in x87
-registers until after adding the current position. Z spills the product
-to a 32-bit float first (`0x0055d68f`, `0x0055d69e`, `0x0055d6b3`,
-`0x0055d6c1`). Combat applies the same per-axis rounding.
+Both builds keep the X and Y products in x87 registers while spilling Z
+(`0x0055d68f`, `0x0055d69e`, `0x0055d6b3`, `0x0055d6c1`). In the
+RenderWare runtime precision mode all three products round before
+addition. Executing the movement callback in both builds with only its
+model publisher substituted gave zero on all three axes for position
+`-1`, speed bits `0x3f7ffffe` and delta `0x3f800001`. In the wider CRT
+mode, the X and Y axes instead retained residual bits `0xa8800000`.
 This is not a collision test or a homing arc. The model stops moving
 on arrival and is released on action cleanup (`0x0055d3cb`,
 `0x0055d6f0`). The live throw uses its selected opponent's exact
@@ -12632,7 +12635,10 @@ Yaobow's quad order. Native draws from newest to oldest. In endpoint-only
 mode (`Attr_StripSystem_Sample`), it copies just the newest and oldest
 entries before calculating segment count; 95 of 301 authored flags were
 enabled. U advances from `0.5 / texture_width` in steps of
-`1 / segment_count`, capped at 1.
+`1 / segment_count`, capped at 1. In both original builds, the product
+of index and step rounds before the inset is added (`0x00648e7a..0x00648e9d`).
+For a 16-pixel texture, 21 segments and index 5, native runtime U is
+`0x3e89e79e`, not the wider-mode `0x3e89e79f`.
 The left edge uses V `0.5 / texture_height`, and the right edge uses 1.
 The draw loop truncates `alpha_byte * remaining_life / life` to a byte.
 The newer pair and the older right vertex use the newer alpha; only the

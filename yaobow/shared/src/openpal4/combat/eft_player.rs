@@ -6658,8 +6658,8 @@ fn update_strip_history_mesh(
         rgb | (u32::from(alpha) << 24)
     };
     let [u_inset, v_inset] = trail.uv_inset;
-    let step = f64::from(1.0_f32 / seg_count as f32);
-    let u = |i| (f64::from(u_inset) + i as f64 * step).min(1.0) as f32;
+    let step = 1.0_f32 / seg_count as f32;
+    let u = |i| (u_inset + i as f32 * step).min(1.0);
 
     ro.as_dyn().update_vertices(&|mut vb| {
         for i in 0..capacity {
@@ -18140,6 +18140,24 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn eft_strip_vertex_u_rounds_the_segment_step_before_the_texel_inset() {
+        let mut trail = EftDynamicStripTrail::new((16, 16));
+        trail.samples = (0..=21)
+            .map(|z| ([Vec3::new(0.0, 0.0, z as f32); 2], 0.5))
+            .collect();
+        let entity = CoreEntity::create("strip-native-uv".into(), false);
+        let draw = capture_quad_mesh(&entity, 21);
+
+        update_strip_history_mesh(&entity, &trail, 21, false, 0.5, 0xffff_ffff);
+
+        let vertices = draw.0.borrow();
+        for index in [4 * 4 + 1, 5 * 4] {
+            assert_eq!(vertices.tex_coord(index).unwrap().x.to_bits(), 0x3e89_e79e);
+        }
+        assert_eq!(vertices.tex_coord(20 * 4 + 1).unwrap().x, 1.0);
     }
 
     #[test]
