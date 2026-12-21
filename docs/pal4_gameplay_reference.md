@@ -10818,8 +10818,12 @@ The face task writes yaw at once (`0x00559fd0..0x0055a279`), unless all
 three offset components are below `0.0001` in magnitude. It normalizes
 both the 3D offset and +Z through the RenderWare lookup before taking
 their angle. Both originals' model setter receives 179.23613 degrees for
-a straight 150-unit turn toward -Z, not 180 degrees. Facing the group
-center does not change the projectile or callback target.
+a straight 150-unit turn toward -Z, not 180 degrees. In both builds
+the oblique offset with bits `[0x400a0cc1, 0x411f2f99, 0xc0d0a8e9]`
+publishes yaw `0x42f545c6` after startup, rather than `0x42f549cb`
+in the wider CRT mode. The game-time squared-length rounding changes
+the reciprocal-table entry before the angle calculation. Facing the
+group center does not change the projectile or callback target.
 The native AI item builder would pass its selected candidate as the
 anchor (`0x0056185e`, `0x00561897`), but stock role and monster AI both
 use a null-returning property selector (`0x00562120`, vtable slot

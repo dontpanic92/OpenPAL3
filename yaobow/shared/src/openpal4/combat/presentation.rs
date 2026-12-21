@@ -54,9 +54,7 @@ use crate::{
             Animation, AssetLoader, CatalogTextureResolver, CombatPickAtomic, read_catalog_model,
         },
         comdef::IPal4ActorAnimationController,
-        effect_particles::{
-            eft_length_from_squared, normalize_eft_direction, normalize_eft_direction_rounded,
-        },
+        effect_particles::{eft_length_from_squared, normalize_eft_direction_rounded},
         gameplay::EquipmentType,
         object_blend::Model as ClumpColorModel,
         random::{Pal4CrtRandom, next_effect_rand},
@@ -710,16 +708,16 @@ fn offensive_item_yaw_degrees(offset: Vec3) -> Option<f32> {
     if offset.x.abs() < 0.0001 && offset.y.abs() < 0.0001 && offset.z.abs() < 0.0001 {
         return None;
     }
-    let direction = normalize_eft_direction(offset);
-    let forward = normalize_eft_direction(Vec3::new(0.0, 0.0, 1.0));
-    let dot = f64::from(direction.z.clamp(-1.0, 1.0)) * f64::from(forward.z.clamp(-1.0, 1.0));
-    let angle = dot.acos().to_degrees() as f32;
+    let direction = normalize_eft_direction_rounded(offset);
+    let forward = normalize_eft_direction_rounded(Vec3::new(0.0, 0.0, 1.0));
+    let dot = direction.z.clamp(-1.0, 1.0) * forward.z.clamp(-1.0, 1.0);
+    let angle = f64::from(dot).acos().to_degrees() as f32;
     Some(if direction.x < 0.0 { -angle } else { angle })
 }
 
 fn monster_idle_yaw_degrees(home: Vec3) -> Option<f32> {
     let party_center = PARTY_SLOTS[1];
-    let direction = normalize_eft_direction(Vec3::sub(&party_center, &MONSTER_SLOTS[1]));
+    let direction = normalize_eft_direction_rounded(Vec3::sub(&party_center, &MONSTER_SLOTS[1]));
     let aim = Vec3::add(&party_center, &Vec3::scalar_mul(300.0, &direction));
     offensive_item_yaw_degrees(Vec3::sub(&aim, &home))
 }
@@ -11908,6 +11906,14 @@ mod tests {
             (Vec3::new(1.0, 2.0, 3.0), 36.69923),
             (Vec3::new(0.0, 8.0, 0.0), 90.0),
             (Vec3::new(0.0001, 0.0, 0.0), 90.0),
+            (
+                Vec3::new(
+                    f32::from_bits(0x400a_0cc1),
+                    f32::from_bits(0x411f_2f99),
+                    f32::from_bits(0xc0d0_a8e9),
+                ),
+                f32::from_bits(0x42f5_45c6),
+            ),
         ] {
             assert_eq!(
                 offensive_item_yaw_degrees(offset),
