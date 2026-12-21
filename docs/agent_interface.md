@@ -767,7 +767,10 @@ cash and persists principal up to 500000 before opening the operational shop.
 No (or OpenPAL3's Escape shortcut) returns there if already funded, or
 closes the shop without invoking the script continuation if unfunded.
 The native E/D/C/B/A grade thresholds and dividend formula are
-also implemented. Buy now unlocks at D and above, samples unique native item
+also implemented. Sale routes input to its own screen. Its lower-right Exit
+button returns to the operating shop on an inside release after a press;
+Escape is a host shortcut for the same return. Neither path settles a sale
+or resumes the waiting script. Buy now unlocks at D and above, samples unique native item
 categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
 DealIn now selects the four shipped HSL strategies, regenerates Buy stock

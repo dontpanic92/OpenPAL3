@@ -868,6 +868,53 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 }
 
 #[test]
+fn hockshop_sale_exit_is_exclusive_and_requires_a_captured_release() {
+    let native = StatusHarness::new(None, &[]);
+    let exit = Pal3StatusRenderer::HOCKSHOP_SALE_EXIT;
+    native.recorder.set_display_size(800, 600);
+    let frame = |x, y, press, down, sale| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.renderer.render_hockshop(native.ui.clone(), 0x7f, 0, sale, "item", 1_000, 0, 0)
+    };
+    let shows_exit = |name| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+        if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == [762., 550., 800., 598.]));
+
+    assert_eq!(frame(180., 120., true, true, 1), -1, "parent Sale button cannot re-enter the child");
+    assert!(shows_exit("ui/GameMainUI/Communal/StpCtl/Exit0.tga"));
+    assert_eq!(frame(780., 575., false, false, 1), -1, "release without an Exit press");
+    assert!(shows_exit("ui/GameMainUI/Communal/StpCtl/Exit1.tga"));
+    assert_eq!(frame(780., 575., true, true, 1), -1);
+    assert!(shows_exit("ui/GameMainUI/Communal/StpCtl/Exit2.tga"));
+    assert_eq!(frame(761., 575., false, false, 1), -1);
+    assert_eq!(frame(780., 575., true, true, 1), -1);
+    assert_eq!(frame(780., 575., false, false, 1), exit);
+    assert_eq!(frame(780., 575., false, false, 1), -1, "the release fires once");
+    assert_eq!(frame(780., 575., true, true, 0), -1);
+    assert!(!shows_exit("ui/GameMainUI/Communal/StpCtl/Exit2.tga"));
+
+    assert_eq!(frame(300., 330., true, true, 1), 100);
+    assert_eq!(frame(300., 520., true, true, 1), 200);
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_hockshop_sale_exit_has_all_three_button_states() {
+    use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
+    let atlas = TliDict::parse(&bytes);
+    for state in 0..=2 {
+        let name = format!("ui/GameMainUI/Communal/StpCtl/Exit{state}.tga");
+        assert!(atlas.get(&name).is_some(), "{name}");
+    }
+}
+
+#[test]
 fn hockshop_investment_captures_thumb_and_waits_for_an_inside_button_release() {
     use super::super::hockshop_invest::{AMOUNT_BASE, CANCEL, CONFIRM};
     let native = StatusHarness::new(None, &[]);

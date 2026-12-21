@@ -506,11 +506,14 @@ impl SceState {
     }
     pub(crate) fn close_hockshop_screen(&mut self) {
         if self.hockshop_invest { self.cancel_hockshop_investment(); }
+        else if self.hockshop_sale { self.leave_hockshop_sale(); }
         else { self.set_hockshop(false); }
     }
     pub(crate) fn enter_hockshop_sale(&mut self) {
         if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[0].flags & 1 != 0) {
+            self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_sale_input();
             self.hockshop_sale = true;
+            self.hockshop_sale_selected = None;
             self.hockshop_invest = false;
             self.hockshop_invest_selected = 0;
             self.hockshop_buy = false;
@@ -518,6 +521,10 @@ impl SceState {
             self.hockshop_melon = false;
             self.hockshop_exhibit = false;
         }
+    }
+    pub(crate) fn leave_hockshop_sale(&mut self) {
+        self.hockshop_sale = false;
+        self.hockshop_sale_selected = None;
     }
     pub(crate) fn enter_hockshop_buy(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());

@@ -779,6 +779,7 @@ impl IDirectorImpl for AdventureDirector {
                 6 => props.sce_vm.state_mut().enter_hockshop_exhibit(),
                 100..=107 => props.sce_vm.state_mut().select_hockshop_list(action - 100),
                 200 => { props.sce_vm.state_mut().sell_hockshop_item(); }
+                Pal3StatusRenderer::HOCKSHOP_SALE_EXIT => props.sce_vm.state_mut().leave_hockshop_sale(),
                 AMOUNT_BASE..=AMOUNT_END => props.sce_vm.state_mut().select_hockshop_investment(action - AMOUNT_BASE),
                 CONFIRM => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
                 CANCEL => props.sce_vm.state_mut().cancel_hockshop_investment(),
