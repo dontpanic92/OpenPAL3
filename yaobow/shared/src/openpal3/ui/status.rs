@@ -1,4 +1,7 @@
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use radiance::{comdef::IUiHost, input::Key};
@@ -10,6 +13,7 @@ use super::{
     kill_flyer::KillFlyer,
     menu::{Menu, description_lines, resource_fraction},
     minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
+    save_font::SaveFont,
     save_load::BrowserKeys,
 };
 use crate::openpal3::comdef::{
@@ -71,6 +75,15 @@ impl Pal3StatusRenderer {
         atlas: ComRc<IPal3UiAtlas>,
         input: Option<ComRc<IInputService>>,
     ) -> ComRc<IPal3StatusRenderer> {
+        Self::create_with_save_font(sprites, atlas, input, None)
+    }
+
+    pub fn create_with_save_font(
+        sprites: ComRc<ISpriteService>,
+        atlas: ComRc<IPal3UiAtlas>,
+        input: Option<ComRc<IInputService>>,
+        font: Option<Rc<SaveFont>>,
+    ) -> ComRc<IPal3StatusRenderer> {
         let face = "/basedata/basedata/ui/scene/face/";
         ComRc::from_object(Self {
             atlas,
@@ -91,7 +104,7 @@ impl Pal3StatusRenderer {
                 let variant = i % 3;
                 sprites.load_sprite(&format!("{face}face{role}/face{role}{variant}.tga"))
             }),
-            menu: RefCell::new(Menu::default()),
+            menu: RefCell::new(Menu::with_save_font(font)),
             loading: RefCell::new(LoadingScreen::new(&sprites)),
             kill_flyer: RefCell::new(None),
             kill_flyer_state: RefCell::new(KillFlyer::default()),

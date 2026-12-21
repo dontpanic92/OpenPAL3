@@ -530,6 +530,14 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             .push(if accepted { "wa002" } else { "wa004" });
     }
 
+    fn play_save_browser_sound(&self, cue: i32) {
+        if let Some(cue) = super::ui::SaveBrowserSound::ALL.get(cue as usize) {
+            self.sounds.borrow_mut().push(cue.asset());
+        } else {
+            log::warn!("Unknown PAL3 save browser sound cue {cue}");
+        }
+    }
+
     fn paint_item_effects(
         &self,
         ui: ComRc<radiance::comdef::IUiHost>,
@@ -652,7 +660,8 @@ impl IPal3MenuStateImpl for Pal3MenuState {
 
     fn save_slot(&self, slot: i32) -> bool {
         let count = super::save_slots::slot_count_for(self.state.borrow().app_name());
-        if !self.available() || !(1..=count).contains(&slot) {
+        if !self.available() || !(1..=count).contains(&slot) || (self.is_pal3a() && slot == count) {
+            log::warn!("PAL3 adventure cannot write save slot {slot} in this menu");
             return false;
         }
         let state = self.state.borrow();
@@ -663,6 +672,20 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             Ok(()) => true,
             Err(error) => {
                 log::error!("Cannot save slot {slot}: {error}");
+                false
+            }
+        }
+    }
+
+    fn delete_save_slot(&self, slot: i32) -> bool {
+        if !self.available() || !self.is_pal3a() {
+            log::warn!("PAL3 adventure cannot delete save slot {slot} in this menu");
+            return false;
+        }
+        match super::save_slots::delete_slot(self.state.borrow().app_name(), slot) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("Failed to delete save slot {slot}: {error}");
                 false
             }
         }

@@ -656,6 +656,12 @@ Hunt arena (`Y01/1`) starts fully revealed, uses its own shutter artwork, center
 on the setup camera when placing traps, and shows the ghost boss when its
 marker fits inside the map.
 
+PAL3 and PAL3A use the shipped 16-pixel bitmap font for save-list rows and
+play the original selection, scrolling, and dialog cues. PAL3 keeps its
+in-game Save/Load modes; PAL3A has separate Save, Load, and Delete buttons in
+System and only Load and Delete at the title screen. PAL3A's last slot (99)
+is reserved and cannot be changed through the browser.
+
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
 sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),

@@ -78,7 +78,29 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn image_tinted(&self, id: i32, rect: [f64; 4], color: [f64; 4]) {
-        self.emit(Draw::Tinted(id, self.rect(rect), color.map(|v| v as f32)));
+        self.emit(Draw::Tinted(
+            id,
+            self.rect(rect),
+            [0., 0., 1., 1.],
+            color.map(|v| v as f32),
+            None,
+        ));
+    }
+
+    pub fn sprite_uv_tinted(
+        &self,
+        sprite: &ComRc<ISprite>,
+        rect: [f64; 4],
+        uv: [f64; 4],
+        color: [f64; 4],
+    ) {
+        self.emit(Draw::Tinted(
+            sprite.com_id(),
+            self.rect(rect),
+            uv.map(|v| v as f32),
+            color.map(|v| v as f32),
+            Some(sprite.clone()),
+        ));
     }
 
     pub fn fill(&self, rect: [f64; 4], color: [f64; 4]) {
@@ -153,7 +175,7 @@ impl<'a> Canvas<'a> {
 
 enum Draw {
     Image(i32, [f32; 4], [f32; 4], Option<ComRc<ISprite>>),
-    Tinted(i32, [f32; 4], [f32; 4]),
+    Tinted(i32, [f32; 4], [f32; 4], [f32; 4], Option<ComRc<ISprite>>),
     Text([f32; 2], f32, [f32; 4], String),
     Fill([f32; 4], [f32; 4]),
     Clip([f32; 4], Rc<[Draw]>),
@@ -165,8 +187,8 @@ impl Draw {
             Self::Image(id, [x0, y0, x1, y1], [u0, v0, u1, v1], _owner) => {
                 ui.image_rect(*id, *x0, *y0, *x1, *y1, *u0, *v0, *u1, *v1)
             }
-            Self::Tinted(id, [x0, y0, x1, y1], [r, g, b, a]) => {
-                ui.image_rect_tinted(*id, *x0, *y0, *x1, *y1, 0., 0., 1., 1., *r, *g, *b, *a)
+            Self::Tinted(id, [x0, y0, x1, y1], [u0, v0, u1, v1], [r, g, b, a], _owner) => {
+                ui.image_rect_tinted(*id, *x0, *y0, *x1, *y1, *u0, *v0, *u1, *v1, *r, *g, *b, *a)
             }
             Self::Text([x, y], size, [r, g, b, a], text) => {
                 ui.text_at_size(*x, *y, *size, *r, *g, *b, *a, text)

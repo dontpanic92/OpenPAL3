@@ -1,7 +1,8 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
 use radiance::{
+    audio::AudioMemorySource,
     comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayerImpl},
     input::Key,
 };
@@ -11,6 +12,7 @@ use super::{
     canvas::{Canvas, Pointer},
     cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
     gallery::{Gallery, Snapshot},
+    save_font::SaveFont,
     save_load::{Browser, BrowserKeys},
 };
 use crate::openpal3::comdef::{IPal3Service, IPal3UiAtlas};
@@ -61,6 +63,7 @@ pub struct Pal3StartMenuDirector {
     atlas: Option<ComRc<IPal3UiAtlas>>,
     art: Option<CoverArt>,
     bgm: Option<ComRc<IAudioSource>>,
+    save_sounds: RefCell<[Option<Box<dyn AudioMemorySource>>; 4]>,
     state: RefCell<State>,
 }
 
@@ -72,11 +75,22 @@ impl Pal3StartMenuDirector {
         input: ComRc<IInputService>,
         asset_path: &str,
     ) -> ComRc<IDirector> {
+        Self::create_with_save_assets(service, input, asset_path, None, Default::default())
+    }
+
+    pub fn create_with_save_assets(
+        service: ComRc<IPal3Service>,
+        input: ComRc<IInputService>,
+        asset_path: &str,
+        font: Option<Rc<SaveFont>>,
+        save_sounds: [Option<Box<dyn AudioMemorySource>>; 4],
+    ) -> ComRc<IDirector> {
         let atlas = service.create_ui_atlas(asset_path);
         let bgm = service.load_menu_bgm(asset_path);
         let art = atlas.as_ref().map(CoverArt::load);
         let intro = service.play_intro_movie(asset_path);
-        let browser = Browser::new(atlas.as_ref().is_some_and(|a| a.has_sprite(PAL3_BUTTON)));
+        let mut browser = Browser::new(atlas.as_ref().is_some_and(|a| a.has_sprite(PAL3_BUTTON)));
+        browser.font = font;
         ComRc::from_object(Self {
             service,
             input,
@@ -84,6 +98,7 @@ impl Pal3StartMenuDirector {
             atlas,
             art,
             bgm,
+            save_sounds: RefCell::new(save_sounds),
             state: RefCell::new(State {
                 browser,
                 clouds: CLOUD_X,
@@ -196,9 +211,15 @@ impl IDirectorImpl for Pal3StartMenuDirector {
         if let Some(bgm) = &self.bgm {
             bgm.stop();
         }
+        for sound in self.save_sounds.borrow_mut().iter_mut().flatten() {
+            sound.stop();
+        }
     }
 
     fn update(&self, _dt: f32) -> Option<ComRc<IDirector>> {
+        for sound in self.save_sounds.borrow_mut().iter_mut().flatten() {
+            sound.update();
+        }
         let mut s = self.state.borrow_mut();
         if s.closing {
             let native = self
@@ -367,6 +388,11 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                     0
                 };
                 s.load_prev_down = down;
+                for cue in s.browser.take_sounds() {
+                    if let Some(sound) = &mut self.save_sounds.borrow_mut()[cue as usize] {
+                        sound.restart_with_looping(false);
+                    }
+                }
                 let delete = std::mem::take(&mut s.browser.delete_requested);
                 if delete > 0 {
                     s.intent = Intent::Delete(delete);

@@ -40,7 +40,7 @@ use shared::openpal3::directors::AdventureDirector;
 use shared::openpal3::movie_gallery::{MOVIES, MovieUnlocks, Pal3MovieGallery, record_movie};
 use shared::openpal3::save_slots::{Pal3SaveSlots, record_loaded_slot, slot_count_for};
 use shared::openpal3::states::persistent_state::PersistentState;
-use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer};
+use shared::openpal3::ui::{Pal3StartMenuDirector, Pal3StatusRenderer, SaveBrowserSound, SaveFont};
 use shared::openpal3::ui_atlas::{AtlasManifest, Pal3UiAtlas};
 use shared::scripting::sce::fade::FadeController;
 use shared::scripting::sce::vm::SceExecutionOptions;
@@ -135,11 +135,43 @@ impl Pal3Service {
     }
 
     fn build_start_menu(&self, asset_path: &str) -> ComRc<IDirector> {
-        Pal3StartMenuDirector::create(
+        let assets = self.asset_manager_for(asset_path);
+        let font = self.build_save_font(&assets);
+        let engine = self.app.engine().borrow().audio_engine();
+        let mix = Pal3AudioMix::load();
+        let sounds = SaveBrowserSound::ALL.map(|cue| {
+            let name = cue.asset();
+            match assets.load_snd_data(name) {
+                Ok(data) => {
+                    let mut source = engine.create_source();
+                    source.set_data(data, AudioCodec::Wav);
+                    source.set_gain(mix.sound());
+                    Some(source)
+                }
+                Err(error) => {
+                    log::warn!("Cannot load PAL3 save browser sound {name}: {error}");
+                    None
+                }
+            }
+        });
+        Pal3StartMenuDirector::create_with_save_assets(
             ComRc::from_self(self),
             radiance_scripting::services::InputService::create(self.input_engine_for_director()),
             asset_path,
+            font,
+            sounds,
         )
+    }
+
+    fn build_save_font(&self, assets: &AssetManager) -> Option<Rc<SaveFont>> {
+        let uploader = self.thumbnail_uploader.borrow().clone()?;
+        match SaveFont::load(assets.vfs(), uploader) {
+            Ok(font) => Some(Rc::new(font)),
+            Err(error) => {
+                log::warn!("Cannot load PAL3 save browser bitmap font: {error}");
+                None
+            }
+        }
     }
 
     /// Build the shared native PAL3/PAL3A dialog renderer outside UI drawing,
@@ -159,15 +191,17 @@ impl Pal3Service {
              YaobowApplicationLoader must call Pal3Service::set_texture_cache at boot.",
         );
         let sprites = SpriteService::create(asset_mgr.vfs_rc(), texture_cache);
+        let font = self.build_save_font(&asset_mgr);
         let atlas = self
             .build_ui_atlas(asset_mgr)
             .expect("Pal3Service::build_status_renderer: failed to build UI atlas");
-        Pal3StatusRenderer::create_with_input(
+        Pal3StatusRenderer::create_with_save_font(
             sprites,
             atlas,
             Some(radiance_scripting::services::InputService::create(
                 self.input_engine_for_director(),
             )),
+            font,
         )
     }
 

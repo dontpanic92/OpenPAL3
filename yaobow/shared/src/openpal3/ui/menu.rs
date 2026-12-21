@@ -1,8 +1,11 @@
+use std::rc::Rc;
+
 use crosscom::ComRc;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
-    save_load::{self, AudioControls, Browser, BrowserKeys},
+    save_load::{self, AudioControls, Browser, BrowserKeys, SlotAction},
+    save_font::SaveFont,
 };
 use crate::openpal3::comdef::IPal3MenuState;
 
@@ -99,6 +102,12 @@ impl Default for Menu {
 }
 
 impl Menu {
+    pub fn with_save_font(font: Option<Rc<SaveFont>>) -> Self {
+        let mut menu = Self::default();
+        menu.browser.font = font;
+        menu
+    }
+
     pub fn tick(&mut self, now: i32, down: bool) {
         self.second_click = false;
         if !down {
@@ -141,7 +150,7 @@ impl Menu {
         self.feedback.clear();
         self.enter_panel(game);
         if self.tab == 7 {
-            self.browser.begin(game.save_slots(), self.browser.saving);
+            self.browser.begin_adventure(game.save_slots(), game.is_pal3a(), self.browser.saving);
         }
     }
 
@@ -164,7 +173,7 @@ impl Menu {
             self.enter_panel(game);
             self.feedback.clear();
             if page == 7 {
-                self.browser.begin(game.save_slots(), true);
+                self.browser.begin_adventure(game.save_slots(), game.is_pal3a(), true);
             }
         }
     }
@@ -647,7 +656,7 @@ impl Menu {
                 self.enter_panel(game);
                 self.feedback.clear();
                 if i == 7 {
-                    self.browser.begin(game.save_slots(), true);
+                    self.browser.begin_adventure(game.save_slots(), pal3a, true);
                 }
             }
             if over && !enabled {
@@ -679,6 +688,9 @@ impl Menu {
                 keys
             };
             let slot = self.browser.paint(c, false, p, exiting);
+            for cue in self.browser.take_sounds() {
+                game.play_save_browser_sound(cue as i32);
+            }
             close |= slot == -1;
             let quit = !modal && p.over(696., 456., 73., 75.);
             c.blit(
@@ -700,18 +712,29 @@ impl Menu {
                 p,
                 modal || self.browser.is_modal() || self.exit_confirmation,
             );
-            if slot > 0 {
-                if self.browser.saving {
-                    let saved = game.save_slot(slot);
-                    self.browser.slots = Some(game.save_slots());
-                    self.browser.feedback = if saved {
-                        "保存成功"
-                    } else {
-                        "保存失败"
+            let deleted_slot = std::mem::take(&mut self.browser.delete_requested);
+            if deleted_slot > 0 {
+                let deleted = game.delete_save_slot(deleted_slot);
+                self.browser.slots = Some(game.save_slots());
+                self.browser.feedback = if deleted {
+                    "删除成功"
+                } else {
+                    "删除失败，存档可能已经改变"
+                }
+                .into();
+            } else if slot > 0 {
+                match self.browser.confirmation_action {
+                    SlotAction::Save => {
+                        let saved = game.save_slot(slot);
+                        self.browser.slots = Some(game.save_slots());
+                        self.browser.feedback = if saved { "保存成功" } else { "保存失败" }.into();
                     }
-                    .into();
-                } else if !game.request_load(slot) {
-                    self.browser.feedback = "读取失败，存档可能已经改变".into();
+                    SlotAction::Load => {
+                        if !game.request_load(slot) {
+                            self.browser.feedback = "读取失败，存档可能已经改变".into();
+                        }
+                    }
+                    SlotAction::Delete => unreachable!("delete uses delete_requested"),
                 }
             }
         } else {

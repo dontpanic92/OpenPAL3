@@ -1503,7 +1503,7 @@ impl SceState {
                     self.global_state
                         .add_sound_source(Rc::new(RefCell::new(source)));
                 }
-                Err(error) => log::warn!("Cannot load PAL3 item-menu sound {name}: {error}"),
+                Err(error) => log::warn!("Cannot load PAL3 menu sound {name}: {error}"),
             }
         }
         let elapsed = delta_sec.max(0.);

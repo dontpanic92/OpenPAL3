@@ -1,11 +1,42 @@
+use std::rc::Rc;
+
 use crosscom::ComRc;
 use radiance::input::Key;
 use radiance_scripting::comdef::services::IInputService;
 
 use super::canvas::{Canvas, Pointer, two, variant};
+use super::save_font::SaveFont;
 use crate::openpal3::comdef::{IPal3MenuState, IPal3SaveSlots};
 
 const ROOT: &str = "ui/GameMainUI/System/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveBrowserSound {
+    Select,
+    Dialog,
+    Scroll,
+    Relayout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlotAction {
+    Save,
+    Load,
+    Delete,
+}
+
+impl SaveBrowserSound {
+    pub const ALL: [Self; 4] = [Self::Select, Self::Dialog, Self::Scroll, Self::Relayout];
+
+    pub fn asset(self) -> &'static str {
+        match self {
+            Self::Select => "wa001",
+            Self::Dialog => "wa003",
+            Self::Scroll => "wa004",
+            Self::Relayout => "wa016",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct BrowserKeys {
@@ -55,8 +86,10 @@ pub(super) struct Browser {
     scroll_previous: i32,
     scroll_step: i32,
     scroll_grab: f64,
-    deleting: bool,
+    pub confirmation_action: SlotAction,
     pub delete_requested: i32,
+    pub font: Option<Rc<SaveFont>>,
+    sounds: Vec<SaveBrowserSound>,
 }
 
 impl Default for Browser {
@@ -84,8 +117,10 @@ impl Browser {
             scroll_previous: 0,
             scroll_step: 0,
             scroll_grab: 0.,
-            deleting: false,
+            confirmation_action: SlotAction::Load,
             delete_requested: 0,
+            font: None,
+            sounds: Vec::new(),
         }
     }
 
@@ -97,8 +132,9 @@ impl Browser {
         self.held = -1;
         self.confirmation = 0;
         self.notice = false;
-        self.deleting = false;
+        self.confirmation_action = SlotAction::Load;
         self.delete_requested = 0;
+        self.sounds.clear();
         self.keys = BrowserKeys::default();
         self.feedback.clear();
         self.selected = selected;
@@ -121,7 +157,57 @@ impl Browser {
         self.confirmation > 0 || self.notice
     }
 
+    pub fn begin_adventure(&mut self, slots: ComRc<IPal3SaveSlots>, pal3a: bool, saving: bool) {
+        self.pal3 = !pal3a;
+        self.begin(slots, saving);
+    }
+
+    pub fn take_sounds(&mut self) -> Vec<SaveBrowserSound> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    fn row_text(&self, c: &Canvas, x: f64, y: f64, text: &str) {
+        let color = if self.pal3 {
+            [1., 251. / 255., 31. / 255., 1.]
+        } else {
+            [79. / 255., 0., 13. / 255., 1.]
+        };
+        if let Some(font) = &self.font {
+            font.paint(c, x, y, color, text);
+        } else {
+            c.text(x, y, 16., color, text);
+        }
+    }
+
+    fn row_details(&self, c: &Canvas, slots: &ComRc<IPal3SaveSlots>, slot: i32, x: f64, y: f64) {
+        let seconds = slots.play_seconds(slot);
+        self.row_text(
+            c,
+            x,
+            y + 6.,
+            &format!(
+                "时间： {}:{}:{}",
+                two(seconds / 3600),
+                two(seconds / 60 % 60),
+                two(seconds % 60)
+            ),
+        );
+        self.row_text(c, x, y + 29., &format!("地点： {}", slots.scene(slot)));
+        self.row_text(c, x, y + 52., &format!("金钱： {}", slots.money(slot)));
+    }
+
     fn activate(&mut self, slot: i32) {
+        self.activate_as(
+            slot,
+            if self.saving {
+                SlotAction::Save
+            } else {
+                SlotAction::Load
+            },
+        );
+    }
+
+    fn activate_as(&mut self, slot: i32, action: SlotAction) {
         let Some(slots) = &self.slots else {
             return;
         };
@@ -129,8 +215,9 @@ impl Browser {
             return;
         }
         self.feedback.clear();
-        self.deleting = false;
-        if !self.saving && slots.status(slot) != 1 {
+        self.sounds.push(SaveBrowserSound::Dialog);
+        self.confirmation_action = action;
+        if action == SlotAction::Load && slots.status(slot) != 1 {
             self.notice = true;
             self.feedback = if slots.status(slot) == 0 {
                 "空存档"
@@ -189,18 +276,28 @@ impl Browser {
         self.held = -1;
     }
 
-    fn paint_pal3a(&mut self, c: &Canvas, p: Pointer, interactive: bool) -> i32 {
+    fn paint_pal3a(&mut self, c: &Canvas, p: Pointer, interactive: bool, standalone: bool) -> i32 {
         let slots = self.slots.clone().unwrap();
         let count = slots.slot_count();
         let maximum = (count - 5).max(0);
         let group = (self.selected - 1) / 10;
         let mut action = 0;
-        c.blit("ui/Menu/background.tga", 0., 0., 800., 600.);
-        c.blit(&format!("{ROOT}TopBar.tga"), 92., 47., 619., 32.);
-        c.blit(&format!("{ROOT}BottomBar.tga"), 83., 520., 632., 28.);
+        let dx = if standalone { 0. } else { -80. };
+        let dy = if standalone { 0. } else { -18. };
+        if standalone {
+            c.blit("ui/Menu/background.tga", 0., 0., 800., 600.);
+        }
+        c.blit(&format!("{ROOT}TopBar.tga"), 92. + dx, 47. + dy, 619., 32.);
+        c.blit(
+            &format!("{ROOT}BottomBar.tga"),
+            83. + dx,
+            520. + dy,
+            632.,
+            28.,
+        );
         for i in 0..10 {
-            let x = 92. + f64::from(i) * 59.;
-            let over = interactive && p.over(x, 42., 60., 42.);
+            let x = 92. + dx + f64::from(i) * 59.;
+            let over = interactive && p.over(x, 42. + dy, 60., 42.);
             c.blit(
                 &format!(
                     "{ROOT}sz{i}{}.tga",
@@ -213,7 +310,7 @@ impl Browser {
                     }
                 ),
                 x,
-                42.,
+                42. + dy,
                 60.,
                 42.,
             );
@@ -221,7 +318,7 @@ impl Browser {
                 self.select_group(i);
             }
         }
-        if interactive && p.over(83., 79., 632., 441.) && self.held != 107 {
+        if interactive && p.over(83. + dx, 79. + dy, 632., 441.) && self.held != 107 {
             let wheel = c.ui.mouse_wheel();
             if wheel > 0. {
                 self.first = (self.first - 1).max(0);
@@ -230,14 +327,15 @@ impl Browser {
             }
             self.scroll_value = self.first as f32;
         }
-        let thumb_y = 96. + 385. * f64::from(self.scroll_value) / f64::from(maximum.max(1));
-        let over_thumb = interactive && p.over(686., thumb_y, 22., 26.);
+        let track_top = 96. + dy;
+        let thumb_y = track_top + 385. * f64::from(self.scroll_value) / f64::from(maximum.max(1));
+        let over_thumb = interactive && p.over(686. + dx, thumb_y, 22., 26.);
         if over_thumb && p.press && self.click_cycle == 1 {
             self.held = 107;
             self.scroll_grab = p.y - thumb_y;
         }
         if interactive && self.held == 107 && p.down {
-            self.first = (((p.y - self.scroll_grab - 96.) / 385.).clamp(0., 1.)
+            self.first = (((p.y - self.scroll_grab - track_top) / 385.).clamp(0., 1.)
                 * f64::from(maximum))
             .round() as i32;
             self.scroll_value = self.first as f32;
@@ -247,8 +345,8 @@ impl Browser {
                 "ui/GameMainUI/Communal/Scroll/scrollbar{}.tga",
                 variant(over_thumb, self.held == 107 && p.down)
             ),
-            686.,
-            96. + 385. * f64::from(self.scroll_value) / f64::from(maximum.max(1)),
+            686. + dx,
+            track_top + 385. * f64::from(self.scroll_value) / f64::from(maximum.max(1)),
             22.,
             26.,
         );
@@ -256,29 +354,30 @@ impl Browser {
             && self.held == -1
             && p.press
             && self.click_cycle == 1
-            && p.over(83., 79., 598., 441.)
+            && p.over(83. + dx, 79. + dy, 598., 440.)
         {
-            self.selected = (self.first + ((p.y - 79.) / 88.).floor() as i32 + 1).min(count);
+            self.selected = (self.first + ((p.y - 79. - dy) / 88.).floor() as i32 + 1).min(count);
+            self.sounds.push(SaveBrowserSound::Select);
         }
-        c.clip([83., 79., 681., 520.], |c| {
+        c.clip([83. + dx, 79. + dy, 681. + dx, 520. + dy], |c| {
             for row in 0..5 {
                 let slot = self.first + row + 1;
                 if slot > count {
                     continue;
                 }
-                let y = 79. + f64::from(row) * 88.;
+                let y = 79. + dy + f64::from(row) * 88.;
                 let selected = slot == self.selected;
                 c.blit(
                     &format!(
                         "ui/GameMainUI/Communal/Note{}.tga",
                         if selected { 2 } else { 0 }
                     ),
-                    83.,
+                    83. + dx,
                     y,
                     598.,
                     89.,
                 );
-                c.system_text(80., y + 27., &slot.to_string(), selected);
+                self.row_text(c, 86. + dx, y + 27., &slot.to_string());
                 if slots.status(slot) == 1 {
                     let mut member = 0;
                     for i in 0..5 {
@@ -286,7 +385,7 @@ impl Browser {
                         if !(0..5).contains(&role) {
                             continue;
                         }
-                        let x = 106. + f64::from(member) * 64.;
+                        let x = 106. + dx + f64::from(member) * 64.;
                         c.blit(
                             &format!(
                                 "{ROOT}{}{}.tga",
@@ -298,84 +397,72 @@ impl Browser {
                             64.,
                             64.,
                         );
-                        c.system_text(
-                            x,
-                            y + 64.,
-                            &slots.role_level(slot, role).to_string(),
-                            selected,
-                        );
+                        self.row_text(c, x, y + 64., &slots.role_level(slot, role).to_string());
                         member += 1;
                     }
-                    let seconds = slots.play_seconds(slot);
-                    c.system_text(
-                        380.,
-                        y + 6.,
-                        &format!(
-                            "{}:{}:{}",
-                            two(seconds / 3600),
-                            two(seconds / 60 % 60),
-                            two(seconds % 60)
-                        ),
-                        selected,
-                    );
-                    c.system_text(380., y + 29., &slots.scene(slot), selected);
-                    c.system_text(
-                        380.,
-                        y + 52.,
-                        &format!("金钱 {}", slots.money(slot)),
-                        selected,
-                    );
+                    self.row_details(c, &slots, slot, 380. + dx, y);
                     if selected {
-                        c.sprite(
-                            slots.thumbnail(slot).as_ref(),
-                            [569., y + 5., 674., y + 84.],
-                        );
-                    }
-                } else {
-                    c.system_text(
-                        380.,
-                        y + 29.,
-                        if slots.status(slot) == 0 {
-                            "空存档"
+                        let thumbnail = [569. + dx, y + 5., 674. + dx, y + 84.];
+                        let special = "ui/GameMainUI/System/PAL3_0098.tga";
+                        if slot == 99 && c.atlas.is_some_and(|atlas| atlas.has_sprite(special)) {
+                            c.blit(special, thumbnail[0], thumbnail[1], 105., 79.);
                         } else {
-                            "存档损坏或不完整"
-                        },
-                        selected,
-                    );
+                            c.sprite(slots.thumbnail(slot).as_ref(), thumbnail);
+                        }
+                    }
+                } else if slots.status(slot) != 0 {
+                    self.row_text(c, 380. + dx, y + 29., "存档损坏或不完整");
                 }
             }
         });
-        let enabled = self.selected < 99 && slots.status(self.selected) == 1;
-        for (id, x, name) in [(109, 98., "load"), (110, 548., "scjd")] {
-            let over = interactive && enabled && p.over(x, 523., 118., 33.);
+        let buttons: &[(i32, f64, &str, SlotAction)] = if standalone {
+            &[
+                (109, 98., "load", SlotAction::Load),
+                (110, 548., "scjd", SlotAction::Delete),
+            ]
+        } else {
+            &[
+                (109, 18., "load", SlotAction::Load),
+                (111, 242., "save", SlotAction::Save),
+                (110, 466., "scjd", SlotAction::Delete),
+            ]
+        };
+        let button_y = if standalone { 523. } else { 504. };
+        for &(id, x, name, kind) in buttons {
+            // PAL3A System handlers reserve retail record index 98 (shown as slot 99).
+            let enabled = (1..=count.min(98)).contains(&self.selected)
+                && (kind == SlotAction::Save || slots.status(self.selected) == 1);
+            let over = interactive && enabled && p.over(x, button_y, 118., 33.);
             c.blit(
                 &format!(
                     "{ROOT}{name}{}.tga",
                     if !enabled { "3" } else { variant(over, p.down) }
                 ),
                 x,
-                523.,
+                button_y,
                 118.,
                 33.,
             );
             if interactive && p.button(&mut self.held, id, over) {
-                self.activate(self.selected);
-                self.deleting = id == 110;
+                self.activate_as(self.selected, kind);
             }
         }
-        let back = interactive && p.over(745., 537., 56., 63.);
-        c.blit(
-            &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
-            745.,
-            537.,
-            56.,
-            64.,
-        );
-        if interactive && p.button(&mut self.held, 104, back) {
-            action = -1;
+        if standalone {
+            let back = interactive && p.over(745., 537., 56., 63.);
+            c.blit(
+                &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
+                745.,
+                537.,
+                56.,
+                64.,
+            );
+            if interactive && p.button(&mut self.held, 104, back) {
+                action = -1;
+            }
         }
         if !self.feedback.is_empty() && !self.is_modal() {
-            c.system_text(240., 555., &self.feedback, false);
+            let (x, y) = if standalone { (240., 555.) } else { (395., 4.) };
+            c.system_text(x, y, &self.feedback, false);
         }
         action
     }
@@ -406,6 +493,7 @@ impl Browser {
         let Some(slots) = self.slots.clone() else {
             return 0;
         };
+        let previous_first = self.first;
         let dx = if standalone { 68. } else { 0. };
         let top = if standalone { 62. } else { 40. };
         let bottom = if standalone { 526. } else { 500. };
@@ -418,7 +506,7 @@ impl Browser {
             if was_modal {
                 if confirm_modal || (keys.cancel && !self.notice) {
                     if confirm_modal && !self.notice {
-                        if self.deleting {
+                        if self.confirmation_action == SlotAction::Delete {
                             self.delete_requested = self.confirmation;
                         } else {
                             action = self.confirmation;
@@ -473,7 +561,7 @@ impl Browser {
         }
         c.clip([0., 0., 800., 600.], |c| {
             if !self.pal3 {
-                let pointer_action = self.paint_pal3a(c, p, interactive);
+                let pointer_action = self.paint_pal3a(c, p, interactive, standalone);
                 if pointer_action != 0 {
                     action = pointer_action;
                 }
@@ -596,6 +684,7 @@ impl Browser {
                     && slot <= slots.slot_count()
                 {
                     self.selected = slot;
+                    self.sounds.push(SaveBrowserSound::Select);
                 }
             }
             c.blit(
@@ -623,24 +712,17 @@ impl Browser {
                     let over =
                         interactive && self.held != 107 && p.over(x, y, 609., 92.) && p.y < bottom;
                     let status = slots.status(slot);
-                    let enabled = self.saving || status == 1;
                     c.blit(
                         &format!(
                             "{ROOT}Note{}.tga",
-                            if self.pal3 && self.selected == slot {
-                                "2"
-                            } else if self.pal3 {
-                                "0"
-                            } else {
-                                variant(enabled && over, p.down)
-                            }
+                            if self.selected == slot { "2" } else { "0" }
                         ),
                         x,
                         y,
                         609.,
                         92.,
                     );
-                    c.system_text(x + 29., y + 30., &slot.to_string(), false);
+                    self.row_text(c, x + 29., y + 30., &slot.to_string());
                     c.blit(
                         &format!("{ROOT}{}.tga", if self.saving { "cc" } else { "dq" }),
                         x + 62.,
@@ -649,9 +731,6 @@ impl Browser {
                         64.,
                     );
                     if status == 1 {
-                        if !self.pal3 && over {
-                            self.selected = slot;
-                        }
                         for i in 0..5 {
                             let role = slots.member_role(slot, i);
                             if (0..5).contains(&role) {
@@ -666,66 +745,26 @@ impl Browser {
                                     58.,
                                     64.,
                                 );
-                                c.system_text(
+                                self.row_text(
+                                    c,
                                     px + 10.,
                                     y + 63.,
                                     &slots.role_level(slot, role).to_string(),
-                                    false,
                                 );
                             }
                         }
-                        let seconds = slots.play_seconds(slot);
-                        c.system_text(
-                            x + 312.,
-                            y + 6.,
-                            &format!(
-                                "{}:{}:{}",
-                                two(seconds / 3600),
-                                two((seconds / 60) % 60),
-                                two(seconds % 60)
-                            ),
-                            false,
-                        );
-                        c.system_text(x + 312., y + 29., &slots.scene(slot), false);
-                        c.system_text(
-                            x + 312.,
-                            y + 52.,
-                            &format!("金钱 {}", slots.money(slot)),
-                            false,
-                        );
+                        self.row_details(c, &slots, slot, x + 312., y);
                         if self.selected == slot {
                             c.sprite(
                                 slots.thumbnail(slot).as_ref(),
                                 [x + 490., y + 12., x + 583., y + 81.],
                             );
                         }
-                    } else {
-                        c.system_text(
-                            x + 312.,
-                            y + 29.,
-                            if status == 0 {
-                                "空存档"
-                            } else {
-                                "存档损坏或不完整"
-                            },
-                            false,
-                        );
+                    } else if status != 0 {
+                        self.row_text(c, x + 312., y + 29., "存档损坏或不完整");
                     }
-                    let activate = if self.pal3 {
-                        over && p.press && self.click_cycle == 2
-                    } else {
-                        interactive && enabled && p.button(&mut self.held, slot, over)
-                    };
-                    if activate {
-                        if self.pal3 {
-                            self.activate(slot);
-                        } else if self.saving && status != 0 {
-                            self.confirmation = slot;
-                            self.held = -1;
-                            self.reset_clicks();
-                        } else {
-                            action = slot;
-                        }
+                    if over && p.press && self.click_cycle == 2 {
+                        self.activate(slot);
                     }
                 }
             });
@@ -786,9 +825,9 @@ impl Browser {
                     self.feedback.clear();
                 }
             } else if self.confirmation > 0 {
-                let prompt = if self.deleting {
+                let prompt = if self.confirmation_action == SlotAction::Delete {
                     "删除存档"
-                } else if !self.saving {
+                } else if self.confirmation_action == SlotAction::Load {
                     "读取存档"
                 } else if slots.status(self.confirmation) == 0 {
                     "保存到存档"
@@ -801,7 +840,7 @@ impl Browser {
                     && !consumed
                     && p.button(&mut self.held, 105, confirmation_yes(p))
                 {
-                    if self.deleting {
+                    if self.confirmation_action == SlotAction::Delete {
                         self.delete_requested = self.confirmation;
                     } else {
                         action = self.confirmation;
@@ -819,6 +858,10 @@ impl Browser {
         });
         if !p.down {
             self.held = -1;
+        }
+        if self.first != previous_first {
+            self.sounds
+                .extend([SaveBrowserSound::Scroll, SaveBrowserSound::Relayout]);
         }
         action
     }
@@ -1060,9 +1103,20 @@ mod tests {
     }
 
     fn frame(c: &Canvas, browser: &mut Browser, x: f64, y: f64, edge: i32) -> i32 {
+        frame_in(c, browser, !browser.pal3, x, y, edge)
+    }
+
+    fn frame_in(
+        c: &Canvas,
+        browser: &mut Browser,
+        standalone: bool,
+        x: f64,
+        y: f64,
+        edge: i32,
+    ) -> i32 {
         browser.paint(
             c,
-            false,
+            standalone,
             Pointer {
                 x,
                 y,
@@ -1072,6 +1126,69 @@ mod tests {
             },
             false,
         )
+    }
+
+    #[test]
+    fn pal3a_system_save_load_and_delete_have_independent_actions() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let c = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::default();
+        let click = |browser: &mut Browser, x, y| {
+            frame_in(&c, browser, false, x, y, 1);
+            frame_in(&c, browser, false, x, y, -1)
+        };
+        browser.begin_adventure(ComRc::from_object(Slots(99, 1)), true, true);
+        assert_eq!(click(&mut browser, 60., 515.), 0);
+        assert_eq!(browser.confirmation_action, SlotAction::Load);
+        assert_eq!(click(&mut browser, 320., 290.), 1);
+
+        assert_eq!(click(&mut browser, 500., 515.), 0);
+        assert_eq!(browser.confirmation_action, SlotAction::Delete);
+        click(&mut browser, 480., 290.);
+        assert_eq!(browser.delete_requested, 0);
+        click(&mut browser, 500., 515.);
+        assert_eq!(click(&mut browser, 320., 290.), 0);
+        assert_eq!(browser.delete_requested, 1);
+
+        browser.selected = 3;
+        click(&mut browser, 60., 515.);
+        assert!(!browser.is_modal());
+        click(&mut browser, 270., 515.);
+        assert_eq!(browser.confirmation_action, SlotAction::Save);
+        assert_eq!(click(&mut browser, 320., 290.), 3);
+
+        browser.selected = 99;
+        for x in [60., 270., 500.] {
+            assert_eq!(click(&mut browser, x, 515.), 0);
+            assert!(!browser.is_modal());
+        }
+    }
+
+    #[test]
+    fn save_browser_sounds_follow_selection_scroll_and_dialog_open() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let c = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::default();
+        browser.begin(ComRc::from_object(Slots(36, 1)), false);
+        frame(&c, &mut browser, 100., 90., 0);
+        assert!(browser.take_sounds().is_empty());
+        frame(&c, &mut browser, 100., 90., 1);
+        assert_eq!(browser.take_sounds(), [SaveBrowserSound::Select]);
+        frame(&c, &mut browser, 100., 90., -1);
+        frame(&c, &mut browser, 100., 90., 1);
+        assert_eq!(browser.take_sounds(), [SaveBrowserSound::Dialog]);
+        frame(&c, &mut browser, 100., 90., -1);
+        assert!(browser.take_sounds().is_empty());
+        browser.keys.cancel = true;
+        frame(&c, &mut browser, 0., 0., 0);
+        frame(&c, &mut browser, 645., 510., 1);
+        frame(&c, &mut browser, 645., 510., -1);
+        assert_eq!(
+            browser.take_sounds(),
+            [SaveBrowserSound::Scroll, SaveBrowserSound::Relayout]
+        );
     }
 
     #[test]
@@ -1228,7 +1345,7 @@ mod tests {
         assert_eq!(browser.confirmation, 1);
         assert_eq!(click(&mut browser, 320., 290.), 1);
         assert_eq!(click(&mut browser, 600., 540.), 0);
-        assert!(browser.deleting);
+        assert_eq!(browser.confirmation_action, SlotAction::Delete);
         click(&mut browser, 480., 290.);
         assert_eq!(
             browser.delete_requested, 0,
