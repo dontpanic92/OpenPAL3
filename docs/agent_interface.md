@@ -857,8 +857,10 @@ shop. HockShop investment uses shipped
 atlas sprites at native rectangles, with parent controls inactive. A changed
 investment draft requests `wa005` once; accepted Yes and No buttons request
 `wa001` once. The host's Escape shortcut remains silent. Sale uses
-the shipped flag, frame, row art, and native Yes/No/Exit rectangles. Its host
-quantity controls and scroll behavior are not exact retail replicas. The shipped
+the shipped flag, frame, row art, and native Yes/No/Exit rectangles. Accepted
+Yes, No, and Exit buttons request `wa001` once; quantity changes and the host's
+Escape shortcut do not request it. Quantity controls and scroll behavior are
+not exact retail replicas. The shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
 disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.
 Ordinary Deal shops in both titles use shipped atlas art for shop headers,

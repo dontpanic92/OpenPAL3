@@ -547,8 +547,8 @@ impl SceState {
     pub(crate) fn update_hockshop_sale(&mut self, escape: bool) -> bool {
         let Some(draft) = self.hockshop_sale.as_mut() else { return false; };
         let data = self.asset_mgr.stats_data();
-        let action = if escape {
-            Some(SaleAction::Exit)
+        let button_action = if escape {
+            None
         } else {
             let state = self.global_state.persistent_state();
             self.ui.with_ui_host(|ui| {
@@ -556,11 +556,20 @@ impl SceState {
                     .render_hockshop_sale(ui, draft, &data, state.inventory(), state.money())
             }).flatten()
         };
-        if let Some(action) = action {
-            match draft.apply(action, &mut self.global_state.persistent_state_mut(), &data) {
+        if let Some(action) = button_action.or(escape.then_some(SaleAction::Exit)) {
+            let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), &data);
+            match result {
                 Ok(SaleTransition::ReturnToShop) => self.hockshop_sale = None,
                 Ok(SaleTransition::Stay) => {}
-                Err(err) => log::error!("HockShop Sale checkout failed: {err:#}"),
+                Err(err) => {
+                    log::error!("HockShop Sale checkout failed: {err:#}");
+                    return true;
+                }
+            }
+            if let Some(sound) = button_action.and_then(SaleAction::button_sound)
+                && let Err(error) = self.global_state.play_sound_with_count(sound, 1)
+            {
+                log::warn!("Cannot play HockShop Sale sound {sound}: {error}");
             }
         }
         true

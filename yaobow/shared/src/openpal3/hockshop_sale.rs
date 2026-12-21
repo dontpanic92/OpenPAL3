@@ -28,6 +28,15 @@ pub(crate) enum Action {
     Exit,
 }
 
+impl Action {
+    pub(crate) fn button_sound(self) -> Option<&'static str> {
+        match self {
+            Self::Checkout | Self::Clear | Self::Exit => Some("wa001"),
+            Self::Select(_) | Self::Add | Self::Subtract => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Transition {
     Stay,

@@ -1005,7 +1005,9 @@ fn hockshop_sale_buttons_are_exclusive_and_require_a_captured_release() {
         (560., 580., Action::Clear),
     ] {
         assert_eq!(frame(x, y, true, true), None);
-        assert_eq!(frame(x, y, false, false), Some(action));
+        let release = frame(x, y, false, false);
+        assert_eq!(release, Some(action));
+        assert_eq!(release.and_then(Action::button_sound), Some("wa001"));
         assert_eq!(frame(x, y, false, false), None, "the release fires once");
     }
     assert_eq!(frame(345., 580., true, true), None);
@@ -1133,6 +1135,7 @@ fn hockshop_sale_repeats_once_per_held_update_after_half_a_second() {
             &native.ui, &draft, &data, state.inventory(), 0,
         );
         assert_eq!(action, expected, "input sample at {time} ms");
+        assert_eq!(action.and_then(Action::button_sound), None, "quantity repeat stays silent");
         if let Some(action) = action {
             draft.apply(action, &mut state, &data).unwrap();
         }
