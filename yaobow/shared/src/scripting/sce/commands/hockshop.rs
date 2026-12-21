@@ -67,9 +67,9 @@ impl HockShopLevels {
         for item in items {
             if item.price < 0 { continue; }
             let category = match item.category {
-                1 => 0,
-                2 | 3 if !matches!(item.id, 6119..=6125 | 6427) => 1,
-                4 if !matches!(item.id, 6409..=6413) => 2,
+                1 if item.price > 0 => 0,
+                2 | 3 if item.price > 0 && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427) => 1,
+                4 if !matches!(item.id, 6001 | 6010 | 6021 | 6023 | 6025 | 6026) => 2,
                 _ => continue,
             };
             pools[category].push(item.id);
@@ -231,6 +231,27 @@ mod tests {
     }
 
     #[test]
+    fn hockshop_buy_requires_positive_prices_for_supplies_and_equipment_but_not_curios() {
+        let levels = HockShopLevels::parse(
+            "HL_D\nBuy $1&\nPropNum $3&\n\
+             CATHOLICON\nRESUME $1&\n&\n\
+             CHANDLERY\nATTACK $1&\n&\n\
+             JEWELLERY\nANCIENT $1&\n&\n#",
+        );
+        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
+        let items = [
+            make(1, 1, 0), make(2, 1, 1),
+            make(3, 2, 0), make(4, 3, 1),
+            make(6001, 4, 1), make(6002, 4, 0),
+        ];
+        let items = items.iter().collect::<Vec<_>>();
+        for (strategy, expected) in [(0, 2), (1, 4), (2, 6002)] {
+            let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+            assert_eq!(levels.buy_items(1, strategy, &items, &mut rng), [expected]);
+        }
+    }
+
+    #[test]
     fn hockshop_buy_display_excludes_the_configured_maximum() {
         use rand::{SeedableRng, rngs::StdRng};
         use std::collections::BTreeSet;
@@ -298,6 +319,27 @@ mod tests {
         let buy = levels.buy_items(1, 0, &items, &mut rng);
         assert_eq!(buy.len(), 10);
         assert_eq!(buy.iter().collect::<std::collections::HashSet<_>>().len(), 10);
-        assert!(buy.iter().all(|id| data.item(*id).is_some_and(|item| matches!(item.category, 1..=4) && !matches!(item.id, 6119..=6125 | 6427 | 6409..=6413))));
+        assert!(buy.iter().all(|id| data.item(*id).is_some_and(|item| matches!(item.category, 1..=4) && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427))));
+
+        let stock_filters = HockShopLevels::parse(
+            "HL_D\nBuy $1&\nPropNum $10&\n\
+             CHANDLERY\nATTACK $1&\n&\n\
+             JEWELLERY\nANCIENT $1&\n&\n#",
+        );
+        for (strategy, category, excluded) in [
+            (1, 3, &[6408][..]),
+            (2, 4, &[6001, 6010, 6021, 6023, 6025, 6026][..]),
+        ] {
+            let mut candidates = excluded.iter().map(|id| data.item(*id).unwrap()).collect::<Vec<_>>();
+            assert!(candidates.iter().all(|item| item.category == category && item.price > 0));
+            let control = items.iter().copied().find(|item| {
+                item.category == category && item.price > 0
+                    && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427)
+                    && !excluded.contains(&item.id)
+            }).unwrap();
+            candidates.push(control);
+            let mut rng = rand::rngs::mock::StepRng::new(0, 1);
+            assert_eq!(stock_filters.buy_items(1, strategy, &candidates, &mut rng), [control.id]);
+        }
     }
 }
