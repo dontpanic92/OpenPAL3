@@ -2332,6 +2332,12 @@ impl BattlePresentationHost {
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         report.summoned_enemies = self.commands.battle_mut().take_pending_summons();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
+        if self.commands.battle().game() == crate::GameType::PAL3A
+            && report.party_transforms.contains(&(2, "106"))
+        {
+            // PAL3A 0x4e4652 registers the party ground-array pulse on skill 4308 activation.
+            self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
+        }
         #[cfg(not(vita))]
         if self.commands.battle().game() == crate::GameType::PAL3A
             && report.party_transforms.contains(&(2, "103"))

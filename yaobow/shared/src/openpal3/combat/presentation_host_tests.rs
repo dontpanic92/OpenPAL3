@@ -10503,12 +10503,13 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
-fn shipped_pal3a_wang_pengxu_revert_draws_group_605_at_current_position() {
+fn shipped_pal3a_wang_pengxu_activation_pulse_and_revert_artwork() {
     use super::super::{arena::ArenaConfig, battle::PhysicalActor};
     use crate::openpal3::states::{
         magic::MagicState,
         stats::{Attributes, Resources},
     };
+    use mini_fs::StoreExt;
 
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),
@@ -10519,6 +10520,14 @@ fn shipped_pal3a_wang_pengxu_revert_draws_group_605_at_current_position() {
         crate::GameType::PAL3A,
     ));
     let data = assets.stats_data();
+    let mut human_clip = assets.vfs().open(&assets.mv3_path("103", "z17")).unwrap();
+    assert!(
+        fileformats::mv3::read_mv3(&mut human_clip)
+            .unwrap()
+            .action_desc
+            .is_empty()
+    );
+    assert!(assets.vfs().open(&assets.mv3_path("106", "z17")).is_err());
     assert!(
         assets
             .combat_effect_links()
@@ -10563,12 +10572,47 @@ fn shipped_pal3a_wang_pengxu_revert_draws_group_605_at_current_position() {
     host.arena.scene.load();
     host.arena.scene.set_active(true);
     host.enable_trial_casting(&assets).unwrap();
+    host.advance_five_lineup_pulses(FiveLineupPulse::BATTLE_ENTRY_DURATION);
 
+    host.commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(2)
+        .unwrap()
+        .vitals
+        .current
+        .qi = 99;
+    assert!(matches!(
+        host.commands.battle_mut_for_test().resolve_player_skill(
+            2,
+            0x10d4,
+            SpellTargets::Single(2),
+            None,
+            &data
+        ),
+        Err(super::super::magic::SpellError::InsufficientMp)
+    ));
+    assert!(host.advance(0.).unwrap().party_transforms.is_empty());
+    assert!(host.party_lineup_pulse.is_none());
+    host.commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(2)
+        .unwrap()
+        .vitals
+        .current
+        .qi = 100;
     host.commands
         .battle_mut_for_test()
         .resolve_player_skill(2, 0x10d4, SpellTargets::Single(2), None, &data)
         .unwrap();
     assert_eq!(host.advance(0.).unwrap().party_transforms, [(2, "106")]);
+    let party = host.arena.five_lineup_quads().map(Option::unwrap);
+    let enemy = host.arena.enemy_five_lineup_quad().unwrap();
+    host.advance_five_lineup_pulses(0.75);
+    assert!(party.iter().all(|quad| quad.visible()), "activation pulse");
+    assert!(!enemy.visible());
+    host.advance_five_lineup_pulses(1.25);
+    assert!(host.party_lineup_pulse.is_none());
+    assert!(party.iter().all(|quad| !quad.visible()));
     host.apply_party_transform(2, beast.clone()).unwrap();
     assert!(!host.effects.as_mut().unwrap().world.has_active_quads());
     for turn in 1..=5 {
@@ -10585,6 +10629,7 @@ fn shipped_pal3a_wang_pengxu_revert_draws_group_605_at_current_position() {
     let current = Vec3::new(rest.x - 29., rest.y + 13., rest.z + 47.);
     beast.transform().borrow_mut().set_position(&current);
     assert_eq!(host.advance(0.).unwrap().party_transforms, [(2, "103")]);
+    assert!(host.party_lineup_pulse.is_none());
     host.apply_party_transform(2, human.clone()).unwrap();
     let restored = human.transform().borrow().position();
     assert_eq!(
