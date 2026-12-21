@@ -13485,10 +13485,24 @@ not the scene clock. The asset regression checks independent
 instances, actual bone poses, hide/resume, exact wrap and restart.
 Rendered interpolation against a running original remains unverified.
 
+All three companions use the type-1 interpolator (`0x00794270`).
+Emulation in both dumps initialized the actual RenderWare square-root
+table (`0x006947af..0x00694829`) and sampled one interior point on each
+of 5,006 linked keyframe segments. Compared with a mathematical
+shortest-arc interpolation reference, the normalized orientations
+differed by at most 0.000009 degrees, and the translations by less than
+0.000002 per component. The native quaternion components are not
+bit-identical: its output is not normalized and the largest component
+difference before normalization was about 0.00022. This comparison
+does not check live rendered matrices or justify changing the shared
+armature sampler.
+
 The generic model tick at `0x00609d41` resolves through vtable
 `0x0084c8c0` to `0x006668d0` in both dumps. Its direct branches
 are model UV advancement (`0x00664c80`) and optional model
-animation/mixing (`0x005fbd60`); the Clump-specific HAnim path
+animation/mixing (`0x005fbd60`). UV setup searches the source DFF for
+a top-level `0x2b` dictionary (`0x00664a77`); none of the 51 locally
+shipped effect clump DFFs has that chunk. The Clump-specific HAnim path
 then uses the separate companion described above. No new CRT or
 MT draw was found in the resolved model receiver itself; this does
 not establish cross-class RNG parity through all backend callbacks.
