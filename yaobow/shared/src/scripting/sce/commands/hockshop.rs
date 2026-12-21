@@ -504,9 +504,11 @@ mod tests {
         assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(37));
         assert_eq!(levels.dividend(1, 0, 3, 0, 0, 100), None);
         assert_eq!(HockShopLevels::payout_notice(&vfs).unwrap(), "您巳得到当铺的分红");
-        let payout_cue = vfs.read_to_end("/snd/wa003.wav").unwrap();
-        assert_eq!(&payout_cue[..4], b"RIFF");
-        assert_eq!(&payout_cue[8..12], b"WAVE");
+        for cue in ["/snd/wa003.wav", "/snd/wa001.wav"] {
+            let cue = vfs.read_to_end(cue).unwrap();
+            assert_eq!(&cue[..4], b"RIFF");
+            assert_eq!(&cue[8..12], b"WAVE");
+        }
         let scs = vfs.read_to_end("/basedata/basedata/init.scs").unwrap();
         assert!(scs[7 + 23 * 49..].starts_with(b"HockShop_Gut"));
         let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);

@@ -874,7 +874,10 @@ The host's MelonCutting panel is a dividend preview, not a retail action.
 Retail checks `HockShop_Gut` (SCS global 49) on shop activation and pays
 automatically when the check yields a positive dividend. Opening that
 dividend notice requests the shipped `wa003` cue once; an activation
-without a payout does not request it.
+without a payout does not request it. The dividend notice blocks shop
+controls until acknowledged. After its 600 ms input guard, press Enter
+or press and release the Yes button inside its bounds. Acknowledgment
+plays `wa001` and returns to the shop. Escape does not dismiss the notice.
 The payout (`0x51f130`, shop activation `0x523b90`) truncates
 `principal * BaseDividend` before applying `(1 + modifiers)`, clears
 the cadence global only on positive payout, and adds that total to money.

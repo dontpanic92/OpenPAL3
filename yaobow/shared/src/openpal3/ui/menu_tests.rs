@@ -822,6 +822,38 @@ fn deal_shipped_art_is_available_in_both_titles() {
 }
 
 #[test]
+fn hockshop_dividend_draws_the_atlas_dialog_and_captures_the_yes_button() {
+    use super::super::hockshop_dividend::DividendNotice;
+
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    let mut notice = DividendNotice::new("Dividend: 10".into());
+    let mut frame = |press, down, enter| {
+        native.recorder.mouse_pos.replace((400., 280.));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        let confirmed = renderer.render_hockshop_dividend(&native.ui, &mut notice, enter);
+        notice.tick(0.601);
+        confirmed
+    };
+    assert!(!frame(true, true, true));
+    for (name, rect) in [
+        ("DlgBackground.tga", [250., 200., 558., 309.]),
+        ("Yes1.tga", [359., 277., 449., 303.]),
+    ] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(&format!("ui/GameMainUI/MUIDialog/Normal/{name}"))
+                    && [*x0, *y0, *x1, *y1] == rect)));
+    }
+    assert!(!frame(false, true, true));
+    assert!(!frame(false, false, false));
+    assert!(!frame(true, true, false));
+    assert!(frame(false, false, false));
+}
+
+#[test]
 fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);

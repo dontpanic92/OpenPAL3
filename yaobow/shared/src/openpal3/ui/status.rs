@@ -11,6 +11,7 @@ use super::{
     canvas::{Canvas, Pointer},
     deal::{DealAction, DealView, DealWindow},
     hockshop_buy::BuyWindow,
+    hockshop_dividend::{BUTTON as DIVIDEND_BUTTON, DividendNotice},
     hockshop_sale::SaleWindow,
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
@@ -138,6 +139,58 @@ impl Pal3StatusRenderer {
 
     pub(crate) fn reset_hockshop_investment_input(&self) {
         self.hockshop_invest_input.reset();
+    }
+
+    pub(crate) fn render_hockshop_dividend(
+        &self,
+        ui: &ComRc<IUiHost>,
+        notice: &mut DividendNotice,
+        enter: bool,
+    ) -> bool {
+        let Some(c) = Canvas::fitted(ui, None) else { return false; };
+        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
+        let frame = [250., 200., 558., 309.];
+        let art = "ui/GameMainUI/MUIDialog/Normal";
+        if let Some(background) = self.atlas.sprite(&format!("{art}/DlgBackground.tga")) {
+            c.sprite(Some(&background), frame);
+        } else if !self.paint_hockshop_dialog(&c, frame) {
+            c.fill(frame, [0.18, 0.14, 0.08, 1.]);
+        }
+        c.text(256., 212., 18., [18. / 255., 1., 28. / 255., 200. / 255.], &notice.text);
+        let press = ui.mouse_clicked(0);
+        let down = ui.mouse_down(0);
+        let pointer = Pointer {
+            x: (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
+            y: (f64::from(ui.mouse_pos_y()) - c.y) / c.scale,
+            press,
+            release: !press && !down,
+            down,
+        };
+        let confirm = notice.respond(enter, pointer);
+        let [x0, y0, x1, y1] = DIVIDEND_BUTTON;
+        let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
+        let state = if notice.button_pressed() && pointer.down { 2 } else { usize::from(over) };
+        if let Some(sprite) = self.atlas.sprite(&format!("{art}/Yes{state}.tga")) {
+            c.sprite(Some(&sprite), DIVIDEND_BUTTON);
+        } else {
+            c.fill(DIVIDEND_BUTTON, [0.18, 0.14, 0.08, 1.]);
+            c.text(386., 280., 18., [1., 1., 1., 1.], "确定");
+        }
+        confirm
+    }
+
+    fn paint_hockshop_dialog(&self, c: &Canvas, frame: [f64; 4]) -> bool {
+        let mut cache = self.hockshop.borrow_mut();
+        if cache.is_none() {
+            *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
+        }
+        if let Some(background) = cache.as_ref() {
+            c.sprite(Some(background), frame);
+        } else {
+            if self.hockshop_dialog.iter().any(Option::is_none) { return false; }
+            paint_flex_frame(c, &self.hockshop_dialog, frame);
+        }
+        true
     }
 
     pub(crate) fn reset_hockshop_sale_input(&self) {
@@ -355,20 +408,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        let mut cache = self.hockshop.borrow_mut();
-        if cache.is_none() {
-            *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
-        }
-        if let Some(background) = cache.as_ref() {
-            c.sprite(Some(background), [250., 200., 550., 300.]);
-        } else {
-            if self.hockshop_dialog.iter().any(Option::is_none) { return -1; }
-            for (i, rect) in [[250.,200.,282.,232.], [250.,268.,282.,300.], [518.,268.,550.,300.],
-                [518.,200.,550.,232.], [250.,232.,282.,268.], [282.,268.,518.,300.],
-                [518.,232.,550.,268.], [282.,200.,518.,232.], [282.,232.,518.,268.]].iter().enumerate() {
-                c.sprite(self.hockshop_dialog[i].as_ref(), *rect);
-            }
-        }
+        if !self.paint_hockshop_dialog(&c, [250., 200., 550., 300.]) { return -1; }
         self.prepare_raw_buttons();
         let buttons = self.raw_buttons.borrow();
         for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {

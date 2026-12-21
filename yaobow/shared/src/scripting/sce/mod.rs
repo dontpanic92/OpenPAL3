@@ -30,6 +30,7 @@ use crate::openpal3::{
     ui::{
         Pal3StatusRenderer,
         deal::{DealAction, DealCartMode, DealCartView, DealEquipmentRole, DealRow, DealView, SaleCategory},
+        hockshop_dividend::DividendNotice,
     },
 };
 
@@ -292,6 +293,7 @@ pub struct SceState {
     deal: bool,
     hockshop: bool,
     hockshop_levels: Option<commands::HockShopLevels>,
+    hockshop_dividend_notice: Option<DividendNotice>,
     hockshop_invest: bool,
     hockshop_invest_selected: i32,
     hockshop_sale: Option<SaleDraft>,
@@ -446,6 +448,7 @@ impl SceState {
             deal: false,
             hockshop: false,
             hockshop_levels: None,
+            hockshop_dividend_notice: None,
             hockshop_invest: false,
             hockshop_invest_selected: 0,
             hockshop_sale: None,
@@ -523,7 +526,7 @@ impl SceState {
                 Err(error) => log::warn!("Cannot load PAL3 HockShop levels: {error:#}"),
             }
         }
-        if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = None; self.hockshop_buy = None; self.hockshop_dealin = false; self.hockshop_melon = false; self.hockshop_exhibit = false; }
+        if !active { self.hockshop_invest = false; self.hockshop_invest_selected = 0; self.hockshop_sale = None; self.hockshop_buy = None; self.hockshop_dealin = false; self.hockshop_melon = false; self.hockshop_exhibit = false; self.hockshop_dividend_notice = None; }
         if active && !self.hockshop && self.global_state.persistent_state().hockshop_investment() <= 0 {
             // PAL3 0x523c98 routes unfunded entry to investment, even with no cash.
             self.open_hockshop_investment();
@@ -533,7 +536,9 @@ impl SceState {
             dispatch_hockshop_dividend(self.claim_hockshop_dividend(), |event| match event {
                 HockShopDividendEvent::Notice(amount) => {
                     match commands::HockShopLevels::payout_notice(self.asset_mgr.vfs()) {
-                        Ok(notice) => self.show_reward_notices(vec![format!("{notice}: {amount}")]),
+                        Ok(notice) => {
+                            self.hockshop_dividend_notice = Some(DividendNotice::new(format!("{notice}: {amount}")));
+                        }
                         Err(error) => log::warn!("Cannot load PAL3 HockShop payout notice: {error:#}"),
                     }
                 }
@@ -546,6 +551,24 @@ impl SceState {
         }
     }
     pub(crate) fn hockshop(&self) -> bool { self.hockshop }
+    pub(crate) fn update_hockshop_dividend_notice(&mut self, dt: f32, enter: bool) -> bool {
+        let Some(notice) = self.hockshop_dividend_notice.as_mut() else { return false; };
+        let confirmed = self.ui.with_ui_host(|ui| {
+            self.status_renderer.inner::<Pal3StatusRenderer>()
+                .render_hockshop_dividend(ui, notice, enter)
+        }).unwrap_or(false);
+        if confirmed {
+            if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+                log::warn!("Cannot play PAL3 HockShop dividend acknowledgment: {error}");
+            }
+            self.hockshop_dividend_notice = None;
+        } else {
+            // The native guard arms on the threshold update, then accepts input on a later update.
+            notice.tick(dt);
+        }
+        true
+    }
+
     pub(crate) fn enter_hockshop_investment(&mut self) -> bool {
         let state = self.global_state.persistent_state();
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
@@ -781,7 +804,8 @@ impl SceState {
         }
     }
     fn hockshop_operating(&self) -> bool {
-        self.hockshop && !self.hockshop_invest && self.hockshop_sale.is_none() && self.hockshop_buy.is_none()
+        self.hockshop && self.hockshop_dividend_notice.is_none()
+            && !self.hockshop_invest && self.hockshop_sale.is_none() && self.hockshop_buy.is_none()
     }
     pub(crate) fn select_hockshop_strategy(&mut self, strategy: i32) {
         if let Ok(strategy) = usize::try_from(strategy) && strategy < 4 && self.hockshop_dealin {
