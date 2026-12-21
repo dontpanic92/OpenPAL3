@@ -32,8 +32,6 @@ const KEYBOARD_CAMERA_YAW_SPEED: f32 = 200.;
 const LEAP_MARKER_YAW_SPEED: f32 = 200.;
 const DEADZONE: f32 = 0.1;
 const TURN_RATE: f32 = 14.;
-const ACCEL: f32 = 1200.;
-const DECEL: f32 = 1500.;
 const MOVE_EPSILON: f32 = 0.01;
 const TURN_PIVOT_DOT: f32 = 0.1;
 const MOUSE_YAW_SENS: f32 = 0.005;
@@ -59,7 +57,6 @@ pub(crate) struct Pal4PartyController {
     locked: Cell<bool>,
     facing: Cell<[f32; 2]>,
     facing_seeded: Cell<bool>,
-    speed: Cell<f32>,
 }
 
 ComObject_Pal4ActorController!(super::Pal4PartyController);
@@ -84,7 +81,6 @@ impl Pal4PartyController {
             locked: Cell::new(true),
             facing: Cell::new([0., 1.]),
             facing_seeded: Cell::new(false),
-            speed: Cell::new(0.),
         })
     }
 
@@ -245,7 +241,6 @@ impl IComponentImpl for Pal4PartyController {
         };
         self.update_leap_marker(preview, field_dt);
         if !matches!(leap, LeapStep::Walk) {
-            self.speed.set(0.);
             let mut position = from;
             match leap {
                 LeapStep::Takeoff | LeapStep::Land(_) => {
@@ -318,26 +313,22 @@ impl IComponentImpl for Pal4PartyController {
                 forward_gate = ((align - TURN_PIVOT_DOT) / (1. - TURN_PIVOT_DOT)).min(1.);
             }
         }
-        let mut speed = self.speed.get();
         let mode = self.game.field_locomotion_mode();
         let Some(&locomotion) = FieldLocomotion::ALL.get(mode as usize) else {
             log::warn!("Invalid PAL4 field locomotion mode {mode}");
             return;
         };
-        let target_speed = locomotion.player_speed() * forward_gate;
-        if speed < target_speed {
-            speed = (speed + ACCEL * dt).min(target_speed);
+        let (mode_speed, move_animation) = if slowed {
+            (OBSTACLE_SLOW_SPEED, ANIM_WALK)
         } else {
-            speed = (speed - DECEL * dt).max(target_speed);
-        }
-        self.speed.set(speed);
-        let (speed, move_animation) = if slowed {
-            (speed * (OBSTACLE_SLOW_SPEED / locomotion.player_speed()), ANIM_WALK)
-        } else if locomotion == FieldLocomotion::Walk {
-            (speed, ANIM_WALK)
-        } else {
-            (speed, ANIM_RUN)
+            let animation = if locomotion == FieldLocomotion::Walk {
+                ANIM_WALK
+            } else {
+                ANIM_RUN
+            };
+            (locomotion.player_speed(), animation)
         };
+        let speed = mode_speed * forward_gate;
         let moving = speed > MOVE_EPSILON;
         let step = speed * dt;
         // Equal retail clock samples still run the selected walk action.
@@ -405,7 +396,6 @@ impl IPal4ActorControllerImpl for Pal4PartyController {
     fn lock_control(&self, lock: bool) {
         self.locked.set(lock);
         if lock {
-            self.speed.set(0.);
             self.facing_seeded.set(false);
             if let Some(leader) = self.leader()
                 && let Some(anim) = self.animation(leader)
@@ -466,7 +456,7 @@ mod tests {
     use radiance::{
         comdef::IComponent,
         components::collision::CollisionWorldComponent,
-        input::{Axis, AxisState, InputEngine, Key, KeyState},
+        input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge},
         scene::{CoreEntity, CoreScene, ISceneExt, wrap_scene_camera},
     };
     use radiance_scripting::services::InputService;
@@ -505,6 +495,20 @@ mod tests {
         floor_y: f32,
         keys: &[Key],
     ) -> TestParty {
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(Input),
+        ))));
+        for &key in keys {
+            input.borrow().press_down(key);
+        }
+        setup_with_input(scene, floor_y, input)
+    }
+
+    fn setup_with_input(
+        scene: ComRc<radiance::comdef::IScene>,
+        floor_y: f32,
+        input: Rc<RefCell<SyntheticInputBridge>>,
+    ) -> TestParty {
         let game = Pal4GameContext::create(scene.clone());
         game.inner::<Pal4GameContext>()
             .set_player_diameters([80., 40., 80., 80.]);
@@ -528,13 +532,9 @@ mod tests {
                 plays: Cell::new(0),
             })
         });
-        let input = radiance::input::SyntheticInputBridge::new(Rc::new(RefCell::new(Input)));
-        for &key in keys {
-            input.press_down(key);
-        }
         let controller = Pal4PartyController::create(
             game.clone(),
-            InputService::create(Rc::new(RefCell::new(input))),
+            InputService::create(input),
             Rc::new(RefCell::new(entities.clone())),
             Some(animations.clone()),
             camera,
@@ -687,12 +687,15 @@ mod tests {
         let game = game.inner::<Pal4GameContext>();
         let actor = &entities[0];
         controller.locked.set(false);
-        game.apply_obstacle_slow(0.5);
+        game.apply_obstacle_slow(0.225);
 
         let from = actor.transform().borrow().position();
-        controller.on_updating(0.2);
+        controller.on_updating(0.016);
         let slowed = actor.transform().borrow().position();
-        assert!(((slowed.x - from.x).hypot(slowed.z - from.z) - 13.592).abs() < 1e-4);
+        assert!(
+            ((slowed.x - from.x).hypot(slowed.z - from.z) - OBSTACLE_SLOW_SPEED * 0.016).abs()
+                < 1e-4
+        );
         assert_eq!(animations[0].current_id(), ANIM_WALK);
 
         game.apply_obstacle_slow(10.);
@@ -712,11 +715,11 @@ mod tests {
         assert!(((resumed.x - slowed.x).hypot(resumed.z - slowed.z) - 13.592).abs() < 1e-4);
         assert_eq!(animations[0].current_id(), ANIM_WALK);
 
-        controller.on_updating(0.2);
+        controller.on_updating(0.016);
         let normal = actor.transform().borrow().position();
         assert!(
             ((normal.x - resumed.x).hypot(normal.z - resumed.z)
-                - FieldLocomotion::Run.player_speed() * 0.2)
+                - FieldLocomotion::Run.player_speed() * 0.016)
                 .abs()
                 < 1e-4
         );
@@ -795,13 +798,11 @@ mod tests {
         for leader in [0, 1, 2, 3, 4] {
             let (controller, animations, entities, game) = setup(0.);
             game.inner::<Pal4GameContext>().set_current_leader(leader);
-            controller.inner::<Pal4PartyController>().speed.set(200.);
             controller
                 .inner::<Pal4PartyController>()
                 .facing_seeded
                 .set(true);
             controller.lock_control(true);
-            assert_eq!(controller.inner::<Pal4PartyController>().speed.get(), 0.);
             assert!(
                 !controller
                     .inner::<Pal4PartyController>()
@@ -823,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn native_party_controller_movement_ramps_for_the_active_leader() {
+    fn native_party_controller_moves_only_the_active_leader() {
         let (controller, animations, entities, game) = setup(0.);
         game.inner::<Pal4GameContext>().set_current_leader(1);
         controller.lock_control(false);
@@ -868,14 +869,19 @@ mod tests {
     }
 
     #[test]
-    fn hud_mode_cycle_drives_the_active_party_controllers_speed_and_clip() {
+    fn hud_mode_speed_applies_on_first_stride_and_release_stops_immediately() {
         use crate::openpal4::{
             gameplay::{GameplayCatalog, LevelDefinition, RoleDefinition},
             menu_state::Pal4MenuState,
             session::Pal4Session,
         };
 
-        let (controller, animations, entities, game) = setup(0.);
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(Input),
+        ))));
+        input.borrow().press_down(Key::W);
+        let (controller, animations, entities, game) =
+            setup_with_input(CoreScene::create(), 0., input.clone());
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         let mut catalog = GameplayCatalog::default();
         for role in 0..4 {
@@ -909,27 +915,28 @@ mod tests {
         menu.inner::<Pal4MenuState>().set_available(true);
         let component = controller.query_interface::<IComponent>().unwrap();
 
+        controller.lock_control(false);
+        let dt = 0.016;
         for (speed, clip) in [
             (169.9, ANIM_RUN),
             (254.85, ANIM_RUN),
             (67.96, ANIM_WALK),
             (169.9, ANIM_RUN),
         ] {
-            controller.lock_control(true);
-            entities[0].set_position(0., 0., 0.);
-            controller.lock_control(false);
-            for _ in 0..5 {
-                component.on_updating(0.05);
-            }
             let before = entities[0].position_z();
-            component.on_updating(0.05);
+            component.on_updating(dt);
             let traveled = before - entities[0].position_z();
             assert!(
-                (traveled - speed * 0.05).abs() < 0.001,
+                (traveled - speed * dt).abs() < 0.001,
                 "speed {speed}, traveled {traveled}"
             );
             assert_eq!(animations[0].current_id(), clip);
             menu.cycle_field_locomotion();
         }
+        input.borrow().release(Key::W);
+        let stopped = entities[0].position_z();
+        component.on_updating(dt);
+        assert_eq!(entities[0].position_z(), stopped);
+        assert_eq!(animations[0].current_id(), ANIM_IDLE);
     }
 }

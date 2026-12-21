@@ -5264,9 +5264,33 @@ units/s) immediately. A direct block or floor miss left the actor stationary
 without clearing the direction result. Repeated tiny nonzero steps at
 X=-1024 also rounded away at position publication without accumulating
 fractional displacement. OpenPAL4 now separates and checks support for a
-zero-delta projected direction without treating it as idle. It retains its
-existing nonzero-delta speed ramp and directional projection; it does not
-apply zero-stride wall separation to idle or flight probes.
+zero-delta projected direction without treating it as idle. It does not apply
+zero-stride wall separation to idle or flight probes.
+
+The retail controller constructor (`0x004271e0`) sets Run, with speed 169.9.
+The HUD mode cycle (`0x00479270` → `0x00423cb0` → `0x00427dd0`) writes the
+new speed before the next field movement scan. The exterior (`0x004272f0`)
+and alternate (`0x00427ab0`) forward tails multiply that value directly by
+the current frame delta. The actor animation prepass is separate; no speed
+ramp feeds this multiplier. The timed Walk owner forces mode zero and, on
+expiry at `0x00426487`, restores the saved mode before that scan's movement.
+
+Both retail dumps replayed 16-ms clock frames on flat support: cold Run and
+held-input mode changes used the new speeds immediately (Run 169.9, Fast
+254.85, Walk 67.96 units/s) through either direction handler. Timed Walk
+restored Fast on the expiry scan. Release submitted no residual stride.
+Forward requested `C02` in Walk and `C03` in Run/Fast; the exterior Fast
+branch requested 1.4× animation rate. The fixture supplied input state,
+actor basis, geometry, animation endpoints, and unrelated engine updates.
+Exterior turn alone did not translate; forward plus turn used the full
+forward stride, and back used a separate half-speed step. Those are retail
+control rules, not the port's camera-relative analog projection.
+
+OpenPAL4 removes the inherited P7 acceleration/deceleration state: each
+stride uses the current mode speed and release no longer coasts. The port
+keeps its existing camera-relative projection and turn alignment scaling;
+the change is to temporal speed carryover, not input mapping, animation
+playback rate, or collision admission.
 
 The first list registers `*_intri.dff` atomics
 (`0x00518ac5`–`0x00518b20`); no such members
@@ -17465,9 +17489,9 @@ the selection through `0x00423cb0` to `0x00427dd0`: leader nominal
 speeds are `169.9` times `1`, `1.5`, and `0.4`. The pet reads the
 same controller mode via `0x00423d30` but uses its separate caps of
 169, 249, and 80. Yaobow wires the stock HUD button and its authored
-icons to both controllers, retaining its existing movement ramp and
-collision handling. This does not implement the separate authored
-pet movement branch or prove a shipped live caller for that branch.
+icons to both controllers; the leader uses the selected speed immediately
+without changing collision handling. This does not implement the separate
+authored pet movement branch or prove a shipped live caller for that branch.
 Native fast mode also requests a one-play `flash` EFT and parents it
 to the leader model after start (`0x00425f20`); leaving/reselecting
 Fast stops that controller handle immediately. The movement setter
