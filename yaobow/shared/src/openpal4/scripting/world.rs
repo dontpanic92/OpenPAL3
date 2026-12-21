@@ -121,7 +121,8 @@ fn set_block_init_function(
     );
 }
 
-pub(super) fn arena_ready(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+pub(super) fn arena_ready(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
+    vm.vm_context.scene.borrow_mut().reanchor_field_pet();
     Pal4FunctionState::Completed
 }
 

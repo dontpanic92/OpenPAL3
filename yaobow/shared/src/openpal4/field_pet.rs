@@ -25,23 +25,26 @@ impl FieldPet {
             .expect("loaded PAL4 pet lacks an animation controller")
             .inner::<Pal4ActorAnimationController>()
             .initialize_authored_default_animation()?;
-        let height = loader.actor_interaction_diameter("339");
-        {
-            let leader_transform = leader.transform();
-            let leader_transform = leader_transform.borrow();
-            let pos = leader_transform.position();
-            entity
-                .transform()
-                .borrow_mut()
-                .set_matrix(*leader_transform.matrix())
-                .set_position(&Vec3::new(pos.x, pos.y + height, pos.z));
-        }
-        entity.update_world_transform(&Transform::new());
-        Ok(Self {
+        let mut pet = Self {
             entity,
-            height,
+            height: loader.actor_interaction_diameter("339"),
             moving: false,
-        })
+        };
+        pet.reanchor(leader, pet.height);
+        Ok(pet)
+    }
+
+    pub(super) fn reanchor(&mut self, leader: &ComRc<IEntity>, height: f32) {
+        self.height = height;
+        let leader_transform = leader.transform();
+        let leader_transform = leader_transform.borrow();
+        let pos = leader_transform.position();
+        self.entity
+            .transform()
+            .borrow_mut()
+            .set_matrix(*leader_transform.matrix())
+            .set_position(&Vec3::new(pos.x, pos.y + height, pos.z));
+        self.entity.update_world_transform(&Transform::new());
     }
 
     pub(super) fn follow(&mut self, leader: &ComRc<IEntity>, leader_radius: f32, delta: f32) {

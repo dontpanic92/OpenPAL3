@@ -2115,6 +2115,16 @@ impl Pal4Scene {
         self.field_pet.is_some()
     }
 
+    pub(super) fn reanchor_field_pet(&mut self) {
+        let leader = self.get_player(Self::ID_YUN_TIANHE);
+        if let Some(pet) = &mut self.field_pet {
+            pet.reanchor(
+                &leader,
+                self.player_interaction_diameters[Self::ID_YUN_TIANHE],
+            );
+        }
+    }
+
     pub(super) fn update_field_pet(&mut self, delta: f32) {
         if self.field_pet.is_none() {
             return;
@@ -4988,6 +4998,21 @@ mod tests {
             &loader
         ));
         *scene.field_effects.get_mut() = Some(effects.clone());
+        leader.set_position(500., 55., 75.);
+        scene.reanchor_field_pet();
+        let anchored = pet.world_transform().position();
+        assert_eq!([anchored.x, anchored.z], [500., 75.]);
+        assert_eq!(anchored.y, 55. + loader.actor_interaction_diameter("101"));
+        assert_eq!(
+            scene.field_pet.as_ref().unwrap().entity.ptr_value(),
+            pet.ptr_value()
+        );
+        assert!(effects.player.borrow().has_tag(&tag));
+        leader.set_position(900., 55., 75.);
+        scene.update_field_pet(0.25);
+        assert!((pet.position_x() - 542.25).abs() < 0.001);
+        assert_eq!(pet.world_transform().position().y, anchored.y);
+
         let frame = *effects
             .player
             .borrow()
@@ -5017,7 +5042,7 @@ mod tests {
         scene.refresh_field_pet(&loader, true, 0).unwrap();
         let replacement = &scene.field_pet.as_ref().unwrap().entity;
         assert_ne!(replacement.ptr_value(), pet.ptr_value());
-        assert_eq!(replacement.position_x(), 500.);
+        assert_eq!(replacement.position_x(), 900.);
         scene.refresh_field_pet(&loader, false, 0).unwrap();
         assert!(!scene.has_field_pet());
     }

@@ -15148,6 +15148,14 @@ carrying over the pet's old entity or EFT roots. Following currently
 uses the native default locomotion mode, not the nondefault caps or
 the separate authored movement path.
 
+`giArenaReady` (`0x005d24a0`) reaches the pet reanchor at `0x005d27ea`
+in both executables. With a bound leader, `0x0043dad0` copies its
+current position and rotation without rebuilding the pet or retiring
+its effects. Unlike initial binding, this uses twice the **leader's**
+sphere radius for elevation, also replacing the follow offset at
+`+0x664`. Yaobow handles this only on `giArenaReady`, not each script
+move or `giArenaReadyRestore`.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
