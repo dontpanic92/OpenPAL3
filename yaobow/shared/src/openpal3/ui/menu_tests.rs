@@ -886,8 +886,6 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
     native.recorder.mouse_pos.replace((300., 330.));
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "strategy", 0, 0, 0), 500);
-    native.recorder.mouse_pos.replace((300., 418.));
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 3, "a\nb\nc\nd\nPeriod", 0, 0, 0), 504);
     native.renderer.render_hockshop(native.ui.clone(), 0x5f, 0, 4, "Dividend: 20", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Dividend: 20")));
     native.recorder.mouse_pos.replace((400., 235.));
@@ -966,6 +964,43 @@ fn hockshop_settings_blocks_main_actions_with_feedback_on_captured_release() {
 }
 
 #[test]
+fn hockshop_modifiers_show_only_the_open_group_and_choose_on_press() {
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    let frame = |panel, open, x, y, press| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(true);
+        renderer.paint_hockshop(&native.ui, 0x6f, false, panel, "", 0, 0, 0, open)
+    };
+    for group in 0..3 {
+        let y = 162. + 28. * group as f32;
+        assert_eq!(frame(3, None, 270., y + 5., true), 504 + group as i32);
+        assert_eq!(frame(3, None, 400., y + 5., true), -1);
+        assert!(frame(0, None, 270., y + 5., true) < 504, "closed settings cannot return a modifier action");
+        assert_eq!(frame(3, Some((group, 1)), 350., y + 5., false), -1);
+        let calls = native.recorder.calls.borrow();
+        let choice_art = calls.iter().filter_map(|call| match call {
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if [*x0, *x1] == [356., 446.] => Some((*texture_com_id, *y0, *y1)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(choice_art, ["rawbtn0", "rawbtn2", "rawbtn0"].into_iter().enumerate().map(|(choice, art)| {
+            let top = y + 28. * choice as f32;
+            (sprite_id(&format!("/basedata/basedata/SubGame/HockShop/Control/{art}.tga")), top, top + 26.)
+        }).collect::<Vec<_>>());
+        drop(calls);
+        for choice in 0..3 {
+            let pointer_y = y + 28. * choice as f32 + 5.;
+            assert_eq!(frame(3, Some((group, 1)), 400., pointer_y, false), -1);
+            assert_eq!(frame(3, Some((group, 1)), 400., pointer_y, true), 507 + choice as i32);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     use crate::{openpal3::ui::HOCKSHOP_CHAT, scripting::sce::commands::HockShopLevels};
@@ -974,7 +1009,11 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
     let levels = HockShopLevels::load(&vfs).unwrap();
     let lang = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang").unwrap();
-    for (index, label) in [(161, "经 营"), (163, "聊 天"), (166, "退 出")] {
+    for (index, label) in [
+        (161, "经 营"), (163, "聊 天"), (166, "退 出"), (167, "当 期"), (168, "利 率"),
+        (169, "拆当率"), (171, " 长 "), (172, " 中 "), (173, " 短 "), (174, " 高 "),
+        (175, " 中 "), (176, " 低 "),
+    ] {
         assert_eq!(
             lang.lines().find(|line| line.trim_start().starts_with(&format!("Lang{index}"))).map(str::trim),
             Some(format!("Lang{index} ${label}&").as_str()),
@@ -997,7 +1036,7 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         native.recorder.mouse_pos.replace((x, y));
         native.renderer.render_hockshop(
             native.ui.clone(), i32::from(levels.0[grade].flags),
-            0, panel, "灵丹妙药\n南北杂货\n奇珍异宝\n来者不拒\nPeriod\nInterest\nRedemption", 0, 0, 0,
+            0, panel, "灵丹妙药\n南北杂货\n奇珍异宝\n来者不拒", 0, 0, 0,
         )
     };
     for grade in 0..5 {
@@ -1006,9 +1045,9 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
         assert_eq!(click(grade, 0, 180., 198.), if grade >= 2 { 3 } else { -1 });
     }
     assert_eq!(click(2, 3, 180., 198.), 3, "the inline settings toggle can close itself");
-    for row in 0..7 {
+    for row in 0..4 {
         let y = 330. + 22. * f32::from(row as u8);
-        assert_eq!(click(2, 3, 300., y), 500 + row, "admitted strategy or modifier");
+        assert_eq!(click(2, 3, 300., y), 500 + row, "admitted strategy");
         assert_eq!(click(2, 0, 300., y), -1, "closed settings cannot change options");
     }
     for (x, y) in [(180., 303.), (180., 120.), (180., 145.), (180., 225.)] {

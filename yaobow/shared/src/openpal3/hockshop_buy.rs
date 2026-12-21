@@ -45,8 +45,26 @@ impl Default for HockShopSnapshot {
 }
 
 impl HockShopSnapshot {
+    pub(crate) fn modifiers(&self) -> [usize; 3] {
+        [self.period, self.interest, self.redemption]
+    }
+
+    pub(crate) fn select_modifier(&mut self, group: usize, choice: usize) -> bool {
+        if choice >= 3 {
+            return false;
+        }
+        let value = match group {
+            0 => &mut self.period,
+            1 => &mut self.interest,
+            2 => &mut self.redemption,
+            _ => return false,
+        };
+        *value = if *value == choice { 1 } else { choice };
+        true
+    }
+
     pub(crate) fn valid_settings(&self) -> bool {
-        self.strategy < 4 && [self.period, self.interest, self.redemption].into_iter().all(|index| index < 3)
+        self.strategy < 4 && self.modifiers().into_iter().all(|index| index < 3)
     }
 }
 
@@ -218,6 +236,27 @@ mod tests {
     fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut [Option<u32>], id: u32) {
         draft.apply(Action::Select(id), state, stock).unwrap();
         draft.apply(Action::Add, state, stock).unwrap();
+    }
+
+    #[test]
+    fn hockshop_modifier_choices_are_direct_and_reselecting_restores_the_middle_value() {
+        for group in 0..3 {
+            for choice in 0..3 {
+                let mut shop = HockShopSnapshot { period: 0, interest: 2, redemption: 0, strategy: 3, ..Default::default() };
+                assert!(shop.select_modifier(group, (choice + 1) % 3));
+                let mut expected = shop.modifiers();
+                assert!(shop.select_modifier(group, choice));
+                expected[group] = choice;
+                assert_eq!(shop.modifiers(), expected);
+                assert!(shop.select_modifier(group, choice));
+                expected[group] = 1;
+                assert_eq!(shop.modifiers(), expected);
+                assert_eq!(shop.strategy, 3);
+                assert!(!shop.select_modifier(3, choice));
+                assert!(!shop.select_modifier(group, 3));
+                assert_eq!(shop.modifiers(), expected);
+            }
+        }
     }
 
     #[test]

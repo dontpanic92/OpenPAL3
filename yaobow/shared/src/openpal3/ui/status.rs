@@ -383,7 +383,8 @@ fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -
     if matches!(sale, 3 | 5) {
         let count = items.lines().count();
         let step = if count > 8 { 18. } else { 22. };
-        for (index, item) in items.lines().take(10).enumerate() {
+        let rows = if sale == 3 { 4 } else { 10 };
+        for (index, item) in items.lines().take(rows).enumerate() {
             let y = 320. + index as f64 * step;
             let over = (250. .. 550.).contains(&mx) && (y .. y + 20.).contains(&my);
             c.fill([250., y, 550., y + 20.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
@@ -395,16 +396,46 @@ fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -
     -1
 }
 
-impl IPal3StatusRendererImpl for Pal3StatusRenderer {
-    fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
+fn render_hockshop_modifiers(
+    c: &Canvas,
+    art: Option<&[ComRc<ISprite>; 4]>,
+    pointer: Pointer,
+    open: Option<(usize, usize)>,
+) -> Option<i32> {
+    let button = |x, y, label, selected| {
+        if let Some(art) = art {
+            c.sprite(Some(&art[if selected { 2 } else { 0 }]), [x, y, x + 90., y + 26.]);
+        }
+        c.text(x + 5., y + 3., 15., [1., 1., 1., 1.], label);
+        pointer.press && pointer.over(x, y, 90., 26.)
+    };
+    let mut action = None;
+    for (group, label) in ["当 期", "利 率", "拆当率"].into_iter().enumerate() {
+        let y = 162. + 28. * group as f64;
+        if button(264., y, label, open.is_some_and(|(active, _)| group == active)) {
+            action = Some(504 + group as i32);
+        }
+    }
+    if let Some((group, selected)) = open {
+        let labels = if group == 0 { ["长", "中", "短"] } else { ["高", "中", "低"] };
+        for (choice, label) in labels.into_iter().enumerate() {
+            let y = 162. + 28. * (group + choice) as f64;
+            if button(356., y, label, choice == selected) {
+                action = Some(507 + choice as i32);
+            }
+        }
+    }
+    action
+}
 
-    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
-        let Some(c) = Canvas::fitted(&ui, Some(&self.atlas)) else {
+impl Pal3StatusRenderer {
+    pub(crate) fn paint_hockshop(&self, ui: &ComRc<IUiHost>, flags: i32, invest: bool, sale: i32, items: &str, total: i32, selected: i32, money: i32, modifiers: Option<(usize, usize)>) -> i32 {
+        let Some(c) = Canvas::fitted(ui, Some(&self.atlas)) else {
             self.reset_hockshop_operating_input();
             return -1;
         };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        if invest != 0 {
+        if invest {
             self.reset_hockshop_operating_input();
             let mut art = self.hockshop_invest.borrow_mut();
             if art.is_none() {
@@ -447,6 +478,9 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if exit {
             return HOCKSHOP_EXIT;
         }
+        if sale == 3 && let Some(action) = render_hockshop_modifiers(&c, buttons.as_ref(), pointer, modifiers) {
+            return action;
+        }
         for (index, name) in ["Sale", "Buy", "MelonCutting", "经营", "Invest", "Rest", "Exhibit", "聊天"].iter().enumerate() {
             let id = index as i32;
             let chat = id == HOCKSHOP_CHAT;
@@ -468,7 +502,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
                 let old_x = 265. + (index as f64 / 4.).floor() * 130.;
                 let old_y = 212. + (index % 4) as f64 * 18.;
                 let old_over = (old_x .. old_x + 110.).contains(&mx) && (old_y .. old_y + 18.).contains(&my);
-                if !blocked && (over || (!chat && old_over)) && press { return id; }
+                if !blocked && (over || (sale != 3 && !chat && old_over)) && press { return id; }
             }
             if rejected {
                 return HOCKSHOP_SETTINGS_BLOCKED;
@@ -476,6 +510,14 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         self.hockshop_operating_held.set(if pointer.release { -1 } else { held });
         render_hockshop_panel(&c, sale, items, mx, my)
+    }
+}
+
+impl IPal3StatusRendererImpl for Pal3StatusRenderer {
+    fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
+
+    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
+        self.paint_hockshop(&ui, flags, invest != 0, sale, items, total, selected, money, None)
     }
 
     fn render_kill_flyer(&self, ui: ComRc<IUiHost>, started: bool) -> bool {

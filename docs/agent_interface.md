@@ -867,8 +867,11 @@ when switching away and back. Raising the investment grade regenerates all
 four stock lists immediately; an investment that stays in the same grade
 leaves the lists and sold rows alone.
 Admitted toggle, strategy, and modifier actions each request `wa001` once.
-The host's modifier controls still cycle their values without closing the
-settings. The operating Exit (`退 出`) button accepts a press and release
+Press a modifier group (`当 期`, `利 率`, or `拆当率`) to show its three
+choices, or press it again to hide them. Pressing a choice writes its value
+and closes settings; pressing the already-selected choice restores that
+modifier's middle value. Neither action leaves the operating shop or
+changes its stock. The operating Exit (`退 出`) button accepts a press and release
 inside its bounds, even with settings open. It saves the shop snapshot,
 closes without invoking opcode 103's continuation, and requests `wa001`
 once. The separate Escape shortcut remains silent.
