@@ -14253,13 +14253,24 @@ emitter task writes, and the shared-root regression covers an isolated
 Scale write using a particle binding from `H_TM06.2`. This is not a
 stock playback trace: its particle bindings use Show, Decress and Hide
 rather than S/R/T tasks, and lifecycle and placement writes remain open.
-The smooth-stop path calls the native detach helper
-(`0x00629bac` → `0x006939d0`). With a clean parent, that helper queued
+Group smooth-stop can call the native detach helper
+(`0x00629bac` → `0x006939d0`) when passed a nonzero detach flag.
+The nested EffectObject smooth-stop callback explicitly passes zero
+(`0x0060f668`), so its child stays attached during the drain.
+With a clean parent, the detach helper queued
 only the detached root and did not sync the old parent's sibling atomic.
 When the old root already had an undrained write, detach prepended the
 new root and left the old root's entry pending. Both builds dispatched
 the old sibling once on the next drain in that case. These two controls
 exercise the frame helper, not the complete StopEffect cleanup.
+
+Automatic replay attaches the child modeling frame again after
+preparing the next group (`0x0060fb5f`), before its Play call. Both
+originals' replay block queued the outer root and dispatched a sibling
+atomic even when the child already had the same parent and contained no
+Clump. Yaobow now marks that reattachment on the preparation tick,
+separately from task polling. The regression distinguishes the finite
+child's completion from its next replay tick.
 
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader

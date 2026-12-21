@@ -4288,6 +4288,7 @@ fn update_nested_groups(
                 restart_instance(child);
                 register_instance_sources(child, out.next_draw_order, out.next_particle_order);
                 prepare_playback(child, out.task_random_seed, out.bias_random);
+                mark_clump_frame(group_model);
                 child.camera_allowed = inst.camera_allowed;
                 preroll_particles(child, &world, out.task_random_seed);
             } else {
@@ -16854,7 +16855,7 @@ mod tests {
                 },
                 EftTask {
                     object_index: 1,
-                    ..show
+                    ..show.clone()
                 },
             ],
             ..Default::default()
@@ -16897,6 +16898,52 @@ mod tests {
         assert_eq!(*a.transform().borrow().matrix().floats(), frame);
         assert_eq!(first_atomic(&a), Some((8, 1, 16)));
         assert_eq!(first_atomic(&b), Some((8, 0, 16)));
+
+        let retired = player.active.pop().unwrap();
+        player.release_instance(retired);
+        let wrapper = EftObject {
+            label: "loop".into(),
+            kind: EftObjectKind::SubEffect(EftSubEffect {
+                scale: [1.; 3],
+                effect: Some(Box::new(EftEffect {
+                    objects: vec![particle.clone()],
+                    tasks: vec![EftTask {
+                        expect_time: 0.,
+                        ..show.clone()
+                    }],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+        };
+        let replay = Rc::new(EftEffect {
+            objects: vec![wrapper, object.clone()],
+            tasks: vec![
+                EftTask {
+                    kind: EftTaskKind::PlayEffect { looping: true },
+                    ..show.clone()
+                },
+                EftTask {
+                    object_index: 1,
+                    expect_time: -1.,
+                    ..show
+                },
+            ],
+            ..Default::default()
+        });
+        let instance = build(&mut player, replay);
+        let b = instance.objects[1].entity.clone().unwrap();
+        player.active.push(instance);
+        player.update(0.);
+        core.sync_deferred_frames();
+        let initial_sync = first_atomic(&b).unwrap();
+        player.update(0.125); // Finish the child task.
+        player.update(0.125); // Tear down the group without touching the sibling.
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&b), Some(initial_sync));
+        player.update(0.125); // Reattach the re-prepared child, which has no Clump.
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&b), Some((initial_sync.0 + 1, 0, 16)));
     }
 
     #[test]
