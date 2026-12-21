@@ -61,8 +61,6 @@ pub(super) struct Menu {
     sword_purifying: bool,
     sword_confirmation: bool,
     sword_stock_category: i32,
-    sword_skill_hidden: bool,
-    sword_page: i32,
     book_category: usize,
     book_index: usize,
     justice_book: JusticeBook,
@@ -112,8 +110,6 @@ impl Default for Menu {
             sword_purifying: false,
             sword_confirmation: false,
             sword_stock_category: 0,
-            sword_skill_hidden: false,
-            sword_page: 0,
             book_category: 0,
             book_index: 0,
             justice_book: JusticeBook::Closed,
@@ -230,8 +226,6 @@ impl Menu {
         self.magic_index = 0;
         self.magic_first = 0;
         self.magic_target = None;
-        self.sword_skill_hidden = false;
-        self.sword_page = 0;
         self.sword_positive = true;
         self.sword_purifying = false;
         self.sword_stock_category = 0;
@@ -301,13 +295,6 @@ impl Menu {
         }
         if self.tab == 6 && (keys.left || keys.right) {
             self.move_handbook(game, if keys.left { -1 } else { 1 });
-            return true;
-        }
-        if self.tab == 5 && !game.is_pal3a() && self.sword_skill_hidden && keys.tab
-            && !self.exit_confirmation && !self.browser.is_modal() {
-            self.sword_page = (self.sword_page + 1) % 8;
-            if self.sword_page == 5 && !game.sword_page_enabled(5) { self.sword_page = 6; }
-            if self.sword_page == 6 && !game.sword_page_enabled(6) { self.sword_page = 7; }
             return true;
         }
         if self.tab == 5 && game.is_pal3a() {
@@ -1705,24 +1692,12 @@ impl Menu {
             self.sword_purifying = false;
             self.sword_confirmation = false;
         }
-        if self.sword_skill_hidden {
-            if self.sword_page != 0 {
-                c.menu_text(280., 456., &format!("御剑页面 {}", self.sword_page), true);
-            }
-            return;
-        }
-        if self.sword_page != 0 {
-            c.menu_text(280., 456., &format!("御剑页面 {}", self.sword_page), true);
-            return;
-        }
         if game.sword_skill_enabled() && self.button(450, p.over(506., 28., 113., 100.), p) {
-            if game.sword_skill_click() {
-                self.sword_skill_hidden = true;
-                self.sword_page = 0;
-                return;
+            self.feedback = if game.sword_skill_click() {
+                String::new()
             } else {
-                self.feedback = game.sword_skill_notice().to_owned();
-            }
+                game.sword_skill_notice().to_owned()
+            };
         }
         for (name, x, y, w, h) in [
             ("SwordRemark", 264., 2., 218., 356.),

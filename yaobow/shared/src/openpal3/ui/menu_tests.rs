@@ -2418,82 +2418,62 @@ fn pal3_handbook_renders_unlocked_gdb_record() {
 }
 
 #[test]
-fn pal3_sword_skill_click_applies_native_scene_gate_and_hides_its_page() {
+fn pal3_sword_skill_click_requests_world_map_only_when_allowed() {
     let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
     native.recorder.set_display_size(800, 600);
-    native.state.borrow_mut().set_sword_skill(true);
     native.state.borrow_mut().set_menu_features(
         crate::openpal3::states::persistent_state::MenuFeatures { sword: true, handbook: false },
     );
     let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
     let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
     let mut menu = Menu { tab: 5, ..Menu::default() };
+    let host = native.game.inner::<Pal3MenuState>();
     let click = |menu: &mut Menu| {
+        native.recorder.calls.borrow_mut().clear();
         for (press, release, down) in [(true, false, true), (false, true, false)] {
             menu.paint(&c, &native.game, Pointer { x: 560., y: 75., press, release, down });
         }
-
     };
     let art = |name: &str| native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id(name)));
+    click(&mut menu);
+    assert!(!host.take_sword_flight_request());
+    assert!(host.take_menu_sounds().is_empty());
+    native.state.borrow_mut().set_sword_skill(true);
     native.state.borrow_mut().set_scene_name("Q14".into(), "".into());
     click(&mut menu);
     assert!(art("ui/GameMainUI/Sword/SwordFrame.tga"));
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::TextAt { s, .. } if s == "不可使用")));
-    assert!(!menu.sword_skill_hidden);
-    assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa002"]);
-    native.state.borrow_mut().set_scene_name("M22".into(), "".into());
-    native.game.inner::<Pal3MenuState>().set_earth_pearl_context(2, "M22", false);
+    assert!(!host.take_sword_flight_request());
+    assert_eq!(host.take_menu_sounds(), ["wa002"]);
+    host.set_earth_pearl_context(2, "Q14", false);
     click(&mut menu);
-    assert!(!menu.sword_skill_hidden);
+    assert!(!host.take_sword_flight_request());
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::TextAt { s, .. } if s == "迷宫中不可使用")));
-    assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa002"]);
-    native.game.inner::<Pal3MenuState>().set_earth_pearl_context(1, "M22", false);
+    assert_eq!(host.take_menu_sounds(), ["wa002"]);
+    native.state.borrow_mut().set_scene_name("M22".into(), "".into());
+    host.set_earth_pearl_context(1, "M22", false);
     click(&mut menu);
-    assert!(menu.sword_skill_hidden);
-    assert_eq!(native.game.inner::<Pal3MenuState>().take_menu_sounds(), ["wa001"]);
-    native.recorder.calls.borrow_mut().clear();
-    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
-    assert!(!art("ui/GameMainUI/Sword/SwordFrame.tga"));
-    menu.select_page(&native.game, 0);
-    menu.select_page(&native.game, 5);
-    native.recorder.calls.borrow_mut().clear();
-    menu.paint(&c, &native.game, Pointer { x: 0., y: 0., press: false, release: false, down: false });
+    assert!(host.take_sword_flight_request());
+    assert!(!host.take_sword_flight_request());
+    assert_eq!(host.take_menu_sounds(), ["wa001"]);
     assert!(art("ui/GameMainUI/Sword/SwordFrame.tga"));
+    menu.paint(&c, &native.game, Pointer { x: 560., y: 75., press: false, release: false, down: false });
+    assert!(!host.take_sword_flight_request());
+    assert!(host.take_menu_sounds().is_empty());
 }
 
 #[test]
-fn pal3_sword_skill_page_progression_advances_only_after_native_click() {
-    let native = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
-    native.recorder.set_display_size(800, 600);
+fn pal3a_sword_skill_never_requests_world_map() {
+    let data = Rc::new(menu_data().with_game_for_test(crate::GameType::PAL3A));
+    let native = StatusHarness::new(Some(data), &[]);
     native.state.borrow_mut().set_sword_skill(true);
-    let mut menu = Menu { tab: 5, ..Menu::default() };
-    let mut keys = BrowserKeys::default();
-    keys.right = true;
-    assert!(!menu.panel_keys(&native.game, keys));
-    keys.right = false;
-    keys.tab = true;
-    assert!(!menu.panel_keys(&native.game, keys));
-    menu.sword_skill_hidden = true;
-    menu.exit_confirmation = true;
-    assert!(!menu.panel_keys(&native.game, keys));
-    assert_eq!(menu.sword_page, 0);
-    menu.exit_confirmation = false;
-    assert!(menu.panel_keys(&native.game, keys));
-    assert_eq!(menu.sword_page, 1);
-    for _ in 0..3 { assert!(menu.panel_keys(&native.game, keys)); }
-    assert!(menu.panel_keys(&native.game, keys));
-    assert_eq!(menu.sword_page, 7);
-    assert!(menu.panel_keys(&native.game, keys));
-    assert_eq!(menu.sword_page, 0);
-    native.state.borrow_mut().set_sword_page(5, true);
-    native.state.borrow_mut().set_sword_page(6, true);
-    for _ in 0..5 { assert!(menu.panel_keys(&native.game, keys)); }
-    assert_eq!(menu.sword_page, 5);
-    assert!(menu.panel_keys(&native.game, keys));
-    assert_eq!(menu.sword_page, 6);
+    assert!(!native.game.sword_skill_click());
+    let host = native.game.inner::<Pal3MenuState>();
+    assert!(!host.take_sword_flight_request());
+    assert!(host.take_menu_sounds().is_empty());
 }
 
 #[test]

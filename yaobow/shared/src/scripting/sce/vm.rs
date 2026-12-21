@@ -1633,6 +1633,25 @@ mod assignment_tests {
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_q11_enables_sword_skill() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q11/Q11.sce"));
+        let mut ctx = SceProcContext::new_from_id(sce, 1001);
+        while ctx.program_counter < 3482 {
+            assert!(ctx.decode_next_cmd(false).is_some());
+        }
+        assert_eq!(ctx.program_counter, 3482);
+        let command = ctx.decode_next_cmd(false).unwrap();
+        assert_eq!(command.debug(), "SceCommandSwordSkill(Literal(1))");
+        assert!(!command.blocks_script());
+        assert_eq!(ctx.program_counter, 3490);
+        assert!(ctx.decode_next_cmd(false).is_some());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_tents_dispatch_the_blocking_encampment_command() {
         use crate::openpal3::loaders::{
             sce_loader::sce_load_from_file, scn_loader::scn_load_from_file,

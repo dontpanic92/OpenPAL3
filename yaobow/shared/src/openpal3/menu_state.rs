@@ -37,6 +37,7 @@ pub struct Pal3MenuState {
     adventure_rng: Rc<Cell<u32>>,
     pending_load: Cell<Option<i32>>,
     pending_return_to_menu: Cell<bool>,
+    pending_sword_flight: Cell<bool>,
     earth_pearl_available: Cell<bool>,
     pending_earth_pearl: Cell<bool>,
     adventure_scene: Cell<bool>,
@@ -163,6 +164,7 @@ impl Pal3MenuState {
             adventure_rng: adventure_rng.unwrap_or_else(|| Rc::new(Cell::new(6))),
             pending_load: Cell::new(None),
             pending_return_to_menu: Cell::new(false),
+            pending_sword_flight: Cell::new(false),
             earth_pearl_available: Cell::new(false),
             pending_earth_pearl: Cell::new(false),
             adventure_scene: Cell::new(false),
@@ -185,6 +187,10 @@ impl Pal3MenuState {
 
     pub fn take_requested_load(&self) -> Option<i32> {
         self.pending_load.take()
+    }
+
+    pub(crate) fn take_sword_flight_request(&self) -> bool {
+        self.pending_sword_flight.take()
     }
 
     fn spells(&self, role: i32, category: i32) -> impl Iterator<Item = &MagicDefinition> {
@@ -780,6 +786,9 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         let allowed = !self.adventure_scene.get()
             && !self.state.borrow().scene_name().is_some_and(|name| name.eq_ignore_ascii_case("Q14"));
         self.sounds.borrow_mut().push(if allowed { "wa001" } else { "wa002" });
+        if allowed {
+            self.pending_sword_flight.set(true);
+        }
         allowed
     }
 

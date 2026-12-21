@@ -1843,6 +1843,9 @@ impl SceState {
             }
             renderer.set_menu_open(false);
         }
+        if menu.take_sword_flight_request() {
+            self.open_world_map();
+        }
         self.stop_closed_justice_book_music();
         let sounds = self
             .menu_state

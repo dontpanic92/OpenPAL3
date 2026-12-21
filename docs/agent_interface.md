@@ -716,13 +716,12 @@ Scroll the list with the wheel or the arrow buttons, and scroll longer
 descriptions with the wheel over the detail pane. The app does not import the
 original Windows registry selection, and optional per-stage JPEGs, exact fonts,
 sound and transitions are not reproduced here.
-`Enable_SwordSkill` (138) now decodes literals and variables in both titles.
-PAL3 persists the flag and gates the Sword-menu skill button; PAL3A's native
-helper is a no-op. PAL3's button now handles the native scene/status gate and
-selects the native hidden Sword subpage when allowed. Native `wa002` plays on
-rejection and `wa001` on acceptance. The native notices are `Lang373`
-(`迷宫中不可使用`) in scene mode 2 and `Lang108` (`不可使用`) in Q14;
-downstream progression is Tab; the native action index 11 maps to `0x09`.
+`Enable_SwordSkill` (138) decodes literals and variables in both titles.
+PAL3 persists the button-enable flag without opening a screen or waiting;
+PAL3A consumes the operand but its native helper is a no-op. A successful
+PAL3 Sword-menu click plays `wa001` and opens the world map through the same
+route as `SwitchRS(13)`. Rejection plays `wa002` and shows `Lang373`
+(`迷宫中不可使用`) in scene mode 2 or `Lang108` (`不可使用`) in Q14.
 `SetBigMapElement` (125) stores the world-map option; native saves retain
 its low byte. PAL3 has 38 element IDs and PAL3A has 16.
 `SwitchRS` mode 13 opens a destination list from shipped `ui/bigmap/bigmap.sce`.
@@ -905,11 +904,9 @@ clears when another `SwitchRS` mode is requested. PAL3 mode 1 is the native
 null screen: it clears a prior loading screen without opening another UI.
 PAL3 mode 6 selects the existing combat-system screen (`0x44fa5c` returns
 `0xbfda74+4`); it does not create a battle without a prior combat request.
-PAL3 SwordSkill now advances its downstream pages after the native click;
-the optional pages 5 and 6 follow their native SCE feature flags and are
-skipped when disabled. Modal UI also blocks progression (`0x4a5a80` checks
-native `0xde5ce4`). Its downstream action is Tab: native action index 11
-(`0xbfc6a4`) defaults to key `0x09` at `0x406a21`.
+PAL3 SwordSkill selects status selector 8; the native status update then
+requests world-map mode 13. The Tab handler at `0x4a5a80` cycles ordinary
+status pages and does not advance through SwordSkill subpages.
 `GetCombat` (132) now copies the native last-result byte directly: it defaults
 to `0` before a battle, writes local or global variable destinations, and leaves
 literal destinations untouched. PAL3 and PAL3A share this behavior.
@@ -1068,8 +1065,8 @@ confirmation now produces the live `0`/`1` outcome. The shipped J131 source
 `512×256` and destination `128×256` now drive the native five-element/two-side
 pixel transition on the Sword POL texture, with native five-step channel
 updates and flare/star particles. This is separate
-from the completed SwordSkill entry/page gating and from PAL3A's intentional
-absence of that tab.
+from PAL3 SwordSkill's world-map entry and from PAL3A's intentional absence
+of that button.
 
 #### Field Magic
 
