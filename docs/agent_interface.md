@@ -834,11 +834,16 @@ selection art and ten 29-pixel rows (`0x479a13`, `0x479d9e`, `0x47a08f`).
 The list has separate corpse-part and ore names with their owned quantities
 (`0x47a9ad..0x47aa63`); the product name is not a list column. Native recipe
 category 12 and item fields `0x308`/`0x30c` supply the owned pairs. Scroll with
-the wheel or scrollbar. Select a row and use Yes to consume one of each input
-and receive the output after 5 seconds. Exit and Escape close the screen when
-no smelt is pending. This uses the existing direct transaction: the original
-Yes/No, acknowledgement, result and exit dialogs, staged cancellation, list
-ordering and depleted-row behavior have not been reproduced.
+the wheel or scrollbar. The list retains depleted rows until it is reopened.
+Yes reserves one of each input; No refunds both. Acknowledge the prompt to
+start heating. The result is granted once, after more than five seconds, and
+displays the product preview and the items gained and spent. The prompts are
+loaded from the installed `AssisLang.lang`. Heating cannot be interrupted by
+the controls; if the host switches modes externally, it refunds the inputs.
+Exit (or Escape) in the list shows the leave prompt, then returns to the parent
+screen on acknowledgement or a second Exit. Parent Exit closes smelting;
+only parent Chat invokes a positive opcode 146 operand. PAL3A remains
+unchanged.
 Escape or the Exit control closes the ordinary Deal screen in both titles.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three

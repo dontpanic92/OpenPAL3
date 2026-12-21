@@ -757,7 +757,9 @@ impl IDirectorImpl for AdventureDirector {
         }
         if props.sce_vm.state().smelting() {
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
-            props.sce_vm.state_mut().update_smelting_screen(effective_dt, escape);
+            if let Some(proc) = props.sce_vm.state_mut().update_smelting_screen(effective_dt, escape) {
+                props.sce_vm.call_proc(proc);
+            }
         }
         if props.sce_vm.state().deal() {
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();

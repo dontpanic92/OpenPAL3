@@ -23,6 +23,7 @@ use crate::openpal3::{
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
     loaders::sce_loader::SceFile,
+    smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
     states::global_state::{FopState, GlobalState},
     ui::{
         Pal3StatusRenderer,
@@ -140,42 +141,6 @@ fn advance_notice(notice: &mut Option<(String, f32)>, delta: f32) {
     }
 }
 
-fn consume_smelting_inputs(inventory: &mut crate::openpal3::states::inventory::InventoryState, ingredient: u32, input: u32) -> bool {
-    if inventory.quantity(ingredient) <= 0 || inventory.quantity(input) <= if ingredient == input { 1 } else { 0 } { return false; }
-    inventory.remove_one(ingredient);
-    inventory.remove_one(input);
-    true
-}
-
-fn advance_smelting(pending: &mut Option<(u32, f32)>, dt: f32, inventory: &mut crate::openpal3::states::inventory::InventoryState) {
-    let Some((output, remaining)) = pending.as_mut() else { return };
-    *remaining -= dt.max(0.);
-    if *remaining < 0. {
-        let output = *output;
-        *pending = None;
-        inventory.add_stack(output, 1);
-    }
-}
-
-#[test]
-fn native_smelting_consumes_both_inputs_and_rewards_after_five_seconds() {
-    use crate::openpal3::states::inventory::InventoryState;
-    let mut inventory = InventoryState::default();
-    inventory.add_stack(10, 1);
-    inventory.add_stack(20, 2);
-    assert!(!consume_smelting_inputs(&mut inventory, 10, 30));
-    assert_eq!(inventory.quantity(10), 1);
-    assert!(consume_smelting_inputs(&mut inventory, 10, 20));
-    assert_eq!(inventory.quantity(10), 0);
-    assert_eq!(inventory.quantity(20), 1);
-    let mut pending = Some((30, 5.));
-    advance_smelting(&mut pending, 5., &mut inventory);
-    assert_eq!(inventory.quantity(30), 0);
-    advance_smelting(&mut pending, 0.01, &mut inventory);
-    assert_eq!(inventory.quantity(30), 1);
-    assert!(pending.is_none());
-}
-
 pub struct SceState {
     asset_mgr: Rc<AssetManager>,
     global_state: GlobalState,
@@ -241,9 +206,7 @@ pub struct SceState {
     switch_loading: bool,
     kill_flyer: Option<bool>,
     kill_flyer_cost: i32,
-    smelting: bool,
-    smelting_selected: Option<(u32, u32)>,
-    smelting_pending: Option<(u32, f32)>,
+    smelting: Smelting,
     deal: bool,
     hockshop: bool,
     hockshop_levels: Option<commands::HockShopLevels>,
@@ -399,9 +362,7 @@ impl SceState {
             switch_loading: false,
             kill_flyer: None,
             kill_flyer_cost: 0,
-            smelting: false,
-            smelting_selected: None,
-            smelting_pending: None,
+            smelting: Smelting::default(),
             deal: false,
             hockshop: false,
             hockshop_levels: None,
@@ -440,34 +401,16 @@ impl SceState {
     pub(crate) fn switch_loading(&self) -> bool { self.switch_loading }
 
     pub(crate) fn set_smelting(&mut self, active: bool) {
-        if self.smelting != active {
-            self.smelting_selected = None;
-            self.status_renderer.inner::<Pal3StatusRenderer>().reset_smelting();
-            self.smelting = active;
+        if active != self.smelting() {
+            if active {
+                self.smelting.open(self.asset_mgr.vfs(), None);
+            } else {
+                self.smelting.close(self.global_state.persistent_state_mut().inventory_mut());
+            }
         }
     }
-    pub(crate) fn smelting(&self) -> bool { self.smelting }
-    pub(crate) fn select_smelting_recipe(&mut self, recipe: (u32, u32)) { self.smelting_selected = Some(recipe); }
-    pub(crate) fn start_smelting(&mut self) -> bool {
-        if self.smelting_pending.is_some() { return false; }
-        let Some((ingredient, input)) = self.smelting_selected else { return false };
-        let data = self.asset_mgr.stats_data();
-        let Some(recipe) = data.item(ingredient).filter(|item| item.category == 12 && item.smelt_input == input && item.smelt_output != 0) else { return false };
-        let output = recipe.smelt_output;
-        if data.item(output).is_none() { return false; }
-        let mut state = self.global_state.persistent_state_mut();
-        let inventory = state.inventory_mut();
-        if !consume_smelting_inputs(inventory, ingredient, input) { return false; }
-        self.smelting_pending = Some((output, 5.));
-        true
-    }
-    pub(crate) fn update_smelting(&mut self, dt: f32) {
-        if self.smelting_pending.is_none() { return; }
-        let mut state = self.global_state.persistent_state_mut();
-        advance_smelting(&mut self.smelting_pending, dt, state.inventory_mut());
-        if self.smelting_pending.is_none() {
-            self.smelting_selected = None;
-        }
+    pub(crate) fn smelting(&self) -> bool {
+        self.smelting.phase != SmeltingPhase::Closed
     }
     pub(crate) fn set_deal(&mut self, active: bool) {
         if active != self.deal {
@@ -709,7 +652,10 @@ impl SceState {
         self.assistant_operand = Some((mode, operand));
         match mode {
             2 => self.set_deal(true),
-            3 => self.set_smelting(true),
+            3 => {
+                self.set_smelting(false);
+                self.smelting.open(self.asset_mgr.vfs(), u32::try_from(operand).ok());
+            }
             7 => self.set_hockshop(true),
             _ => {}
         }
@@ -758,7 +704,7 @@ impl SceState {
         self.deal_quantity = 1;
     }
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
-        match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
+        match mode { 2 => self.deal, 3 => self.smelting(), 7 => self.hockshop, _ => false }
     }
     pub(crate) fn render_hockshop(&self) -> i32 {
         let state = self.global_state.persistent_state();
@@ -1127,32 +1073,38 @@ impl SceState {
         }
         outcome
     }
-    pub(crate) fn update_smelting_screen(&mut self, dt: f32, escape: bool) {
-        use crate::openpal3::ui::smelting::{SmeltingAction, recipes};
+    pub(crate) fn update_smelting_screen(&mut self, dt: f32, escape: bool) -> Option<u32> {
+        use crate::openpal3::ui::smelting::SmeltingView;
         let data = self.asset_mgr.stats_data();
-        let busy = self.smelting_pending.is_some();
+        let preview = match self.smelting.phase {
+            SmeltingPhase::Result { recipe, .. } => {
+                self.menu_state.item_preview_texture(recipe.output as i32, false)
+            }
+            _ => 0,
+        };
         let action = {
             let state = self.global_state.persistent_state();
-            let rows = recipes(&data, state.inventory());
             self.ui.with_ui_host(|ui| {
                 self.status_renderer.inner::<Pal3StatusRenderer>()
-                    .render_smelting(ui, &rows, self.smelting_selected, busy)
+                    .render_smelting(ui, SmeltingView {
+                        session: &self.smelting,
+                        data: &data,
+                        inventory: state.inventory(),
+                        preview,
+                    })
             }).flatten()
         };
-        if !busy && (escape || action == Some(SmeltingAction::Exit)) {
-            self.set_smelting(false);
-            return;
+        let action = if escape { Some(SmeltingAction::Exit) } else { action };
+        let mut state = self.global_state.persistent_state_mut();
+        if matches!(self.smelting.phase, SmeltingPhase::Heating { .. }) {
+            self.smelting.advance(dt, state.inventory_mut());
+            return None;
         }
-        match action {
-            Some(SmeltingAction::Select(recipe)) => self.select_smelting_recipe(recipe),
-            Some(SmeltingAction::Start) => {
-                if !self.start_smelting() {
-                    log::warn!("PAL3 smelting inputs no longer available");
-                }
-            }
-            _ => {}
+        let action = action?;
+        if action == SmeltingAction::OpenList {
+            self.status_renderer.inner::<Pal3StatusRenderer>().reset_smelting();
         }
-        self.update_smelting(dt);
+        self.smelting.apply(action, &data, state.inventory_mut())
     }
 
     pub(crate) fn set_kill_flyer(&mut self, active: bool) {
@@ -2024,7 +1976,11 @@ impl SceState {
     pub fn render_menu_preview(&self, engine: &mut dyn radiance::rendering::RenderingEngine) {
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
-            .render_preview(self.status_renderer.is_menu_open(), self.deal, engine);
+            .render_preview(
+                self.status_renderer.is_menu_open(),
+                self.deal || matches!(self.smelting.phase, SmeltingPhase::Result { .. }),
+                engine,
+            );
     }
 
     pub(crate) fn capture_save_thumbnail(

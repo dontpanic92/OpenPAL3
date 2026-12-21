@@ -1804,6 +1804,22 @@ mod assignment_tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_smelting_entry_waits_and_names_an_existing_chat_proc() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/q13/Q13.sce"));
+        assert!(sce.procs.contains_key(&1410));
+        let mut context = SceProcContext::new_from_id(sce, 1409);
+        let command = context.decode_next_cmd(false).unwrap();
+        assert_eq!(
+            command.debug(),
+            "SceCommandAssistantEntry { mode: 3, operand: 1410, path: None, requested: false }"
+        );
+        assert!(command.blocks_script());
+    }
+
+    #[test]
     fn kill_flyer_opcode_105_waits_for_pal3() {
         let mut inst = vec![];
         inst.extend_from_slice(&105u16.to_le_bytes());

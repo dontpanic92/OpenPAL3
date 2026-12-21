@@ -1,13 +1,19 @@
 use std::collections::HashMap;
 
 use crosscom::ComRc;
-use fileformats::pal3::gdb::ItemDefinition;
 use radiance::comdef::IUiHost;
 use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
-use super::canvas::{Canvas, Pointer, variant};
+use super::{
+    canvas::{Canvas, Pointer, variant},
+    menu::wrap_description,
+    save_load::BrowserKeys,
+};
 use crate::openpal3::{
-    comdef::IPal3UiAtlas, loaders::stats::StatsData, states::inventory::InventoryState,
+    comdef::IPal3UiAtlas,
+    loaders::stats::StatsData,
+    smelting::{Action, Phase, Smelting},
+    states::inventory::InventoryState,
 };
 
 pub(super) const FLAG: &str = "ui/Assistant/Smelting/smt_Flag.tga";
@@ -17,55 +23,13 @@ pub(super) const GRID: &str = "ui/Assistant/Smelting/List_Grid.tga";
 pub(super) const SELECTION: &str = "ui/Assistant/Communal/ListBoxSelPic.tga";
 const SCROLL: &str = "ui/GameMainUI/Communal/Scroll/scrollbar";
 const ROWS: usize = 10;
+const PAGE: [f64; 4] = [637., 510., 661., 542.];
 
-pub(crate) struct SmeltingRow<'a> {
-    ingredient: &'a ItemDefinition,
-    input: &'a ItemDefinition,
-    ingredient_quantity: i32,
-    input_quantity: i32,
-}
-
-impl SmeltingRow<'_> {
-    pub(crate) fn ids(&self) -> (u32, u32) {
-        (self.ingredient.id, self.input.id)
-    }
-
-    fn available(&self) -> bool {
-        self.ingredient_quantity > 0
-            && self.input_quantity > i32::from(self.ingredient.id == self.input.id)
-    }
-}
-
-pub(crate) fn recipes<'a>(data: &'a StatsData, inventory: &InventoryState) -> Vec<SmeltingRow<'a>> {
-    let mut rows = data
-        .items()
-        .filter_map(|ingredient| {
-            if ingredient.category != 12
-                || ingredient.smelt_input == 0
-                || ingredient.smelt_output == 0
-            {
-                return None;
-            }
-            data.item(ingredient.smelt_output)?;
-            let input = data.item(ingredient.smelt_input)?;
-            let row = SmeltingRow {
-                ingredient,
-                input,
-                ingredient_quantity: inventory.quantity(ingredient.id),
-                input_quantity: inventory.quantity(input.id),
-            };
-            row.available().then_some(row)
-        })
-        .collect::<Vec<_>>();
-    rows.sort_unstable_by_key(SmeltingRow::ids);
-    rows
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SmeltingAction {
-    Select((u32, u32)),
-    Start,
-    Exit,
+pub(crate) struct SmeltingView<'a> {
+    pub session: &'a Smelting,
+    pub data: &'a StatsData,
+    pub inventory: &'a InventoryState,
+    pub preview: i32,
 }
 
 #[derive(Default)]
@@ -86,10 +50,19 @@ impl SmeltingWindow {
         ui: &ComRc<IUiHost>,
         atlas: &ComRc<IPal3UiAtlas>,
         sprites: &ComRc<ISpriteService>,
-        rows: &[SmeltingRow<'_>],
-        selected: Option<(u32, u32)>,
-        busy: bool,
-    ) -> Option<SmeltingAction> {
+        view: SmeltingView<'_>,
+        keys: BrowserKeys,
+    ) -> Option<Action> {
+        let SmeltingView {
+            session,
+            data,
+            inventory,
+            preview,
+        } = view;
+        let rows = &session.rows;
+        let phase = session.phase;
+        let browse = phase.list_enabled();
+        let busy = matches!(phase, Phase::Heating { .. });
         let c = Canvas::fitted(ui, None)?;
         let p = Pointer {
             x: (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
@@ -109,6 +82,36 @@ impl SmeltingWindow {
             sprite.is_some()
         };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
+        if phase == Phase::Parent {
+            art("ui/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.]);
+            art("ui/Assistant/Deal/FlagB.tga", [360., 244., 428., 255.]);
+            let mut action = None;
+            for (y, id, label, choice, enabled) in [
+                (168., 181, "冶炼", Action::OpenList, true),
+                (194., 163, "聊天", Action::Chat, session.can_chat()),
+                (218., 166, "退出", Action::Exit, true),
+            ] {
+                let over = p.over(350., y, 90., 26.);
+                let style = if enabled {
+                    format!("rawbtn{}", variant(over, p.down))
+                } else {
+                    "unrawbtn".into()
+                };
+                art("ui/Assistant/Deal/FlagM.tga", [350., y, 440., y + 26.]);
+                if art(
+                    &format!("SubGame/HockShop/Control/{style}.tga"),
+                    [350., y, 440., y + 26.],
+                ) {
+                    c.small_text(370., y + 3., session.text(id, label));
+                } else {
+                    c.menu_text(370., y + 3., session.text(id, label), enabled);
+                }
+                if over && p.press && enabled {
+                    action = Some(choice);
+                }
+            }
+            return action;
+        }
         art(FLAG, [220., 6., 348., 134.]);
         art(WORD, [265., 150., 281., 182.]);
         art(FRAME, [342., 20., 715., 414.]);
@@ -118,7 +121,7 @@ impl SmeltingWindow {
         let up = p.over(660., 68., 38., 27.);
         let down = p.over(660., 341., 38., 27.);
         let track = p.over(660., 95., 38., 246.);
-        if !busy && last > 0 {
+        if browse && last > 0 {
             if p.over(362., 68., 336., 300.) {
                 let wheel = ui.mouse_wheel();
                 if wheel.is_finite() && wheel != 0. {
@@ -148,38 +151,49 @@ impl SmeltingWindow {
         }
 
         let text = |x, y, value: &str| c.text(x, y, 16., [0.94, 0.94, 0.8, 1.], value);
-        for (x, label) in [
-            (360., "尸块"),
-            (468., "数量"),
-            (506., "矿石"),
-            (614., "数量"),
+        for (x, key, label) in [
+            (360., 52, "尸块"),
+            (468., 4, "数量"),
+            (506., 53, "矿石"),
+            (614., 4, "数量"),
         ] {
-            text(x, 41., label);
+            text(x, 41., session.text(key, label));
         }
         let mut action = None;
         for index in 0..ROWS {
             let y = 70. + index as f64 * 29.;
             art(GRID, [362., y, 695., y + 29.]);
-            let Some(row) = rows.get(self.first + index) else {
+            let Some(&recipe) = rows.get(self.first + index) else {
                 continue;
             };
             let over = p.over(363., y, 297., 29.);
-            if selected == Some(row.ids()) || over && !busy {
+            let enabled = recipe.available(inventory);
+            if session.selected == Some(recipe) || over && browse && enabled {
                 if !art(SELECTION, [363., y, 660., y + 29.]) {
                     c.fill([363., y, 660., y + 29.], [0.3, 0.2, 0.1, 0.8]);
                 }
             }
-            text(366., y + 5., &row.ingredient.name);
-            text(477., y + 5., &row.ingredient_quantity.to_string());
-            text(513., y + 5., &row.input.name);
-            text(624., y + 5., &row.input_quantity.to_string());
-            if !busy && over && p.press {
-                action = Some(SmeltingAction::Select(row.ids()));
+            let name = |id| data.item(id).map_or("", |item| item.name.as_str());
+            let color = if enabled {
+                [0.94, 0.94, 0.8, 1.]
+            } else {
+                [0.56, 0.55, 0.51, 1.]
+            };
+            for (x, value) in [
+                (366., name(recipe.ingredient)),
+                (477., &inventory.quantity(recipe.ingredient).to_string()),
+                (513., name(recipe.input)),
+                (624., &inventory.quantity(recipe.input).to_string()),
+            ] {
+                c.text(x, y + 5., 16., color, value);
+            }
+            if browse && enabled && over && p.press {
+                action = Some(Action::Select(recipe));
             }
         }
         if last > 0 {
             let state = |over: bool| {
-                if !over || busy {
+                if !over || !browse {
                     0
                 } else if p.down {
                     2
@@ -192,15 +206,20 @@ impl SmeltingWindow {
                 art(&format!("{SCROLL}{id}.tga"), [660., y, 698., y + 27.]);
             }
         }
-        let start = !busy && selected.is_some_and(|id| rows.iter().any(|row| row.ids() == id));
+        let start = browse
+            && session
+                .selected
+                .is_some_and(|recipe| rows.contains(&recipe) && recipe.available(inventory));
+        let cancel = matches!(phase, Phase::Prompt(_));
         let yes_over = p.over(206., 570., 92., 26.);
+        let no_over = p.over(502., 570., 92., 26.);
         let exit_over = p.over(762., 549., 38., 48.);
         let yes = if start {
             format!("Yes{}", variant(yes_over, p.down))
         } else {
             "UnYes".into()
         };
-        let exit = if busy {
+        let exit = if busy || cancel {
             "UnExit".into()
         } else {
             format!("Exit{}", variant(exit_over, p.down))
@@ -211,21 +230,110 @@ impl SmeltingWindow {
         ) {
             text(226., 573., "确定");
         }
+        let no = if cancel {
+            format!("No{}", variant(no_over, p.down))
+        } else {
+            "UnNo".into()
+        };
+        if !art(
+            &format!("ui/GameMainUI/MUIDialog/Normal/{no}.tga"),
+            [502., 570., 594., 596.],
+        ) {
+            text(522., 573., "取消");
+        }
         if !art(
             &format!("ui/GameMainUI/Communal/StpCtl/{exit}.tga"),
             [762., 549., 800., 597.],
         ) {
             text(763., 559., "离开");
         }
+        let can_acknowledge = matches!(
+            phase,
+            Phase::Intro
+                | Phase::Prompt(_)
+                | Phase::Cancelled
+                | Phase::Result {
+                    acknowledged: false,
+                    ..
+                }
+                | Phase::Leaving
+        );
+        let dialogue = match phase {
+            Phase::Intro => Some((356, "请选择要冶炼的材料。")),
+            Phase::Prompt(_) => Some((357, "确定冶炼吗？")),
+            Phase::Cancelled => Some((358, "冶炼已取消。")),
+            Phase::Result {
+                acknowledged: false,
+                ..
+            } => Some((359, "冶炼成功。")),
+            Phase::Leaving => Some((361, "下次再来。")),
+            Phase::Browse if rows.is_empty() => Some((362, "没有可冶炼的材料。")),
+            _ => None,
+        };
+        if let Some((id, message)) = dialogue {
+            for (i, line) in wrap_description(session.text(id, message), 34)
+                .iter()
+                .enumerate()
+            {
+                text(395., 428. + i as f64 * 20., line);
+            }
+            if can_acknowledge {
+                let frame = (ui.time_milliseconds() / 500) % 2;
+                if !art(&format!("ui/scene/page{frame}.tga"), PAGE) {
+                    text(PAGE[0], PAGE[1], "▼");
+                }
+            }
+        }
         if busy {
-            text(362., 378., "冶炼中…");
-        } else if rows.is_empty() {
-            text(366., 76., "没有可冶炼的材料");
+            text(395., 428., session.text(267, "冶炼中…"));
+        }
+        if let Phase::Result { recipe, .. } = phase
+            && let Some(item) = data.item(recipe.output)
+        {
+            art("ui/GameMainUI/Communal/Info.tga", [80., 132., 312., 546.]);
+            if preview != 0 {
+                c.image(preview, [93., 159., 303., 369.], [0., 0., 1., 1.]);
+            }
+            let result_text = |y, value: &str| c.small_text(92., y, value);
+            result_text(
+                380.,
+                &format!("{}: {}", session.text(51, "成品"), item.name),
+            );
+            for (i, line) in wrap_description(&item.description, 26)
+                .iter()
+                .take(5)
+                .enumerate()
+            {
+                result_text(400. + i as f64 * 18., line);
+            }
+            result_text(
+                506.,
+                &format!("{}: {}", session.text(157, "得到"), item.name),
+            );
+            if let (Some(ingredient), Some(input)) =
+                (data.item(recipe.ingredient), data.item(recipe.input))
+            {
+                result_text(
+                    524.,
+                    &format!(
+                        "{}: {} {}",
+                        session.text(158, "失去"),
+                        ingredient.name,
+                        input.name
+                    ),
+                );
+            }
         }
         if p.press && yes_over && start {
-            Some(SmeltingAction::Start)
-        } else if p.press && exit_over && !busy {
-            Some(SmeltingAction::Exit)
+            Some(Action::Stage)
+        } else if cancel && (p.press && no_over || ui.mouse_clicked(1)) {
+            Some(Action::Cancel)
+        } else if p.press && exit_over && !busy && !cancel {
+            Some(Action::Exit)
+        } else if can_acknowledge
+            && (keys.confirm || keys.space || p.press && p.over(395., 428., 282., 128.))
+        {
+            Some(Action::Acknowledge)
         } else {
             action
         }

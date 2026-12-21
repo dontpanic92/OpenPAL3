@@ -60,8 +60,12 @@ fn shipped_pal3_kill_flyer_entry_artwork_exists() {
 
 #[test]
 fn smelting_controls_use_original_rectangles_and_require_an_available_selection() {
-    use super::super::smelting::{FLAG, FRAME, GRID, SELECTION, SmeltingAction, WORD, recipes};
-    use crate::openpal3::{loaders::stats::test_data_with_items, states::inventory::InventoryState};
+    use super::super::smelting::{FLAG, FRAME, GRID, SELECTION, SmeltingView, WORD};
+    use crate::openpal3::{
+        loaders::stats::test_data_with_items,
+        smelting::{Action, Phase, Recipe, Smelting},
+        states::inventory::InventoryState,
+    };
     use fileformats::pal3::gdb::ItemDefinition;
 
     let data = test_data_with_items(&[
@@ -72,12 +76,18 @@ fn smelting_controls_use_original_rectangles_and_require_an_available_selection(
     let mut inventory = InventoryState::default();
     inventory.add_stack(7001, 3);
     inventory.add_stack(7002, 8);
-    let rows = recipes(&data, &inventory);
+    let mut session = Smelting::default();
+    session.phase = Phase::Parent;
+    session.apply(Action::OpenList, &data, &mut inventory);
+    let recipe = session.rows[0];
+    session.apply(Action::Select(recipe), &data, &mut inventory);
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
     let renderer = native.renderer.inner::<Pal3StatusRenderer>();
-    let paint = |selected, busy| renderer.render_smelting(&native.ui, &rows, selected, busy);
-    assert_eq!(paint(Some((7001, 7002)), false), None);
+    let paint = |session: &Smelting, preview| renderer.render_smelting(&native.ui, SmeltingView {
+        session, data: &data, inventory: &inventory, preview,
+    });
+    assert_eq!(paint(&session, 0), None);
     for (name, rect) in [
         (FLAG, [220., 6., 348., 134.]),
         (WORD, [265., 150., 281., 182.]),
@@ -97,16 +107,28 @@ fn smelting_controls_use_original_rectangles_and_require_an_available_selection(
         UiCall::TextAt { s, .. } if s == "Product")));
     native.recorder.mouse_pos.replace((400., 75.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    let selected = Some((7001, 7002));
-    assert_eq!(paint(None, false), Some(SmeltingAction::Select((7001, 7002))));
+    session.selected = None;
+    assert_eq!(paint(&session, 0), Some(Action::Select(recipe)));
     native.recorder.mouse_pos.replace((250., 580.));
-    assert_eq!(paint(None, false), None);
-    assert_eq!(paint(Some((999, 7002)), false), None);
-    assert_eq!(paint(selected, true), None);
-    assert_eq!(paint(selected, false), Some(SmeltingAction::Start));
+    assert_eq!(paint(&session, 0), None);
+    session.selected = Some(Recipe { ingredient: 999, ..recipe });
+    assert_eq!(paint(&session, 0), None);
+    session.selected = Some(recipe);
+    assert_eq!(paint(&session, 0), Some(Action::Stage));
+    session.phase = Phase::Prompt(recipe);
+    assert_eq!(paint(&session, 0), None);
+    native.recorder.mouse_pos.replace((547., 580.));
+    assert_eq!(paint(&session, 0), Some(Action::Cancel));
+    native.recorder.mouse_pos.replace((395., 428.));
+    assert_eq!(paint(&session, 0), Some(Action::Acknowledge));
+    session.phase = Phase::Heating { recipe, elapsed: 0. };
     native.recorder.mouse_pos.replace((780., 575.));
-    assert_eq!(paint(selected, true), None);
-    assert_eq!(paint(selected, false), Some(SmeltingAction::Exit));
+    assert_eq!(paint(&session, 0), None);
+    session.phase = Phase::Result { recipe, acknowledged: false };
+    assert_eq!(paint(&session, 42), Some(Action::Exit));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id: 42, x0, y0, x1, y1, .. }
+        if [*x0, *y0, *x1, *y1] == [93., 159., 303., 369.])));
 }
 
 #[test]
@@ -117,8 +139,10 @@ fn smelting_shipped_list_art_and_recipes_scroll_past_ten_rows() {
         states::inventory::InventoryState,
         ui_atlas::{AtlasManifest, Pal3UiAtlas},
     };
-    use super::super::smelting::{FLAG, FRAME, GRID, SELECTION, SmeltingAction, WORD, recipes};
+    use super::super::smelting::{FLAG, FRAME, GRID, SELECTION, SmeltingView, WORD};
+    use crate::openpal3::smelting::{Action, Phase, Smelting};
     use common::store_ext::StoreExt2;
+    use mini_fs::StoreExt;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
     let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
     let atlas = TliDict::parse(&bytes);
@@ -126,10 +150,19 @@ fn smelting_shipped_list_art_and_recipes_scroll_past_ten_rows() {
         FLAG, WORD, FRAME, GRID, SELECTION,
         "ui/GameMainUI/MUIDialog/Normal/Yes0.tga",
         "ui/GameMainUI/MUIDialog/Normal/UnYes.tga",
+        "ui/GameMainUI/MUIDialog/Normal/No0.tga",
+        "ui/GameMainUI/MUIDialog/Normal/UnNo.tga",
+        "ui/GameMainUI/Communal/Info.tga",
         "ui/GameMainUI/Communal/StpCtl/Exit0.tga",
         "ui/GameMainUI/Communal/Scroll/scrollbar0.tga",
+        "ui/Assistant/Deal/FlagT.tga",
+        "ui/Assistant/Deal/FlagM.tga",
+        "ui/Assistant/Deal/FlagB.tga",
+        "SubGame/HockShop/Control/rawbtn0.tga",
+        "SubGame/HockShop/Control/unrawbtn.tga",
+        "ui/scene/page0.tga",
     ] {
-        assert!(atlas.get(name).is_some(), "{name}");
+        assert!(atlas.get(name).is_some() || vfs.open(&format!("/basedata/basedata/{name}")).is_ok(), "{name}");
     }
     let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
     let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
@@ -139,29 +172,74 @@ fn smelting_shipped_list_art_and_recipes_scroll_past_ten_rows() {
         inventory.add_stack(item.id, 1);
         inventory.add_stack(item.smelt_input, 2);
     }
-    let rows = recipes(&data, &inventory);
-    assert!(rows.len() > 10);
+    let mut session = Smelting::default();
+    session.open(&vfs, Some(1410));
+    for id in [4, 51, 52, 53, 157, 158, 163, 166, 181, 267, 356, 357, 358, 359, 361, 362] {
+        assert!(!session.text(id, "").is_empty(), "{id}");
+    }
+    session.apply(Action::OpenList, &data, &mut inventory);
+    assert!(session.rows.len() > 10);
+    session.apply(Action::Acknowledge, &data, &mut inventory);
+    let recipe = session.rows[0];
+    let before = inventory.clone();
+    session.apply(Action::Select(recipe), &data, &mut inventory);
+    session.apply(Action::Stage, &data, &mut inventory);
+    assert_eq!(inventory.quantity(recipe.ingredient), before.quantity(recipe.ingredient) - 1);
+    assert_eq!(inventory.quantity(recipe.input), before.quantity(recipe.input) - 1);
+    session.advance(60., &mut inventory);
+    assert_eq!(session.phase, Phase::Prompt(recipe));
+    session.apply(Action::Cancel, &data, &mut inventory);
+    assert_eq!(session.phase, Phase::Cancelled);
+    assert_eq!(inventory.quantity(recipe.ingredient), before.quantity(recipe.ingredient));
+    assert_eq!(inventory.quantity(recipe.input), before.quantity(recipe.input));
+    session.apply(Action::Acknowledge, &data, &mut inventory);
+    session.apply(Action::Stage, &data, &mut inventory);
+    session.apply(Action::Acknowledge, &data, &mut inventory);
+    assert_eq!(session.apply(Action::Exit, &data, &mut inventory), None);
+    assert_eq!(session.apply(Action::Cancel, &data, &mut inventory), None);
+    assert_eq!(session.apply(Action::Chat, &data, &mut inventory), None);
+    session.advance(f32::INFINITY, &mut inventory);
+    session.advance(5., &mut inventory);
+    assert_eq!(session.phase, Phase::Heating { recipe, elapsed: 5. });
+    assert_eq!(inventory.quantity(recipe.output), before.quantity(recipe.output));
+    session.advance(0.01, &mut inventory);
+    session.advance(5., &mut inventory);
+    assert_eq!(session.phase, Phase::Result { recipe, acknowledged: false });
+    assert_eq!(inventory.quantity(recipe.output), before.quantity(recipe.output) + 1);
+    session.apply(Action::Acknowledge, &data, &mut inventory);
+    assert_eq!(session.phase, Phase::Result { recipe, acknowledged: true });
+    assert_eq!(session.apply(Action::Chat, &data, &mut inventory), None);
+    assert_eq!(session.apply(Action::Exit, &data, &mut inventory), None);
+    assert_eq!(session.phase, Phase::Leaving);
+    assert_eq!(session.apply(Action::Acknowledge, &data, &mut inventory), None);
+    assert_eq!(session.phase, Phase::Parent);
+    assert_eq!(session.apply(Action::Chat, &data, &mut inventory), Some(1410));
+    assert_eq!(session.apply(Action::Chat, &data, &mut inventory), None);
+    session.open(&vfs, Some(1410));
+    assert_eq!(session.apply(Action::Exit, &data, &mut inventory), None);
+    session.open(&vfs, None);
+    assert!(!session.can_chat());
+    session.apply(Action::OpenList, &data, &mut inventory);
     let native = StatusHarness::new(None, &[]);
     let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    let paint = || renderer.render_smelting(&native.ui, SmeltingView {
+        session: &session, data: &data, inventory: &inventory, preview: 0,
+    });
     native.recorder.set_display_size(800, 600);
     native.recorder.mouse_pos.replace((400., 338.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
-        Some(SmeltingAction::Select(rows[9].ids())));
+    assert_eq!(paint(), Some(Action::Select(session.rows[9])));
     native.recorder.set_mouse_wheel(-1.);
-    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
-        Some(SmeltingAction::Select(rows[10].ids())));
+    assert_eq!(paint(), Some(Action::Select(session.rows[10])));
     native.recorder.set_mouse_wheel(0.);
     native.recorder.mouse_pos.replace((675., 340.));
     native.recorder.set_mouse_down(true);
-    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false), None);
+    assert_eq!(paint(), None);
     native.recorder.set_mouse_down(false);
     native.recorder.mouse_pos.replace((400., 338.));
-    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
-        Some(SmeltingAction::Select(rows.last().unwrap().ids())));
+    assert_eq!(paint(), Some(Action::Select(*session.rows.last().unwrap())));
     renderer.reset_smelting();
-    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
-        Some(SmeltingAction::Select(rows[9].ids())));
+    assert_eq!(paint(), Some(Action::Select(session.rows[9])));
 }
 
 #[test]

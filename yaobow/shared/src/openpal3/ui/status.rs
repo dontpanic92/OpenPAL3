@@ -16,7 +16,7 @@ use super::{
     minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
     save_font::SaveFont,
     save_load::BrowserKeys,
-    smelting::{SmeltingAction, SmeltingRow, SmeltingWindow},
+    smelting::{SmeltingView, SmeltingWindow},
 };
 use crate::openpal3::comdef::{
     IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
@@ -141,11 +141,12 @@ impl Pal3StatusRenderer {
     pub(crate) fn render_smelting(
         &self,
         ui: &ComRc<IUiHost>,
-        rows: &[SmeltingRow<'_>],
-        selected: Option<(u32, u32)>,
-        busy: bool,
-    ) -> Option<SmeltingAction> {
-        self.smelting.borrow_mut().paint(ui, &self.atlas, &self.sprites, rows, selected, busy)
+        view: SmeltingView<'_>,
+    ) -> Option<crate::openpal3::smelting::Action> {
+        self.smelting.borrow_mut().paint(
+            ui, &self.atlas, &self.sprites, view,
+            self.input.as_ref().map(BrowserKeys::read).unwrap_or_default(),
+        )
     }
 
     pub(crate) fn render_deal(

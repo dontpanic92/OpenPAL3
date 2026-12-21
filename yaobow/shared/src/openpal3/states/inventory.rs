@@ -45,6 +45,14 @@ impl InventoryState {
         }
     }
 
+    pub(crate) fn restore_one(&mut self, id: u32) {
+        if let Some(stack) = self.stacks.iter_mut().find(|stack| stack.id == id) {
+            stack.count = stack.count.saturating_add(1);
+        } else {
+            self.stacks.push(ItemStack { id, count: 1 });
+        }
+    }
+
     /// Native `0x40cf60` when invoked with a full `PlayerItem` copy (e.g. enemy
     /// attack `914` at `0x4f2276..0x4f2281`): removes the entire matching stack.
     pub(crate) fn remove_stack(&mut self, id: u32) {
