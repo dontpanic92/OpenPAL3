@@ -914,7 +914,7 @@ Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
 no-ops/fallbacks, not missing implementations. The menu Formation panel now
-supports leader/slot editing in both titles; Magic supports field HP healing, 洒金笺, and poison cures.
+supports leader/slot editing in both titles; Magic supports field healing, 洒金笺, poison cures, and revive spells.
 PAL3 F world interaction now checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
 approach. Colored chests, switches and transports retain live mutable NAV
@@ -966,14 +966,30 @@ PAL3's field settlement applies resource changes and clamps them
 use (`0x489656..0x4896fe`). PAL3A uses its own settlement (`0x485f87`),
 with group target filtering at `0x486521..0x48653a` and cost/proficiency
 updates at `0x486752..0x486793`. Both scale the signed GDB resource
-amount by caster level, `0.05f` and `1.5f`, then truncate before applying
+amount by effective caster level, `0.05f` and `1.5f`, then truncate before applying
 the field variance routine (`0x489030` / `0x485f35`). The variance
 routine rounds the 10% spread to nearest-even, returns zero without
 random draws when spread is zero, and otherwise uses separate magnitude
 and sign draws. Bounded execution of each native routine confirms zero
 and tie-spread cases and both sides of the sign boundary (`511`/`512`).
 The retail databases share single-target healing spell `302` and group
-heals `320` and `324`. Explicit revive remains gated.
+heals `320` and `324`. PAL3A's single-target field loop adds one to the
+caster level (`0x4862c3`); PAL3's single-target loop and both party
+loops use the unadjusted level.
+
+The standalone revive spells are 烟水还魂 (`318`, 36 MP in PAL3 or
+24 MP in PAL3A), 赎魂光 (`328`, 40 MP), PAL3 回生照 (`4202`, 12 Qi),
+and PAL3A 招魂幡 (`4503`, 30 Qi). The field menu checks missing HP and
+any MP the spell restores (`0x48c520`, `0x488c79`), not a dead-only
+flag. It can therefore recommend a living ally with a larger deficit.
+Revival in the field comes from restoring HP above zero; the native
+code copies the revive condition byte but does not run battle revival
+or clear poison. The resource loop ignores percentage modes, applies HP
+before MP, clamps each to its maximum, then charges Qi/MP and records
+one use. Bounded replay of both binaries verified the different
+single-target scaling, caps, HP/MP RNG draws, and untouched poison.
+Combined Actions and mixed status-effect profiles remain outside field
+casting.
 
 洒金笺 (`4102` in PAL3, `4106` in PAL3A) uses prerequisite `10`, mode
 `0`. It restores up to `2 × caster level + 40` HP per active ally,

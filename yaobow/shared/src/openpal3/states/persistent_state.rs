@@ -873,7 +873,14 @@ impl PersistentState {
             && spell.conditions[..5].iter().any(|&condition| condition >= 2)
             && spell.conditions[..5].iter().all(|&condition| condition == 0 || condition >= 2)
             && spell.conditions[5..].iter().all(|&condition| condition == 0);
-        if !hp_heal && !poison_cure {
+        let revive = spell.target_mode == 1
+            && spell.conditions[24] == 2
+            && spell.conditions[..24].iter().all(|&condition| condition == 0)
+            && spell.resource_amounts[0] > 0
+            && spell.resource_amounts[1] == 0
+            && spell.resource_amounts[2] >= 0
+            && spell.resource_amounts[3..].iter().all(|&amount| amount == 0);
+        if !hp_heal && !poison_cure && !revive {
             return 0;
         }
         match spell.target_mode {
@@ -902,8 +909,15 @@ impl PersistentState {
         for role in self.party.members() {
             let character = self.stats.character(role).unwrap();
             scores[role as usize] = if spell.resource_amounts[0] > 0 {
-                let deficit = self.stats.attributes(role, data).unwrap().hp - character.current().hp;
-                money_heal.map_or(deficit, |limit| deficit.min(limit))
+                let maximum = self.stats.attributes(role, data).unwrap();
+                let current = character.current();
+                let hp_deficit = maximum.hp - current.hp;
+                let mp_deficit = if spell.resource_amounts[2] > 0 {
+                    maximum.mp - current.mp
+                } else {
+                    0
+                };
+                money_heal.map_or(hp_deficit + mp_deficit, |limit| hp_deficit.min(limit))
             } else {
                 // Native eligibility sums the matching counters, not missing HP.
                 spell.conditions[..5]
@@ -957,30 +971,28 @@ impl PersistentState {
         if mask == 0 || (money_heal && self.money < spell.prerequisite_value) {
             return false;
         }
-        let caster_stats = self.stats.character(caster).unwrap();
-        let level = caster_stats.level();
-        let current = caster_stats.current();
-        let base = if money_heal {
-            field_money_heal_limit(level)
-        } else {
-            // PAL3 0x489461 / PAL3A 0x486553 scale in x87, then truncate.
-            (f64::from(level) * f64::from(0.05_f32)
-                * f64::from(spell.resource_amounts[0]) * 1.5) as i32
-        };
+        let level = self.stats.character(caster).unwrap().level();
+        // PAL3A 0x4862c3 adds one for single targets; its party loop 0x486553 does not.
+        let effect_level = level.saturating_add(i32::from(data.game() == crate::GameType::PAL3A
+            && spell.target_mode == 1));
         let mut money_cost = 0;
         for role in 0..5 {
             if mask & (1 << role) != 0 {
                 if spell.resource_amounts[0] > 0 {
-                    let hp = self.stats.character(role).unwrap().current().hp;
+                    let current = self.stats.character(role).unwrap().current();
                     let heal = if money_heal {
-                        let missing = self.stats.attributes(role, data).unwrap().hp - hp;
-                        let heal = base.min(missing);
+                        let missing = self.stats.attributes(role, data).unwrap().hp - current.hp;
+                        let heal = field_money_heal_limit(level).min(missing);
                         money_cost += heal;
                         heal
                     } else {
-                        field_heal_variance(base, &mut draw)
+                        field_magic_recovery(spell.resource_amounts[0], effect_level, &mut draw)
                     };
-                    self.stats.set_resource(role, Resource::Hp, hp.saturating_add(heal), data);
+                    self.stats.set_resource(role, Resource::Hp, current.hp.saturating_add(heal), data);
+                    if spell.resource_amounts[2] > 0 {
+                        let recovery = field_magic_recovery(spell.resource_amounts[2], effect_level, &mut draw);
+                        self.stats.set_resource(role, Resource::Mp, current.mp.saturating_add(recovery), data);
+                    }
                 } else {
                     // The native leader callback resets the active terrain event and all five bytes.
                     let leader = role == self.role_controlled;
@@ -1004,6 +1016,7 @@ impl PersistentState {
         if money_heal {
             self.add_money(-money_cost);
         }
+        let current = self.stats.character(caster).unwrap().current();
         self.stats.set_resource(caster, Resource::Qi, current.qi - spell.qi_cost, data);
         self.stats.set_resource(caster, Resource::Mp, current.mp - spell.mp_cost, data);
         self.magic.record_spell_use(caster as usize, spell.id);
@@ -1539,6 +1552,12 @@ impl PersistentState {
 fn field_money_heal_limit(level: i32) -> i32 {
     // PAL3 0x48920e / PAL3A 0x4860cc, independent of the GDB base HP amount.
     level.saturating_mul(2).saturating_add(40)
+}
+
+fn field_magic_recovery(amount: i16, level: i32, draw: &mut impl FnMut() -> u16) -> i32 {
+    // Both originals scale the signed amount in x87, then truncate; field use ignores resource modes.
+    let base = (f64::from(level) * f64::from(0.05_f32) * f64::from(amount) * 1.5) as i32;
+    field_heal_variance(base, draw)
 }
 
 fn field_heal_variance(base: i32, draw: &mut impl FnMut() -> u16) -> i32 {
