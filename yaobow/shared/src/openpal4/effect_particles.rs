@@ -72,20 +72,11 @@ pub(crate) fn sample_particle_ramp<const N: usize>(
 }
 
 pub(crate) fn particle_ramp_color(start: [f32; 4], rate: [f32; 4], age: f32) -> [f32; 4] {
-    std::array::from_fn(|i| {
-        let product = f64::from(rate[i]) * f64::from(age);
-        // The native color update spills only the blue and alpha products to f32.
-        let product = if i >= 2 {
-            f64::from(product as f32)
-        } else {
-            product
-        };
-        (f64::from(start[i]) + product) as f32
-    })
+    std::array::from_fn(|i| start[i] + rate[i] * age)
 }
 
 pub(crate) fn particle_ramp_size(start: [f32; 2], rate: [f32; 2], age: f32) -> [f32; 2] {
-    std::array::from_fn(|i| (f64::from(start[i]) + f64::from(rate[i]) * f64::from(age)) as f32)
+    std::array::from_fn(|i| start[i] + rate[i] * age)
 }
 
 pub(crate) fn sample_particle_rotation(
@@ -933,8 +924,7 @@ impl ParticleRuntime {
             if let Some((target, distance)) = radial_motion {
                 apply_particle_gravitate(&mut particle.pos, target, distance);
             }
-            particle.rot2d =
-                (particle.rot2d as f64 + particle.rot2d_rate as f64 * dt as f64) as f32;
+            particle.rot2d += particle.rot2d_rate * dt;
             particle.color =
                 particle_ramp_color(particle.start_color, particle.color_rate, particle.age);
             particle.size =
@@ -1967,7 +1957,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_particle_ramps_keep_native_color_and_size_rounding() {
+    fn bounded_particle_color_size_and_angle_match_runtime_rounding() {
         let definition = ParticleDefinition::from_node(&fixture()).unwrap();
         let mut runtime = ParticleRuntime::new(definition, 42);
         let frame = Mat44::new_identity();
@@ -1982,13 +1972,15 @@ mod tests {
         particle.color_rate = [-1. - epsilon; 4];
         particle.start_size = [1.; 2];
         particle.size_rate = [-1. - epsilon; 2];
+        particle.rot2d = 1.;
+        particle.rot2d_rate = -1. - epsilon;
 
         runtime.update(1. - epsilon, &frame);
 
         let particle = &runtime.particles()[0];
-        let residual = epsilon * epsilon;
-        assert_eq!(particle.color, [residual, residual, 0., 0.]);
-        assert_eq!(particle.size, [residual; 2]);
+        assert_eq!(particle.color, [0.; 4]);
+        assert_eq!(particle.size, [0.; 2]);
+        assert_eq!(particle.rot2d, 0.);
     }
 
     #[test]

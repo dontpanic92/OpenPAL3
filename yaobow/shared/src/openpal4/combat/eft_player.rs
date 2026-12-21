@@ -7411,7 +7411,7 @@ fn step_emitter(
         } else if spec.color_gradual && !rt.particle_color.ramp_disabled {
             p.cur_rgba = Some(particle_ramp_color(p.start_rgba, p.color_rate, p.age));
         }
-        p.rot2d = (p.rot2d as f64 + p.rot2d_rate as f64 * dt) as f32;
+        p.rot2d += (f64::from(p.rot2d_rate) * dt) as f32;
         let step = Vec3::new(
             (p.vel.x as f64 * dt) as f32,
             (p.vel.y as f64 * dt) as f32,

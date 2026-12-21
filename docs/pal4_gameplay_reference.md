@@ -14816,7 +14816,7 @@ Combat emission now retains its sampled next interval, including across
 standard restart. Due updates discard overshoot and always draw the
 next interval before checking the particle cap, even for zero bias or
 a full emitter (`0x645e58..0x645ed0`). A regression seeds a retained
-interval explicitly when checking unrounded clock thresholds; a
+interval explicitly when checking rounded clock thresholds; a
 fresh emitter instead begins with native next-interval zero.
 
 Color initialization `0x646d48..0x646fe3` consumes eight unconditional
@@ -14826,13 +14826,17 @@ channels to low bytes, then multiplies by the f32 reciprocal of 255.
 The initializer stores every sample except final end-alpha before
 deriving f32 per-channel rates from sampled life. Update
 `0x645292..0x6452d9` evaluates start plus stored rate times stored age;
-blue/alpha products have an additional f32 storage boundary. Combat
+blue/alpha products also spill to f32 before the addition. Combat
 now preserves these paths instead of interpolating fixed endpoints.
 Total/disabled ramp modes skip these random draws.
 The bounded field emitters share the same color and size ramp arithmetic
-with combat. Native size, red and green retain the product through the
-addition; only blue and alpha round the product first. The cancellation
-regression distinguishes the two paths without changing emission or RNG.
+with combat. Native size, red and green retain the product in registers,
+but the active x87 control word `0x007f` rounds every product before the
+addition regardless of register storage. Both dumps publish zero for
+all four colors, both sizes and the angle from start `1`, rate
+`-1 - 2^-23` and age or delta `1 - 2^-23`. The CRT control word instead
+retains a `2^-46` residual in the unspilled channels. This does not
+change initialization or RNG consumption.
 
 Angle initialization `0x64716f..0x647210` draws start/end only when
 `2DRotateGradual > 0`, retaining end wider until writing its rate.
