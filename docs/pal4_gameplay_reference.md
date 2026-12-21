@@ -13674,7 +13674,19 @@ and run the same Show adapter at task Start (`0x0060aae2`,
 
 World atomics enter the group's queue through `0x0065ed50`, keyed by
 squared distance from the active camera to the transformed atomic
-sphere center (`0x0065ef90`). The group drains that queue after
+sphere center (`0x0065ef90`). Queue eligibility is per atomic, not per
+draw or material. `0x0065ecf0` walks the Clump's atomic list through
+`0x006b6020`; `0x0065f010` installs the deferred render callback only
+when the geometry classifier qualifies the atomic. In both executables,
+running the classifier and installer with synthetic geometry left an
+opaque atomic on its direct callback. Material alpha 254, or vertex
+alpha 254 with prelighting enabled, deferred the entire atomic. Vertex
+alpha 254 with prelighting disabled did not. Reinstalling on an atomic
+already using the deferred callback preserved its original queue
+binding. The classifier also inspects eligible texture rasters;
+those branches were not exercised in this probe. Yaobow's transparent
+draw classification does not reproduce this atomic-wide admission.
+The group drains the queue after
 Cylinder and before DynamicStrip (`0x00631866` → `0x00631a67`).
 Executing the drain in both dumps, with render callbacks intercepted,
 submitted squared distances 25, 9, then 4 and emptied the queue.
