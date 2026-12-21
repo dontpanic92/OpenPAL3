@@ -924,7 +924,9 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
     assert_eq!(frame(&draft, 688., 150., true, true), None);
     let add = frame(&draft, 688., 150., false, false);
     assert_eq!(add, Some(Action::Add));
+    assert_eq!(add.and_then(|action| draft.button_sound(action)), Some("wa004"));
     draft.apply(add.unwrap(), &mut state, &mut stock).unwrap();
+    assert_eq!(draft.button_sound(Action::Add), None, "no cue at the cap");
     assert_eq!(frame(&draft, 688., 150., true, true), None);
     assert_eq!(frame(&draft, 688., 150., false, false), None, "one unit is the cap");
     assert_eq!(frame(&draft, 345., 580., true, true), None);
@@ -933,24 +935,32 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
         (345., 580., Action::Checkout),
         (560., 580., Action::Clear),
         (781., 575., Action::Exit),
-        (688., 90., Action::Subtract),
     ] {
         assert_eq!(frame(&draft, x, y, true, true), None);
         assert_eq!(frame(&draft, x, y, false, false), Some(action));
         assert_eq!(frame(&draft, x, y, false, false), None);
     }
+    assert_eq!(frame(&draft, 688., 90., true, true), None);
+    let subtract = frame(&draft, 688., 90., false, false);
+    assert_eq!(subtract, Some(Action::Subtract));
+    assert_eq!(subtract.and_then(|action| draft.button_sound(action)), Some("wa004"));
+    draft.apply(subtract.unwrap(), &mut state, &mut stock).unwrap();
+    assert!(!draft.staged(1));
+    assert_eq!(draft.button_sound(Action::Subtract), None, "no cue at zero");
+    assert_eq!(frame(&draft, 688., 90., false, false), None);
 }
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_hockshop_buy_uses_retail_child_art_and_transition_sound() {
+fn shipped_pal3_hockshop_buy_uses_retail_child_art_and_sounds() {
     use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-    let cue = crate::openpal3::hockshop_buy::TRANSITION_SOUND;
-    let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
-    assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()));
-    assert_eq!(wav.get(8..12), Some(b"WAVE".as_slice()));
+    for cue in [crate::openpal3::hockshop_buy::TRANSITION_SOUND, "wa004"] {
+        let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
+        assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()), "{cue}");
+        assert_eq!(wav.get(8..12), Some(b"WAVE".as_slice()), "{cue}");
+    }
     let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
     let atlas = TliDict::parse(&bytes);
     for name in [

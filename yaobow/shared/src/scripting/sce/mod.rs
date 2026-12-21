@@ -622,7 +622,7 @@ impl SceState {
                 log::error!("HockShop Buy opened without a stock list");
                 return true;
             };
-            let sound = button_action.and_then(|action| draft.transition_sound(action));
+            let sound = button_action.and_then(|action| draft.button_sound(action));
             let result = draft.apply(action, &mut self.global_state.persistent_state_mut(), stock);
             match result {
                 Ok(BuyTransition::ReturnToShop) => {
