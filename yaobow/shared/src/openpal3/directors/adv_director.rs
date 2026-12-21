@@ -768,7 +768,8 @@ impl IDirectorImpl for AdventureDirector {
         if props.sce_vm.state().hockshop() {
             use crate::openpal3::ui::hockshop_invest::{AMOUNT_BASE, AMOUNT_END, CANCEL, CONFIRM};
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
-            let action = if escape { -1 } else { props.sce_vm.state().render_hockshop() };
+            let sale_handled = props.sce_vm.state_mut().update_hockshop_sale(escape);
+            let action = if escape || sale_handled { -1 } else { props.sce_vm.state().render_hockshop() };
             match action {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),
                 1 => props.sce_vm.state_mut().enter_hockshop_buy(),
@@ -777,9 +778,7 @@ impl IDirectorImpl for AdventureDirector {
                 4 => { props.sce_vm.state_mut().enter_hockshop_investment(); }
                 5 => props.sce_vm.state_mut().enter_hockshop_rest(),
                 6 => props.sce_vm.state_mut().enter_hockshop_exhibit(),
-                100..=107 => props.sce_vm.state_mut().select_hockshop_list(action - 100),
-                200 => { props.sce_vm.state_mut().sell_hockshop_item(); }
-                Pal3StatusRenderer::HOCKSHOP_SALE_EXIT => props.sce_vm.state_mut().leave_hockshop_sale(),
+                100..=107 => props.sce_vm.state_mut().select_hockshop_buy(action - 100),
                 AMOUNT_BASE..=AMOUNT_END => props.sce_vm.state_mut().select_hockshop_investment(action - AMOUNT_BASE),
                 CONFIRM => { props.sce_vm.state_mut().confirm_hockshop_investment(); }
                 CANCEL => props.sce_vm.state_mut().cancel_hockshop_investment(),
@@ -791,7 +790,7 @@ impl IDirectorImpl for AdventureDirector {
                 504..=506 => props.sce_vm.state_mut().select_hockshop_modifier(action - 504),
                 _ => {}
             }
-            if escape {
+            if escape && !sale_handled {
                 props.sce_vm.state_mut().close_hockshop_screen();
             }
         }

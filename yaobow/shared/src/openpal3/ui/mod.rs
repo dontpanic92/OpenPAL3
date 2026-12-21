@@ -3,6 +3,7 @@ mod cover;
 pub(crate) mod deal;
 mod gallery;
 pub(crate) mod hockshop_invest;
+mod hockshop_sale;
 mod loading;
 mod kill_flyer;
 mod menu;

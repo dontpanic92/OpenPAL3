@@ -767,10 +767,15 @@ cash and persists principal up to 500000 before opening the operational shop.
 No (or OpenPAL3's Escape shortcut) returns there if already funded, or
 closes the shop without invoking the script continuation if unfunded.
 The native E/D/C/B/A grade thresholds and dividend formula are
-also implemented. Sale routes input to its own screen. Its lower-right Exit
-button returns to the operating shop on an inside release after a press;
-Escape is a host shortcut for the same return. Neither path settles a sale
-or resumes the waiting script. Buy now unlocks at D and above, samples unique native item
+also implemented. Sale stages counts independently across the six item
+lists, bounded by owned stock. The projection uses `truncate(base price / 2)`
+per unit; adding or removing units from the draft never touches saved stock
+or money. No clears the draft and row selection without leaving Sale.
+Yes credits the projected total and removes the staged units, then returns
+to the operating shop (also on an empty checkout). Exit or the host Escape
+shortcut discards the draft and returns without settlement. Both returns
+keep opcode 103 waiting; neither invokes its continuation. The host rejects
+stale inventory or out-of-range totals before making any change. Buy now unlocks at D and above, samples unique native item
 categories with level/strategy weights and the shipped `source.txt`
 exclusions, applies `BuyDiscount`, and purchases selected items for money.
 DealIn now selects the four shipped HSL strategies, regenerates Buy stock
@@ -792,8 +797,9 @@ GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
 dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
 shop. HockShop investment uses shipped
 `Invest_Frame.tga`, `DragBar_bk.tga`, scrollbar thumb and Yes/No
-atlas sprites at native rectangles, with parent controls inactive. Other exact
-HockShop child artwork has not been verified. Its shipped
+atlas sprites at native rectangles, with parent controls inactive. Sale uses
+the shipped flag, frame, row art, and native Yes/No/Exit rectangles. Its host
+quantity controls and scroll behavior are not exact retail replicas. The shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
 disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.
 Ordinary Deal shops in both titles use shipped atlas art for shop headers,

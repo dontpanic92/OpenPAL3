@@ -10,6 +10,7 @@ use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteServic
 use super::{
     canvas::{Canvas, Pointer},
     deal::{DealAction, DealView, DealWindow},
+    hockshop_sale::SaleWindow,
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
     menu::{Menu, description_lines, resource_fraction},
@@ -17,6 +18,11 @@ use super::{
     save_font::SaveFont,
     save_load::BrowserKeys,
     smelting::{SmeltingView, SmeltingWindow},
+};
+use crate::openpal3::{
+    hockshop_sale::{Action as SaleAction, SaleDraft},
+    loaders::stats::StatsData,
+    states::inventory::InventoryState,
 };
 use crate::openpal3::comdef::{
     IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
@@ -55,7 +61,7 @@ pub struct Pal3StatusRenderer {
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
     hockshop_invest_input: super::hockshop_invest::InvestmentInput,
     hockshop_buttons: RefCell<Option<[ComRc<ISprite>; 4]>>,
-    hockshop_sale_exit_pressed: Cell<bool>,
+    hockshop_sale: RefCell<SaleWindow>,
     hud_pressed: Cell<bool>,
     menu_open: Cell<bool>,
     menu_page: Cell<Option<i32>>,
@@ -67,8 +73,6 @@ pub struct Pal3StatusRenderer {
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
 impl Pal3StatusRenderer {
-    pub(crate) const HOCKSHOP_SALE_EXIT: i32 = 201;
-
     pub(crate) fn atlas(&self) -> &IPal3UiAtlas {
         &self.atlas
     }
@@ -78,33 +82,19 @@ impl Pal3StatusRenderer {
     }
 
     pub(crate) fn reset_hockshop_sale_input(&self) {
-        self.hockshop_sale_exit_pressed.set(false);
+        self.hockshop_sale.borrow_mut().reset();
     }
 
-    fn render_hockshop_sale_exit(&self, c: &Canvas, mx: f64, my: f64) -> bool {
-        // PAL3 0x4728ac: control 0x302 uses Exit at (width - 38, height - 50).
-        let rect = [762., 550., 800., 598.];
-        let over = (rect[0]..rect[2]).contains(&mx) && (rect[1]..rect[3]).contains(&my);
-        let down = c.ui.mouse_down(0);
-        let press = c.ui.mouse_clicked(0);
-        if press {
-            self.hockshop_sale_exit_pressed.set(over);
-        }
-        let armed = self.hockshop_sale_exit_pressed.get();
-        let state = if !over {
-            0
-        } else if down && armed {
-            2
-        } else {
-            1
-        };
-        let sprite = self.atlas.sprite(&format!("ui/GameMainUI/Communal/StpCtl/Exit{state}.tga"));
-        if let Some(sprite) = sprite.as_ref() {
-            c.sprite(Some(sprite), rect);
-        } else {
-            c.text(rect[0] + 4., rect[1] + 12., 15., [1., 1., 1., 1.], "返回");
-        }
-        !down && !press && self.hockshop_sale_exit_pressed.replace(false) && over
+    pub(crate) fn render_hockshop_sale(
+        &self,
+        ui: &ComRc<IUiHost>,
+        draft: &SaleDraft,
+        data: &StatsData,
+        inventory: &InventoryState,
+        money: i32,
+    ) -> Option<SaleAction> {
+        let c = Canvas::fitted(ui, Some(&self.atlas))?;
+        self.hockshop_sale.borrow_mut().draw(&c, &self.sprites, draft, data, inventory, money)
     }
 
     pub fn create(
@@ -160,7 +150,7 @@ impl Pal3StatusRenderer {
             hockshop_invest: RefCell::new(None),
             hockshop_invest_input: Default::default(),
             hockshop_buttons: RefCell::new(None),
-            hockshop_sale_exit_pressed: Cell::new(false),
+            hockshop_sale: RefCell::default(),
             hud_pressed: Cell::new(false),
             menu_open: Cell::new(false),
             menu_page: Cell::new(None),
@@ -252,7 +242,7 @@ impl Pal3StatusRenderer {
 }
 
 fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -> i32 {
-    if matches!(sale, 1 | 2 | 3 | 5) {
+    if matches!(sale, 2 | 3 | 5) {
         let count = items.lines().count();
         let step = if count > 8 { 18. } else { 22. };
         for (index, item) in items.lines().take(10).enumerate() {
@@ -262,11 +252,11 @@ fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) -
             c.text(260., y + 2., 15., [1., 1., 1., 1.], item);
             if over && c.ui.mouse_clicked(0) && sale != 5 { return if sale == 3 { 500 + index as i32 } else { 100 + index as i32 }; }
         }
-        if matches!(sale, 1 | 2) {
+        if sale == 2 {
             let over = (250. .. 340.).contains(&mx) && (510. .. 535.).contains(&my);
             c.fill([250., 510., 340., 535.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-            c.text(265., 513., 15., [1., 1., 1., 1.], if sale == 2 { "Buy" } else { "Sell" });
-            if over && c.ui.mouse_clicked(0) { return if sale == 2 { 400 } else { 200 }; }
+            c.text(265., 513., 15., [1., 1., 1., 1.], "Buy");
+            if over && c.ui.mouse_clicked(0) { return 400; }
         }
     }
     if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }
@@ -296,12 +286,6 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        if sale == 1 {
-            if self.render_hockshop_sale_exit(&c, mx, my) {
-                return Self::HOCKSHOP_SALE_EXIT;
-            }
-            return render_hockshop_panel(&c, sale, items, mx, my);
-        }
         let mut cache = self.hockshop.borrow_mut();
         if cache.is_none() {
             *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");

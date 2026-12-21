@@ -852,9 +852,6 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.recorder.mouse_pos.replace((400., 215.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0), 4);
-    native.recorder.mouse_pos.replace((300., 330.));
-    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 1, "item", 0, 0, 0), 100);
     native.recorder.mouse_pos.replace((300., 520.));
     assert_eq!(native.renderer.render_hockshop(native.ui.clone(), 0x13, 0, 2, "item", 0, 0, 0), 400);
     native.recorder.mouse_pos.replace((300., 330.));
@@ -868,49 +865,124 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
 }
 
 #[test]
-fn hockshop_sale_exit_is_exclusive_and_requires_a_captured_release() {
+fn hockshop_sale_buttons_are_exclusive_and_require_a_captured_release() {
+    use crate::openpal3::{
+        hockshop_sale::{Action, SaleDraft},
+        loaders::stats::test_data_with_items,
+        states::inventory::InventoryState,
+    };
     let native = StatusHarness::new(None, &[]);
-    let exit = Pal3StatusRenderer::HOCKSHOP_SALE_EXIT;
     native.recorder.set_display_size(800, 600);
-    let frame = |x, y, press, down, sale| {
+    let data = test_data_with_items(&[]);
+    let inventory = InventoryState::default();
+    let draft = SaleDraft::new(&inventory, &data);
+    let frame = |x, y, press, down| {
         native.recorder.calls.borrow_mut().clear();
         native.recorder.mouse_pos.replace((x, y));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
         native.recorder.set_mouse_down(down);
-        native.renderer.render_hockshop(native.ui.clone(), 0x7f, 0, sale, "item", 1_000, 0, 0)
+        native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_sale(
+            &native.ui, &draft, &data, &inventory, 1_000,
+        )
     };
     let shows_exit = |name| native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
         if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == [762., 550., 800., 598.]));
 
-    assert_eq!(frame(180., 120., true, true, 1), -1, "parent Sale button cannot re-enter the child");
+    assert_eq!(frame(180., 120., true, true), None, "parent Sale button cannot re-enter the child");
     assert!(shows_exit("ui/GameMainUI/Communal/StpCtl/Exit0.tga"));
-    assert_eq!(frame(780., 575., false, false, 1), -1, "release without an Exit press");
+    assert_eq!(frame(780., 575., false, false), None, "release without an Exit press");
     assert!(shows_exit("ui/GameMainUI/Communal/StpCtl/Exit1.tga"));
-    assert_eq!(frame(780., 575., true, true, 1), -1);
+    assert_eq!(frame(780., 575., true, true), None);
     assert!(shows_exit("ui/GameMainUI/Communal/StpCtl/Exit2.tga"));
-    assert_eq!(frame(761., 575., false, false, 1), -1);
-    assert_eq!(frame(780., 575., true, true, 1), -1);
-    assert_eq!(frame(780., 575., false, false, 1), exit);
-    assert_eq!(frame(780., 575., false, false, 1), -1, "the release fires once");
-    assert_eq!(frame(780., 575., true, true, 0), -1);
-    assert!(!shows_exit("ui/GameMainUI/Communal/StpCtl/Exit2.tga"));
+    assert_eq!(frame(761., 575., false, false), None);
+    for (x, y, action) in [
+        (780., 575., Action::Exit),
+        (345., 580., Action::Checkout),
+        (560., 580., Action::Clear),
+    ] {
+        assert_eq!(frame(x, y, true, true), None);
+        assert_eq!(frame(x, y, false, false), Some(action));
+        assert_eq!(frame(x, y, false, false), None, "the release fires once");
+    }
+    assert_eq!(frame(345., 580., true, true), None);
+    assert_eq!(frame(560., 580., false, false), None, "cannot release over a different control");
+}
 
-    assert_eq!(frame(300., 330., true, true, 1), 100);
-    assert_eq!(frame(300., 520., true, true, 1), 200);
+#[test]
+fn hockshop_sale_can_select_past_the_first_page_and_across_tabs() {
+    use crate::openpal3::{
+        hockshop_sale::{Action, SaleDraft},
+        loaders::stats::test_data_with_items,
+        states::inventory::InventoryState,
+    };
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let items = (1..=14).map(|id| ItemDefinition {
+        id,
+        category: if id == 14 { 7 } else { 1 },
+        ..Default::default()
+    }).collect::<Vec<_>>();
+    let data = test_data_with_items(&items);
+    let mut inventory = InventoryState::default();
+    for item in &items {
+        inventory.add_stack(item.id, 1);
+    }
+    let draft = SaleDraft::new(&inventory, &data);
+    let frame = |x, y, press, down, wheel| {
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(down);
+        native.recorder.set_mouse_wheel(wheel);
+        native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_sale(
+            &native.ui, &draft, &data, &inventory, 0,
+        )
+    };
+    assert_eq!(frame(490., 370., true, true, 0.), Some(Action::Select(Some(12))));
+    assert_eq!(frame(490., 370., false, false, -1.), None);
+    assert_eq!(frame(490., 370., true, true, 0.), Some(Action::Select(Some(13))));
+    assert_eq!(frame(750., 47., true, true, 0.), Some(Action::Select(Some(14))));
 }
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_hockshop_sale_exit_has_all_three_button_states() {
+fn shipped_pal3_hockshop_sale_art_matches_native_controls() {
     use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
     let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
     let atlas = TliDict::parse(&bytes);
-    for state in 0..=2 {
-        let name = format!("ui/GameMainUI/Communal/StpCtl/Exit{state}.tga");
-        assert!(atlas.get(&name).is_some(), "{name}");
+    for prefix in [
+        "ui/GameMainUI/Communal/StpCtl/Exit",
+        "ui/GameMainUI/MUIDialog/Normal/Yes",
+        "ui/GameMainUI/MUIDialog/Normal/No",
+    ] {
+        for state in 0..=2 {
+            let name = format!("{prefix}{state}.tga");
+            assert!(atlas.get(&name).is_some(), "{name}");
+        }
+    }
+    for name in [
+        "ui/Flex/framebar.tga",
+        "ui/Assistant/Communal/SaleFlag.tga",
+        "ui/Assistant/Communal/Frame.tga",
+        "ui/Assistant/Communal/Sale_Grid.tga",
+        "ui/Assistant/Communal/ListBoxSelPic.tga",
+        "ui/GameMainUI/Communal/Scroll/scrollbar0.tga",
+        "ui/GameMainUI/Prop/Resume2.tga",
+        "ui/GameMainUI/Prop/Treasure2.tga",
+        "ui/GameMainUI/Prop/Attack2.tga",
+        "ui/GameMainUI/Prop/Smelt2.tga",
+        "ui/GameMainUI/Prop/Ancient2.tga",
+        "ui/GameMainUI/Equip/Cloth2.tga",
+    ] {
+        assert!(
+            atlas.get(name).is_some()
+                || vfs.read_to_end(&format!("/basedata/basedata/{name}")).is_ok(),
+            "{name}"
+        );
     }
 }
 
