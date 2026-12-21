@@ -82,8 +82,7 @@ impl RenderingComponent {
         self.deferred_queue_owner.replace(owner.cloned());
     }
 
-    #[cfg(vulkan)]
-    pub(crate) fn deferred_queue_owner(&self) -> Option<Rc<()>> {
+    pub fn deferred_queue_owner(&self) -> Option<Rc<()>> {
         self.deferred_queue_owner.borrow().clone()
     }
 

@@ -5281,6 +5281,23 @@ fn update_instance_tasks(
                             );
                         }
                         if !obj_rt.rump.clumps.is_empty() {
+                            // Only the rigid, single-binding factory path has verified sync order.
+                            let owner = deferred_owner.filter(|_| {
+                                obj_rt.clump_animation.is_none()
+                                    && inst
+                                        .effect
+                                        .tasks
+                                        .iter()
+                                        .filter(|other| {
+                                            other.object_index == task.object_index
+                                                && matches!(
+                                                    other.kind,
+                                                    EftTaskKind::RumpShadow { .. }
+                                                )
+                                        })
+                                        .nth(1)
+                                        .is_none()
+                            });
                             obj_rt.rump.start_clumps(
                                 *max_count,
                                 clump_model_matrix(
@@ -5290,6 +5307,7 @@ fn update_instance_tasks(
                                 ),
                                 obj_rt.base_color,
                                 out.next_draw_order,
+                                owner,
                             );
                         }
                     } else if active_window {
@@ -6653,11 +6671,12 @@ impl EftRumpTrail {
         authored_frame: Mat44,
         color: [f32; 4],
         order: &Cell<u64>,
+        owner: Option<&Rc<()>>,
     ) {
         for copy in self.clumps.iter().take(count) {
             // Unfilled clones are detached and shown before their first capture.
             if copy.prepare(authored_frame, color) {
-                set_clump_draw_order(&copy.entity, take_eft_draw_order(order), None);
+                set_clump_draw_order(&copy.entity, take_eft_draw_order(order), owner);
                 copy.entity.set_visible(true);
             }
         }
@@ -17077,6 +17096,13 @@ mod tests {
                 .or_else(|| entity.children().iter().find_map(mesh_order))
         }
 
+        fn mesh_owner(entity: &ComRc<IEntity>) -> Option<Rc<()>> {
+            entity
+                .get_rendering_component()
+                .and_then(|component| component.deferred_queue_owner())
+                .or_else(|| entity.children().iter().find_map(mesh_owner))
+        }
+
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
         let loader = eft_fixture_loader(
@@ -17191,9 +17217,11 @@ mod tests {
         );
         let copy_order = mesh_order(&copy).unwrap();
         assert_eq!(copy_order, (source_order.0, source_order.1 + 8));
+        let owner = mesh_owner(&source).unwrap();
         assert!(player.active[0].objects[0].rump.samples.is_empty());
         for slot in &player.active[0].objects[0].rump.clumps {
             assert_unfilled(&slot.entity);
+            assert!(Rc::ptr_eq(&mesh_owner(&slot.entity).unwrap(), &owner));
         }
         player.update(0.0625);
         assert_unfilled(&player.active[0].objects[0].rump.clumps[0].entity);
@@ -17242,6 +17270,7 @@ mod tests {
         assert!(!copy.visible());
         assert!(!next_copy.visible());
         assert_eq!(mesh_order(&next_copy), None);
+        assert!(mesh_owner(&copy).is_none());
         restart_instance(&mut player.active[0]);
         assert_eq!(mesh_order(&source), None);
         let authored_tint = player.active[0].objects[0]
@@ -17263,6 +17292,10 @@ mod tests {
         assert!(!replay.objects[0].rump.clumps[7].entity.visible());
         assert_eq!(mesh_order(&source), None);
         assert_prepared(&copy);
+        replay.attachment_socket = Some((
+            Some(CoreEntity::create("Rump replay socket".into(), false)),
+            Vec3::new_zeros(),
+        ));
         replay.age = task.wait_time;
         replay.duration = 0.0;
         player.active.push(replay);
@@ -17270,6 +17303,7 @@ mod tests {
         let replay_source_order = mesh_order(&source).unwrap();
         assert!(replay_source_order > copy_order);
         assert_unfilled(&copy);
+        assert!(mesh_owner(&copy).is_none());
         assert_eq!(
             mesh_order(&copy),
             Some((replay_source_order.0, replay_source_order.1 + 8))

@@ -13743,8 +13743,8 @@ dumps replaced its streamed root with the authored scale, XYZ rotation
 and translation. Yaobow now initializes that detached pose and authored
 RGB with zero alpha during task binding, before the copy can be shown.
 Show still marks the root for world insertion and restores an unfilled
-pooled slot. The shipped `H_TM06.2` / `SJ.dff` regression uses a nonuniform, rotated
-pose and checks its matrix bits against both executables before Start,
+pooled slot. The shipped `H_TM06.2` / `SJ.dff` regression uses a
+nonuniform, rotated pose and checks its matrix bits against both executables before Start,
 before the first capture and after pool reuse. Capture still replaces
 the frame with the source's world pose; Finish clears visibility and
 binding.
@@ -13758,9 +13758,11 @@ ahead of the already-synced source. A later unchanged write to the
 second slot promoted only that slot, without moving or resyncing the
 source. All three distance keys were identical. The fixture substituted
 copy allocation and object-list bookkeeping, not frame drain, sector
-ties or draw ordering. Yaobow still uses fallback ordering for copy
-draws; the probe does not establish the full ancestor and dirty-root
-history of the shipped nested effect.
+ties or draw ordering. Yaobow gives rigid detached copies their
+source's queue owner for a single binding on an unparented group.
+Nested, externally attached, skeletal and multiply bound cases retain
+fallback ordering. The fixture does not establish the full ancestor
+and dirty-root history of the shipped nested effect.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
