@@ -368,8 +368,7 @@ does not participate. Native mode-3 maximum modifiers `7027`/`7028`
 raise source caps 503/107 to 603/128. With equipment-adjusted caps of
 533/127, they instead yield 633/148: the bonus still uses 503/107.
 Battle role initialization copies both field stat blocks and the timed
-and everlasting row vectors (`0x00537ff0..0x0053802f`). That establishes
-field-to-battle copying, not write-back at settlement or save lifetime.
+and everlasting row vectors (`0x00537ff0..0x0053802f`).
 
 Yaobow keeps ordered operands for deterministic phase-one `9100` core
 integer stats and maximum HP/MP, recomputes them from combat baseline
@@ -379,6 +378,34 @@ do not. This models rebuild order, not incremental cross-lifetime
 attachment history. It does not replay RNG or notifications on a stat
 read, port other callbacks or float/decorator arithmetic, or add native
 row transfer to Yaobow's field or save model.
+
+On the field-return path, `0x005756b0` calls the battle role manager's
+write-back loop (`0x0053abb0`) before continuing battle teardown. Ordinary
+defeat and flee, and Automatic Battle's non-victory branch, schedule
+this callback directly. Both victory branches enter the settlement
+presenter; its continuation is outside the usable dump sections. Each
+matched field role receives the battle source/effective blocks and both
+row vectors (`0x00538230`); the copies are transient. The tail deletes
+both types of rows (`0x005889b0`), rebuilds equipment-derived attachments
+from the equipment slots and instance data (`0x0043eff0`), resets
+temporary flags (`0x00588aa0`), recalculates stats, then raises zero HP
+to one. A bounded replay in both dumps executed the role copy, row
+cleanup, resource rebuild, and HP floor. With the equipment merge supplied
+by the fixture, source caps 500/105 and equipped caps 530/115 clamped
+battle resources 550/120 to 530/115, not 500/105. Unmodified resources
+within the field caps and rage 71 were retained.
+
+Native role serialization (`0x0043f420`/`0x0043f620`) writes reflected
+`BASIC` and `Player` attribute blocks, forbidden skill IDs and equipment
+instance data, not a list of active timed or everlasting rows. A local
+stock slot contains separate `CA_HP`, `CA_MP`, and `CA_RAGE` entries in both
+attribute blocks. Loading resets the roles (`0x00440b70`), restores the
+reflected attributes and explicitly reapplies `Player` HP/MP before
+reconstructing equipment attachments and recalculating. Yaobow now
+clamps returned active and reserve resources to the existing field caps,
+preserving the HP floor. Its save round-trip retains the field resources
+and equipment-adjusted stats without carrying battle modifiers into
+the next encounter.
 
 The phase-two state work did not expose a menu or implement item effects.
 The phase-three slice below adds those interfaces for verified recovery forms.

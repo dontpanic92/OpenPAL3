@@ -394,22 +394,22 @@ impl BattleSettlement {
         state: &mut Pal4PersistentState,
         gameplay: &GameplayCatalog,
     ) {
-        // Sync surviving HP/MP/rage for active & reserve party members.
+        // Native field return discards battle rows before clamping to the rebuilt field caps.
+        let mut write_field_resources = |role, hp: i32, mp: i32, rage: i32| {
+            let p = state.player_mut(role);
+            p.hp = hp.clamp(1, p.max_hp.max(1));
+            p.mp = mp.clamp(0, p.max_mp.max(0));
+            p.rage = rage.clamp(0, 100);
+        };
         for c in &sim.combatants {
             if c.side == CombatSide::Player {
                 if let Some(role) = c.role_slot {
-                    let p = state.player_mut(role);
-                    p.hp = c.hp.max(1);
-                    p.mp = c.mp.clamp(0, c.stats.max_mp);
-                    p.rage = c.rage.clamp(0, 100);
+                    write_field_resources(role, c.hp, c.mp, c.rage);
                 }
             }
         }
         for r in &sim.reserve {
-            let p = state.player_mut(r.role_slot);
-            p.hp = r.hp.max(1);
-            p.mp = r.mp.clamp(0, r.stats.max_mp);
-            p.rage = r.rage.clamp(0, 100);
+            write_field_resources(r.role_slot, r.hp, r.mp, r.rage);
         }
 
         // Deduct consumed items.
@@ -541,6 +541,128 @@ mod tests {
         CombatCatalog, CombatPrizeConfig, MonsterDefinition, MonsterDrop,
     };
     use crate::openpal4::combat::state::{BattleConfig, CombatCommand, Combatant, CombatantStats};
+
+    #[test]
+    fn battle_return_saves_field_caps_without_battle_statuses() {
+        use super::super::state::{ActiveStatus, IntegerStatMode, IntegerStatOp};
+
+        let gameplay = Rc::new(GameplayCatalog::default());
+        let mut catalog = CombatCatalog::default();
+        catalog.monsters.insert(
+            2500,
+            MonsterDefinition {
+                id: 2500,
+                ..Default::default()
+            },
+        );
+        let catalog = Rc::new(catalog);
+        let mut state = Pal4PersistentState::new("OpenPAL4".into());
+        for role in 0..4 {
+            state.set_in_team(role, true);
+            let p = state.player_mut(role);
+            p.base_stats.integers.extend([
+                ("CA_MAX_HP".into(), 500),
+                ("CA_MAX_MP".into(), 105),
+                ("CA_PHYSICAL".into(), 113),
+            ]);
+            p.effective_stats = p.base_stats.clone();
+            p.effective_stats
+                .integers
+                .extend([("CA_MAX_HP".into(), 530), ("CA_MAX_MP".into(), 115)]);
+            (p.hp, p.mp, p.rage) = (400, 77, 71);
+            (p.max_hp, p.max_mp) = (530, 115);
+        }
+
+        let make_battle = |state: &Pal4PersistentState| {
+            BattleSimulation::from_party_and_monsters(
+                gameplay.clone(),
+                catalog.clone(),
+                state,
+                &[2500],
+                BattleConfig::default(),
+            )
+            .unwrap()
+        };
+        let mut sim = make_battle(&state);
+        let active = sim.combatant_mut(0).unwrap();
+        active.statuses.push(ActiveStatus {
+            skill_id: 7027,
+            remaining_turns: -1,
+            integer_stat_ops: [
+                Some(IntegerStatOp {
+                    key: "CA_MAX_HP",
+                    amount: 0.2,
+                    mode: IntegerStatMode::SourceRatio,
+                }),
+                None,
+            ],
+            ..Default::default()
+        });
+        active.statuses.push(ActiveStatus {
+            skill_id: 7028,
+            remaining_turns: 2,
+            integer_stat_ops: [
+                Some(IntegerStatOp {
+                    key: "CA_MAX_MP",
+                    amount: 0.2,
+                    mode: IntegerStatMode::SourceRatio,
+                }),
+                None,
+            ],
+            ..Default::default()
+        });
+        (active.hp, active.mp) = (620, 130);
+        assert_eq!(
+            (active.effective_max_hp(), active.effective_max_mp()),
+            (630, 136)
+        );
+        sim.combatant_mut(1).unwrap().hp = 0;
+        let reserve = &mut sim.reserve[0];
+        (reserve.stats.max_hp, reserve.stats.max_mp) = (630, 136);
+        (reserve.hp, reserve.mp) = (620, 130);
+        sim.combatants
+            .iter_mut()
+            .find(|c| c.side == CombatSide::Enemy)
+            .unwrap()
+            .hp = 0;
+
+        let mut settlement = BattleSettlement::compute(&mut sim);
+        assert_eq!(settlement.outcome, BattleOutcome::Victory);
+        settlement.apply_to_persistent_state(&sim, &mut state, &gameplay);
+        let check_field = |state: &Pal4PersistentState| {
+            for (role, hp, mp) in [(0, 530, 115), (1, 1, 77), (2, 400, 77), (3, 530, 115)] {
+                let p = state.player(role).unwrap();
+                assert_eq!((p.hp, p.mp, p.rage), (hp, mp, 71), "role {role}");
+                assert_eq!((p.max_hp, p.max_mp), (530, 115));
+                assert_eq!(p.base_stats.integer("CA_MAX_HP"), 500);
+                assert_eq!(p.effective_stats.integer("CA_MAX_HP"), 530);
+            }
+        };
+        check_field(&state);
+
+        let dir = std::env::temp_dir().join(format!(
+            "yaobow-pal4-battle-return-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("0.json");
+        state.save_to_path(&path).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        let loaded: Pal4PersistentState = serde_json::from_slice(&saved).unwrap();
+        check_field(&loaded);
+        let next = make_battle(&loaded);
+        let active = next.combatant(0).unwrap();
+        assert!(active.statuses.is_empty());
+        assert_eq!(
+            (active.effective_max_hp(), active.effective_max_mp()),
+            (530, 115)
+        );
+    }
 
     #[test]
     fn settlement_computes_grade_exp_and_writes_back_to_persistent_state() {
