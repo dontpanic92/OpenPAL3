@@ -9260,6 +9260,22 @@ fn shipped_combined_spell_510_presents_with_knocked_out_partners() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_spell_510_presents_with_three_dying_partners() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        510,
+        0,
+        [101, 102, 0, 104, 105],
+        "z08",
+        880,
+        10.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9317,7 +9333,9 @@ fn verify_shipped_combined_presentation(
     let pal3a_506 = pal3a && move_id == 506;
     let pal3a_507 = pal3a && move_id == 507;
     let pal3a_509 = pal3a && move_id == 509;
-    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=507 | 509);
+    let pal3a_510 = pal3a && move_id == 510;
+    let pal3_510 = !pal3a && move_id == 510;
+    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=507 | 509..=510);
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9381,7 +9399,11 @@ fn verify_shipped_combined_presentation(
     } else if move_id == 509 {
         assert_eq!((rule.action, rule.target_mode), (325, 2));
     }
-    if move_id == 510 {
+    if pal3a_510 {
+        assert_eq!((rule.action, rule.target_mode), (331, 3));
+        assert_eq!(rule.formations, [6, 0, 0, 0]);
+        assert_eq!(rule.weapons, [0; 4]);
+    } else if pal3_510 {
         assert_eq!((rule.action, rule.target_mode), (327, 2));
     }
     let heals_allies = rule.target_mode == 1;
@@ -9406,7 +9428,7 @@ fn verify_shipped_combined_presentation(
     if pal3a_502 {
         enemy10.is_boss = true;
     }
-    if move_id == 510 {
+    if pal3_510 {
         // The self-targeted spell must redirect to the boss, not the higher-HP enemy.
         enemy5.is_boss = true;
         enemy10.vitals.current.hp += 1000;
@@ -9424,13 +9446,13 @@ fn verify_shipped_combined_presentation(
         actor.role_id = Some(role);
         if let Some(index) = rule.roles.iter().position(|&id| role == id) {
             actor.formation = match rule.formations[index] {
-                0 if move_id == 510 => index as i32 + 1,
-                0 if pal3a_509 => [1, 3, 5][index - 1],
+                0 if pal3_510 => index as i32 + 1,
+                0 if pal3a_509 || pal3a_510 => [1, 3, 5][index - 1],
                 7 if move_id == 507 => index as i32 + 1,
                 8 if move_id == 509 => [1, 2, 5][index - 1],
                 formation => formation.into(),
             };
-            actor.weapon_subtype = if (pal3a_507 || pal3a_509) && rule.weapons[index] == 0 {
+            actor.weapon_subtype = if check_pal3a_settlement && rule.weapons[index] == 0 {
                 1
             } else {
                 rule.weapons[index]
@@ -9488,15 +9510,19 @@ fn verify_shipped_combined_presentation(
         .with_combined_actions(&data)
         .with_party_magic(magic);
     battle.set_game(game);
-    if pal3a_501 || pal3a_504 || (!pal3a && matches!(move_id, 502 | 507)) {
-        let expected = if move_id == 507 { &[1, 2, 4][..] } else { &[2] };
+    if pal3a_501 || pal3a_504 || pal3a_510 || (!pal3a && matches!(move_id, 502 | 507)) {
+        let expected: &[usize] = match move_id {
+            507 => &[1, 2, 4],
+            510 => &[1, 3, 4],
+            _ => &[2],
+        };
         assert_eq!(dying_partners, expected);
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             None
         );
     }
-    if move_id == 510 {
+    if pal3_510 {
         assert_eq!(ko_partners, [2, 3, 4]);
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
@@ -9653,6 +9679,21 @@ fn verify_shipped_combined_presentation(
             battle.unsupported_action_redirect(source, rule.action),
             Some(move_id)
         );
+        if pal3a_510 {
+            let battle = host.commands.battle_mut_for_test();
+            for &slot in &dying_partners {
+                battle
+                    .actor_mut_for_test(slot)
+                    .unwrap()
+                    .seed_terminal_conditions(false, false);
+                assert_eq!(
+                    battle.unsupported_action_redirect(source, rule.action),
+                    None,
+                    "{path}: missing Dying condition in slot {slot}"
+                );
+                battle.normalize_resources();
+            }
+        }
     }
 
     if !ko_partners.is_empty() {
@@ -9670,7 +9711,8 @@ fn verify_shipped_combined_presentation(
         );
     }
 
-    let spell_combo = pal3a_503 || pal3a_509 || (!pal3a && matches!(move_id, 507 | 509 | 510));
+    let spell_combo =
+        pal3a_503 || pal3a_509 || pal3a_510 || (!pal3a && matches!(move_id, 507 | 509 | 510));
     let selected_enemy = if pal3a_503 || (!pal3a && move_id == 509) {
         10
     } else {
@@ -9701,10 +9743,10 @@ fn verify_shipped_combined_presentation(
                 });
         }
         Some(def) if spell_combo => {
-            let targets = if pal3a_509 {
+            let targets = if pal3a_509 || pal3a_510 {
                 assert_eq!(def.target_mode, 4);
                 enemy_group()
-            } else if move_id == 510 {
+            } else if pal3_510 {
                 assert_eq!(def.target_mode, 1);
                 SpellTargets::Single(source)
             } else {
@@ -9764,9 +9806,9 @@ fn verify_shipped_combined_presentation(
         {
             let role =
                 RoleController::get_role_controller(host.arena.actor(slot).unwrap()).unwrap();
-            let expected_clip = match (move_id, slot) {
-                (510, 2) => "z5081",
-                (510, 3 | 4) => "z5111",
+            let expected_clip = match (pal3_510, slot) {
+                (true, 2) => "z5081",
+                (true, 3 | 4) => "z5111",
                 _ => clip,
             };
             *saw |= role.inner::<RoleController>().active_animation_name() == expected_clip;
@@ -9777,13 +9819,15 @@ fn verify_shipped_combined_presentation(
                     assert!((impact.at - host.time - delay).abs() < 0.001, "{path}");
                     assert_eq!(impact.plan.rule.id, move_id);
                     assert_eq!(impact.plan.targets.as_slice(), expected_targets);
-                    if move_id == 510 {
+                    if pal3_510 {
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
                     if pal3a_507 {
                         assert_eq!(impact.plan.participants, [2, 0, 3], "{path}");
                     } else if pal3a_509 {
                         assert_eq!(impact.plan.participants, [0, 1, 2, 3], "{path}");
+                    } else if pal3a_510 {
+                        assert_eq!(impact.plan.participants, [0, 1, 3, 4], "{path}");
                     } else if check_pal3a_settlement {
                         let partner = match move_id {
                             502 | 505 => 1,
@@ -9858,7 +9902,7 @@ fn verify_shipped_combined_presentation(
                                 after.qi < before.qi && after.mp < before.mp,
                                 "{path}: slot {slot} did not lose both Qi and MP"
                             );
-                        } else if !single_enemy || move_id == 510 {
+                        } else if !single_enemy || pal3_510 {
                             assert_eq!((after.qi, after.mp), (before.qi, before.mp));
                         }
                     }
