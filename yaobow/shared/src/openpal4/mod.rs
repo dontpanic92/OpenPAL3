@@ -33,6 +33,7 @@ pub mod game_context;
 mod game_hud;
 mod game_menu;
 pub mod gameplay;
+pub(crate) mod hef_geometry;
 mod help_window;
 mod item_actions;
 mod item_activation;

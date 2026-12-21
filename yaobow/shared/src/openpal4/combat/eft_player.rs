@@ -15,8 +15,9 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::{
     pal4::eft::{
-        EftBillboard, EftCylinder, EftDynamicStrip, EftEffect, EftFile, EftObjectKind, EftParticle,
-        EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
+        EftBillboard, EftCylinder, EftDynamicStrip, EftEffect, EftFile, EftObject, EftObjectKind,
+        EftParticle, EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder,
+        ScheduledEftTask,
     },
     utils::Pal4NodeProperty,
 };
@@ -1096,6 +1097,62 @@ fn sample_weapon_trail(
 }
 
 /// Manages decoded `.eft` caches and active playback instances in a combat scene.
+struct FieldHefParticle {
+    tag: Option<String>,
+    hook: Option<ComRc<IEntity>>,
+    positions: Rc<[Vec3]>,
+    bias: [f32; 3],
+    frame: Mat44,
+    pool: Vec<Vec3>,
+    remaining: f32,
+    spec: EftParticle,
+    runtime: EftObjectRuntime,
+    scene: ComRc<IScene>,
+}
+
+impl FieldHefParticle {
+    fn refresh_frame(&mut self) {
+        let Some(hook) = &self.hook else {
+            return;
+        };
+        let rt = &self.runtime;
+        let local = particle_emitter_matrix(rt.cur_pos, rt.cur_rot, rt.cur_scale);
+        self.frame = Mat44::multiplied(hook.world_transform().matrix(), &local);
+    }
+
+    fn refresh_pool(&mut self) {
+        if self.hook.is_none() {
+            return;
+        }
+        self.refresh_frame();
+        self.pool.clear();
+        self.pool.extend(
+            self.positions
+                .iter()
+                .map(|&v| transform_windows_eft_point(&self.frame, v)),
+        );
+    }
+
+    fn step(&mut self, dt: f64, seed: &mut u32) {
+        step_emitter_with_pool(
+            &mut self.runtime,
+            &self.spec,
+            &self.frame,
+            dt,
+            self.hook.is_none(),
+            seed,
+            Some((&self.pool, self.bias)),
+        );
+    }
+
+    fn remove(&self) {
+        if let Some(entity) = &self.runtime.quad_entity {
+            entity.set_visible(false);
+            self.scene.remove_entity(entity);
+        }
+    }
+}
+
 pub struct EftCombatPlayer {
     hef_cache: HashMap<String, Option<HefStripConfig>>,
     clump_pool: HashMap<String, Vec<(ComRc<IEntity>, bool)>>,
@@ -1109,6 +1166,7 @@ pub struct EftCombatPlayer {
     // Refreshed after AMF pose publication; only bypasses the estimated cutoff.
     pub(super) live_amf_stop_tags: HashSet<String>,
     active_trails: Vec<ActiveWeaponTrail>,
+    field_hef_particles: Vec<FieldHefParticle>,
     task_random_seed: u32,
     shared_random: Option<Rc<crate::openpal4::random::Pal4CrtRandom>>,
     bias_random: Option<Rc<crate::openpal4::random::EftBiasRandom>>,
@@ -1139,6 +1197,7 @@ impl Default for EftCombatPlayer {
             next_poll_order: 0,
             live_amf_stop_tags: HashSet::new(),
             active_trails: Vec::new(),
+            field_hef_particles: Vec::new(),
             task_random_seed: 1,
             shared_random: None,
             bias_random: None,
@@ -1652,7 +1711,88 @@ impl EftCombatPlayer {
         }
     }
 
-    pub(in crate::openpal4) fn retire_field_hef_strip(&mut self, owner: &ComRc<IEntity>) {
+    pub(in crate::openpal4) fn attach_field_hef_particle(
+        &mut self,
+        tag: String,
+        hook: ComRc<IEntity>,
+        spec: EftParticle,
+        bias: [f32; 3],
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) -> bool {
+        use crate::openpal4::hef_geometry::Pal4HefHookGeometry;
+
+        let Some(positions) =
+            Pal4HefHookGeometry::static_positions(&hook).filter(|positions| !positions.is_empty())
+        else {
+            return false;
+        };
+        if !spec.is_point || spec.is_strip || spec.inherit_frame || spec.axis_xz {
+            return false;
+        }
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let Some(mut emitter) = self.build_instance(
+            None,
+            Rc::new(EftEffect {
+                camera_start: 1.0,
+                objects: vec![EftObject {
+                    label: "hook_effect".into(),
+                    kind: EftObjectKind::Particle(spec.clone()),
+                }],
+                ..EftEffect::default()
+            }),
+            origin,
+            origin,
+            0.0,
+            Vec3::new(1.0, 1.0, 1.0),
+            true,
+            false,
+            scene,
+            loader,
+            0,
+            false,
+        ) else {
+            return false;
+        };
+        let runtime = emitter.objects.remove(0);
+        let Some(entity) = &runtime.quad_entity else {
+            return false;
+        };
+        scene.add_entity(entity.clone());
+        let mut particle = FieldHefParticle {
+            tag: Some(tag),
+            hook: Some(hook),
+            positions,
+            bias,
+            frame: Mat44::new_identity(),
+            pool: Vec::new(),
+            remaining: spec.prt_life + spec.prt_life_bias,
+            spec,
+            runtime,
+            scene: scene.clone(),
+        };
+        particle.refresh_pool();
+        if particle.spec.pre_render_time > 0.0 {
+            let dt = f64::from(particle.spec.pre_render_time * 0.002_f32);
+            let random = loader.crt_random();
+            let mut seed = random.state();
+            for _ in 0..500 {
+                particle.step(dt, &mut seed);
+            }
+        }
+        self.field_hef_particles.push(particle);
+        true
+    }
+
+    pub(in crate::openpal4) fn retire_field_hef(&mut self, tag: &str, owner: &ComRc<IEntity>) {
+        for particle in &mut self.field_hef_particles {
+            if particle.tag.as_deref() == Some(tag) {
+                particle.refresh_frame();
+                particle.tag = None;
+                particle.hook = None;
+                particle.pool.clear();
+            }
+        }
         for trail in &mut self.active_trails {
             if std::ptr::eq(&*trail.owner, &**owner)
                 && let Some(field) = &mut trail.field
@@ -1763,6 +1903,9 @@ impl EftCombatPlayer {
     }
 
     pub(in crate::openpal4) fn release_group(&mut self) {
+        for particle in self.field_hef_particles.drain(..) {
+            particle.remove();
+        }
         for trail in self.active_trails.drain(..) {
             trail.entity.set_visible(false);
             if let Some(field) = trail.field {
@@ -3100,6 +3243,40 @@ impl EftCombatPlayer {
         for inst in finished.into_iter().rev() {
             self.release_instance(inst);
         }
+
+        self.field_hef_particles.retain_mut(|particle| {
+            particle.refresh_pool();
+            let mut seed = shared_random.as_ref().map(|rng| rng.state());
+            particle.step(
+                f64::from(dt),
+                seed.as_deref_mut().unwrap_or(&mut self.task_random_seed),
+            );
+            if particle.hook.is_none() {
+                particle.remaining -= dt;
+                if particle.remaining <= 0.0 {
+                    particle.remove();
+                    return false;
+                }
+            }
+            let rt = &particle.runtime;
+            if let Some(entity) = &rt.quad_entity {
+                update_particle_quad_mesh(
+                    entity,
+                    &rt.particles,
+                    rt.quad_capacity,
+                    cam_right,
+                    cam_up,
+                    PointParticleFacing::from_emitter(
+                        &particle.spec,
+                        Transform::from_matrix(particle.frame).position(),
+                        frame_camera,
+                    ),
+                    particle.spec.alpha_auto_gradual,
+                    rt.particle_render_frame.as_ref(),
+                );
+            }
+            true
+        });
 
         self.active_trails.retain_mut(|trail| {
             if let Some(field) = &mut trail.field
@@ -7364,6 +7541,33 @@ fn step_emitter(
     draining: bool,
     random_seed: &mut u32,
 ) {
+    step_emitter_with_pool(rt, spec, frame, dt, draining, random_seed, None);
+}
+
+fn sample_hef_position(pool: &[Vec3], bias: [f32; 3], mut next_rand: impl FnMut() -> u32) -> Vec3 {
+    let vertex = if pool.len() == 1 {
+        pool[0]
+    } else {
+        pool[next_rand() as usize % pool.len()]
+    };
+    let mut draw = |bias: f32| next_rand() as f32 * (bias - -bias) * (1.0 / 32767.0);
+    // The native Z expression adds the lower bound before the vertex.
+    Vec3::new(
+        (draw(bias[0]) + vertex.x) - bias[0],
+        (draw(bias[1]) + vertex.y) - bias[1],
+        (draw(bias[2]) - bias[2]) + vertex.z,
+    )
+}
+
+fn step_emitter_with_pool(
+    rt: &mut EftObjectRuntime,
+    spec: &EftParticle,
+    frame: &Mat44,
+    dt: f64,
+    draining: bool,
+    random_seed: &mut u32,
+    hef: Option<(&[Vec3], [f32; 3])>,
+) {
     let point_strip = spec.is_point && spec.is_strip;
     let modeling = (point_strip && !spec.strip_twice).then(|| {
         particle_emitter_matrix(
@@ -7424,14 +7628,18 @@ fn step_emitter(
                 });
                 let dir = normalize_eft_direction_rounded(vec3_from(direction));
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
-                let position =
-                    sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
-                        next_effect_rand(random_seed)
-                    });
-                let position = if spec.inherit_frame {
-                    position
+                let position = if let Some((pool, bias)) = hef {
+                    sample_hef_position(pool, bias, || next_effect_rand(random_seed))
                 } else {
-                    transform_windows_eft_point(modeling.as_ref().unwrap_or(frame), position)
+                    let position =
+                        sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
+                            next_effect_rand(random_seed)
+                        });
+                    if spec.inherit_frame {
+                        position
+                    } else {
+                        transform_windows_eft_point(modeling.as_ref().unwrap_or(frame), position)
+                    }
                 };
                 let (start_rgba, color_rate) = if spec.color_gradual
                     && !rt.particle_color.total
@@ -7875,13 +8083,38 @@ mod tests {
                 let cfg = parse_hef_strip_system(&bytes)
                     .unwrap_or_else(|| panic!("{} is not a weapon strip", path.display()));
                 assert!(cfg.life > 0.0);
+                assert!(section.decode_model_hook_particle().is_none());
                 trails += 1;
             } else if name.starts_with("ZL") {
                 assert!(parse_hef_strip_system(&bytes).is_none());
+                assert!(section.decode_model_hook_particle().is_some());
                 particles += 1;
             }
         }
         assert!(trails > 0 && particles > 0);
+    }
+
+    #[test]
+    fn hef_star_birth_uses_one_whole_vertex_and_three_bias_draws() {
+        let large = Vec3::new(16777216.0, 16777216.0, 16777216.0);
+        let second = Vec3::new(10.0, 20.0, 30.0);
+        for (pool, draws, expected) in [
+            (
+                &[large][..],
+                &[16384, 0, 32767][..],
+                [16777216.0, 16777215.0, 16777216.0],
+            ),
+            (
+                &[large, second][..],
+                &[1, 32767, 32767, 32767][..],
+                [11.0, 21.0, 31.0],
+            ),
+        ] {
+            let mut draws = draws.iter().copied();
+            let result = sample_hef_position(pool, [1.0; 3], || draws.next().unwrap());
+            assert_eq!([result.x, result.y, result.z], expected);
+            assert!(draws.next().is_none());
+        }
     }
 
     use fileformats::pal4::eft::{EftCamera, EftObject, EftSound3D, EftTask};

@@ -40,8 +40,8 @@ use crate::{
         anm::{load_amf, load_anm, load_anm_action},
         bsp::{create_entity_from_bsp_model, create_entity_from_bsp_model_with_sector},
         dff::{
-            DffLoaderConfig, create_entity_from_dff_chunks, create_entity_from_dff_model,
-            create_pal4_actor_entity_from_dff_chunks,
+            DffLoaderConfig, create_entity_from_dff_model,
+            create_pal4_actor_entity_from_dff_chunks, create_pal4_object_entity_from_dff_chunks,
         },
         smp::load_smp,
     },
@@ -469,14 +469,13 @@ impl AssetLoader {
         } else {
             None
         };
-        let entity = create_entity_from_dff_chunks(
+        let entity = create_pal4_object_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
             std::path::Path::new(&path),
             object_name.to_string(),
-            true,
             &config,
-            chunks,
+            &chunks,
         );
         Some((entity, radius))
     }

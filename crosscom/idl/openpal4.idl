@@ -86,6 +86,12 @@ interface IPal4ObjectComponent: IComponent {
 [uuid(d0684874-4097-453a-9fba-211c5c4d7661)]
 class Pal4ObjectComponent: IPal4ObjectComponent {}
 
+[uuid(5db209e8-996e-4e84-ae11-c84db3d51dca)]
+interface IPal4HefHookGeometry: IComponent {}
+
+[uuid(f74fe680-34a9-4c12-9872-55409069b78b)]
+class Pal4HefHookGeometry: IPal4HefHookGeometry {}
+
 // PAL4 factory surface. The name is retained for legacy parity fixtures;
 // production implements it natively in `Pal4NativeFactory`. It is also
 // threaded through scene transitions as a marker for native controllers.

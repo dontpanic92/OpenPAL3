@@ -2070,27 +2070,55 @@ impl Pal4Scene {
                     return;
                 }
             };
-            let Some(strip) = parse_hef_strip_system(&bytes) else {
-                log::warn!(
-                    "PAL4 model-hook HEF {name:?} on {object_name:?} is not a supported ribbon"
-                );
-                return;
-            };
-            let pairs = weapon_blade_pairs(std::slice::from_ref(&owner));
-            if !pairs.is_empty() {
-                let mut effects = self.field_effects.borrow_mut();
-                let effects = effects.get_or_insert_with(|| {
-                    FieldEffects::new(loader, self.effect_playback_seq.clone())
-                });
-                if !effects.player.borrow_mut().attach_field_hef_strip(
-                    &strip,
-                    &owner,
-                    &pairs,
-                    &self.scene,
-                    loader,
-                ) {
-                    log::warn!("Could not play PAL4 field-object HEF {name:?} for {object_name:?}");
+            let file = match fileformats::pal4::eft::EftFile::read(&bytes) {
+                Ok(file) => file,
+                Err(err) => {
+                    log::warn!("Could not decode PAL4 model-hook HEF {name:?}: {err:#}");
+                    return;
                 }
+            };
+            if let Some((spec, bias)) = file.decode_model_hook_particle() {
+                if let Some(hook) = super::combat::presentation::find_hef_particle_hook(&owner) {
+                    let mut effects = self.field_effects.borrow_mut();
+                    let effects = effects.get_or_insert_with(|| {
+                        FieldEffects::new(loader, self.effect_playback_seq.clone())
+                    });
+                    if !effects.player.borrow_mut().attach_field_hef_particle(
+                        tag.clone(),
+                        hook,
+                        spec,
+                        bias,
+                        &self.scene,
+                        loader,
+                    ) {
+                        log::warn!(
+                            "Unsupported PAL4 field-object HEF particle geometry or emitter in {name:?} for {object_name:?}"
+                        );
+                    }
+                    return;
+                }
+            } else if let Some(strip) = parse_hef_strip_system(&bytes) {
+                let pairs = weapon_blade_pairs(std::slice::from_ref(&owner));
+                if !pairs.is_empty() {
+                    let mut effects = self.field_effects.borrow_mut();
+                    let effects = effects.get_or_insert_with(|| {
+                        FieldEffects::new(loader, self.effect_playback_seq.clone())
+                    });
+                    if !effects.player.borrow_mut().attach_field_hef_strip(
+                        &strip,
+                        &owner,
+                        &pairs,
+                        &self.scene,
+                        loader,
+                    ) {
+                        log::warn!(
+                            "Could not play PAL4 field-object HEF {name:?} for {object_name:?}"
+                        );
+                    }
+                    return;
+                }
+            } else {
+                log::warn!("Unsupported PAL4 model-hook HEF {name:?} on {object_name:?}");
                 return;
             }
         }
@@ -2120,7 +2148,7 @@ impl Pal4Scene {
         if let Some(group) = self.field_effects.borrow().as_ref() {
             let mut player = group.player.borrow_mut();
             player.drain_tag(tag);
-            player.retire_field_hef_strip(owner);
+            player.retire_field_hef(tag, owner);
         }
     }
 
@@ -4861,6 +4889,89 @@ mod tests {
         scene.stop_script_effect_with_object("owner");
         effects.player.borrow_mut().update(life);
         assert!(ribbons().is_empty());
+    }
+
+    #[test]
+    #[cfg(not(vita))]
+    #[ignore = "requires extracted original HEF assets; set PAL4_ASSET_ROOT"]
+    fn field_object_hef_particle_replacement_and_stop_are_owner_scoped() {
+        use super::super::{
+            hef_geometry::Pal4HefHookGeometry, object_blend::tests::eft_fixture_loader,
+        };
+
+        let gamedata =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let directory = gamedata.join("effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/effect",
+                    packfs::cpk::CpkFs::new(gamedata.join("Effect.cpk")).unwrap(),
+                )
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&directory)),
+        );
+        let mut files = std::fs::read_dir(directory.join("script"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("hef"))
+            })
+            .collect::<Vec<_>>();
+        files.sort();
+        let (name, spec) = files
+            .iter()
+            .find_map(|path| {
+                let file =
+                    fileformats::pal4::eft::EftFile::read(&std::fs::read(path).unwrap()).unwrap();
+                let (spec, _) = file.decode_model_hook_particle()?;
+                (spec.is_point && spec.pre_render_time > 0.0 && spec.prt_life > 0.0)
+                    .then(|| (path.file_stem().unwrap().to_str().unwrap(), spec))
+            })
+            .expect("a shipped pre-rolled point HEF");
+        let life = spec.prt_life + spec.prt_life_bias;
+        let scene = Pal4Scene::new_empty();
+        for name in ["first", "other"] {
+            let owner = CoreEntity::create(name.into(), true);
+            let hook = CoreEntity::create("model geometry".into(), true);
+            hook.add_tag("pal4_eft_hook:0:0:hook_effect");
+            Pal4HefHookGeometry::set_static_positions(
+                &hook,
+                Some(Rc::from([Vec3::new(1., 2., 3.)])),
+            );
+            owner.attach(hook);
+            add_test_object(&scene, owner, Mat44::new_identity());
+        }
+        scene.scene.load();
+        scene.play_script_effect_with_object(&loader, name, 1, "first");
+        scene.play_script_effect_with_object(&loader, name, -1, "other");
+        let group = scene.field_effects.borrow().as_ref().unwrap().clone();
+        let mesh_count = || {
+            scene
+                .scene
+                .root_entities()
+                .iter()
+                .filter(|root| root.name().starts_with("eft-quads-"))
+                .count()
+        };
+        assert_eq!(mesh_count(), 2);
+        group.player.borrow_mut().update(0.0);
+        assert!(
+            scene
+                .scene
+                .root_entities()
+                .iter()
+                .any(|root| root.name().starts_with("eft-quads-") && root.visible())
+        );
+        scene.play_script_effect_with_object(&loader, name, 0, "first");
+        assert_eq!(mesh_count(), 3);
+        group.player.borrow_mut().update(life);
+        assert_eq!(mesh_count(), 2);
+        scene.stop_script_effect_with_object("first");
+        group.player.borrow_mut().update(life);
+        assert_eq!(mesh_count(), 1);
+        group.player.borrow_mut().release_group();
+        assert_eq!(mesh_count(), 0);
     }
 
     #[test]

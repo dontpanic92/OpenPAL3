@@ -1215,6 +1215,26 @@ impl EftFile {
         decode_effect_node(&self.root)
     }
 
+    /// The HEF particle factory uses the standard particle properties but
+    /// samples a model vertex with a separate per-axis position bias.
+    pub fn decode_model_hook_particle(&self) -> Option<(EftParticle, [f32; 3])> {
+        if !self.root.name.data().is_empty() || prop_native_i32(&self.root, "Hook_Tag", 0) != 0 {
+            return None;
+        }
+        let EftObjectKind::Particle(mut spec) =
+            decode_object_class(&self.root, "RtkPrtStdAtomicObject".into()).kind
+        else {
+            unreachable!();
+        };
+        // The HEF reader takes rotation, but not the EFT position or scale.
+        spec.position = [0.0; 3];
+        spec.scale = [1.0; 3];
+        spec.render_before_clump = false;
+        spec.alpha_blend = true;
+        let bias = prop_native_vec3_lowercase(&self.root, "Attr_Prt_Pos_Bias", 0.0);
+        Some((spec, bias))
+    }
+
     /// Checks the native root requirements before admitting a named effect to playback.
     pub fn validate_playback_root(&self) -> Result<()> {
         validate_playback_node(&self.root)

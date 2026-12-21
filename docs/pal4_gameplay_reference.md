@@ -15101,6 +15101,12 @@ position from the emitter's vertex array and draws three independent
 position biases (`0x646951..0x646a5e`), instead of sampling a standard
 EFT volume. Of the 75 particle HEFs, 66 request point rendering and
 nine use the non-point path; none enable strip or ordinary inheritance.
+Both original dumps used exactly three CRT draws for a singleton pool
+and four for a two-vertex pool. With index draw `1` the latter selected
+vertex `(10,20,30)` and three maximum bias draws at radius one produced
+`(11,21,31)`. X and Y add the vertex before the lower bound, while Z
+adds it afterward. The birth routine itself does not guard an empty
+pool; Yaobow does not start the supported path with empty geometry.
 
 The star update refreshes the vertex pool before the emission-control
 check (`0x6447da..0x6447f3`), except during retirement. The refresh
@@ -15150,8 +15156,8 @@ instructions, not searching literals; the same scan found 793 calls to
 "$HOME/data/PAL4" --callsys giEffectPlayWithOBJ` (or
 `--callsys giEffectStopWithOBJ`). This does not rule out other script
 builds or native callers. Yaobow implements the position-only EFT
-fallback for names without a HEF candidate or a recognized HEF strip
-without its required primary blade sockets. Each object owns one
+fallback for names without a HEF candidate or a recognized HEF whose
+required hook is absent. Each object owns one
 registration; replacement and explicit stop retire it without touching
 other objects. EFT startup copies the object's current script position
 without parenting the root. HEF strips (`Hook_Tag=1`) bind A/B and
@@ -15162,9 +15168,21 @@ existing samples keep aging, but no new segment is appended
 (`0x648a92..0x648b0a`). The manager updates the tail before expiring the
 registration on the deadline (`0x630d3c..0x630d6c`). Yaobow plays and
 retires these ribbons through the same mesh path as weapon trails.
-For unimplemented particle HEFs it warns rather than bypassing HEF
-precedence. The extracted corpus has 100 HEFs and 499 EFTs with no
-matching stems, and this is not evidence of a shipped combat regression.
+
+Yaobow also plays detached-coordinate point HEFs on static
+`hook_effect` atomics. It retains the ordered morph-target vertices
+before material splitting, refreshes the world-space pool while
+attached, and pre-rolls the emitter for 500 substeps when requested.
+Particle retirement (`0x63a3a0`) captures the world transform before
+unparenting the emitter and returns `PrtLife + PrtLifeBias` as its
+deadline. Yaobow freezes that frame, stops sampling and emitting, and
+ages the remaining particles until the deadline. Replacement can
+start while the previous generation retires. Skinned, non-point, and
+other unimplemented particle variants still warn rather than bypass
+HEF precedence. Live rendering and exact ordering relative to other
+field particle systems are unverified. The extracted corpus has 100
+HEFs and 499 EFTs with no matching stems, and this is not evidence of a
+shipped combat regression.
 
 ### Immediate field script EFT playback
 

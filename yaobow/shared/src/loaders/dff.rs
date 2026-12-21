@@ -163,22 +163,48 @@ pub fn create_entity_from_dff_model<P: AsRef<Path>>(
     visible: bool,
     config: &DffLoaderConfig,
 ) -> anyhow::Result<ComRc<IEntity>> {
-    let mut data = vec![];
-    vfs.open(&path)
-        .with_context(|| format!("opening DFF {}", path.as_ref().display()))?
-        .read_to_end(&mut data)
-        .with_context(|| format!("reading DFF {}", path.as_ref().display()))?;
-    let chunks =
-        read_dff(&data).with_context(|| format!("parsing DFF {}", path.as_ref().display()))?;
-    Ok(create_entity_from_dff_chunks(
+    let path = path.as_ref();
+    let chunks = read_dff_model(vfs, path)?;
+    Ok(create_dff_entity(
         component_factory,
         vfs,
-        path.as_ref(),
+        path,
         name,
         visible,
         config,
-        chunks,
+        &chunks,
+        false,
     ))
+}
+
+#[cfg(feature = "pal4")]
+pub(crate) fn create_pal4_object_entity_from_dff_chunks(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+) -> ComRc<IEntity> {
+    create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        true,
+        config,
+        chunks,
+        true,
+    )
+}
+
+fn read_dff_model(vfs: &MiniFs, path: &Path) -> anyhow::Result<Vec<Clump>> {
+    let mut data = vec![];
+    vfs.open(path)
+        .with_context(|| format!("opening DFF {}", path.display()))?
+        .read_to_end(&mut data)
+        .with_context(|| format!("reading DFF {}", path.display()))?;
+    read_dff(&data).with_context(|| format!("parsing DFF {}", path.display()))
 }
 
 pub fn create_entity_from_dff_chunks(
@@ -546,6 +572,22 @@ fn load_clump(
                 frame.add_tag(&format!(
                     "{PAL4_EFT_HOOK_TAG}{clump_index}:{atomic_index}:{name}"
                 ));
+                #[cfg(feature = "pal4")]
+                if name == "hook_effect" {
+                    use crate::openpal4::hef_geometry::Pal4HefHookGeometry;
+
+                    let skinned = geometry
+                        .extensions
+                        .iter()
+                        .any(|ext| matches!(ext, Extension::SkinPlugin(_)));
+                    let positions = match geometry.morph_targets.as_slice() {
+                        [morph] if !skinned => morph.vertices.as_ref().map(|vertices| {
+                            vertices.iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect()
+                        }),
+                        _ => None,
+                    };
+                    Pal4HefHookGeometry::set_static_positions(frame, positions);
+                }
             }
         }
         if config.keep_right_to_render_only && !atomic.contains_right_to_render() {

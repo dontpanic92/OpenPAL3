@@ -5731,7 +5731,8 @@ pub(in crate::openpal4) fn find_eft_socket(
     bind: &str,
 ) -> Option<ComRc<IEntity>> {
     if model.has_tag(PAL4_EFT_HOOK_MODEL_TAG) {
-        return find_eft_atomic_hook(model, bind).map(|(_, entity)| entity);
+        return find_eft_atomic_hook(model, &|name| name.starts_with(bind))
+            .map(|(_, entity)| entity);
     }
     (!bind.is_empty())
         .then(|| find_model_node(model, &|name| name.starts_with(bind)))
@@ -5740,9 +5741,15 @@ pub(in crate::openpal4) fn find_eft_socket(
 
 type EftHookOrder = (usize, Reverse<usize>);
 
+pub(in crate::openpal4) fn find_hef_particle_hook(
+    model: &ComRc<IEntity>,
+) -> Option<ComRc<IEntity>> {
+    find_eft_atomic_hook(model, &|name| name == "hook_effect").map(|(_, entity)| entity)
+}
+
 fn find_eft_atomic_hook(
     entity: &ComRc<IEntity>,
-    bind: &str,
+    matches: &impl Fn(&str) -> bool,
 ) -> Option<(EftHookOrder, ComRc<IEntity>)> {
     let order = entity
         .tags()
@@ -5751,10 +5758,7 @@ fn find_eft_atomic_hook(
             let mut fields = tag.strip_prefix(PAL4_EFT_HOOK_TAG)?.splitn(3, ':');
             let clump = fields.next()?.parse().ok()?;
             let atomic = fields.next()?.parse().ok()?;
-            fields
-                .next()?
-                .starts_with(bind)
-                .then_some((clump, Reverse(atomic)))
+            matches(fields.next()?).then_some((clump, Reverse(atomic)))
         })
         .min();
     // The original clump reader prepends each streamed atomic.
@@ -5765,7 +5769,7 @@ fn find_eft_atomic_hook(
             entity
                 .children()
                 .into_iter()
-                .filter_map(|child| find_eft_atomic_hook(&child, bind)),
+                .filter_map(|child| find_eft_atomic_hook(&child, matches)),
         )
         .min_by_key(|(order, _)| *order)
 }
