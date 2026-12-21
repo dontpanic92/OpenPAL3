@@ -928,8 +928,7 @@ impl ParticleRuntime {
             );
             particle.pos = Vec3::add(&particle.pos, &step);
             if self.definition.gravity != 0. {
-                particle.vel.y =
-                    (particle.vel.y as f64 - self.definition.gravity as f64 * dt as f64) as f32;
+                particle.vel.y -= self.definition.gravity * dt;
             }
             if let Some((target, distance)) = radial_motion {
                 apply_particle_gravitate(&mut particle.pos, target, distance);
@@ -1840,7 +1839,7 @@ mod tests {
     }
 
     #[test]
-    fn gravity_keeps_product_precision_until_the_velocity_write() {
+    fn gravity_rounds_before_subtracting_from_velocity() {
         let mut node = fixture();
         set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
         set_prop(&mut node, "Attr_Prt_Force_x", 0.1);
@@ -1851,7 +1850,7 @@ mod tests {
         runtime.particles[0].vel.y = 0.1;
         let dt = f32::from_bits(1.0_f32.to_bits() - 1);
         runtime.update(dt, &identity);
-        assert_eq!(runtime.particles()[0].vel.y, 0.1 * (1. - dt));
+        assert_eq!(runtime.particles()[0].vel.y.to_bits(), 0x3200_0000);
     }
 
     #[test]

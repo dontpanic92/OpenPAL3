@@ -14384,7 +14384,10 @@ and adds it to position. Only afterward, `0x6451ee..0x6451fd` subtracts
 `emitter[+0xf0] * delta` from velocity Y. Positive authored X therefore
 means downward Y gravity, while negative X accelerates upward. It does
 not accelerate velocity X. The product and subtraction stay in the x87
-calculation until the final velocity float write.
+registers until the final velocity write, but the active `0x007f` control
+word rounds the product before subtraction. Both dumps publish
+`0x32000000` from velocity and force `0.1` with delta `0x3f7fffff`;
+the CRT control word instead publishes `0x31cccccd`.
 
 An audit reproducing runtime object binding and recursive bound sub-effects
 across the 499 owned EFT files found **3,216 bound particle occurrences**.
@@ -14398,15 +14401,15 @@ authored channel is the ignored Y.
 Combat now displaces with the old velocity and then applies scalar
 downward-Y gravity, ignoring the other two channels. The typed decoder
 retains the authored triple for inspection and compatibility, with its
-native meaning documented. Combat and bounded world particles both keep
-the gravity product/subtraction wider until the velocity write.
+native meaning documented. Combat and bounded world particles both round
+the gravity product before subtracting it from the old velocity.
 
 Validation passes 170 combat, object-blend, world-particle and dust-task
 tests, including owned original effects/models. Focused cases cover
 positive, negative and zero gravity, ignored nonzero Y/Z, two consecutive
 displacement-before-gravity updates, and cancellation near a float
-boundary where prematurely rounding the gravity product gives a different
-velocity. The world cylinder regression also checks that initial gravity
+boundary that distinguishes runtime rounding from the CRT mode.
+The world cylinder regression also checks that initial gravity
 changes velocity but not the same update's displacement.
 
 This does not complete force/transform parity: the combat emitter's

@@ -7423,7 +7423,7 @@ fn step_emitter(
             transform_particle_vector(frame, step)
         };
         p.pos = Vec3::add(&p.pos, &step);
-        p.vel.y = (p.vel.y as f64 - spec.force[0] as f64 * dt) as f32;
+        p.vel.y -= (f64::from(spec.force[0]) * dt) as f32;
         if let Some((target, distance)) = radial_motion {
             apply_particle_gravitate(&mut p.pos, target, distance);
         }
@@ -18788,7 +18788,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_particle_gravity_keeps_product_precision_until_the_velocity_write() {
+    fn eft_particle_gravity_rounds_before_subtracting_from_velocity() {
         let mut player = particle_color_task_player(false);
         let effect = Rc::make_mut(&mut player.active[0].effect);
         effect.tasks[0].wait_time = 10.0;
@@ -18801,8 +18801,8 @@ mod tests {
         let dt = f32::from_bits(1.0_f32.to_bits() - 1);
         player.update(dt);
         assert_eq!(
-            player.active[0].objects[0].particles[0].vel.y,
-            0.1 * (1.0 - dt),
+            player.active[0].objects[0].particles[0].vel.y.to_bits(),
+            0x3200_0000,
         );
     }
 
