@@ -25,8 +25,8 @@ const AXIS_RX: i32 = 2;
 const MOUSE_RIGHT: i32 = 1;
 const SPEED: f32 = 200.;
 const OBSTACLE_SLOW_SPEED: f32 = 169.9 * 0.4;
-const CAMERA_ROTATE_SPEED: f32 = 1.5;
-const FIXED_CAMERA_YAW_SPEED: f32 = 200.;
+const GAMEPAD_CAMERA_ROTATE_SPEED: f32 = 1.5;
+const KEYBOARD_CAMERA_YAW_SPEED: f32 = 200.;
 const LEAP_MARKER_YAW_SPEED: f32 = 200.;
 const DEADZONE: f32 = 0.1;
 const TURN_RATE: f32 = 14.;
@@ -113,27 +113,23 @@ impl Pal4PartyController {
         if !dt.is_finite() || dt <= 0. {
             return;
         }
+        let keyboard_yaw = if self.input.key_down(KEY_Q) {
+            KEYBOARD_CAMERA_YAW_SPEED * dt
+        } else if self.input.key_down(KEY_E) {
+            -KEYBOARD_CAMERA_YAW_SPEED * dt
+        } else {
+            0.
+        };
         if !self.game.camera_follow_enabled() {
-            if self.input.key_down(KEY_Q) {
-                self.game
-                    .rotate_fixed_camera_yaw(FIXED_CAMERA_YAW_SPEED * dt);
-            } else if self.input.key_down(KEY_E) {
-                self.game
-                    .rotate_fixed_camera_yaw(-FIXED_CAMERA_YAW_SPEED * dt);
+            if keyboard_yaw != 0. {
+                self.game.rotate_fixed_camera_yaw(keyboard_yaw);
             }
             return;
         }
-
-        let mut rotation = self.game.camera_orbit_rotation();
-        if self.input.key_down(KEY_Q) {
-            rotation += CAMERA_ROTATE_SPEED * dt;
-        }
-        if self.input.key_down(KEY_E) {
-            rotation -= CAMERA_ROTATE_SPEED * dt;
-        }
+        let mut rotation = self.game.camera_orbit_rotation() + keyboard_yaw.to_radians();
         let raw_rx = self.input.axis(AXIS_RX);
         if raw_rx > DEADZONE || raw_rx < -DEADZONE {
-            rotation -= CAMERA_ROTATE_SPEED * dt * raw_rx;
+            rotation -= GAMEPAD_CAMERA_ROTATE_SPEED * dt * raw_rx;
         }
         let dragging = self.input.mouse_button_down(MOUSE_RIGHT);
         if dragging {
@@ -452,14 +448,18 @@ mod tests {
         }
     }
 
-    fn setup(
-        floor_y: f32,
-    ) -> (
+    type TestParty = (
         ComRc<IPal4ActorController>,
         [ComRc<IPal4ActorAnimationController>; 4],
         [ComRc<IEntity>; 4],
         ComRc<IPal4GameContext>,
-    ) {
+    );
+
+    fn setup(floor_y: f32) -> TestParty {
+        setup_with_keys(floor_y, &[Key::W])
+    }
+
+    fn setup_with_keys(floor_y: f32, keys: &[Key]) -> TestParty {
         let scene = CoreScene::create();
         let game = Pal4GameContext::create(scene.clone());
         game.inner::<Pal4GameContext>()
@@ -485,7 +485,9 @@ mod tests {
             })
         });
         let input = radiance::input::SyntheticInputBridge::new(Rc::new(RefCell::new(Input)));
-        input.press_down(Key::W);
+        for &key in keys {
+            input.press_down(key);
+        }
         let controller = Pal4PartyController::create(
             game.clone(),
             InputService::create(Rc::new(RefCell::new(input))),
@@ -495,6 +497,29 @@ mod tests {
             None,
         );
         (controller, animations, entities, game)
+    }
+
+    #[test]
+    fn following_camera_keyboard_yaw_matches_retail_rate_and_precedence() {
+        for (keys, expected_degrees) in [
+            (&[][..], 45_f32),
+            (&[Key::Q][..], 70.),
+            (&[Key::E][..], 20.),
+            (&[Key::Q, Key::E][..], 70.),
+        ] {
+            let (controller, _, _, game) = setup_with_keys(0., keys);
+            let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
+            game.inner::<Pal4GameContext>()
+                .set_session(Rc::downgrade(&session));
+            game.set_camera_orbit(0., 35., 100.);
+            let controller = controller.inner::<Pal4PartyController>();
+            controller.update_camera(0., 0., 0., 0.125);
+            let camera = &controller.camera;
+            let bearing = camera.forward_x().atan2(camera.forward_z()).to_degrees();
+            assert!((bearing - expected_degrees).abs() < 1e-4, "{bearing}");
+            let expected_y = 35. / 35_f32.hypot(100. * std::f32::consts::SQRT_2);
+            assert!((camera.forward_y() - expected_y).abs() < 1e-5);
+        }
     }
 
     #[test]

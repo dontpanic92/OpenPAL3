@@ -6281,11 +6281,11 @@ Native evidence from the original executable:
   Some restoration branches also seek the player. It is not equivalent to
   enabling the current persistent RMB-drag implementation in a fixed view.
 
-Q/E fixed-pivot input uses the verified200-degree/second action rate and
-positive-action precedence. Existing following-camera keyboard, gamepad,
-mouse and wheel bindings are unchanged, including their previous speed.
-Fixed-pivot gamepad/mouse/wheel behavior remains gated pending its own native
-contract.
+Both fixed-pivot and following Q/E input use the verified 200-degree/second
+rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
+retail produced 250 for the positive action or both actions, and 200 for the
+negative action alone. Gamepad, mouse and wheel behavior is unchanged.
+Fixed-pivot gamepad/mouse/wheel input remains gated pending its own native contract.
 
 The session now owns the explicit current camera target as well as orbit
 settings. Following-camera placement, presets, seeks and every script-camera
