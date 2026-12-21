@@ -5353,7 +5353,7 @@ fn camera_target_in_parent(
     let mapping = effect_world_to_modeling(world, local);
     // Native transforms the live point and reference offset separately;
     // only the point receives the affine translation.
-    let point = transform_particle_point(&mapping, live_relative);
+    let point = transform_windows_eft_point(&mapping, live_relative);
     let offset = transform_particle_vector(&mapping, reference_offset);
     Vec3::sub(&point, &offset)
 }
@@ -6892,7 +6892,7 @@ fn resolve_thunder_end(
     local: &Mat44,
 ) -> Vec3 {
     if spec.local_model {
-        return transform_thunder_point(world, vec3_from(spec.target));
+        return transform_windows_eft_point(world, vec3_from(spec.target));
     }
     // The draw wrapper (0x61b590) samples again into a zero-initialized point.
     let live = bound_t1
@@ -6904,10 +6904,10 @@ fn resolve_thunder_end(
             .find(|target| target.name == spec.target_name)
             .map_or_else(Vec3::new_zeros, |target| vec3_from(target.position))
     });
-    transform_thunder_point(&effect_world_to_modeling(world, local), point)
+    transform_windows_eft_point(&effect_world_to_modeling(world, local), point)
 }
 
-fn transform_thunder_point(frame: &Mat44, point: Vec3) -> Vec3 {
+fn transform_windows_eft_point(frame: &Mat44, point: Vec3) -> Vec3 {
     // Both Windows SSE point transforms pair translation with the X product.
     let component =
         |row: [f32; 4]| (row[0] * point.x + row[3]) + (row[1] * point.y + row[2] * point.z);
@@ -9979,6 +9979,22 @@ mod tests {
     }
 
     #[test]
+    fn nested_camera_target_matches_native_windows_point_order() {
+        let (world, local) = oblique_eft_frames();
+        let target = camera_target_in_parent(
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(3.875, 5.75, 1.875),
+            Vec3::new(world[0][3] + 8.25, world[1][3] - 2.5, world[2][3] + 4.125),
+            &world,
+            Some(&local),
+        );
+        assert_eq!(
+            [target.x, target.y, target.z].map(f32::to_bits),
+            [0xc232_e0a9, 0x407e_fe1e, 0x4142_5c9c]
+        );
+    }
+
+    #[test]
     fn nested_camera_target_subtracts_the_offset_after_transforming_the_live_point() {
         let world = Mat44::new_identity();
         let mut local = world;
@@ -11054,8 +11070,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn thunder_nonlocal_endpoint_matches_native_oblique_frames() {
+    fn oblique_eft_frames() -> (Mat44, Mat44) {
         let mut world = Mat44::new_identity();
         world[0] = [1.27, 0.14, -0.61, 104.2];
         world[1] = [-0.32, 0.91, 0.20, -37.4];
@@ -11064,6 +11079,12 @@ mod tests {
         local[0] = [0.68, -0.14, 0.18, 12.35];
         local[1] = [0.125, 1.11, -0.34, 4.7];
         local[2] = [-0.26, 0.63, 0.73, -9.41];
+        (world, local)
+    }
+
+    #[test]
+    fn thunder_nonlocal_endpoint_matches_native_oblique_frames() {
+        let (world, local) = oblique_eft_frames();
         let spec = EftThunder {
             target_name: b"T1".to_vec(),
             ..Default::default()

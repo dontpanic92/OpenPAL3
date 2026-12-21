@@ -10433,7 +10433,11 @@ produce X `16777216`, not `16777218`, in a nested probe with modeling
 translation X `16777216`, live X `1`, and LookAt X `1`. The probe executes
 the camera arithmetic and native matrix/transform code, substituting
 target lookup and frame retrieval. Yaobow preserves the separate
-point and vector operations. The effect parent then transforms the eye
+point and vector operations. The Windows SSE point path pairs the X
+product with the translation, while the vector path adds X/Y before Z.
+With an oblique parent and offset, both Windows dispatch variants in
+both dumps give local aim Y `0x407efe1e` instead of the scalar fallback's
+`0x407efe1a`. The effect parent then transforms the eye
 and basis into the scene. The same mapping applies to a top-level
 effect parented to a socket: the camera uses the root's socket-local
 modeling matrix and its separate composed world matrix. Both original
