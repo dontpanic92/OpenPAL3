@@ -5533,13 +5533,19 @@ mod tests {
     #[test]
     #[ignore = "requires original M17 GameObjs.gob and H_167/H_168; set PAL4_ASSET_ROOT"]
     fn stock_cookie_launcher_waits_for_its_own_launch_effect() {
+        for block in [1, 3] {
+            check_cookie_launcher_warning(block);
+        }
+    }
+
+    fn check_cookie_launcher_warning(block: u8) {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
         let vfs = packfs::init_virtual_fs(&root, None);
         let gob = GobFile::read(&mut std::io::Cursor::new(
-            vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+            vfs.read_to_end(&format!("/gamedata/scenedata/M17/{block}/GameObjs.gob"))
                 .unwrap(),
         ))
         .unwrap();
@@ -5589,10 +5595,21 @@ mod tests {
         let group = scene.field_effects.borrow().as_ref().unwrap().clone();
         let tag = format!("obstacle-launch:{:p}", owner.ptr_value());
         assert!(group.player.borrow().has_tag(&tag));
-        let frame = group.player.borrow().tag_root_frame(&tag).unwrap();
-        let mut expected = owner.world_transform();
-        expected.translate_local(&Vec3::new(0., 1., 1.));
-        assert_eq!(frame.floats(), expected.matrix().floats());
+        let assert_warning_frame = || {
+            let frame = group.player.borrow().tag_root_frame(&tag).unwrap();
+            let mut expected = owner.world_transform();
+            expected.translate_local(&Vec3::new(0., 1., 1.));
+            assert_eq!(frame.floats(), expected.matrix().floats(), "M17/{block}");
+        };
+        assert_warning_frame();
+        let release_position = Vec3::add(&position, &Vec3::new(0., 0., 32.));
+        owner
+            .transform()
+            .borrow_mut()
+            .set_position(&release_position);
+        owner.update_world_transform(&Transform::new());
+        scene.tick_field_effects(1. / 30., &mut |_| {});
+        assert_warning_frame();
         scene.advance_obstacle_launch(&loader, &owner, &state, 10.0, &rng);
         assert!(!projectile.enabled());
         for _ in 0..600 {
@@ -5623,7 +5640,7 @@ mod tests {
         let launched_at = projectile.transform().borrow().position();
         assert_eq!(
             (launched_at.x, launched_at.y, launched_at.z),
-            (position.x, position.y, position.z)
+            (release_position.x, release_position.y, release_position.z)
         );
 
         let task_tag = Pal4Scene::obstacle_task_effect_tag(&projectile);

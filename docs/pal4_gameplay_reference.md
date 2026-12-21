@@ -9762,6 +9762,17 @@ property loading, clump transforms, force submission, HP storage, and
 effect handles. It supplies warning retirement and records the trail
 stop request, not the native EFT object's retirement clock or tail.
 
+A second run in both retail binaries moves the launcher 32 units along
+Z on scan 3 while `H_167` is live. With launcher-first order, scan 4
+releases at the updated Z (`4565.3999` in M17/1, `-150.6028` in M17/3),
+not at the warning-start position. The projectile still starts its
+trail on that scan and delivers the hit on its first moved pose. The
+port's stock-asset test now covers both blocks: it ticks the real asset
+while the owner moves, verifies that the warning frame follows, and
+checks that the released projectile uses the new pose. The native run
+injects the pose write and retirement rather than composing task-22
+launcher motion with the native EFT clock.
+
 A separate native motion replay injects a touch on the authored `ctrlr`
 in each block, runs its task-17 list in name-ordered object scans, and
 runs `cookie01_1`'s native reset, task-22 translation, rollback and
