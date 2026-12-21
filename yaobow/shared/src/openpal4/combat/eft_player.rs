@@ -17578,21 +17578,23 @@ mod tests {
                     .unwrap()
                     .has_color(Some([255, 255, 255, 254]))
             );
-            assert_eq!(count_deferred_atomics(entity), 16);
+            assert_eq!(deferred_atomic_counts(entity), (16, 0));
         }
     }
 
-    fn count_deferred_atomics(entity: &ComRc<IEntity>) -> usize {
-        usize::from(
-            entity
-                .get_rendering_component()
-                .and_then(|rendering| rendering.deferred_atomic())
-                .is_some(),
-        ) + entity
-            .children()
-            .iter()
-            .map(count_deferred_atomics)
-            .sum::<usize>()
+    fn deferred_atomic_counts(entity: &ComRc<IEntity>) -> (usize, usize) {
+        let own_counts = entity
+            .get_rendering_component()
+            .filter(|rendering| rendering.deferred_atomic().is_some())
+            .map_or((0, 0), |rendering| {
+                (1, usize::from(rendering.deferred_queue_owner().is_some()))
+            });
+        entity.children().iter().map(deferred_atomic_counts).fold(
+            own_counts,
+            |(total, native), (child_total, child_native)| {
+                (total + child_total, native + child_native)
+            },
+        )
     }
 
     #[test]
@@ -22645,13 +22647,13 @@ mod tests {
                 for (i, (source, copy_count)) in sources.into_iter().zip([8, 8, 4]).enumerate() {
                     let entity = source.entity.as_ref().unwrap();
                     if entity.visible() {
-                        assert_eq!(count_deferred_atomics(entity), 1);
+                        assert_eq!(deferred_atomic_counts(entity), (1, 0));
                     }
                     let mut visible_copies = 0;
                     for copy in &source.rump.clumps {
                         if copy.entity.visible() {
                             visible_copies += 1;
-                            assert_eq!(count_deferred_atomics(&copy.entity), 1);
+                            assert_eq!(deferred_atomic_counts(&copy.entity), (1, 0));
                         }
                     }
                     assert_eq!(

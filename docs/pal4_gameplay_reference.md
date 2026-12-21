@@ -14280,6 +14280,28 @@ visibility and owner registration. It does not establish retail
 wrapper allocation, simultaneous dirty-root ordering with the full
 effect tree, the real camera, or mixed-scene BSP draw order.
 
+A joint BSP replay now merges these three seed-1 source and copy
+histories in wrapper visit order. It feeds the recorded source and
+copy matrices and frame writes into one native dirty list, runs
+native Show/Hide and Rump registration/removal, then drains sectors
+and sorts the complete EFT queue on **every** poll. Both binaries
+agree on the resulting dirty roots, first leaves, enqueue order and
+final permutation for each fixture order. Reversing the visit order
+of the two leaf wrappers, while keeping their parent first, leaves
+every poll's membership, first leaves and distance keys unchanged,
+but changes the final permutation on **15 polls at 20 Hz** (first:
+35) and **53 polls at 60 Hz** (first: 101). At the first divergence
+the same three roots drain, but the shared source root moves from
+first to last behind two detached Rump slots. The counterexample
+holds with both the `Q01` and `m01` BSP splits. Matching poses,
+onsets and distance keys is therefore insufficient to enable the
+nested native sort. The stock regression requires deferred
+registrations without a native sort owner for both the sources and
+the visible Rump copies. This replay still uses an anchored fixture pose,
+permissive frustum, fixed camera eye and isolated EFT queue. It
+injects measured frame writes rather than running the full retail
+manager and does not determine the live allocator order.
+
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
 17- and 16-entry queues. The tied `hd` pair no longer flipped after the
