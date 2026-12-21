@@ -5341,15 +5341,19 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 scene script and audio; set PAL4_ASSET_ROOT"]
-    fn original_q03_paid_inn_rest_restores_active_party() {
+    fn original_q03_inn_choice_and_paid_rest() {
         use super::*;
         use crate::{
             openpal4::{platforms::tests::UnrenderedFactory, scripting},
-            scripting::angelscript::{AsInst, ScriptModule, disasm},
+            scripting::angelscript::{
+                AsInst, ContinuationState, GlobalFunctionState, ScriptModule, disasm,
+            },
         };
         use common::store_ext::StoreExt2;
         use radiance::{
-            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
+            application::Platform,
+            audio::SoftwareAudioEngine,
+            input::{CoreInputEngine, Key, SyntheticInputBridge},
             scene::DefaultSceneManager,
         };
 
@@ -5373,28 +5377,137 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let rest = calls
-            .windows(2)
-            .find(|pair| pair[0].name == "giPayMoney" && pair[1].name == "giPlayerTakeARest")
-            .unwrap()[1];
+        let binding = |name| *calls.iter().find(|call| call.name == name).unwrap();
+        let show = binding("giShowInnDialog");
+        let rest = binding("giPlayerTakeARest");
 
         let factory = Rc::new(UnrenderedFactory(false));
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let mut platform = Platform::new();
-        let input = CoreInputEngine::new(&mut platform);
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(CoreInputEngine::new(
+            &mut platform,
+        ))));
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
-        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+        let ui = Rc::new(UiManager::new(&mut platform));
+        {
+            let context = ui.imgui_context();
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let vm = RefCell::new(scripting::create_script_vm(Pal4VmContext::new(
             factory,
             loader,
             ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
-            Rc::new(UiManager::new(&mut platform)),
-            input,
+            ui.clone(),
+            input.clone(),
             audio,
             Rc::new(RefCell::new(Pal4Session::new())),
             Rc::new(RefCell::new(Pal4Scene::new_empty())),
             Rc::default(),
             Rc::default(),
-        ));
+        )));
+        ui.update(0.01, |_| {
+            let mut vm = vm.borrow_mut();
+            vm.vm_context.set_fast_forward(true);
+            for (show_delegate, choice, expected) in [
+                (0_i32, Some(1), 1),
+                (0, Some(2), 0),
+                (1, Some(2), 2),
+                (1, Some(3), 0),
+                (0, None, 0),
+            ] {
+                vm.stack_push(show_delegate);
+                let GlobalFunctionState::Yield(mut wait) = (show.func)(&show.name, &mut vm) else {
+                    panic!("inn must wait for an explicit choice");
+                };
+                let session = vm.vm_context.session_handle();
+                assert_eq!(
+                    session.borrow().dialog_choices(),
+                    if show_delegate == 0 {
+                        vec!["投宿", "离开"]
+                    } else {
+                        vec!["投宿", "委托", "离开"]
+                    }
+                );
+                assert_eq!(session.borrow().inn_dialog_result(), 0);
+                assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
+                if let Some(choice) = choice {
+                    session.borrow().buffer_dialog_choice(choice);
+                } else {
+                    input.borrow().tap(Key::Escape);
+                }
+                assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Completed));
+                assert!(session.borrow().dialog_choices().is_empty());
+                assert_eq!(session.borrow().inn_dialog_result(), expected);
+                input.borrow().end_frame();
+            }
+        });
+        let module = Rc::new(RefCell::new(module));
+        for (inn, confirm, funds, remaining, rested) in [
+            (Some(2), None, 175, 175, false),
+            (None, None, 175, 175, false),
+            (Some(1), Some(2), 175, 175, false),
+            (Some(1), Some(1), 149, 149, false),
+            (Some(1), Some(1), 150, 0, true),
+        ] {
+            let session = vm.borrow().vm_context.session_handle();
+            {
+                let mut vm = vm.borrow_mut();
+                let mut state = vm.vm_context.persistent_state_mut();
+                let current = state.money();
+                state.add_money(funds - current);
+                drop(state);
+                vm.set_function_by_name2(module.clone(), "func5008");
+            }
+            let tick = || {
+                ui.update(0.1, |_| {
+                    vm.borrow_mut().execute_script_tick(0.1);
+                });
+                input.borrow().end_frame();
+            };
+            for _ in 0..64 {
+                tick();
+                if session.borrow().dialog_choices() == ["投宿", "离开"] {
+                    break;
+                }
+            }
+            assert_eq!(session.borrow().dialog_choices(), ["投宿", "离开"]);
+            if let Some(inn) = inn {
+                session.borrow().buffer_dialog_choice(inn);
+            } else {
+                input.borrow().tap(Key::Escape);
+            }
+            if let Some(confirm) = confirm {
+                for _ in 0..64 {
+                    tick();
+                    if session.borrow().dialog_choices() == ["是", "否"] {
+                        break;
+                    }
+                }
+                assert_eq!(session.borrow().dialog_choices(), ["是", "否"]);
+                assert_eq!(vm.borrow().vm_context.persistent_state().money(), funds);
+                session.borrow().buffer_dialog_choice(confirm);
+            }
+            for _ in 0..64 {
+                tick();
+                if vm.borrow().is_idle() {
+                    break;
+                }
+            }
+            let vm = vm.borrow();
+            assert!(
+                vm.is_idle(),
+                "Q03 did not finish: {inn:?}, {confirm:?}, {funds}"
+            );
+            assert_eq!(vm.vm_context.sound_sources.len(), usize::from(rested));
+            assert_eq!(vm.vm_context.persistent_state().money(), remaining);
+        }
+
+        // The script's shared tail also writes stats; exercise the rest callback in isolation.
+        let mut vm = vm.into_inner();
+        vm.vm_context.stop_all_sounds();
         {
             let mut state = vm.vm_context.persistent_state_mut();
             state.add_money(175);

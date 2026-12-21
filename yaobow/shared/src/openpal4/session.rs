@@ -156,6 +156,7 @@ pub struct Pal4SessionTransient {
     system_message: String,
     dialog_open: Cell<bool>,
     completed_dialog_choice: Cell<Option<i32>>,
+    inn_dialog_result: Cell<i32>,
     default_dialog_choice: Cell<i32>,
     active_dialog_choices: RefCell<Option<Vec<String>>>,
     menu_tab: Cell<Option<i32>>,
@@ -858,6 +859,14 @@ impl Pal4Session {
 
     pub fn complete_dialog_choice(&self, index: i32) {
         self.transient.completed_dialog_choice.set(Some(index));
+    }
+
+    pub(super) fn set_inn_dialog_result(&self, result: i32) {
+        self.transient.inn_dialog_result.set(result);
+    }
+
+    pub(super) fn inn_dialog_result(&self) -> i32 {
+        self.transient.inn_dialog_result.get()
     }
 
     /// Take the buffered 1-based choice (defaulting to the first item)

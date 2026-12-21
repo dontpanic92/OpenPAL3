@@ -56,6 +56,7 @@ pub(crate) enum DialogKind {
     Message,
     Selection,
     Confirmation,
+    Inn { show_delegate: bool },
     Tutorial,
 }
 
@@ -63,10 +64,14 @@ impl DialogKind {
     fn text_widget(self) -> &'static str {
         match self {
             Self::Talk => "ScenarioDialog/EditDialog",
-            Self::Selection => "SelectDialog/EditQuestion",
+            Self::Selection | Self::Inn { .. } => "SelectDialog/EditQuestion",
             Self::Tutorial => "TutorialWindow/EditInfo",
             _ => "CommonDialog/Message",
         }
+    }
+
+    fn selection_layout(self) -> bool {
+        matches!(self, Self::Selection | Self::Inn { .. })
     }
 }
 
@@ -579,6 +584,23 @@ impl NativeDialogPresenter {
         }
         let inp = self.poll_input(ui, input);
         let Some(art) = &self.art else {
+            if matches!(self.kind, DialogKind::Inn { .. }) {
+                let mut answer = None;
+                let [width, height] = ui.io().display_size;
+                ui.window("客栈")
+                    .position([width * 0.5, height * 0.5], imgui::Condition::Always)
+                    .position_pivot([0.5, 0.5])
+                    .always_auto_resize(true)
+                    .collapsible(false)
+                    .build(|| {
+                        for (index, label) in self.choices.iter().enumerate() {
+                            if ui.button(label) && inp.armed {
+                                answer = Some(index as i32 + 1);
+                            }
+                        }
+                    });
+                return answer;
+            }
             DialogBoxPresenter::new().update(dialog, 0.);
             if inp.armed && (!inp.down && inp.release || inp.confirm) {
                 return Some(self.selected as i32 + 1);
@@ -595,7 +617,7 @@ impl NativeDialogPresenter {
         let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
             .map(|font| ui.push_font(font));
         let talk = self.kind == DialogKind::Talk;
-        let selection = self.kind == DialogKind::Selection;
+        let selection = self.kind.selection_layout();
         let tutorial = self.kind == DialogKind::Tutorial;
         let mut text_rect = art.rect(self.kind.text_widget());
         let size = if talk { 20. } else { 13. };
@@ -732,7 +754,7 @@ impl NativeDialogPresenter {
         if matches!(self.kind, DialogKind::Talk | DialogKind::Tutorial) {
             return [0., 0.];
         }
-        let (width, height) = if self.kind == DialogKind::Selection {
+        let (width, height) = if self.kind.selection_layout() {
             (278., 65. + rows as f32 * 24. + 24.)
         } else {
             (273., 107.)
@@ -756,7 +778,7 @@ impl NativeDialogPresenter {
         inp: DialogInput,
     ) -> Option<i32> {
         let art = self.art.as_ref()?;
-        let selection = self.kind == DialogKind::Selection;
+        let selection = self.kind.selection_layout();
         let tutorial = self.kind == DialogKind::Tutorial;
         let count = self.choices.len().max(1);
         if inp.armed {
@@ -910,7 +932,7 @@ fn draw_panel_chrome(
                 animation_elapsed,
             );
         }
-        DialogKind::Selection => {
+        DialogKind::Selection | DialogKind::Inn { .. } => {
             art.draw(
                 ui,
                 "SelectDialog/Panelhead",

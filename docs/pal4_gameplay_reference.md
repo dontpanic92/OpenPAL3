@@ -3836,12 +3836,15 @@ clearing it. An isolated x86 replay verified these writes and repeated reads
 with window lookup and hide supplied as callbacks.
 
 Q03 calls `giShowInnDialog(false)` and skips the complete payment/rest
-branch unless the result is 1. OpenPAL4 currently skips the first window and
-always supplies 1, so it offers the subsequent confirmation even on paths
-where retail would have exited. This is an admission difference, not just
-presentation, although the second confirmation and the funds check still
-protect the debit. No result-only replacement preserves admission without
-also providing the missing first choice; the behavior remains unchanged.
+branch unless the result is 1. OpenPAL4 now waits for Settle or Exit in its
+field selection presenter, with Escape equivalent to Exit. The result is
+reset on show, published before closing, and read without consuming it.
+Delegate is shown only when requested. Inn results are separate from the
+common dialog result: Settle proceeds to the existing confirmation, not
+directly to the funds check, debit or rest. The offline `func5008` regression
+exercises Exit, Escape, declining confirmation, insufficient funds at 149,
+and successful payment at 150. It checks payment and the rest sound
+separately from the shared script tail's stat write.
 
 Native hint sizing at `0x00549b30` measures the text and retains the original
 frame-to-text size difference. The text receives 7 extra pixels horizontally

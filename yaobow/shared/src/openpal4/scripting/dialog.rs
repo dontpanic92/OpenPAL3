@@ -55,15 +55,24 @@ pub(super) fn show_signpost(_: &str, _vm: &mut ScriptVm<Pal4VmContext>) -> Pal4F
 }
 
 pub(super) fn show_inn_dialog(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm, _show: i32);
-    Pal4FunctionState::Completed
+    as_params!(vm, show_delegate: i32);
+    vm.vm_context.session().set_inn_dialog_result(0);
+    begin_dialog(
+        vm,
+        "客栈",
+        DialogKind::Inn {
+            show_delegate: show_delegate as u8 != 0,
+        },
+        [0.5, 0.5],
+    )
 }
 
 pub(super) fn get_inn_dialog_result(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    vm.set_ret_value(1);
+    let result = vm.vm_context.session().inn_dialog_result();
+    vm.set_ret_value(result);
     Pal4FunctionState::Completed
 }
 
@@ -178,6 +187,14 @@ fn begin_dialog(
             }
         }
         DialogKind::Confirmation => vec!["是".into(), "否".into()],
+        DialogKind::Inn { show_delegate } => {
+            let mut options = vec!["投宿".into()];
+            if show_delegate {
+                options.push("委托".into());
+            }
+            options.push("离开".into());
+            options
+        }
         _ => Vec::new(),
     };
     session.borrow().show_dialog_choices(choices.clone());
@@ -210,20 +227,38 @@ fn begin_dialog(
         };
         let fast = vm.vm_context.fast_forward();
         // Fast-forward skips narration, never a decision that changes the plot.
-        let answer = choice.or_else(|| {
-            if fast && presenter.choice_count() == 0 {
-                Some(1)
-            } else {
-                presenter.update(
-                    &vm.vm_context.dialog_box,
-                    vm.vm_context.ui.ui(),
-                    &*vm.vm_context.input.borrow(),
-                    delta_sec,
-                )
-            }
-        });
+        let answer = if matches!(kind, DialogKind::Inn { .. })
+            && vm
+                .vm_context
+                .input
+                .borrow()
+                .get_key_state(radiance::input::Key::Escape)
+                .pressed()
+        {
+            Some(0)
+        } else {
+            choice.or_else(|| {
+                if fast && presenter.choice_count() == 0 {
+                    Some(1)
+                } else {
+                    presenter.update(
+                        &vm.vm_context.dialog_box,
+                        vm.vm_context.ui.ui(),
+                        &*vm.vm_context.input.borrow(),
+                        delta_sec,
+                    )
+                }
+            })
+        };
         if let Some(answer) = answer {
-            if presenter.choice_count() > 0 {
+            if matches!(kind, DialogKind::Inn { .. }) {
+                let result = if answer > 0 && (answer as usize) < presenter.choice_count() {
+                    answer
+                } else {
+                    0
+                };
+                session.borrow().set_inn_dialog_result(result);
+            } else if presenter.choice_count() > 0 {
                 session.borrow().complete_dialog_choice(answer);
             }
             if fast {
