@@ -6740,6 +6740,32 @@ Native evidence from the original executable:
   explicit claims from the interaction and movement producers and a
   separation of leap ownership selection from its physics update;
   introducing a result type alone cannot supply those semantics.
+  An engine pre-director phase is also too early. `CoreEngine::update`
+  has polled devices then, but the PAL4 director has not yet established
+  the effective field/camera clocks or processed menu input, including a
+  possible leader change. The director can also run scripts and GOBs
+  that change locks, actor state, or camera ownership before its
+  interaction poll. A transition director can replace the active scene
+  and bind its leader and lock during that same update, before the
+  scene manager fetches the scene to tick. A meaningful claim made at
+  the proposed early hook could therefore belong to the wrong scene,
+  leader, or control state. A read-only early input snapshot could
+  preserve controls, but it would not be a claim.
+
+  A future PAL4-specific claim phase would need to use the current
+  scene, leader, input and effective tick after those gates have settled,
+  but before any interaction, climb, leap or ordinary movement side
+  effects. Its contract should distinguish a special claim (restore
+  without seeking and no ordinary fallthrough even if ownership ends),
+  an ordinary claim (restore and seek even if movement is later
+  rejected), and neither. Deterministic acceptance cases include a
+  same-tick scene or leader replacement, menu/paused suppression,
+  interaction competing with leap, leap ending on that tick, and a
+  movement claim with no accepted displacement. Delivering that contract
+  requires separating the existing producers' selection from execution;
+  it is not a minimal scene-manager hook. The fixed-pivot physical
+  comma/period binding remains independent of this work; the current
+  aliases exercise the verified yaw consumer but not the stock keys.
   No peek runtime or keyboard-yaw behavior changes here.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
