@@ -1171,6 +1171,16 @@ poison notice on that route.
 
 ### PAL3 / PAL3A adventure jump reference
 
+`F` is world interaction, not jump. PAL3's native selector (`0x41a070` /
+`0x420cd0`) checks a 435-unit outer range and a facing cone (dot product
+strictly greater than `0.87`) outside 96 units. The nearest selected object
+also has to satisfy `distance² - model_radius² < 10000`: a model-less
+target is rejected at 100 units, while larger models extend that range by
+their native half-diagonal radius. The host also checks live map connectivity
+before an approach starts and follows walkable cells around obstacles; it
+does not start walking toward a disconnected object. The jump control is
+separate from this interaction selection.
+
 Right-click a landing point from an authored jump zone to jump in PAL3 or
 PAL3A. Yaobow also accepts a fresh **Space** press in an authored zone as a
 keyboard convenience: it jumps in the controlled character's facing direction
@@ -1194,10 +1204,9 @@ agent saves return 409 during traversal.
   slot-5 save position `(497.05197,121.000046,-934.40186)` is in M01/1 but
   about 553 units from the nearest authored kind-44 cell `(213,110)`.
   Near that cell, active kind-24 pickup `XA` (object 15, item 83001) is about
-  178 units away, within F's 200-unit interaction radius. F therefore walks
-  toward that object instead of jumping. At `(213,110)`, navigation blocks the
-  approach before collection; the pickup lock is released and the role returns
-  to idle. Use Space or right-click to jump when the character is in the zone.
+  178 units away, outside the native F range for its model. F does not select
+  it or start walking, and does not jump. Use Space or right-click to jump
+  when the character is in the zone.
 - **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
   **3D displacement** to 168 units before sampling the landing surface.
   Picking uphill or downhill therefore shortens horizontal reach even when

@@ -6840,6 +6840,7 @@ fn switch_pass_state_distinguishes_manual_animation_from_linked_activation() {
             player: "leader".into(),
             target: Vec3::new(0., 0., 0.),
             phase: SwitchPhase::Approach,
+            route: Vec::new(),
         });
         manual.begin_switch_action();
         manual.start_switch_animation();
@@ -9165,11 +9166,16 @@ fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn shipped_pal3_f_near_jump_zone_walks_to_xa_and_releases_control() {
+fn shipped_pal3_f_near_jump_zone_rejects_distant_xa_without_walking() {
     use crate::openpal3::comdef::IScnSceneComponent;
-    let assets = Rc::new(AssetManager::new_for_game(Rc::new(UnusedFactory),
-        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
-        crate::GameType::PAL3));
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3,
+    ));
     let root = assets.load_scn("m01", "1");
     let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
     component.on_loading();
@@ -9180,22 +9186,21 @@ fn shipped_pal3_f_near_jump_zone_walks_to_xa_and_releases_control() {
     let controller = controller.inner::<super::RoleController>();
     controller.set_active(true);
     player.load();
-    let mut start = scene.nav().role_grid_position(0, (213,110)).unwrap();
+    let mut start = scene.nav().role_grid_position(0, (213, 110)).unwrap();
     start.y += 1.;
     player.transform().borrow_mut().set_position(&start);
     controller.sync_external_position(start);
     scene.set_mechanism_player(Some((player.clone(), 0)));
-    assert_eq!(scene.interact_world(0, &start, 0), Some(None));
-    assert!(scene.mechanism_input_locked());
+    assert_eq!(scene.interact_world(0, &start, 0), None);
+    assert!(!scene.mechanism_input_locked());
     for _ in 0..600 {
         scene.update_mechanisms(1. / 60.);
         player.update(1. / 60.);
-        if !scene.mechanism_input_locked() { break; }
     }
     assert!(!scene.mechanism_input_locked());
     let end = player.transform().borrow().position();
     let rewards = scene.take_pickup_rewards();
-    assert!(end.z > start.z + 50.);
+    assert!(Vec3::sub(&end, &start).norm() < 0.001);
     assert!(rewards.is_empty());
     assert_eq!(controller.state(), super::RoleState::Idle);
 }
@@ -11487,17 +11492,17 @@ fn mechanism_manual_switch_approaches_then_waits_for_c10_before_linking() {
         Vec3::new(-10., 0., -10.),
         Vec3::new(10., 10., 10.),
     );
-    let action = bind_player(&scene, Vec3::new(150., 10., 0.), 0, true).unwrap();
+    let action = bind_player(&scene, Vec3::new(95., 10., 0.), 0, true).unwrap();
     scene.trigger_mechanism(9);
     assert_eq!(scene.switch_state(9), 0);
     assert!(!scene.mechanism_input_locked());
     assert_eq!(
-        scene.interact_mechanism(0, &Vec3::new(150., 10., 0.)),
+        scene.interact_mechanism(0, &Vec3::new(95., 10., 0.)),
         Some(None)
     );
     assert!(scene.mechanism_input_locked());
     assert_eq!(scene.switch_state(9), 0);
-    assert!(scene.update_mechanisms(1.).is_empty());
+    assert!(scene.update_mechanisms(0.45).is_empty());
     let player = scene.get_role_entity(0).unwrap();
     let controller = RoleController::get_role_controller(player.clone()).unwrap();
     assert_eq!(player.transform().borrow().position().x, 50.);
@@ -11767,6 +11772,133 @@ fn ordinary_pickup_waits_for_its_script_before_granting() {
 }
 
 #[test]
+fn world_mechanism_f_rejects_distant_reachable_targets_but_walks_to_nearby_targets() {
+    for (distance, accepted) in [(99., true), (100., false), (150., false)] {
+        let mut pickup = node(24, 24, u16::MAX);
+        pickup.position = Vec3::new(distance, 10., 0.);
+        pickup.ladder_nav_coord1.0 = 6201;
+        let scene = scene(vec![pickup]);
+        cache_player(&scene, Vec3::new(0., 10., 0.));
+        assert_eq!(
+            scene.interact_mechanism(0, &Vec3::new(0., 10., 0.)),
+            accepted.then_some(None),
+            "{distance}"
+        );
+        assert_eq!(scene.mechanism_input_locked(), accepted);
+        scene.update_mechanisms(2.);
+        assert!(!scene.mechanism_input_locked());
+        assert_eq!(
+            scene.take_pickup_rewards(),
+            if accepted { vec![(6201, 0)] } else { vec![] }
+        );
+        assert_eq!(
+            scene
+                .get_role_entity(0)
+                .unwrap()
+                .transform()
+                .borrow()
+                .position()
+                .x,
+            if accepted { distance } else { 0. }
+        );
+    }
+}
+
+#[test]
+fn world_mechanism_f_uses_native_facing_cone_only_outside_96_units() {
+    for (distance, toward, accepted) in [(95., false, true), (98., true, true), (98., false, false)] {
+        let mut pickup = node(24, 24, u16::MAX);
+        pickup.position = Vec3::new(distance, 10., 0.);
+        pickup.ladder_nav_coord1.0 = 6201;
+        let scene = scene(vec![pickup]);
+        let position = Vec3::new(0., 10., 0.);
+        bind_player(&scene, position, 0, true).unwrap();
+        let player = scene.get_role_entity(0).unwrap();
+        player.transform().borrow_mut().look_at(&Vec3::new(if toward { 100. } else { -100. }, 10., 0.));
+        assert_eq!(scene.interact_mechanism(0, &position), accepted.then_some(None), "{distance} {toward}");
+        assert_eq!(scene.mechanism_input_locked(), accepted);
+    }
+}
+
+#[test]
+fn world_mechanism_f_rejects_disconnected_map_and_walks_around_open_walls() {
+    for (opening, accepted) in [(true, true), (false, false)] {
+        let mut pickup = node(24, 24, u16::MAX);
+        pickup.position = Vec3::new(78., 10., 42.);
+        pickup.ladder_nav_coord1.0 = 6201;
+        let mut map = vec![
+            vec![
+                NavMapPoint {
+                    height: 10.,
+                    distance_to_border: 2
+                };
+                10
+            ];
+            10
+        ];
+        for (z, row) in map.iter_mut().enumerate() {
+            if z < if opening { 6 } else { 10 } {
+                row[4].distance_to_border = 0;
+            }
+        }
+        let scene = scene_with_nav(
+            vec![pickup],
+            "m17",
+            NavFile {
+                version: 1,
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new(0., 0., 0.),
+                    max_coord: Vec3::new(120., 0., 120.),
+                    width: 10,
+                    height: 10,
+                    map,
+                }],
+                unknown2: vec![],
+            },
+            crate::GameType::PAL3,
+        );
+        scene.load_objects_for_test();
+        let start = Vec3::new(18., 10., 42.);
+        cache_player(&scene, start);
+        assert_eq!(
+            scene.interact_mechanism(0, &start),
+            accepted.then_some(None)
+        );
+        assert_eq!(scene.mechanism_input_locked(), accepted);
+        for _ in 0..180 {
+            scene.update_mechanisms(1. / 60.);
+            let position = scene
+                .get_role_entity(0)
+                .unwrap()
+                .transform()
+                .borrow()
+                .position();
+            if opening && (48. ..60.).contains(&position.x) {
+                assert!(position.z >= 66., "crossed a wall: {position:?}");
+            }
+            if !scene.mechanism_input_locked() {
+                break;
+            }
+        }
+        assert!(!scene.mechanism_input_locked());
+        assert_eq!(
+            scene.take_pickup_rewards(),
+            if accepted { vec![(6201, 0)] } else { vec![] }
+        );
+        let position = scene
+            .get_role_entity(0)
+            .unwrap()
+            .transform()
+            .borrow()
+            .position();
+        if !accepted {
+            assert!(Vec3::sub(&position, &start).norm() < 0.001);
+        }
+    }
+}
+
+#[test]
 fn pickup_container_starts_its_script_without_waiting_for_it_to_finish() {
     let mut pickup = node(41, 41, u16::MAX);
     pickup.ladder_nav_coord1.0 = 6201;
@@ -11787,7 +11919,7 @@ fn pickup_container_starts_its_script_without_waiting_for_it_to_finish() {
 #[test]
 fn world_interaction_chooses_nearest_eligible_mechanism() {
     let mut far = node(9, 23, u16::MAX);
-    far.position.x = 150.;
+    far.position.x = 80.;
     far.ladder_nav_coord1.1 = 2;
     far.sce_proc_id = 500;
     let mut near = node(26, 26, u16::MAX);
@@ -12052,9 +12184,9 @@ fn authored_role_interaction_precedes_walk_to_switch_mechanism() {
 #[test]
 fn pickup_cancels_cleanly_when_player_disappears() {
     let scene = scene(vec![node(41, 41, u16::MAX)]);
-    cache_player(&scene, Vec3::new(150., 10., 0.));
+    cache_player(&scene, Vec3::new(80., 10., 0.));
     assert_eq!(
-        scene.interact_mechanism(0, &Vec3::new(150., 10., 0.)),
+        scene.interact_mechanism(0, &Vec3::new(80., 10., 0.)),
         Some(None)
     );
     scene.set_mechanism_player(None);
@@ -12144,7 +12276,7 @@ fn scripted_teapot_visibility_survives_save_and_scene_reload() {
 #[test]
 fn ground_pickup_aborts_without_reward_when_navigation_approach_is_blocked() {
     let mut pickup = node(41, 41, u16::MAX);
-    pickup.position = Vec3::new(100., 10., 0.);
+    pickup.position = Vec3::new(99., 10., 0.);
     pickup.ladder_nav_coord1.0 = 6601;
     let blocked = NavMapPoint {
         height: 10.,

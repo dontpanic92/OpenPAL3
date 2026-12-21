@@ -668,23 +668,44 @@ impl ScriptMutableNavigation {
         end: Coord,
         target: usize,
     ) -> bool {
-        script_line_visible(start, end, |(x, z)| {
-            let grid = self.grids.get(layer)?;
-            let cell = self.cell(layer, x, z)?;
-            let terrain = cell.clearance > 1;
-            let walkable = grid
-                .object_at((x, z))
-                .filter(|&slot| usize::from(slot) != target)
-                .and_then(|slot| self.objects[usize::from(slot)].as_ref())
-                .map_or(terrain, |object| {
-                    if matches!(object.predicate.kind, 5 | 22) {
-                        terrain || object.predicate.pass_state
-                    } else {
-                        terrain && object.predicate.pass_state
-                    }
-                });
-            Some(ScriptPathCell { walkable, ..cell })
+        script_line_visible(start, end, |coord| {
+            self.interaction_cell(layer, coord, target)
         })
+    }
+
+    pub fn interaction_path(
+        &self,
+        layer: usize,
+        start: Coord,
+        end: Coord,
+        target: usize,
+    ) -> Result<Option<Vec<Coord>>> {
+        find_script_path(start, end, |coord| {
+            self.interaction_cell(layer, coord, target)
+        })
+    }
+
+    fn interaction_cell(
+        &self,
+        layer: usize,
+        (x, z): Coord,
+        target: usize,
+    ) -> Option<ScriptPathCell> {
+        let grid = self.grids.get(layer)?;
+        let cell = self.cell(layer, x, z)?;
+        let terrain = cell.clearance > 1;
+        let walkable = grid
+            .object_at((x, z))
+            .filter(|&slot| usize::from(slot) != target)
+            .and_then(|slot| self.objects[usize::from(slot)].as_ref())
+            .map_or(terrain, |object| {
+                if matches!(object.predicate.kind, 5 | 22) {
+                    terrain || object.predicate.pass_state
+                } else {
+                    terrain && object.predicate.pass_state
+                }
+            });
+        Some(ScriptPathCell { walkable, ..cell })
     }
 
     /// Native 401560 grid search against live mutable occupancy and raw terrain.

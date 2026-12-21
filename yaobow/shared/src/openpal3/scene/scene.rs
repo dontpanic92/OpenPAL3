@@ -122,7 +122,7 @@ impl IComponentImpl for ScnScene {
     }
 
     fn on_updating(&self, _delta_sec: f32) {
-        if self.asset_mgr.game().is_pal3_family() {
+        if self.asset_mgr.game() == crate::GameType::PAL3 {
             self.step_role_overlap();
         }
     }
@@ -1352,12 +1352,35 @@ impl ScnScene {
             }
             let entity = self.get_root_object(mechanism.id as i32);
             if entity.as_ref().map_or(mechanism.active, |e| e.visible()) {
-                let center =
-                    entity.map_or(mechanism.position, |e| e.transform().borrow().position());
-                let distance = Vec3::sub(position, &center).norm2();
-                if distance < 200. * 200. {
-                    candidates.push((index, distance));
+                let center = entity
+                    .as_ref()
+                    .map_or(mechanism.position, |e| e.transform().borrow().position());
+                let direction = Vec3::sub(&center, position);
+                let distance = direction.x.hypot(direction.z);
+                let radius = entity
+                    .as_ref()
+                    .and_then(Self::mechanism_interaction_radius)
+                    .unwrap_or(0.);
+                if self.asset_mgr.game().is_pal3_family() {
+                    // PAL3 41a070/420cd0: 435 outer cone, 96 facing exemption,
+                    // and 100² remaining after the model radius is squared.
+                    if distance > 435. || distance * distance >= 10000. + radius * radius {
+                        continue;
+                    }
+                    if distance >= 96.
+                        && let Some((player, _)) = self.mechanism_player.borrow().as_ref()
+                        && let Some(controller) =
+                            RoleController::get_role_controller(player.clone())
+                    {
+                        let facing = controller.inner::<RoleController>().horizontal_facing();
+                        if (direction.x * facing.x + direction.z * facing.z) / distance <= 0.87 {
+                            continue;
+                        }
+                    }
+                } else if direction.norm2() >= 200. * 200. {
+                    continue;
                 }
+                candidates.push((index, distance * distance));
             }
         }
         // Native 420cd0 selects the nearest eligible object, retaining source order on ties.
@@ -1370,6 +1393,12 @@ impl ScnScene {
                 return Some(self.begin_climb(node, layer, *position));
             }
             let mechanism = &mut mechanisms[index];
+            let target = self.mechanism_approach_target(mechanism, position);
+            let route = self.mechanism_route(layer, position, &target, mechanism.id);
+            if route.is_none() {
+                continue;
+            }
+            let route = route.unwrap();
             mechanism.active = true;
             if mechanism.kind == 27 {
                 if mechanism.state.remaining == 0 {
@@ -1382,12 +1411,13 @@ impl ScnScene {
                 let target = if Vec3::sub(&center, position).norm2() < 24. * 24. {
                     *position
                 } else {
-                    self.mechanism_approach_target(mechanism, position)
+                    target
                 };
                 mechanism.state.interaction = Some(SwitchInteraction {
                     player: player.name(),
                     target,
                     phase: SwitchPhase::Approach,
+                    route,
                 });
                 return Some(None);
             }
@@ -1425,6 +1455,7 @@ impl ScnScene {
                 mechanism.pickup_mut().unwrap().interaction = Some(ApproachInteraction {
                     player: player.name(),
                     target,
+                    route,
                 });
                 return Some(mechanism.activation_proc());
             }
@@ -1443,7 +1474,8 @@ impl ScnScene {
                 if Self::chest_role(&player.name()).is_none() {
                     continue;
                 }
-                let mut target = self.mechanism_approach_target(mechanism, position);
+                let mut target = target;
+                let mut route = route;
                 if self.asset_mgr.game() == crate::GameType::PAL3
                     && let Ok(nav) = self.script_mutable_navigation()
                     && let Some(slot) = self
@@ -1458,6 +1490,12 @@ impl ScnScene {
                 {
                     let center = entity.transform().borrow().position();
                     target = mechanism.chest_approach_target(center, bounds.size.x);
+                    let Some(chest_route) =
+                        self.mechanism_route(layer, position, &target, mechanism.id)
+                    else {
+                        continue;
+                    };
+                    route = chest_route;
                     if !self
                         .nav
                         .role_cell(layer, position)
@@ -1466,7 +1504,7 @@ impl ScnScene {
                             nav.interaction_line_visible(layer, start, end, slot)
                         })
                     {
-                        return Some(None);
+                        continue;
                     }
                     let distance = (center.x - position.x).hypot(center.z - position.z);
                     if distance < bounds.size.x * 0.5 + 24. {
@@ -1489,6 +1527,7 @@ impl ScnScene {
                     ChestPhase::Approach(ApproachInteraction {
                         player: player.name(),
                         target: Vec3::new(target.x, position.y, target.z),
+                        route,
                     });
                 return Some(None);
             }
@@ -1509,6 +1548,10 @@ impl ScnScene {
                     .get_root_object(mechanism.id as i32)
                     .map(|e| e.transform().borrow().position())
                     .unwrap_or(mechanism.position);
+                let Some(route) = self.mechanism_route(layer, position, &target, mechanism.id)
+                else {
+                    continue;
+                };
                 if target.y - position.y > 40. {
                     continue;
                 }
@@ -1530,6 +1573,7 @@ impl ScnScene {
                 state.approach = Some(ApproachInteraction {
                     player: player.name(),
                     target,
+                    route,
                 });
                 state.phase = TransportPhase::Boarding;
                 if mechanism.state.remaining != u8::MAX {
@@ -1589,6 +1633,7 @@ impl ScnScene {
                         player: player.name(),
                         target: Vec3::new(target.x, position.y, target.z),
                         phase: SwitchPhase::Approach,
+                        route,
                     });
                     let remaining = Vec3::sub(&target, position);
                     if remaining.x.hypot(remaining.z) < 24. {
@@ -1639,6 +1684,58 @@ impl ScnScene {
         } else {
             *position
         }
+    }
+
+    fn mechanism_interaction_radius(entity: &ComRc<IEntity>) -> Option<f32> {
+        let (min, max) =
+            cvd_entity::model_bounds(entity).or_else(|| Self::mechanism_bounds(entity))?;
+        Some((max.x - min.x).hypot(max.z - min.z) * 0.5)
+    }
+
+    fn mechanism_route(
+        &self,
+        layer: usize,
+        position: &Vec3,
+        target: &Vec3,
+        mechanism_id: u16,
+    ) -> Option<Vec<Vec3>> {
+        if !self.asset_mgr.game().is_pal3_family() || !self.nav.native {
+            return Some(Vec::new());
+        }
+        if (target.x - position.x).hypot(target.z - position.z) < 0.001 {
+            return Some(Vec::new());
+        }
+        if self.nav.nav_file.maps.get(layer).is_none() {
+            return Some(Vec::new());
+        }
+        let (start, end) = self
+            .nav
+            .role_cell(layer, position)
+            .zip(self.nav.role_cell(layer, target))?;
+        let slot = self
+            .scn_file
+            .nodes
+            .iter()
+            .position(|node| node.index == mechanism_id)?;
+        let Ok(nav) = self.script_mutable_navigation() else {
+            return Some(Vec::new());
+        };
+        if !nav.interaction_line_visible(layer, start, end, slot) {
+            let path = nav.interaction_path(layer, start, end, slot).ok()??;
+            if path.last().copied() != Some(end) {
+                return None;
+            }
+            let mut route = Vec::new();
+            for cell in path.into_iter().skip(1) {
+                if let Some(point) = self.nav.role_grid_position(layer, cell) {
+                    route.push(point);
+                }
+            }
+            route.pop();
+            route.push(*target);
+            return Some(route);
+        }
+        Some(Vec::new())
     }
 
     pub fn update_mechanisms(&self, delta_sec: f32) -> Vec<u32> {
@@ -2025,13 +2122,23 @@ impl ScnScene {
             mechanism.pickup_mut().unwrap().interaction = None;
             return;
         };
-        match self.walk_pickup_to(
+        let mut route = interaction.route.clone();
+        match self.walk_mechanism_route(
             &player,
             mechanism.layer as usize,
             &interaction.target,
+            &mut route,
             delta_sec,
         ) {
-            PickupWalk::Moving => {}
+            PickupWalk::Moving => {
+                mechanism
+                    .pickup_mut()
+                    .unwrap()
+                    .interaction
+                    .as_mut()
+                    .unwrap()
+                    .route = route;
+            }
             PickupWalk::Blocked => {
                 mechanism.pickup_mut().unwrap().interaction = None;
                 if let Some(controller) = RoleController::get_role_controller(player) {
@@ -2087,16 +2194,22 @@ impl ScnScene {
         }
     }
 
-    fn update_chest(&self, mechanism: &mut Mechanism, delta_sec: f32, rng: &mut dyn FnMut() -> u16) {
+    fn update_chest(
+        &self,
+        mechanism: &mut Mechanism,
+        delta_sec: f32,
+        rng: &mut dyn FnMut() -> u16,
+    ) {
         let mut chest = mechanism.state.chest.take().unwrap();
         let phase = std::mem::replace(&mut chest.phase, ChestPhase::Closed);
         chest.phase = match phase {
-            ChestPhase::Approach(interaction) => {
+            ChestPhase::Approach(mut interaction) => {
                 if let Some(player) = self.controlled_mechanism_role(&interaction.player) {
-                    match self.walk_pickup_to(
+                    match self.walk_mechanism_route(
                         &player,
                         mechanism.layer as usize,
                         &interaction.target,
+                        &mut interaction.route,
                         delta_sec,
                     ) {
                         PickupWalk::Moving => ChestPhase::Approach(interaction),
@@ -2327,7 +2440,7 @@ impl ScnScene {
         match state.phase {
             TransportPhase::Start | TransportPhase::End => {}
             TransportPhase::Boarding => {
-                let Some(approach) = state.approach.clone() else {
+                let Some(mut approach) = state.approach.clone() else {
                     state.phase = TransportPhase::Start;
                     mechanism.put_transport(state);
                     return;
@@ -2359,20 +2472,33 @@ impl ScnScene {
                     mechanism.put_transport(state);
                     return;
                 };
-                if self.walk_role_to(
+                match self.walk_mechanism_route(
                     &player,
                     mechanism.layer as usize,
                     &approach.target,
+                    &mut approach.route,
                     delta_sec,
                 ) {
-                    state.rider = Some(approach.player);
-                    state.approach = None;
-                    if mechanism.mode() == 1 {
-                        state.phase = TransportPhase::Select;
-                    } else if state.distance >= path.total() {
-                        state.phase = TransportPhase::Return;
-                    } else {
-                        state.phase = TransportPhase::Outbound;
+                    PickupWalk::Arrived => {
+                        state.rider = Some(approach.player);
+                        state.approach = None;
+                        if mechanism.mode() == 1 {
+                            state.phase = TransportPhase::Select;
+                        } else if state.distance >= path.total() {
+                            state.phase = TransportPhase::Return;
+                        } else {
+                            state.phase = TransportPhase::Outbound;
+                        }
+                    }
+                    PickupWalk::Moving => state.approach = Some(approach),
+                    PickupWalk::Blocked => {
+                        Self::idle_mechanism_role(player);
+                        state.approach = None;
+                        state.phase = if state.distance >= path.total() {
+                            TransportPhase::End
+                        } else {
+                            TransportPhase::Start
+                        };
                     }
                 }
             }
@@ -2651,6 +2777,25 @@ impl ScnScene {
         }
     }
 
+    fn walk_mechanism_route(
+        &self,
+        player: &ComRc<IEntity>,
+        layer: usize,
+        target: &Vec3,
+        route: &mut Vec<Vec3>,
+        delta_sec: f32,
+    ) -> PickupWalk {
+        while let Some(next) = route.first() {
+            match self.walk_pickup_to(player, layer, next, delta_sec) {
+                PickupWalk::Arrived => {
+                    route.remove(0);
+                }
+                result => return result,
+            }
+        }
+        self.walk_pickup_to(player, layer, target, delta_sec)
+    }
+
     fn carry_role(player: &ComRc<IEntity>, height: f32, layer: u16) {
         let transform = player.transform();
         let mut position = {
@@ -2680,56 +2825,31 @@ impl ScnScene {
         let controller = RoleController::get_role_controller(player.clone());
         match interaction.phase {
             SwitchPhase::Approach => {
-                if mechanism.kind == 27 {
-                    match self.walk_pickup_to(
-                        &player,
-                        usize::from(mechanism.layer),
-                        &interaction.target,
-                        delta_sec,
-                    ) {
-                        PickupWalk::Moving => {}
-                        PickupWalk::Arrived => {
+                let mut route = interaction.route.clone();
+                match self.walk_mechanism_route(
+                    &player,
+                    usize::from(mechanism.layer),
+                    &interaction.target,
+                    &mut route,
+                    delta_sec,
+                ) {
+                    PickupWalk::Moving => {
+                        mechanism.state.interaction.as_mut().unwrap().route = route;
+                    }
+                    PickupWalk::Arrived => {
+                        if mechanism.kind == 27 {
                             mechanism.state.interaction.as_mut().unwrap().phase =
                                 SwitchPhase::Action { started: false };
-                        }
-                        PickupWalk::Blocked => {
-                            if let Some(controller) = &controller {
-                                controller.inner::<RoleController>().idle();
-                            }
-                            mechanism.state.interaction = None;
+                        } else {
+                            mechanism.begin_switch_action();
                         }
                     }
-                    return None;
-                }
-                let mut position = player.transform().borrow().position();
-                let remain = Vec3::sub(&interaction.target, &position);
-                let distance = (remain.x * remain.x + remain.z * remain.z).sqrt();
-                // Original basedata/scene.txt: PWalkSpeed=100.
-                let step = 100. * delta_sec;
-                let arrived = distance <= step;
-                if distance > 0. {
-                    let step = step.min(distance);
-                    position.x += remain.x * step / distance;
-                    position.z += remain.z * step / distance;
-                    if let Some(point) = self.nav.point_at(mechanism.layer as usize, &position) {
-                        position.y = point.height;
+                    PickupWalk::Blocked => {
+                        if let Some(controller) = &controller {
+                            controller.inner::<RoleController>().idle();
+                        }
+                        mechanism.state.interaction = None;
                     }
-                    if let Some(controller) = &controller {
-                        controller.inner::<RoleController>().walk();
-                    }
-                }
-                let to = self
-                    .get_root_object(mechanism.id as i32)
-                    .map(|e| e.transform().borrow().position())
-                    .unwrap_or(mechanism.position);
-                let transform = player.transform();
-                let mut transform = transform.borrow_mut();
-                transform.set_position(&position);
-                if to.x != position.x || to.z != position.z {
-                    transform.look_at(&Vec3::new(to.x, position.y, to.z));
-                }
-                if arrived {
-                    mechanism.begin_switch_action();
                 }
             }
             SwitchPhase::Action { started } => {

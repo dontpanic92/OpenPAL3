@@ -243,6 +243,8 @@ pub struct PickupState {
 pub struct ApproachInteraction {
     pub player: String,
     pub target: Vec3,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<Vec3>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +289,8 @@ pub struct SwitchInteraction {
     pub player: String,
     pub target: Vec3,
     pub phase: SwitchPhase,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<Vec3>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
