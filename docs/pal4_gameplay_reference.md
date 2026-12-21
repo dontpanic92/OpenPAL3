@@ -14712,9 +14712,10 @@ Original normal-emitter initialization has three distinct distributions:
   of the shared angle, then samples Y across `+/- Size_z/2`. It is
   not a uniform-area annulus and must not reuse one sampled radius.
 - Sphere (`0x646c32..0x646cdc`) rejection-samples XYZ inside the unit
-  ball, consuming three draws on every attempt. X/Y are stored as f32
-  before the radius test; Z remains wider until the final position
-  store. All axes use `Size_x/2`; `Size_y/z` do not affect this mode.
+  ball, consuming three draws on every attempt. Under the runtime x87
+  mode all three components and their squared sum are rounded, even
+  though Z remains in a register. All axes use `Size_x/2`; `Size_y/z`
+  do not affect this mode.
 
 A session-local Unicorn probe executes the original sampler blocks,
 substituting only predetermined return values for CRT `rand()`.
@@ -14723,6 +14724,12 @@ consumed draw counts matched native output bits. Inputs include signed
 and reversed dimensions; a dedicated sphere case rejects a corner
 before accepting its next three samples. This is sampled evidence,
 not an all-input x87 or cross-platform transcendental identity claim.
+Runtime probes in both original builds distinguish the staged spans
+on cuboid and cylinder samples. For sphere, draws `[31832, 13494, 21011]`
+round to squared length exactly one and are accepted at runtime. The
+wider CRT mode rejects them and uses a second triplet, consuming three
+extra draws. The cylinder retains the more precise sine/cosine result
+until multiplying it by the already rounded radius.
 
 Combat now samples authored volumes separately from velocity instead
 of correlating position with direction samples through a fixed

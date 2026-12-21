@@ -82,37 +82,32 @@ pub(crate) fn sample_particle_position(
     size: [f32; 3],
     mut next_rand: impl FnMut() -> u32,
 ) -> Vec3 {
-    let span = |low: f32, high: f32, draw: u32| {
-        draw as f64 * (high as f64 - low as f64) * (1.0f32 / 32767.) as f64 + low as f64
-    };
+    let span = |low: f32, high: f32, draw: u32| draw as f32 * (high - low) * (1.0 / 32767.) + low;
     match shape {
         EmitterShape::Cuboid => {
             // Native samples Size_x -> X, Size_y -> Z, then Size_z -> Y.
-            let x = span(size[0] * -0.5, size[0] * 0.5, next_rand()) as f32;
-            let z = span(size[1] * -0.5, size[1] * 0.5, next_rand()) as f32;
-            let y = span(size[2] * -0.5, size[2] * 0.5, next_rand()) as f32;
+            let x = span(size[0] * -0.5, size[0] * 0.5, next_rand());
+            let z = span(size[1] * -0.5, size[1] * 0.5, next_rand());
+            let y = span(size[2] * -0.5, size[2] * 0.5, next_rand());
             Vec3::new(x, y, z)
         }
         EmitterShape::Cylinder => {
             // Native stores angle first and samples X/Z radii independently.
-            let angle = (next_rand() as f64 * f32::from_bits(0x3949116c) as f64) as f32;
-            let x = (span(size[0] * 0.5, size[1] * 0.5, next_rand()) * (angle as f64).sin()) as f32;
-            let z = (span(size[0] * 0.5, size[1] * 0.5, next_rand()) * (angle as f64).cos()) as f32;
-            let y = span(size[2] * -0.5, size[2] * 0.5, next_rand()) as f32;
+            let angle = f64::from(next_rand() as f32 * f32::from_bits(0x3949116c));
+            let x =
+                (f64::from(span(size[0] * 0.5, size[1] * 0.5, next_rand())) * angle.sin()) as f32;
+            let z =
+                (f64::from(span(size[0] * 0.5, size[1] * 0.5, next_rand())) * angle.cos()) as f32;
+            let y = span(size[2] * -0.5, size[2] * 0.5, next_rand());
             Vec3::new(x, y, z)
         }
         EmitterShape::Sphere => loop {
-            let component = |draw: u32| draw as f64 * (2.0f32 / 32767.) as f64 - 1.;
-            let x = component(next_rand()) as f32;
-            let y = component(next_rand()) as f32;
+            let component = |draw: u32| draw as f32 * (2.0 / 32767.) - 1.;
+            let x = component(next_rand());
+            let y = component(next_rand());
             let z = component(next_rand());
-            if z * z + y as f64 * y as f64 + x as f64 * x as f64 <= 1. {
-                // Native retains Z in x87 and uses only Size_x for all axes.
-                return Vec3::new(
-                    (x as f64 * size[0] as f64 * 0.5) as f32,
-                    (y as f64 * size[0] as f64 * 0.5) as f32,
-                    (z * size[0] as f64 * 0.5) as f32,
-                );
+            if (z * z + y * y) + x * x <= 1. {
+                return Vec3::new(x * size[0] * 0.5, y * size[0] * 0.5, z * size[0] * 0.5);
             }
         },
     }
@@ -1694,6 +1689,13 @@ mod tests {
                 3,
             ),
             (
+                EmitterShape::Cuboid,
+                [0.2, 40., 20.],
+                vec![14381, 14189, 28134],
+                [0xbc484190, 0x40e5824c, 0xc02b7358],
+                3,
+            ),
+            (
                 EmitterShape::Cylinder,
                 [20., 60., 10.],
                 vec![0, 0, 32767, 0],
@@ -1715,11 +1717,25 @@ mod tests {
                 4,
             ),
             (
+                EmitterShape::Cylinder,
+                [0.2, 40., 0.3],
+                vec![3086, 17251, 31969, 24109],
+                [0x40bccc35, 0x3d90db88, 0x41819399],
+                4,
+            ),
+            (
                 EmitterShape::Sphere,
                 [20., 400., 600.],
                 vec![32767, 32767, 32767, 10000, 20000, 15000],
-                [0xc0795cf3, 0x400d461a, 0xbf582db0],
+                [0xc0795cf4, 0x400d4618, 0xbf582dae],
                 6,
+            ),
+            (
+                EmitterShape::Sphere,
+                [20., 400., 600.],
+                vec![31832, 13494, 21011, 10000, 20000, 15000],
+                [0x4116de6d, 0xbfe1bfc2, 0x4034c468],
+                3,
             ),
         ] {
             let mut draws = draws.into_iter();
