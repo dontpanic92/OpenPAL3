@@ -13805,7 +13805,11 @@ reader enables `DistanceClip` for positive integers and defaults it on
 (`0x005b538f`, `0x00635964`) and uses the same Near/Far setting as scene
 clipping: 1200 or 1800 (`0x005cc2f0`). `0x0061b6c0` tests the source
 origin against the eye at draw time. `0x0063c180` admits the inclusive
-3D squared-distance boundary; the object timer runs independently.
+3D squared-distance boundary after summing the Z and Y squares before X
+at runtime precision. In both original executables the 1200-unit gate
+admits `[1200, 0.25, 0]` but rejects `[1200, 0.25, 0.25]` and
+`[1200, f32::from_bits(0x3e800001), 0]` relative to the eye. The object
+timer runs independently.
 Yaobow clips against the camera used for battle submission; a clipped bolt
 leaves the shared stream untouched while its timer continues to run.
 

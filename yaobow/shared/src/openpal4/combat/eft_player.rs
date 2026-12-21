@@ -7065,10 +7065,12 @@ pub(in crate::openpal4) fn effect_within_clip(
     eye: Vec3,
     distance: f32,
 ) -> bool {
-    let delta = |a: f32, b: f32| (f64::from(a) - f64::from(b)).powi(2);
-    !enabled
-        || delta(eye.x, source.x) + delta(eye.y, source.y) + delta(eye.z, source.z)
-            <= f64::from(distance * distance)
+    if !enabled {
+        return true;
+    }
+    let delta = Vec3::sub(&eye, &source);
+    // The native gate adds the Z and Y squares before the X square.
+    (delta.z * delta.z + delta.y * delta.y) + delta.x * delta.x <= distance * distance
 }
 
 fn rebuild_thunder_bolt_points(
@@ -10822,6 +10824,19 @@ mod tests {
         assert!(!effect_within_clip(true, beyond, eye, 1200.0));
         assert!(effect_within_clip(true, beyond, eye, 1800.0));
         assert!(effect_within_clip(false, beyond, eye, 1200.0));
+
+        let eye = Vec3::new_zeros();
+        for (y, z, admitted) in [
+            (0.25, 0.0, true),
+            (0.25, 0.25, false),
+            (f32::from_bits(0x3e80_0001), 0.0, false),
+        ] {
+            assert_eq!(
+                effect_within_clip(true, Vec3::new(1200.0, y, z), eye, 1200.0),
+                admitted,
+                "near clip at (1200, {y}, {z})"
+            );
+        }
     }
 
     #[test]
