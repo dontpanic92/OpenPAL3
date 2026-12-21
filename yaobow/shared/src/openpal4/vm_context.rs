@@ -577,12 +577,10 @@ impl Pal4VmContext {
             };
             (expired, outcome)
         };
-        if expired || outcome.is_some() {
-            self.scene.borrow().stop_repeat_touch_effect();
-        } else {
-            let leader = self.session.borrow().state().leader();
-            self.scene.borrow().follow_repeat_touch_effect(leader);
-        }
+        let leader = self.session.borrow().state().leader();
+        self.scene
+            .borrow()
+            .settle_repeat_touch_effect(leader, expired, outcome.is_some());
         self.sync_field_fast_effect(expired);
         let sound = match outcome {
             None => return,

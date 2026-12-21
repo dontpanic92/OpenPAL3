@@ -15234,6 +15234,14 @@ traverses the attached window tree. Yaobow preserves the phase across
 reopens and uses the authored images and durations. Running-original
 visual acceptance remains open.
 
+Both original builds update the shared status before polling dialog
+closure (`0x00424423`, `0x0042442b`). The position write at
+`0x004264e8` therefore precedes the close path's smooth stop; the
+`H_212` tail keeps the leader's closing-tick translation. Timed Walk
+expiry instead stops the current handle at `0x004264bd`, before the
+position update, so the `H_189` tail stays at its last sampled anchor.
+The stock asset regressions cover both orders with a moved leader.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`

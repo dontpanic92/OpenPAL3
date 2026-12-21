@@ -2096,7 +2096,23 @@ impl Pal4Scene {
         }
     }
 
-    pub(super) fn follow_repeat_touch_effect(&self, leader: usize) {
+    pub(super) fn settle_repeat_touch_effect(
+        &self,
+        leader: usize,
+        slow_expired: bool,
+        modal_closed: bool,
+    ) {
+        // Native timed Walk expiry drains before the position write; modal
+        // closure is polled after it.
+        if !slow_expired {
+            self.follow_repeat_touch_effect(leader);
+        }
+        if slow_expired || modal_closed {
+            self.stop_repeat_touch_effect();
+        }
+    }
+
+    fn follow_repeat_touch_effect(&self, leader: usize) {
         let effects = self.field_effects.borrow();
         let Some(group) = effects.as_ref() else {
             return;
@@ -4646,14 +4662,25 @@ mod tests {
             .transform()
             .borrow_mut()
             .rotate_axis_angle_local(&Vec3::UP, 1.);
-        scene.follow_repeat_touch_effect(0);
+        scene.settle_repeat_touch_effect(0, false, false);
         let frames = group.player.borrow().tag_root_frames(EFFECT_TAG);
         assert_eq!(frames.len(), 1);
         let expected = *Transform::new().set_position(&next).matrix();
         assert_eq!(frames[0].floats(), expected.floats());
 
-        scene.stop_repeat_touch_effect();
+        leader.set_position(60., 70., 80.);
+        scene.settle_repeat_touch_effect(0, true, false);
         assert!(!group.player.borrow().has_tag(EFFECT_TAG));
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_189")
+                .unwrap()
+                .floats(),
+            expected.floats(),
+            "expiry stops following before the final anchor write",
+        );
         scene.start_repeat_touch_effect(&loader, first, "H_189", -1);
         assert_eq!(group.player.borrow().tag_root_frames(EFFECT_TAG).len(), 1);
         drop(group);
@@ -4698,8 +4725,23 @@ mod tests {
             scene.tick_field_effects(1. / 30., &mut |_| {});
             assert!(group.player.borrow().has_tag(EFFECT_TAG), "frame {frame}");
         }
-        scene.stop_repeat_touch_effect();
+        let last_position = Vec3::new(4., 5., 6.);
+        scene
+            .get_player(0)
+            .set_position(last_position.x, last_position.y, last_position.z);
+        scene.settle_repeat_touch_effect(0, false, true);
         assert!(!group.player.borrow().has_tag(EFFECT_TAG));
+        let expected = *Transform::new().set_position(&last_position).matrix();
+        assert_eq!(
+            group
+                .player
+                .borrow()
+                .effect_root_frame("H_212")
+                .unwrap()
+                .floats(),
+            expected.floats(),
+            "drain keeps the closing tick's leader position",
+        );
         scene.tick_field_effects(2., &mut |_| {});
         assert!(!loader.released_effect_roots.borrow_mut().take("H_212"));
         scene.tick_field_effects(0.5, &mut |_| {});
