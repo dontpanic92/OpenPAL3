@@ -5391,6 +5391,31 @@ fn collect_particle_updates<'a>(
     }
 }
 
+fn clump_model_matrix(position: Vec3, rotation: Vec3, scale: Vec3) -> Mat44 {
+    let mut matrix = Mat44::new_identity();
+    for (axis, value) in [scale.x, scale.y, scale.z].into_iter().enumerate() {
+        matrix[axis][axis] = value;
+    }
+    // The native setter builds scale first, then concatenates X, Y and Z
+    // separately. Its axis builder stores (1 - cos) before forming the diagonal.
+    for (axis, degrees) in [rotation.x, rotation.y, rotation.z].into_iter().enumerate() {
+        let radians = f64::from(degrees.to_radians());
+        let sin = radians.sin() as f32;
+        let cos = 1.0 - (1.0 - radians.cos()) as f32;
+        let a = (axis + 1) % 3;
+        let b = (axis + 2) % 3;
+        for column in 0..3 {
+            let (x, y) = (matrix[a][column], matrix[b][column]);
+            matrix[a][column] = cos * x - sin * y;
+            matrix[b][column] = sin * x + cos * y;
+        }
+    }
+    matrix[0][3] = position.x;
+    matrix[1][3] = position.y;
+    matrix[2][3] = position.z;
+    matrix
+}
+
 fn update_instance_objects(
     inst: &mut ActiveEftInstance,
     dt: f32,
@@ -5404,10 +5429,10 @@ fn update_instance_objects(
     for (obj_idx, obj_rt) in inst.objects.iter_mut().enumerate() {
         let def = &inst.effect.objects[obj_idx];
         let scale = obj_rt.clump_retained_scale.unwrap_or(obj_rt.cur_scale);
-        let object_local = if let EftObjectKind::Strip(s) = &def.kind {
-            strip_local_frame(s, obj_rt.cur_pos, obj_rt.cur_rot, scale)
-        } else {
-            particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale)
+        let object_local = match &def.kind {
+            EftObjectKind::Clump(_) => clump_model_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale),
+            EftObjectKind::Strip(s) => strip_local_frame(s, obj_rt.cur_pos, obj_rt.cur_rot, scale),
+            _ => particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, scale),
         };
         let object_frame = Mat44::multiplied(&world_frame, &object_local);
         let world_pos = transform_particle_point(&object_frame, Vec3::new(0., 0., 0.));
@@ -16356,6 +16381,43 @@ mod tests {
                 assert!((matrix[1][3] - height).abs() < 1e-5, "{label}");
                 assert_eq!(matrix[2][3], 80.0, "{label}");
             }
+        }
+    }
+
+    #[test]
+    fn eft_clump_model_matrix_matches_native_scale_and_rotation_order() {
+        let position = Vec3::new(10.0, 20.0, 30.0);
+        for (rotation, scale, expected) in [
+            (
+                Vec3::new(37.0, 291.0, 133.0),
+                Vec3::new(0.9, 0.4, 0.2),
+                [
+                    0xbe613eab, 0x3e718ba4, 0x3f5718d1, 0xbda495ba, 0xbec3b398, 0x3db0ad83,
+                    0x3e424798, 0xbcdcf1b0, 0x3d6a7598,
+                ],
+            ),
+            (
+                Vec3::new(90.0, 180.0, 270.0),
+                Vec3::new(1.0, 1.0, 1.0),
+                [
+                    0, 0x3f800000, 0x33bbbd2e, 0, 0x33bbbd2e, 0xbf800000, 0xbf800000, 0, 0,
+                ],
+            ),
+        ] {
+            let matrix = clump_model_matrix(position, rotation, scale);
+            for column in 0..3 {
+                for row in 0..3 {
+                    let value = matrix[row][column];
+                    assert_eq!(
+                        if value == 0.0 { 0 } else { value.to_bits() },
+                        expected[column * 3 + row],
+                    );
+                }
+            }
+            assert_eq!(
+                [matrix[0][3], matrix[1][3], matrix[2][3]],
+                [10.0, 20.0, 30.0]
+            );
         }
     }
 

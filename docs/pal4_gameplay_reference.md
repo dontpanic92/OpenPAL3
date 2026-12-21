@@ -13367,6 +13367,16 @@ deferring normalization until rendering. The regression covers a
 relative write, an absolute task's subsequent interpolation, and
 its final Stop write.
 
+Clump mesh publication uses the setter's scale-first evaluation order:
+`0x00665990` replaces the modeling matrix with scale, concatenates the
+X, Y and Z rotations in separate calls, then adds translation.
+The axis builder stores `1 - cos` before subtracting it from one for
+the off-axis diagonal entries. The old shared emitter matrix composed
+the rotations before multiplying by scale and did not reproduce that
+rounding. Both original builds matched the Clump-specific builder for
+unit/nonuniform scale, right angles and a sampled ice-Clump rotation.
+Standard particle and strip matrix construction is unchanged.
+
 Billboard (`0x6052d0` / `0x605240`) and SequenceAnim (`0x615790` /
 `0x615700`) expose only two ScaleTask channels. Native adapter
 execution gave `(-2, 0.015625, 0)` after an absolute write with Z 14,
@@ -13831,10 +13841,15 @@ identity flag (`0x20000`); otherwise its result flags are the bitwise
 intersection. These probes do not justify changing generic matrix math.
 
 The native sphere getter copies the model radius unchanged if the frame
-matrix's low two flags are both set. Yaobow derives the radius from the
-basis lengths without those flags; matching that branch requires the
-flags produced by the actual stream and playback paths, not a tolerance
-on the basis lengths. For positive normal
+matrix's low two flags are both set. The Clump root rebuild explicitly
+clears these flags when replacing the scale, even at unit scale.
+In both builds, the three shipped HAnim companions' atomic world
+matrices had low bits `2` after a same-pose update under the tested
+nonuniform root; OM03's atomic on frame 3 had local bits `3` but
+inherited the non-rigid world flag. Yaobow derives the radius from the
+basis lengths, which matches the branch taken in these fixtures; the
+rigid shortcut has not been demonstrated in stock EFT playback.
+For positive normal
 squared lengths that round to a finite value, adding `0x800` to the input's float
 bits and clearing the low 12 bits before taking the square root
 reproduces the native table (`0x006943e0`). Emulation in both dumps
