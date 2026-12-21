@@ -4934,7 +4934,7 @@ fn update_instance_tasks(
                             && obj_rt.camera.locked.unwrap_or(camera.lock_look_at)
                     }
                     EftObjectKind::Clump(clump) if !clump.dummy => false,
-                    EftObjectKind::DynamicStrip(_) => false,
+                    EftObjectKind::Strip(_) | EftObjectKind::DynamicStrip(_) => false,
                     _ => continue,
                 };
                 let angle = vec3_from(*angle);
@@ -4974,7 +4974,9 @@ fn update_instance_tasks(
                             obj_rt.clump_retained_scale = None;
                             &mut obj_rt.cur_pos
                         }
-                        EftObjectKind::DynamicStrip(_) => &mut obj_rt.cur_pos,
+                        EftObjectKind::Strip(_) | EftObjectKind::DynamicStrip(_) => {
+                            &mut obj_rt.cur_pos
+                        }
                         _ => continue,
                     };
                     // The task passes its center channels as rotations and Angle as
@@ -18851,6 +18853,72 @@ mod tests {
         let trail = &player.active[0].objects[0].trail.samples;
         assert_eq!(trail.len(), 1);
         assert_eq!(trail[0].0.map(|pos| pos.z), [0.0; 2]);
+    }
+
+    #[test]
+    #[ignore = "requires original H_TM03.1.eft; set PAL4_ASSET_ROOT"]
+    fn eft_straight_strip_revolute_approaches_and_recedes_in_the_rendered_mesh() {
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let data = std::fs::read(root.join("gamedata/effect/Effect/script/H_TM03.1.eft")).unwrap();
+        let authored = EftFile::read(&data).unwrap().decode();
+        let group = authored.objects.iter().find(|o| o.label == "rq").unwrap();
+        let EftObjectKind::SubEffect(group) = &group.kind else {
+            panic!("rq must be a child group");
+        };
+        let group = group.effect.as_deref().unwrap();
+
+        for (label, z_samples) in [("tdt4", [40.0, 8.75, 0.0]), ("tdt4.1", [30.0, 61.25, 92.5])] {
+            let index = group.objects.iter().position(|o| o.label == label).unwrap();
+            let definition = &group.objects[index];
+            let EftObjectKind::Strip(spec) = &definition.kind else {
+                panic!("{label} must be a strip");
+            };
+            let mut task = group
+                .tasks
+                .iter()
+                .find(|t| t.object_index == index && matches!(t.kind, EftTaskKind::Revolute { .. }))
+                .unwrap()
+                .clone();
+            task.object_index = 0;
+            let mut player = scale_task_player(false, false, 1.0, 0.0, 0.0, 0.0);
+            let instance = &mut player.active[0];
+            instance.anchor_pos = Vec3::new(0.0, 0.0, 0.0);
+            let runtime = &mut instance.objects[0];
+            runtime.base_pos = vec3_from(spec.position);
+            runtime.cur_pos = runtime.base_pos;
+            runtime.cur_rot = vec3_from(spec.rotate);
+            runtime.cur_scale = vec3_from(spec.scale);
+            runtime.cur_color = [1.0; 4];
+            runtime.sub_instance = None;
+            runtime.quad_capacity = 1;
+            let quad = CoreEntity::create(label.into(), false);
+            let draw = capture_quad_mesh(&quad, runtime.quad_capacity);
+            runtime.quad_entity = Some(quad.clone());
+            let effect = Rc::make_mut(&mut instance.effect);
+            effect.objects[0] = definition.clone();
+            effect.tasks[0] = task;
+            keep_position_fixture_visible(instance);
+
+            let corners = || {
+                let vertices = draw.0.borrow();
+                [0, 1, 2, 3].map(|i| *vertices.position(i).unwrap())
+            };
+            player.update(0.0);
+            assert!(quad.visible(), "{label}");
+            let first = corners();
+            for z in z_samples.into_iter().skip(1) {
+                player.update(0.0390625);
+                assert!(quad.visible(), "{label}");
+                let translation = Vec3::new(0.0, 0.0, z - z_samples[0]);
+                for (before, after) in first.into_iter().zip(corners()) {
+                    let offset = Vec3::sub(&after, &before);
+                    assert!(
+                        Vec3::sub(&offset, &translation).norm() < 0.00005,
+                        "{label}: {offset:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

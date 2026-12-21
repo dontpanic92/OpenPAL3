@@ -12693,8 +12693,17 @@ approximately `(18.35945, 100, 31.75578)` and
 `(31.40007, -197.75816, 31.75578)`. Yaobow now uses the Revolute result
 as the DynamicStrip's live emitter position. The asset regression
 checks both steps and that the first stored endpoints do not move.
-The same census found 50 Strip, five Particle, and five embedded-effect
-Revolute bindings; these adapters are separate from DynamicStrip.
+
+The census also found 50 ordinary Strip Revolute bindings. The Strip
+query returns `+0x24` (`0x00617b23`); its adapter (`0x006190e0`)
+stores the corrected local translation, then invokes Position with a
+zero additive offset to rebuild the frame. For the shipped
+`H_TM03.1` child `rq`, both originals moved `tdt4` from local Z `40`
+to `8.75` and `0`, and `tdt4.1` from `30` to `61.25` and `92.5`,
+in two 39.0625 ms steps. The regression checks the same translations
+on the rendered mesh without changing its authored basis. Five
+Particle and five embedded-effect bindings use separate adapters
+that still need verification.
 
 DynamicStrip's sample-admission loop (`0x00648b10`–`0x00648d04`)
 compares the world translations of both endpoint frames, not the
