@@ -5292,6 +5292,27 @@ keeps its existing camera-relative projection and turn alignment scaling;
 the change is to temporal speed carryover, not input mapping, animation
 playback rate, or collision admission.
 
+Both retail builds select the forward gait before collision and floor
+validation (`0x004274ff`–`0x0042754e` exterior, `0x00427c21`–`0x00427c6b`
+interior). A rejected positive stride still starts the selected `C02`
+(Walk) or `C03` (Run/Fast); a matching current name does not restart the
+clip or rewrite its loop flag. OpenPAL4 selects the clip on the same side
+of movement validation, without changing whether position is published.
+
+The exterior writes 1.0 or 1.4 (Fast) to the actor's animation rate slot
+before comparing names (`0x004274f2` → `0x00668e10`). A replay with a
+preloaded action table and supplied RenderWare pose and floor endpoints
+exercised the native clip start and animation clock: Run → Fast → Run
+keeps `C03` and advances it by 0.10, 0.14, then 0.10 seconds on successive
+0.10-second actor ticks. The actor prepass (`0x0043ec90` → `0x00442180`)
+ticks the old rate before field selection; the new rate is consumed
+on the next tick (`0x006682b1`). A fresh clip starts at zero without
+resetting the rate. The interior gait tail and ordinary idle selection
+(`0x0042493f`–`0x004249ab`) do not write the rate: both can inherit 1.4.
+The controller reset at `0x00427260` explicitly writes 1.0. OpenPAL4
+still lacks the retail field-rate updates; controller handoffs must be
+accounted for before extending the rate beyond gait selection.
+
 The first list registers `*_intri.dff` atomics
 (`0x00518ac5`–`0x00518b20`); no such members
 were found in the surveyed retail PALWorld and scene packages, so OpenPAL4

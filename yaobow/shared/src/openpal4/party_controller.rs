@@ -333,6 +333,10 @@ impl IComponentImpl for Pal4PartyController {
         let step = speed * dt;
         // Equal retail clock samples still run the selected walk action.
         let selected_zero_delta = has_input && dt == 0.;
+        let selected_stride = moving || selected_zero_delta;
+        if selected_stride && anim.current_id() != move_animation {
+            anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
+        }
         let resolved = game.resolve_walk_step(
             leader,
             from,
@@ -344,24 +348,16 @@ impl IComponentImpl for Pal4PartyController {
             self.update_leap_marker(None, 0.);
         }
         let mut accepted = [cx, cy, cz];
-        if selected_zero_delta {
-            if anim.current_id() != move_animation {
-                anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
-            }
-            let target = Vec3::add(&from, &resolved);
-            if let Some(new_y) = game.movement_ground(leader, target) {
-                entity.set_position(target.x, new_y, target.z);
-                accepted = [target.x, new_y, target.z];
-            }
-        } else if moving {
+        if selected_stride {
             let target = Vec3::add(&from, &resolved);
             if let Some(new_y) = game.movement_ground(leader, target) {
                 let (tx, tz) = (target.x, target.z);
-                entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
-                accepted = [tx, new_y, tz];
-                if anim.current_id() != move_animation {
-                    anim.play_by_id(move_animation, ANIM_CFG_LOOPING);
+                if selected_zero_delta {
+                    entity.set_position(tx, new_y, tz);
+                } else {
+                    entity.set_position_and_look_at(tx, new_y, tz, tx - fx, new_y, tz - fz);
                 }
+                accepted = [tx, new_y, tz];
             }
         } else if anim.current_id() != ANIM_IDLE {
             anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
@@ -837,6 +833,33 @@ mod tests {
         controller.lock_control(true);
         assert_eq!(animations[1].current_id(), ANIM_IDLE);
         assert_eq!(animations[0].current_id(), ANIM_RUN);
+    }
+
+    #[test]
+    fn selected_locomotion_starts_even_when_ground_rejects_the_step() {
+        let (controller, animations, entities, _) = setup(29.);
+        controller.lock_control(false);
+        let component = controller.query_interface::<IComponent>().unwrap();
+        let animation = &animations[0];
+        animation.play_default();
+        let entity = &entities[0];
+        let position = || {
+            (
+                entity.position_x(),
+                entity.position_y(),
+                entity.position_z(),
+            )
+        };
+        let from = position();
+
+        component.on_updating(0.016);
+        assert_eq!(position(), from);
+        assert_eq!(animation.current_id(), ANIM_RUN);
+        let plays = animation.inner::<TestAnimation>().plays.get();
+
+        component.on_updating(0.016);
+        assert_eq!(position(), from);
+        assert_eq!(animation.inner::<TestAnimation>().plays.get(), plays);
     }
 
     #[test]
