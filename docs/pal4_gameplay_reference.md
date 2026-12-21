@@ -13728,13 +13728,38 @@ by the longest world basis axis. This uses the engine's floating-point
 square root and the loaded DFF sphere; it does not reproduce the
 native square-root table rounding or its optional morph-sphere update.
 The unpacked corpus has 724 atomics across 51 Clump DFFs, all with
-valid radii. Three atomics have multiple morph targets, one each in
-`HY/OQ18/OQ18`, `HY/qiu/G`, and `HY/OM03/OM03`; whether any of their
-stock EFT paths changes the active morph sphere remains unverified.
 Ordinary meshes keep their AABB culling. Yaobow does not reconstruct the
 original sector ties, and the instruction probes do not identify their
 enqueue order for a shipped scene. Live mixed field/battle ordering
 remains unverified.
+
+Three stock atomics have multiple vertex-bearing morph targets. Their
+geometry extension `0x105` is a RenderWare morph track: native reader
+`0x00792dc0` reads a count followed by 20-byte records with two target
+indices, a duration, and a successor index (among other fields).
+The tracks start with successive target pairs at 1/30 s per segment.
+Only one of the three changes the sphere stored in its targets:
+
+| Clump DFF | Shipped EFT binding | Targets | Spheres differing from target zero |
+|---|---|---:|---:|
+| `HY/OQ18/OQ18` | `H_068::mx` | 167 | 166 |
+| `HY/qiu/G` | `H_169::rq/mx` (embedded) | 401 | 0 |
+| `HY/OM03/OM03` | `OM03::mx` | 67 | 0 |
+
+The presence of the track does not start it. The stream reader stores
+records on geometry, not an active interpolator on an atomic. The
+atomic plugin constructor (`0x00792b20`) clears its three words, and
+the clone callback (`0x00792b40`) copies active state only when its
+stored geometry matches the source. The plugin's default successor
+callback (`0x00792f60`) changes a segment pointer; registering that
+callback is not a tick. The inspected Clump tick paths in both dumps
+advance UV animation and, when configured, model or companion HAnim;
+no caller advancing these stock vertex morph tracks was identified.
+In particular, `OM03.anm` is the HAnim companion, not the `0x105` track.
+The native sphere updater (`0x006b5940`) can interpolate the center and
+radius when given distinct active indices and weight, but this does not
+establish that `H_068` ever supplies them. Yaobow keeps the target-zero
+sphere pending a verified playback path or a live original capture.
 
 Nested models and quads participate in the same global lists.
 `EffectObject` attaches the child group to the parent manager and
