@@ -13,9 +13,12 @@ use std::{
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::pal4::eft::{
-    EftBillboard, EftCylinder, EftDynamicStrip, EftEffect, EftObjectKind, EftParticle,
-    EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
+use fileformats::{
+    pal4::eft::{
+        EftBillboard, EftCylinder, EftDynamicStrip, EftEffect, EftFile, EftObjectKind, EftParticle,
+        EftSequenceAnim, EftStrip, EftTarget, EftTaskKind, EftThunder, ScheduledEftTask,
+    },
+    utils::Pal4NodeProperty,
 };
 use radiance::{
     audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec},
@@ -1008,15 +1011,9 @@ pub struct HefStripConfig {
     pub hook_tag: i32,
 }
 
-/// Parses a PAL4 binary `.hef` weapon blade-trail file (`Effect/script/DG-*.hef`).
-/// Layout: `version: u32`, `block_count: u32`, `kind: u32`, `attr_count: u32`,
-/// followed by `attr_count` typed records (`1=i32`, `2=f32`, `3=len-prefixed string`).
+/// Weapon-trail HEFs use the same node encoding as EFTs, with an unnamed root.
 pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
-    if bytes.len() < 16 {
-        return None;
-    }
-    let attr_count = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
-    let mut off = 16usize;
+    let file = EftFile::read(bytes).ok()?;
     let mut cfg = HefStripConfig {
         alpha_blend: 0,
         color: [255; 4],
@@ -1024,55 +1021,28 @@ pub fn parse_hef_strip_system(bytes: &[u8]) -> Option<HefStripConfig> {
         texture: String::new(),
         hook_tag: 0,
     };
-    for _ in 0..attr_count {
-        if off + 8 > bytes.len() {
-            return None;
-        }
-        let val_type = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?);
-        let name_len = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().ok()?) as usize;
-        off += 8;
-        if off + name_len > bytes.len() {
-            return None;
-        }
-        let name = std::str::from_utf8(&bytes[off..off + name_len]).ok()?;
-        off += name_len;
-        match val_type {
-            1 | 2 => {
-                let raw = bytes.get(off..off + 4)?.try_into().ok()?;
-                off += 4;
-                let value = if val_type == 1 {
-                    f64::from(i32::from_le_bytes(raw))
-                } else {
-                    f64::from(f32::from_le_bytes(raw))
-                };
-                let integer = || native_ftol_i32(value);
-                match name {
-                    "Attr_StripSystem_AlphaBlend" => cfg.alpha_blend = integer(),
-                    "Attr_StripSystem_Color_Red" => cfg.color[0] = integer() as u8,
-                    "Attr_StripSystem_Color_Green" => cfg.color[1] = integer() as u8,
-                    "Attr_StripSystem_Color_Blue" => cfg.color[2] = integer() as u8,
-                    "Attr_StripSystem_Color_Alpha" => cfg.color[3] = integer() as u8,
-                    "Attr_StripSystem_Life" => cfg.life = value as f32,
-                    "Hook_Tag" => cfg.hook_tag = integer(),
-                    _ => {}
+    for property in &file.root.properties {
+        let name = property.name().data();
+        let value = match property {
+            Pal4NodeProperty::Int(p) => f64::from(p.value),
+            Pal4NodeProperty::Float(p) => f64::from(p.value),
+            Pal4NodeProperty::String(p) => {
+                if name == b"Attr_StripSystem_Texture" {
+                    cfg.texture = String::from_utf8_lossy(p.value.data()).into_owned();
                 }
+                continue;
             }
-            3 => {
-                if off + 4 > bytes.len() {
-                    return None;
-                }
-                let slen = u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?) as usize;
-                off += 4;
-                if off + slen > bytes.len() {
-                    return None;
-                }
-                let s = String::from_utf8_lossy(&bytes[off..off + slen]).into_owned();
-                off += slen;
-                if name == "Attr_StripSystem_Texture" {
-                    cfg.texture = s;
-                }
-            }
-            _ => return None,
+        };
+        let integer = || native_ftol_i32(value);
+        match name {
+            b"Attr_StripSystem_AlphaBlend" => cfg.alpha_blend = integer(),
+            b"Attr_StripSystem_Color_Red" => cfg.color[0] = integer() as u8,
+            b"Attr_StripSystem_Color_Green" => cfg.color[1] = integer() as u8,
+            b"Attr_StripSystem_Color_Blue" => cfg.color[2] = integer() as u8,
+            b"Attr_StripSystem_Color_Alpha" => cfg.color[3] = integer() as u8,
+            b"Attr_StripSystem_Life" => cfg.life = value as f32,
+            b"Hook_Tag" => cfg.hook_tag = integer(),
+            _ => {}
         }
     }
     (cfg.hook_tag == 1 && cfg.life.is_finite() && cfg.life > 0.0 && !cfg.texture.is_empty())
@@ -7731,9 +7701,9 @@ mod tests {
     #[test]
     fn parse_hef_strip_system_requires_the_strip_tag_and_positive_life() {
         let mut buf = Vec::new();
-        buf.extend_from_slice(&1u32.to_le_bytes()); // version
-        buf.extend_from_slice(&1u32.to_le_bytes()); // block count
-        buf.extend_from_slice(&0u32.to_le_bytes()); // kind
+        buf.extend_from_slice(&1u32.to_le_bytes()); // section version
+        buf.extend_from_slice(&1u32.to_le_bytes()); // node version
+        buf.extend_from_slice(&0u32.to_le_bytes()); // empty root name
         buf.extend_from_slice(&8u32.to_le_bytes()); // attr_count
         let push_i32 = |b: &mut Vec<u8>, name: &str, v: i32| {
             b.extend_from_slice(&1u32.to_le_bytes());
@@ -7765,6 +7735,7 @@ mod tests {
         let tag_start = buf.len();
         push_i32(&mut buf, "Hook_Tag", 1);
         let tag_end = buf.len();
+        buf.extend_from_slice(&0u32.to_le_bytes()); // child count
 
         let parsed = parse_hef_strip_system(&buf).expect("valid .hef");
         assert_eq!(parsed.alpha_blend, 1);
@@ -7772,6 +7743,7 @@ mod tests {
         assert_eq!(parsed.life, 0.125);
         assert_eq!(parsed.texture, "HY\\DG.png");
         assert_eq!(parsed.hook_tag, 1);
+        assert!(parse_hef_strip_system(&buf[..tag_end]).is_none());
 
         let mut mixed = buf[..12].to_vec();
         mixed.extend_from_slice(&7u32.to_le_bytes());
@@ -7782,13 +7754,14 @@ mod tests {
         push_i32(&mut mixed, "Attr_StripSystem_Life", 2);
         push_str(&mut mixed, "Attr_StripSystem_Texture", "HY\\DG.png");
         push_f32(&mut mixed, "Hook_Tag", 1.75);
+        let tag_payload = mixed.len() - 4;
+        mixed.extend_from_slice(&0u32.to_le_bytes());
         let parsed = parse_hef_strip_system(&mixed).expect("valid mixed-type .hef");
         assert_eq!(parsed.alpha_blend, 0);
         assert_eq!(parsed.color, [11, 255, 0, 100]);
         assert_eq!(parsed.life, 2.0);
         assert_eq!(parsed.hook_tag, 1);
-        let tag_payload = mixed.len() - 4;
-        mixed[tag_payload..].copy_from_slice(&0.99f32.to_le_bytes());
+        mixed[tag_payload..tag_payload + 4].copy_from_slice(&0.99f32.to_le_bytes());
         assert!(parse_hef_strip_system(&mixed).is_none());
 
         for tag in [-1i32, 0, 2] {
@@ -7803,6 +7776,7 @@ mod tests {
         }
         buf.truncate(tag_start);
         buf[12..16].copy_from_slice(&7u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
         assert!(parse_hef_strip_system(&buf).is_none());
     }
 
@@ -7823,13 +7797,18 @@ mod tests {
             if !name.ends_with(".HEF") {
                 continue;
             }
+            let bytes = std::fs::read(&path).unwrap();
+            let section =
+                EftFile::read(&bytes).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            assert!(section.root.name.data().is_empty());
+            assert!(section.root.children.is_empty());
             if name.starts_with("DG-") {
-                let cfg = parse_hef_strip_system(&std::fs::read(&path).unwrap())
+                let cfg = parse_hef_strip_system(&bytes)
                     .unwrap_or_else(|| panic!("{} is not a weapon strip", path.display()));
                 assert!(cfg.life > 0.0);
                 trails += 1;
             } else if name.starts_with("ZL") {
-                assert!(parse_hef_strip_system(&std::fs::read(&path).unwrap()).is_none());
+                assert!(parse_hef_strip_system(&bytes).is_none());
                 particles += 1;
             }
         }

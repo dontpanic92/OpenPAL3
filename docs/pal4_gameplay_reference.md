@@ -15089,6 +15089,18 @@ The local `Equip` table has 27 populated `EA_EF1` rows referencing
 25 distinct `DG` strips; `EA_EF2` and `EA_EF3` are empty. All 25
 loose `DG` scripts have `Hook_Tag=1`; 75 `ZL`-family scripts contain
 particle fields without a tag and are not equipment strip references.
+All 100 are `[1,1]` node sections with an empty root name and zero
+children. The weapon-trail loader now uses the bounded effect-node
+reader for that complete section and retains its positive-life and
+tag-one admission checks, so the shared encoding does not admit
+model-hook particles as ribbons.
+The model-hook factory is the only direct caller of `0x6443e0` in
+both builds. That constructor sets the star guard and parents the
+emitter to the model's `hook_effect` frame. Star birth selects a
+position from the emitter's vertex array and draws three independent
+position biases (`0x646951..0x646a5e`), instead of sampling a standard
+EFT volume. Of the 75 particle HEFs, 66 request point rendering and
+nine use the non-point path; none enable strip or ordinary inheritance.
 Among the 499 shipped EFTs, 251 particle nodes enable point rendering
 but none also enable `Attr_Prt_Strip`; the point-strip matrix branches
 are not part of the observed standard EFT corpus. Live point-strip
