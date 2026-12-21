@@ -14221,8 +14221,15 @@ as Play does, or marking the wrapper, still queued only the common
 ancestor and preserved the 33-entry order in both dumps. Yaobow now
 tracks nested model attachments at their wrapper's position in the
 containing group; writes to a nested model resync its direct siblings
-too. Groups with nested branches still fall back as a whole because
-not all writes to the shared ancestor are represented.
+too. Native EffectObject Scale, Rotate and Position each call the
+frame rebuild (`0x00610200` → `0x00693610`). Both originals queued the
+ancestor and dispatched its sibling atomic on each unchanged write.
+Yaobow records wrapper writes at the task callback rather than relying
+on a difference in the later composed Clump matrix. The nested `H_070`
+fixture holds both matrices steady while an absolute Position task
+advances their shared sync serial. Groups with nested branches still
+fall back as a whole because not all writes to the ancestor are
+represented.
 
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader

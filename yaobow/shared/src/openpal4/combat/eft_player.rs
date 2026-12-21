@@ -3196,10 +3196,13 @@ impl EftCombatPlayer {
             let inst = &mut active[inst_idx];
             if let Some(drain) = inst.drain.as_mut() {
                 drain.duration -= dt;
-                update_instance_tasks(inst, dt, &mut out, None, None);
+                update_instance_tasks(inst, dt, &mut out, None, None, None);
             }
             let frame = root_effect_frame(inst);
-            update_nested_groups(inst, dt, &mut out, &frame);
+            if inst.objects.iter().any(|obj| obj.sub_instance.is_some()) {
+                let group_model = first_deferred_clump_frame(&inst.objects).cloned();
+                update_nested_groups(inst, dt, &mut out, &frame, group_model.as_ref());
+            }
         }
 
         let mut camera_writes = Vec::new();
@@ -3749,6 +3752,17 @@ fn collect_deferred_clump_frames<'a>(
     }
 }
 
+fn first_deferred_clump_frame(objects: &[EftObjectRuntime]) -> Option<&ComRc<IEntity>> {
+    objects.iter().find_map(|object| {
+        object.entity.as_ref().or_else(|| {
+            object
+                .sub_instance
+                .as_deref()
+                .and_then(|sub| first_deferred_clump_frame(&sub.objects))
+        })
+    })
+}
+
 fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
@@ -4205,7 +4219,14 @@ fn poll_attached_root(
             return RootTaskPoll::Skip;
         }
     }
-    match update_instance_tasks(inst, dt, out, None, yield_messages.then_some(first_task)) {
+    match update_instance_tasks(
+        inst,
+        dt,
+        out,
+        None,
+        None,
+        yield_messages.then_some(first_task),
+    ) {
         Some((next_task, cue)) => RootTaskPoll::Message(next_task, cue),
         None => {
             // The position-only binding publishes after the root's task pass.
@@ -4224,6 +4245,7 @@ fn update_nested_groups(
     dt: f32,
     out: &mut EftUpdateOutputs<'_>,
     parent_frame: &Mat44,
+    group_model: Option<&ComRc<IEntity>>,
 ) {
     for (def, obj) in inst.effect.objects.iter().zip(&mut inst.objects) {
         if !matches!(&def.kind, EftObjectKind::SubEffect(_)) {
@@ -4266,9 +4288,9 @@ fn update_nested_groups(
             complete_task_group(child, out.active_camera);
             continue;
         }
-        update_instance_tasks(child, dt, out, Some((&local, &world)), None);
+        update_instance_tasks(child, dt, out, Some((&local, &world)), group_model, None);
         child.nested_objects_pending = true;
-        update_nested_groups(child, dt, out, &world);
+        update_nested_groups(child, dt, out, &world, group_model);
     }
 }
 
@@ -4366,13 +4388,21 @@ fn update_instance_tasks(
     dt: f32,
     out: &mut EftUpdateOutputs<'_>,
     parent_frame: Option<(&Mat44, &Mat44)>,
+    ancestor_model: Option<&ComRc<IEntity>>,
     message_cursor: Option<usize>,
 ) -> Option<(usize, EftNotification)> {
     let first_task = message_cursor.unwrap_or(0);
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
+    let has_nested = inst.objects.iter().any(|obj| obj.sub_instance.is_some());
+    let root_model = if parent_frame.is_none() && has_nested {
+        first_deferred_clump_frame(&inst.objects).cloned()
+    } else {
+        None
+    };
+    let group_model = root_model.as_ref().or(ancestor_model);
     // Not all writes to nested or external ancestors are tracked yet.
     let deferred_owner = (parent_frame.is_none()
-        && !inst.objects.iter().any(|obj| obj.sub_instance.is_some())
+        && !has_nested
         && !matches!(inst.attachment_socket, Some((Some(_), _)))
         && !matches!(
             inst.root_orientation,
@@ -4422,6 +4452,11 @@ fn update_instance_tasks(
     for (task_idx, task) in inst.effect.tasks.iter().enumerate().skip(first_task) {
         let Some(obj_rt) = inst.objects.get_mut(task.object_index) else {
             continue;
+        };
+        let wrapper_model = if obj_rt.sub_instance.is_some() {
+            group_model
+        } else {
+            None
         };
         let previous_end = task_idx
             .checked_sub(1)
@@ -4501,6 +4536,7 @@ fn update_instance_tasks(
                         );
                         prepare_playback(sub, out.task_random_seed, out.bias_random);
                     }
+                    mark_clump_frame(wrapper_model);
                     sub.camera_allowed = inst.camera_allowed;
                     let local =
                         particle_emitter_matrix(obj_rt.cur_pos, obj_rt.cur_rot, obj_rt.cur_scale);
@@ -4633,9 +4669,7 @@ fn update_instance_tasks(
                             if state.update(&params, &mut obj_rt.cur_pos, dt, out.task_random_seed)
                             {
                                 obj_rt.clump_frame_written |= is_clump;
-                                if is_clump {
-                                    mark_clump_frame(obj_rt.entity.as_ref());
-                                }
+                                mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
                                 obj_rt.clump_retained_scale = None;
                                 if can_face && !params.absolute {
                                     facing_target = Some(state.velocity.map(|axis| axis * 100.0));
@@ -4645,9 +4679,7 @@ fn update_instance_tasks(
                         if just_completed && params.absolute {
                             obj_rt.cur_pos = vec3_from(params.stop_target);
                             obj_rt.clump_frame_written |= is_clump;
-                            if is_clump {
-                                mark_clump_frame(obj_rt.entity.as_ref());
-                            }
+                            mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
                             obj_rt.clump_retained_scale = None;
                         }
                     }
@@ -4664,8 +4696,8 @@ fn update_instance_tasks(
                         if is_clump {
                             obj_rt.cur_rot = wrap_clump_rotation(obj_rt.cur_rot);
                             obj_rt.clump_frame_written = true;
-                            mark_clump_frame(obj_rt.entity.as_ref());
                         }
+                        mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
                         obj_rt.clump_retained_scale = None;
                     }
                     continue;
@@ -4927,9 +4959,7 @@ fn update_instance_tasks(
                             }
                         } else {
                             obj_rt.clump_frame_written |= is_clump;
-                            if is_clump {
-                                mark_clump_frame(obj_rt.entity.as_ref());
-                            }
+                            mark_clump_frame(obj_rt.entity.as_ref().or(wrapper_model));
                             *current = if is_clump {
                                 wrap_clump_rotation(value)
                             } else if clamp_scale {
@@ -5032,6 +5062,7 @@ fn update_instance_tasks(
                         | EftObjectKind::SubEffect(_) => &mut obj_rt.cur_pos,
                         _ => continue,
                     };
+                    mark_clump_frame(wrapper_model);
                     // The task passes its center channels as rotations and Angle as
                     // the adapter's signed per-axis position correction.
                     *position = orbit_position_step(
@@ -5266,6 +5297,7 @@ fn update_instance_tasks(
                     } else {
                         obj_rt.cur_pos = position;
                         obj_rt.clump_retained_scale = None;
+                        mark_clump_frame(wrapper_model);
                     }
                 }
             }
@@ -16741,6 +16773,20 @@ mod tests {
                     ..show.clone()
                 },
                 EftTask {
+                    expect_time: 2.,
+                    kind: EftTaskKind::Position {
+                        target: [0.; 3],
+                        end_velocity: None,
+                        modifiers: Default::default(),
+                        rollback: false,
+                        time_bias: 0.,
+                        interval: 0.,
+                        interval2: 0.,
+                        is_absolute_target: true,
+                    },
+                    ..show.clone()
+                },
+                EftTask {
                     object_index: 1,
                     ..show
                 },
@@ -16763,6 +16809,12 @@ mod tests {
         core.sync_deferred_frames();
         assert_eq!(first_atomic(&a), Some((5, 1, 16)));
         assert_eq!(first_atomic(&b), Some((5, 0, 16)));
+        let frame = *a.transform().borrow().matrix().floats();
+        player.update(0.25);
+        core.sync_deferred_frames();
+        assert_eq!(*a.transform().borrow().matrix().floats(), frame);
+        assert_eq!(first_atomic(&a), Some((6, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((6, 0, 16)));
     }
 
     #[test]
