@@ -855,8 +855,11 @@ nonempty affordable cart deducts the sum of the discounted row prices,
 adds the items through the standard 99-unit stack merge, and returns to the
 operating shop. A nonempty Yes records the attempted rows before checking
 funds. With insufficient funds, Yes stays in Buy without charging or
-granting items. A later nonempty retry replaces those marks. No clears only
-the draft, and empty Yes stays without replacing the marks. On return via
+granting items. The merchant's inline warning and animated page indicator
+do not block the cart controls or require acknowledgement. Selecting a row,
+changing quantity, or pressing No clears the warning. A later nonempty retry
+replaces the sold marks. No clears only the draft, and empty Yes stays without
+replacing the marks. On return via
 checkout, Exit, or the host Escape shortcut, the last marked rows become
 unavailable, even after an unaffordable attempt. Exit never charges or
 grants items. Returning to the shop does not invoke opcode 103's continuation.

@@ -1174,7 +1174,7 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
         native.recorder.mouse_pos.replace((x, y));
         native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
         native.recorder.set_mouse_down(down);
-        native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_buy(&native.ui, draft, &data, 0)
+        native.renderer.inner::<Pal3StatusRenderer>().render_hockshop_buy(&native.ui, draft, &data, 0, 0.)
     };
     assert_eq!(frame(&draft, 182., 146., true, true), None, "parent Buy is not active");
     assert_eq!(frame(&draft, 688., 90., true, true), None);
@@ -1209,11 +1209,66 @@ fn hockshop_buy_uses_captured_controls_without_passing_input_to_the_parent() {
 }
 
 #[test]
+fn hockshop_buy_warning_stays_inline_and_animates_only_while_visible() {
+    use crate::openpal3::hockshop_buy::{Action, BuyDraft, Offer};
+    use crate::openpal3::loaders::stats::test_data_with_items;
+    use super::super::hockshop_buy::NO_CASH_LABEL;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let data = test_data_with_items(&[]);
+    let mut draft = BuyDraft::new(vec![Offer { id: 1, price: 12 }]);
+    let mut state = native.state.borrow_mut();
+    let mut stock = [Some(1)];
+    let frame = |draft: &BuyDraft, dt, x, y, down, page: Option<usize>| {
+        native.recorder.calls.borrow_mut().clear();
+        native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = down;
+        native.recorder.set_mouse_down(down);
+        let action = native.renderer.inner::<Pal3StatusRenderer>()
+            .render_hockshop_buy(&native.ui, draft, &data, 0, dt);
+        let calls = native.recorder.calls.borrow();
+        assert_eq!(calls.iter().any(|call| matches!(call,
+            UiCall::TextAt { s, x, y, .. } if Some(s.as_str()) == NO_CASH_LABEL.lines().next()
+                && [*x, *y] == [489., 446.])),
+            page.is_some());
+        for i in 0..2 {
+            assert_eq!(calls.iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(&format!("ui/scene/page{i}.tga"))
+                    && [*x0, *y0, *x1, *y1] == [709., 510., 733., 542.])), page == Some(i));
+        }
+        action
+    };
+
+    draft.apply(Action::Add, &mut state, &mut stock).unwrap();
+    draft.apply(Action::Checkout, &mut state, &mut stock).unwrap();
+    assert_eq!(frame(&draft, 0.5, 720., 523., true, Some(0)), None);
+    assert_eq!(frame(&draft, 0.001, 720., 523., false, Some(1)), None);
+    assert_eq!(frame(&draft, 0., 688., 90., true, Some(1)), None);
+    let edit = frame(&draft, 0., 688., 90., false, Some(1));
+    assert_eq!(edit, Some(Action::Subtract));
+    draft.apply(edit.unwrap(), &mut state, &mut stock).unwrap();
+    assert_eq!(frame(&draft, 2., 0., 0., false, None), None);
+    draft.apply(Action::Add, &mut state, &mut stock).unwrap();
+    draft.apply(Action::Checkout, &mut state, &mut stock).unwrap();
+    let select = frame(&draft, 0., 500., 83., true, Some(1));
+    assert_eq!(select, Some(Action::Select(1)));
+    draft.apply(select.unwrap(), &mut state, &mut stock).unwrap();
+    assert_eq!(frame(&draft, 0., 0., 0., false, None), None);
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_hockshop_buy_uses_retail_child_art_and_sounds() {
     use crate::openpal3::{loaders::tli::TliDict, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let lang = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang").unwrap();
+    assert_eq!(
+        lang.lines().find(|line| line.trim_start().starts_with("Lang007")).map(str::trim),
+        Some(format!("Lang007 ${}&", super::super::hockshop_buy::NO_CASH_LABEL.replace('\n', "\\n")).as_str()),
+    );
     for cue in [crate::openpal3::hockshop_buy::TRANSITION_SOUND, "wa004"] {
         let wav = vfs.read_to_end(format!("/snd/{cue}.wav")).unwrap();
         assert_eq!(wav.get(..4), Some(b"RIFF".as_slice()), "{cue}");
@@ -1234,6 +1289,8 @@ fn shipped_pal3_hockshop_buy_uses_retail_child_art_and_sounds() {
         "ui/Assistant/Communal/Sub2.tga",
         "ui/Assistant/Communal/UnAdd.tga",
         "ui/Assistant/Communal/UnSub.tga",
+        "ui/scene/page0.tga",
+        "ui/scene/page1.tga",
     ] {
         assert!(atlas.get(name).is_some() || vfs.read_to_end(&format!("/basedata/basedata/{name}")).is_ok(), "{name}");
     }

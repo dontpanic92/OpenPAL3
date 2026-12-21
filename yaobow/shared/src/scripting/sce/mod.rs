@@ -772,7 +772,7 @@ impl SceState {
         self.hockshop_display = crate::openpal3::hockshop_buy::display_offers(stock, count, || rng.r#gen());
         true
     }
-    pub(crate) fn update_hockshop_buy(&mut self, escape: bool) -> bool {
+    pub(crate) fn update_hockshop_buy(&mut self, dt: f32, escape: bool) -> bool {
         let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
         let button_action = if escape {
             None
@@ -781,7 +781,7 @@ impl SceState {
             let money = self.global_state.persistent_state().money();
             self.ui.with_ui_host(|ui| {
                 self.status_renderer.inner::<Pal3StatusRenderer>()
-                    .render_hockshop_buy(ui, draft, &data, money)
+                    .render_hockshop_buy(ui, draft, &data, money, dt)
             }).flatten()
         };
         if let Some(action) = button_action.or(escape.then_some(BuyAction::Exit)) {

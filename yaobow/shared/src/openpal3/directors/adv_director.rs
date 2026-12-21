@@ -776,7 +776,7 @@ impl IDirectorImpl for AdventureDirector {
             use crate::openpal3::ui::{HOCKSHOP_CHAT, HOCKSHOP_EXIT, HOCKSHOP_SETTINGS_BLOCKED};
             let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
             let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape)
-                || props.sce_vm.state_mut().update_hockshop_buy(escape);
+                || props.sce_vm.state_mut().update_hockshop_buy(effective_dt, escape);
             let action = if escape || child_handled { -1 } else { props.sce_vm.state().render_hockshop() };
             match action {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),

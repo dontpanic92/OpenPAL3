@@ -234,9 +234,10 @@ impl Pal3StatusRenderer {
         draft: &BuyDraft,
         data: &StatsData,
         money: i32,
+        dt: f32,
     ) -> Option<BuyAction> {
         let c = Canvas::fitted(ui, Some(&self.atlas))?;
-        self.hockshop_buy.borrow_mut().draw(&c, &self.sprites, draft, data, money)
+        self.hockshop_buy.borrow_mut().draw(&c, &self.sprites, draft, data, money, dt)
     }
 
     pub fn create(

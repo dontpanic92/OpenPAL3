@@ -15,11 +15,15 @@ use super::{
 
 const COMMON: &str = "ui/Assistant/Communal";
 const ROWS: usize = 13;
+pub(super) const NO_CASH_LABEL: &str = "商人：\n对不起，您的钱不够，请再考虑考虑吧！";
+const WARNING_PAGE: [f64; 4] = [709., 510., 733., 542.];
 
 #[derive(Default)]
 pub(super) struct BuyWindow {
     first: usize,
     held: Option<(Action, Option<u32>)>,
+    warning_page: usize,
+    warning_elapsed: f32,
     art: HashMap<String, Option<ComRc<ISprite>>>,
 }
 
@@ -27,6 +31,8 @@ impl BuyWindow {
     pub fn reset(&mut self) {
         self.first = 0;
         self.held = None;
+        self.warning_page = 0;
+        self.warning_elapsed = 0.;
     }
 
     pub fn draw(
@@ -36,6 +42,7 @@ impl BuyWindow {
         draft: &BuyDraft,
         data: &StatsData,
         money: i32,
+        dt: f32,
     ) -> Option<Action> {
         let press = c.ui.mouse_clicked(0);
         let down = c.ui.mouse_down(0);
@@ -133,7 +140,18 @@ impl BuyWindow {
             .map_or_else(|| "-".into(), |total| total.to_string());
         c.small_text(638., 392., &format!("合计：{total}"));
         if draft.insufficient_funds {
-            c.menu_text(480., 431., "金钱不足", false);
+            for (row, line) in wrap_description(NO_CASH_LABEL, 32).iter().enumerate() {
+                c.small_text(489., 446. + row as f64 * 20., line);
+            }
+            self.warning_elapsed += dt;
+            // Retail advances at most one frame per update and discards the excess.
+            if self.warning_elapsed > 0.5 {
+                self.warning_elapsed = 0.;
+                self.warning_page ^= 1;
+            }
+            if !art(&format!("ui/scene/page{}.tga", self.warning_page), WARNING_PAGE) {
+                c.small_text(WARNING_PAGE[0], WARNING_PAGE[1], "▼");
+            }
         }
 
         let held = &mut self.held;
