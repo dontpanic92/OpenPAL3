@@ -3564,6 +3564,25 @@ impl ScnScene {
         size: [f32; 2],
         mouse: [f32; 2],
     ) -> bool {
+        self.begin_jump(player, Some((size, mouse)), None)
+    }
+
+    pub(crate) fn begin_keyboard_jump(&self, player: ComRc<IEntity>) -> bool {
+        let facing = RoleController::get_role_controller(player.clone())
+            .map(|controller| controller.inner::<RoleController>().horizontal_facing());
+        let Some(facing) = facing.filter(|facing| facing.x.hypot(facing.z) > 0.01) else {
+            return false;
+        };
+        let start = player.transform().borrow().position();
+        self.begin_jump(player, None, Some(Vec3::add(&start, &Vec3::scalar_mul(168., &facing))))
+    }
+
+    fn begin_jump(
+        &self,
+        player: ComRc<IEntity>,
+        mouse: Option<([f32; 2], [f32; 2])>,
+        keyboard_target: Option<Vec3>,
+    ) -> bool {
         if self.mechanism_input_locked() || self.treasure_mouse_active() || self.scene_type() != 2 {
             return false;
         }
@@ -3592,22 +3611,23 @@ impl ScnScene {
         {
             return false;
         }
-        let camera = self.scene.camera();
-        let Some((picked_layer, picked)) =
-            PickRay::from_screen(&camera, size, mouse).and_then(|ray| {
+        let picked = if let Some((size, mouse)) = mouse {
+            let camera = self.scene.camera();
+            let Some((picked_layer, picked)) = PickRay::from_screen(&camera, size, mouse).and_then(|ray| {
                 pick_world(
                     &ray,
                     &self.nav.nav_file.unknown2,
                     camera.far_clip(),
                     start.y,
                 )
-            })
-        else {
+            }) else { return false; };
+            if picked_layer != layer { return false; }
+            picked
+        } else if let Some(target) = keyboard_target {
+            target
+        } else {
             return false;
         };
-        if picked_layer != layer {
-            return false;
-        }
         let mut target = capped_target(start, picked);
         let Some(target_cell) = self.nav.role_cell(layer, &target) else {
             return false;

@@ -9096,6 +9096,7 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
         );
         assert_eq!(controller.active_animation_name(), clip);
         assert!(!scene.begin_mouse_jump(player.clone(), size, mouse));
+        assert!(!scene.begin_keyboard_jump(player.clone()));
         let mut peak = start.y;
         for _ in 0..180 {
             scene.update_mechanisms(1. / 60.);
@@ -9114,6 +9115,80 @@ fn shipped_adventure_jump_crosses_an_authored_gap_and_releases_control() {
             "{map}/{block}: {end:?}, wanted {target:?}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+        crate::GameType::PAL3,
+    ));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = scene.inner::<ScnScene>();
+    let position = Vec3::new(497.05197, 121.000046, -934.40186);
+    let origin = scene.nav_origin(0).unwrap();
+    let cell = (((position.x - origin.x) / 12.) as i32, ((position.z - origin.z) / 12.) as i32);
+    let nav = scene.script_mutable_navigation().unwrap();
+    let kind = |cell| nav.grid(0).and_then(|grid| grid.object_at(cell))
+        .and_then(|slot| nav.object(usize::from(slot))).map(|object| object.predicate.kind);
+    let scn = crate::openpal3::loaders::scn_loader::scn_load_from_file(
+        assets.vfs(), "/scene/m01/1.scn", crate::GameType::PAL3);
+    let mut nearby = scn.nodes.iter().filter_map(|node| {
+        let distance = (node.position.x - position.x).hypot(node.position.z - position.z);
+        (distance < 250.).then_some((distance, node.index, node.node_type, node.name.clone(), node.sce_proc_id))
+    }).collect::<Vec<_>>();
+    nearby.sort_by(|a,b| a.0.total_cmp(&b.0));
+    let mut zones = Vec::new();
+    for x in 0..320 { for z in 0..320 {
+        if kind((x,z)) == Some(44) {
+            if let Some(point) = scene.nav().role_grid_position(0,(x,z)) {
+                zones.push(((point.x-position.x).hypot(point.z-position.z),(x,z)));
+            }
+        }
+    } }
+    zones.sort_by(|a,b| a.0.total_cmp(&b.0));
+    assert_eq!(cell, (194, 68));
+    assert!(nearby.iter().any(|(distance, index, kind, _, _)| *distance < 100. && *index == 10 && *kind == 29));
+    assert!(zones.first().is_some_and(|(distance, _)| (550. ..560.).contains(distance)));
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_keyboard_jump_uses_role_facing_and_releases_control() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let assets = Rc::new(AssetManager::new_for_game(Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+        crate::GameType::PAL3));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = scene.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    let mut start = scene.nav().role_grid_position(0, (241, 160)).unwrap();
+    start.y += 1.;
+    let target = scene.nav().role_grid_position(0, (239, 170)).unwrap();
+    player.transform().borrow_mut().set_position(&start).look_at(&Vec3::new(target.x, start.y, target.z));
+    controller.sync_external_position(start);
+    assert!(scene.begin_keyboard_jump(player.clone()));
+    for _ in 0..180 {
+        scene.update_mechanisms(1. / 60.);
+        player.update(1. / 60.);
+        if !scene.traversal_in_progress() { break; }
+    }
+    assert!(!scene.mechanism_input_locked());
+    let end = player.transform().borrow().position();
+    assert!((end.x - start.x).hypot(end.z - start.z) > 60.);
 }
 
 #[test]

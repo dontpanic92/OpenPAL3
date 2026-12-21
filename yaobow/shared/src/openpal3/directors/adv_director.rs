@@ -104,6 +104,10 @@ fn pal3_keyboard_motion(
     )
 }
 
+fn adventure_jump_input(ui_clicked: bool, physical_pressed: bool, ui_captured: bool) -> bool {
+    !ui_captured && (ui_clicked || physical_pressed)
+}
+
 fn apply_pickup_rewards(
     persistent: &mut PersistentState,
     data: &StatsData,
@@ -142,6 +146,14 @@ fn apply_pickup_rewards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adventure_mouse_jump_accepts_physical_or_imgui_press_but_not_ui_capture() {
+        assert!(adventure_jump_input(true, false, false));
+        assert!(adventure_jump_input(false, true, false));
+        assert!(!adventure_jump_input(true, true, true));
+        assert!(!adventure_jump_input(false, false, false));
+    }
 
     #[test]
     fn pal3_arrows_walk_then_run_and_keep_running_through_a_fresh_turn() {
@@ -2209,8 +2221,15 @@ impl AdventureDirectorProps {
                 && let Some((entity, _)) = &player
             {
                 let ui = self.ui.ui();
-                if !ui.io().want_capture_mouse && ui.is_mouse_clicked(imgui::MouseButton::Right) {
+                let input = self.input_engine.borrow();
+                if adventure_jump_input(
+                    ui.is_mouse_clicked(imgui::MouseButton::Right),
+                    input.get_mouse_button_state(radiance::input::MouseButton::Right).pressed(),
+                    ui.io().want_capture_mouse,
+                ) {
                     scene.begin_mouse_jump(entity.clone(), ui.io().display_size, ui.io().mouse_pos);
+                } else if input.get_key_state(Key::Space).pressed() {
+                    scene.begin_keyboard_jump(entity.clone());
                 }
             }
             if !adv_enabled || scene.mechanism_input_locked() {

@@ -1172,7 +1172,11 @@ poison notice on that route.
 ### PAL3 / PAL3A adventure jump reference
 
 Right-click a landing point from an authored jump zone to jump in PAL3 or
-PAL3A. Yaobow implements the normal same-layer field route, not the originals'
+PAL3A. Yaobow also accepts a fresh **Space** press in an authored zone as a
+keyboard convenience: it jumps in the controlled character's facing direction
+up to the native 168-unit cap. `F` remains world interaction, not jump. Physical
+right-click and ImGui clicks are both admitted when UI capture is inactive.
+Yaobow implements the normal same-layer field route, not the originals'
 separate runtime override. The jump owns movement until landing recovery;
 agent saves return 409 during traversal.
 
@@ -1186,7 +1190,9 @@ agent saves return 409 during traversal.
   readers and no direct writer; PAL3A's only direct writes are a subgame
   clear (`0x515f70`) and two restores (`0x5160e9`, `0x516219`). With no
   verified gameplay path that sets the flag, Yaobow leaves it unwired.
-  PAL3 M01/1 and PAL3A M16/3 both contain authored kind-44 zones.
+  PAL3 M01/1 and PAL3A M16/3 both contain authored kind-44 zones. The PAL3
+  slot-5 save position `(497.05197,121.000046,-934.40186)` is in M01/1 but
+  about 553 units from the nearest authored kind-44 cell `(213,110)`.
 - **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
   **3D displacement** to 168 units before sampling the landing surface.
   Picking uphill or downhill therefore shortens horizontal reach even when
