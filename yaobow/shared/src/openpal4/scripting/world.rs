@@ -240,7 +240,13 @@ pub(super) fn game_object_set_research(
     _: &str,
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
-    as_params!(vm,_file_str:i32,_research :i32);
+    as_params!(vm, file_str: i32, research: i32);
+    if let Some(name) = get_str(vm, file_str as usize) {
+        vm.vm_context
+            .scene
+            .borrow()
+            .set_object_research_enabled(&name, research as u8 != 0);
+    }
     Pal4FunctionState::Completed
 }
 

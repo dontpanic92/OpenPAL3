@@ -3927,6 +3927,20 @@ Live F input selected `func7005` in the M10 overlap and still started
 Q01's `func1013` at its authored endpoint `(756, -378, 951)`, outside
 the second ladder's 60-unit anchor radius.
 
+Ordinary scripted examine eligibility is separate from object activation.
+The native reader at `0x00599847` loads the third post-callback GOB flag
+into `+0x18c`; `giGameObjectSetResearch` (`0x005d4870`) replaces it with the
+low byte of its Boolean argument after name lookup. The ordinary scan
+checks activation before calling the object's eligibility predicate
+(`0x005a66ce`–`0x005a66e4`); the base predicate (`0x00599a50`) also
+requires a nonzero remaining count. An isolated instruction replay with
+lookup supplied confirmed enable, disable, lookup miss, and independence
+from activation and count. Four direct calls in the 37 loose scene modules
+enable `Q01/N01`'s `MO002` and `MO003` (both `func2002`) and
+`Q03/Q03S`'s `MO005` (`func2003`). All three ship with research disabled.
+Yaobow applies the authored and mutable flag to scripted examine selection
+for generic GOBs, without changing specialized controller or legacy ladder gates.
+
 Physical NPC talk has its own probe before the GOB search. The keyboard
 dispatcher (`0x004251b3`–`0x00425229`) tries the nearest eligible NPC before
 the GOB paths (`0x004252e9` onward). The NPC record reader (`0x00523073`–
@@ -6688,7 +6702,14 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   playback before opening the requested file (`0x005e3952`–`0x005e3961`),
   without seeking or applying a new pose. An open failure returns `0`
   and leaves the previous named records available; an open success
-  clears and replaces the catalog (`0x00524faf`–`0x00524fc3`). A mechanism
+  clears and replaces the catalog (`0x00524faf`–`0x00524fc3`).
+  A valid zero-record header clears the catalog and returns `1`
+  (`0x00524fd9`–`0x00524fe6`, `0x00525126`), as in Yaobow. A
+  truncated stream is not the same as an open miss: an isolated loader replay
+  with supplied I/O showed that even a zero-byte count read clears the catalog
+  and returns `1`. Yaobow rejects that decode failure and retains the old
+  catalog. No shipped camera route requiring that behavior was established.
+  A mechanism
   waiting on camera playback observes the cleared queue and proceeds
   through the normal task-11 completion path (`0x0059337e`–`0x005933d0`);
   preparing a camera does not cancel its enclosing mechanism group.

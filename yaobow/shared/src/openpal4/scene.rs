@@ -3367,7 +3367,10 @@ impl Pal4Scene {
                 } else if reward_available {
                     SceneInteraction::Reward(entity)
                 } else {
-                    if !component.active.get() {
+                    if !component.active.get()
+                        || (component.object_type() == GobObjectType::GENERIC
+                            && !component.research_enabled.get())
+                    {
                         continue;
                     }
                     let research = component.research_function();
@@ -3471,6 +3474,15 @@ impl Pal4Scene {
         self.get_object(name)
             .and_then(|entity| object_component(&entity))
             .is_some_and(|component| component.inner::<Pal4ObjectComponent>().active.get())
+    }
+
+    pub(crate) fn set_object_research_enabled(&self, name: &str, enabled: bool) {
+        if let Some(component) = self.get_object(name).and_then(|entity| object_component(&entity)) {
+            component
+                .inner::<Pal4ObjectComponent>()
+                .research_enabled
+                .set(enabled);
+        }
     }
 
     pub(crate) fn enable_object(&self, name: &str, enable: bool) -> Option<ComRc<IEntity>> {
@@ -5026,6 +5038,7 @@ mod tests {
             let mut entry = test_gob_entry();
             entry.name = name.into();
             entry.research_function = callback.into();
+            entry.flags[2] = 1;
             entry.trigger_distance = 60.;
             if height_limited {
                 entry
@@ -5050,6 +5063,10 @@ mod tests {
         };
         assert_eq!(examine(45., 0.).as_deref(), Some("second"));
         assert_eq!(examine(40., 0.).as_deref(), Some("first"));
+        scene.set_object_research_enabled("first", false);
+        assert_eq!(examine(40., 0.).as_deref(), Some("second"));
+        assert!(first.enabled() && first.visible());
+        scene.set_object_research_enabled("first", true);
         assert_eq!(examine(45., 30.).as_deref(), Some("first"));
         assert_eq!(examine(-60., 0.).as_deref(), Some("first"));
         assert_eq!(examine(-61., 0.), None);
@@ -5062,6 +5079,95 @@ mod tests {
             .is_none());
         first.set_enabled(false);
         assert_eq!(examine(35., 0.).as_deref(), Some("second"));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
+    fn original_scripted_examine_toggles_q01_and_q03_objects() {
+        use super::super::{platforms::tests::UnrenderedFactory, scripting, vm_context::Pal4VmContext};
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let mut platform = Platform::new();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let input = CoreInputEngine::new(&mut platform);
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
+        let vfs = loader.vfs_rc();
+        let scene = Rc::new(RefCell::new(Pal4Scene::new_empty()));
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            scene.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let bindings = scripting::create_context();
+        let toggle = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giGameObjectSetResearch")
+            .unwrap();
+
+        for (area, block, name, expected) in [
+            ("Q01", "N01", "MO002", "func2002"),
+            ("Q01", "N01", "MO003", "func2002"),
+            ("Q03", "Q03S", "MO005", "func2003"),
+        ] {
+            let path = format!("/gamedata/scenedata/{area}/{block}/GameObjs.gob");
+            let gob =
+                GobFile::read(&mut std::io::Cursor::new(vfs.read_to_end(&path).unwrap())).unwrap();
+            let (index, entry) = gob
+                .entries
+                .into_iter()
+                .enumerate()
+                .find(|(_, e)| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let kind = gob.header.object_types[index];
+            assert_eq!(kind, GobObjectType::GENERIC);
+            *scene.borrow_mut() = Pal4Scene::new_empty();
+            let entity = CoreEntity::create(name.into(), true);
+            let origin = Vec3::from(entry.position);
+            entity.transform().borrow_mut().set_position(&origin);
+            entity.update_world_transform(&Transform::new());
+            add_test_gob(
+                &scene.borrow(),
+                entity.clone(),
+                entry,
+                kind,
+                *entity.world_transform().matrix(),
+            );
+            let examine = || scene.borrow().interaction_at(origin, 30.);
+            assert!(
+                examine().is_none(),
+                "{name} was enabled before the script toggle"
+            );
+            for value in [1i32, 0x100, 1] {
+                let arg = vm.push_object(name.to_owned()) as u32;
+                vm.stack_push(value);
+                vm.stack_push(arg);
+                (toggle.func)(&toggle.name, &mut vm);
+                if value as u8 != 0 {
+                    assert!(matches!(examine(), Some(SceneInteraction::Script(f)) if f == expected));
+                } else {
+                    assert!(examine().is_none());
+                }
+                assert!(scene.borrow().object_active(name));
+                assert!(entity.enabled() && entity.visible());
+            }
+        }
     }
 
     #[test]
@@ -5081,6 +5187,7 @@ mod tests {
         let gob = CoreEntity::create("examine".into(), true);
         let mut entry = test_gob_entry();
         entry.research_function = "examine".into();
+        entry.flags[2] = 1;
         entry.trigger_distance = 60.;
         let snap = *gob.world_transform().matrix();
         add_test_gob(&scene, gob, entry, GobObjectType::GENERIC, snap);
