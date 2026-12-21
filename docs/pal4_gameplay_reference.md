@@ -6226,9 +6226,11 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   pose to the renderer. `0x005e93b0` rebuilds the eye using the live Euler
   angles and current radius (`+0x3c`–`+0x48`), not the saved preset.
   OpenPAL4 translates the live view when its target is known; otherwise
-  it retains the gameplay-orbit fallback. The recenter changes neither
-  the camera basis nor the camera task queue. A pending
-  shot still starts, and an active shot resumes on its existing clock;
+  it retains the gameplay-orbit fallback. A native seek with current radius
+  19 and desired radius 538 preserved both radii and the cached world-space
+  hit. The live-view recenter therefore leaves obstruction recovery intact
+  for the next update and preserves the basis and camera task queue.
+  A pending shot still starts, and an active shot resumes on its existing clock;
   neither case releases an outstanding camera wait.
 - **`giCameraPrepare(string)` (`0x005e3950`):** clears active and queued
   playback before opening the requested file (`0x005e3952`–`0x005e3961`),

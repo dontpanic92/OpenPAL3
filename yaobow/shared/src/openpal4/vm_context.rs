@@ -1172,7 +1172,6 @@ impl Pal4VmContext {
             if camera_forward_faces_target(transform, previous) {
                 let offset = Vec3::sub(&transform.position(), &previous);
                 transform.set_position(&Vec3::add(&target, &offset));
-                self.session.borrow().reset_camera_obstruction();
                 self.persistent_state_mut().set_camera_target(Some(target));
                 return;
             }
@@ -4517,7 +4516,12 @@ mod tests {
                 let elapsed = vm.vm_context.camera_run.as_ref().unwrap().elapsed;
                 let before = vm.vm_context.camera_transform().unwrap();
                 let leader = vm.vm_context.leader_pos();
+                let revision = vm.vm_context.session.borrow().camera_pose_revision();
                 (seek.func)("giCameraSeekToPlayer", &mut vm);
+                assert_eq!(
+                    vm.vm_context.session.borrow().camera_pose_revision(),
+                    revision
+                );
                 let after = vm.vm_context.camera_transform().unwrap();
                 let expected_eye = Vec3::add(&leader, &Vec3::sub(&before.position(), &target));
                 assert!(Vec3::sub(&after.position(), &expected_eye).norm() < 0.001);
