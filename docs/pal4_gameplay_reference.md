@@ -5659,9 +5659,7 @@ position and duration (`0x00595437`–`0x00595471`). Task 19's return constructo
 copies the sampled duration (`0x0059869e`–`0x005986aa`). For the nested task-17 links
 with a predecessor, the rollback routine recurses into that predecessor
 when the owner and return group exist (`0x00598b2a`–`0x00598b58`); it
-does not issue a second touch on that branch. These routines do not
-establish the per-frame interaction between the primary and secondary task
-scans, moving particles and damage contact in the authored scene.
+does not issue a second touch on that branch.
 
 OpenPAL4 retains the original task-0 `H_187`/`-1` metadata and uses the field
 EFT player for a separate looping root per authored leg and per return leg.
@@ -5673,13 +5671,43 @@ original `lava03` fixture drives the movement/cleanup hooks directly and
 verifies both overlapping roots, distinct return handles, frozen drain
 frames, and retirement of the original EFT's render objects.
 
-The mixed M14 programs still use the legacy linear scheduler internally;
-this does not verify when their group cleanup should occur in a live
-scene. Direct startup and linked target admission remain fail-closed for
-`antoLava`, `autoLava` and their unfinished movement programs, even when
-all dependencies are present. Before enabling them, verify the retail
-mixed outbound/rollback scans and damage timing against the moving poses.
-Static obstacle contact and the separate `H_187` wall host are unchanged.
+The isolated M14 runner now follows the mixed-group scan at `0x005ec0b0`:
+startup and update are separate scans, the last finish is recognized on a
+later scan, mode 1 requires strictly positive time since the predecessor
+finished, task-19 wait expiry is strict, and task-0 movement completion is
+inclusive. M14/1 `lava01` authors its final task 6 in mode 2, so the barrier
+can start on the same scan that the final wait finishes. For `lava03`,
+rollback runs the copied second wait, inverse descent, inverse rise, copied
+first wait, reset, then generated cleanup. At cleanup startup, the obstacle
+virtual `+0x44` rebuilds the primary group and samples fresh waits
+(`0x005970a0` → `0x005a1580` → `0x0059f2e0`; task 19 at `0x005a0902`).
+The machine resumes the new primary on the update after it recognizes and
+disposes the finished return group (`0x0059f039`–`0x0059f105`). The nested
+`lava04` has no rollback and instead settles after its outbound group.
+
+The retail obstacle contact callback runs after the machine has updated
+the owner's pose (`0x005a3fd0`–`0x005a407c`). The horizontal radius is
+inclusive; the vertical separation must be strictly below the leader's
+clump diameter. An isolated execution of the retail callback with a
+controlled pose publisher confirmed post-move entry, rejection at exact
+vertical equality, and effect dispatch only with positive thrust and no
+latch (`0x005a4105`–`0x005a412e`). The moving M14 lava entries author zero
+suction and thrust, so their `effType=1` does not dispatch damage through
+this callback. The decoded M14/1 and M14/3 EVFs bind only `func2002`,
+`func1001`, `func1003`, and `func1005` as script triggers, not a moving-lava
+contact handler. The module's `danger` routine is separately reached by the
+airborne-fall branch described above. This does not rule out other field
+damage paths.
+
+The original `lava03` scan fixture checks both movement legs in each
+direction, one outbound `lava04` touch, child and parent group disposal,
+cleanup-time reseeding, and contact at the published pose. Both controllers
+and their movement targets still fail closed: the isolated fixtures do not
+verify native live-scene order across all linked GOBs, the leader, and effect
+updates. Admission still needs a matched retail scene trace spanning
+controller touch, nested target updates, movement and contact through a
+complete outbound/return cycle. Static obstacle contact and the separate
+`H_187` wall host are unchanged.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and

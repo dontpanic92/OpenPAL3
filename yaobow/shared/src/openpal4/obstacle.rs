@@ -147,6 +147,45 @@ enum CompoundGroup {
 }
 
 #[derive(Clone, Copy)]
+enum LavaStep {
+    Outbound(usize),
+    Return(usize),
+    Cleanup,
+}
+
+struct LavaScan {
+    group: CompoundGroup,
+    rollback_group_relative: bool,
+    tasks: Vec<(LavaStep, MotionTaskClock)>,
+}
+
+impl LavaScan {
+    fn new(task_count: usize, rollback_group_relative: bool) -> Self {
+        Self {
+            group: CompoundGroup::Outbound,
+            rollback_group_relative,
+            tasks: (0..task_count)
+                .map(|index| (LavaStep::Outbound(index), MotionTaskClock::new()))
+                .collect(),
+        }
+    }
+
+    fn start_return(&mut self, tasks: &[ObstacleTask]) {
+        self.tasks.clear();
+        self.tasks
+            .extend(tasks.iter().enumerate().rev().filter_map(|(index, task)| {
+                (!matches!(
+                    task,
+                    ObstacleTask::TouchOther { .. } | ObstacleTask::Rollback
+                ))
+                .then(|| (LavaStep::Return(index), MotionTaskClock::new()))
+            }));
+        self.tasks.push((LavaStep::Cleanup, MotionTaskClock::new()));
+        self.group = CompoundGroup::Return;
+    }
+}
+
+#[derive(Clone, Copy)]
 enum ProjectileScan {
     Waiting,
     Running,
@@ -350,6 +389,7 @@ pub(crate) struct ObjectObstacle {
     lava_move_effects: LavaMoveEffects,
     projectile_scan: Option<ProjectileScan>,
     compound_scan: Option<CompoundScan>,
+    lava_scan: Option<LavaScan>,
     thrust_latched: bool,
     active_thrust: f32,
     thrust_basis: Vec3,
@@ -403,6 +443,8 @@ impl ObjectObstacle {
 
         let mut tasks = Vec::new();
         let mut zero_delay_mode_one = true;
+        let mut lava_timing_supported = true;
+        let mut lava_rollback_group_relative = false;
         let mut task_program_supported = true;
         for property in &entry.parameters {
             let GobProperty::GobPropertyObjectArray(array) = property else {
@@ -426,11 +468,17 @@ impl ObjectObstacle {
                         .and_then(GobProperty::value_i32)
                         .unwrap_or(default)
                 };
-                zero_delay_mode_one &= ti(Task::WAIT_MODE, 0) == 1
-                    && task
-                        .get_property(Task::WAIT_TIME)
-                        .and_then(GobProperty::value_f32)
-                        == Some(0.0);
+                let wait_mode = ti(Task::WAIT_MODE, 0);
+                let zero_delay = task
+                    .get_property(Task::WAIT_TIME)
+                    .and_then(GobProperty::value_f32)
+                    == Some(0.0);
+                zero_delay_mode_one &= wait_mode == 1 && zero_delay;
+                let lava_mode_two = opcode == 6 && wait_mode == 2;
+                lava_rollback_group_relative |= lava_mode_two;
+                lava_timing_supported &= zero_delay
+                    && (wait_mode == 1 || lava_mode_two)
+                    && (opcode != 17 || ti(Task::TOUCH_OTHER_WAIT, -1) == 0);
                 match opcode {
                     16 => tasks.push(ObstacleTask::StartPose {
                         pos: Vec3::new(
@@ -450,15 +498,13 @@ impl ObjectObstacle {
                         tasks.push(ObstacleTask::Wait { min_sec, max_sec });
                     }
                     0 => {
-                        // The lava effect is implemented separately; mixed task-group scheduling
-                        // and the contact window still gate the whole program.
-                        task_program_supported &=
-                            [Task::MOVE_EFFECT_NAME, Task::MOVE_SOUND_NAME]
-                                .into_iter()
-                                .all(|name| {
-                                    task.get_property(name)
-                                        .is_none_or(|property| property.value_string() == Some(""))
-                                });
+                        // The isolated lava runner does not admit these programs into the scene.
+                        task_program_supported &= [Task::MOVE_EFFECT_NAME, Task::MOVE_SOUND_NAME]
+                            .into_iter()
+                            .all(|name| {
+                                task.get_property(name)
+                                    .is_none_or(|property| property.value_string() == Some(""))
+                            });
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
                         tasks.push(ObstacleTask::Move {
                             lava_effect: task
@@ -541,6 +587,31 @@ impl ObjectObstacle {
                 ]
             ))
         .then(CompoundScan::new);
+        use ObstacleTask::{Move, Rollback, StartPose, TouchOther, Wait};
+        let is_lava_move = |task: &ObstacleTask| matches!(task, Move { lava_effect: true, duration, .. } if *duration > 0.0);
+        let lava_shape = match tasks.as_slice() {
+            [StartPose { .. }, rise, fall]
+            | [
+                StartPose { .. },
+                Wait { .. },
+                rise,
+                fall,
+                Wait { .. },
+                Rollback,
+            ]
+            | [
+                StartPose { .. },
+                Wait { .. },
+                rise,
+                TouchOther { .. },
+                fall,
+                Wait { .. },
+                Rollback,
+            ] => is_lava_move(rise) && is_lava_move(fall),
+            _ => false,
+        };
+        let lava_scan = (lava_timing_supported && lava_shape)
+            .then(|| LavaScan::new(tasks.len(), lava_rollback_group_relative));
 
         Some(RefCell::new(Self {
             self_visible,
@@ -587,6 +658,7 @@ impl ObjectObstacle {
             lava_move_effects: LavaMoveEffects::default(),
             projectile_scan,
             compound_scan,
+            lava_scan,
             thrust_latched: false,
             active_thrust: 0.0,
             thrust_basis: Vec3::new(0.0, 0.0, 0.0),
@@ -607,24 +679,20 @@ impl ObjectObstacle {
     }
 
     pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
-        if !self.task_program_supported
-            || self.running
-            || self.research_remaining == 0
-            || self.tasks.is_empty()
-        {
+        if !self.task_program_supported {
+            return false;
+        }
+        self.start_program(entity, random)
+    }
+
+    fn start_program(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
+        if self.running || self.research_remaining == 0 || self.tasks.is_empty() {
             return false;
         }
         if self.research_remaining > 0 {
             self.research_remaining -= 1;
         }
-        self.sampled_waits.clear();
-        self.sampled_waits
-            .extend(self.tasks.iter().map(|task| match task {
-                ObstacleTask::Wait { min_sec, max_sec } => {
-                    random.tick_seeded_range(*min_sec, *max_sec)
-                }
-                _ => 0.0,
-            }));
+        self.sample_program_waits(random);
         self.start_pending = false;
         self.running = true;
         self.rolling_back = false;
@@ -634,10 +702,23 @@ impl ObjectObstacle {
             *scan = ProjectileScan::Waiting;
         } else if let Some(scan) = &mut self.compound_scan {
             *scan = CompoundScan::new();
+        } else if let Some(scan) = &mut self.lava_scan {
+            *scan = LavaScan::new(self.tasks.len(), scan.rollback_group_relative);
         } else {
             self.begin_current_task(entity);
         }
         true
+    }
+
+    fn sample_program_waits(&mut self, random: &Pal4CrtRandom) {
+        self.sampled_waits.clear();
+        self.sampled_waits
+            .extend(self.tasks.iter().map(|task| match task {
+                ObstacleTask::Wait { min_sec, max_sec } => {
+                    random.tick_seeded_range(*min_sec, *max_sec)
+                }
+                _ => 0.0,
+            }));
     }
 
     pub(crate) fn cancel(&mut self, entity: &ComRc<IEntity>) {
@@ -827,6 +908,17 @@ impl ObjectObstacle {
             return linked_touches;
         }
 
+        if let Some(mut scan) = self.lava_scan.take() {
+            if matches!(scan.group, CompoundGroup::Settled) {
+                self.lava_scan = Some(scan);
+                self.settle_scanned_group(entity, random);
+            } else {
+                self.advance_lava(&mut scan, entity, delta_sec, random, &mut linked_touches);
+                self.lava_scan = Some(scan);
+            }
+            return linked_touches;
+        }
+
         match self.projectile_scan {
             Some(ProjectileScan::Waiting) => {
                 self.projectile_scan = Some(ProjectileScan::Running);
@@ -938,7 +1030,135 @@ impl ObjectObstacle {
         delta.is_finite()
             && (delta > 0.0
                 || (delta == 0.0
-                    && (self.projectile_scan.is_some() || self.compound_scan.is_some())))
+                    && (self.projectile_scan.is_some()
+                        || self.compound_scan.is_some()
+                        || self.lava_scan.is_some())))
+    }
+
+    fn advance_lava(
+        &mut self,
+        scan: &mut LavaScan,
+        entity: &ComRc<IEntity>,
+        delta: f32,
+        random: &Pal4CrtRandom,
+        linked_touches: &mut Vec<String>,
+    ) {
+        if scan
+            .tasks
+            .iter()
+            .all(|(_, clock)| clock.phase == TaskPhase::Finished)
+        {
+            self.lava_move_effects.release_group(entity);
+            match scan.group {
+                CompoundGroup::Outbound
+                    if matches!(self.tasks.last(), Some(ObstacleTask::Rollback)) =>
+                {
+                    scan.start_return(&self.tasks);
+                }
+                CompoundGroup::Return => {
+                    // Cleanup has re-armed the primary group. It doesn't scan until next update.
+                    *scan = LavaScan::new(self.tasks.len(), scan.rollback_group_relative);
+                }
+                _ => scan.group = CompoundGroup::Settled,
+            }
+            return;
+        }
+
+        for index in 0..scan.tasks.len() {
+            let predecessor = index.checked_sub(1).map(|p| scan.tasks[p].1);
+            let (step, clock) = &mut scan.tasks[index];
+            if clock.phase == TaskPhase::Finished {
+                continue;
+            }
+            let step = *step;
+            clock.clock += delta;
+            if clock.phase == TaskPhase::Waiting {
+                let rollback = matches!(step, LavaStep::Outbound(task) if matches!(self.tasks[task], ObstacleTask::Rollback));
+                let ready = if rollback && scan.rollback_group_relative {
+                    // This is the last authored task; a finished predecessor implies all
+                    // earlier tasks finished, satisfying the separate task-6 readiness check.
+                    predecessor.is_some_and(|p| p.phase == TaskPhase::Finished)
+                } else {
+                    clock.ready_mode_one(predecessor, 0.0)
+                };
+                if ready {
+                    self.start_lava_step(step, entity, random);
+                    clock.phase = TaskPhase::Running;
+                }
+                continue;
+            }
+
+            if self.update_lava_step(step, clock, entity, delta, linked_touches) {
+                clock.phase = TaskPhase::Finished;
+                clock.finished_at = clock.clock;
+            }
+        }
+    }
+
+    fn start_lava_step(&mut self, step: LavaStep, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
+        match step {
+            LavaStep::Outbound(task) if !matches!(self.tasks[task], ObstacleTask::Rollback) => {
+                self.task_index = task;
+                self.begin_current_task(entity);
+            }
+            LavaStep::Return(task) => match self.tasks[task] {
+                ObstacleTask::StartPose { pos, rot_deg } => apply_pose(entity, pos, rot_deg),
+                ObstacleTask::Move {
+                    lava_effect: true, ..
+                } => {
+                    self.task_start_pos = entity.transform().borrow().position();
+                    self.lava_move_effects.attach(task, entity);
+                }
+                _ => {}
+            },
+            LavaStep::Cleanup => {
+                // The obstacle's +0x44 rebuild (0x0059f2e0) samples the new
+                // primary waits here, after the return has used the copied samples.
+                self.sample_program_waits(random);
+                self.saved_starts.clear();
+            }
+            LavaStep::Outbound(_) => {}
+        }
+    }
+
+    fn update_lava_step(
+        &self,
+        step: LavaStep,
+        clock: &mut MotionTaskClock,
+        entity: &ComRc<IEntity>,
+        delta: f32,
+        linked_touches: &mut Vec<String>,
+    ) -> bool {
+        let (index, returning) = match step {
+            LavaStep::Outbound(index) => (index, false),
+            LavaStep::Return(index) => (index, true),
+            LavaStep::Cleanup => return true,
+        };
+        match &self.tasks[index] {
+            ObstacleTask::Wait { .. } => {
+                let elapsed = f64::from(clock.elapsed) + f64::from(delta);
+                clock.elapsed = elapsed as f32;
+                elapsed > f64::from(self.sampled_waits[index])
+            }
+            ObstacleTask::Move {
+                duration, target, ..
+            } => {
+                let finished = advance_move_and_spin_clock(&mut clock.elapsed, *duration, delta);
+                let target = if returning {
+                    &self.saved_starts[index]
+                } else {
+                    target
+                };
+                let pos = Vec3::lerp(&self.task_start_pos, target, clock.elapsed / duration);
+                entity.transform().borrow_mut().set_position(&pos);
+                finished
+            }
+            ObstacleTask::TouchOther { target } => {
+                linked_touches.push(target.clone());
+                true
+            }
+            _ => true,
+        }
     }
 
     fn advance_compound(
@@ -2310,6 +2530,213 @@ mod tests {
         }
         assert_eq!(effects.active_count(), 0);
         assert!(scene.root_entities().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_lava03_scans_both_groups_and_contacts_only_at_the_published_pose() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let read = |block| {
+            GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/M14/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap()
+        };
+        let gob = read(3);
+        let entry = |name| {
+            gob.entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap()
+        };
+        let obstacle = |entry| {
+            ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner()
+        };
+        let mut lava = obstacle(entry("lava03"));
+        let mut child = obstacle(entry("lava04"));
+        let mut contact_control = obstacle(entry("lava03"));
+        // The native contact callback has no damage branch for the original zero thrust.
+        // Positive thrust on a separate copy makes range entry visible without changing the map.
+        contact_control.thrust = 0.5;
+        let parent_entity = CoreEntity::create("lava03".into(), true);
+        let child_entity = CoreEntity::create("lava04".into(), true);
+        let ObstacleTask::StartPose { pos: low, .. } = lava.tasks[0] else {
+            panic!("reset pose")
+        };
+        let ObstacleTask::Move { target: high, .. } = lava.tasks[2] else {
+            panic!("rise pose")
+        };
+        let ObstacleTask::Move { target: bottom, .. } = lava.tasks[4] else {
+            panic!("fall pose")
+        };
+        assert_eq!((low.x, low.z), (high.x, high.z));
+        let player = high;
+        let edge = Vec3::new(player.x + 60., player.y, player.z);
+        let random = Pal4CrtRandom::new();
+        random.set_seed_override(Some(1));
+        assert!(!lava.start(&parent_entity, &random));
+        assert!(lava.start_program(&parent_entity, &random));
+        assert!((1.0..=2.0).contains(&lava.sampled_waits[1]));
+        assert!((1.0..=2.0).contains(&lava.sampled_waits[5]));
+        // Set distinct, exactly representable samples to check both strict expiry boundaries.
+        lava.sampled_waits[1] = 1.25;
+        lava.sampled_waits[5] = 1.75;
+        random.set_seed_override(Some(2));
+        let rng_before_cleanup = *random.state();
+        let mid_rise = (low.y + high.y) / 2.0;
+        let mid_fall = (bottom.y + high.y) / 2.0;
+
+        // delta, owner Y after this scan, attached roots, nested touch, contact-control hit.
+        let frames = [
+            (0., low.y, 0, false, false),   // reset startup
+            (0., low.y, 0, false, false),   // reset update; successor waits
+            (0.25, low.y, 0, false, false), // first wait startup
+            (1.25, low.y, 0, false, false), // exact duration is not done
+            (0.25, low.y, 0, false, false), // wait ends without passing excess to motion
+            (0.25, low.y, 1, false, false), // first move startup
+            (1., mid_rise, 1, false, false),
+            (1., high.y, 1, false, true), // release neither the root nor the nested task yet
+            (0.25, high.y, 1, false, false), // task-17 startup
+            (0.25, high.y, 1, true, false), // task-17 update, exactly once
+            (0.25, high.y, 2, false, false), // descent startup
+            (1., mid_fall, 2, false, false),
+            (1., bottom.y, 2, false, false),
+            (0.25, bottom.y, 2, false, false),
+            (1.75, bottom.y, 2, false, false),
+            (0.25, bottom.y, 2, false, false), // second wait ends
+            (0.25, bottom.y, 2, false, false), // barrier starts
+            (0., bottom.y, 2, false, false),   // barrier finishes
+            (0., bottom.y, 0, false, false),   // outbound recognized and cleaned up
+            (0., bottom.y, 0, false, false),   // first return wait starts
+            (1.75, bottom.y, 0, false, false),
+            (0.25, bottom.y, 0, false, false),
+            (0.25, bottom.y, 1, false, false), // new return handle, not reused
+            (1., mid_fall, 1, false, false),
+            (1., high.y, 1, false, true),
+            (0.25, high.y, 2, false, false), // no second nested touch
+            (2., low.y, 2, false, false),
+            (0.25, low.y, 2, false, false),
+            (1.25, low.y, 2, false, false),
+            (0.25, low.y, 2, false, false),
+            (0.25, low.y, 2, false, false), // generated reset starts
+            (0., low.y, 2, false, false),
+            (0.25, low.y, 2, false, false), // terminal cleanup starts
+            (0., low.y, 2, false, false),
+            (0., low.y, 0, false, false), // return recognized and cleaned up
+        ];
+        for (frame, (delta, expected_y, roots, touch, hit)) in frames.into_iter().enumerate() {
+            let links = lava.advance_tasks(&parent_entity, delta, &random);
+            assert!(lava.running(), "settled early on frame {frame}");
+            assert!(
+                (parent_entity.transform().borrow().position().y - expected_y).abs() < 0.001,
+                "pose on frame {frame}"
+            );
+            assert_eq!(
+                lava.lava_move_effects.attached.len(),
+                roots,
+                "roots on frame {frame}"
+            );
+            assert_eq!(
+                links,
+                if touch { vec!["lava04"] } else { Vec::new() },
+                "link on frame {frame}"
+            );
+            if touch {
+                assert!(child.start_program(&child_entity, &random));
+            }
+            if child.running() {
+                assert!(
+                    child
+                        .advance_tasks(&child_entity, delta, &random)
+                        .is_empty()
+                );
+            }
+            if let Some(expected_roots) = match frame {
+                11 | 14 => Some(1),
+                15 | 20 => Some(2),
+                21 => Some(0),
+                _ => None,
+            } {
+                assert!(child.running(), "child settled early on frame {frame}");
+                assert_eq!(
+                    child.lava_move_effects.attached.len(),
+                    expected_roots,
+                    "child roots on frame {frame}"
+                );
+            }
+            let authored = lava.apply_player_interaction(&parent_entity, player, 20., 40., delta);
+            assert!(
+                authored.triggered_effect.is_none(),
+                "authored zero thrust on frame {frame}"
+            );
+            if hit {
+                let above = Vec3::new(player.x, player.y + 40., player.z);
+                assert!(
+                    contact_control
+                        .apply_player_interaction(&parent_entity, above, 20., 40., delta)
+                        .triggered_effect
+                        .is_none(),
+                    "vertical equality on frame {frame}"
+                );
+            }
+            let control =
+                contact_control.apply_player_interaction(&parent_entity, edge, 20., 40., delta);
+            assert_eq!(
+                control.triggered_effect.is_some(),
+                hit,
+                "contact on frame {frame}"
+            );
+            assert_eq!(
+                *random.state() == rng_before_cleanup,
+                frame < 32,
+                "only cleanup startup should resample waits (frame {frame})"
+            );
+        }
+        let scan = lava.lava_scan.as_ref().unwrap();
+        assert!(matches!(scan.group, CompoundGroup::Outbound));
+        assert_eq!(scan.tasks[0].1.phase, TaskPhase::Waiting);
+        lava.advance_tasks(&parent_entity, 0., &random);
+        assert_eq!(
+            lava.lava_scan.as_ref().unwrap().tasks[0].1.phase,
+            TaskPhase::Running
+        );
+        assert!(lava.running() && !child.running());
+
+        // M14/1 lava01's final task is mode two. With the barrier's own delay zero
+        // it starts on the last wait's finish scan; the standard mode-one variant cannot.
+        let gob = read(1);
+        for (name, expected) in [
+            ("lava01", TaskPhase::Running),
+            ("lava02", TaskPhase::Waiting),
+        ] {
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            let mut lava = obstacle(entry);
+            let entity = CoreEntity::create(name.into(), true);
+            assert!(!lava.start(&entity, &random));
+            assert!(lava.start_program(&entity, &random));
+            for _ in 0..15 {
+                lava.advance_tasks(&entity, 2.5, &random);
+                let scan = lava.lava_scan.as_ref().unwrap();
+                if scan.tasks[4].1.phase == TaskPhase::Finished {
+                    assert_eq!(scan.tasks[5].1.phase, expected, "{name}");
+                    break;
+                }
+            }
+            assert_eq!(
+                lava.lava_scan.as_ref().unwrap().tasks[4].1.phase,
+                TaskPhase::Finished
+            );
+        }
     }
 
     #[test]
