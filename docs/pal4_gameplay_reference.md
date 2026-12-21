@@ -13803,6 +13803,19 @@ and draw position. This fixture drives source registration and task
 storage itself; it does not run the full stock task scheduler, clone
 factory, or live camera.
 
+A second Q01 fixture used the stock slot counts (8, 8, 4) and ran
+three native Rump Starts on separate camera ticks, followed by all
+three Finishes. Camera membership advanced 3 → 11 → 19 → 23 → 3 in
+both builds. With controlled equal-distance placements and one root
+write before each Start, the two queues above 16 entries did not
+preserve enqueue order. At 23 entries, the partition reversed the
+entire enqueue sequence, including reversing the three sources and
+the order within each binding. Native sector ties, first visible
+enqueue, and final permutation agreed between both executables and
+the reference queue reconstruction. This tests the stock queue size,
+not the stock transforms or timestamps: no afterimage capture or
+authored task callback runs between those controlled Starts.
+
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
 the required DFF (`0x006095cc..0x00609627`). A present clip is bound
