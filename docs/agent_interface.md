@@ -830,10 +830,13 @@ first successful chance. A complete miss retries the slot; a chance that
 truncates to zero or less does not draw from the RNG. If a category runs
 short of eligible items, its unfilled slots do not become offers from
 another category. The host does not reproduce the retail global RNG state.
-The supply and equipment passes draw from the full item table in database
-order and can run out of attempts before filling their quotas. Retail checks
-the cap after accepting a row, so a zero quota can still yield one item in
-either pass.
+All three passes draw from the full item table in database order and can run
+out of attempts before filling their quotas. Retail checks the cap after
+accepting a row, so a zero quota can still yield one item. The curio pass
+checks bag ownership when drawing candidates. Its host cap counts catalog
+curios after fixed exclusions, without depending on the retail read past
+the copied bag IDs. Negative-priced curios can be stocked but are not
+offered for purchase by the host.
 Buy keeps sold slots in the selected strategy's stock until a restock.
 If all unsold offers fit, they appear in stock order; otherwise it draws
 from the original slots, retrying sold or already selected slots.
