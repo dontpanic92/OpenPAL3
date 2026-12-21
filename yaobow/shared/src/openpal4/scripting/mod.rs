@@ -431,12 +431,12 @@ fn time_script_terminate(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
 fn wait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, time: f64);
 
-    let mut time = time as f32;
+    let mut remaining = time;
     Pal4FunctionState::Yield(Box::new(move |vm, delta_sec| {
-        if time <= 0.0 || vm.vm_context().fast_forward() {
+        remaining -= f64::from(delta_sec);
+        if remaining <= 0.0 || vm.vm_context().fast_forward() {
             ContinuationState::Completed
         } else {
-            time = time - delta_sec;
             ContinuationState::Loop
         }
     }))

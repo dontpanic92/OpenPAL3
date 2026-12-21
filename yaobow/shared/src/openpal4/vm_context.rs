@@ -3959,6 +3959,65 @@ mod tests {
     use super::{TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
 
     #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn script_wait_releases_on_the_expiring_update() {
+        use super::*;
+        use crate::{
+            openpal4::{platforms::tests::UnrenderedFactory, scripting},
+            scripting::angelscript::{ContinuationState, GlobalFunctionState},
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
+            scene::DefaultSceneManager,
+        };
+
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(Pal4Scene::new_empty())),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let bindings = scripting::create_context();
+        let binding = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giWait")
+            .unwrap();
+        for (duration, steps) in [
+            (1.5_f64, &[0.5, 0.5, 0.5][..]),
+            (1.5, &[1., 0.75][..]),
+            (1.50000001, &[1.5, 0.125][..]),
+        ] {
+            vm.stack_push(duration);
+            let GlobalFunctionState::Yield(mut poll) = (binding.func)("giWait", &mut vm) else {
+                panic!("giWait did not install a continuation");
+            };
+            let (last, pending) = steps.split_last().unwrap();
+            for &delta in pending {
+                assert!(matches!(poll(&mut vm, delta), ContinuationState::Loop));
+            }
+            assert!(matches!(poll(&mut vm, *last), ContinuationState::Completed));
+        }
+    }
+
+    #[test]
     fn sky_camera_clip_survives_field_loads_without_leaking_to_another_camera() {
         use super::{ISceneExt, Pal4Scene};
         use crate::openpal4::scene::FieldCameraClip;
