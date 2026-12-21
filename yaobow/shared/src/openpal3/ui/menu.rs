@@ -12,6 +12,7 @@ use crate::openpal3::comdef::IPal3MenuState;
 const ROOT: &str = "ui/GameMainUI/";
 const COMMON: &str = "ui/GameMainUI/Communal/";
 const TOOLBAR: &str = "ui/GameMainUI/Communal/StpCtl/";
+const PAL3A_BOOK_EXIT: [f64; 4] = [745., 539., 56., 62.];
 
 pub(super) struct Menu {
     pub keys: BrowserKeys,
@@ -170,9 +171,15 @@ impl Menu {
         self.exit_confirmation = false;
         self.cancel_item();
         self.magic_target = None;
+        if self.tab == 6 && game.is_pal3a() {
+            self.tab = 0;
+        }
     }
 
     pub fn select_page(&mut self, game: &ComRc<IPal3MenuState>, page: i32) {
+        if self.tab == 6 && page == 6 && game.is_pal3a() {
+            return;
+        }
         if (0..=7).contains(&page)
             && (game.menu_page_available(page) || (page == 6 && game.is_pal3a()))
         {
@@ -223,6 +230,11 @@ impl Menu {
             }
             3 => self.magic_category = 0,
             5 if game.is_pal3a() && game.journal_count() > 0 => self.list_cursor = 0,
+            6 if game.is_pal3a() => {
+                self.book_category = 0;
+                self.book_index = 0;
+                self.held = -1;
+            }
             _ => {}
         }
     }
@@ -546,6 +558,23 @@ impl Menu {
         }
         let exiting = self.exit_confirmation;
         let mut keys = std::mem::take(&mut self.keys);
+        if self.tab == 6 && game.is_pal3a() {
+            if keys.cancel {
+                return false;
+            }
+            if self.panel_keys(game, keys) {
+                p.press = false;
+                p.release = false;
+            }
+            self.paint_handbook(c, game, p);
+            let [x, y, w, h] = PAL3A_BOOK_EXIT;
+            let over = p.over(x, y, w, h);
+            c.blit(
+                &format!("UI/Menu/Sub_Exit{}.tga", variant(over, p.down)),
+                x, y, w, h,
+            );
+            return !self.button(20, over, p);
+        }
         let modal = self.browser.is_modal() || exiting || (self.tab == 7 && keys.confirm);
         if (keys.cancel || (right_click && self.magic_target.is_some())) && !modal {
             if self.using_item != 0 || self.magic_target.is_some() {

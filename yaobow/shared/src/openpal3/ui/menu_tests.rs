@@ -2275,7 +2275,62 @@ fn switch_rs_pal3a_standalone_handbook_uses_native_art_without_toolbar_tab() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
         UiCall::ImageRect { texture_com_id, .. }
             if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/Menu/Sub_Exit0.tga"))));
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id(&format!("{TOOLBAR}StpBarL.tga")))));
     assert!(!native.game.menu_page_available(6));
+
+    // The old status toolbar cannot switch the standalone book to Inventory.
+    native.frame(185., 570., true, 32);
+    native.frame(185., 570., false, 48);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
+
+    native.frame(735., 542., true, 64);
+    native.frame(753., 542., false, 80);
+    assert!(native.renderer.is_menu_open(), "release without capture must not close");
+    native.frame(753., 542., true, 96);
+    native.frame(753., 542., false, 112);
+    assert!(!native.renderer.is_menu_open(), "book exit returns to adventure");
+    native.frame(0., 0., false, 128);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 144);
+    native.frame(0., 0., false, 160);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id(&format!("{TOOLBAR}StpBarL.tga")))));
+}
+
+#[test]
+fn pal3a_switch_rs_handbook_reentry_starts_at_the_first_category() {
+    use crate::scripting::sce::commands::SceCommandSwitchRs;
+    let data = Rc::new(menu_data().with_game_for_test(crate::GameType::PAL3A));
+    let native = StatusHarness::new(Some(data), &[]);
+    native.recorder.set_display_size(800, 600);
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
+    native.frame(0., 0., false, 0);
+    native.frame(715., 145., true, 16);
+    native.frame(715., 145., false, 32);
+    native.frame(0., 0., false, 48);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Immortal1.tga"))));
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
+    native.frame(0., 0., false, 56);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Immortal1.tga"))));
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 0));
+    assert!(SceCommandSwitchRs::apply(&native.renderer, crate::GameType::PAL3A, 17));
+    native.frame(0., 0., false, 64);
+    native.frame(0., 0., false, 80);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("UI/SubGame/JusticeBook/Gods1.tga"))));
 }
 
 #[test]
@@ -2559,9 +2614,20 @@ fn shipped_pal3_family_game_over_artwork_exists() {
 
 #[test]
 #[ignore = "requires PAL3A_ASSET_PATH"]
-fn shipped_pal3a_standalone_handbook_artwork_exists() {
+fn shipped_pal3a_q02_opens_the_standalone_handbook_with_native_artwork() {
+    use crate::openpal3::loaders::sce_loader::sce_load_from_file;
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+    let sce = sce_load_from_file(&vfs, "/scene/sce/Sce/q02.sce");
+    let interaction = &sce.procs[&4064].inst;
+    // The negative response jumps over SwitchRS; both paths reenable role input.
+    assert_eq!(&interaction[91..], &[
+        12, 0, 0, 0, 115, 0, 0, 0,
+        102, 0, 0, 0, 17, 0, 0, 0,
+        3, 0, 0, 0, 115, 0, 0, 0,
+        27, 0, 0, 0, 1, 0, 0, 0,
+    ]);
+
     let bytes = vfs.read_to_end(crate::openpal3::ui_atlas::Pal3UiAtlas::manifest_path(
         crate::openpal3::ui_atlas::AtlasManifest::Plug,
     )).unwrap();
@@ -2573,6 +2639,26 @@ fn shipped_pal3a_standalone_handbook_artwork_exists() {
         "UI/SubGame/JusticeBook/UnDw.tga",
     ] {
         assert!(manifest.get(path).is_some(), "{path}");
+    }
+    let positions = vfs.read_to_end("/basedata/basedata/ui/UIPos.pos").unwrap();
+    let plug = String::from_utf8_lossy(&bytes);
+    for state in 0..=2 {
+        let path = format!("UI/Menu/Sub_Exit{state}.tga");
+        let sprite = manifest.get(&path).unwrap();
+        assert_eq!((sprite.w, sprite.h), (56, 62));
+        let native_path = path.replace('/', "\\");
+        let hash: u32 = plug
+            .lines()
+            .skip_while(|line| !line.trim().eq_ignore_ascii_case(&native_path))
+            .nth(1)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut record = hash.to_le_bytes().to_vec();
+        record.extend_from_slice(&745i32.to_le_bytes());
+        record.extend_from_slice(&539i32.to_le_bytes());
+        assert!(positions[4..].chunks_exact(12).any(|entry| entry == record));
     }
 }
 
