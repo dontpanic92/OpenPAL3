@@ -15317,6 +15317,16 @@ before either remaining hidden or reinserting the same actor. This
 retires equipped HEFs before the distinct script hand EFT slots
 (`0x443110`). The field fixture covers both requests, including a
 redundant Show and the other player's surviving owner.
+The indexed walk, run, back-step and current-player walk initializers
+also remove the hands when setting up the movement task. The player
+direction and actor-facing commands retire the same owners when
+setting up the turn. `giPlayerEndMove` and `giCurrentPlayerEndMove`
+retire on entry, before waiting for movement, independently of the
+ordinary wait inside a synchronous walk. Yaobow connects these
+supported script routes without retiring HEFs from generic idle or
+animation updates. The native face-to-GOB route (`0x5e7813`) also
+clears the hands after resolving a target; that command remains
+unimplemented in Yaobow.
 Yaobow does not expose the original debug console commands.
 Live original rendering remains unverified.
 

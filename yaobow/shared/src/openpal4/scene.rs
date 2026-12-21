@@ -28,7 +28,10 @@ use radiance_scripting::services::InputService;
 use crate::scripting::angelscript::ScriptModule;
 
 use super::{
-    actor::Pal4ActorAnimationController,
+    actor::{
+        IPal4ActorAnimationControllerExt, Pal4ActorAnimation, Pal4ActorAnimationConfig,
+        Pal4ActorAnimationController,
+    },
     asset_loader::{self, AssetLoader},
     camera_collision::CameraCollision,
     combat::{
@@ -2292,6 +2295,13 @@ impl Pal4Scene {
             {
                 model.unload();
             }
+        }
+    }
+
+    pub(super) fn start_script_player_motion(&self, slot: usize, animation: Pal4ActorAnimation) {
+        self.clear_field_weapons(slot);
+        if let Some(controller) = self.get_player_controller(slot) {
+            controller.play(animation, Pal4ActorAnimationConfig::Looping);
         }
     }
 
@@ -5847,9 +5857,7 @@ mod tests {
     #[test]
     #[ignore = "requires original actors, weapons and HEFs; set PAL4_ASSET_ROOT"]
     fn stock_field_action_weapons_own_and_retire_their_hefs() {
-        use super::super::{
-            actor::IPal4ActorAnimationControllerExt, object_blend::tests::eft_fixture_loader,
-        };
+        use super::super::object_blend::tests::eft_fixture_loader;
 
         let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let catalog = Rc::new(
@@ -5901,7 +5909,7 @@ mod tests {
         scene.get_player_controller(0).unwrap().play_animation(
             loader.load_anm("101", clip).unwrap(),
             loader.load_amf("101", clip),
-            super::super::actor::Pal4ActorAnimationConfig::from_script_flag(1),
+            Pal4ActorAnimationConfig::from_script_flag(1),
         );
         scene.update_action_weapons(&loader, &session, 0, clip);
         scene.update_action_weapons(&loader, &session, 1, "Z05");
@@ -5969,13 +5977,20 @@ mod tests {
             assert_eq!(effects(&scene, false, 1).len(), retired);
         }
 
+        scene.set_script_player_visible(1, true);
+        scene.update_action_weapons(&loader, &session, 1, "Z05");
+        scene.start_script_player_motion(1, Pal4ActorAnimation::Walk);
+        assert!(hands(&scene, 1).is_empty());
+        assert_eq!(effects(&scene, false, 0).len(), 1);
+        assert_eq!(effects(&scene, false, 1).len(), 9);
+
         scene
             .reload_player_costume(&loader, 0, true)
             .unwrap()
             .unwrap();
         assert!(hands(&scene, 0).is_empty());
         assert!(effects(&scene, false, 0).is_empty());
-        assert_eq!(effects(&scene, false, 1).len(), 8);
+        assert_eq!(effects(&scene, false, 1).len(), 10);
         assert!(effects(&scene, true, 0).is_empty());
         scene.tick_field_effects(30., &mut |_| {});
         assert!(effects(&scene, false, 1).is_empty());

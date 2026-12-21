@@ -801,7 +801,9 @@ impl Pal4VmContext {
         let entity = self.scene.borrow().get_player(mapped);
 
         let current_deg = yaw_from_transform(&entity);
-        self.player_play_animation(player, Pal4ActorAnimation::Walk);
+        self.scene
+            .borrow()
+            .start_script_player_motion(mapped, Pal4ActorAnimation::Walk);
         self.rotating_entities.borrow_mut().insert(
             ActorId::Player(mapped),
             RotatingEntity {
@@ -1229,7 +1231,9 @@ impl Pal4VmContext {
             Pal4ActorAnimation::Walk
         };
 
-        self.player_play_animation(player, animation);
+        self.scene
+            .borrow()
+            .start_script_player_motion(mapped_player, animation);
         self.moving_entities
             .borrow_mut()
             .insert(ActorId::Player(mapped_player), moving_entity);
@@ -1240,6 +1244,12 @@ impl Pal4VmContext {
         self.moving_entities
             .borrow()
             .contains_key(&ActorId::Player(player))
+    }
+
+    pub(super) fn end_player_move_effects(&self, player: i32) {
+        self.scene
+            .borrow()
+            .clear_field_weapons(self.map_player(player));
     }
 
     pub(super) fn set_player_costume(&mut self, slot: i32, alternate: bool) {
@@ -1336,10 +1346,12 @@ impl Pal4VmContext {
     /// / `giNpcFaceTo*` script functions.
     pub fn face_player_to_pos(&mut self, player: i32, target: &Vec3) {
         let player = self.map_player(player);
-        let entity = self.scene.borrow().get_player(player);
+        let scene = self.scene.borrow();
+        let entity = scene.get_player(player);
         let pos = entity.transform().borrow().position();
         let look_at = Vec3::new(target.x, pos.y, target.z);
         entity.transform().borrow_mut().look_at(&look_at);
+        scene.clear_field_weapons(player);
     }
 
     pub fn face_npc_to_pos(&mut self, name: &str, target: &Vec3) {

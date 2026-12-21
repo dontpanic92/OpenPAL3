@@ -624,6 +624,7 @@ pub(super) fn player_end_action_repeat(
 pub(super) fn player_end_move(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id:i32);
 
+    vm.vm_context.end_player_move_effects(player_id);
     Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
         if vm.vm_context.player_moving(player_id) {
             ContinuationState::Loop
@@ -635,8 +636,9 @@ pub(super) fn player_end_move(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
 
 pub(super) fn current_player_end_move(
     _: &str,
-    _vm: &mut ScriptVm<Pal4VmContext>,
+    vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
+    vm.vm_context.end_player_move_effects(-1);
     Pal4FunctionState::Yield(Box::new(move |vm, _delta_sec| {
         if vm.vm_context.player_moving(-1) {
             ContinuationState::Loop
