@@ -4906,9 +4906,12 @@ controlled mesh hits showed that it samples static floor first, replaces
 that candidate only for a strictly higher floating hit, and retains the
 old navigation owner when handoff validation rejects the new one. The
 static and floating handoff validators (`0x00428c30`, `0x00428fd0`) reject
-a vertical difference greater than 10 units. This supersedes the earlier
-runtime rule that granted riding contact independently of a higher static
-floor; the floating-only subroutine itself still does not sample static floor.
+a vertical difference greater than 10 units, comparing the absolute
+difference before rounding it to `f32`. Both accept an actor at Y 0 and
+support at Y 10, but reject an actor at Y `-2^-22` with the same support.
+This supersedes the earlier runtime rule that granted riding contact
+independently of a higher static floor; the floating-only subroutine itself
+still does not sample static floor.
 
 The original movement path (`0x0042739d`, `0x0042759c`–`0x00427602`) uses
 separate upward and downward limits of 0.35 and 0.53 times the active actor's

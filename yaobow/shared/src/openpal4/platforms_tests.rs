@@ -1197,6 +1197,14 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
     let context = crate::openpal4::game_context::Pal4GameContext::create(scene.scene.clone());
     let context = context.inner::<crate::openpal4::game_context::Pal4GameContext>();
     context.set_player_diameters([80.; 4]);
+    platform
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(0., 7., 0.));
+    assert_eq!(context.movement_ground(0, Vec3::new(0., 0., 0.)), Some(10.));
+    let just_below = Vec3::new(0., -2. * f32::EPSILON, 0.);
+    assert_eq!(ground_hit(world, just_below, 28., 42.4).unwrap().height, 10.);
+    assert_eq!(context.movement_ground(0, just_below), None);
     // The highest candidate is the deck, but at eleven units the native
     // static-to-floating handoff rejects it rather than falling back.
     platform
@@ -1383,6 +1391,33 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         .set_position(&Vec3::new(10., 0., 0.));
     scene.carry_platform_rider();
     assert_eq!(scene.players[0].transform().borrow().position().x, 10.);
+}
+
+#[test]
+fn stationary_rider_rejects_a_static_handoff_just_over_ten_units() {
+    let scene = Pal4Scene::new_empty();
+    let platform = CoreEntity::create("platform".into(), true);
+    let floor = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
+    floor.set_position(0., 7., 0.);
+    scene
+        .scene
+        .collision_world()
+        .inner::<CollisionWorldComponent>()
+        .attach_static_floor(&floor);
+
+    for (y, retained) in [(-2. * f32::EPSILON, true), (0., false)] {
+        let rider_position = Vec3::new(0., y, 0.);
+        scene.players[0].set_position(0., y, 0.);
+        *scene.platform_rider.borrow_mut() = Some(PlatformRide {
+            platform: platform.clone(),
+            leader: 0,
+            position: Vec3::new(0., 0., 0.),
+            yaw: 0.,
+            rider_position,
+        });
+        scene.prepare_platform_rider(0);
+        assert_eq!(scene.platform_rider.borrow().is_some(), retained);
+    }
 }
 
 #[test]

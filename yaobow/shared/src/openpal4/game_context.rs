@@ -18,7 +18,9 @@ use radiance::utils::ray_casting::RayCaster;
 use super::camera_collision::{CameraAxes, CameraCollision, FollowCameraCollision};
 use super::comdef::{IPal4GameContext, IPal4GameContextImpl};
 use super::floor_audio::{FieldFootVisuals, FloorSurface};
-use super::platforms::{GROUND_HANDOFF_HEIGHT, PlatformRide, floating_floor_hit, ground_hit};
+use super::platforms::{
+    PlatformRide, floating_floor_hit, ground_handoff_exceeds_limit, ground_hit,
+};
 
 const MOVEMENT_PROBE_RADIUS: f32 = 18.;
 
@@ -522,7 +524,7 @@ impl Pal4GameContext {
         )?;
         let riding = self.has_floating_support(leader);
         if riding != support.platform.is_some()
-            && (support.height - point.y).abs() > GROUND_HANDOFF_HEIGHT
+            && ground_handoff_exceeds_limit(point.y, support.height)
         {
             return None;
         }

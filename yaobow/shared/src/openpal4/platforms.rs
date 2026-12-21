@@ -477,7 +477,9 @@ pub(super) struct GroundHit {
     pub prelight: Option<[u32; 3]>,
 }
 
-pub(super) const GROUND_HANDOFF_HEIGHT: f32 = 10.;
+pub(super) fn ground_handoff_exceeds_limit(from_y: f32, support_y: f32) -> bool {
+    (f64::from(from_y) - f64::from(support_y)).abs() > 10.
+}
 
 pub(super) fn ground_hit(
     world: &CollisionWorldComponent,
@@ -602,7 +604,7 @@ impl Pal4Scene {
             return;
         };
         let Some(platform) = support.platform else {
-            if (support.height - point.y).abs() > GROUND_HANDOFF_HEIGHT {
+            if ground_handoff_exceeds_limit(point.y, support.height) {
                 retain_stationary();
             }
             return;
