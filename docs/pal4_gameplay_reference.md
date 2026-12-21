@@ -14183,14 +14183,23 @@ The shipped `105/T06.amf` contains only `ef1` at time zero, not an
 animation `atk` marker. Its `.1` attachment sends `ATK` after its own
 2.7-second authored wait, which is the launch cue for `.2`. The `.2`
 root then has its own two `ATK` waits, at 1.0 and 1.5 seconds, for
-target impacts rather than another launch. These are authored waits,
-not observed wall-clock timestamps from the original's frame loop. The
-stock Yaobow regression drives the real animation and attachment
-through presentation and checks that the target-owned root starts
-near the authored launch wait, on the selected actor's frame. It submits
-the stock stunt through timed combat, verifies that the attachment
-does not deal damage, and checks both target impacts, a single rage
-charge, and cast settlement.
+target impacts rather than another launch. Executing native
+`TaskGroup::Update` and `MessageTask::Start` with those three decoded
+tasks gave identical cue frames in both dumps: 55/74/85 at delta 0.05,
+82/111/127 at 30 Hz, and 163/223/253 at 60 Hz. Cycling 0.008, 0.020,
+and 0.016-second deltas gave 185/252/287. Frame 1 is the attachment's
+first poll. The clock fixture substitutes resource construction,
+property lookup, and the message sink. The fresh root receives the same
+frame's delta, as in the separately verified manager scan. This does
+not measure the retail frame loop. The stock Yaobow regression submits
+the timed stunt at delta 0.05 and checks those exact relative frames,
+the target frame, two target impacts, a single rage charge, and cast
+settlement.
+
+Both `H_TM06.1` Clumps reference `HY/CZ/105T06/105` with `Attr_Dumy=1`.
+Gameplay skips them, so the caster attachment does not contribute
+Clump atomics to the deferred queue next to `H_TM06.2`. Other live
+battle effects and scene queues are still outside this fixture.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate

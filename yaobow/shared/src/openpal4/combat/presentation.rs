@@ -10374,15 +10374,14 @@ mod tests {
             no_impact(&mut pres, &mut sim);
             pres.eft_player.tag_root_frame(&slot.tag()).is_some()
         }));
-        for _ in 0..52 {
+        // Native MessageTask wait crosses 2.7 s on poll 55 at delta 0.05.
+        for _ in 0..53 {
             assert!(pres.eft_player.cast_root_frames(action).is_empty());
             no_impact(&mut pres, &mut sim);
         }
         assert!(pres.eft_player.cast_root_frames(action).is_empty());
-        assert!((0..3).any(|_| {
-            no_impact(&mut pres, &mut sim);
-            pres.eft_player.cast_root_frames(action).len() == 1
-        }));
+        no_impact(&mut pres, &mut sim);
+        assert_eq!(pres.eft_player.cast_root_frames(action).len(), 1);
         let owner = EftActionOwner::Cast(action, Some(1));
         let t1 = pres.eft_player.cast_t1_position(owner).unwrap();
         let target_pos = pres.actors[&1]
@@ -10418,11 +10417,7 @@ mod tests {
         let [first, second] = impact_frames[..] else {
             panic!("expected two target impacts, got {impact_frames:?}");
         };
-        assert!((18..=21).contains(&first), "first impact frame {first}");
-        assert!(
-            (9..=11).contains(&(second - first)),
-            "impact frames {impact_frames:?}"
-        );
+        assert_eq!((first, second), (19, 30));
         assert!(settled);
         assert_eq!(damage_events, 2);
         assert_eq!(sim.combatant(0).unwrap().rage, 30);
