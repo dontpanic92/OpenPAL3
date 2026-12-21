@@ -4886,6 +4886,7 @@ impl ScnScene {
                     palette,
                     approach,
                     owner,
+                    player: player_rc,
                 });
             }
         }
@@ -6857,6 +6858,7 @@ pub struct WorldEncounterTrigger {
     pub palette: [u32; 3],
     pub approach: crate::openpal3::combat::encounters::EncounterApproach,
     pub owner: EncounterRoleOwner,
+    pub(crate) player: ComRc<IRoleController>,
 }
 
 pub enum LadderTestResult {

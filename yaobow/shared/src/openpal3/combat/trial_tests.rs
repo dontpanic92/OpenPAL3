@@ -1175,6 +1175,14 @@ fn run_shipped_ordinary_world_encounter_trial(
         contact_pos.z -= 10.;
     }
     player.transform().borrow_mut().set_position(&contact_pos);
+    let player_controller = RoleController::get_role_controller(player.clone()).unwrap();
+    let leader = player_controller.inner::<RoleController>();
+    leader.set_native_presence(1);
+    let mut move_target = contact_pos;
+    move_target.x += 120.;
+    leader.start_team_movement(move_target).unwrap();
+    leader.run();
+    assert!(leader.script_task_active());
     // Ensure a second monster exists if present so we can verify selective owner retirement.
     let other_monster = scn
         .scn_roles()
@@ -1201,20 +1209,21 @@ fn run_shipped_ordinary_world_encounter_trial(
             (2, "z01", 4)
         );
     }
-    let player_pose = adventure_pose(&player);
+    let (contact_role, contact_transform, contact_clip, _) = adventure_pose(&player);
     let other_pose = other_monster.as_ref().map(adventure_pose);
     assert!(monster_entity.visible());
     assert_ne!(trigger.palette, [0, 0, 0]);
     assert!(trigger.count > 0);
 
     let id = state
-        .request_ordinary_encounter(
-            trigger.count,
-            trigger.palette,
-            trigger.approach,
-            trigger.owner,
-        )
+        .request_world_encounter(trigger)
         .expect("ordinary world encounter must enter battle");
+    let player_pose = adventure_pose(&player);
+    assert_eq!(leader.state(), crate::openpal3::scene::RoleState::Idle);
+    assert!(!leader.script_task_active());
+    assert_ne!(player_pose.2, contact_clip);
+    assert_eq!(player_pose.0, contact_role);
+    assert_eq!(player_pose.1, contact_transform);
 
     let mut context = imgui::Context::create();
     context.set_ini_filename(None);
@@ -1317,10 +1326,11 @@ fn run_shipped_ordinary_world_encounter_trial(
     }
     assert!(driver.active.is_none());
     assert!(adventure.is_active());
+    assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
     assert_eq!(
         adventure_pose(&player),
         player_pose,
-        "{game_name} battle must not change the adventure player's full pose or playback"
+        "{game_name} battle must preserve the leader's stopped field pose and playback"
     );
     assert_eq!(
         state.current_bgm(),
@@ -1348,9 +1358,8 @@ fn run_shipped_ordinary_world_encounter_trial(
         let next = scn
             .poll_world_encounter(&player, state.role_input_counter(), 0)
             .expect("second monster must trigger after restoring adventure");
-        let next_id = state
-            .request_ordinary_encounter(next.count, next.palette, next.approach, next.owner)
-            .unwrap();
+        let next_palette = next.palette;
+        let next_id = state.request_world_encounter(next).unwrap();
         let mut initial_mp = None;
         for _ in 0..1200 {
             if game == crate::GameType::PAL3
@@ -1377,7 +1386,7 @@ fn run_shipped_ordinary_world_encounter_trial(
             assert!(
                 driver.blocked.is_none(),
                 "second encounter {:?}: {:?}",
-                next.palette,
+                next_palette,
                 driver.blocked
             );
             scenes.scene().unwrap().update(1. / 60.);

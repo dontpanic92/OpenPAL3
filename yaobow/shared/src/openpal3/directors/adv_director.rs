@@ -2403,17 +2403,12 @@ impl AdventureDirectorProps {
                     )
                 });
             if let Some(trigger) = trigger {
-                let count = if helpers.extreme_sight {
-                    6
-                } else {
-                    trigger.count
-                };
-                match self.sce_vm.global_state_mut().request_ordinary_encounter(
-                    count,
-                    trigger.palette,
-                    trigger.approach,
-                    trigger.owner,
-                ) {
+                let source_ordinal = trigger.source_ordinal;
+                match self
+                    .sce_vm
+                    .global_state_mut()
+                    .request_world_encounter(trigger)
+                {
                     Ok(_) => {
                         if self.update_combat_trial(0.) {
                             return None;
@@ -2422,7 +2417,7 @@ impl AdventureDirectorProps {
                     Err(error) => {
                         log::warn!(
                             "Skipped world encounter for source role {}: {error:?}",
-                            trigger.source_ordinal
+                            source_ordinal
                         );
                     }
                 }

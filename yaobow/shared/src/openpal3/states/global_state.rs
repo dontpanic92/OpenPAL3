@@ -19,7 +19,7 @@ use crate::openpal3::{
         settlement::{BattleSettlement, SettlementFailure},
         setup::generate_ordinary_enemy_slots,
     },
-    scene::EncounterRoleOwner,
+    scene::{EncounterRoleOwner, RoleController, WorldEncounterTrigger},
 };
 
 use super::persistent_state::PersistentState;
@@ -191,7 +191,24 @@ impl GlobalState {
         Ok(id)
     }
 
-    /// Native 0x407560 ordinary world-encounter submission: generates the
+    pub(crate) fn request_world_encounter(
+        &mut self,
+        trigger: WorldEncounterTrigger,
+    ) -> Result<BattleId, LifecycleError> {
+        let count = if self.persistent_state().encounter_helpers().extreme_sight {
+            6
+        } else {
+            trigger.count
+        };
+        let id =
+            self.request_ordinary_encounter(count, trigger.palette, trigger.approach, trigger.owner)?;
+        // PAL3 0x4177b1 / PAL3A 0x415174 stop the field leader before arena
+        // setup. Do not disturb the leader if the host rejects the request.
+        trigger.player.inner::<RoleController>().stop_script_work();
+        Ok(id)
+    }
+
+    /// Native 0x407560 ordinary encounter submission: generates the
     /// formation from the EXE CRT RNG stream, resets battle settings, and binds
     /// the captured world monster owner so victory/return retires it.
     pub(crate) fn request_ordinary_encounter(
