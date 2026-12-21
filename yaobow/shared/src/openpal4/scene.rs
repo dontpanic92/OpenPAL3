@@ -4046,6 +4046,47 @@ mod tests {
         assert!(stopped.norm() < 0.001, "{stopped:?}");
         let next = game.resolve_movement_step(0, clearance, coarse);
         assert!(Vec3::sub(&next, &coarse).norm() < 0.001, "{next:?}");
+
+        // Captured deck poses and controlled strides from the retail walking-tail replay.
+        let deck_10ms = [4.23607, -8.986, 434.3846];
+        let rider_10ms = [9.017592, 1.1929111, 530.7848];
+        for (deck, rider, stride, expected_height) in [
+            (deck_10ms, rider_10ms, 0.5, Some(1.193)),
+            (deck_10ms, rider_10ms, 2., None),
+            (deck_10ms, rider_10ms, 6.831, Some(0.014)),
+            (
+                [4.217857, -8.986, 432.6285],
+                [8.999374, 1.1929111, 527.66364],
+                8.495,
+                None,
+            ),
+            (
+                [4.3087583, -8.986, 441.39325],
+                [9.090276, 1.1929111, 536.4284],
+                8.495,
+                Some(0.014),
+            ),
+        ] {
+            assert!(scene.set_object_position("trans01", deck[0], deck[1], deck[2]));
+            player.set_position(rider[0], rider[1], rider[2]);
+            scene.prepare_platform_rider(0);
+            assert!(scene.platform_rider.borrow().is_some(), "{rider:?}");
+            let origin = Vec3::new(rider[0], rider[1], rider[2]);
+            let request = Vec3::new(0., 0., stride);
+            let resolved = game.resolve_movement_step(0, origin, request);
+            assert!(
+                Vec3::sub(&resolved, &request).norm() < 0.001,
+                "{rider:?} + {stride}"
+            );
+            let target = Vec3::add(&origin, &resolved);
+            let height = game.movement_ground(0, target);
+            match expected_height {
+                Some(expected) => {
+                    assert!((height.unwrap() - expected).abs() < 0.001, "{target:?}");
+                }
+                None => assert_eq!(height, None, "{target:?}"),
+            }
+        }
     }
 
     #[test]

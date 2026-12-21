@@ -5608,52 +5608,39 @@ or a full retail input-to-motion sequence. In particular it does not
 show that the floating registry has a static wall or that the original
 stopped for either imposed reason.
 
-The missing comparison is a retail M17/2 frame record at both deltas,
-from an existing capture or a composed offline replay. Start with
-the same leader, deck pose and motion leg, and input edges; match the deck
-phase at approach rather than just elapsed time. Per simulation frame,
-capture input and delta, the deck's pre/post transform, and the rider's
-pre-carry, post-carry, proposed, collision-resolved, and grounded positions.
-At the lip, also record the selected collision registry, wall-stage stop
-result, EVF bypass flag before/after dispatch, and selected ground owner
-and height. Continue past the first accepted static step or record the
-input and deck motion through any stop and recovery. The installed retail
-builds did not reach gameplay: Windows recorded `0xc0000005` for
-`pal4.exe` and `0xc0000096` in `PAL4P.DLL` for `PAL4_ori.exe`;
-`PAL42.exe` had no game window during the 35-second startup observation.
-The installed logs and existing captures contain no matched retail M17/2
-frame trace. An existing trace with those fields or an isolated replay
-that runs the retail machine, controller and original geometry together
-is needed to distinguish a retail collision stop from a support miss.
+A geometry-backed offline retail replay distinguishes the two outcomes at
+representative far-dock poses. It uses the shipped M17/2 floor, wall,
+`trans01` deck and class-0 EVF triangles in synthetic atomic lists, with
+independent ray/triangle intersections at the RenderWare enumeration
+boundary. The retail walking tail (`0x00427553`), wall/EVF dispatcher
+(`0x00428e10`), support selection (`0x00428980`), and final active-registry
+query (`0x00428a90`) ran unmodified. At X near 9 with the deck at Z
+`434.3846`, the deck ends around Z `531.5111` and dock support starts at
+Z `537.45984`. The class-0 EVF lies beyond Z `885`, away from that seam.
 
-For an offline composition, the installed assets include M17/2's
-`GameObjs.gob`, `2_floor.dff`, `2_wall.dff` and `2.evf`. They are not a
-snapshot of the retail objects consumed by these entry points:
+| Port pose source | Deck Z | Post-carry rider Z | Controlled +Z stride | Resolved Z | Retail support and publication |
+|---|---:|---:|---:|---:|---|
+| 10 ms | 434.3846 | 530.7848 | 0.500 | 531.2848 | Deck at Y `1.193`; publishes |
+| 10 ms | 434.3846 | 530.7848 | 2.000 | 532.7848 | Neither; no publication |
+| 10 ms | 434.3846 | 530.7848 | 6.831 | 537.6158 | Dock at Y `0.014`; publishes |
+| 50 ms | 432.6285 | 527.66364 | 8.495 | 536.1586 | Neither; no publication |
+| 50 ms | 441.39325 | 536.4284 | 8.495 | 544.9234 | Dock at Y `0.014`; publishes |
 
-- The machine update calls the authored forward/rollback group at machine
-  `+0x258`/`+0x268` through `0x005ec0b0`. The replay still needs the task
-  objects initialized from `trans01`, including predecessor clocks and
-  captured starts. A sampled pose and delta do not specify that state.
-- The walking tail at `0x00427553` starts with a direction and a stride
-  already on the stack. The pre-tail path also derives probe dimensions
-  from the actor clump via `0x00443790` and reads the current controller
-  at `0x00423190`.
-  The available 10/50 ms captures are from the port, not a reconstruction
-  of the retail controller's state through the board, release and resume
-  edges.
-- The static floor query at `0x005ff200` uses its world at `+0x34`; the
-  atomic traversal at `0x006b6020` walks an intrusive list, not the DFF
-  stream. The floating query at `0x00428ea0` instead reads its platform
-  collection/query state at `+0x70`/`+0x74` and tests the live transformed
-  atomic. The wall/EVF dispatcher at `0x00428e10` likewise needs the
-  populated movement registries and their prior contact state. The missing
-  adapter is a native-format scene/atomic initialization for these calls.
-  Using OpenPAL4's queries would test the shipped geometry but would not
-  establish the retail collision result.
+Collision preserved the full requested displacement in all five cases.
+When the resolved point fell between the deck and dock, neither the
+floating query (`0x00428ea0`) nor the static floor query (`0x005ff200`)
+found support, so the actor setter call at `0x00427602` was skipped and
+the rider kept only the already-applied deck carry. The dock height was
+accepted as soon as the resolved point reached its floor. The headless
+`original_m17_far_landing_step_boundary` fixture matches all five cases
+using OpenPAL4's movement and support queries with the original assets.
 
-The existing headless `original_m17_far_landing_step_boundary` fixture
-still verifies the real assets against the port at the fixed deck pose.
-There is no composed retail contact result from this follow-up.
+This establishes a support-gap stop, not a wall stop, for the represented
+poses and strides. It does not explain the historical sustained stop at Z
+`519.46` or identify every carry-only frame: the poses come from the port
+captures or their carry deltas, the strides are controlled, and the replay
+does not reconstruct the retail BSP, full scene registry, authored task
+clocks, or controller state through boarding and resuming movement.
 
 ### Mixed-yaw and longer sequential paths
 
