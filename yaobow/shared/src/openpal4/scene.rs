@@ -4958,15 +4958,26 @@ mod tests {
         scene.play_script_effect_with_object(&loader, name, 1, "first");
         scene.play_script_effect_with_object(&loader, name, -1, "other");
         let group = scene.field_effects.borrow().as_ref().unwrap().clone();
-        let mesh_count = || {
+        let meshes = || {
             scene
                 .scene
                 .root_entities()
                 .iter()
                 .filter(|root| root.name().starts_with("eft-quads-"))
-                .count()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let mesh_count = || meshes().len();
+        let draw_order = |entity: &ComRc<IEntity>| {
+            entity
+                .get_rendering_component()
+                .unwrap()
+                .transparent_order(0)
+                .unwrap()
         };
         assert_eq!(mesh_count(), 2);
+        let first = meshes().into_iter().min_by_key(&draw_order).unwrap();
+        let first_order = draw_order(&first);
         group.player.borrow_mut().update(0.0);
         assert!(
             scene
@@ -4977,6 +4988,14 @@ mod tests {
         );
         scene.play_script_effect_with_object(&loader, name, 0, "first");
         assert_eq!(mesh_count(), 3);
+        let retired_order = draw_order(&first);
+        assert_eq!(retired_order.1, first_order.1);
+        assert!(
+            meshes()
+                .iter()
+                .filter(|mesh| mesh.ptr_value() != first.ptr_value())
+                .all(|mesh| draw_order(mesh) < retired_order)
+        );
         group.player.borrow_mut().update(life);
         assert_eq!(mesh_count(), 2);
         scene.stop_script_effect_with_object("first");

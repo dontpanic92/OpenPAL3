@@ -1069,10 +1069,21 @@ struct FieldHefRibbon {
     retire_remaining: Option<f32>,
 }
 
+const HEF_ACTIVE_PASS: u8 = 0;
+const HEF_RETIRED_PASS: u8 = 1;
+
 fn weapon_trail_draw_key(sequence: u64, pair_index: usize) -> (u8, u64) {
     // One native handle owns A/B followed by the optional C/D ribbon.
     debug_assert!(pair_index < 2);
-    (0, sequence * 2 + pair_index as u64)
+    (HEF_ACTIVE_PASS, sequence * 2 + pair_index as u64)
+}
+
+fn retire_hef_draw(entity: &ComRc<IEntity>) {
+    if let Some(rendering) = entity.get_rendering_component()
+        && let Some((_, order)) = rendering.transparent_order(0)
+    {
+        rendering.set_transparent_order(0, (HEF_RETIRED_PASS, order));
+    }
 }
 
 #[derive(Clone)]
@@ -1749,6 +1760,10 @@ impl EftCombatPlayer {
         let Some(entity) = &runtime.quad_entity else {
             return false;
         };
+        if let Some(rendering) = entity.get_rendering_component() {
+            let sequence = crate::openpal4::actor::next_weapon_trail_sequence();
+            rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, 0));
+        }
         scene.add_entity(entity.clone());
         let mut particle = FieldHefParticle {
             tag: Some(tag),
@@ -1781,13 +1796,18 @@ impl EftCombatPlayer {
                 particle.tag = None;
                 particle.attachment = None;
                 particle.pool.clear();
+                if let Some(entity) = &particle.runtime.quad_entity {
+                    retire_hef_draw(entity);
+                }
             }
         }
         for trail in &mut self.active_trails {
             if std::ptr::eq(&*trail.owner, &**owner)
                 && let Some(field) = &mut trail.field
+                && field.retire_remaining.is_none()
             {
-                field.retire_remaining.get_or_insert(trail.life);
+                field.retire_remaining = Some(trail.life);
+                retire_hef_draw(&trail.entity);
             }
         }
     }
@@ -3234,14 +3254,20 @@ impl EftCombatPlayer {
             self.release_instance(inst);
         }
 
-        self.field_hef_particles.retain_mut(|particle| {
-            particle.refresh_pool();
+        {
             let mut seed = shared_random.as_ref().map(|rng| rng.state());
-            particle.step(
-                f64::from(dt),
-                seed.as_deref_mut().unwrap_or(&mut self.task_random_seed),
-            );
+            let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
+            for particle in &mut self.field_hef_particles {
+                if particle.attachment.is_some() {
+                    particle.refresh_pool();
+                    particle.step(f64::from(dt), seed);
+                }
+            }
+        }
+        self.field_hef_particles.retain_mut(|particle| {
             if particle.attachment.is_none() {
+                // Retirement never emits and therefore does not touch the CRT stream.
+                particle.step(f64::from(dt), &mut self.task_random_seed);
                 particle.remaining -= dt;
                 if particle.remaining <= 0.0 {
                     particle.remove();

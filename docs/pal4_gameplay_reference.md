@@ -15186,8 +15186,14 @@ PTank HEFs with its existing camera-plane quad path. Ordinary inheritance
 and point strip keep the static pool in local coordinates; neither flag
 is used by the shipped HEFs. A retiring Twice-clear point strip takes
 its modeling frame from the frozen world matrix written at detach.
-Live rendering and exact ordering relative to other
-field particle systems are unverified. The extracted corpus has 100
+Both native builds tick normal EFT objects before active HEFs
+(`0x62f484`, `0x62f495`), then tick retired HEFs (`0x62f4a6`).
+They draw active HEFs, then retired HEFs, before the ordinary EFT
+draw passes (`0x62f54e..0x62f566`). Yaobow uses separate transparency
+passes for active and retired HEFs. Within the retired pass Yaobow
+keeps deterministic registration order instead of sorting by wrapper
+allocation address (`0x630c60`). Live rendering remains unverified.
+The extracted corpus has 100
 HEFs and 499 EFTs with no matching stems, and this is not evidence of a
 shipped combat regression.
 
