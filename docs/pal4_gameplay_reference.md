@@ -14247,8 +14247,38 @@ again. The stock regression checks exact source and copy pose bits
 across Position/Scale overlap, all capture polls and slots, and the
 final detached-frame synchronization. The replay models the source
 with no external frame parent and substitutes copy visibility,
-color and owner-registration endpoints. It does not reconstruct the
-other two sources' biased Position samples or the live BSP queue.
+color and owner-registration endpoints.
+
+The same native task fixture now covers `mx1` and `mx` separately.
+It feeds the decoded Position bias ranges to `0x0063c160` in task
+preparation order, including zero-width draws. `mx1` uses Y/Z widths
+10/5; `mx` uses Y width 10 and zero Z width. With the Position RNG
+seeded to 1, the destinations are `(15, 32.6486206, 30.5694580)` and
+`(-20, 42.0486450, 30)`. The binaries agree on per-poll source and
+copy matrices and write order at seeds 1 and 2; changing seed changes
+the destinations. Position writes before the first capture; Rotate
+writes after it, so the first copy uses the moved translation but
+the initial basis. The scale updates likewise follow the same poll's
+capture. Parent-first polling produces:
+
+| Rate | Source | Position / Rotate writes | Scale writes | Rump copy writes |
+|---|---|---|---|---|
+| 20 Hz | `mx1` | 20–25 | 40–49 | 20–50 |
+| 20 Hz | `mx` | 20–25 | 42–51 | 20–50 |
+| 60 Hz | `mx1` | 61–78 | 122–151 | 61–151 |
+| 60 Hz | `mx` | 63–80 | 127–156 | 63–153 |
+
+Each Rump range includes the finishing write, with one capture per
+poll cycling slots `7` through `0`. Visiting the leaf first shifts
+these ranges one poll later. The seeded Yaobow stock test checks
+exact destination and first-copy translation bits, a basis component
+through Scale overlap, and which detached frame syncs on every
+capture poll, even when Finish removes it from drawing. The fixture
+reconstructs task binding from decoded data rather than running the
+retail loader; it isolates each source and substitutes color,
+visibility and owner registration. It does not establish retail
+wrapper allocation, simultaneous dirty-root ordering with the full
+effect tree, the real camera, or mixed-scene BSP draw order.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate

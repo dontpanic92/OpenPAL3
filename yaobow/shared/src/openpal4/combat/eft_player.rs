@@ -22389,31 +22389,40 @@ mod tests {
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
     }
 
+    fn eft_object_by_label<'a>(inst: &'a ActiveEftInstance, label: &str) -> &'a EftObjectRuntime {
+        inst.effect
+            .objects
+            .iter()
+            .zip(&inst.objects)
+            .find_map(|(def, runtime)| (def.label == label).then_some(runtime))
+            .unwrap()
+    }
+
+    fn stock_tm06_sources(root: &ActiveEftInstance) -> [&EftObjectRuntime; 3] {
+        let group = eft_object_by_label(root, "rq")
+            .sub_instance
+            .as_deref()
+            .unwrap();
+        let first = eft_object_by_label(group, "rq")
+            .sub_instance
+            .as_deref()
+            .unwrap();
+        let second = eft_object_by_label(group, "rq2")
+            .sub_instance
+            .as_deref()
+            .unwrap();
+        [
+            eft_object_by_label(first, "mx1"),
+            eft_object_by_label(first, "mx"),
+            eft_object_by_label(second, "mx2"),
+        ]
+    }
+
     #[test]
     #[ignore = "requires original H_TM06.2.eft and SJ.dff; set PAL4_ASSET_ROOT"]
     fn eft_stock_h_tm06_2_captures_and_retires_nested_afterimages() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance::scene::CoreScene;
-
-        fn object<'a>(inst: &'a ActiveEftInstance, label: &str) -> &'a EftObjectRuntime {
-            inst.effect
-                .objects
-                .iter()
-                .zip(&inst.objects)
-                .find_map(|(def, runtime)| (def.label == label).then_some(runtime))
-                .unwrap()
-        }
-
-        fn sources(root: &ActiveEftInstance) -> [&EftObjectRuntime; 3] {
-            let group = object(root, "rq").sub_instance.as_deref().unwrap();
-            let first = object(group, "rq").sub_instance.as_deref().unwrap();
-            let second = object(group, "rq2").sub_instance.as_deref().unwrap();
-            [
-                object(first, "mx1"),
-                object(first, "mx"),
-                object(second, "mx2"),
-            ]
-        }
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
@@ -22459,7 +22468,11 @@ mod tests {
                 );
                 break;
             };
-            for (i, (source, count)) in sources(root).into_iter().zip([8, 8, 4]).enumerate() {
+            for (i, (source, count)) in stock_tm06_sources(root)
+                .into_iter()
+                .zip([8, 8, 4])
+                .enumerate()
+            {
                 let trail = &source.rump;
                 let visible = trail
                     .clumps
@@ -22483,7 +22496,7 @@ mod tests {
                         captures[i].push((frame, sample.slot));
                     }
                     captured_while_camera_and_particle_visible[i] |=
-                        player.active_camera.is_some() && object(root, "lz2").visible;
+                        player.active_camera.is_some() && eft_object_by_label(root, "lz2").visible;
                 }
             }
         }
@@ -22573,7 +22586,7 @@ mod tests {
             let &(finish_poll, final_slot) = expected_captures.last().unwrap();
             for frame in 1..=mx2_poses.last().unwrap().0 {
                 let before_finish = (frame == finish_poll).then(|| {
-                    let mx2 = sources(&player.active[0])[2];
+                    let mx2 = stock_tm06_sources(&player.active[0])[2];
                     let copy = &mx2.rump.clumps[final_slot].entity;
                     assert!(copy.visible());
                     copy.inner::<CoreEntity>()
@@ -22582,7 +22595,7 @@ mod tests {
                 });
                 player.update(dt);
                 scene.inner::<CoreScene>().sync_deferred_frames();
-                let sources = sources(&player.active[0]);
+                let sources = stock_tm06_sources(&player.active[0]);
                 let mx2 = sources[2];
                 let mut written_slot = None;
                 if let Some(sample) = mx2.rump.samples.first().filter(|sample| sample.age == dt) {
@@ -22661,6 +22674,164 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires original H_TM06.2.eft and SJ.dff; set PAL4_ASSET_ROOT"]
+    fn eft_stock_h_tm06_2_seeded_sibling_poses_and_rump_writes() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use crate::openpal4::random::EftBiasRandom;
+        use radiance::scene::CoreScene;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        // Native parent-first trace with Position's separate RNG seeded to 1.
+        let destinations = [
+            [0x41700000, 0x42029830, 0x41f48e40],
+            [0xc1a00000, 0x422831d0, 0x41f00000],
+        ];
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for (dt, cases) in [
+            (
+                0.05,
+                [
+                    (
+                        20,
+                        25,
+                        40,
+                        49,
+                        50,
+                        [0x42abaaab, 0x43948dd6, 0x40a30980],
+                        -1.3422304,
+                    ),
+                    (
+                        20,
+                        25,
+                        42,
+                        51,
+                        50,
+                        [0xc3005555, 0x43aa2bb4, 0x40a00000],
+                        1.3422309,
+                    ),
+                ],
+            ),
+            (
+                1.0 / 60.0,
+                [
+                    (
+                        61,
+                        78,
+                        122,
+                        151,
+                        151,
+                        [0x42be8e39, 0x43a62f47, 0x3fd96201],
+                        -1.3422333,
+                    ),
+                    (
+                        63,
+                        80,
+                        127,
+                        156,
+                        153,
+                        [0xc30ec71c, 0x43be0e91, 0x3fd55556],
+                        1.342232,
+                    ),
+                ],
+            ),
+        ] {
+            let mut loader = eft_fixture_loader(
+                mini_fs::MiniFs::new(false)
+                    .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+            );
+            Rc::get_mut(&mut loader).unwrap().eft_bias_random = Rc::new(EftBiasRandom::seeded(1));
+            let scene = CoreScene::create();
+            let mut player = EftCombatPlayer::new();
+            assert!(player.play_owner_managed_tagged(
+                "stock",
+                "H_TM06.2",
+                Vec3::new_zeros(),
+                Vec3::new(0.0, 0.0, 200.0),
+                &scene,
+                &loader,
+            ));
+
+            for poll in 1..=cases[1].3 {
+                let before: [[Option<u64>; 8]; 2] = std::array::from_fn(|i| {
+                    let source = stock_tm06_sources(&player.active[0])[i];
+                    std::array::from_fn(|slot| {
+                        source.rump.clumps[slot]
+                            .entity
+                            .inner::<CoreEntity>()
+                            .deferred_frame_sync_serial()
+                    })
+                });
+                player.update(dt);
+                scene.inner::<CoreScene>().sync_deferred_frames();
+                for (i, &(first, arrive, scale_start, scale_end, finish, first_pos, scale_basis)) in
+                    cases.iter().enumerate()
+                {
+                    let source = stock_tm06_sources(&player.active[0])[i];
+                    let context = (dt, poll, i);
+                    if poll == arrive {
+                        assert_eq!(bits(source.cur_pos), destinations[i], "{context:?}");
+                    }
+                    if poll == scale_start - 1 {
+                        assert_eq!(source.cur_scale.x, 3.3, "{context:?}");
+                    }
+                    if poll == scale_end {
+                        assert_eq!(
+                            [source.cur_scale.x, source.cur_scale.z],
+                            [0.0; 2],
+                            "{context:?}"
+                        );
+                    }
+                    if !(first..=finish).contains(&poll) {
+                        continue;
+                    }
+                    let slot = 7 - (poll - first) % 8;
+                    let copy = &source.rump.clumps[slot].entity;
+                    let matrix = *copy.transform().borrow().matrix();
+                    if poll == first {
+                        assert_eq!(
+                            [matrix[0][3], matrix[1][3], matrix[2][3]].map(f32::to_bits),
+                            first_pos,
+                            "{context:?}"
+                        );
+                        // Rump samples after Position but before the first Rotate write.
+                        assert_eq!(matrix[1][0], 0.0, "{context:?}");
+                        assert_ne!(source.cur_rot.z, 0.0, "{context:?}");
+                    }
+                    if poll == scale_start {
+                        assert!((matrix[1][0] - scale_basis).abs() < 0.00001, "{context:?}");
+                    }
+                    if poll == finish {
+                        assert!(
+                            source.rump.samples.is_empty() && !copy.visible(),
+                            "{context:?}"
+                        );
+                    } else {
+                        let sample = &source.rump.samples[0];
+                        assert_eq!((sample.slot, sample.age), (slot, dt), "{context:?}");
+                    }
+                    let written = source
+                        .rump
+                        .clumps
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, copy)| {
+                            (copy
+                                .entity
+                                .inner::<CoreEntity>()
+                                .deferred_frame_sync_serial()
+                                > before[i][j])
+                                .then_some(j)
+                        });
+                    assert!(
+                        written.eq([slot]),
+                        "{context:?}: expected write to slot {slot}"
+                    );
+                }
+            }
+        }
+    }
     #[test]
     #[ignore = "requires extracted original H_TM06.2.eft; set PAL4_ASSET_ROOT"]
     fn eft_released_roots_keep_distinct_nested_clump_colors() {
