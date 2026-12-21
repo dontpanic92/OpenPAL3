@@ -1460,9 +1460,10 @@ impl ObjectLinks {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
                         component.continuous_rotation.is_some()
-                            || component.obstacle.as_ref().is_some_and(|obstacle| {
-                                obstacle.borrow().task_presentation_supported()
-                            })
+                            || component
+                                .obstacle
+                                .as_ref()
+                                .is_some_and(|obstacle| obstacle.borrow().task_program_supported())
                             || (component
                                 .motion
                                 .as_ref()
@@ -2251,19 +2252,22 @@ impl ScriptVm<Pal4VmContext> {
                 let mut obstacle = obstacle.borrow_mut();
                 if !entity.enabled() {
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
+                    app.sync_lava_move_effects(&entity, &mut obstacle);
                     return;
                 }
                 if !valid_world_delta {
                     return;
                 }
-                if obstacle.should_scan_tasks(delta_sec) {
+                let linked_touches = if obstacle.should_scan_tasks(delta_sec) {
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
                     let linked_touches = obstacle.advance_tasks(&entity, delta_sec, &random);
                     app.sync_obstacle_motion_effect(&entity, &mut obstacle);
                     linked_touches
                 } else {
                     Vec::new()
-                }
+                };
+                app.sync_lava_move_effects(&entity, &mut obstacle);
+                linked_touches
             };
             for target in linked_touches {
                 app.touch_object_motion(&target);

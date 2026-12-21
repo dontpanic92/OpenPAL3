@@ -1137,6 +1137,15 @@ impl EftCombatPlayer {
         true
     }
 
+    #[cfg(test)]
+    pub(in crate::openpal4) fn test_root_frames(
+        &self,
+    ) -> impl Iterator<Item = (Option<&str>, Mat44)> {
+        self.active
+            .iter()
+            .map(|instance| (instance.tag.as_deref(), root_effect_frame(instance)))
+    }
+
     #[cfg(all(test, target_os = "windows"))]
     pub(in crate::openpal4) fn field_obstacle_anchor(&self, tag: &str) -> Option<Vec3> {
         self.active

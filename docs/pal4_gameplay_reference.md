@@ -5649,8 +5649,11 @@ movement legs name `H_187` with count `-1`.
 
 Retail task 0 creates the effect with the authored count and attaches it
 to the owner (`0x00595280`–`0x005952e6`). The update clamps travel at the
-duration, but the attached effect is stopped at task cleanup
-(`0x00595338`–`0x00595365`, `0x0059506c`–`0x0059507f`). Its return
+duration, but the attached effect survives leg completion: the scheduler's
+completion virtual is a no-op (`0x004de380`). Group disposal calls task
+destructors in list order (`0x005ec175`–`0x005ec179`, `0x005ec19e`–`0x005ec1b2`),
+and each task-0 destructor smoothly detaches its own effect
+(`0x0059506c`–`0x0059507f` → `0x00639b60`). Its return
 constructor copies the effect name and count along with the captured start
 position and duration (`0x00595437`–`0x00595471`). Task 19's return constructor
 copies the sampled duration (`0x0059869e`–`0x005986aa`). For the nested task-17 links
@@ -5660,16 +5663,23 @@ does not issue a second touch on that branch. These routines do not
 establish the per-frame interaction between the primary and secondary task
 scans, moving particles and damage contact in the authored scene.
 
-OpenPAL4's obstacle runner still drops task-0 presentation and uses its
-linear scheduler for the mixed M14 groups. The dedicated `H_187` wall
-host does not supply or verify a moving task-0 attachment. Admission now
-rejects obstacle programs with unsupported task-0 effects or sound, both
-on direct startup and during controller target validation. This prevents
-partial `antoLava` dispatch even when all six direct targets are loaded,
-and prevents independent starts of `lava04`/`lava07`. Existing static
-obstacle contact is unchanged. Before enabling the program, implement and
-verify moving `H_187` attachment and release on outbound and return legs,
-native mixed-task scheduling, and contact timing against the moving poses.
+OpenPAL4 retains the original task-0 `H_187`/`-1` metadata and uses the field
+EFT player for a separate looping root per authored leg and per return leg.
+Each started root follows the full obstacle frame, including on hidden
+owners. Forward and return groups each keep their roots through leg
+completion, then release them at the owner frame captured at group cleanup.
+Cancellation also freezes the frame before the particle tail drains. The
+original `lava03` fixture drives the movement/cleanup hooks directly and
+verifies both overlapping roots, distinct return handles, frozen drain
+frames, and retirement of the original EFT's render objects.
+
+The mixed M14 programs still use the legacy linear scheduler internally;
+this does not verify when their group cleanup should occur in a live
+scene. Direct startup and linked target admission remain fail-closed for
+`antoLava`, `autoLava` and their unfinished movement programs, even when
+all dependencies are present. Before enabling them, verify the retail
+mixed outbound/rollback scans and damage timing against the moving poses.
+Static obstacle contact and the separate `H_187` wall host are unchanged.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and

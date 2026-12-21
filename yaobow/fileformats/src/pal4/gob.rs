@@ -264,6 +264,7 @@ impl GobGomTaskProperty {
     pub const MOVE_TARGET_Y: &'static str = "PAL4_GOMTask_move_target_Y";
     pub const MOVE_TARGET_Z: &'static str = "PAL4_GOMTask_move_target_Z";
     pub const MOVE_EFFECT_NAME: &'static str = "PAL4_GOMTask_move_effect_name";
+    pub const MOVE_EFFECT_TIME: &'static str = "PAL4_GOMTask_move_effect_time";
     pub const MOVE_SOUND_NAME: &'static str = "PAL4_GOMTask_move_sound_name";
     pub const MOVE_SOUND_TIME: &'static str = "PAL4_GOMTask_move_sound_time";
     pub const MOVMENT_POS_X: &'static str = "PAL4_GOMTask_movment_tPosX";

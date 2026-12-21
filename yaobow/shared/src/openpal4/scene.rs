@@ -2430,7 +2430,7 @@ impl Pal4Scene {
                 timer.borrow_mut().set_active(enable);
             }
             if let Some(obstacle) = &component.obstacle {
-                obstacle.borrow_mut().set_active(enable);
+                obstacle.borrow_mut().set_active(&entity, enable);
             }
             if let Some(motion) = &component.motion {
                 use fileformats::pal4::gob::{

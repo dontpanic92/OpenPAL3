@@ -575,6 +575,20 @@ impl Pal4VmContext {
         })
     }
 
+    pub(super) fn sync_lava_move_effects(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        obstacle: &mut super::obstacle::ObjectObstacle,
+    ) {
+        if obstacle.has_lava_move_effects() {
+            let scene = self.scene.borrow().scene.clone();
+            let effects = self
+                .field_effects
+                .get_or_insert_with(|| EftCombatPlayer::new_field(scene.clone()));
+            obstacle.sync_lava_move_effects(entity, effects, &scene, &self.loader);
+        }
+    }
+
     pub(super) fn drain_obstacle_effect(&mut self, tag: &str) {
         if let Some(effects) = &mut self.field_effects {
             effects.drain_tag(tag);

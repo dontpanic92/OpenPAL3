@@ -18,12 +18,14 @@ use fileformats::pal4::gob::{
     GobObjectType, GobObstacleProperty as Obstacle, GobProperty,
 };
 use radiance::{
-    comdef::IEntity,
-    math::{Transform, Vec3},
+    comdef::{IEntity, IScene},
+    math::{Mat44, Transform, Vec3},
     scene::IEntityExt,
 };
 
 use super::{
+    asset_loader::AssetLoader,
+    combat::eft_player::EftCombatPlayer,
     mechanisms::{MotionTaskClock, TaskPhase, apply_task_start_pose},
     random::Pal4CrtRandom,
 };
@@ -44,6 +46,7 @@ pub(crate) enum ObstacleTask {
     Move {
         target: Vec3,
         duration: f32,
+        lava_effect: bool,
     },
     TouchOther {
         target: String,
@@ -57,6 +60,83 @@ pub(crate) enum ObstacleTask {
         effect: Option<String>,
     },
     Rollback,
+}
+
+const LAVA_MOVE_EFFECT: &str = "H_187";
+
+#[derive(Default)]
+struct LavaMoveEffects {
+    attached: Vec<usize>,
+    pending: Vec<(usize, LavaMoveEffectEvent)>,
+}
+
+enum LavaMoveEffectEvent {
+    Attach(Mat44),
+    Release(Mat44),
+}
+
+impl LavaMoveEffects {
+    fn attach(&mut self, task: usize, entity: &ComRc<IEntity>) {
+        self.attached.push(task);
+        self.pending.push((
+            task,
+            LavaMoveEffectEvent::Attach(*entity.transform().borrow().matrix()),
+        ));
+    }
+
+    fn release_group(&mut self, entity: &ComRc<IEntity>) {
+        if self.attached.is_empty() {
+            return;
+        }
+        let frame = *entity.transform().borrow().matrix();
+        self.pending.extend(
+            self.attached
+                .drain(..)
+                .map(|task| (task, LavaMoveEffectEvent::Release(frame))),
+        );
+    }
+
+    fn tag(entity: &ComRc<IEntity>, task: usize) -> String {
+        format!("obstacle-move:{}:{task}", entity.name())
+    }
+
+    fn sync(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        effects: &mut EftCombatPlayer,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) {
+        for (task, event) in self.pending.drain(..) {
+            let tag = Self::tag(entity, task);
+            match event {
+                LavaMoveEffectEvent::Attach(frame) => {
+                    if !effects.play_field_obstacle_effect(
+                        &tag,
+                        LAVA_MOVE_EFFECT,
+                        &Transform::from_matrix(frame),
+                        true,
+                        scene,
+                        loader,
+                    ) {
+                        log::warn!(
+                            "PAL4 obstacle '{}' could not load {LAVA_MOVE_EFFECT}",
+                            entity.name()
+                        );
+                    }
+                }
+                LavaMoveEffectEvent::Release(frame) => {
+                    effects.update_field_obstacle_effect(&tag, &Transform::from_matrix(frame));
+                    effects.drain_tag(&tag);
+                }
+            }
+        }
+        let transform = entity.transform();
+        let frame = transform.borrow();
+        for &task in &self.attached {
+            effects.update_field_obstacle_effect(&Self::tag(entity, task), &frame);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -243,7 +323,7 @@ pub(crate) struct ObjectObstacle {
     pub(crate) repeat: bool,
     pub(crate) auto_touch: bool,
     pub(crate) tasks: Vec<ObstacleTask>,
-    task_presentation_supported: bool,
+    task_program_supported: bool,
 
     // Runtime state
     research_count: i32,
@@ -267,6 +347,7 @@ pub(crate) struct ObjectObstacle {
     launch_countdown: Option<f32>,
     motion_effect: Option<String>,
     motion_effect_changed: bool,
+    lava_move_effects: LavaMoveEffects,
     projectile_scan: Option<ProjectileScan>,
     compound_scan: Option<CompoundScan>,
     thrust_latched: bool,
@@ -322,7 +403,7 @@ impl ObjectObstacle {
 
         let mut tasks = Vec::new();
         let mut zero_delay_mode_one = true;
-        let mut task_presentation_supported = true;
+        let mut task_program_supported = true;
         for property in &entry.parameters {
             let GobProperty::GobPropertyObjectArray(array) = property else {
                 continue;
@@ -369,7 +450,9 @@ impl ObjectObstacle {
                         tasks.push(ObstacleTask::Wait { min_sec, max_sec });
                     }
                     0 => {
-                        task_presentation_supported &=
+                        // The lava effect is implemented separately; mixed task-group scheduling
+                        // and the contact window still gate the whole program.
+                        task_program_supported &=
                             [Task::MOVE_EFFECT_NAME, Task::MOVE_SOUND_NAME]
                                 .into_iter()
                                 .all(|name| {
@@ -378,6 +461,14 @@ impl ObjectObstacle {
                                 });
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
                         tasks.push(ObstacleTask::Move {
+                            lava_effect: task
+                                .get_property(Task::MOVE_EFFECT_NAME)
+                                .and_then(GobProperty::value_string)
+                                == Some(LAVA_MOVE_EFFECT)
+                                && task
+                                    .get_property(Task::MOVE_EFFECT_TIME)
+                                    .and_then(GobProperty::value_i32)
+                                    == Some(-1),
                             target: Vec3::new(
                                 tf(Task::MOVE_TARGET_X, entry.position[0]),
                                 tf(Task::MOVE_TARGET_Y, entry.position[1]),
@@ -471,10 +562,10 @@ impl ObjectObstacle {
             repeat,
             auto_touch,
             tasks,
-            task_presentation_supported,
+            task_program_supported,
             research_count,
             research_remaining: research_count,
-            start_pending: auto_touch && task_presentation_supported,
+            start_pending: auto_touch && task_program_supported,
             running: false,
             sampled_waits: Vec::new(),
             task_index: 0,
@@ -493,6 +584,7 @@ impl ObjectObstacle {
             launch_countdown: None,
             motion_effect: None,
             motion_effect_changed: false,
+            lava_move_effects: LavaMoveEffects::default(),
             projectile_scan,
             compound_scan,
             thrust_latched: false,
@@ -510,12 +602,12 @@ impl ObjectObstacle {
         self.running
     }
 
-    pub(super) fn task_presentation_supported(&self) -> bool {
-        self.task_presentation_supported
+    pub(super) fn task_program_supported(&self) -> bool {
+        self.task_program_supported
     }
 
     pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
-        if !self.task_presentation_supported
+        if !self.task_program_supported
             || self.running
             || self.research_remaining == 0
             || self.tasks.is_empty()
@@ -548,8 +640,9 @@ impl ObjectObstacle {
         true
     }
 
-    pub(crate) fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self, entity: &ComRc<IEntity>) {
         self.set_motion_effect(None);
+        self.lava_move_effects.release_group(entity);
         self.start_pending = false;
         self.running = false;
         self.rolling_back = false;
@@ -557,23 +650,23 @@ impl ObjectObstacle {
         self.active_thrust = 0.0;
     }
 
-    pub(crate) fn set_active(&mut self, active: bool) {
-        self.cancel();
-        self.start_pending = active && self.auto_touch && self.task_presentation_supported;
+    pub(crate) fn set_active(&mut self, entity: &ComRc<IEntity>, active: bool) {
+        self.cancel(entity);
+        self.start_pending = active && self.auto_touch && self.task_program_supported;
     }
 
     pub(crate) fn relaunch(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
         // The launcher calls the projectile's ReadProperties before activation and touch.
         self.sample_launch_interval(random);
         self.research_remaining = self.research_count;
-        self.cancel();
+        self.cancel(entity);
         self.start(entity, random);
     }
 
     fn begin_current_task(&mut self, entity: &ComRc<IEntity>) {
         self.task_elapsed = 0.0;
         let Some(task) = self.tasks.get(self.task_index).cloned() else {
-            self.finish_group();
+            self.finish_group(entity);
             return;
         };
         let pos = entity.transform().borrow().position();
@@ -598,13 +691,24 @@ impl ObjectObstacle {
             ObstacleTask::Wait { .. } => {
                 self.task_duration = self.sampled_waits[self.task_index];
             }
-            ObstacleTask::Move { duration, .. } | ObstacleTask::MoveAndSelfRot { duration, .. } => {
+            ObstacleTask::Move {
+                duration,
+                lava_effect,
+                ..
+            } => {
+                self.task_duration = duration;
+                if lava_effect {
+                    self.lava_move_effects.attach(self.task_index, entity);
+                }
+            }
+            ObstacleTask::MoveAndSelfRot { duration, .. } => {
                 self.task_duration = duration;
             }
             ObstacleTask::TouchOther { .. } => {
                 self.task_duration = 0.0;
             }
             ObstacleTask::Rollback => {
+                self.lava_move_effects.release_group(entity);
                 self.rolling_back = true;
                 self.rollback_index = self.task_index;
                 self.begin_next_rollback_step(entity);
@@ -622,12 +726,19 @@ impl ObjectObstacle {
                 .copied()
                 .unwrap_or(self.task_start_pos);
             match &self.tasks[idx] {
-                ObstacleTask::Move { duration, .. } => {
+                ObstacleTask::Move {
+                    duration,
+                    lava_effect,
+                    ..
+                } => {
                     self.rollback_start_pos = entity.transform().borrow().position();
                     self.rollback_target_pos = saved;
                     self.rollback_speed_deg = Vec3::new(0.0, 0.0, 0.0);
                     self.rollback_duration = *duration;
                     self.rollback_elapsed = 0.0;
+                    if *lava_effect {
+                        self.lava_move_effects.attach(idx, entity);
+                    }
                     self.set_motion_effect(None);
                     return;
                 }
@@ -658,7 +769,7 @@ impl ObjectObstacle {
             }
         }
         self.rolling_back = false;
-        self.finish_group();
+        self.finish_group(entity);
     }
 
     pub(crate) fn advance_launch(
@@ -745,7 +856,7 @@ impl ObjectObstacle {
                 break;
             }
             let Some(task) = self.tasks.get(self.task_index).cloned() else {
-                self.finish_group();
+                self.finish_group(entity);
                 break;
             };
             match task {
@@ -812,6 +923,7 @@ impl ObjectObstacle {
                     }
                 }
                 ObstacleTask::Rollback => {
+                    self.lava_move_effects.release_group(entity);
                     self.rolling_back = true;
                     self.rollback_index = self.task_index;
                     self.begin_next_rollback_step(entity);
@@ -999,20 +1111,21 @@ impl ObjectObstacle {
     fn advance_to_next_task(&mut self, entity: &ComRc<IEntity>) {
         self.task_index += 1;
         if self.task_index >= self.tasks.len() {
-            self.finish_group();
+            self.finish_group(entity);
         } else {
             self.begin_current_task(entity);
         }
     }
 
-    fn finish_group(&mut self) {
+    fn finish_group(&mut self, entity: &ComRc<IEntity>) {
         self.set_motion_effect(None);
+        self.lava_move_effects.release_group(entity);
         self.running = false;
         self.start_pending = self.repeat && self.research_remaining != 0;
     }
 
     fn settle_scanned_group(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
-        self.finish_group();
+        self.finish_group(entity);
         if self.start_pending {
             self.start(entity, random);
         }
@@ -1028,6 +1141,23 @@ impl ObjectObstacle {
             std::mem::take(&mut self.motion_effect_changed),
             self.motion_effect.as_deref(),
         )
+    }
+
+    pub(super) fn has_lava_move_effects(&self) -> bool {
+        !self.lava_move_effects.pending.is_empty() || !self.lava_move_effects.attached.is_empty()
+    }
+
+    pub(super) fn sync_lava_move_effects(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        effects: &mut EftCombatPlayer,
+        scene: &ComRc<IScene>,
+        loader: &AssetLoader,
+    ) {
+        if !entity.enabled() {
+            self.lava_move_effects.release_group(entity);
+        }
+        self.lava_move_effects.sync(entity, effects, scene, loader);
     }
 
     /// Evaluates proximity suction, thrust, and effect triggers
@@ -1714,7 +1844,7 @@ mod tests {
         obstacle.advance_tasks(&entity, 0.25, &random);
         assert!(obstacle.running());
         assert_eq!(*random.state(), 0xe784_7115, "repeat builds a fresh group");
-        obstacle.cancel();
+        obstacle.cancel(&entity);
         assert!(!obstacle.start(&entity, &random));
         assert_eq!(
             *random.state(),
@@ -1769,8 +1899,8 @@ mod tests {
         assert_eq!(name, "cookie01_2");
         assert!((position.x - 10.0).abs() < 1e-3 && (position.z - 20.0).abs() < 1e-3);
         assert_eq!(random.script_integer(0, 100), 67);
-        obs.set_active(false);
-        obs.set_active(true);
+        obs.set_active(&entity, false);
+        obs.set_active(&entity, true);
         assert!(obs.advance_launch(&entity, 2.0, false).is_none());
         obs.sample_launch_interval(&random);
         assert_eq!(random.script_integer(0, 100), 67);
@@ -2035,6 +2165,155 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_lava_task_zero_roots_follow_until_group_cleanup() {
+        use super::super::world_effect::tests::original_field_fixture;
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+        use radiance::scene::ISceneExt;
+
+        let (scene, loader) = original_field_fixture();
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            loader
+                .vfs()
+                .read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| entry.name.to_string().unwrap() == "lava03")
+            .unwrap();
+        let mut obstacle = ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
+            .unwrap()
+            .into_inner();
+        let entity = CoreEntity::create("lava03".into(), false);
+        entity.set_enabled(true);
+        entity.set_visible(false);
+        let mut effects = EftCombatPlayer::new_field(scene.clone());
+        let random = Pal4CrtRandom::new();
+        assert!(
+            !obstacle.start(&entity, &random),
+            "the full program is still gated"
+        );
+
+        let moves: Vec<_> = obstacle
+            .tasks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, task)| match task {
+                ObstacleTask::Move {
+                    target,
+                    lava_effect: true,
+                    ..
+                } => Some((index, *target)),
+                _ => None,
+            })
+            .collect();
+        let [(rise, top), (fall, bottom)] = moves.as_slice() else {
+            panic!("expected both authored H_187 movement legs");
+        };
+        let (rise, fall) = (*rise, *fall);
+        let rise_tag = LavaMoveEffects::tag(&entity, rise);
+        let fall_tag = LavaMoveEffects::tag(&entity, fall);
+        let assert_frames = |effects: &EftCombatPlayer, tags: &[Option<&str>], expected: Mat44| {
+            let frames: Vec<_> = effects.test_root_frames().collect();
+            assert_eq!(frames.len(), tags.len());
+            for ((tag, frame), expected_tag) in frames.iter().zip(tags) {
+                assert_eq!(tag, expected_tag);
+                assert_eq!(frame.floats(), expected.floats());
+            }
+        };
+
+        // Drive only task and group lifecycle boundaries; do not admit the mixed scheduler.
+        obstacle.begin_current_task(&entity); // Authored, tilted reset pose.
+        let transform = entity.transform();
+        let start = transform.borrow().position();
+        obstacle.task_index = rise;
+        obstacle.begin_current_task(&entity);
+        transform
+            .borrow_mut()
+            .set_position(&Vec3::lerp(&start, top, 0.5));
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        assert_frames(&effects, &[Some(&rise_tag)], *transform.borrow().matrix());
+        for _ in 0..6 {
+            effects.update(0.05);
+        }
+        assert!(!entity.visible());
+        assert!(
+            scene
+                .root_entities()
+                .iter()
+                .any(|particle| particle.visible())
+        );
+
+        transform.borrow_mut().set_position(top);
+        obstacle.task_index = fall;
+        obstacle.begin_current_task(&entity);
+        transform.borrow_mut().set_position(bottom);
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        let outbound_frame = *transform.borrow().matrix();
+        assert_frames(
+            &effects,
+            &[Some(&rise_tag), Some(&fall_tag)],
+            outbound_frame,
+        );
+        effects.update(0.05);
+
+        // Call the rollback lifecycle with fixed wait samples rather than admitting the controller.
+        obstacle.sampled_waits = vec![1.5; obstacle.tasks.len()];
+        obstacle.task_index = obstacle.tasks.len() - 1;
+        obstacle.begin_current_task(&entity);
+        obstacle.advance_rollback(&entity, 1.6);
+        obstacle.advance_rollback(&entity, 0.5);
+        let return_frame = *transform.borrow().matrix();
+        assert_ne!(outbound_frame.floats(), return_frame.floats());
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        let frames: Vec<_> = effects.test_root_frames().collect();
+        assert_eq!(frames.len(), 3);
+        for (tag, frame) in &frames[..2] {
+            assert!(tag.is_none());
+            assert_eq!(frame.floats(), outbound_frame.floats());
+        }
+        assert_eq!(frames[2].0, Some(fall_tag.as_str()));
+        assert_eq!(frames[2].1.floats(), return_frame.floats());
+
+        effects.update(0.05);
+        obstacle.advance_rollback(&entity, 1.5);
+        obstacle.advance_rollback(&entity, 2.0);
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        assert!(effects.has_tag(&fall_tag) && effects.has_tag(&rise_tag));
+        assert_eq!(effects.active_count(), 4);
+        let reset_frame = *transform.borrow().matrix();
+        obstacle.advance_rollback(&entity, 1.6);
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        assert!(effects.test_root_frames().all(|(tag, _)| tag.is_none()));
+        for (_, frame) in effects.test_root_frames().skip(2) {
+            assert_eq!(frame.floats(), reset_frame.floats());
+        }
+
+        obstacle.task_index = rise;
+        obstacle.begin_current_task(&entity);
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        effects.update(0.05);
+        obstacle.set_active(&entity, false);
+        entity.set_enabled(false);
+        transform.borrow_mut().set_position(&Vec3::new(0., 0., 0.));
+        obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
+        assert_eq!(
+            effects.test_root_frames().last().unwrap().1.floats(),
+            reset_frame.floats()
+        );
+        assert!(effects.test_root_frames().all(|(tag, _)| tag.is_none()));
+        for _ in 0..120 {
+            effects.update(0.05);
+        }
+        assert_eq!(effects.active_count(), 0);
+        assert!(scene.root_entities().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_obstacle_corpus_parses_all_237_entries() {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -2106,11 +2385,28 @@ mod tests {
                 obstacle.sample_launch_interval(&random);
                 assert_eq!(*random.state(), 0x0029_e2c0, "{scene}/{block}/{name}");
                 if scene == "M14" && block == "3" && name.starts_with("lava") {
+                    assert_eq!(
+                        obstacle
+                            .tasks
+                            .iter()
+                            .filter(|task| {
+                                matches!(
+                                    task,
+                                    ObstacleTask::Move {
+                                        lava_effect: true,
+                                        ..
+                                    }
+                                )
+                            })
+                            .count(),
+                        2,
+                        "{name}"
+                    );
                     let entity = CoreEntity::create(name.clone(), true);
                     let rng_before = *random.state();
                     let pose_before = *entity.transform().borrow().matrix();
                     assert!(!obstacle.start(&entity, &random), "{name}");
-                    obstacle.set_active(true);
+                    obstacle.set_active(&entity, true);
                     assert!(obstacle.advance_tasks(&entity, 60., &random).is_empty());
                     assert!(!obstacle.running());
                     assert_eq!(*random.state(), rng_before);

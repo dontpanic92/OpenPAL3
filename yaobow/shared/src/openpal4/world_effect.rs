@@ -2028,14 +2028,10 @@ pub(super) mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
-    fn original_transient_field_effects_render_and_release_their_quads() {
-        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+    pub(in crate::openpal4) fn original_field_fixture() -> (ComRc<IScene>, Rc<AssetLoader>) {
         use radiance::{
             audio::SoftwareAudioEngine,
             input::{Axis, AxisState, InputEngine, Key, KeyState},
-            scene::ISceneExt,
         };
 
         struct UnusedInput;
@@ -2049,14 +2045,22 @@ pub(super) mod tests {
         }
 
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
-        let factory = Rc::new(Factory::default());
         let loader = AssetLoader::new(
-            factory.clone(),
+            Rc::new(Factory::default()),
             Rc::new(SoftwareAudioEngine::new_headless(44100)),
             Rc::new(RefCell::new(UnusedInput)),
             packfs::init_virtual_fs(&root, None),
         );
-        let scene = CoreScene::create();
+        (CoreScene::create(), loader)
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_transient_field_effects_render_and_release_their_quads() {
+        use crate::openpal4::combat::eft_player::EftCombatPlayer;
+        use radiance::scene::ISceneExt;
+
+        let (scene, loader) = original_field_fixture();
         let mut player = EftCombatPlayer::new_field(scene.clone());
         let origin = Vec3::new(50., 5., 100.);
         let mut pose = Transform::new();
