@@ -7339,7 +7339,17 @@ and wait semantics across all three PAL4 animation lifecycles:
   `play_times > 0` plays `play_times` cycles, then snaps back to `t = 0.0` and
   stops/pauses; `play_times == -1` plays 1 cycle and holds on the final
   keyframe; `play_times == 0` (or `< -1`) loops indefinitely. `sync != 0`
-  yields until completion for finite and `-1` clips.
+  yields until completion for finite and `-1` clips. Both original model
+  clocks rewind on equality or overshoot before the task polls. The `-1`
+  task seeks the ANM duration and pauses on that poll; a positive-count
+  task counts the final wrap, then seeks zero and pauses on its next poll.
+  The packed `OM08/OM08.anm` from `M10::func7013`'s `treasure01` call
+  verifies the `-1` case in both local originals. Counts `1`, `2`, `0`,
+  and `-2` were fixture inputs. The probe substitutes hierarchy lookup and
+  world publication; it does not establish live task-scheduler order.
+  Yaobow's scripted rigid type-1 props use the ANM header clock and keep
+  positive-count waits active until the scene update after the last wrap.
+  Other scripted prop types retain the legacy clock.
 - **GOB `ACTION` props (`0x0059a090` / `0x00599d50`):** `action-play-times`
   defaults to `0`, and any `<= 0` loops indefinitely. The ordinary ACTION
   model setup enables rewind (`0x00599eb0`); the inner model tick evaluates
@@ -7363,8 +7373,7 @@ and wait semantics across all three PAL4 animation lifecycles:
   GOB count `1`. The probe substitutes the
   base-object update, hierarchy lookup and world publication; it is not a
   live D3D frame. Yaobow now gives rigid type-1 default ACTION clips a single
-  armature-driven clock using the ANM header duration. Scripted and other
-  prop playback paths keep their existing clocks.
+  armature-driven clock using the ANM header duration.
 
 `ArmatureComponent` now tracks `animation_repeat_count` (`set_repeat_count`),
 and frame-driven armatures cleanly snap to `t = 0.0` and clear their bone

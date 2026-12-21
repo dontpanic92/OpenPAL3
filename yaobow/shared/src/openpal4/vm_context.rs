@@ -82,7 +82,7 @@ use super::{
     asset_loader::AssetLoader,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
     effect_particles::eft_length_from_squared,
-    scene::{Pal4Scene, object_armature, play_object_animation_repeated},
+    scene::{Pal4Scene, object_armature, play_object_script_action},
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
 };
@@ -1857,34 +1857,7 @@ impl Pal4VmContext {
             return false;
         };
 
-        let (looping, repeat_count, hold_end) = if play_times > 0 {
-            (false, play_times as u32, false)
-        } else if play_times == -1 {
-            (false, 1, true)
-        } else {
-            (true, 1, false)
-        };
-
-        match self.loader.load_object_animation(&folder, action_file) {
-            Ok(anim) => play_object_animation_repeated(
-                &entity,
-                anim.keyframes,
-                anim.events,
-                looping,
-                repeat_count,
-                hold_end,
-            ),
-            Err(e) => {
-                log::warn!(
-                    "giObjectDoAction: failed to load '{}{}.anm' for object '{}': {:#}",
-                    folder,
-                    action_file,
-                    object,
-                    e
-                );
-                false
-            }
-        }
+        play_object_script_action(&entity, &self.loader, &folder, action_file, play_times)
     }
 
     pub fn object_act_completed(&self, object: &str) -> bool {

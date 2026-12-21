@@ -372,6 +372,21 @@ impl ArmatureComponent {
         self.sample_renderware_frames(0.);
     }
 
+    /// Start a rigid type-1 clip owned by a PAL4 `giObjectDoAction` task.
+    pub fn play_renderware_object_script_action(
+        &self,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        duration: f32,
+        play_times: i32,
+    ) {
+        self.play_renderware_action(keyframes, duration, play_times);
+        self.renderware_script_action.set(true);
+        if play_times == -1 {
+            self.set_looping(false);
+            self.set_hold_end(true);
+        }
+    }
+
     fn set_renderware_frame_clock(&self, enabled: bool) {
         if self.renderware_frame_clock.replace(enabled) != enabled {
             for bone in &self.bones {
@@ -541,17 +556,29 @@ impl ArmatureComponent {
             let new_tick = tick + delta_sec;
             let length = *self.animation_length.borrow();
             if self.renderware_frame_clock.get() {
+                if self.renderware_script_action.get()
+                    && !self.animation_looping()
+                    && self.animation_repeat_count() == 0
+                {
+                    // The positive-count task finishes one poll after it counts
+                    // the final wrap, without advancing the clip again.
+                    self.pause();
+                    return None;
+                }
                 let time = if new_tick >= length {
-                    if !self.animation_looping() {
+                    let hold_end = if !self.animation_looping() {
                         let remaining = self.animation_repeat_count().saturating_sub(1);
                         self.animation_repeat_count.replace(remaining);
-                        if remaining == 0 {
+                        let hold_end = *self.animation_hold_end.borrow();
+                        if remaining == 0 && (hold_end || !self.renderware_script_action.get()) {
                             self.pause();
                         }
-                    }
-                    // The native model has already rewound before the GOB
-                    // wrapper decides whether to seek explicitly or just pause.
-                    0.
+                        hold_end
+                    } else {
+                        false
+                    };
+                    // The model rewinds before the task decides where to pause.
+                    if hold_end { length } else { 0. }
                 } else {
                     new_tick
                 };

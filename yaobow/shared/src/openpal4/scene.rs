@@ -3690,7 +3690,7 @@ pub(crate) fn play_object_animation(
 
 /// Start an animation clip on a game object's armature with an explicit
 /// finite `repeat_count` (`>= 1`, ignored when `looping` is `true`).
-pub(crate) fn play_object_animation_repeated(
+fn play_object_animation_repeated(
     entity: &ComRc<IEntity>,
     keyframes: Vec<Vec<radiance::components::mesh::skinned_mesh::AnimKeyFrame>>,
     events: Vec<radiance::components::mesh::event::AnimationEvent>,
@@ -3712,6 +3712,54 @@ pub(crate) fn play_object_animation_repeated(
     armature.set_hold_end(hold_end);
     armature.play();
     true
+}
+
+pub(crate) fn play_object_script_action(
+    entity: &ComRc<IEntity>,
+    loader: &AssetLoader,
+    folder: &str,
+    name: &str,
+    play_times: i32,
+) -> bool {
+    let action = match loader.load_object_action(folder, name) {
+        Ok(action) => action,
+        Err(e) => {
+            log::warn!(
+                "giObjectDoAction: failed to load '{folder}{name}.anm' for object '{}': {e:#}",
+                entity.name()
+            );
+            return false;
+        }
+    };
+    let Some(armature) = object_armature(entity) else {
+        log::warn!(
+            "giObjectDoAction: object '{}' has no armature",
+            entity.name()
+        );
+        return false;
+    };
+    let keyframes = crate::loaders::anm::load_anm_action(&action);
+    let inner = armature.inner::<radiance::components::mesh::armature::ArmatureComponent>();
+    if inner.is_frame_driven() && action.kf_type == 1 {
+        if !action.duration.is_finite() || action.duration <= 0. {
+            log::warn!(
+                "giObjectDoAction: invalid duration for '{folder}{name}.anm': {}",
+                action.duration
+            );
+            return false;
+        }
+        inner.play_renderware_object_script_action(keyframes, action.duration, play_times);
+        true
+    } else {
+        play_object_animation_repeated(
+            entity,
+            keyframes,
+            Vec::new(),
+            play_times <= 0 && play_times != -1,
+            play_times.max(1) as u32,
+            play_times == -1,
+        )
+    }
 }
 
 /// Load and start an ACTION prop's default animation
@@ -4273,7 +4321,9 @@ mod tests {
     #[ignore = "requires original PAL4 packs; set PAL4_ASSET_ROOT"]
     fn shipped_action_prop_uses_native_frame_clock() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
-        use radiance::components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimationState};
+        use radiance::components::mesh::{
+            armature::ArmatureComponent, skinned_mesh::AnimationState,
+        };
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let pack = |name| packfs::cpk::CpkFs::new(root.join("gamedata").join(name)).unwrap();
@@ -4338,12 +4388,86 @@ mod tests {
             }
         }
 
-        // A subsequent script action takes the legacy clock back over.
+        // A direct legacy animation still switches the native clock off.
         let action = loader.load_object_animation(folder, "OT03").unwrap();
         play_object_animation(&entity, action.keyframes, action.events, false, true);
         scene.update(duration + 0.125);
         assert_eq!(inner.animation_state(), AnimationState::Paused);
         assert_ne!(pose(), start);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 packs; set PAL4_ASSET_ROOT"]
+    fn shipped_scripted_chest_action_waits_for_its_task() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance::components::mesh::{
+            armature::ArmatureComponent, skinned_mesh::AnimationState,
+        };
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
+        let pack = packfs::cpk::CpkFs::new(root.join("gamedata/palobject.cpk")).unwrap();
+        let loader =
+            eft_fixture_loader(mini_fs::MiniFs::new(false).mount("/gamedata/palobject", pack));
+        let folder = "gamedata\\PALObject\\OM08\\";
+        let entity = loader.load_object("treasure01", folder, "OM08").unwrap();
+        let armature = object_armature(&entity).unwrap();
+        let inner = armature.inner::<ArmatureComponent>();
+        assert!(inner.is_frame_driven());
+        let scene = CoreScene::create();
+        scene.add_entity(entity.clone());
+        scene.load();
+
+        let pose = || {
+            armature
+                .bones()
+                .iter()
+                .map(|bone| {
+                    let transform = bone.transform();
+                    let transform = transform.borrow();
+                    let matrix = transform.matrix();
+                    std::array::from_fn::<_, 4, _>(|row| matrix[row].map(f32::to_bits))
+                })
+                .collect::<Vec<_>>()
+        };
+        for overshoot in [0., 0.125] {
+            // M10::func7013 requests exactly this hold-at-end action.
+            assert!(play_object_script_action(
+                &entity, &loader, folder, "OM08", -1
+            ));
+            let start = pose();
+            let duration = inner.animation_length();
+            assert_eq!(duration, 1.);
+            scene.update(duration + overshoot);
+            assert_eq!(inner.animation_tick(), duration);
+            assert_eq!(inner.animation_state(), AnimationState::Paused);
+            let end = pose();
+            assert_ne!(end, start);
+            scene.update(0.125);
+            assert_eq!(pose(), end);
+
+            for count in [1, 2] {
+                assert!(play_object_script_action(
+                    &entity, &loader, folder, "OM08", count
+                ));
+                for remaining in (0..count as u32).rev() {
+                    scene.update(duration + overshoot);
+                    assert_eq!(inner.animation_repeat_count(), remaining);
+                    assert_eq!(inner.animation_state(), AnimationState::Playing);
+                    assert_eq!(pose(), start);
+                }
+                scene.update(0.125);
+                assert_eq!(inner.animation_state(), AnimationState::Paused);
+                assert_eq!(pose(), start);
+            }
+
+            assert!(play_object_script_action(
+                &entity, &loader, folder, "OM08", 0
+            ));
+            scene.update(duration + overshoot);
+            assert_eq!(inner.animation_tick(), 0.);
+            assert_eq!(inner.animation_state(), AnimationState::Playing);
+            assert_eq!(pose(), start);
+        }
     }
 
     #[test]
