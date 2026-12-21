@@ -1116,7 +1116,10 @@ products, with retail item descriptions, required quantities and current
 role-specific success percentages (`0x487480`, `0x40931c`, `0x48c3dc`).
 Viewing a recipe does not spend ingredients or alter rates. Activate its
 selected row and confirm Yes to attempt synthesis; No leaves the bag and rate
-untouched. Each admitted attempt raises the saved rate before rolling and
+untouched. Missing ingredients or a full output stack opens a silent,
+buttonless notice instead of starting synthesis. It arms after more than
+600 ms, then accepts a fresh left click, Enter, Escape, Space, an arrow key,
+or Tab. Each admitted attempt raises the saved rate before rolling and
 consumes ingredients on either outcome; only success grants the product.
 An admitted attempt starts the PAL3 spark effect and `wa025` processing cue.
 After the five-second processing delay, a dismissible notice lists the product

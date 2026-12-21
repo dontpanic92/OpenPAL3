@@ -5357,12 +5357,62 @@ fn shipped_magic_composition_catalog_is_role_specific_and_read_only() {
 }
 
 #[test]
+fn pal3_synthesis_blocked_attempt_shows_a_silent_notice_without_settling() {
+    use crate::openpal3::loaders::stats::test_data;
+
+    let native = StatusHarness::new(Some(Rc::new(test_data())), &[]);
+    let host = native.game.inner::<Pal3MenuState>();
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+    let mut menu = Menu { tab: 3, magic_category: 7, list_cursor: 0, ..Default::default() };
+    let mut state = native.state.borrow_mut();
+    state.set_composition_skill(0, 0);
+    state.inventory_mut().add_stack(0x1839, 1);
+    state.inventory_mut().add_stack(0x183a, 99);
+    drop(state);
+
+    for (time, notice) in [
+        (100, "\n\n\n        合成元素不够"),
+        (800, "\n\n\n         道具栏巳满"),
+    ] {
+        let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+        menu.tick(time, false);
+        menu.keys.confirm = true;
+        assert!(menu.paint(&c, &native.game, idle));
+        assert!(native.recorder.calls.borrow().iter()
+            .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == notice)));
+        for dt in [600, 601] {
+            menu.tick(time + dt, false);
+            menu.keys.cancel = true;
+            assert!(menu.paint(&c, &native.game, idle));
+            assert!(menu.composition_dialog.is_some());
+        }
+        menu.tick(time + 602, false);
+        menu.keys.tab = true;
+        assert!(menu.paint(&c, &native.game, idle));
+        assert!(menu.composition_dialog.is_none());
+        assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+        assert!(host.take_menu_sounds().is_empty());
+        if time == 100 {
+            native.state.borrow_mut().inventory_mut().add_stack(0x1839, 1);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates() {
     use common::store_ext::StoreExt2;
     use crate::openpal3::{composition::Blocked, loaders::tli::TliDict, menu_effects::SPARK_TEXTURE};
 
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let lang = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang").unwrap();
+    for reason in [Blocked::Ingredients, Blocked::Full] {
+        assert!(lang.lines().any(|line| line.ends_with(&format!("${}&", reason.message()))),
+            "shipped synthesis notice differs from {:?}", reason.message());
+    }
     let spark = vfs.read_to_end(&format!("/basedata/basedata/{SPARK_TEXTURE}")).unwrap();
     assert_eq!(&spark[12..17], &[32, 0, 32, 0, 24]);
     let tli = vfs.read_to_end("/basedata/basedata/ui/UILib/UI_opt.tli").unwrap();
@@ -5448,6 +5498,10 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     menu.tick(5702, false);
     menu.keys.confirm = true;
     menu.paint(&c, &native.game, idle);
+    assert!(menu.composition_dialog.is_some());
+    menu.tick(5703, false);
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
     assert!(menu.composition_dialog.is_none());
     assert!(host.take_menu_sounds().is_empty());
     assert_eq!(host.compose(0, 0x183a), Err(Blocked::Ingredients));
@@ -5457,7 +5511,7 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     menu.keys.confirm = true;
     menu.paint(&c, &native.game, idle);
     assert_eq!(take_sparks().len(), 98);
-    menu.tick(10703, false);
+    menu.tick(10704, false);
     menu.paint(&c, &native.game, idle);
     assert!(has_notice(&format!("\n    合成失败！\n    失去{} [数量3]\n", native.game.item_name(0x183e))));
     assert_eq!(host.take_menu_sounds(), ["wa002", "wa025", "wa007"]);
@@ -5471,6 +5525,17 @@ fn shipped_pal3_synthesis_confirms_once_and_persists_success_and_failure_rates()
     legacy.as_object_mut().unwrap().remove("composition_rates");
     let restored: PersistentState = serde_json::from_value(legacy).unwrap();
     assert_eq!(restored.composition_rates[0][0], 0.6);
+
+    {
+        let mut state = native.state.borrow_mut();
+        state.composition_rates[0][0] = 0.995;
+        state.inventory_mut().add_stack(0x1839, 1);
+    }
+    assert!(host.compose(0, 0x183a).unwrap().success);
+    let state = native.state.borrow();
+    assert_eq!(state.composition_rates[0][0], 1.);
+    assert_eq!(state.composition_rates[0][1], 0.8);
+    assert_eq!(state.inventory().quantity(0x183a), 2);
 }
 
 #[test]

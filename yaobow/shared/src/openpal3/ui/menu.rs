@@ -9,7 +9,7 @@ use super::{
 };
 use crate::openpal3::{
     comdef::IPal3MenuState,
-    composition::Outcome,
+    composition::{Blocked, Outcome},
     menu_effects::SynthesisSparks,
     menu_preview::BookClip,
     menu_state::Pal3MenuState,
@@ -38,8 +38,9 @@ enum CompositionDialog {
         product: i32,
         outcome: Outcome,
     },
-    Result {
+    Notice {
         shown: i32,
+        armed: bool,
         text: String,
     },
 }
@@ -1669,8 +1670,26 @@ impl Menu {
                     product,
                 });
             }
-            Err(error) => self.feedback = error.message().into(),
+            Err(error) => self.show_composition_blocked(error),
         }
+    }
+
+    fn show_composition_blocked(&mut self, error: Blocked) {
+        let indent = match error {
+            Blocked::Ingredients => "        ",
+            Blocked::Full => "         ",
+            Blocked::Unavailable => {
+                self.composition_dialog = None;
+                self.feedback = error.message().into();
+                return;
+            }
+        };
+        self.feedback.clear();
+        self.composition_dialog = Some(CompositionDialog::Notice {
+            shown: self.now,
+            armed: false,
+            text: format!("\n\n\n{indent}{}", error.message()),
+        });
     }
 
     fn paint_composition_dialog(
@@ -1682,7 +1701,7 @@ impl Menu {
         right_click: bool,
         was_open: bool,
     ) {
-        let Some(dialog) = self.composition_dialog.as_ref() else {
+        let Some(dialog) = self.composition_dialog.as_mut() else {
             return;
         };
         let host = game.inner::<Pal3MenuState>();
@@ -1709,8 +1728,10 @@ impl Menu {
                             });
                         }
                         Err(error) => {
-                            self.composition_dialog = None;
-                            self.feedback = error.message().into();
+                            self.show_composition_blocked(error);
+                            if let Some(CompositionDialog::Notice { text, .. }) = &self.composition_dialog {
+                                Self::paint_composition_notice(c, text);
+                            }
                         }
                     }
                 } else {
@@ -1735,23 +1756,25 @@ impl Menu {
                         writeln!(text, "    失去{} [数量{count}]", game.item_name(item)).unwrap();
                     }
                     host.composition_sound(if outcome.success { "wa006" } else { "wa007" });
-                    Self::paint_composition_result(c, &text);
-                    self.composition_dialog = Some(CompositionDialog::Result {
+                    Self::paint_composition_notice(c, &text);
+                    self.composition_dialog = Some(CompositionDialog::Notice {
                         shown: self.now,
+                        armed: false,
                         text,
                     });
                 } else {
                     self.paint_synthesis_sparks(c);
                 }
             }
-            CompositionDialog::Result { shown, text } => {
-                // The style-3 notice ignores dismissal during its first 600 ms (0x4a1b21).
-                if elapsed(self.now, *shown) > 600
-                    && (p.press || right_click || keys.confirm || keys.space || keys.cancel)
-                {
+            CompositionDialog::Notice { shown, armed, text } => {
+                let dismiss = p.press || keys.confirm || keys.space || keys.cancel
+                    || keys.up || keys.down || keys.left || keys.right || keys.tab;
+                if *armed && dismiss {
                     self.composition_dialog = None;
                 } else {
-                    Self::paint_composition_result(c, text);
+                    // The guard arms strictly after 600 ms; input is checked on later updates.
+                    *armed |= elapsed(self.now, *shown) > 600;
+                    Self::paint_composition_notice(c, text);
                 }
             }
         }
@@ -1765,7 +1788,7 @@ impl Menu {
         );
     }
 
-    fn paint_composition_result(c: &Canvas, text: &str) {
+    fn paint_composition_notice(c: &Canvas, text: &str) {
         c.blit("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga", 300., 200., 256., 156.);
         c.text(306., 206., 18., [1., 251. / 255., 31. / 255., 1.], text);
     }
