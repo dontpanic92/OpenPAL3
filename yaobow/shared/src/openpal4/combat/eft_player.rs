@@ -2783,7 +2783,6 @@ impl EftCombatPlayer {
                         && let Some(armature) = EftClumpAnimation::armature(&entity)
                     {
                         animation.publish_at(&armature, 0.0);
-                        mark_clump_frame(Some(&entity));
                     }
                     rump.clumps.push(EftRumpClump {
                         entity,
@@ -2904,6 +2903,7 @@ impl EftCombatPlayer {
         scene
             .inner::<CoreScene>()
             .track_deferred_frame_group(runtimes.iter().filter_map(|obj| obj.entity.as_ref()));
+        prepare_rump_clumps(&effect, &runtimes);
         Some(ActiveEftInstance {
             tag,
             action: None,
@@ -3794,6 +3794,26 @@ fn prepare_playback(
     }
     if let Some(random) = bias_random {
         sample_position_targets(&inst.effect, &mut inst.task_clocks, random);
+    }
+    prepare_rump_clumps(&inst.effect, &inst.objects);
+}
+
+fn prepare_rump_clumps(effect: &EftEffect, objects: &[EftObjectRuntime]) {
+    // The Rump task constructs its detached copies while binding, not at Show.
+    for task in &effect.tasks {
+        let EftTaskKind::RumpShadow { max_count, .. } = task.kind else {
+            continue;
+        };
+        let Some(object) = objects.get(task.object_index) else {
+            continue;
+        };
+        if object.rump.clumps.is_empty() {
+            continue;
+        }
+        let frame = clump_model_matrix(object.base_pos, object.base_rot, object.base_scale);
+        for copy in object.rump.clumps.iter().take(max_count) {
+            copy.prepare(frame, object.base_color);
+        }
     }
 }
 
@@ -6604,6 +6624,20 @@ struct EftRumpClump {
     slot: usize,
 }
 
+impl EftRumpClump {
+    fn prepare(&self, frame: Mat44, color: [f32; 4]) -> bool {
+        let [_, r, g, b] = pack_argb_f32(color).to_be_bytes();
+        self.entity.transform().borrow_mut().set_matrix(frame);
+        mark_clump_frame(Some(&self.entity));
+        if self.color.set_color(Some([r, g, b, 0])) {
+            true
+        } else {
+            log::warn!("EFT afterimage '{}' lost material color support", self.key);
+            false
+        }
+    }
+}
+
 struct EftRumpSample {
     frame: Mat44,
     slot: usize,
@@ -6620,19 +6654,11 @@ impl EftRumpTrail {
         color: [f32; 4],
         order: &Cell<u64>,
     ) {
-        let [_, r, g, b] = pack_argb_f32(color).to_be_bytes();
         for copy in self.clumps.iter().take(count) {
             // Unfilled clones are detached and shown before their first capture.
-            copy.entity
-                .transform()
-                .borrow_mut()
-                .set_matrix(authored_frame);
-            mark_clump_frame(Some(&copy.entity));
-            if copy.color.set_color(Some([r, g, b, 0])) {
+            if copy.prepare(authored_frame, color) {
                 set_clump_draw_order(&copy.entity, take_eft_draw_order(order), None);
                 copy.entity.set_visible(true);
-            } else {
-                log::warn!("EFT afterimage '{}' lost material color support", copy.key);
             }
         }
     }
@@ -17127,17 +17153,30 @@ mod tests {
             [0x3e02cc90, 0x3f99975a, 0xbee3d30c, 0xc1000000],
             [0xbedc40dc, 0x3eb34e7a, 0x3fc50e69, 0x40400000],
         ];
-        let assert_unfilled = |entity: &ComRc<IEntity>| {
-            assert!(entity.visible());
+        let assert_prepared = |entity: &ComRc<IEntity>| {
             assert_eq!(mesh_tint(entity), Some(expected_tint));
             let frame = *entity.transform().borrow().matrix().floats();
             for (row, expected) in frame.into_iter().zip(authored_bits) {
                 assert_eq!(row.map(f32::to_bits), expected);
             }
         };
+        let assert_unfilled = |entity: &ComRc<IEntity>| {
+            assert!(entity.visible());
+            assert_prepared(entity);
+        };
         assert_eq!(mesh_order(&source), None);
         assert_eq!(mesh_order(&copy), None);
         assert!(!copy.visible());
+        assert_prepared(&copy);
+        scene.inner::<CoreScene>().sync_deferred_frames();
+        assert_eq!(
+            source.inner::<CoreEntity>().deferred_frame_sync_serial(),
+            Some(9)
+        );
+        assert_eq!(
+            copy.inner::<CoreEntity>().deferred_frame_sync_serial(),
+            Some(1)
+        );
         player.active.push(instance);
         player.update(0.0);
         let source_order = mesh_order(&source).unwrap();
@@ -17218,6 +17257,7 @@ mod tests {
         assert_eq!(player.rump_clump_pool["HY\\SJ\\SJ"].len(), 8);
         assert!(!replay.objects[0].rump.clumps[7].entity.visible());
         assert_eq!(mesh_order(&source), None);
+        assert_prepared(&copy);
         replay.age = task.wait_time;
         replay.duration = 0.0;
         player.active.push(replay);

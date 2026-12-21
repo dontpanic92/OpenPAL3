@@ -13733,16 +13733,34 @@ endpoints, and did not execute the clone factory.
 
 The clone factory calls Clump preparation with the authored source
 definition, not the source's live frame (`0x0060aae2` → `0x0063daaa`).
+Group task binding calls the Rump initializer (`0x006290db` →
+`0x006214d0`), which requests copies at `0x0062158d` and makes their
+materials transparent at `0x00621634`. Start later shows those copies.
 Unlike group object construction, neither this path nor Rump Start
 parents the model frame to the group. Executing the preparation
 transform writes (`0x00609708..0x00609735`) on a detached model in both
 dumps replaced its streamed root with the authored scale, XYZ rotation
-and translation. Yaobow restores that detached pose and authored RGB
-with zero alpha before registering each pooled copy at Start. The
-shipped `H_TM06.2` / `SJ.dff` regression uses a nonuniform, rotated
-pose and checks its matrix bits against both executables before first
-capture and again after pool reuse. Capture still replaces the frame
-with the source's world pose; Finish clears visibility and binding.
+and translation. Yaobow now initializes that detached pose and authored
+RGB with zero alpha during task binding, before the copy can be shown.
+Show still marks the root for world insertion and restores an unfilled
+pooled slot. The shipped `H_TM06.2` / `SJ.dff` regression uses a nonuniform, rotated
+pose and checks its matrix bits against both executables before Start,
+before the first capture and after pool reuse. Capture still replaces
+the frame with the source's world pose; Finish clears visibility and
+binding.
+
+A Q01 fixture with one grouped `SJ` source and two detached `SJ` slots
+reconstructed the shipped frame tree and atomic sphere at identical
+placements. In both originals, native Start and Show before the first
+camera drain enqueued the source then the slots in creation order.
+Draining the preparation writes first caused Start to put both slots
+ahead of the already-synced source. A later unchanged write to the
+second slot promoted only that slot, without moving or resyncing the
+source. All three distance keys were identical. The fixture substituted
+copy allocation and object-list bookkeeping, not frame drain, sector
+ties or draw ordering. Yaobow still uses fallback ordering for copy
+draws; the probe does not establish the full ancestor and dirty-root
+history of the shipped nested effect.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after
