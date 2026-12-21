@@ -13974,12 +13974,27 @@ intersection. These probes do not justify changing generic matrix math.
 The native sphere getter copies the model radius unchanged if the frame
 matrix's low two flags are both set. The Clump root rebuild explicitly
 clears these flags when replacing the scale, even at unit scale.
-In both builds, the three shipped HAnim companions' atomic world
-matrices had low bits `2` after a same-pose update under the tested
-nonuniform root; OM03's atomic on frame 3 had local bits `3` but
-inherited the non-rigid world flag. Yaobow derives the radius from the
-basis lengths, which matches the branch taken in these fixtures; the
-rigid shortcut has not been demonstrated in stock EFT playback.
+Both original dumps took the copy branch for all 44 atomics after
+reading the shipped `hd`, `hd2`, `SJ`, `hudie`, `XH` and `OM03` frame
+streams, before EFT preparation. Applying the EFT root setter sequence
+(`0x00665990`, `0x00665c80`, `0x00665800`) changed every tested atomic
+world matrix's low bits to `0`, even for unit scale and no rotation or
+translation. The same held at unit scale with rotation and translation,
+at nonuniform scale, and after native HAnim seeks and publications at
+11%, 53% and 91% of each companion clip. The `OM03` atomic retained
+local bits `3` but inherited world bits `0`. A separate earlier
+same-pose fixture under a nonuniform root also reached the basis branch
+with world bits `2`.
+
+The longest-basis calculation reproduced the native radius bits for
+all 222 post-placement samples per dump. A nonuniform matrix with
+forced world bits `3` copied the unscaled radius, confirming the two
+paths were distinguishable. The probe ran the original frame reader,
+setters, HAnim routines, dirty drain and sphere getter; it supplied
+allocation and HAnim plugin data and omitted the separate model AABB
+aggregation. These results cover controlled updates of shipped assets,
+not live rendering. There is no evidence here to add the rigid
+shortcut to Yaobow's EFT runtime.
 For positive normal
 squared lengths that round to a finite value, adding `0x800` to the input's float
 bits and clearing the low 12 bits before taking the square root
