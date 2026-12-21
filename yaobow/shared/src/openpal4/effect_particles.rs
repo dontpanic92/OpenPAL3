@@ -1062,7 +1062,7 @@ impl ParticleRuntime {
                 self.next_rand(),
             ),
         );
-        let dir = normalize_eft_direction(raw_dir);
+        let dir = normalize_eft_direction_rounded(raw_dir);
         let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
 
         let local_pos = sample_particle_position(
@@ -1749,7 +1749,7 @@ mod tests {
     }
 
     #[test]
-    fn particle_normalization_matches_emulated_original_lookup_outputs() {
+    fn direction_normalization_matches_emulated_default_precision_lookup_outputs() {
         for (direction, expected) in [
             ([0., 0., 0.], [0, 0, 0]),
             ([3., 4., 0.], [0x3f19999a, 0x3f4ccccd, 0]),
@@ -1767,6 +1767,22 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn particle_birth_velocity_uses_the_runtime_lookup_index() {
+        let mut definition = ParticleDefinition::from_node(&fixture()).unwrap();
+        definition.init_vel = -3.;
+        let [x, y, z] = [0x400a_0cc1, 0x411f_2f99, 0xc0d0_a8e9].map(f32::from_bits);
+        definition.init_dir = Vec3::new(x, y, z);
+        let mut runtime = ParticleRuntime::new(definition, 1);
+        runtime.show();
+        runtime.update(0., &Mat44::new_identity());
+        let velocity = runtime.particles()[0].vel;
+        assert_eq!(
+            [velocity.x, velocity.y, velocity.z].map(f32::to_bits),
+            [0xbf09_0358, 0xc01d_fd8d, 0x3fcf_17c0]
+        );
     }
 
     #[test]

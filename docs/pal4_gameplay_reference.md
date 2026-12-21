@@ -14648,8 +14648,14 @@ generator and normalization helper. All 4,096 reconstructed table
 entries and 10,000 deterministic sampled-vector outputs matched their
 native f32 bits. Native error-reporting callbacks were stubbed in emulator
 memory only; no owned binary was modified. The Rust helper reproduces
-the vector result, not those RenderWare logging hooks. Its f64 dot
-product is not a claim of all-input x87 extended-precision identity.
+the vector result, not those RenderWare logging hooks. Particle birth
+uses the game-time 24-bit squared-length arithmetic rather than the
+wider comparison profile of that probe. Both original builds select
+the neighboring table entry for direction bits
+`[0x400a0cc1, 0x411f2f99, 0xc0d0a8e9]`, yielding velocity bits
+`[0xbf090358, 0xc01dfd8d, 0x3fcf17c0]` at speed `-3`. The real CRT
+state after the five lifetime/velocity draws is `0xcae1df84` in
+both precision modes from seed 1.
 
 The 499-file bound-object audit found 1,368 particle occurrences with
 direction bias, 1,664 with speed bias, 896 nonzero nonunit base

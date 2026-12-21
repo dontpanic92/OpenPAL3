@@ -7315,7 +7315,7 @@ fn step_emitter(
                         next_effect_rand(random_seed),
                     )
                 });
-                let dir = normalize_eft_direction(vec3_from(direction));
+                let dir = normalize_eft_direction_rounded(vec3_from(direction));
                 let vel = Vec3::new(dir.x * speed, dir.y * speed, dir.z * speed);
                 let position =
                     sample_particle_position(spec.emitter_shape, spec.emitter_size, || {
