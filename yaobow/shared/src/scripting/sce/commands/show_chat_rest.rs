@@ -394,6 +394,32 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+    fn shipped_q09_chat_uses_scene_story_and_a_shipped_click_cue() {
+        for (variable, sce_path, chat, first_story_threshold) in [
+            ("PAL3_ASSET_PATH", "/scene/Q09/Q09.sce", 1408, 70100i32),
+            ("PAL3A_ASSET_PATH", "/scene/sce/Sce/q09.sce", 4018, 101500),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+            let config = ChatRestConfig::load(&vfs, "DealScript\\rest\\q09rest.txt").unwrap();
+            assert_eq!(config.chat_proc, chat);
+            let sce = sce_load_from_file(&vfs, sce_path);
+            let body = &sce.procs[&chat].inst;
+            let comparison = [
+                &[10, 0, 1, 0][..],
+                &first_story_threshold.to_le_bytes(),
+                &G_STORY.to_le_bytes(),
+            ]
+            .concat();
+            assert!(body.windows(comparison.len()).any(|bytes| bytes == comparison));
+            assert!(body.windows(4).any(|bytes| bytes == [62, 0, 0, 0]));
+
+            let cue = vfs.read_to_end("/snd/wa001.wav").unwrap();
+            assert_eq!((&cue[..4], &cue[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_story_scripts_observe_inn_settlement_values() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);

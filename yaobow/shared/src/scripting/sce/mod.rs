@@ -1294,6 +1294,12 @@ impl SceState {
         );
         let Some(event) = event else { return };
         use commands::ChatRestEvent;
+        if matches!(event, ChatRestEvent::Chat(_)) {
+            // Both titles play this cue before dismissing the inn, even with no Chat procedure.
+            if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+                log::warn!("Cannot play inn Chat sound wa001: {error}");
+            }
+        }
         match event {
             ChatRestEvent::Close => self.chat_rest = None,
             ChatRestEvent::Chat(proc) | ChatRestEvent::NotEnough(proc) => {

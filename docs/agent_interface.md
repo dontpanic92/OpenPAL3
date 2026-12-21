@@ -970,7 +970,10 @@ the original synthesis execution and rate progression are not implemented here.
 PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 (`0x48a02b`, dispatch `0x48ba34`); it does not expose PAL3's synthesis category.
 `ShowChatRest` (119) loads the shared inn configuration and presents chat,
-rest and leave choices. Rest shows the innkeeper's prompt and the price before
+rest and leave choices. Chat plays `wa001`, closes the panel, and dispatches
+the configured `M_ID` scene procedure if nonzero. The script owns story
+checks, dialogue and any state changes; the inn does not charge for Chat.
+Rest shows the innkeeper's prompt and the price before
 checking money. Cancel closes without spending, restoring resources, or running
 a continuation. Confirm runs the configured enough/not-enough script. The
 host waits for the enough script, then after more than one second restores
@@ -979,7 +982,7 @@ party HP/MP (not Qi) and deducts the price. Paid settlement then updates
 after-rest script. In PAL3A `Q10/N02` at `g_story == 140300`, choosing Rest
 instead immediately starts scene procedure 2007, without a confirmation,
 charge, or ordinary rest settlement.
-The host dialog does not reproduce the retail transition visuals or sounds.
+The host dialog does not reproduce the retail transition visuals or other inn sounds.
 
 ### Current PAL3 / PAL3A parity disposition
 
