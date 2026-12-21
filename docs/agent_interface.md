@@ -914,7 +914,7 @@ Original Windows GPU/audio and extended story playthrough checks are separate
 in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
 `XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
 no-ops/fallbacks, not missing implementations. The menu Formation panel now
-supports leader/slot editing in both titles; Magic supports ordinary field HP healing and poison cures.
+supports leader/slot editing in both titles; Magic supports field HP healing, 洒金笺, and poison cures.
 PAL3 F world interaction now checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
 approach. Colored chests, switches and transports retain live mutable NAV
@@ -972,11 +972,19 @@ routine rounds the 10% spread to nearest-even, returns zero without
 random draws when spread is zero, and otherwise uses separate magnitude
 and sign draws. Bounded execution of each native routine confirms zero
 and tie-spread cases and both sides of the sign boundary (`511`/`512`).
-The retail databases share
-single-target healing spell `302` and group heals `320` and `324`;
-the Qi-based group-heal records `4102` (PAL3) and `4106` (PAL3A)
-have different costs and both set prerequisite `10`. Those casts and
-explicit revive remain gated.
+The retail databases share single-target healing spell `302` and group
+heals `320` and `324`. Explicit revive remains gated.
+
+洒金笺 (`4102` in PAL3, `4106` in PAL3A) uses prerequisite `10`, mode
+`0`. It restores up to `2 × caster level + 40` HP per active ally,
+including zero-HP allies, and spends one money per HP restored across
+the party. Menu admission requires a positive recovery total and enough
+money to cover it (`0x48c863..0x48c8ac`, `0x488f6b..0x488fb4`).
+Confirmation additionally requires the GDB minimum of 80 money on hand
+(`0x4891dd..0x4891f9`, `0x48609b..0x4860b3`); 80 is not a flat fee.
+Only a successful cast charges Qi (4 in PAL3, 15 in PAL3A) and records a
+use. It spends no MP and draws no RNG. Other prerequisite modes and
+profiles remain gated.
 
 The shipped 五毒归元 cures wind, thunder, water, fire, and earth on one
 ally. PAL3 uses spell `4203` (15 Qi); PAL3A uses `4105` (12 Qi). Neither

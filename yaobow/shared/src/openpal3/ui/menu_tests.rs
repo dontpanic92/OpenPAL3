@@ -1162,14 +1162,15 @@ fn field_magic_menu_requires_selection_and_confirmation_and_can_cancel() {
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
     use common::store_ext::StoreExt2;
-    for (title, var, database, special, cure_id, qi_cost) in [
-        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "PAL3_Softstar.gdb", 4102, 4203, 15),
-        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "PAL3A_Softstar.gdb", 4106, 4105, 12),
+    for (title, var, database, money_heal, heal_qi, cure_id, cure_qi) in [
+        (crate::GameType::PAL3, "PAL3_ASSET_PATH", "PAL3_Softstar.gdb", 4102, 4, 4203, 15),
+        (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", "PAL3A_Softstar.gdb", 4106, 15, 4105, 12),
     ] {
         let vfs = packfs::init_virtual_fs(std::env::var(var).unwrap(), None);
         let bytes = vfs.read_to_end(format!("/basedata/basedata/cbdata/{database}")).unwrap();
         let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
-        let data = StatsData::load_for_game(&bytes, &combat, title).unwrap();
+        let data = Rc::new(StatsData::load_for_game(&bytes, &combat, title).unwrap());
+        assert_retail_field_money_heal(data.clone(), money_heal, heal_qi);
         let mut state = PersistentState::new(title.app_name().into());
         let spell = data.magic(324).unwrap();
         let caster = spell.usable_by.iter().position(|&usable| usable).unwrap() as i32;
@@ -1185,7 +1186,6 @@ fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
         state.stats_mut().set_resource(2, Resource::Hp, 1, &data);
         let mp = state.stats().character(caster).unwrap().current().mp;
         assert_eq!(PersistentState::field_magic_scope(data.magic(302).unwrap()), 1);
-        assert_eq!(PersistentState::field_magic_scope(data.magic(special).unwrap()), 0);
         let before = serde_json::to_value(&state).unwrap();
         assert!(!state.cast_field_magic(caster, -1, spell, &data, || panic!("unlearned spell drew RNG")));
         assert_eq!(serde_json::to_value(&state).unwrap(), before);
@@ -1211,7 +1211,7 @@ fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
         let caster = cure.usable_by.iter().position(|&usable| usable).unwrap() as i32;
         assert_eq!(PersistentState::field_magic_scope(cure), 1);
         assert_eq!(PersistentState::field_magic_scope(data.magic(901).unwrap()), 0);
-        assert_eq!(cure.qi_cost, qi_cost);
+        assert_eq!(cure.qi_cost, cure_qi);
         assert_eq!(cure.mp_cost, 0);
         assert!(state.magic_mut().learn(caster, cure_id, &data));
         state.stats_mut().fill_all_resources(&data);
@@ -1238,16 +1238,107 @@ fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
         assert!(state.cast_field_magic(caster, 2, cure, &data, no_draw));
         assert_eq!(state.stats().character(2).unwrap().poisons(), &[0; 5]);
         assert!(state.has_field_poison());
-        assert_eq!(state.stats().character(caster).unwrap().current().qi, qi - qi_cost);
+        assert_eq!(state.stats().character(caster).unwrap().current().qi, qi - cure_qi);
         assert_eq!(state.magic().progress(caster, cure_id).unwrap().uses, 1);
-        state.stats_mut().set_resource(caster, Resource::Qi, qi_cost - 1, &data);
+        state.stats_mut().set_resource(caster, Resource::Qi, cure_qi - 1, &data);
         assert!(!state.cast_field_magic(caster, 0, cure, &data, no_draw));
         assert!(state.has_field_poison());
-        state.stats_mut().set_resource(caster, Resource::Qi, qi_cost, &data);
+        state.stats_mut().set_resource(caster, Resource::Qi, cure_qi, &data);
         assert!(state.cast_field_magic(caster, 0, cure, &data, no_draw));
         assert!(!state.has_field_poison());
         assert_eq!(state.field_magic_targets(caster, cure, &data), 0);
     }
+}
+
+fn assert_retail_field_money_heal(data: Rc<StatsData>, id: u32, qi_cost: i32) {
+    let spell = data.magic(id).unwrap();
+    assert_eq!((spell.prerequisite, spell.prerequisite_mode, spell.prerequisite_value), (10, 0, 80));
+    assert_eq!((spell.qi_cost, spell.mp_cost), (qi_cost, 0));
+    assert_eq!(PersistentState::field_magic_scope(spell), 2);
+    let mut unsupported = spell.clone();
+    unsupported.prerequisite_mode = 1;
+    assert_eq!(PersistentState::field_magic_scope(&unsupported), 0);
+
+    let native = StatusHarness::new(Some(data.clone()), &[]);
+    let (qi, mp, hp1, hp2) = {
+        let mut state = native.state.borrow_mut();
+        for _ in 0..20 {
+            assert!(state.advance_level(0, &data));
+            assert!(state.advance_level(2, &data));
+        }
+        assert_eq!(state.stats().character(0).unwrap().level(), 21);
+        assert!(state.magic_mut().learn(0, id, &data));
+        state.party_mut().set_in_team(3, false);
+        state.stats_mut().fill_all_resources(&data);
+        let hp1 = state.stats().character(1).unwrap().current().hp;
+        let hp2 = state.stats().character(2).unwrap().current().hp;
+        state.stats_mut().set_resource(1, Resource::Hp, hp1 - 7, &data);
+        state.stats_mut().set_resource(3, Resource::Hp, 1, &data);
+        state.add_money(7);
+        let current = state.stats().character(0).unwrap().current();
+        (current.qi, current.mp, hp1, hp2)
+    };
+    let no_draw = || panic!("money-backed field heal drew RNG");
+    {
+        let mut state = native.state.borrow_mut();
+        assert_eq!(state.field_magic_targets(0, spell, &data), 1 << 1);
+        let before = serde_json::to_value(&*state).unwrap();
+        assert!(!state.cast_field_magic(0, -1, spell, &data, no_draw));
+        assert_eq!(serde_json::to_value(&*state).unwrap(), before);
+        state.add_money(73);
+    }
+
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu { tab: 3, ..Default::default() };
+    menu.on_open(&native.game);
+    let row = (0..native.game.magic_count(0, 0))
+        .find(|&index| native.game.magic_item(0, 0, index) == id as i32)
+        .unwrap();
+    let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+    for _ in 0..=row {
+        menu.keys.down = true;
+        menu.paint(&c, &native.game, idle);
+    }
+    let before = serde_json::to_value(&*native.state.borrow()).unwrap();
+    menu.keys.confirm = true;
+    menu.paint(&c, &native.game, idle);
+    assert_eq!(menu.magic_target.as_ref().map(|target| target.role), Some(-1));
+    menu.keys.cancel = true;
+    menu.keys.space = true;
+    assert!(menu.paint(&c, &native.game, idle));
+    assert!(menu.magic_target.is_none());
+    assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before);
+
+    let mut state = native.state.borrow_mut();
+    assert!(state.cast_field_magic(0, -1, spell, &data, no_draw));
+    assert_eq!(state.money(), 73);
+    assert_eq!(state.stats().character(0).unwrap().current().qi, qi - qi_cost);
+    assert_eq!(state.stats().character(1).unwrap().current().hp, hp1);
+    assert_eq!(state.field_magic_targets(0, spell, &data), 0);
+
+    // At level 21 the special field formula caps each target at 82 HP.
+    assert!(hp2 > 82);
+    state.stats_mut().set_resource(0, Resource::Qi, qi, &data);
+    state.stats_mut().set_resource(1, Resource::Hp, hp1 - 7, &data);
+    state.stats_mut().set_resource(2, Resource::Hp, 0, &data);
+    state.add_money(15);
+    assert_eq!(state.field_magic_targets(0, spell, &data), 0);
+    let before = serde_json::to_value(&*state).unwrap();
+    assert!(!state.cast_field_magic(0, -1, spell, &data, no_draw));
+    assert_eq!(serde_json::to_value(&*state).unwrap(), before);
+    state.add_money(1);
+    assert_eq!(state.field_magic_targets(0, spell, &data), 0b110);
+    assert!(!state.cast_field_magic(0, 1, spell, &data, no_draw));
+    assert!(state.cast_field_magic(0, -1, spell, &data, no_draw));
+    assert_eq!(state.money(), 0);
+    assert_eq!(state.stats().character(0).unwrap().current().qi, qi - qi_cost);
+    assert_eq!(state.stats().character(0).unwrap().current().mp, mp);
+    assert_eq!(state.stats().character(1).unwrap().current().hp, hp1);
+    assert_eq!(state.stats().character(2).unwrap().current().hp, 82);
+    assert_eq!(state.stats().character(3).unwrap().current().hp, 1);
+    assert_eq!(state.magic().progress(0, id).unwrap().uses, 2);
 }
 
 #[test]

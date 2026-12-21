@@ -185,6 +185,8 @@ pub struct MagicDefinition {
     pub qi_cost: i32,
     pub mp_cost: i32,
     pub prerequisite: i32,
+    /// Mode byte tested by the field prerequisite-10 settlement.
+    pub prerequisite_mode: u8,
     pub prerequisite_value: i32,
     /// Readiness lost in eighths when magic interrupts preparation.
     pub interrupt_eighths: u8,
@@ -251,6 +253,7 @@ pub fn read_magic(bytes: &[u8]) -> io::Result<Vec<MagicDefinition>> {
                 qi_cost: i32::from_le_bytes(record[0x2b0..0x2b4].try_into().unwrap()),
                 mp_cost: i32::from_le_bytes(record[0x2b4..0x2b8].try_into().unwrap()),
                 prerequisite: i32::from_le_bytes(record[0x2b8..0x2bc].try_into().unwrap()),
+                prerequisite_mode: record[0x2bc],
                 prerequisite_value: i32::from_le_bytes(record[0x2c0..0x2c4].try_into().unwrap()),
                 interrupt_eighths: record[0x2c4],
                 resource_amounts: std::array::from_fn(|i| {
@@ -535,6 +538,7 @@ mod tests {
         record[0x2b0..0x2b4].copy_from_slice(&0i32.to_le_bytes());
         record[0x2b4..0x2b8].copy_from_slice(&20i32.to_le_bytes());
         record[0x2b8..0x2bc].copy_from_slice(&(-1i32).to_le_bytes());
+        record[0x2bc] = 1;
         record[0x2c0..0x2c4].copy_from_slice(&7i32.to_le_bytes());
         record[0x2c4] = 3;
         record[0x26a..0x26c].copy_from_slice(&1i16.to_le_bytes());
@@ -558,9 +562,10 @@ mod tests {
                 spells[0].qi_cost,
                 spells[0].mp_cost,
                 spells[0].prerequisite,
+                spells[0].prerequisite_mode,
                 spells[0].prerequisite_value
             ),
-            (3, -40, 0, 20, -1, 7)
+            (3, -40, 0, 20, -1, 1, 7)
         );
         assert_eq!(spells[0].resource_amounts[0], -40);
         assert_eq!(spells[0].interrupt_eighths, 3);
