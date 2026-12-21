@@ -26,6 +26,8 @@ use std::sync::Arc;
 struct MaterialParamsBits {
     tint: [u32; 4],
     ambient: [u32; 4],
+    pal5_skin_ambient: Option<[u32; 3]>,
+    pal5_skin_alpha_split: Option<u8>,
     emissive: [u32; 4],
     light_positions: [[u32; 4]; 2],
     light_colors: [[u32; 4]; 2],
@@ -56,6 +58,8 @@ impl From<&MaterialParams> for MaterialParamsBits {
                 p.tint[3].to_bits(),
             ],
             ambient: p.ambient.map(f32::to_bits),
+            pal5_skin_ambient: p.pal5_skin_ambient.map(|rgb| rgb.map(f32::to_bits)),
+            pal5_skin_alpha_split: p.pal5_skin_alpha_split,
             emissive: p.emissive.map(f32::to_bits),
             light_positions: p.light_positions.map(|p| p.map(f32::to_bits)),
             light_colors: p.light_colors.map(|c| c.map(f32::to_bits)),

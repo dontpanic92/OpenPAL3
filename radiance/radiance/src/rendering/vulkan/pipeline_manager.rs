@@ -1,6 +1,9 @@
 use super::water_reflection::is_harbor_water;
 use super::{device::Device, material::VulkanMaterial};
-use super::{pipeline::Pipeline, render_pass::RenderPass};
+use super::{
+    pipeline::{Pipeline, SkinAlphaPass},
+    render_pass::RenderPass,
+};
 use crate::rendering::MaterialKey;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
 use ash::vk;
@@ -14,7 +17,7 @@ pub struct PipelineManager {
     _depth_format: vk::Format,
     extent: vk::Extent2D,
     render_pass: RenderPass,
-    pipelines: HashMap<(MaterialKey, bool, bool), Pipeline>,
+    pipelines: HashMap<(MaterialKey, bool, bool, SkinAlphaPass), Pipeline>,
     scatter_source: bool,
     water_mask: bool,
 }
@@ -69,13 +72,42 @@ impl PipelineManager {
         self
     }
 
-    pub(super) fn pipeline_key(&self, material: &VulkanMaterial) -> (MaterialKey, bool, bool) {
-        (*material.key(), self.scatter_source, is_harbor_water(material))
+    pub(super) fn skin_alpha_split(&self, material: &VulkanMaterial) -> Option<u8> {
+        if self.water_mask || self.scatter_source {
+            return None;
+        }
+        material.params().pal5_skin_alpha_split
+    }
+
+    pub(super) fn pipeline_key(
+        &self,
+        material: &VulkanMaterial,
+        split_tail: bool,
+    ) -> (MaterialKey, bool, bool, SkinAlphaPass) {
+        let alpha = match self.skin_alpha_split(material) {
+            None => SkinAlphaPass::Unsplit,
+            Some(reference) if split_tail => SkinAlphaPass::DepthRead(reference),
+            Some(reference) => SkinAlphaPass::DepthWrite(reference),
+        };
+        (
+            *material.key(),
+            self.scatter_source,
+            is_harbor_water(material),
+            alpha,
+        )
     }
 
     pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {
-        let key = self.pipeline_key(material);
-        let (_, scatter_source, _) = key;
+        self.pipeline_for_draw(material, false)
+    }
+
+    pub(super) fn pipeline_for_draw(
+        &mut self,
+        material: &VulkanMaterial,
+        split_tail: bool,
+    ) -> &Pipeline {
+        let key = self.pipeline_key(material, split_tail);
+        let (_, scatter_source, _, skin_alpha_pass) = key;
         if !self.pipelines.contains_key(&key) {
             self.pipelines.insert(
                 key,
@@ -87,6 +119,7 @@ impl PipelineManager {
                     self.extent,
                     scatter_source,
                     self.water_mask,
+                    skin_alpha_pass,
                 ),
             );
         }

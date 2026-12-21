@@ -205,6 +205,8 @@ pub struct SceneLighting {
     pub grass_shadow_ambient: Option<f32>,
     /// Extra ambient for authored PAL5 static gloss, beyond the map-scaled value in `ambient`.
     pub pal5_static_gloss_lift: Option<[f32; 3]>,
+    /// Blend weight for a PAL5 skin atomic's authored ambient override.
+    pub pal5_skin_ambient_mix: Option<f32>,
 }
 
 impl SceneLighting {
@@ -223,6 +225,7 @@ impl SceneLighting {
             grass_color: None,
             grass_shadow_ambient: None,
             pal5_static_gloss_lift: None,
+            pal5_skin_ambient_mix: None,
             pal5_shadowed_world_fog: None,
         }
     }
@@ -244,6 +247,7 @@ impl SceneLighting {
             grass_color: None,
             grass_shadow_ambient: None,
             pal5_static_gloss_lift: None,
+            pal5_skin_ambient_mix: None,
             pal5_shadowed_world_fog: None,
         }
     }

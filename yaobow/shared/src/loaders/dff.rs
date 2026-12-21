@@ -116,10 +116,8 @@ pub enum DffGlossLighting {
     Default,
     /// PAL5 title's unshadowed gloss and normal lighting.
     Pal5Title,
-    /// PAL5 gameplay vertex lighting for plain skinned materials.
+    /// Shared PAL5/PAL5Q skin lighting, MatFX and authored draw states.
     Pal5Skin,
-    /// PAL5Q title pedestrians use authored atomic and MatFX states.
-    Pal5HarborSkin,
     /// PAL5Q title gulls use the authored atomic states without role lighting.
     Pal5HarborGull,
     /// Keep authored vertex colors on unlit PAL5 socket-effect geometry.
@@ -1512,18 +1510,20 @@ fn dff_prt_flags(material: &Material) -> &str {
 }
 
 #[derive(Default, Clone, Copy)]
-struct PrequelAtomicState {
+struct Pal5AtomicState {
     no_cull: bool,
+    split_plain_alpha: bool,
     alpha_test: bool,
     no_depth_write: bool,
     use_first_material_ambient: bool,
 }
 
-fn prequel_atomic_state(materials: &[Material]) -> PrequelAtomicState {
+fn pal5_atomic_state(materials: &[Material]) -> Pal5AtomicState {
     // Retail accumulates material flags onto the atomic before drawing its groups.
-    let mut state = PrequelAtomicState::default();
+    let mut state = Pal5AtomicState::default();
     for flags in materials.iter().map(dff_prt_flags) {
         state.no_cull |= flags.contains(['$', 'x', 'X']);
+        state.split_plain_alpha |= flags.contains(['x', 'X']);
         state.alpha_test |= flags.contains('(');
         state.no_depth_write |= flags.contains('*');
         state.use_first_material_ambient |= flags.contains(['m', 'M']);
@@ -1531,17 +1531,38 @@ fn prequel_atomic_state(materials: &[Material]) -> PrequelAtomicState {
     state
 }
 
-impl PrequelAtomicState {
+impl Pal5AtomicState {
     fn plain_ambient(self, materials: &[Material]) -> Option<[f32; 3]> {
         if !self.use_first_material_ambient {
             return None;
         }
-        // The captured main-view SceneLit is 7, so the residual map ambient is zero.
         let [r, g, b, _] = materials.first()?.color.to_le_bytes();
-        Some([r, g, b].map(|channel| (channel as f32 / 255.0) * 7.0))
+        Some([r, g, b].map(|channel| channel as f32 / 255.0))
     }
 
-    fn apply(self, mut material: MaterialDef) -> MaterialDef {
+    #[cfg(not(vita))]
+    fn apply_skin(self, material: MaterialDef, bump_path: bool) -> MaterialDef {
+        let casts_shadow =
+            matches!(material.blend(), BlendMode::Opaque | BlendMode::AlphaTest);
+        let material = self.apply_single_pass(material);
+        if self.split_plain_alpha
+            && !bump_path
+            && material.program() == radiance::rendering::ShaderProgram::Pal5SkinLit
+        {
+            let mut params = *material.params();
+            // Both native plain callbacks use inclusive comparisons at 250.
+            params.pal5_skin_alpha_split = Some(250);
+            params.casts_shadow |= casts_shadow;
+            return material
+                .with_cull(CullMode::None)
+                .with_blend(BlendMode::AlphaBlend)
+                .with_depth(radiance::rendering::DepthMode::TestOnlyLessEqual)
+                .with_params(params);
+        }
+        material
+    }
+
+    fn apply_single_pass(self, mut material: MaterialDef) -> MaterialDef {
         use radiance::rendering::DepthMode;
 
         if self.no_cull {
@@ -1596,15 +1617,13 @@ pub(crate) fn create_geometry_internal(
 ) {
     let mut r_vertices = vec![];
     let prelit = prelit.filter(|colors| colors.len() == vertices.len());
-    let harbor_skin = gloss_lighting == DffGlossLighting::Pal5HarborSkin && skin_info.is_some();
-    let story_skin = gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some();
-    let pal5_skin = harbor_skin || story_skin;
+    let pal5_skin = gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some();
     let has_normals = (prelit.is_none() || pal5_skin)
         && dynamic_lighting
         && normals.map_or(false, |n| n.len() == vertices.len());
-    // Both retail story renderers select the atomic's bump path from material zero.
-    let story_bump = normal_maps
-        && story_skin
+    // Both retail skin dispatchers select the atomic's bump path from material zero.
+    let pal5_skin_bump = normal_maps
+        && pal5_skin
         && materials.first().is_some_and(|m| m.matfx_type == Some(1));
     let mut r_normals: Vec<Vec3> = vec![];
     for i in 0..vertices.len() {
@@ -1626,11 +1645,11 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
-    let harbor_state = (harbor_skin || gloss_lighting == DffGlossLighting::Pal5HarborGull)
-        .then(|| prequel_atomic_state(materials));
-    let story_two_sided = story_skin && prequel_atomic_state(materials).no_cull;
-    let harbor_skin_ambient = harbor_state
-        .filter(|_| harbor_skin)
+    let harbor_gull = gloss_lighting == DffGlossLighting::Pal5HarborGull;
+    let atomic_state = (pal5_skin || harbor_gull).then(|| pal5_atomic_state(materials));
+    #[cfg(not(vita))]
+    let skin_ambient = atomic_state
+        .filter(|_| pal5_skin && !pal5_skin_bump)
         .and_then(|state| state.plain_ambient(materials));
 
     struct MaterialGroupedIndices {
@@ -1682,7 +1701,7 @@ pub(crate) fn create_geometry_internal(
                             }
                         }
                     } else {
-                        let bump = if !story_skin || story_bump {
+                        let bump = if !pal5_skin || pal5_skin_bump {
                             material.bump_map.as_ref()
                         } else {
                             None
@@ -1810,7 +1829,7 @@ pub(crate) fn create_geometry_internal(
                     // on character DFFs like `JYF.dff`). Only `material.color`
                     // (`tint`) modulates lighting; specular intensity uses
                     // PAL5's `c5.x` scale.
-                    let (spec_scale, shininess) = if harbor_skin {
+                    let (spec_scale, shininess) = if pal5_skin {
                         (
                             material.specular * 10.0,
                             (1.0 - material.ambient.min(0.99)) * 100.0,
@@ -1846,7 +1865,7 @@ pub(crate) fn create_geometry_internal(
                             ((material.color >> (i * 8)) & 0xff) as f32 / 255.0
                         });
                         if program == ShaderProgram::Pal5SkinLit {
-                            params.pal5_skin_ambient = harbor_skin_ambient;
+                            params.pal5_skin_ambient = skin_ambient;
                         }
                         md = md.with_program(program).with_params(params);
                     }
@@ -1918,14 +1937,18 @@ pub(crate) fn create_geometry_internal(
                 {
                     md = md.with_cull(CullMode::None);
                 }
-                if story_two_sided
-                    && (matches!(blend, BlendMode::Opaque | BlendMode::AlphaTest)
-                        || (blend == BlendMode::AlphaBlend && material.texture.is_some()))
-                {
-                    md = md.with_cull(CullMode::None);
-                }
-                if let Some(state) = harbor_state {
-                    md = state.apply(md);
+                if let Some(state) = atomic_state {
+                    if harbor_gull {
+                        md = state.apply_single_pass(md);
+                    }
+                    #[cfg(not(vita))]
+                    if matches!(
+                        md.program(),
+                        radiance::rendering::ShaderProgram::Pal5SkinLit
+                            | radiance::rendering::ShaderProgram::Pal5SkinNormalLit
+                    ) {
+                        md = state.apply_skin(md, pal5_skin_bump);
+                    }
                 }
                 if force_unique_materials {
                     md = md.make_unique();
@@ -2960,20 +2983,20 @@ mod harbor_skin_tests {
                 ..Default::default()
             },
         ];
-        let ambient = prequel_atomic_state(&materials)
+        let ambient = pal5_atomic_state(&materials)
             .plain_ambient(&materials)
             .unwrap();
         for (actual, channel) in ambient.into_iter().zip([150.0, 100.0, 50.0]) {
-            assert!((actual - 7.0 * channel / 255.0).abs() < 0.000001);
+            assert!((actual - channel / 255.0).abs() < 0.000001);
         }
         materials[1].prt = Some("name[M*]".into());
         assert_eq!(
-            prequel_atomic_state(&materials).plain_ambient(&materials),
+            pal5_atomic_state(&materials).plain_ambient(&materials),
             None
         );
         materials[1].prt = Some("[=]".into());
         assert_eq!(
-            prequel_atomic_state(&materials).plain_ambient(&materials),
+            pal5_atomic_state(&materials).plain_ambient(&materials),
             None
         );
     }
@@ -2989,7 +3012,8 @@ mod harbor_skin_tests {
             .cull(CullMode::Back)
             .build();
         let blended =
-            prequel_atomic_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")]).apply(base.clone());
+            pal5_atomic_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")])
+                .apply_single_pass(base.clone());
         assert_eq!(blended.blend(), BlendMode::AlphaBlend);
         assert_eq!(blended.depth(), DepthMode::TestOnlyLessEqual);
         assert_eq!(blended.cull(), CullMode::None);
@@ -2997,21 +3021,47 @@ mod harbor_skin_tests {
         assert!(199.0 / 255.0 < blended.params().alpha_ref);
         assert!(200.0 / 255.0 >= blended.params().alpha_ref);
 
-        let cutout = prequel_atomic_state(&[tag("[m($]")]).apply(base.clone());
+        let cutout = pal5_atomic_state(&[tag("[m($]")]).apply_single_pass(base.clone());
         assert_eq!(cutout.blend(), BlendMode::AlphaBlend);
         assert_eq!(cutout.depth(), DepthMode::TestWriteLessEqual);
         assert_eq!(cutout.cull(), CullMode::None);
         assert_eq!(cutout.params().alpha_ref, blended.params().alpha_ref);
 
-        let additive = prequel_atomic_state(&[tag("[m*x]")])
-            .apply(base.clone().with_blend(BlendMode::Additive));
+        let additive = pal5_atomic_state(&[tag("[m*x]")])
+            .apply_single_pass(base.clone().with_blend(BlendMode::Additive));
         assert_eq!(additive.blend(), BlendMode::Additive);
         assert_eq!(additive.depth(), DepthMode::TestOnlyLessEqual);
         assert_eq!(additive.params().alpha_ref, 0.0);
 
         let untagged =
-            prequel_atomic_state(&[tag("name[m(*x$]"), tag("[m(*x$")]).apply(base.clone());
+            pal5_atomic_state(&[tag("name[m(*x$]"), tag("[m(*x$")])
+                .apply_single_pass(base.clone());
         assert_eq!(untagged.key(), base.key());
+    }
+
+    #[cfg(not(vita))]
+    #[test]
+    fn pal5_plain_alpha_split_distinguishes_x_from_no_cull_and_bump_state() {
+        let state = |prt: &str| {
+            pal5_atomic_state(&[Material {
+                prt: Some(prt.into()),
+                ..Default::default()
+            }])
+        };
+        let base = MaterialDef::builder(ShaderProgram::Pal5SkinLit)
+            .blend(BlendMode::Opaque)
+            .build();
+        let dollar = state("[$(]").apply_skin(base.clone(), false);
+        assert_eq!(dollar.cull(), CullMode::None);
+        assert_eq!(dollar.params().pal5_skin_alpha_split, None);
+        let tagged = state("[X(*]");
+        let plain = tagged.apply_skin(base.clone(), false);
+        assert_eq!(plain.params().pal5_skin_alpha_split, Some(250));
+        assert_eq!(plain.params().alpha_ref, dollar.params().alpha_ref);
+        assert_eq!(plain.depth(), DepthMode::TestOnlyLessEqual);
+        let bump = tagged.apply_skin(base.with_program(ShaderProgram::Pal5SkinNormalLit), true);
+        assert_eq!(bump.params().pal5_skin_alpha_split, None);
+        assert_eq!(bump.params().alpha_ref, dollar.params().alpha_ref);
     }
 }
 

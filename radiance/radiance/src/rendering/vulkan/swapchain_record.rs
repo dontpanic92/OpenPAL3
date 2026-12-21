@@ -220,57 +220,60 @@ impl SwapChain {
         let mut last_index_buffer: vk::Buffer = vk::Buffer::null();
 
         for object in objects {
-            let object_material = object.material();
-            let key = pipelines.pipeline_key(object_material);
-            if Some(key) != last_key {
-                let pipeline = pipelines.create_pipeline_if_not_exist(object_material);
-                pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
-                device.cmd_bind_pipeline(
-                    command_buffer,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    pipeline.vk_pipeline(),
-                );
-                last_key = Some(key);
-                last_material_ptr = std::ptr::null();
-            }
+            let split = pipelines.skin_alpha_split(object.material()).is_some();
+            for split_tail in [false, true].into_iter().take(if split { 2 } else { 1 }) {
+                let object_material = object.material();
+                let key = pipelines.pipeline_key(object_material, split_tail);
+                if Some(key) != last_key {
+                    let pipeline = pipelines.pipeline_for_draw(object_material, split_tail);
+                    pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
+                    device.cmd_bind_pipeline(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipeline.vk_pipeline(),
+                    );
+                    last_key = Some(key);
+                    last_material_ptr = std::ptr::null();
+                }
 
-            let index_buffer = object.index_buffer();
-            let vb = dub_manager.vertex_buffer(object);
-            let ib = index_buffer.vk_buffer();
-            if vb != last_vertex_buffer {
-                device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
-                last_vertex_buffer = vb;
-            }
-            if ib != last_index_buffer {
-                device.cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
-                last_index_buffer = ib;
-            }
+                let index_buffer = object.index_buffer();
+                let vb = dub_manager.vertex_buffer(object);
+                let ib = index_buffer.vk_buffer();
+                if vb != last_vertex_buffer {
+                    device.cmd_bind_vertex_buffers(command_buffer, 0, &[vb], &[0]);
+                    last_vertex_buffer = vb;
+                }
+                if ib != last_index_buffer {
+                    device.cmd_bind_index_buffer(command_buffer, ib, 0, vk::IndexType::UINT32);
+                    last_index_buffer = ib;
+                }
 
-            let object_material_ptr = object_material as *const super::material::VulkanMaterial;
-            if object_material_ptr != last_material_ptr {
+                let object_material_ptr = object_material as *const super::material::VulkanMaterial;
+                if object_material_ptr != last_material_ptr {
+                    device.cmd_bind_descriptor_sets(
+                        command_buffer,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipeline_layout,
+                        3,
+                        &[dub_manager.material_descriptor_set(object_material)],
+                        &[],
+                    );
+                    last_material_ptr = object_material_ptr;
+                }
+
                 device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline_layout,
-                    3,
-                    &[dub_manager.material_descriptor_set(object_material)],
-                    &[],
+                    1,
+                    &[
+                        dub_manager.descriptor_set(),
+                        dub_manager.texture_set(object),
+                    ],
+                    &[dub_manager.get_offset(object.dub_index()) as u32],
                 );
-                last_material_ptr = object_material_ptr;
+                device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
             }
-
-            device.cmd_bind_descriptor_sets(
-                command_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipeline_layout,
-                1,
-                &[
-                    dub_manager.descriptor_set(),
-                    dub_manager.texture_set(object),
-                ],
-                &[dub_manager.get_offset(object.dub_index()) as u32],
-            );
-            device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
         }
 
         let _ = last_material_ptr;

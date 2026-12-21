@@ -129,6 +129,10 @@ impl Pal5Scene {
                 let sun_shadows = asset_loader.sun_shadows_enabled(scene_name);
                 let mut lighting = radiance::scene::SceneLighting::with_sun(ambient, vec![], sun)
                     .with_sun_shadows(sun_shadows);
+                if prequel_harbor {
+                    lighting.pal5_skin_ambient_mix =
+                        Some(asset_loader.prequel_title_skin_ambient_mix());
+                }
                 lighting.pal5_static_gloss_lift = harbor_lighting.map(|map| {
                     env.ambient
                         .map(|channel| channel * (1.0 - map.ambient_scale))

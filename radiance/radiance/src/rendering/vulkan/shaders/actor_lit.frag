@@ -14,6 +14,7 @@ layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 1) const bool ALPHA_BLEND = false;
 layout(constant_id = 5) const bool VERTEX_GLOSS = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
+layout(constant_id = 9) const int SKIN_ALPHA_REF = 0; // positive: >=, negative: <=
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -34,6 +35,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 grassColor;
     vec4 waterTime;
     vec4 pal5StaticGlossLift; // rgb = extra lit-side ambient, w = enabled
+    vec4 pal5SkinLighting;
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -123,7 +125,12 @@ void main() {
     }
     vec4 sampled = texture(texSampler, fragTexCoord);
     float outAlpha = sampled.a * mat.tint.a;
-    if ((ALPHA_TEST || (PAL5_SKIN && mat.misc.x > 0.0)) &&
+    if (SKIN_ALPHA_REF != 0) {
+        int alpha8 = int(clamp(outAlpha, 0.0, 1.0) * 255.0 + 0.5);
+        if (SKIN_ALPHA_REF > 0 ? alpha8 < SKIN_ALPHA_REF : alpha8 > -SKIN_ALPHA_REF) {
+            discard;
+        }
+    } else if ((ALPHA_TEST || (PAL5_SKIN && mat.misc.x > 0.0)) &&
             (ALPHA_BLEND ? outAlpha : sampled.a) < mat.misc.x) {
         discard;
     }
@@ -135,11 +142,14 @@ void main() {
     if (PAL5_SKIN) {
         if (perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5) {
             float ndl = max(fragPointAndNdl.w, 0.0);
-            bool harborSkinAmbient = mat.skinAmbient.w < 0.0;
-            vec3 sun = harborSkinAmbient ? perFrameUbo.sunColor.rgb * ndl
+            bool skinAmbientOverride = mat.skinAmbient.w < 0.0 && perFrameUbo.pal5SkinLighting.y > 0.5;
+            vec3 sun = skinAmbientOverride ? perFrameUbo.sunColor.rgb * ndl
                 : perFrameUbo.sunColor.rgb * (0.6 * ndl)
                     + perFrameUbo.ambient.rgb * (0.38 * clamp(ndl * 4.0, 0.0, 1.0));
-            vec3 ambient = harborSkinAmbient ? mat.skinAmbient.rgb : perFrameUbo.ambient.rgb * 0.62;
+            float ambientMix = perFrameUbo.pal5SkinLighting.x;
+            vec3 ambient = skinAmbientOverride
+                ? ambientMix * mat.skinAmbient.rgb + max(1.0 - ambientMix, 0.0) * perFrameUbo.ambient.rgb
+                : perFrameUbo.ambient.rgb * 0.62;
             vec3 lit = ambient + sun * sunVisibility(fragWorldPos) + fragPointAndNdl.rgb;
             diffLit = min(lit, vec3(1.0)) * mat.tint.rgb;
         } else {

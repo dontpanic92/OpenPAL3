@@ -15,8 +15,15 @@ pub struct Pipeline {
     pipeline_layout: PipelineLayout,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum SkinAlphaPass {
+    Unsplit,
+    DepthWrite(u8),
+    DepthRead(u8),
+}
+
 impl Pipeline {
-    pub fn new(
+    pub(super) fn new(
         device: Rc<Device>,
         descriptor_manager: &DescriptorManager,
         render_pass: &RenderPass,
@@ -24,19 +31,27 @@ impl Pipeline {
         extent: vk::Extent2D,
         scatter_source: bool,
         water_mask: bool,
+        skin_alpha_pass: SkinAlphaPass,
     ) -> Self {
         let descriptor_set_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
         let pipeline_layout = PipelineLayout::new(device.clone(), &descriptor_set_layouts);
+        let mut key = *material.key();
+        key.depth = match skin_alpha_pass {
+            SkinAlphaPass::Unsplit => key.depth,
+            SkinAlphaPass::DepthWrite(_) => DepthMode::TestWriteLessEqual,
+            SkinAlphaPass::DepthRead(_) => DepthMode::TestOnlyLessEqual,
+        };
         let pipeline = Self::create_pipeline(
             &device,
             render_pass.vk_render_pass(),
             pipeline_layout.vk_pipeline_layout(),
             &extent,
             material.shader(),
-            material.key(),
+            &key,
             scatter_source,
             water_mask,
             super::water_reflection::is_harbor_water(material),
+            skin_alpha_pass,
         )
         .unwrap()[0];
 
@@ -65,6 +80,7 @@ impl Pipeline {
         scatter_source: bool,
         water_mask: bool,
         harbor_water: bool,
+        skin_alpha_pass: SkinAlphaPass,
     ) -> Result<Vec<vk::Pipeline>, Box<dyn Error>> {
         let entry_point = CString::new("main").unwrap();
         let vert_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
@@ -78,6 +94,11 @@ impl Pipeline {
         let depth_writing_blend = alpha_blend && key.depth == DepthMode::TestWriteLessEqual;
         let alpha_test_value = u32::from(key.blend == BlendMode::AlphaTest || depth_writing_blend);
         let alpha_blend_value = u32::from(alpha_blend);
+        let skin_alpha_ref = match skin_alpha_pass {
+            SkinAlphaPass::Unsplit => 0,
+            SkinAlphaPass::DepthWrite(reference) => i32::from(reference),
+            SkinAlphaPass::DepthRead(reference) => -i32::from(reference),
+        };
         let alpha_test_bytes = [
             alpha_test_value.to_ne_bytes(),
             alpha_blend_value.to_ne_bytes(),
@@ -92,6 +113,7 @@ impl Pipeline {
             .to_ne_bytes(),
             u32::from(key.depth == DepthMode::Skybox).to_ne_bytes(),
             u32::from(water_mask).to_ne_bytes(),
+            skin_alpha_ref.to_ne_bytes(),
         ]
         .concat();
         let spec_map_entries = [
@@ -130,6 +152,10 @@ impl Pipeline {
             vk::SpecializationMapEntry::default()
                 .constant_id(8)
                 .offset(32)
+                .size(std::mem::size_of::<u32>()),
+            vk::SpecializationMapEntry::default()
+                .constant_id(9)
+                .offset(36)
                 .size(std::mem::size_of::<u32>()),
         ];
         let spec_info = vk::SpecializationInfo::default()
@@ -295,7 +321,9 @@ impl Pipeline {
             (ShaderProgram::Pal3Particle | ShaderProgram::Pal3Lightmap, BlendMode::Additive) => {
                 (vk::BlendFactor::ONE, vk::BlendFactor::ONE)
             }
-            (_, BlendMode::AlphaBlend) if depth_writing_blend => {
+            (_, BlendMode::AlphaBlend)
+                if depth_writing_blend || matches!(skin_alpha_pass, SkinAlphaPass::DepthRead(_)) =>
+            {
                 (src_color, vk::BlendFactor::SRC_ALPHA)
             }
             _ => (src_color, src_alpha),

@@ -906,6 +906,7 @@ impl VulkanRenderingEngine {
                 self.swapchain.as_mut().unwrap()
             };
         }
+        let pal5_skin_ambient_mix = scene.and_then(|s| s.lighting().pal5_skin_ambient_mix);
 
         // Block until this frame's slot is free on the GPU. The fence
         // is created signaled, so frame 0 returns immediately.
@@ -1063,6 +1064,7 @@ impl VulkanRenderingEngine {
                 }
                 ubo.set_grass_lighting(lighting.9);
                 ubo.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
+                ubo.set_pal5_skin_ambient_mix(pal5_skin_ambient_mix);
                 if let Some(s) = shadow_tuple {
                     ubo.set_shadow(Some(s));
                     if projected.is_some() {
@@ -1090,6 +1092,7 @@ impl VulkanRenderingEngine {
                     if harbor {
                         r.set_harbor_reflection_world_clip(water_y);
                         r.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
+                        r.set_pal5_skin_ambient_mix(pal5_skin_ambient_mix);
                     }
                     let sky = PerFrameUniformBuffer::for_harbor_reflection_sky(
                         &refl_view,

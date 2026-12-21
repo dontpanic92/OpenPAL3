@@ -91,8 +91,10 @@ pub struct MaterialParams {
     /// Material ambient reflectance, consumed by PAL3 CVD lighting.
     /// PAL5 lit shaders use ambient/diffuse gains, specular scale, and exponent.
     pub ambient: [f32; 4],
-    /// Resolved ambient for a plain PAL5 harbor skin draw.
+    /// Authored ambient override for plain PAL5 skin, before the scene blend.
     pub pal5_skin_ambient: Option<[f32; 3]>,
+    /// Eight-bit cutoff for plain PAL5 skin's consecutive inclusive alpha tests.
+    pub pal5_skin_alpha_split: Option<u8>,
     /// Material emissive RGB and its scene-dependent strength in the w lane.
     pub emissive: [f32; 4],
     /// PAL3 CVD's two selected lights; position.w marks an enabled entry.
@@ -159,6 +161,7 @@ impl Default for MaterialParams {
             tint: [1.0, 1.0, 1.0, 1.0],
             ambient: [1.; 4],
             pal5_skin_ambient: None,
+            pal5_skin_alpha_split: None,
             emissive: [0.; 4],
             light_positions: [[0.; 4]; 2],
             light_colors: [[0.; 4]; 2],

@@ -136,6 +136,20 @@ The plain-skin ambient override is selected per atomic. Leading `prt` tags are a
 
 The map parser stores `SceneLit` and `PreLit` separately (`0x730aea`–`0x730b84`); `jiemian` has `SceneLit=1.2` but no map `PreLit` entry. The title map initializer (`0x7b4c32` → `0x8553b0`) reads the map `PreLit` field, immediately overwrites it with `7.0` in the render scalar, then multiplies by the live `PreLit` option divided by 100 (`0x85568c`–`0x85570a`). This is an initialization rule, not evidence that the option or scalar retains its initial value until every draw. The current disk option is `700`; the archived draw-state traces don't record the live option or the last scalar writer. The sampled effective scalar itself is consistent with `7`: `7 * (150/255)` reproduces the captured float `4.117647171020508` exactly.
 
+The Prequel graphics preset handler writes `PreLit` values of 100, 200
+or 700 (`0x8ff187`–`0x8ff1eb`). The installed `option.ini` was modified
+after the archived harbor state export, so the current setting is not
+evidence of the capture's setting.
+
+Yaobow keeps the first material's RGB unscaled on the mesh and supplies
+the native title initializer's option-scaled weight through scene lighting.
+Both its vertex and fragment skin paths blend the override with the
+remaining scene ambient; the mirror receives the same scene weight.
+Original PAL5 uses the same shadowed blend formula (`0x6b39a0`–`0x6b3b55`)
+but a different title initializer (`0x820a9f`–`0x820b22`), so the Prequel
+title's base coefficient does not apply to PAL5 or to gameplay. This
+models title initialization, not the later retail writers of that scalar.
+
 The archived mirror atomics include bit `0x4` on the sampled pedestrians and neither bit on ship 13581. Across the two saved main-view traces, all 32 sampled pedestrian `sm.psh` records have that neutral `c2.rgb`; all 144 ship records keep map ambient. Both sets have zero `c8.rgb`. The shader adds ambient to shadowed sunlight and point lights, caps the sum at 1, then multiplies the tinted texture. The sampled pedestrian ambient therefore saturates that lighting term even in full shadow. The formula is not a map-wide ambient boost and does not justify applying the plain-skin registers to normal-mapped draws.
 
 Yaobow applies the captured main-view scalar of `7` to the first-material RGB for `m`/`M`-tagged plain-skin atomics in the Prequel harbor, including the mirror. The atlas shader uses that ambient directly, with shadow visibility applied only to the sun term and per-group tint applied after the lighting cap. Without an atlas, the same override feeds the existing vertex-lighting path before tint; no new unshadowed sunlight coefficients are assumed. Untagged atomics, normal-mapped skins, and ships keep their existing lighting. The `=`-only global color remains unverified and is not overridden.
@@ -335,12 +349,17 @@ the plain skin path at `0x6ae4ac`; pass and lighting inputs choose
 variants within these paths. The lead's captured normal-mapped and plain
 draws all come from DFF geometry with `PRELIT` set, so that bit alone
 cannot be used to route story skin to the port's unlit prelit shader.
-Both ports use the same story skin path. The first material's MatFX
-type gates normal maps, which use authored bump textures rather than
-diffuse-name sidecars. Skinned draws with usable normals remain lit
+Story and harbor skin share the first-material MatFX gate and use authored
+bump textures rather than diffuse-name sidecars. Both games also use the
+same material-driven normal-map specular gain and exponent described above
+(PAL5 `0x6afa51`–`0x6afaa9`, `0x6afef7`–`0x6aff58`; Prequel
+`0x6b0fe1`–`0x6b1039`, `0x6b1487`–`0x6b14e8`). The port uses that formula
+for both paths. Skinned draws with usable normals remain lit
 even with prelight data; rigid and unlit effect meshes keep their
-existing prelit path. This does not reproduce retail's pass-specific
-lighting constants or alpha passes.
+existing prelit path. Harbor pedestrians use the same skin loader as
+story actors, with their role-folder texture resolver. Plain skin carries
+the authored ambient color independently of the scene; only the Prequel
+title currently supplies the native blend input.
 Fix remaining parity differences directly against retail evidence rather
 than retaining a title-specific profile to preserve a known mismatch.
 
@@ -363,6 +382,17 @@ the port's story path sorts individual blended render objects by pass
 state and, for unordered draws that do not write depth, by distance with
 entity/object ties. It builds their index lists from serialized triangles.
 
+The tagged single-pass state setup is also shared. Both parsers map
+`*` to `0x04000000` (blend on, depth writes off) and `(` to `0x02000000`
+(alpha test `>= trunc(200 * atomic opacity)`). Both callbacks load
+`200.0` from the executable, not from a scene or material (PAL5
+`0x55e17e`–`0x55e1ad`, `0x6b475d`–`0x6b4889`; Prequel
+`0x55e8ce`–`0x55e8fd`, `0x6b615d`–`0x6b6289`). Yaobow shares
+that tagged single-pass state for bump-mapped skin, including story
+actors, at full opacity. Both titles choose the paired-alpha-capable plain
+callbacks instead when the first-material bump test fails (PAL5 dispatch
+around `0x6ace3e`–`0x6ad082`, Prequel `0x6ae3ce`–`0x6ae612`).
+
 The supplied retail D3D9 capture confirms two-sided clothing in the
 opening interior's main view. In frame ending at Present call `98450522`,
 lead atomics 5, 2 and 1 draw at `98449766`, `98449780` and `98449793`
@@ -376,13 +406,18 @@ frame uses back-face culling and does not establish main-view state.
 The exterior bank shot (Present `136058591`) repeats the lead's
 two-sided state and shows the three textured `247.dff` guard atomics
 using the same two-pass `250` depth split as the lead's plain skin.
-The port now matches the two-sided state on tagged story skin, without
-changing shadow, alpha, depth or draw order. Matching the ordered alpha
-passes still requires matching the shader alpha inputs, not just the
-fixed-function reference. For example, the plain skin shader captured
-at `4426978` tests the product of diffuse texture alpha and interpolated
-vertex alpha. The strip counts alone do not verify the submitted index
-bytes.
+At full atomic opacity, the port uses the tagged single-pass state for
+bump draws and the consecutive `>=250`/`<=250` pair for plain `x/X`
+draws. `$` alone does not trigger a pair. The two draws share geometry and
+material bindings, and stay adjacent in the transparent queue. Alpha is
+the product of diffuse alpha and the port's material opacity, quantized
+to eight bits for the comparisons. The captured shader at `4426978`
+uses diffuse alpha times interpolated vertex alpha; in both titles,
+`skin_attach_sm_1.vsh` passes color from uniform `c7`, and the no-atlas
+`skin_attach_1.vsh` multiplies its alpha by uniform `c8.x`. Neither reads
+alpha from a packed mesh vertex-color stream. Native whole-skin
+packet ordering and index-strip parity are separate from implementing the
+two draws. The strip counts alone do not verify submitted index bytes.
 
 Prequel gameplay uses the map's `Ambient` and `DLit` gains: 0.9 and 1.0 for
 `sn_mingzhou`, 0.8 and 1.1 for `mingzhou`. Retail copies those map fields into

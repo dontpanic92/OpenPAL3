@@ -31,6 +31,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 grassColor;
     vec4 waterTime;
     vec4 pal5StaticGlossLift;
+    vec4 pal5SkinLighting;
 } perFrameUbo;
 
 layout(set = 3, binding = 0) uniform MaterialParams {
@@ -71,8 +72,11 @@ void main() {
     if (VERTEX_GLOSS || PAL5_SKIN) {
         bool shadowed = perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5;
         bool authoredHarborGloss = VERTEX_GLOSS && perFrameUbo.pal5StaticGlossLift.w > 0.5;
-        bool harborSkinAmbient = PAL5_SKIN && mat.skinAmbient.w < 0.0;
-        vec3 base = harborSkinAmbient ? mat.skinAmbient.rgb : perFrameUbo.ambient.rgb;
+        bool skinAmbientOverride = PAL5_SKIN && mat.skinAmbient.w < 0.0 && perFrameUbo.pal5SkinLighting.y > 0.5;
+        float ambientMix = perFrameUbo.pal5SkinLighting.x;
+        vec3 base = skinAmbientOverride
+            ? ambientMix * mat.skinAmbient.rgb + max(1.0 - ambientMix, 0.0) * perFrameUbo.ambient.rgb
+            : perFrameUbo.ambient.rgb;
         if (authoredHarborGloss) {
             // The harbor vertex programs use raw ambient whether or not an atlas is bound.
             base += perFrameUbo.pal5StaticGlossLift.rgb;

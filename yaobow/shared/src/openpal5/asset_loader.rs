@@ -169,6 +169,7 @@ impl AssetLoader {
             Some(options) => VideoOptions {
                 glow: options.glow,
                 shadow_quality: options.shadow_quality,
+                prelight_percent: options.prelight_percent,
                 ..VideoOptions::default()
             },
             None => VideoOptions::default(),
@@ -537,15 +538,27 @@ impl AssetLoader {
     }
 
     pub fn load_story_actor(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_story_actor_with_resolver(model_path, &self.texture_resolver)
+    }
+
+    fn load_story_actor_with_resolver(
+        &self,
+        model_path: &str,
+        texture_resolver: &dyn TextureResolver,
+    ) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(
             model_path,
             false,
             ModelUsage::StoryActor,
             1.0,
             None,
-            &self.texture_resolver,
+            texture_resolver,
         )
         .map(|(model, _)| model)
+    }
+
+    pub(super) fn prequel_title_skin_ambient_mix(&self) -> f32 {
+        self.video_options.prequel_title_skin_ambient_mix()
     }
 
     pub fn load_harbor_pedestrian(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
@@ -554,15 +567,10 @@ impl AssetLoader {
             .get(&model_id)
             .ok_or_else(|| anyhow::anyhow!("unknown harbor pedestrian model {model_id}"))?;
         let folder = asset.folder_folder.to_string();
-        self.load_model_ex(
+        self.load_story_actor_with_resolver(
             &asset.file_path.to_string(),
-            false,
-            ModelUsage::General,
-            1.0,
-            Some(DffGlossLighting::Pal5HarborSkin),
             &Pal5RoleTextureResolver(&folder),
         )
-        .map(|(model, _)| model)
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
@@ -1154,6 +1162,7 @@ struct VideoOptions {
     glow: bool,
     shadow_quality: Option<u32>,
     particle_effect: u32,
+    prelight_percent: u32,
 }
 
 impl Default for VideoOptions {
@@ -1165,6 +1174,7 @@ impl Default for VideoOptions {
             glow: true,
             shadow_quality: None,
             particle_effect: 3,
+            prelight_percent: 0,
         }
     }
 }
@@ -1193,6 +1203,8 @@ impl VideoOptions {
                     result.shadow_quality = Some(value);
                 } else if key.eq_ignore_ascii_case("ParticleEffect") {
                     result.particle_effect = value;
+                } else if key.eq_ignore_ascii_case("PreLit") {
+                    result.prelight_percent = value;
                 }
             }
         }
@@ -1201,6 +1213,12 @@ impl VideoOptions {
 
     fn sun_effects_enabled(&self) -> bool {
         self.particle_effect >= 3
+    }
+
+    fn prequel_title_skin_ambient_mix(&self) -> f32 {
+        // The native Prequel title initializer (0x85569f) replaces map PreLit
+        // with 7 before multiplying by the video option (0x8556f0–0x85570a).
+        7.0 * (self.prelight_percent as f32 * 0.01)
     }
 
     fn sun_shadows_enabled(&self, override_no_shadows: Option<&str>) -> bool {
@@ -1365,6 +1383,7 @@ mod tests {
             let mut head_draws = 0;
             let mut plain_skin_draws = 0;
             let mut normal_skin_draws = 0;
+            let mut normal_skin_depth_writes = 0;
             while let Some(entity) = entities.pop() {
                 entities.extend(entity.children());
                 for tag in &tags {
@@ -1378,19 +1397,37 @@ mod tests {
                         draws += 1;
                         let material = object.as_vulkan().unwrap().material();
                         match material.key().program {
-                            ShaderProgram::Pal5SkinLit => plain_skin_draws += 1,
-                            ShaderProgram::Pal5SkinNormalLit => normal_skin_draws += 1,
+                            ShaderProgram::Pal5SkinLit => {
+                                plain_skin_draws += 1;
+                                if role == 1 {
+                                    assert_eq!(material.params().pal5_skin_alpha_split, Some(250));
+                                }
+                            }
+                            ShaderProgram::Pal5SkinNormalLit => {
+                                normal_skin_draws += 1;
+                                if role == 1 {
+                                    assert_eq!(material.params().pal5_skin_alpha_split, None);
+                                    match material.key().depth {
+                                        DepthMode::TestWriteLessEqual => {
+                                            normal_skin_depth_writes += 1
+                                        }
+                                        DepthMode::TestOnlyLessEqual => {}
+                                        depth => panic!("unexpected normal skin depth: {depth:?}"),
+                                    }
+                                    let alpha_ref = material.params().alpha_ref;
+                                    assert!(199.0 / 255.0 < alpha_ref);
+                                    assert!(200.0 / 255.0 >= alpha_ref);
+                                }
+                            }
                             _ => {}
                         }
                         match material.texture_names().first().map(String::as_str) {
                             Some("NPC_103_body_D") => {
                                 body_draws += 1;
-                                assert_eq!(material.key().depth, DepthMode::TestOnly);
                                 assert_eq!(material.key().cull, CullMode::None);
                             }
                             Some("NPC_103_head_D") => {
                                 head_draws += 1;
-                                assert_eq!(material.key().depth, DepthMode::TestWrite);
                                 assert_eq!(material.key().cull, CullMode::None);
                             }
                             _ => {}
@@ -1404,6 +1441,7 @@ mod tests {
             if role == 1 {
                 assert_eq!((body_draws, head_draws), (5, 1));
                 assert_eq!((plain_skin_draws, normal_skin_draws), (2, 4));
+                assert_eq!(normal_skin_depth_writes, 3);
             }
         }
     }
@@ -1421,6 +1459,19 @@ mod tests {
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
             .expect("hidden opening rendering engine");
         let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, game);
+        let clumps = loader.load_dff_clumps("/Model/NpcP5/JYF/JYF.dff").unwrap();
+        let materials: Vec<_> = clumps
+            .iter()
+            .flat_map(|clump| &clump.geometries)
+            .filter(|geometry| {
+                geometry
+                    .materials
+                    .first()
+                    .is_some_and(|material| material.matfx_type == Some(1))
+            })
+            .flat_map(|geometry| &geometry.materials)
+            .filter(|material| material.texture.as_ref().is_some_and(|t| t.name == "JYF"))
+            .collect();
         let actor = loader.load_story_actor(r"NpcP5\JYF\JYF.dff").unwrap();
         actor.load();
         let mut entities = vec![actor.clone()];
@@ -1436,7 +1487,21 @@ mod tests {
                     let material = object.material();
                     if material.texture_names().first().map(String::as_str) == Some("JYF") {
                         plain_skin |= material.key().program == ShaderProgram::Pal5SkinLit;
-                        normal_skin |= material.key().program == ShaderProgram::Pal5SkinNormalLit;
+                        if material.key().program == ShaderProgram::Pal5SkinNormalLit {
+                            normal_skin = true;
+                            let [_, _, gain, power] = material.params().ambient;
+                            assert!(
+                                materials.iter().any(|source| {
+                                    source.bump_map.as_ref().is_some_and(|bump| {
+                                        material.texture_names().get(1) == Some(&bump.name)
+                                    }) && (gain - source.specular * 10.0).abs() < 0.00001
+                                        && (power - (1.0 - source.ambient.min(0.99)) * 100.0)
+                                            .abs()
+                                            < 0.00001
+                                }),
+                                "unexpected JYF bump texture or specular parameters: {gain}, {power}"
+                            );
+                        }
                         match object.vertices().count() {
                             1132 => tagged.push(material.key().cull),
                             52 => untagged.push(material.key().cull),
@@ -1471,6 +1536,25 @@ mod tests {
             (532, "NPC_219_D"),
             (112, "NPC_OuyangQian_1_d"),
         ] {
+            let path = loader.index[&id].file_path.to_string().replace('\\', "/");
+            let clumps = loader.load_dff_clumps(&format!("/Model/{path}")).unwrap();
+            let authored_rgb: Vec<_> = clumps
+                .iter()
+                .flat_map(|clump| &clump.geometries)
+                .filter(|geometry| {
+                    geometry.materials.iter().any(|material| {
+                        material
+                            .texture
+                            .as_ref()
+                            .is_some_and(|texture| texture.name.eq_ignore_ascii_case(diffuse))
+                    })
+                })
+                .filter_map(|geometry| geometry.materials.first())
+                .map(|material| {
+                    let [r, g, b, _] = material.color.to_le_bytes();
+                    [r, g, b].map(|channel| channel as f32 / 255.0)
+                })
+                .collect();
             let actor = loader.load_harbor_pedestrian(id).unwrap();
             actor.load();
             let mut entities = vec![actor.clone()];
@@ -1500,10 +1584,7 @@ mod tests {
                                 assert_eq!(material.params().tint, [gray, gray, gray, 1.0]);
                             }
                             let ambient = material.params().pal5_skin_ambient.unwrap();
-                            assert!(
-                                ambient.iter().all(|value| (*value - 4.117647).abs() < 0.00001),
-                                "model {id}: {ambient:?}"
-                            );
+                            assert!(authored_rgb.contains(&ambient), "model {id}: {ambient:?}");
                             matched += 1;
                         }
                     }
@@ -1770,5 +1851,13 @@ scriptID=1118
         assert_eq!(team.fail_script, Some(7003));
         assert_eq!(team.monsters, vec![6101, 6121]);
         assert_eq!(team.name, "猴子剧情");
+    }
+
+    #[test]
+    fn prequel_title_skin_ambient_uses_video_prelight_percentage() {
+        let options = VideoOptions::read("[video]\nPreLit=5\n[audio]\nPreLit=700");
+        assert!((options.prequel_title_skin_ambient_mix() - 0.35).abs() < 0.000001);
+        let options = VideoOptions::read("[video]\nPreLit=700");
+        assert_eq!(options.prequel_title_skin_ambient_mix(), 49.0);
     }
 }

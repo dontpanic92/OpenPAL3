@@ -3384,6 +3384,98 @@ fn check_vertex_lighting(
             }
         })
         .unwrap();
+    if skin {
+        use super::super::swapchain::SwapChain;
+
+        let split = definition
+            .clone()
+            .with_blend(BlendMode::AlphaBlend)
+            .with_depth(DepthMode::TestOnlyLessEqual)
+            .with_params(MaterialParams {
+                pal5_skin_alpha_split: Some(250),
+                ..*definition.params()
+            });
+        let background = definition
+            .clone()
+            .with_blend(BlendMode::Opaque)
+            .with_depth(DepthMode::TestWrite);
+        let mut farther = object.vertices().clone();
+        for i in 0..farther.count() {
+            farther.set_vertex_blob(i, |bytes| {
+                bytes[8..12].copy_from_slice(&0.75f32.to_le_bytes())
+            });
+        }
+        let mut make_object = |vertices, definition| {
+            Rc::new(
+                VulkanRenderObject::new(
+                    vertices,
+                    (0..6).collect(),
+                    Rc::new(VulkanMaterial::new(
+                        definition,
+                        device,
+                        allocator,
+                        runner,
+                        textures,
+                        shaders,
+                        descriptors,
+                    )),
+                    false,
+                    allocator,
+                    runner,
+                    manager,
+                    descriptors,
+                )
+                .unwrap(),
+            )
+        };
+        let objects = [
+            make_object(object.vertices().clone(), &split),
+            make_object(farther, &background),
+        ];
+        let split_material = objects[0].material();
+        let instance = PerInstanceUniformBuffer::_new(&Mat44::new_identity());
+        let draws = objects.each_ref().map(|object| (object.clone(), instance));
+        let ubo = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
+        let ubos = [Buffer::new_dynamic_buffer_with_data(
+            allocator,
+            BufferType::Uniform,
+            std::slice::from_ref(&ubo),
+        )
+        .unwrap()];
+        let sets = descriptors
+            .allocate_per_frame_descriptor_sets(&ubos)
+            .unwrap();
+        descriptors.write_shadow_map_binding(&sets, shadow_map.image_view(), shadow_map.sampler());
+        let mut frame = DrawFrame::new(allocator, descriptors, manager);
+        for (reference, repetitions) in [(249u8, 1), (250, 2), (251, 1)] {
+            let a = f32::from(reference) / 255.0;
+            split_material.update_params(MaterialParams {
+                tint: [1., 1., 1., a],
+                ..*split.params()
+            });
+            frame.prepare_visible_with_quads(&draws, &[], &[], &[]);
+            let expected = (0..repetitions).fold(80.0, |dst: f32, _| {
+                (a * a * 255.0 + dst * (1.0 - a)).round()
+            }) as u8;
+            for count in [1, 2] {
+                let pixels = target.render_with(1., |device, cb, pipelines| {
+                    SwapChain::bind_scene_set(device, pipelines, cb, sets[0], [&[], &[], &objects]);
+                    SwapChain::draw_bucket(device, pipelines, cb, objects[..count].iter(), &frame);
+                });
+                let expected = if count == 2 && reference < 250 {
+                    255
+                } else {
+                    expected
+                };
+                assert!(
+                    pixels[3].abs_diff(expected) <= 1,
+                    "alpha {reference}, {count} draws: {} != {expected}",
+                    pixels[3]
+                );
+            }
+        }
+        descriptors.free_per_frame_descriptor_sets(&sets);
+    }
     for (shadow_path, occluded, point_radius, tree_lod, tree_wind, beyond_range, projected) in [
         (false, false, None, false, false, false, None),
         (true, false, None, false, false, false, None),
@@ -3641,13 +3733,18 @@ fn check_vertex_lighting(
         let pixels = draw(target, &frame);
         if skin && projected.is_none() && point_radius.is_none() && !beyond_range {
             let original = material.params();
-            let override_rgb = [4.117647, 0.5, 0.3];
+            let override_rgb = [0.8, 0.5, 0.3];
+            let ambient_mix: f32 = if occluded { 1.8 } else { 0.4 };
+            let skin_ambient = override_rgb
+                .map(|channel| channel * ambient_mix + ambient * (1.0 - ambient_mix).max(0.0));
             material.update_params(MaterialParams {
                 pal5_skin_ambient: Some(override_rgb),
                 ..original
             });
             let mut override_frame = DrawFrame::new(allocator, descriptors, manager);
             override_frame.prepare(std::slice::from_ref(&entity));
+            per_frame.set_pal5_skin_ambient_mix(Some(ambient_mix));
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
             let overridden = draw(target, &override_frame);
             for (i, pixel) in overridden.chunks_exact(4).enumerate() {
                 let t =
@@ -3659,10 +3756,10 @@ fn check_vertex_lighting(
                         } else {
                             (1.0 - 2.0 * t).max(0.0)
                         };
-                        (override_rgb[c] + sun[c] * ndl).min(1.0) * tint[c]
+                        (skin_ambient[c] + sun[c] * ndl).min(1.0) * tint[c]
                     } else {
-                        let front = (override_rgb[c] + 0.6 * sun[c]) * tint[c];
-                        let back = override_rgb[c] * tint[c];
+                        let front = (skin_ambient[c] + 0.6 * sun[c]) * tint[c];
+                        let back = skin_ambient[c] * tint[c];
                         front.min(1.0) * (1.0 - t) + back.min(1.0) * t
                     };
                     let expected = ([100., 60., 30.][c] * factor).round() as u8;
@@ -3679,10 +3776,12 @@ fn check_vertex_lighting(
                 mirror.set_lighting([ambient; 3], &[]);
                 mirror.set_sun(Some(([0., 0., -1.], sun)));
                 mirror.set_harbor_reflection_world_clip(-2.0);
+                mirror.set_pal5_skin_ambient_mix(Some(ambient_mix));
                 ubos[0].copy_memory_from(std::slice::from_ref(&mirror));
                 assert_eq!(draw(target, &override_frame), overridden);
-                ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
             }
+            per_frame.set_pal5_skin_ambient_mix(None);
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
             material.update_params(original);
         }
         let authored_lift = [0.05, 0.1, 0.15];
