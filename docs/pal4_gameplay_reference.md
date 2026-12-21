@@ -15101,6 +15101,30 @@ position from the emitter's vertex array and draws three independent
 position biases (`0x646951..0x646a5e`), instead of sampling a standard
 EFT volume. Of the 75 particle HEFs, 66 request point rendering and
 nine use the non-point path; none enable strip or ordinary inheritance.
+
+The star update refreshes the vertex pool before the emission-control
+check (`0x6447da..0x6447f3`), except during retirement. The refresh
+selects the hook atomic's geometry and requires at most one morph
+target (`0x6448b3..0x6448dc`); multiple targets leave the previous
+pool untouched. For unskinned geometry it iterates morph target zero
+in vertex order, transforming through the emitter world frame
+unless ordinary inheritance is set or point-strip mode is selected
+(`0x644e70..0x644ec1`). Both dumps transformed `(1,2,3)` and
+`(-2,4,0)` to `(98,242,342)` and `(86,236,330)` with emitter
+translation `(110,240,330)`, a right axis `(0,2,0)` and an up axis
+`(-6,0,0)`; inherited and point-strip branches kept the input values.
+
+Skinned geometry combines the bind and bone-world matrices, projects
+the raw vertex with each, and accumulates weighted contributions in
+slot order **3, 2, 1, 0** (`0x64498a..0x644c72`). Zero bone indices
+skip the upper slots but slot zero still uses bone zero; the sum is not
+renormalized. With four 0.25 weights and X translations
+`(67108864,4,-67108864,4)`, both dumps produced X `2` from indices
+`(0,1,2,3)`, and `16777216` from `(0,0,0,0)`. This path bypasses the
+unskinned frame conversion regardless of inheritance or point-strip
+flags. These are isolated native pool-refresh probes, not a gameplay
+or rendering comparison.
+
 Among the 499 shipped EFTs, 251 particle nodes enable point rendering
 but none also enable `Attr_Prt_Strip`; the point-strip matrix branches
 are not part of the observed standard EFT corpus. Live point-strip
