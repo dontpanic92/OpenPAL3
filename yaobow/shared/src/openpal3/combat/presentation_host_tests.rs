@@ -11881,6 +11881,14 @@ fn shipped_pal3a_boss_713_draws_approach_and_return_departures() {
     let attacker = host.arena.actor(5).unwrap();
     let controller = RoleController::get_role_controller(attacker.clone()).unwrap();
     let controller = controller.inner::<RoleController>();
+    let pre_attack = super::super::action_clips::CombatActionClips::PAL3A.pre_attack;
+    assert!(
+        !controller.prepare_anim(pre_attack),
+        "B13 lacks the blink's requested pre-attack clip"
+    );
+    assert!(controller.prepare_anim("z3"));
+    let blink_sound = assets.load_snd_data("we014").unwrap();
+    assert!(blink_sound.starts_with(b"RIFF"));
     let rest = host.arena.rest_positions[5].unwrap();
     let packets = |sink: &QuadSink| {
         sink.batches
@@ -11912,6 +11920,10 @@ fn shipped_pal3a_boss_713_draws_approach_and_return_departures() {
         let report = host.advance(1. / 60.).unwrap();
         assert!(host.blocked().is_none(), "{:?}", host.blocked());
         for (_, step) in report.melees {
+            if let Some(travel) = step.travel {
+                assert_ne!(travel.start_sound.map(|sound| sound.name), Some("we014"));
+                assert_ne!(travel.stop_sound, Some("we014"));
+            }
             if step.travel.is_some_and(|travel| travel.start_animation) {
                 let leg = usize::from(saw_hit);
                 assert!(!departures[leg], "duplicate departure on leg {leg}");
