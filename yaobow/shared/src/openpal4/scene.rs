@@ -318,6 +318,7 @@ pub struct Pal4Scene {
     pub(crate) actor_controller: Option<ComRc<IPal4ActorController>>,
     npc_talk: HashMap<String, NpcTalk>,
     pub(crate) field_monsters: Vec<FieldMonster>,
+    field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
@@ -621,6 +622,7 @@ impl Pal4Scene {
             actor_controller: None,
             npc_talk: HashMap::new(),
             field_monsters: Vec::new(),
+            field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
             field_effects: RefCell::new(None),
@@ -1893,6 +1895,7 @@ impl Pal4SceneLoader {
             actor_controller: self.actor_controller.take(),
             npc_talk: std::mem::take(&mut self.npc_talk),
             field_monsters: std::mem::take(&mut self.field_monsters),
+            field_pet: None,
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
             field_effects: RefCell::new(self.field_effects.take()),
@@ -2073,6 +2076,45 @@ impl Pal4Scene {
             for left in [false, true] {
                 player.drain_tag(&script_hand_effect_tag(actor, left));
             }
+        }
+    }
+
+    pub(super) fn refresh_field_pet(
+        &mut self,
+        loader: &Rc<AssetLoader>,
+        requested: bool,
+        leader: usize,
+    ) -> anyhow::Result<()> {
+        if let Some(pet) = self.field_pet.take() {
+            self.detach_script_hand_effects(&pet.entity);
+            self.scene.remove_entity(&pet.entity);
+        }
+        if requested
+            && leader == Self::ID_YUN_TIANHE
+            && self.get_player_controller(leader).is_some()
+        {
+            let pet = super::field_pet::FieldPet::load(loader, &self.get_player(leader))?;
+            self.scene.add_entity(pet.entity.clone());
+            self.field_pet = Some(pet);
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_field_pet(&self) -> bool {
+        self.field_pet.is_some()
+    }
+
+    pub(super) fn update_field_pet(&mut self, delta: f32) {
+        if self.field_pet.is_none() {
+            return;
+        }
+        let leader = self.get_player(Self::ID_YUN_TIANHE);
+        if let Some(pet) = &mut self.field_pet {
+            pet.follow(
+                &leader,
+                self.player_interaction_diameters[Self::ID_YUN_TIANHE] * 0.5,
+                delta,
+            );
         }
     }
 
@@ -4870,6 +4912,83 @@ mod tests {
         assert_eq!(armature.animation_tick(), 0.);
         assert_eq!(scene.effect_playback_seq.get(), sequence);
         assert_hook_frame();
+    }
+
+    #[test]
+    #[ignore = "requires stock models 101/339 and H_TL03.2; set PAL4_ASSET_ROOT"]
+    fn stock_field_pet_moves_and_retires_its_exact_owner() {
+        let loader = stock_field_actor_loader();
+        let mut scene = Pal4Scene::new_empty();
+        let leader = load_player(&loader, Player::YunTianhe, false).unwrap();
+        leader.set_enabled(true);
+        leader.set_position(20., 30., 40.);
+        scene.scene.add_entity(leader.clone());
+        scene.players.borrow_mut()[0] = leader.clone();
+        scene.player_interaction_diameters[0] = loader.actor_interaction_diameter("101");
+
+        scene.refresh_field_pet(&loader, true, 1).unwrap();
+        assert!(!scene.has_field_pet());
+        scene.refresh_field_pet(&loader, true, 0).unwrap();
+        let pet = scene.field_pet.as_ref().unwrap().entity.clone();
+        let initial = pet.world_transform().position();
+        assert_eq!([initial.x, initial.z], [20., 40.]);
+        assert_eq!(initial.y, 30. + loader.actor_interaction_diameter("339"));
+        scene.update_field_pet(0.25);
+        assert_eq!(pet.position_x(), 20.);
+
+        leader.set_position(500., 30., 40.);
+        scene.update_field_pet(0.25);
+        assert!((pet.position_x() - 62.25).abs() < 0.001);
+        leader.set_enabled(false);
+        scene.update_field_pet(0.25);
+        assert!((pet.position_x() - 62.25).abs() < 0.001);
+        leader.set_enabled(true);
+
+        // Stock 339 has no hand hook. Exercise hand ownership with its real chest socket.
+        let hook =
+            super::super::combat::presentation::find_eft_socket(&pet, "hook_ef_chest").unwrap();
+        let effects = FieldEffects::new(&loader, scene.effect_playback_seq.clone());
+        let tag = script_hand_effect_tag(&pet, true);
+        assert!(effects.player.borrow_mut().play_actor_hook_effect(
+            &tag,
+            "H_TL03.2",
+            hook,
+            &scene.scene,
+            &loader
+        ));
+        *scene.field_effects.get_mut() = Some(effects.clone());
+        let frame = *effects
+            .player
+            .borrow()
+            .tag_root_frame(&tag)
+            .unwrap()
+            .floats();
+        scene.refresh_field_pet(&loader, true, 1).unwrap();
+        assert!(!scene.has_field_pet());
+        assert!(
+            scene
+                .scene
+                .root_entities()
+                .iter()
+                .all(|entity| entity.ptr_value() != pet.ptr_value())
+        );
+        assert!(!effects.player.borrow().has_tag(&tag));
+        assert_eq!(
+            effects
+                .player
+                .borrow()
+                .effect_root_frame("H_TL03.2")
+                .unwrap()
+                .floats(),
+            &frame,
+        );
+
+        scene.refresh_field_pet(&loader, true, 0).unwrap();
+        let replacement = &scene.field_pet.as_ref().unwrap().entity;
+        assert_ne!(replacement.ptr_value(), pet.ptr_value());
+        assert_eq!(replacement.position_x(), 500.);
+        scene.refresh_field_pet(&loader, false, 0).unwrap();
+        assert!(!scene.has_field_pet());
     }
 
     #[test]

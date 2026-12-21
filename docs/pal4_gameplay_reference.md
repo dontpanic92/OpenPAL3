@@ -15128,13 +15128,21 @@ speed `20 * (distance - threshold)`, clamped to at least 1 and to a
 mode cap of 80, 169, or 249 units per second; it selects `C02`
 without restarting it on consecutive follow frames. This does not
 describe the separate authored movement branch used when `+0x660`
-is nonzero.
+is nonzero. Actor initialization copies the merged DFF sphere radius
+from `+0xdc` to the default threshold `+0xec`. The ordinary leader
+controller initializes mode 1 (`0x0042721b`), giving the pet a
+169-unit cap.
 
 The two shipped calls are show in `M09::func3001` (bytecode `0x5854`)
 and hide in `Q06::func3004` (`0x5f32`). Model `339` has bottom and
 chest hooks, but no named hand hooks; no shipped script hand attachment
-to the pet has been established. The pet visibility and follow
-lifecycle remains unimplemented in Yaobow.
+to the pet has been established. Yaobow keeps the request in the field
+VM and the live pet in the scene. The script and leader refresh retire
+the prior actor and drain any owned hand effects, and only slot 0
+can recreate it. Ordinary scene changes keep the request without
+carrying over the pet's old entity or EFT roots. Following currently
+uses the native default locomotion mode, not the nondefault caps or
+the separate authored movement path.
 
 ### Authored field GOB effect coverage
 

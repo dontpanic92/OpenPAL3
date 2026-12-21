@@ -103,6 +103,7 @@ pub struct Pal4VmContext {
     /// follow-up entity operations.
     pub(crate) scene: Rc<RefCell<Pal4Scene>>,
     pub(crate) dialog_box: DialogBox,
+    field_pet_requested: bool,
 
     component_factory: Rc<dyn ComponentFactory>,
     pub(crate) audio_engine: Rc<dyn AudioEngine>,
@@ -434,6 +435,7 @@ impl Pal4VmContext {
             video_player: component_factory.create_video_player(),
             bgm_source: None,
             bgm_current: None,
+            field_pet_requested: false,
             script_music_active: false,
             bgm_baseline_track: None,
             pending_music_scene: None,
@@ -495,7 +497,7 @@ impl Pal4VmContext {
 
         if advance_world {
             self.tick_traversal_controller(delta_sec);
-            let scene = self.scene.borrow();
+            let mut scene = self.scene.borrow_mut();
             let skip_late_carry = scene.platform_rider.borrow().as_ref().is_some_and(|ride| {
                 object_component(ride.platform()).is_some_and(|component| {
                     let object = component.inner::<Pal4ObjectComponent>();
@@ -508,6 +510,7 @@ impl Pal4VmContext {
             if !skip_late_carry {
                 scene.carry_platform_rider();
             }
+            scene.update_field_pet(delta_sec);
         }
         if let Some(source) = self.bgm_source.as_mut() {
             source.update();
@@ -854,6 +857,26 @@ impl Pal4VmContext {
         self.scene
             .borrow()
             .set_active_leader(previous, leader, in_team);
+        if self.field_pet_requested && (previous != leader || !self.scene.borrow().has_field_pet())
+        {
+            self.refresh_field_pet(leader);
+        }
+    }
+
+    pub(super) fn set_field_pet_visible(&mut self, requested: bool) {
+        self.field_pet_requested = requested;
+        let leader = self.session.borrow().state().leader();
+        self.refresh_field_pet(leader);
+    }
+
+    fn refresh_field_pet(&self, leader: usize) {
+        if let Err(error) = self.scene.borrow_mut().refresh_field_pet(
+            &self.loader,
+            self.field_pet_requested,
+            leader,
+        ) {
+            log::warn!("Could not refresh the PAL4 field pet: {error:#}");
+        }
     }
 
     pub(super) fn set_script_leader(&mut self, leader: i32) {
@@ -1084,6 +1107,9 @@ impl Pal4VmContext {
                     !blend.visible,
                 ));
             }
+        }
+        if self.field_pet_requested && self.session.borrow().state().leader() == slot {
+            self.refresh_field_pet(slot);
         }
     }
 

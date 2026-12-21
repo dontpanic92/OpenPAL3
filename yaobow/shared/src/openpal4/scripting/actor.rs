@@ -287,7 +287,8 @@ pub(super) fn reset_player_to_jump_start(
 }
 
 pub(super) fn pet_show(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
-    as_params!(vm,_show_pet:i32);
+    as_params!(vm, show_pet: i32);
+    vm.vm_context.set_field_pet_visible(show_pet as u8 != 0);
     Pal4FunctionState::Completed
 }
 
