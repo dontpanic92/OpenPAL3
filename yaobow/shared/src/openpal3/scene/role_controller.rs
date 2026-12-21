@@ -662,7 +662,10 @@ impl RoleController {
     }
 
     pub(crate) fn set_native_movement_mode(&self, mode: u32) {
-        self.native_movement_mode.set(mode);
+        let previous = self.native_movement_mode.replace(mode);
+        if previous == 10 && mode != 10 {
+            self.entity.set_visible(self.is_active());
+        }
     }
 
     pub(crate) fn set_native_control_mode(&self, mode: u32) {

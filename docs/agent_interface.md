@@ -648,9 +648,10 @@ the PAL3A archive lacks it, so its flag still persists and clears without drawin
 Both titles draw a field minimap in the bottom-left HUD using their shipped map
 shutter, compass and player arrow. Click the compass to expand the nine-piece
 map frame from its bottom corner or hide it immediately. The map is drawn from
-scene NAV layers and pans around the controlled role. It continues revealing
-cells with the shutter closed and retains exploration per
-scene and block across visits and save/load. Older saves start without any
+scene NAV layers and pans around the controlled role. Outdoor town blocks
+start fully revealed. In exploration maps, cells continue revealing with
+the shutter closed and progress persists per scene and block across visits
+and save/load. Older saves start without any
 recorded exploration. **M** also toggles the shutter in both titles: native to
 PAL3A and added to PAL3 as a control modernization. The PAL3A Ghost
 Hunt arena (`Y01/1`) starts fully revealed, uses its own shutter artwork, centers
@@ -670,8 +671,12 @@ and mode 2 sets presence 1, movement 0 and the work flag. Modes outside 0–2
 change only the raw value. `HY_FLY` (89) now starts role-5 movement mode 11
 and waits for the native 144-unit/second cosine-eased flight to its target in
 both titles (native PAL3 `0x419790` / PAL3A `0x41763e`). Mode 10 now follows
-role 1 in PAL3 and role 3 in PAL3A, with the same native right/forward offsets
-20/−10 and 60-unit height; speed is capped at 300 and acceleration at 470.
+role 1 in PAL3 and role 3 in PAL3A only while that role is present, with the
+same native right/forward offsets 20/−10 and 60-unit height; speed is capped
+at 300 and acceleration at 470. Hiding an unattended follower does not
+clear her saved mode or presence. PAL3 excludes Hua Ying from field shadows.
+In PAL3, `Trigger` starts paused type-17 CVD props at twice their authored
+animation rate, including the wall painting in Q05/n02.
 `ScrEft` (141) now clears both native screen-effect flags, then selects effect
 0 or frame 1; other values leave both off. The flags persist independently
 across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`

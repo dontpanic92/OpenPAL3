@@ -410,6 +410,8 @@ impl Mechanism {
         let water_plate =
             game == GameType::PAL3A && node.node_type == 33 && node.linked_object_id != u16::MAX;
         let selector = game == GameType::PAL3A && node.node_type == 8;
+        let triggered_cvd =
+            game == GameType::PAL3 && node.node_type == 17 && node.ladder_nav_coord1.1 != 0;
         let moving_floor = game == GameType::PAL3A && node.node_type == 49;
         let floor_contact = game == GameType::PAL3A && node.node_type == 0;
         let floor_switch =
@@ -417,7 +419,8 @@ impl Mechanism {
         if !matches!(
             node.node_type,
             5 | 7 | 8 | 19 | 22 | 23 | 24 | 26 | 28 | 29 | 31 | 34 | 41
-        ) && !water_plate
+        ) && !triggered_cvd
+            && !water_plate
             && !moving_floor
             && !floor_contact
             && !floor_switch
@@ -725,6 +728,15 @@ impl Mechanism {
     }
 
     pub fn activate(&mut self, scripted: bool) -> Activation {
+        if self.kind == 17 {
+            // PAL3's type-17 action latches on the first script trigger.
+            if !scripted || self.state.switched != 0 || self.state.animation_time.is_some() {
+                return Activation::Ignored;
+            }
+            self.state.switched = 1;
+            self.state.animation_time = Some(0.);
+            return Activation::Started;
+        }
         // Explicit Trigger ignores visibility/active, but not the use counter.
         if self.state.remaining == 0 || (!scripted && !self.active) {
             return Activation::Ignored;
@@ -1262,7 +1274,7 @@ impl Mechanism {
 
     pub fn activation_proc(&self) -> Option<u32> {
         ((matches!(self.kind, 24 | 29 | 31 | 41) && self.proc_id != 0)
-            || (self.kind == 0 && !matches!(self.proc_id, 0 | 0xffff)))
+            || (matches!(self.kind, 0 | 17) && !matches!(self.proc_id, 0 | 0xffff)))
         .then_some(self.proc_id)
     }
 

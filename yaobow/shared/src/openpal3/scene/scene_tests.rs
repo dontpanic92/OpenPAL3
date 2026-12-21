@@ -7,6 +7,114 @@ use radiance::{
 };
 
 #[test]
+fn hy_follow_requires_the_target_to_be_present_without_clearing_role_presence() {
+    for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
+        let (scene, _) = fixture(game);
+        let target_id = super::super::role_controller::hy_follow_target_role(game);
+        let spawn = |id| {
+            let entity = CoreEntity::create(format!("ROLE_{id}"), true);
+            let (controller, _) = super::super::role_action_fixture_for_game(entity.clone(), game);
+            entity.add_component(
+                IRoleController::uuid(),
+                controller.query_interface::<IComponent>().unwrap(),
+            );
+            scene.scene.add_entity(entity.clone());
+            (entity, controller)
+        };
+        let (hy, hy_controller) = spawn(5);
+        let (_, target_controller) = spawn(target_id);
+        let target = target_controller.inner::<RoleController>();
+        target.set_native_presence(0);
+
+        scene.apply_hy_mode(1, true);
+        assert!(!hy.visible());
+        assert_eq!(hy_controller.inner::<RoleController>().presence(), 1);
+        let start = hy.transform().borrow().position();
+        scene.update_hy_follow(0.25);
+        assert_eq!(
+            Vec3::sub(&hy.transform().borrow().position(), &start).norm2(),
+            0.
+        );
+
+        target.set_native_presence(1);
+        scene.update_hy_follow(0.25);
+        assert!(hy.visible());
+        assert!(hy.transform().borrow().position().y > start.y);
+
+        target.set_native_presence(0);
+        scene.update_hy_follow(0.25);
+        assert!(!hy.visible());
+        scene.apply_hy_mode(2, true);
+        assert!(hy.visible());
+        scene.update_hy_follow(0.25);
+        assert!(hy.visible());
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH; CPU scene only"]
+fn shipped_q05_cutscene_painting_rotates_and_hua_ying_has_no_field_shadow() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new(
+        Rc::new(super::super::mechanism_tests::UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+    ));
+    let root = assets.load_scn("q05", "n02");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let component = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = component.inner::<ScnScene>();
+    let painting = scene.get_root_object(5).unwrap();
+    let placement = *painting.transform().borrow().matrix().floats();
+    let local_pose = || {
+        painting
+            .children()
+            .into_iter()
+            .map(|child| *child.transform().borrow().matrix().floats())
+            .collect::<Vec<_>>()
+    };
+    let duration = cvd_entity::animation_duration(&painting);
+    assert!(duration > 0.);
+    let start = local_pose();
+    scene.update_mechanisms(duration);
+    assert_eq!(local_pose(), start);
+    scene.trigger_mechanism(5);
+    scene.update_mechanisms(duration / 4.);
+    assert_ne!(local_pose(), start);
+    assert_eq!(*painting.transform().borrow().matrix().floats(), placement);
+    let mut checkpoint = PersistentState::new(crate::GameType::PAL3.app_name().into());
+    scene.snapshot_mechanisms(&mut checkpoint);
+    let state = &checkpoint.mechanism_states("q05", "n02").unwrap()[&5];
+    assert_eq!(state.animation_time, Some(duration / 2.));
+    let halfway = local_pose();
+    scene.trigger_mechanism(5);
+    assert_eq!(local_pose(), halfway);
+    scene.update_mechanisms(duration / 4.);
+    let end = local_pose();
+    assert_ne!(end, halfway);
+    scene.trigger_mechanism(5);
+    scene.update_mechanisms(duration / 4.);
+    assert_eq!(local_pose(), end);
+    scene.restore_mechanisms(&checkpoint);
+    assert_eq!(local_pose(), halfway);
+
+    scene.apply_hy_mode(2, true);
+    for (id, expected) in [(0, true), (5, false)] {
+        let role = scene.get_role_entity(id).unwrap();
+        let shadow = role
+            .children()
+            .into_iter()
+            .find(|child| child.name() == super::super::ROLE_SHADOW_ENTITY_NAME)
+            .expect("shipped field shadow");
+        assert_eq!(shadow.visible(), expected, "party slot {id}");
+    }
+}
+
+#[test]
 fn role_overlap_separates_same_layer_roles_without_reversing_them() {
     let a = Vec3::new(10., 0., 0.);
     let b = Vec3::new(0., 0., 0.);

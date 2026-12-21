@@ -755,6 +755,15 @@ impl ScnScene {
                     _ => 0.,
                 };
                 cvd_entity::set_animation_time(&entity, time);
+            } else if mechanism.kind == 17 {
+                let time = mechanism.animation_time().unwrap_or_else(|| {
+                    if mechanism.state.switched != 0 {
+                        cvd_entity::animation_duration(&entity)
+                    } else {
+                        0.
+                    }
+                });
+                cvd_entity::set_animation_time(&entity, time);
             } else if mechanism.kind == 5 {
                 if let (Some(path), Some(state)) = (mechanism.path(), mechanism.transport()) {
                     let position = if mechanism.mode() == 1 {
@@ -4610,30 +4619,43 @@ impl ScnScene {
 
     pub(crate) fn apply_hy_mode(&self, mode: i32, work: bool) {
         if let Some(entity) = self.get_role_entity(5)
-            && let Some(controller) = RoleController::get_role_controller(entity)
+            && let Some(controller) = RoleController::get_role_controller(entity.clone())
         {
             let controller = controller.inner::<RoleController>();
             controller.restore_hy_work(work);
             controller.apply_hy_mode(mode);
+            if controller.hy_follow_enabled() {
+                entity.set_visible(
+                    controller.is_active() && self.active_hy_follow_target().is_some(),
+                );
+            }
         }
+    }
+
+    fn active_hy_follow_target(&self) -> Option<(ComRc<IEntity>, ComRc<IRoleController>)> {
+        let target_id = super::role_controller::hy_follow_target_role(self.asset_mgr.game());
+        let target = self.get_role_entity(target_id)?;
+        let controller = RoleController::get_role_controller(target.clone())?;
+        controller
+            .inner::<RoleController>()
+            .is_active()
+            .then_some((target, controller))
     }
 
     pub(crate) fn update_hy_follow(&self, delta: f32) {
         let Some(entity) = self.get_role_entity(5) else {
             return;
         };
-        let Some(controller) = RoleController::get_role_controller(entity) else {
+        let Some(controller) = RoleController::get_role_controller(entity.clone()) else {
             return;
         };
         let role = controller.inner::<RoleController>();
         if !role.hy_follow_enabled() {
             return;
         }
-        let target_id = super::role_controller::hy_follow_target_role(self.asset_mgr.game());
-        let Some(target) = self.get_role_entity(target_id) else {
-            return;
-        };
-        let Some(target_controller) = RoleController::get_role_controller(target.clone()) else {
+        let target = self.active_hy_follow_target().filter(|_| role.is_active());
+        entity.set_visible(target.is_some());
+        let Some((target, target_controller)) = target else {
             return;
         };
         let target_controller = target_controller.inner::<RoleController>();
@@ -6073,6 +6095,14 @@ impl ScnScene {
             .asset_mgr
             .load_role(&model_name, "C01", entity_name, false)
             .unwrap();
+        if i == 5 && self.asset_mgr.game() == crate::GameType::PAL3 {
+            // PAL3's field shadow pass visits party slots 0–4, not Hua Ying.
+            for child in entity.children() {
+                if child.name() == super::ROLE_SHADOW_ENTITY_NAME {
+                    child.set_visible(false);
+                }
+            }
+        }
         if self.nav.native {
             let controller = RoleController::get_role_controller(entity.clone()).unwrap();
             let role = controller.inner::<RoleController>();

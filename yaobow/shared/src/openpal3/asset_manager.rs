@@ -331,30 +331,17 @@ impl AssetManager {
     }
 
     /// Load the scene's dynamic light table into a [`SceneLighting`] consumed
-    /// by the dynamically-lit actor shader. Night scenes ship a separate, warmer
-    /// (candlelit) light set under the `1/` subfolder — the same day/night split
-    /// the `.pol`/`.cvd` loaders use — so for night scenes that variant is
-    /// preferred, falling back to the base `.lgt`. Missing or unreadable files
-    /// fall back to an ambient-only environment so actors stay visible.
+    /// by the dynamically-lit actor shader. Unlike model lookup, both originals
+    /// only check the `1/` light set at night; missing tables leave ambient light.
     fn load_lgt(&self, cpk_name: &str, scn_base_name: &str, is_night: bool) -> SceneLighting {
         let base_folder = self.scene_path.join(cpk_name).join(scn_base_name);
-        let mut candidate_paths = vec![];
-        if is_night {
-            // Night variant lives alongside the night `.pol`/`.cvd` in `1/`.
-            candidate_paths.push(
-                base_folder
-                    .join("1")
-                    .join(scn_base_name)
-                    .with_extension("lgt"),
-            );
-        }
-        candidate_paths.push(base_folder.join(scn_base_name).with_extension("lgt"));
-
-        let (path, lights) = candidate_paths
-            .iter()
-            .find_map(|path| self.read_lgt_lights(path).map(|lights| (path, lights)))
-            .unwrap_or_else(|| (&base_folder, vec![]));
-
+        let folder = if is_night {
+            base_folder.join("1")
+        } else {
+            base_folder
+        };
+        let path = folder.join(scn_base_name).with_extension("lgt");
+        let lights = self.read_lgt_lights(&path).unwrap_or_default();
         let mut lighting = SceneLighting::new(PAL3_SCENE_AMBIENT, lights);
         lighting.pal3_emissive_factor = world_emissive_factor(cpk_name, is_night);
         log::info!(
@@ -796,6 +783,27 @@ mod tests {
             opens,
             listings,
         )
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn pal3_night_actors_use_the_authored_light_set_or_ambient_without_daytime_lights() {
+        let assets = AssetManager::new(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
+        );
+        for (day, night, has_night_lights) in [("s", "sa", false), ("y", "ya", true)] {
+            let scn = scn_load_from_file(&assets.vfs, assets.scn_path("q01", night), assets.game);
+            assert!(scn.is_night);
+            assert_eq!(scn.scn_base_name.to_ascii_lowercase(), day);
+            assert!(!assets.load_lgt("q01", day, false).lights.is_empty());
+            let lighting = assets.load_lgt("q01", day, true);
+            assert_eq!(!lighting.lights.is_empty(), has_night_lights);
+            assert_eq!(lighting.pal3_emissive_factor, 0.);
+        }
     }
 
     #[test]

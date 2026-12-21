@@ -1402,7 +1402,7 @@ impl SceState {
                     (status, &scn_scene, role_pose)
             {
                 let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
-                let reveal_all = style == MinimapStyle::Pal3a
+                let ghost_hunt = style == MinimapStyle::Pal3a
                     && scene.name().eq_ignore_ascii_case(ARENA.0)
                     && scene.sub_name() == ARENA.1;
                 status.render_minimap(
@@ -1412,8 +1412,9 @@ impl SceState {
                     MapView {
                         center: position,
                         facing,
-                        target: reveal_all.then(|| scene.minimap_first_role_position()).flatten(),
-                        reveal_all,
+                        target: ghost_hunt.then(|| scene.minimap_first_role_position()).flatten(),
+                        // Both originals reveal type-0 outdoor blocks on scene entry.
+                        reveal_all: scene.scene_type() == 0 || ghost_hunt,
                     },
                     style,
                     false,
