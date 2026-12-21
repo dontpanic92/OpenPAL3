@@ -13659,8 +13659,7 @@ reconstructed Q01 queue fixture it occupied the same slot and had
 the same draw position as with alpha 254. Thus an eventual native
 queue reconstruction must not remove an otherwise admitted atomic
 just because its tint contributes no color. Yaobow keeps captured
-copies eligible at zero alpha until the trail stops, but still leaves
-unfilled slots hidden.
+copies eligible at zero alpha until the trail stops.
 
 A separate reconstructed Q01 fixture ran native Rump Start
 (`0x006218a0`), Clump Show (`0x00609f00`), world insertion and queue
@@ -13671,8 +13670,20 @@ Finish (`0x00621f90`) called Clump Hide, removed that model from the
 world, cleared the slot vector and left the other owner's queue
 intact. The fixture supplied an already initialized detached model,
 substituted the interface query, manager bookkeeping and draw
-endpoints, and did not execute the clone factory. It verifies
-admission and removal, not the shipped clone's exact initial frame.
+endpoints, and did not execute the clone factory.
+
+The clone factory calls Clump preparation with the authored source
+definition, not the source's live frame (`0x0060aae2` → `0x0063daaa`).
+Unlike group object construction, neither this path nor Rump Start
+parents the model frame to the group. Executing the preparation
+transform writes (`0x00609708..0x00609735`) on a detached model in both
+dumps replaced its streamed root with the authored scale, XYZ rotation
+and translation. Yaobow restores that detached pose and authored RGB
+with zero alpha before registering each pooled copy at Start. The
+shipped `H_TM06.2` / `SJ.dff` regression uses a nonuniform, rotated
+pose and checks its matrix bits against both executables before first
+capture and again after pool reuse. Capture still replaces the frame
+with the source's world pose; Finish clears visibility and binding.
 
 Clump models can also have a same-stem skeletal `.anm` companion.
 Native preparation appends `.anm` (`0x008b4be4`) and tries it after

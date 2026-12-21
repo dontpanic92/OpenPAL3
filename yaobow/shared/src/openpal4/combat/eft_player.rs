@@ -5282,10 +5282,16 @@ fn update_instance_tasks(
                                 out.next_draw_order,
                             );
                         }
-                        for copy in obj_rt.rump.clumps.iter().take(*max_count) {
-                            set_clump_draw_order(
-                                &copy.entity,
-                                take_eft_draw_order(out.next_draw_order),
+                        if !obj_rt.rump.clumps.is_empty() {
+                            obj_rt.rump.start_clumps(
+                                *max_count,
+                                clump_model_matrix(
+                                    obj_rt.base_pos,
+                                    obj_rt.base_rot,
+                                    obj_rt.base_scale,
+                                ),
+                                obj_rt.base_color,
+                                out.next_draw_order,
                             );
                         }
                     } else if active_window {
@@ -6611,6 +6617,29 @@ struct EftRumpSample {
 }
 
 impl EftRumpTrail {
+    fn start_clumps(
+        &self,
+        count: usize,
+        authored_frame: Mat44,
+        color: [f32; 4],
+        order: &Cell<u64>,
+    ) {
+        let [_, r, g, b] = pack_argb_f32(color).to_be_bytes();
+        for copy in self.clumps.iter().take(count) {
+            // Unfilled clones are detached and shown before their first capture.
+            copy.entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(authored_frame);
+            if copy.color.set_color(Some([r, g, b, 0])) {
+                set_clump_draw_order(&copy.entity, take_eft_draw_order(order));
+                copy.entity.set_visible(true);
+            } else {
+                log::warn!("EFT afterimage '{}' lost material color support", copy.key);
+            }
+        }
+    }
+
     fn reset(&mut self) {
         self.elapsed = 0.0;
         self.next_slot = 0;
@@ -16859,10 +16888,23 @@ mod tests {
             expect_time: 0.0,
             kind,
         };
+        let mut object = object.clone();
+        let EftObjectKind::Clump(clump) = &mut object.kind else {
+            unreachable!();
+        };
+        clump.position = [4.0, -8.0, 3.0];
+        clump.rotate = [20.0, 35.0, 12.0];
+        clump.scale = [0.75, 1.25, 2.0];
+        let expected_tint = [
+            clump.color_rgba[0],
+            clump.color_rgba[1],
+            clump.color_rgba[2],
+            0,
+        ];
         let effect = Rc::new(EftEffect {
             camera_start: 1.0,
             distance_clip: 0.0,
-            objects: vec![object.clone()],
+            objects: vec![object],
             tasks: vec![
                 visibility(EftTaskKind::ShowObj, task.wait_time),
                 visibility(EftTaskKind::ShowObj, task.wait_time),
@@ -16904,8 +16946,23 @@ mod tests {
         assert_eq!(object.rump.clumps.len(), 8);
         let source = object.entity.as_ref().unwrap().clone();
         let copy = object.rump.clumps[7].entity.clone();
+        // Cold placement captured from both original executables.
+        let authored_bits = [
+            [0x3f19d71f, 0xbb8ec1c0, 0x3f992b55, 0x40800000],
+            [0x3e02cc90, 0x3f99975a, 0xbee3d30c, 0xc1000000],
+            [0xbedc40dc, 0x3eb34e7a, 0x3fc50e69, 0x40400000],
+        ];
+        let assert_unfilled = |entity: &ComRc<IEntity>| {
+            assert!(entity.visible());
+            assert_eq!(mesh_tint(entity), Some(expected_tint));
+            let frame = *entity.transform().borrow().matrix().floats();
+            for (row, expected) in frame.into_iter().zip(authored_bits) {
+                assert_eq!(row.map(f32::to_bits), expected);
+            }
+        };
         assert_eq!(mesh_order(&source), None);
         assert_eq!(mesh_order(&copy), None);
+        assert!(!copy.visible());
         player.active.push(instance);
         player.update(0.0);
         let source_order = mesh_order(&source).unwrap();
@@ -16915,7 +16972,12 @@ mod tests {
         );
         let copy_order = mesh_order(&copy).unwrap();
         assert_eq!(copy_order, (source_order.0, source_order.1 + 8));
+        assert!(player.active[0].objects[0].rump.samples.is_empty());
+        for slot in &player.active[0].objects[0].rump.clumps {
+            assert_unfilled(&slot.entity);
+        }
         player.update(0.0625);
+        assert_unfilled(&player.active[0].objects[0].rump.clumps[0].entity);
         assert!(copy.visible());
         assert_eq!(mesh_tint(&copy), Some([53, 73, 253, 87]));
         assert_eq!(mesh_tint(&source), Some([53, 73, 253, 100]));
@@ -16987,6 +17049,7 @@ mod tests {
         player.update(0.0);
         let replay_source_order = mesh_order(&source).unwrap();
         assert!(replay_source_order > copy_order);
+        assert_unfilled(&copy);
         assert_eq!(
             mesh_order(&copy),
             Some((replay_source_order.0, replay_source_order.1 + 8))
