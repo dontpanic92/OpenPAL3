@@ -914,11 +914,11 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
             target_scene.scene.add_entity(entity);
             assert_eq!(
                 links.targets_supported(&target_scene.scene),
-                scene != "M14" && target_idx == last_index,
+                name == "autoexe" && target_idx == last_index,
                 "{scene}/{block}/{name}: all dependencies must be present and supported"
             );
         }
-        if scene == "M14" {
+        if name != "autoexe" {
             links.render_ready = true;
             for _ in 0..40 {
                 assert!(
@@ -928,16 +928,6 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
                 );
             }
             assert!(links.clocks.is_none());
-            continue;
-        }
-        if name != "autoexe" {
-            links.render_ready = true;
-            let mut dispatched = Vec::new();
-            for _ in 0..40 {
-                dispatched.extend(links.advance_supported(&target_scene.scene, 0.125));
-            }
-            let expected: Vec<String> = links.targets.iter().map(|(n, _)| n.clone()).collect();
-            assert_eq!(dispatched, expected);
             continue;
         }
         assert_eq!(links.targets.len(), 3);

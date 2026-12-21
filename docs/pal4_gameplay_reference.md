@@ -9036,9 +9036,12 @@ Clean-room disassembly of `GameObjectObstacle` (`pal4_dump.exe`, vtable
 `palGameOMTask_moveAndSelfRot` (`Task 22`, vtable `0x00849878`, `Start`
 `0x00595b10`, `Update` `0x00595d60`) parses all 237 `OBSTACLE` entries
 across 10 blocks (`M10/1`, `M10/10`, `M14/1`, `M14/3`, `M17/1`, `M17/3`,
-`M17/5`, `M18/1`, `Q06/Q06Q`, `Q06/Q06QY`) and supports the M17/1 and
-M17/3 `ctrlr` link controllers. Parsing is not admission: the M14 lava
-controllers need the task-0 presentation and mixed-task lifecycle above.
+`M17/5`, `M18/1`, `Q06/Q06Q`, `Q06/Q06QY`). Parsing is not admission:
+the M14 lava controllers remain gated as described above. The M17/1 and
+M17/3 `ctrlr` controllers also fail closed: a compound task-22 obstacle
+is not an admitted link target until the linked launch, effect, and player
+contact cycle is verified. Standalone obstacle and projectile admission
+is unchanged.
 
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
@@ -9048,7 +9051,12 @@ controllers need the task-0 presentation and mixed-task lifecycle above.
   axis by `directDist * t`; non-zero `speed_X/Y/Z` rotates around local axes
   by `speed * dt` degrees per tick. The update at `0x00595d8d` compares
   the unrounded elapsed sum to the duration even though the displayed
-  position uses the stored float. The final update clamps translation but
+  position uses the stored float. In target-position mode the blend
+  fraction is stored as a float, but interpolation itself rounds only
+  the final coordinate (`0x00661bf0`). For the original M17/1
+  `cookie01_1`, the 1.25-second outbound Z is `4533.48681640625`;
+  intermediate float rounding instead gave `4533.4873046875`.
+  The final update clamps translation but
   still multiplies the angular speed by the full update delta at `0x00595ecc`.
   The spin guard tests for exact zero (`0x00595e8f`–`0x00595eca`); a retail
   routine probe confirmed it forwards even speeds below `0.0001` degrees
@@ -9062,7 +9070,15 @@ controllers need the task-0 presentation and mixed-task lifecycle above.
   basis lengths before composing the rotation and reapplies them afterward.
   In a scan of 271 shipped GOBs, the 37 records with explicit spin speeds
   were all in M17: 17 spin only about Z, and 20 have all speeds zero.
-  The rollback constructor at `0x00595f58` negates all three angular speeds.
+  The rollback constructor at `0x00595f58` negates all three angular speeds
+  and builds a target-position move back to the captured outbound start
+  (`0x00595fd8`–`0x00596002`). Isolated retail execution with `cookie01_1`'s
+  authored 3-second move and 80-degree/second roll passed `+100`, `+160`,
+  `-40`, and `-240` degrees to the rotation helper for outbound deltas
+  `1.25`, `2.0` and return deltas `0.5`, `3.0`. Both finishing positions
+  clamp, but the residual roll is only cleared by the following task-16
+  reset. The original fixture checks those four poses, scale preservation,
+  and the next outbound scan.
   The 20 moving M17 projectiles also author `H_168` with effect count `-1`.
   Task startup attaches and plays it (`0x00595cd3`–`0x00595d3b`), while a
   completion update stops the handle through `0x00639b60`, detaching it
@@ -9125,11 +9141,15 @@ controllers need the task-0 presentation and mixed-task lifecycle above.
   `0x00597190`; the machine scans it only after the primary group settles
   (`0x0059f039`–`0x0059f058`, `0x0059f0fe`). The return movement starts
   without advancing, then the return pose and cleanup tasks start and retire
-  in order before machine settlement. An isolated execution of the retail
-  scheduler with controlled callbacks confirmed the primary scan sequence,
+  in order. The generated cleanup (`0x005982b5` → `0x005970a0`) uses the same
+  primary rebuild as M14's obstacles: `0x005a1580` invokes the obstacle
+  virtual `+0x44` (`0x0059f2e0`) and activates the rebuilt primary via
+  `0x005ec080`. After recognizing the return group's disposal, the machine
+  resumes the primary on the next scan without clearing busy. An isolated
+  execution of the retail scheduler with controlled callbacks confirmed the primary scan sequence,
   including a positive delta that rounds away at the strict successor boundary.
-  A separate probe of the machine update confirmed that it scans the return
-  group only after primary recognition and clears busy after return recognition.
+  A separate probe confirmed that the machine scans the return group only
+  after primary recognition, and selects the rearmed primary when present.
   The authored single and compound programs also scan on a zero-delta world
   update: startup and settlement can occur, but a successor cannot start
   until its stored clock advances. Agent pause skips the world update rather

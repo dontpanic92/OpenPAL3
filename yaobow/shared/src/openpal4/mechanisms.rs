@@ -1463,7 +1463,9 @@ impl ObjectLinks {
                             || component
                                 .obstacle
                                 .as_ref()
-                                .is_some_and(|obstacle| obstacle.borrow().task_program_supported())
+                                .is_some_and(|obstacle| {
+                                    obstacle.borrow().linked_task_program_supported()
+                                })
                             || (component
                                 .motion
                                 .as_ref()

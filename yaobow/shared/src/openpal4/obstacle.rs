@@ -674,8 +674,9 @@ impl ObjectObstacle {
         self.running
     }
 
-    pub(super) fn task_program_supported(&self) -> bool {
-        self.task_program_supported
+    pub(super) fn linked_task_program_supported(&self) -> bool {
+        // Isolated task-22 motion does not verify the linked launcher, projectile and contact cycle.
+        self.task_program_supported && self.compound_scan.is_none()
     }
 
     pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
@@ -904,7 +905,7 @@ impl ObjectObstacle {
         }
 
         if let Some(scan) = self.compound_scan {
-            self.advance_compound(scan, entity, delta_sec, random);
+            self.advance_compound(scan, entity, delta_sec);
             return linked_touches;
         }
 
@@ -1166,12 +1167,7 @@ impl ObjectObstacle {
         mut scan: CompoundScan,
         entity: &ComRc<IEntity>,
         delta: f32,
-        random: &Pal4CrtRandom,
     ) {
-        if matches!(scan.group, CompoundGroup::Settled) {
-            self.settle_scanned_group(entity, random);
-            return;
-        }
         if scan
             .tasks
             .iter()
@@ -1179,7 +1175,10 @@ impl ObjectObstacle {
         {
             scan.group = match scan.group {
                 CompoundGroup::Outbound => CompoundGroup::Return,
-                CompoundGroup::Return | CompoundGroup::Settled => CompoundGroup::Settled,
+                // Generated cleanup rebuilds the primary group while the return is still
+                // active. The new primary first scans on the update after return disposal.
+                CompoundGroup::Return => CompoundGroup::Outbound,
+                CompoundGroup::Settled => unreachable!("compound task 22 rearms on cleanup"),
             };
             scan.tasks = [MotionTaskClock::new(); 3];
             self.compound_scan = Some(scan);
@@ -1276,7 +1275,7 @@ impl ObjectObstacle {
                 self.task_start_pos.z + self.task_forward.z * d,
             )
         } else {
-            Vec3::lerp(&self.task_start_pos, &target, t)
+            task22_lerp(self.task_start_pos, target, t)
         };
         let tf = entity.transform();
         let mut transform = tf.borrow_mut();
@@ -1300,10 +1299,11 @@ impl ObjectObstacle {
     }
 
     fn update_rollback_motion(&mut self, entity: &ComRc<IEntity>, delta_sec: f32) -> bool {
-        let finished = if matches!(
+        let task22 = matches!(
             self.tasks[self.rollback_index],
             ObstacleTask::MoveAndSelfRot { .. }
-        ) {
+        );
+        let finished = if task22 {
             advance_move_and_spin_clock(
                 &mut self.rollback_elapsed,
                 self.rollback_duration,
@@ -1318,7 +1318,11 @@ impl ObjectObstacle {
         } else {
             1.0
         };
-        let pos = Vec3::lerp(&self.rollback_start_pos, &self.rollback_target_pos, t);
+        let pos = if task22 {
+            task22_lerp(self.rollback_start_pos, self.rollback_target_pos, t)
+        } else {
+            Vec3::lerp(&self.rollback_start_pos, &self.rollback_target_pos, t)
+        };
         {
             let tf = entity.transform();
             let mut transform = tf.borrow_mut();
@@ -1488,6 +1492,17 @@ fn advance_move_and_spin_clock(elapsed: &mut f32, duration: f32, delta: f32) -> 
     let updated = f64::from(*elapsed) + f64::from(delta);
     *elapsed = (updated as f32).min(duration);
     updated >= f64::from(duration)
+}
+
+fn task22_lerp(start: Vec3, target: Vec3, t: f32) -> Vec3 {
+    // The blend fraction is stored as a float, but native 0x00661bf0 rounds only the result.
+    let t = f64::from(t);
+    let blend = |a, b| (f64::from(a) * (1.0 - t) + f64::from(b) * t) as f32;
+    Vec3::new(
+        blend(start.x, target.x),
+        blend(start.y, target.y),
+        blend(start.z, target.z),
+    )
 }
 
 fn apply_self_rotation(transform: &mut Transform, speed_deg: Vec3, delta_sec: f32) {
@@ -1992,7 +2007,108 @@ mod tests {
             assert!(obstacle.running());
         }
         obstacle.advance_tasks(&entity, 2.0, &random);
-        assert!(!obstacle.running());
+        assert!(obstacle.running());
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        obstacle.advance_tasks(&entity, 2.0, &random);
+        assert_eq!(obstacle.motion_effect(), (true, Some("H_168")));
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_cookie_rolls_through_overshoot_and_rearms_after_rollback() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let (entry, &kind) = gob
+            .entries
+            .iter()
+            .zip(&gob.header.object_types)
+            .find(|(entry, _)| entry.name.to_string().unwrap() == "cookie01_1")
+            .unwrap();
+        let mut obstacle = ObjectObstacle::from_entry(entry, kind).unwrap().into_inner();
+        let entity = CoreEntity::create("cookie01_1".into(), true);
+        entity
+            .transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(2., 3., 4.));
+        let random = Pal4CrtRandom::new();
+        assert!(!obstacle.linked_task_program_supported());
+        assert!(obstacle.start(&entity, &random));
+
+        let start = [339.71594, 18.9674, 4533.4];
+        let end = [254.71594, 18.9674, 4533.609];
+        let outbound = [304.2993, 18.9674, 4533.487];
+        let xyz = |pos: Vec3| [pos.x, pos.y, pos.z];
+        // Positions and signed spin deltas captured from the retail task update. These
+        // unequal finishing deltas leave a residual roll until the generated reset starts.
+        for (frame, (delta, position, roll)) in [
+            (0., start, 0.),
+            (0., start, 0.),
+            (0.25, start, 0.),
+            (1.25, outbound, 100.),
+            (2., end, 260.),
+            (0.25, end, 260.),
+            (0., end, 260.),
+            (0., end, 260.),
+            (0., end, 260.),
+            (0.5, [268.8826, 18.9674, 4533.574], 220.),
+            (3., start, -20.),
+            (0.25, start, 0.),
+            (0., start, 0.),
+            (0.25, start, 0.),
+            (0., start, 0.),
+            (0., start, 0.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(obstacle.advance_tasks(&entity, delta, &random).is_empty());
+            assert!(obstacle.running(), "frame {frame}");
+            let transform = entity.transform();
+            let transform = transform.borrow();
+            assert_eq!(
+                xyz(transform.position()),
+                position,
+                "position on frame {frame}"
+            );
+            let (sin, cos) = f32::to_radians(roll).sin_cos();
+            let pose = transform.matrix();
+            for (row, expected) in [
+                [2. * cos, -3. * sin, 0.],
+                [2. * sin, 3. * cos, 0.],
+                [0., 0., 4.],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (col, value) in expected.into_iter().enumerate() {
+                    assert!(
+                        (pose[row][col] - value).abs() < 1e-5,
+                        "roll or scale on frame {frame}, basis [{row}][{col}]"
+                    );
+                }
+            }
+        }
+
+        // Neither the return disposal frame nor the next startup advances the new move.
+        let scan = obstacle.compound_scan.unwrap();
+        assert!(matches!(scan.group, CompoundGroup::Outbound));
+        assert_eq!(scan.tasks[0].phase, TaskPhase::Waiting);
+        for delta in [0., 0., 0.25] {
+            obstacle.advance_tasks(&entity, delta, &random);
+            assert_eq!(xyz(entity.transform().borrow().position()), start);
+        }
+        obstacle.advance_tasks(&entity, 1.25, &random);
+        assert_eq!(
+            xyz(entity.transform().borrow().position()),
+            outbound
+        );
     }
 
     #[test]
