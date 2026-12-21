@@ -11,6 +11,7 @@ use fileformats::{
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
+    audio::Codec,
     comdef::{IComponent, IEntity, IEntityExt, ISkyboxComponent, IStaticMeshComponent},
     components::{mesh::StaticMeshComponent, skybox::SkyboxComponent},
     math::Vec3,
@@ -460,12 +461,19 @@ impl AssetLoader {
         Ok(self.vfs.read_to_end(format!("/Music/{path}"))?)
     }
 
-    pub fn load_sound(&self, sound_id: i32) -> anyhow::Result<Vec<u8>> {
-        let path = self
-            .sound_paths
-            .get(&sound_id)
-            .ok_or_else(|| anyhow::anyhow!("PAL5 sound id {sound_id} is unknown"))?;
-        Ok(self.vfs.read_to_end(format!("/Sound/{path}"))?)
+    pub fn load_sound(&self, sound_id: i32) -> anyhow::Result<Option<(Vec<u8>, Codec)>> {
+        let Some(path) = self.sound_paths.get(&sound_id) else {
+            return Ok(None);
+        };
+        let codec = match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("wav") => Codec::Wav,
+            Some(ext) if ext.eq_ignore_ascii_case("mp3") => Codec::Mp3,
+            _ => anyhow::bail!("unsupported PAL5 sound format: {path} (id {sound_id})"),
+        };
+        Ok(Some((
+            self.vfs.read_to_end(format!("/Sound/{path}"))?,
+            codec,
+        )))
     }
 
     pub fn load_ui_image(&self, name: &str) -> anyhow::Result<image::RgbaImage> {

@@ -69,6 +69,7 @@ struct Npc {
     model_scale: Vec3,
     facing: Vec3,
     turn_target: Option<f32>,
+    head_turn: Option<actors::HeadTurn>,
     move_target: Option<Vec3>,
     move_speed: f32,
     animation: Option<i32>,
@@ -202,7 +203,7 @@ pub struct Pal5ScriptContext {
     follow_yaw: f32,
     follow_pitch: f32,
     follow_distance: f32,
-    pending_lerp_ms: f32,
+    pending_lerp: Option<camera::LerpTiming>,
     lerp: Option<CameraLerp>,
 
     actdrop: ActDrop,
@@ -215,6 +216,7 @@ pub struct Pal5ScriptContext {
     anykey_latch: bool,
 
     bgm: Box<dyn AudioMemorySource>,
+    scripted_music_id: Option<i32>,
     music_fade_remaining: Option<f32>,
     music_fade_duration: f32,
     sounds: Vec<RefCell<Box<dyn AudioMemorySource>>>,
@@ -295,7 +297,7 @@ impl Pal5ScriptContext {
             follow_yaw: 0.0,
             follow_pitch: 0.38,
             follow_distance: 260.0,
-            pending_lerp_ms: 0.0,
+            pending_lerp: None,
             lerp: None,
             actdrop: ActDrop::new(),
             dialog: None,
@@ -306,6 +308,7 @@ impl Pal5ScriptContext {
             scene_title_sprites: HashMap::new(),
             anykey_latch: false,
             bgm,
+            scripted_music_id: None,
             music_fade_remaining: None,
             music_fade_duration: 0.0,
             sounds: Vec::new(),
@@ -343,6 +346,7 @@ impl Pal5ScriptContext {
     pub(super) fn stop_presentation_for_title(&mut self) {
         self.dismiss_dialog();
         self.bgm.stop();
+        self.scripted_music_id = None;
         for sound in &self.sounds {
             sound.borrow_mut().stop();
         }
@@ -798,6 +802,7 @@ impl Pal5ScriptContext {
             self.bgm.set_gain(gain);
             if *remaining == 0.0 {
                 self.bgm.stop();
+                self.scripted_music_id = None;
                 self.music_fade_remaining = None;
             }
         }
@@ -867,7 +872,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn global_begin_scene(&mut self, _scene_id: f64) {
-        if !self.scene_loaded {
+        if !self.scene_loaded && self.game != shared::GameType::PAL5Q {
             self.ensure_scene(BOOTSTRAP_MAP_ID);
         }
         self.player_control = false;
@@ -884,6 +889,7 @@ impl Pal5ScriptContext {
         if id < 0 {
             self.music_fade_remaining = None;
             self.bgm.stop();
+            self.scripted_music_id = None;
             return;
         }
         self.music_fade_remaining = None;
@@ -894,6 +900,7 @@ impl Pal5ScriptContext {
                 self.bgm.set_gain(1.0);
                 self.bgm.play(true);
                 if self.game == shared::GameType::PAL5Q {
+                    self.scripted_music_id = Some(id);
                     super::profile::unlock_soundtrack(id as u32);
                 }
             }
@@ -902,7 +909,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn global_get_music_id(&mut self) -> f64 {
-        0.0
+        f64::from(self.scripted_music_id.unwrap_or(0))
     }
 
     pub fn global_get_game_stat(&mut self) -> f64 {
@@ -915,6 +922,7 @@ impl Pal5ScriptContext {
         let duration = (ms as f32 / 1000.0).max(0.0);
         if duration == 0.0 {
             self.bgm.stop();
+            self.scripted_music_id = None;
             self.music_fade_remaining = None;
         } else {
             self.music_fade_duration = duration;
@@ -924,6 +932,7 @@ impl Pal5ScriptContext {
 
     pub fn replace_bgm(&mut self, mut source: Box<dyn AudioMemorySource>) {
         self.bgm.stop();
+        self.scripted_music_id = None;
         source.set_gain(1.0);
         self.bgm = source;
         self.music_fade_remaining = None;
@@ -933,13 +942,14 @@ impl Pal5ScriptContext {
     pub fn global_play_sound(&mut self, sound_id: f64, volume: f64) {
         let sound_id = sound_id as i32;
         match self.asset_loader.load_sound(sound_id) {
-            Ok(data) => {
+            Ok(Some((data, codec))) => {
                 let mut source = self.audio_engine.create_source();
-                source.set_data(data, AudioCodec::Wav);
+                source.set_data(data, codec);
                 source.set_gain((volume as f32 / 100.0).clamp(0.0, 1.0));
                 source.play(false);
                 self.sounds.push(RefCell::new(source));
             }
+            Ok(None) => log::error!("PAL5: PlaySound({sound_id}) has no sound table entry"),
             Err(e) => log::error!("PAL5: PlaySound({sound_id}) failed: {e}"),
         }
     }

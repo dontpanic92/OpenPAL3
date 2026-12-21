@@ -2,8 +2,14 @@ use std::os::raw::c_char;
 
 use radiance::comdef::IEntityExt;
 use radiance::math::Vec3;
+use radiance::scene::CoreScene;
 
 use super::{CameraLerp, CameraMode, Pal5ScriptContext, SavedCamera};
+
+pub(super) enum LerpTiming {
+    Duration(f32),
+    Speed(f32),
+}
 
 impl Pal5ScriptContext {
     pub fn camera_lerp_remaining(&self) -> f32 {
@@ -87,16 +93,25 @@ impl Pal5ScriptContext {
         self.cam_mode = CameraMode::Static;
         let eye = Vec3::new(ex as f32, ey as f32, ez as f32);
         let look = Vec3::new(lx as f32, ly as f32, lz as f32);
-        if self.pending_lerp_ms > 0.0 {
+        let duration = match self.pending_lerp.take() {
+            Some(LerpTiming::Duration(seconds)) => seconds,
+            Some(LerpTiming::Speed(speed)) if speed > 0.0 => {
+                Vec3::sub(&eye, &self.cam_eye)
+                    .norm()
+                    .max(Vec3::sub(&look, &self.cam_look).norm())
+                    / speed
+            }
+            _ => 0.0,
+        };
+        if duration.is_finite() && duration > 0.0 {
             self.lerp = Some(CameraLerp {
                 from_eye: self.cam_eye,
                 from_look: self.cam_look,
                 to_eye: eye,
                 to_look: look,
-                duration: self.pending_lerp_ms / 1000.0,
+                duration,
                 elapsed: 0.0,
             });
-            self.pending_lerp_ms = 0.0;
         } else {
             self.lerp = None;
             self.apply_camera(eye, look);
@@ -180,7 +195,31 @@ impl Pal5ScriptContext {
     }
 
     pub fn camera_reset_lerp(&mut self, ms: f64) {
-        self.pending_lerp_ms = ms as f32;
+        self.pending_lerp = Some(LerpTiming::Duration(ms as f32 / 1000.0));
+    }
+
+    pub fn camera_reset_lerp_speed(&mut self, speed: f64) {
+        self.pending_lerp = Some(LerpTiming::Speed(speed.trunc() as f32));
+    }
+
+    pub fn camera_change_free(&mut self) {
+        self.lerp = None;
+        self.pending_lerp = None;
+        self.cam_mode = CameraMode::FollowPlayer;
+        self.update_follow_camera(0.0);
+    }
+
+    pub fn map_set_view_range(&mut self, range: f64) {
+        if let Some(scene) = &self.scene {
+            let mut camera = scene.scene.inner::<CoreScene>().camera_mut();
+            let near = camera.near_clip();
+            let far = range as f32;
+            if far.is_finite() && far > near {
+                camera.set_clip_planes(near, far);
+            } else {
+                log::warn!("PAL5: invalid map.SetViewRange({range})");
+            }
+        }
     }
 
     /// Place the camera at an absolute pose (used by the agent server's
@@ -190,7 +229,7 @@ impl Pal5ScriptContext {
     /// next scripted camera command will overwrite it.
     pub fn set_camera_pose(&mut self, eye: Vec3, look: Vec3) {
         self.lerp = None;
-        self.pending_lerp_ms = 0.0;
+        self.pending_lerp = None;
         self.apply_camera(eye, look);
     }
 

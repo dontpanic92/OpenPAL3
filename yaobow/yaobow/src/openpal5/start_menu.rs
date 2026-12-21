@@ -3377,14 +3377,15 @@ mod tests {
                 context.borrow().snapshot_save_data().play_time_seconds,
                 Some(0.0)
             );
-            let track_ids = [170, 223, 224, 221, 222];
+            let track_ids = [162, 170, 223, 224, 221, 222];
             let music_calls = track_ids
                 .iter()
-                .map(|id| format!("global.PlayMusic({id}, 0);"))
+                .map(|id| format!("global.PlayMusic({id}, 0); assert(global.GetMusicID() == {id});"))
                 .collect::<String>();
             let ending = format!(
                 "function Ending() global.SetGameCycle(global.GetGameCycle() + 1); \
-                 {music_calls} global.PlayMusic(-1, 0); global.Restart(); global.Wait(10) end"
+                 {music_calls} global.PlayMusic(-1, 0); \
+                 assert(global.GetMusicID() ~= 222); global.Restart(); global.Wait(10) end"
             );
             story
                 .inner::<super::super::Pal5StoryDirector>()

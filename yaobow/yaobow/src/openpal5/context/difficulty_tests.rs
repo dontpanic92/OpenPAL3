@@ -42,19 +42,39 @@ fn installed_mode_dialog_matches_retail() {
 #[cfg(all(windows, feature = "video-bink"))]
 #[test]
 #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL; opens an owned window"]
-fn installed_new_game_prompts_for_difficulty_then_plays_intro() {
+fn installed_new_game_plays_opening_through_player_control() {
     use crate::openpal5::{create_story_director, director::Pal5StoryDirector};
     use crosscom::ComRc;
     use radiance::application::Application;
     use radiance::comdef::{IApplication, IApplicationExt};
     use radiance::imgui::MouseInput;
 
+    struct OpeningLog;
+    impl log::Log for OpeningLog {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            eprintln!("{}: {}", record.level(), record.args());
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&OpeningLog).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     shared::video::register_opengb_video_decoders();
     let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
+    let test_panic_hook = std::panic::take_hook();
     let app = ComRc::<IApplication>::from_object(Application::new());
+    std::panic::set_hook(test_panic_hook);
     let callback_app = app.clone();
     app.add_engine_ready_callback(Box::new(move || {
         let app = callback_app;
+        let profile_dir =
+            std::env::temp_dir().join(format!("yaobow-prequel-opening-{}", std::process::id()));
+        std::fs::create_dir(&profile_dir).unwrap();
+        let previous_profile =
+            crate::openpal5::profile::TEST_PROFILE_DIR.replace(Some(profile_dir.clone()));
         radiance_scripting::install_imgui_ui_renderer(&app);
         let story = create_story_director(
             app.clone(),
@@ -203,7 +223,65 @@ fn installed_new_game_prompts_for_difficulty_then_plays_intro() {
             context.borrow().is_movie_playing(),
             "New Game didn't reach the opening movie"
         );
+        let started = std::time::Instant::now();
+        let mut mouse_down = false;
+        let mut dialog_frames = 0;
+        let mut movie_presented = false;
+        let mut first_scene_voiced = false;
+        loop {
+            engine.update(0.1);
+            let c = context.borrow();
+            let map = c.current_map_id;
+            movie_presented |= c.is_movie_playing() && c.movie_texture.is_some();
+            first_scene_voiced |= map == Some(112) && c.dialog_voice.is_some();
+            assert!(!c.is_finished(), "opening script stopped on map {map:?}");
+            if c.player_control && !c.is_script_active() && !c.is_movie_playing() {
+                assert_eq!(map, Some(1065), "expected the opening to end in Mingzhou");
+                assert!(c.leader_position().is_some(), "no player after the opening");
+                break;
+            }
+            assert!(
+                started.elapsed().as_secs() < 240,
+                "opening did not hand off to gameplay on map {map:?}"
+            );
+            if c.dialog.is_some() {
+                dialog_frames += 1;
+            } else {
+                dialog_frames = 0;
+            }
+            if mouse_down || dialog_frames >= 2 {
+                mouse_down = !mouse_down;
+                mouse
+                    .borrow_mut()
+                    .enqueue(MouseInput::Button {
+                        button: MouseButton::Left,
+                        down: mouse_down,
+                        position: Some([10.0, 10.0]),
+                    })
+                    .unwrap();
+                dialog_frames = 0;
+            }
+            drop(c);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(movie_presented, "the opening movie never displayed a frame");
+        assert!(first_scene_voiced, "no voice played in the first scene");
+        eprintln!("PAL5Q opening handed off to player control in Mingzhou (map 1065)");
+
+        assert!(
+            engine
+                .rendering_engine()
+                .borrow_mut()
+                .capture_last_frame()
+                .is_some(),
+            "Mingzhou did not present a frame at handoff"
+        );
         manager.unset_director();
+        manager.unload_all_scenes();
+        drop(context);
+        engine.clear_ui_frame_renderer();
+        crate::openpal5::profile::TEST_PROFILE_DIR.set(previous_profile);
+        std::fs::remove_dir_all(profile_dir).unwrap();
         app.request_exit();
     }));
     app.initialize();

@@ -4,7 +4,6 @@ use common::store_ext::StoreExt2;
 use encoding::{DecoderTrap, Encoding};
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
-use radiance::audio::Codec;
 use radiance::comdef::ISceneExt;
 use radiance::input::Key;
 use radiance::math::Rect;
@@ -145,6 +144,17 @@ impl Pal5ScriptContext {
         if choice.callback_script_id != 0 {
             self.queue_script(choice.callback_script_id);
         }
+    }
+
+    pub fn battle_get_rnd_number(&mut self, min: f64, max: f64) -> f64 {
+        use rand::Rng;
+
+        let (min, max) = (min as i32, max as i32);
+        if min > max {
+            log::warn!("PAL5: battle.GetRndNumber has reversed bounds ({min}, {max})");
+            return f64::from(min);
+        }
+        f64::from(rand::thread_rng().gen_range(min..=max))
     }
 
     pub fn battle_begin(&mut self, battle_map_id: f64, team_id: f64) {
@@ -558,12 +568,16 @@ impl Pal5ScriptContext {
             text,
             dialog_portrait(portrait as u32, placement as i32),
         ));
-        if let Ok(data) = self.asset_loader.load_sound(string_id) {
-            let mut voice = self.audio_engine.create_source();
-            voice.set_data(data, Codec::Wav);
-            voice.set_relative(true);
-            voice.play(false);
-            self.dialog_voice = Some(voice);
+        match self.asset_loader.load_sound(string_id) {
+            Ok(Some((data, codec))) => {
+                let mut voice = self.audio_engine.create_source();
+                voice.set_data(data, codec);
+                voice.set_relative(true);
+                voice.play(false);
+                self.dialog_voice = Some(voice);
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("PAL5: could not load dialogue voice {string_id}: {error}"),
         }
     }
 

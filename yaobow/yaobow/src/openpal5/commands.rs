@@ -51,7 +51,7 @@ function battle.Begin(map_id, team_id)
 end
 
 function global.WaitForNpcPos(handle, x, z)
-  while __pal5_npc_at(handle, x, 0, z) == 0 do global.Wait(0.05) end
+  while __pal5_npc_at(handle, x, nil, z) == 0 do global.Wait(0.05) end
 end
 
 function global.WaitForNpcPos3D(handle, x, y, z)
@@ -64,6 +64,25 @@ end
 
 function global.WaitForNpcTurn(handle)
   while __pal5_npc_turn_done(handle) == 0 do global.Wait(0.05) end
+end
+
+local raw_head_rot = npc.SetHeadRot
+local raw_head_rot_to = npc.SetHeadRotTo
+local head_turn_done = npc.__HeadTurnDone
+local function wait_for_head_turn(handle, wait)
+  if wait and wait ~= 0 then
+    while head_turn_done(handle) == 0 do global.Wait(0.05) end
+  end
+end
+
+function npc.SetHeadRot(handle, x, y, wait, speed)
+  raw_head_rot(handle, x, y, speed or 100)
+  wait_for_head_turn(handle, wait)
+end
+
+function npc.SetHeadRotTo(handle, target, wait, speed)
+  raw_head_rot_to(handle, target, speed or 100)
+  wait_for_head_turn(handle, wait)
 end
 
 function global.WaitForPlayerPos(x, z)
@@ -218,14 +237,11 @@ extern "C" fn pal5_npc_at(state: *mut lua_State) -> i32 {
         let context = borrow_ctx!(state);
         let handle = lua50_32_sys::lua_tonumber(state, 1);
         let x = lua50_32_sys::lua_tonumber(state, 2);
-        let y = lua50_32_sys::lua_tonumber(state, 3);
+        let y = (lua50_32_sys::lua_isnumber(state, 3) != 0)
+            .then(|| lua50_32_sys::lua_tonumber(state, 3));
         let z = lua50_32_sys::lua_tonumber(state, 4);
         lua50_32_sys::lua_settop(state, 0);
-        let matches = if y == 0.0 {
-            context.borrow().npc_at(handle, x, None, z)
-        } else {
-            context.borrow().npc_at(handle, x, Some(y), z)
-        };
+        let matches = context.borrow().npc_at(handle, x, y, z);
         lua50_32_sys::lua_pushnumber(state, matches as i32 as f64);
     }
     1
@@ -525,6 +541,11 @@ pub fn create_lua_vm(
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
     cmd!(vm, "npc", "SetAt", npc_set_at, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetAtPos", npc_set_at_pos, a: number, b: number, c: number);
+    cmd!(vm, "npc", "SetHeadRot", npc_set_head_rot,
+        handle: number, x: number, y: number, speed: number);
+    cmd!(vm, "npc", "SetHeadRotTo", npc_set_head_rot_to,
+        handle: number, target: number, speed: number);
+    cmd!(vm, "npc", "__HeadTurnDone", npc_head_turn_done, handle: number => num);
     cmd!(vm, "npc", "TurnToPlayer", npc_turn_to_player, a: number);
     cmd!(vm, "npc", "GetCurrentID", npc_get_current_id => num);
     vm.register_namespaced("npc", "GetAt", Some(pal5_npc_get_at));
@@ -552,6 +573,8 @@ pub fn create_lua_vm(
     cmd!(vm, "camera", "SetBindNpcOffset", camera_set_bind_npc_offset,
         a: number, b: number, c: number);
     cmd!(vm, "camera", "ResetLerp", camera_reset_lerp, a: number);
+    cmd!(vm, "camera", "ResetLerpS", camera_reset_lerp_speed, a: number);
+    cmd!(vm, "camera", "ChangeCameraFree", camera_change_free);
 
     // ---- effect ----
     cmd!(vm, "effect", "FadeIn", effect_fade_in, a: number, b: number);
@@ -577,6 +600,7 @@ pub fn create_lua_vm(
     cmd!(vm, "map", "ChangeNoScript", map_change_no_script, a: number, b: number);
     cmd!(vm, "map", "Change", map_change, a: number, b: number => num);
     cmd!(vm, "map", "GetCurrentMapID", map_get_current_map_id => num);
+    cmd!(vm, "map", "SetViewRange", map_set_view_range, a: number);
     cmd!(vm, "map", "AddEvent", map_add_event,
         a: number, b: number, c: number, d: number, e: number);
     cmd!(vm, "map", "Weather", map_weather, a: number, b: number, c: number);
@@ -584,6 +608,7 @@ pub fn create_lua_vm(
 
     // ---- battle ----
     vm.register_namespaced("battle", "Begin", Some(pal5_battle_begin));
+    cmd!(vm, "battle", "GetRndNumber", battle_get_rnd_number, min: number, max: number => num);
 
     // ---- stubs (logged no-ops for deferred systems) ----
     for (ns, name) in STUBS {
@@ -623,6 +648,8 @@ const STUBS: &[(&str, &str)] = &[
     // npc AI / collision / attachments / props.
     ("npc", "AddPatrolPoint"),
     ("npc", "SetPatrolType"),
+    ("npc", "Follow"),
+    ("npc", "SetFollowDist"),
     ("npc", "CreateSE"),
     ("npc", "CreateScaledSE"),
     ("npc", "CreateMonster"),

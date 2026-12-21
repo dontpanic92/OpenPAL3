@@ -19,13 +19,14 @@ struct Vertex {
 }
 
 pub(super) struct AdditiveUi {
-    device: Rc<Device>,
     allocator: Rc<vk_mem::Allocator>,
     layout: vk::PipelineLayout,
     descriptor_layout: vk::DescriptorSetLayout,
     pipelines: [vk::Pipeline; 2],
     buffers: Vec<[Option<Buffer>; 2]>,
     frame: usize,
+    // The allocator-backed buffers must drop before the final device owner.
+    device: Rc<Device>,
 }
 
 impl AdditiveUi {

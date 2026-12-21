@@ -864,8 +864,9 @@ impl Pal5StartMenuDirector {
         let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
         let font = unsafe { imgui::sys::igGetFont() };
         let dpi = self.ui.dpi_scale();
-        let advance = caption_advances(font, size * dpi, kind);
-        wrap_caption(text, width * dpi, advance)
+        let size = size * dpi;
+        let advance = caption_advances(font, size, kind);
+        wrap_caption(text, caption_wrap_width(width * dpi, size, kind), advance)
     }
 
     fn draw_prequel_caption<'a>(
@@ -883,10 +884,11 @@ impl Pal5StartMenuDirector {
         let dpi = self.ui.dpi_scale();
         let size = size * dpi;
         let advance = caption_advances(font, size, kind);
+        let x = rect.x * dpi;
         let clip = imgui::sys::ImVec4 {
-            x: rect.x * dpi,
+            x,
             y: rect.y * dpi,
-            z: (rect.x + rect.width) * dpi,
+            z: x + caption_wrap_width(rect.width * dpi, size, kind),
             w: (rect.y + rect.height) * dpi,
         };
         let [r, g, b, a] = color.unwrap_or([0.03, 0.03, 0.03, 1.0]);
@@ -1001,6 +1003,21 @@ fn caption_pixel_size(size: f32, dpi: f32) -> f32 {
     (size * dpi).floor().max(1.0) / dpi
 }
 
+fn uses_measured_history_metrics(size: f32, kind: PanelKind) -> bool {
+    kind == PanelKind::History
+        && size.round() == 17.0
+        && radiance::imgui::native_game_font().is_some()
+}
+
+fn caption_wrap_width(width: f32, size: f32, kind: PanelKind) -> f32 {
+    if uses_measured_history_metrics(size, kind) {
+        // The 720p retail control wraps at 532 px instead of the scaled 531.2 px.
+        width.ceil()
+    } else {
+        width
+    }
+}
+
 fn caption_advances(
     font: *mut imgui::sys::ImFont,
     size: f32,
@@ -1010,7 +1027,15 @@ fn caption_advances(
     let hinted_info = kind == PanelKind::Info
         && size.round() == 19.0
         && radiance::imgui::native_game_font().is_some();
+    let hinted_history = uses_measured_history_metrics(size, kind);
     move |ch| {
+        if hinted_history {
+            match ch {
+                ' ' => return 7.0,
+                '1' | '7' => return 9.0,
+                _ => {}
+            }
+        }
         if hinted_info {
             // Retail Info's 19 px advances, including tracking, at the differing breaks.
             match ch {
@@ -1274,7 +1299,8 @@ mod tests {
                         let text = control.text.as_deref().unwrap();
                         let size = caption_pixel_size(control.text_size * scale, 1.0);
                         let advance = caption_advances(font, size, kind);
-                        let rows = wrap_caption(text, control.rect.width * scale, &advance);
+                        let width = caption_wrap_width(control.rect.width * scale, size, kind);
+                        let rows = wrap_caption(text, width, &advance);
                         let (start, expected, signature): (usize, &[usize], u64) =
                             match (file, kind) {
                                 ("1440", PanelKind::Info) => {
@@ -1282,7 +1308,8 @@ mod tests {
                                     (357, &[0, 57, 60, 56, 17, 0], 0x8ea5_fbf2_4ea6_6716)
                                 }
                                 ("1440", PanelKind::History) => {
-                                    (23, &[0, 36, 19, 0, 36, 26], 0x0a80_30a8_0cbd_f8d3)
+                                    assert_eq!(width, 532.0);
+                                    (23, &[0, 35, 20, 0, 36, 26], 0xb601_b253_e8b4_f7d3)
                                 }
                                 (_, PanelKind::Info) => {
                                     (357, &[0, 57, 61, 57, 15, 0], 0xb908_8870_94bc_6a16)

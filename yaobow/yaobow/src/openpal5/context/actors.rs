@@ -1,7 +1,10 @@
 use crosscom::ComRc;
-use radiance::comdef::{IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt};
+use radiance::comdef::{
+    IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
+};
+use radiance::components::mesh::skinned_mesh::{ArmatureComponent, HAnimBoneComponent};
 use radiance::input::Key;
-use radiance::math::Vec3;
+use radiance::math::{Mat44, Quaternion, Vec3};
 use shared::loaders::anm::load_anm;
 
 use super::{CameraMode, Interactable, Npc, Pal5ScriptContext};
@@ -10,6 +13,43 @@ const IDLE: i32 = 200;
 const WALK: i32 = 201;
 const RUN: i32 = 202;
 const NPC_TURN_RATE: f32 = 270.0 * std::f32::consts::PI / 180.0;
+const HEAD_BONE_ID: u32 = 115;
+
+pub(super) struct HeadTurn {
+    bone: ComRc<IHAnimBoneComponent>,
+    angles: [f32; 2],
+    target: [f32; 2],
+    speed: f32,
+}
+
+impl HeadTurn {
+    fn update(&mut self, dt: f32) {
+        let [pitch, yaw] = self.angles;
+        let delta = [self.target[0] - pitch, self.target[1] - yaw];
+        let distance = delta[0].hypot(delta[1]);
+        if distance == 0.0 {
+            return;
+        }
+        let step = if self.speed > 0.0 && distance >= 0.1 {
+            (dt * self.speed / distance).min(1.0)
+        } else {
+            1.0
+        };
+        self.angles = if step == 1.0 {
+            self.target
+        } else {
+            [pitch + delta[0] * step, yaw + delta[1] * step]
+        };
+        let pitch = Quaternion::from_axis_angle(&Vec3::EAST, self.angles[0].to_radians())
+            .to_rotate_matrix();
+        let yaw_axis = Vec3::crossed_mat(&Vec3::UP, &pitch);
+        let yaw =
+            Quaternion::from_axis_angle(&yaw_axis, self.angles[1].to_radians()).to_rotate_matrix();
+        self.bone
+            .inner::<HAnimBoneComponent>()
+            .set_local_rotation_offset(Mat44::multiplied(&pitch, &yaw));
+    }
+}
 
 impl Pal5ScriptContext {
     pub(super) fn update_npcs(&mut self, delta_sec: f32) {
@@ -64,6 +104,9 @@ impl Pal5ScriptContext {
             .npcs
             .iter_mut()
             .filter_map(|(&handle, npc)| {
+                if let Some(turn) = &mut npc.head_turn {
+                    turn.update(delta_sec);
+                }
                 advance_npc_turn(npc, NPC_TURN_RATE * delta_sec).then_some(handle)
             })
             .collect();
@@ -481,6 +524,7 @@ impl Pal5ScriptContext {
                     model_scale,
                     facing: Vec3::new(0.0, 0.0, 1.0),
                     turn_target: None,
+                    head_turn: None,
                     move_target: None,
                     move_speed: 90.0,
                     animation: None,
@@ -607,8 +651,11 @@ impl Pal5ScriptContext {
             return true;
         };
         let position = npc.entity.transform().borrow().position();
+        if self.game == shared::GameType::PAL5Q {
+            return npc.move_target.is_none() && prequel_npc_near(position, x, y, z);
+        }
         (position.x - x as f32).abs() < 1.0
-            && y.map_or(true, |y| (position.y - y as f32).abs() < 1.0)
+            && y.is_none_or(|y| y == 0.0 || (position.y - y as f32).abs() < 1.0)
             && (position.z - z as f32).abs() < 1.0
     }
 
@@ -762,6 +809,68 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn npc_set_head_rot(&mut self, handle: f64, x: f64, y: f64, speed: f64) {
+        let angles = [x.trunc() as f32, y.trunc() as f32];
+        let speed = speed.trunc() as f32 * (180.0 / 100.0);
+        if !angles.iter().all(|angle| angle.is_finite()) || !speed.is_finite() {
+            log::warn!("PAL5: invalid npc.SetHeadRot({handle}, {x}, {y}) or speed");
+            return;
+        }
+        let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
+            return;
+        };
+        if npc.head_turn.is_none() {
+            let Some(bone) = npc_armature(&npc.entity)
+                .and_then(|armature| {
+                    armature
+                        .inner::<ArmatureComponent>()
+                        .frame_for_bone_id(HEAD_BONE_ID)
+                })
+                .and_then(|head| head.get_component(IHAnimBoneComponent::uuid()))
+                .and_then(|component| component.query_interface::<IHAnimBoneComponent>())
+            else {
+                return;
+            };
+            npc.head_turn = Some(HeadTurn {
+                bone,
+                angles: [0.0; 2],
+                target: angles,
+                speed,
+            });
+        }
+        let turn = npc.head_turn.as_mut().unwrap();
+        turn.target = angles;
+        turn.speed = speed;
+        turn.update(0.0);
+    }
+
+    pub fn npc_set_head_rot_to(&mut self, handle: f64, target: f64, speed: f64) {
+        let (Some(from), Some(to), Some(npc)) = (
+            self.npc_position(handle),
+            self.npc_position(target),
+            self.npcs.get(&(handle as i32)),
+        ) else {
+            return;
+        };
+        let delta = Vec3::sub(&to, &from);
+        if !has_facing(delta.x, delta.z) {
+            return;
+        }
+        let yaw = yaw_delta(npc.facing.x.atan2(npc.facing.z), delta.x.atan2(delta.z));
+        let facing = npc.facing.x * delta.x + npc.facing.z * delta.z;
+        let angle = (facing / delta.norm()).clamp(-1.0, 1.0).acos().to_degrees();
+        self.npc_set_head_rot(handle, angle.copysign(yaw) as f64, 0.0, speed);
+    }
+
+    pub fn npc_head_turn_done(&self, handle: f64) -> f64 {
+        let done = self
+            .npcs
+            .get(&(handle as i32))
+            .and_then(|npc| npc.head_turn.as_ref())
+            .is_none_or(|turn| turn.angles == turn.target);
+        if done { 1.0 } else { 0.0 }
+    }
+
     pub fn npc_turn_to_npc(&mut self, handle: f64, other: f64) {
         if let Some(target) = self.npc_position(other) {
             self.npc_turn_to_pos(handle, target.x as f64, target.z as f64);
@@ -799,6 +908,11 @@ impl Pal5ScriptContext {
 fn has_facing(x: f32, z: f32) -> bool {
     let length_squared = x * x + z * z;
     length_squared.is_finite() && length_squared > 1e-8
+}
+
+fn prequel_npc_near(position: Vec3, x: f64, y: Option<f64>, z: f64) -> bool {
+    let target = Vec3::new(x as f32, y.map_or(position.y, |y| y as f32), z as f32);
+    Vec3::sub(&target, &position).norm() < 5.0
 }
 
 fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
@@ -853,6 +967,15 @@ mod tests {
     use radiance::scene::CoreEntity;
 
     #[test]
+    fn prequel_npc_wait_uses_a_strict_five_unit_radius() {
+        let end = Vec3::new(2705.0, 20.0, 1103.0);
+        assert!(prequel_npc_near(end, 2705.0, None, 1100.0));
+        assert!(!prequel_npc_near(end, 2709.0, None, 1100.0));
+        assert!(!prequel_npc_near(end, 2705.0, Some(0.0), 1103.0));
+        assert!(prequel_npc_near(end, 2705.0, Some(20.0), 1103.0));
+    }
+
+    #[test]
     fn npc_turn_crosses_yaw_wrap_without_snapping_or_reversing() {
         let mut npc = Npc {
             entity: CoreEntity::create("actor".into(), true),
@@ -861,6 +984,7 @@ mod tests {
             model_scale: Vec3::new(0.3, 0.4, 0.5),
             facing: Vec3::new(0.0, 0.0, 1.0),
             turn_target: Some((-170.0f32).to_radians()),
+            head_turn: None,
             move_target: None,
             move_speed: 0.0,
             animation: None,
