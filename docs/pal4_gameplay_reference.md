@@ -5038,8 +5038,12 @@ The retail factory table (`0x005b63f0`) distinguishes ordinary EVFs:
   the walking caller supplies that sphere at `0x008e1244`. Otherwise,
   the upper body sphere separates the step before the lower sphere
   (`0x005fea23`, `0x005fea4d`), which sees the corrected displacement.
-  The class also enters a second
-  native registry whose other callers are not modeled here.
+  The registration callback `0x0051b410` adds this class to both the
+  main and floating instances; the visibility removal callback at
+  `0x0051b4c0` likewise unlinks it from both. Classes 1–3 are added and
+  removed only in the main instance. Class 4 branches to the dedicated
+  camera registry in both callbacks before either movement instance is
+  reached.
 - **Class 1** registers a non-blocking script atomic (`0x005a8fa0`).
   Contact is a proposed body sphere or the downward segment from the
   pre-step lower sphere. The callback (`0x005a8dd0`) receives the
@@ -5321,6 +5325,20 @@ the next step receives its full displacement. With `trans01` frozen at
 Z `435`, a rider at Z `532` finds no support at Z `534` but lands on
 static floor at Z `542`. These fixed-pose checks isolate dispatch and
 support sampling; they do not replay retail moving-deck timing.
+
+An isolated native walking-tail replay (`0x00427553`–`0x00427602`) used
+the same Z `532` origin and supplied the collision and support callbacks
+as controlled inputs. The real dispatcher applies deck-registry movement
+first, then samples static and floating at the collision-resolved point.
+At Z `534` with no candidate, or at Z `542` with a rejected static
+handoff, it finalizes and re-queries the old deck registry without
+publishing a position when that final query misses. If static accepts
+the handoff, the deck exit and static enter callbacks run before the
+final static query and actor-position publication. The shipped-asset port
+fixture also checks that the unsupported Z `534` proposal leaves static
+walls disabled for a rider, whereas the next collision check after the
+accepted landing and rider refresh uses the main registry. These checks do
+not supply the original moving deck's per-tick geometry or contact state.
 
 The live OpenPAL4 build at `e4be1323` completed both full crossings with
 fixed 10 ms and 50 ms simulation steps. Both started player 0 at

@@ -2834,10 +2834,14 @@ mod tests {
         scene.prepare_platform_rider(0);
         assert!(scene.platform_rider.borrow().is_some());
         let coarse = Vec3::new(0., 0., 10.);
+        let clearance = Vec3::new(9., 0.014, 519.45984);
         let advance = |step| Vec3::add(&point, &game.resolve_movement_step(0, point, step));
-        assert!(game
-            .movement_ground(0, advance(Vec3::new(0., 0., 2.)))
-            .is_none());
+        let gap = advance(Vec3::new(0., 0., 2.));
+        assert_eq!(gap.z, 534.);
+        assert!(game.movement_ground(0, gap).is_none());
+        // The rejected sample leaves the rider on the registry without static walls.
+        let afloat = game.resolve_movement_step(0, clearance, coarse);
+        assert!(Vec3::sub(&afloat, &coarse).norm() < 0.001, "{afloat:?}");
         let landing = advance(coarse);
         assert_eq!(landing.z, 542.);
         let ground = game.movement_ground(0, landing).unwrap();
@@ -2848,7 +2852,6 @@ mod tests {
 
         // At ordinary wall clearance the overlap can stop a step without
         // preventing the downward EVF probe from arming bypass for the next one.
-        let clearance = Vec3::new(9., ground, 519.45984);
         let stopped = game.resolve_movement_step(0, clearance, coarse);
         assert!(stopped.norm() < 0.001, "{stopped:?}");
         let next = game.resolve_movement_step(0, clearance, coarse);
