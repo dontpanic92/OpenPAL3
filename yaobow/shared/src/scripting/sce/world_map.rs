@@ -370,30 +370,55 @@ fn spirit_image_path(direction: &str, frame: usize) -> String {
     format!("/basedata/basedata/ui/bigmap/spirit_{direction}{frame}.tga")
 }
 
-struct SpiritTravel {
-    marker: i32,
-    position: [f32; 2],
-    target: [i32; 2],
+#[derive(Default)]
+struct SpiritAnimation {
     direction: usize,
     frame: usize,
     frame_time: f32,
 }
 
-impl SpiritTravel {
-    fn new(origin: [i32; 2], marker: i32) -> Self {
-        let target = pal3_marker_center(marker as usize);
+impl SpiritAnimation {
+    fn start_travel(&mut self, origin: [i32; 2], target: [i32; 2]) {
         let direction = match target[0].cmp(&origin[0]) {
             std::cmp::Ordering::Less => usize::from(target[1] > origin[1]),
-            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Equal => return,
             std::cmp::Ordering::Greater => 2 + usize::from(target[1] > origin[1]),
         };
+        *self = Self {
+            direction,
+            ..Self::default()
+        };
+    }
+
+    fn land(&mut self) {
+        // The low bit selects the downward sequence; retain the horizontal facing.
+        *self = Self {
+            direction: self.direction & !1,
+            ..Self::default()
+        };
+    }
+
+    fn advance(&mut self, delta: f32) {
+        self.frame_time += delta;
+        if self.frame_time > 0.2 {
+            self.frame_time = 0.;
+            self.frame ^= 1;
+        }
+    }
+}
+
+struct SpiritTravel {
+    marker: i32,
+    position: [f32; 2],
+    target: [i32; 2],
+}
+
+impl SpiritTravel {
+    fn new(origin: [i32; 2], marker: i32) -> Self {
         Self {
             marker,
             position: origin.map(|p| p as f32),
-            target,
-            direction,
-            frame: 0,
-            frame_time: 0.,
+            target: pal3_marker_center(marker as usize),
         }
     }
 
@@ -402,7 +427,6 @@ impl SpiritTravel {
     }
 
     fn advance(&mut self, delta: f32) -> bool {
-        let delta = if delta.is_finite() { delta.max(0.) } else { 0. };
         let step = 120. * delta;
         // PAL3 0x449fe0 compares integer positions but keeps a float accumulator per axis.
         for (position, target) in self.position.iter_mut().zip(self.target) {
@@ -411,11 +435,6 @@ impl SpiritTravel {
                 std::cmp::Ordering::Equal => {}
                 std::cmp::Ordering::Greater => *position = (*position - step).max(target as f32),
             }
-        }
-        self.frame_time += delta;
-        if self.frame_time > 0.2 {
-            self.frame_time = 0.;
-            self.frame ^= 1;
         }
         self.pixels() == self.target
     }
@@ -532,7 +551,8 @@ pub(super) struct WorldMapState {
     destinations: Vec<Destination>,
     pending: Option<WorldMapChoice>,
     marker_dialog: Option<MarkerDialog>,
-    spirit_origin: [i32; 2],
+    spirit_rest_position: [i32; 2],
+    spirit_animation: SpiritAnimation,
     spirit_travel: Option<SpiritTravel>,
     spirit_frames: [[Option<ComRc<ISprite>>; 2]; 4],
     uploader: Option<SpriteUploader>,
@@ -573,7 +593,8 @@ impl WorldMapState {
             destinations,
             pending: None,
             marker_dialog: None,
-            spirit_origin: [0; 2],
+            spirit_rest_position: [0; 2],
+            spirit_animation: SpiritAnimation::default(),
             spirit_travel: None,
             spirit_frames: Default::default(),
             uploader: None,
@@ -598,7 +619,7 @@ impl WorldMapState {
                 .iter()
                 .position(|key| scene.is_some_and(|scene| key.eq_ignore_ascii_case(scene)))
         {
-            self.spirit_origin = pal3_marker_center(id);
+            self.spirit_rest_position = pal3_marker_center(id);
         }
     }
 
@@ -699,10 +720,11 @@ impl WorldMapState {
                     sprite.v1(),
                 );
             }
-            if let Some(travel) = &self.spirit_travel
-                && let Some(sprite) = &self.spirit_frames[travel.direction][travel.frame]
+            if self.game == GameType::PAL3
+                && let Some(sprite) = &self.spirit_frames[self.spirit_animation.direction]
+                    [self.spirit_animation.frame]
             {
-                let [px, py] = travel.pixels().map(|p| p as f32);
+                let [px, py] = self.spirit_pixels().map(|p| p as f32);
                 let sx = width / canvas[0];
                 let sy = height / canvas[1];
                 host.image_rect(
@@ -796,7 +818,10 @@ impl WorldMapState {
         let choice = match (dialog.prompt, answer) {
             (MarkerPrompt::Confirm(id), MarkerAnswer::Yes) => {
                 if self.travel_proc(id, option(id)).is_some() {
-                    self.spirit_travel = Some(SpiritTravel::new(self.spirit_origin, id));
+                    let travel = SpiritTravel::new(self.spirit_rest_position, id);
+                    self.spirit_animation
+                        .start_travel(self.spirit_rest_position, travel.target);
+                    self.spirit_travel = Some(travel);
                 } else {
                     log::warn!("PAL3 world-map marker {id} is no longer travelable");
                 }
@@ -812,22 +837,35 @@ impl WorldMapState {
         choice
     }
 
+    fn spirit_pixels(&self) -> [i32; 2] {
+        self.spirit_travel
+            .as_ref()
+            .map_or(self.spirit_rest_position, SpiritTravel::pixels)
+    }
+
     pub(super) fn advance_spirit(
         &mut self,
         delta: f32,
         option: &impl Fn(i32) -> Option<i32>,
     ) -> Option<u32> {
-        let travel = self.spirit_travel.as_mut()?;
-        if !travel.advance(delta) {
-            return None;
+        if self.game == GameType::PAL3 {
+            let delta = if delta.is_finite() { delta.max(0.) } else { 0. };
+            if let Some(travel) = &mut self.spirit_travel
+                && travel.advance(delta)
+            {
+                let id = travel.marker;
+                self.spirit_rest_position = travel.target;
+                self.spirit_travel = None;
+                self.spirit_animation.land();
+                let proc = self.travel_proc(id, option(id));
+                if proc.is_none() {
+                    log::warn!("PAL3 world-map marker {id} is no longer travelable on arrival");
+                }
+                return proc;
+            }
+            self.spirit_animation.advance(delta);
         }
-        let id = travel.marker;
-        self.spirit_travel = None;
-        let proc = self.travel_proc(id, option(id));
-        if proc.is_none() {
-            log::warn!("PAL3 world-map marker {id} is no longer travelable on arrival");
-        }
-        proc
+        None
     }
 
     pub(super) fn advance(
@@ -1042,8 +1080,8 @@ mod tests {
         );
         assert!(map.spirit_travel.is_none());
 
-        map.set_spirit_origin(Some("m01"));
         for arrival_option in [Some(1), Some(2)] {
+            map.set_spirit_origin(Some("m01"));
             map.marker_dialog = Some(dialog());
             assert_eq!(
                 map.answer_marker(MarkerAnswer::Yes, 4.601, &enabled),
@@ -1062,20 +1100,15 @@ mod tests {
     }
 
     #[test]
-    fn pal3_world_map_spirit_matches_retail_pixel_steps_and_frame_clock() {
+    fn pal3_world_map_spirit_matches_retail_pixel_steps() {
         let mut travel = SpiritTravel::new(pal3_marker_center(0), 3);
         assert_eq!(travel.pixels(), [180, 509]);
-        assert_eq!(SPIRIT_DIRECTIONS[travel.direction], "ru");
-        assert_eq!(travel.frame, 0);
         assert!(!travel.advance(0.125));
         assert_eq!(travel.pixels(), [195, 494]);
-        assert_eq!(travel.frame, 0);
         assert!(!travel.advance(0.25));
         assert_eq!(travel.pixels(), [225, 472]);
-        assert_eq!(travel.frame, 1);
         assert!(!travel.advance(4.));
         assert_eq!(travel.pixels(), [705, 472]);
-        assert_eq!(travel.frame, 0);
         assert!(!travel.advance(0.25));
         assert_eq!(travel.pixels(), [735, 472]);
         assert!(travel.advance(0.059));
@@ -1084,8 +1117,74 @@ mod tests {
         let mut travel = SpiritTravel::new([181, 509], 0);
         assert!(travel.advance(0.005), "retail compares truncated pixels");
         assert_eq!(travel.pixels(), [180, 509]);
-        let travel = SpiritTravel::new([180, 472], 0);
-        assert_eq!(SPIRIT_DIRECTIONS[travel.direction], "lu");
+    }
+
+    #[test]
+    fn pal3_world_map_idle_spirit_keeps_animating_behind_marker_dialogs() {
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
+        assert_eq!(map.spirit_pixels(), [0, 0]);
+        map.set_spirit_origin(Some("q07"));
+        assert_eq!(map.spirit_pixels(), [180, 509]);
+        assert_eq!(SPIRIT_DIRECTIONS[map.spirit_animation.direction], "lu");
+        let enabled = |_| Some(2);
+        assert_eq!(map.advance_spirit(0.2, &enabled), None);
+        assert_eq!(map.spirit_animation.frame, 0);
+
+        map.marker_dialog = Some(MarkerDialog {
+            prompt: MarkerPrompt::Confirm(2),
+            text: String::new(),
+            opened_at: 0.,
+        });
+        assert_eq!(map.advance_spirit(0.016, &enabled), None);
+        assert_eq!(map.spirit_animation.frame, 1);
+        assert!(map.marker_dialog.is_some());
+        assert_eq!(
+            map.answer_marker(MarkerAnswer::No, 0.7, &enabled),
+            Some(WorldMapChoice::ConfirmationAnswered)
+        );
+        assert_eq!(map.advance_spirit(0.19, &enabled), None);
+        assert_eq!(map.spirit_animation.frame, 1);
+        assert_eq!(map.advance_spirit(0.4, &enabled), None);
+        assert_eq!(map.spirit_animation.frame, 0);
+        assert_eq!(map.spirit_animation.frame_time, 0.);
+        assert_eq!(map.spirit_pixels(), [180, 509]);
+    }
+
+    #[test]
+    fn pal3_world_map_spirit_resets_on_horizontal_departure_and_landing_only() {
+        let mut map = WorldMapState::new(file(), GameType::PAL3);
+        let option = |_| Some(2);
+        let dialog = || MarkerDialog {
+            prompt: MarkerPrompt::Confirm(2),
+            text: String::new(),
+            opened_at: 0.,
+        };
+        map.set_spirit_origin(Some("Q07"));
+        map.advance_spirit(0.21, &option);
+        map.advance_spirit(0.1, &option);
+        map.marker_dialog = Some(dialog());
+        map.answer_marker(MarkerAnswer::Yes, 0.7, &option);
+        assert_eq!(SPIRIT_DIRECTIONS[map.spirit_animation.direction], "rd");
+        assert_eq!(map.spirit_animation.frame, 0);
+        assert_eq!(map.spirit_animation.frame_time, 0.);
+        assert_eq!(map.advance_spirit(10., &|_| Some(1)), None);
+        assert_eq!(map.spirit_pixels(), [939, 632]);
+        assert_eq!(SPIRIT_DIRECTIONS[map.spirit_animation.direction], "ru");
+        assert_eq!(map.spirit_animation.frame, 0);
+        assert_eq!(map.spirit_animation.frame_time, 0.);
+
+        map.spirit_rest_position = [939, 509];
+        map.advance_spirit(0.21, &option);
+        map.advance_spirit(0.1, &option);
+        map.marker_dialog = Some(dialog());
+        map.answer_marker(MarkerAnswer::Yes, 0.7, &option);
+        assert_eq!(SPIRIT_DIRECTIONS[map.spirit_animation.direction], "ru");
+        assert_eq!(map.spirit_animation.frame, 1);
+        assert_eq!(map.spirit_animation.frame_time, 0.1);
+        assert_eq!(map.advance_spirit(0.125, &option), None);
+        assert_eq!(map.spirit_pixels(), [939, 524]);
+        assert_eq!(map.spirit_animation.frame, 0);
+        assert_eq!(map.advance_spirit(1., &option), Some(102));
     }
 
     #[test]

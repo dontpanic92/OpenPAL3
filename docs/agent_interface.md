@@ -746,6 +746,7 @@ No or Escape leaves the map open. Both confirmation answers play `wa001`.
 On Yes, the directional Spirit sprite flies from the current scene's marker
 to the selected marker. The map stays in place, and the route procedure runs
 only after the sprite arrives and the destination is still travelable.
+While waiting, the same Spirit animates in place, including behind marker dialogs.
 The view-only notice has no buttons and dismisses silently on a left click,
 Enter, Escape, Space, Tab, or an arrow key. The host destination list, automation,
 and PAL3A artwork retain their direct selection behavior and existing travel gate.
