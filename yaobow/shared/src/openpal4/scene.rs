@@ -540,11 +540,15 @@ impl Pal4Scene {
     }
 
     fn stop_obstacle_task_effect(&self, owner: &ComRc<IEntity>) {
+        self.stop_obstacle_task_effect_at(owner, None);
+    }
+
+    fn stop_obstacle_task_effect_at(&self, owner: &ComRc<IEntity>, frame: Option<Mat44>) {
         if let Some(group) = self.field_effects.borrow().as_ref() {
             group
                 .player
                 .borrow_mut()
-                .drain_tag(&Self::obstacle_task_effect_tag(owner));
+                .drain_tag_at(&Self::obstacle_task_effect_tag(owner), frame);
         }
     }
 
@@ -554,11 +558,21 @@ impl Pal4Scene {
         owner: &ComRc<IEntity>,
         obstacle: &mut ObjectObstacle,
     ) {
+        self.sync_obstacle_task_effect_at(loader, owner, obstacle, None);
+    }
+
+    fn sync_obstacle_task_effect_at(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: &ComRc<IEntity>,
+        obstacle: &mut ObjectObstacle,
+        frame_before_motion: Option<Mat44>,
+    ) {
         let (changed, effect) = obstacle.take_motion_effect_change();
         if !changed {
             return;
         }
-        self.stop_obstacle_task_effect(owner);
+        self.stop_obstacle_task_effect_at(owner, frame_before_motion);
         if let Some((name, repeats, distance_clip)) = effect.filter(|_| owner.enabled()) {
             self.play_obstacle_effect(
                 loader,
@@ -569,6 +583,24 @@ impl Pal4Scene {
                 distance_clip,
             );
         }
+    }
+
+    pub(super) fn advance_obstacle_tasks(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: &ComRc<IEntity>,
+        obstacle: &mut ObjectObstacle,
+        delta: f32,
+        random: &Pal4CrtRandom,
+    ) -> Vec<String> {
+        self.sync_obstacle_task_effect(loader, owner, obstacle);
+        // Task 22 detaches its trail before publishing the final motion write.
+        let frame = obstacle
+            .has_motion_effect()
+            .then(|| super::world_effect::gob_effect_frame(owner));
+        let linked_touches = obstacle.advance_tasks(owner, delta, random);
+        self.sync_obstacle_task_effect_at(loader, owner, obstacle, frame);
+        linked_touches
     }
 
     pub(super) fn advance_obstacle_launch(
@@ -2788,7 +2820,7 @@ impl Pal4Scene {
     pub(super) fn delete_script_npc(&mut self, name: &str) -> Option<ComRc<IEntity>> {
         let npc = self.get_npc(name)?;
         self.set_script_actor_visible(&npc, false);
-        self.npc_functions.remove(name);
+        self.npc_talk.remove(name);
         npc.remove_tag(TAG_NPC);
         self.scene.remove_entity(&npc);
         Some(npc)
@@ -4242,6 +4274,8 @@ mod tests {
                 assert!(!vm.vm_context().object_camera_running());
                 assert!(!vm.vm_context().camera_running());
                 assert!(!vm.vm_context().session().camera_input_blocked());
+            }
+        }
     }
 
     #[test]
@@ -5255,13 +5289,13 @@ mod tests {
         );
 
         let task_tag = Pal4Scene::obstacle_task_effect_tag(&projectile);
+        let advance = |dt| {
+            scene.advance_obstacle_tasks(&loader, &projectile, &mut motion.borrow_mut(), dt, &rng);
+        };
+        assert!(!group.player.borrow().has_tag(&task_tag));
+        advance(0.);
         assert!(group.player.borrow().has_tag(&task_tag));
         assert!(group.player.borrow().effect_root_frame("H_168").is_some());
-        let advance = |dt| {
-            let mut motion = motion.borrow_mut();
-            motion.advance_tasks(&projectile, dt, &rng);
-            scene.sync_obstacle_task_effect(&loader, &projectile, &mut motion);
-        };
         let assert_task_frame = || {
             let expected = super::super::world_effect::gob_effect_frame(&projectile);
             assert_eq!(
@@ -5298,7 +5332,7 @@ mod tests {
         );
 
         motion.borrow_mut().relaunch(&projectile, &rng);
-        scene.sync_obstacle_task_effect(&loader, &projectile, &mut motion.borrow_mut());
+        advance(0.);
         assert!(group.player.borrow().has_tag(&task_tag));
         scene.enable_object(projectile_name, false).unwrap();
         assert!(!group.player.borrow().has_tag(&task_tag));

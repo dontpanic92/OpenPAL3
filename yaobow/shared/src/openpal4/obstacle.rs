@@ -14,8 +14,8 @@ use std::cell::RefCell;
 
 use crosscom::ComRc;
 use fileformats::pal4::gob::{
-    GobCommonProperties, GobEntry, GobGomTaskProperty as Task, GobMachineProperty as Machine,
-    GobObjectType, GobObstacleProperty as Obstacle, GobProperty,
+    GobCommonProperties, GobEntry, GobFixedProperty, GobGomTaskProperty as Task,
+    GobMachineProperty as Machine, GobObjectType, GobObstacleProperty as Obstacle, GobProperty,
 };
 use radiance::{
     comdef::{IEntity, IScene},
@@ -1375,6 +1375,10 @@ impl ObjectObstacle {
     fn set_motion_effect(&mut self, effect: Option<(String, i32)>) {
         self.motion_effect_changed |= self.motion_effect.is_some() || effect.is_some();
         self.motion_effect = effect;
+    }
+
+    pub(super) fn has_motion_effect(&self) -> bool {
+        self.motion_effect.is_some()
     }
 
     pub(super) fn take_motion_effect_change(&mut self) -> (bool, Option<(&str, i32, bool)>) {

@@ -9604,9 +9604,10 @@ interleaved sequence. Until it can be matched against the port, both
   (`0x00595a4c`–`0x00595a6b`); the activation slot `0x005a1990`
   clears the task lists through `0x005ec190`, unlike the independent
   launcher handle. Both builds have the same callbacks.
-  Yaobow starts the task-owned effect with the authored repeat and object
-  clip flag, and smooth-stops it on task completion, reactivation or
-  projectile relaunch. The stock regression verifies that `H_168` follows
+  Yaobow starts the task-owned effect on the first projectile task scan,
+  with the authored repeat and object clip flag, and smooth-stops it on
+  task completion, reactivation or projectile relaunch. The stock regression
+  verifies that `H_168` follows
   the projectile, detaches at the pre-final-write frame, and does not
   stop the other launcher's `H_167` when the projectile is hidden.
   This does not verify native initial rendered-frame timing or reproduce

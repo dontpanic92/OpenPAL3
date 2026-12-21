@@ -2261,10 +2261,13 @@ impl ScriptVm<Pal4VmContext> {
                     return;
                 }
                 let linked_touches = if obstacle.should_scan_tasks(delta_sec) {
-                    app.sync_obstacle_motion_effect(&entity, &mut obstacle);
-                    let linked_touches = obstacle.advance_tasks(&entity, delta_sec, &random);
-                    app.sync_obstacle_motion_effect(&entity, &mut obstacle);
-                    linked_touches
+                    app.scene.borrow().advance_obstacle_tasks(
+                        &app.loader,
+                        &entity,
+                        &mut obstacle,
+                        delta_sec,
+                        &random,
+                    )
                 } else {
                     Vec::new()
                 };
@@ -2346,7 +2349,9 @@ impl ScriptVm<Pal4VmContext> {
 
 impl Pal4VmContext {
     fn sync_obstacle_motion_effect(&mut self, entity: &ComRc<IEntity>, obstacle: &mut ObjectObstacle) {
-        self.scene.borrow().sync_obstacle_task_effect(&self.loader, entity, obstacle);
+        self.scene
+            .borrow()
+            .sync_obstacle_task_effect(&self.loader, entity, obstacle);
     }
 
     pub(crate) fn move_script_object(
@@ -2526,12 +2531,11 @@ impl Pal4VmContext {
         }
         if let Some(obstacle) = component.obstacle.as_ref() {
             let mut obstacle = obstacle.borrow_mut();
-            return entity.enabled()
-                && obstacle.start(&entity, &self.loader.crt_random(), &mut |effect| {
-                    self.scene
-                        .borrow()
-                        .apply_obstacle_task_effect(&self.loader, &entity, effect);
-                });
+            let started = entity.enabled() && obstacle.start(&entity, &self.loader.crt_random());
+            if started {
+                self.sync_obstacle_motion_effect(&entity, &mut obstacle);
+            }
+            return started;
         }
         if component.object_type() == GobObjectType::FLOAT && !component.platform.get() {
             return false;

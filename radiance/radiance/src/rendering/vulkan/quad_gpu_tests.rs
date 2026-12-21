@@ -4307,14 +4307,14 @@ fn check_actor_alpha(
         }
         scene.sync_deferred_frames();
         let entities = [entity.clone(), other.clone()];
-        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
         assert_eq!(scratch.transparent_ordered.len(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
 
         other.inner::<CoreEntity>().mark_deferred_frame();
         scene.sync_deferred_frames();
-        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
         assert_eq!(scratch.transparent_ordered.len(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
@@ -4325,7 +4325,7 @@ fn check_actor_alpha(
         for root in [&other, &entity] {
             root.inner::<CoreEntity>().mark_deferred_frame();
             scene.sync_deferred_frames();
-            scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+            scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
             assert_eq!(scratch.transparent_entry_count(), 2);
             assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
             assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
@@ -4345,7 +4345,7 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(0., 0., -2.));
         untracked.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
         assert_eq!(scratch.transparent_entry_count(), 2);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
 
@@ -4354,7 +4354,7 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-3., 0., -2.));
         untracked.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&entities, &camera, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
         assert_eq!(scratch.transparent_entry_count(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[3], &untracked_draw));

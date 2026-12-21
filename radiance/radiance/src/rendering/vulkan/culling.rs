@@ -522,9 +522,9 @@ impl FrameScratch {
                             // Authored Prequel waterX2 stores its reflection plane as a
                             // signed integer. Keep the drawn water at its authored height.
                             let water_y = if material.params().emissive[3] > 1.5 {
-                                wy.trunc()
+                                center[1].trunc()
                             } else {
-                                wy
+                                center[1]
                             };
                             let harbor = super::water_reflection::uses_harbor_refraction(vro);
                             self.primary_water = Some((water_y, harbor));
@@ -559,6 +559,7 @@ impl FrameScratch {
                     TransparentDrawKey {
                         depth_writing: false,
                         render_last: true,
+                        after_water: false,
                         order: Some(order),
                         distance_sorted_effect: true,
                         distance_sq: distance_sq(center, camera_world),
@@ -943,6 +944,7 @@ mod tests {
                     let key = TransparentDrawKey {
                         depth_writing: false,
                         render_last: true,
+                        after_water: false,
                         order: Some((8, i as u64)),
                         distance_sorted_effect: true,
                         distance_sq: (i % 3) as f32,
@@ -993,6 +995,7 @@ mod tests {
             let key = |pass, registration, center: Option<[f32; 3]>| TransparentDrawKey {
                 depth_writing: false,
                 render_last: true,
+                after_water: false,
                 order: Some((pass, registration)),
                 distance_sorted_effect: center.is_some(),
                 distance_sq: center

@@ -739,7 +739,7 @@ impl Pal4VmContext {
             let matrix = view.matrix();
             let right = Vec3::new(matrix[0][0], matrix[1][0], matrix[2][0]);
             let up = Vec3::new(matrix[0][1], matrix[1][1], matrix[2][1]);
-            effects.update_with_camera(delta_sec, right, up, EftCameraPose::from_view(view));
+            effects.update_with_camera(delta_sec, right, up, Some(EftCameraPose::from_view(view)));
         }
         scene.advance_field_effects(delta_sec, &session);
     }

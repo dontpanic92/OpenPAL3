@@ -749,7 +749,7 @@ fn floating_carry_keeps_native_heading_when_the_composed_yaw_cancels() {
     ] {
         let scene = Pal4Scene::new_empty();
         let platform = CoreEntity::create("platform".into(), true);
-        let player = scene.players[0].transform();
+        let player = scene.get_player(0).transform();
         player
             .borrow_mut()
             .rotate_axis_angle(&Vec3::UP, heading.to_radians())
@@ -1487,7 +1487,7 @@ fn stationary_rider_rejects_a_static_handoff_just_over_ten_units() {
 
     for (y, retained) in [(-2. * f32::EPSILON, true), (0., false)] {
         let rider_position = Vec3::new(0., y, 0.);
-        scene.players[0].set_position(0., y, 0.);
+        scene.get_player(0).set_position(0., y, 0.);
         *scene.platform_rider.borrow_mut() = Some(PlatformRide {
             platform: platform.clone(),
             leader: 0,

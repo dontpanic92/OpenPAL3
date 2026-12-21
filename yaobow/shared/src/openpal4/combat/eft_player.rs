@@ -38,7 +38,7 @@ use radiance::{
         BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, RenderingComponent,
         ShaderProgram, TextureStore, VertexBuffer, VertexComponents,
     },
-    scene::{CoreEntity, CoreScene, ISceneExt},
+    scene::{CoreEntity, CoreScene},
 };
 
 use crate::openpal4::hef_geometry::HefVertexSource;
@@ -1326,7 +1326,10 @@ impl EftCombatPlayer {
             effect_name,
             origin,
             origin,
-            EftRootPlacement::Orientation(rotation),
+            EftRootPlacement::Orientation {
+                basis: rotation,
+                scale: 1.0,
+            },
             scene,
             loader,
         )
@@ -1353,7 +1356,10 @@ impl EftCombatPlayer {
             } else {
                 EftLifetime::Once
             },
-            EftRootPlacement::Orientation(*frame.matrix()),
+            EftRootPlacement::Orientation {
+                basis: *frame.matrix(),
+                scale: 1.0,
+            },
             scene,
             loader,
         )
@@ -1993,6 +1999,10 @@ impl EftCombatPlayer {
 
     /// Detach the owner and let the existing objects drain at their last anchor.
     pub(crate) fn drain_tag(&mut self, tag: &str) {
+        self.drain_tag_at(tag, None);
+    }
+
+    pub(in crate::openpal4) fn drain_tag_at(&mut self, tag: &str, frame: Option<Mat44>) {
         for inst in &mut self.active {
             if inst.tag.as_deref() == Some(tag) {
                 inst.tag = None;
@@ -2009,6 +2019,11 @@ impl EftCombatPlayer {
                         alpha_rates: Vec::new(),
                         detached_frame: None,
                     });
+                }
+                if let Some(frame) = frame
+                    && let Some(drain) = &mut inst.drain
+                {
+                    drain.detached_frame = Some(frame);
                 }
             }
         }

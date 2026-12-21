@@ -26,7 +26,6 @@ const AXIS_LX: i32 = 0;
 const AXIS_LY: i32 = 1;
 const AXIS_RX: i32 = 2;
 const MOUSE_RIGHT: i32 = 1;
-const SPEED: f32 = 200.;
 const OBSTACLE_SLOW_SPEED: f32 = 169.9 * 0.4;
 const GAMEPAD_CAMERA_ROTATE_SPEED: f32 = 1.5;
 const KEYBOARD_CAMERA_YAW_SPEED: f32 = 200.;
@@ -355,7 +354,7 @@ impl IComponentImpl for Pal4PartyController {
         }
         self.speed.set(speed);
         let (speed, move_animation) = if slowed {
-            (speed * (OBSTACLE_SLOW_SPEED / SPEED), ANIM_WALK)
+            (speed * (OBSTACLE_SLOW_SPEED / locomotion.player_speed()), ANIM_WALK)
         } else if locomotion == FieldLocomotion::Walk {
             (speed, ANIM_WALK)
         } else {
@@ -629,7 +628,12 @@ mod tests {
 
         controller.on_updating(0.2);
         let normal = actor.transform().borrow().position();
-        assert!(((normal.x - resumed.x).hypot(normal.z - resumed.z) - 40.).abs() < 1e-4);
+        assert!(
+            ((normal.x - resumed.x).hypot(normal.z - resumed.z)
+                - FieldLocomotion::Run.player_speed() * 0.2)
+                .abs()
+                < 1e-4
+        );
         assert_eq!(animations[0].current_id(), ANIM_RUN);
     }
 
@@ -785,7 +789,7 @@ mod tests {
             session::Pal4Session,
         };
 
-        let (controller, animations, entities, game) = setup();
+        let (controller, animations, entities, game) = setup(0.);
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         let mut catalog = GameplayCatalog::default();
         for role in 0..4 {
