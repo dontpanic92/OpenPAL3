@@ -28,6 +28,23 @@ pub(crate) struct Offer {
     pub price: i32,
 }
 
+#[derive(Default)]
+pub(crate) struct BuyStock([Option<Vec<u32>>; 4]);
+
+impl BuyStock {
+    pub(crate) fn get_or_generate(
+        &mut self,
+        strategy: usize,
+        generate: impl FnOnce() -> Vec<u32>,
+    ) -> &[u32] {
+        self.0[strategy].get_or_insert_with(generate)
+    }
+
+    pub(crate) fn get_mut(&mut self, strategy: usize) -> Option<&mut Vec<u32>> {
+        self.0[strategy].as_mut()
+    }
+}
+
 pub(crate) struct BuyDraft {
     pub offers: Vec<Offer>,
     pub selected: Option<u32>,
@@ -141,6 +158,27 @@ mod tests {
     fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut Vec<u32>, id: u32) {
         draft.apply(Action::Select(id), state, stock).unwrap();
         draft.apply(Action::Add, state, stock).unwrap();
+    }
+
+    #[test]
+    fn hockshop_buy_keeps_sold_rows_isolated_across_strategy_switches() {
+        let mut state = PersistentState::new("pal3".to_owned());
+        state.add_money(100);
+        let mut stock = BuyStock::default();
+        stock.get_or_generate(0, || vec![1, 2]);
+        stock.get_or_generate(1, || vec![1, 3]);
+
+        let offer = Offer { id: 1, price: 20 };
+        let mut draft = BuyDraft::new(vec![offer]);
+        let active = stock.get_mut(0).unwrap();
+        stage(&mut draft, &mut state, active, offer.id);
+        assert_eq!(
+            draft.apply(Action::Checkout, &mut state, active).unwrap(),
+            Transition::ReturnToShop
+        );
+
+        assert_eq!(stock.get_or_generate(1, || panic!("rerolled strategy 1")), [1, 3]);
+        assert_eq!(stock.get_or_generate(0, || panic!("rerolled strategy 0")), [2]);
     }
 
     #[test]

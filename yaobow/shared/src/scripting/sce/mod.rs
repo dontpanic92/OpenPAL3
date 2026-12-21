@@ -22,7 +22,7 @@ use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
-    hockshop_buy::{Action as BuyAction, BuyDraft, Offer as BuyOffer, Transition as BuyTransition},
+    hockshop_buy::{Action as BuyAction, BuyDraft, BuyStock, Offer as BuyOffer, Transition as BuyTransition},
     hockshop_sale::{Action as SaleAction, SaleDraft, Transition as SaleTransition},
     loaders::sce_loader::SceFile,
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
@@ -262,7 +262,7 @@ pub struct SceState {
     hockshop_invest_selected: i32,
     hockshop_sale: Option<SaleDraft>,
     hockshop_buy: Option<BuyDraft>,
-    hockshop_buy_items: Option<Vec<u32>>,
+    hockshop_buy_stock: BuyStock,
     hockshop_strategy: usize,
     hockshop_period: usize,
     hockshop_interest: usize,
@@ -416,7 +416,7 @@ impl SceState {
             hockshop_invest_selected: 0,
             hockshop_sale: None,
             hockshop_buy: None,
-            hockshop_buy_items: None,
+            hockshop_buy_stock: BuyStock::default(),
             hockshop_strategy: 0,
             hockshop_period: 1,
             hockshop_interest: 1,
@@ -561,7 +561,7 @@ impl SceState {
         let amount = self.hockshop_invest_selected;
         let before = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         if !self.global_state.persistent_state_mut().invest_hockshop(amount) { return false; }
-        if before != commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment()) { self.hockshop_buy_items = None; }
+        if before != commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment()) { self.hockshop_buy_stock = BuyStock::default(); }
         self.hockshop_invest_selected = 0;
         self.hockshop_invest = false;
         true
@@ -649,12 +649,22 @@ impl SceState {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
         let Some(levels) = self.hockshop_levels.as_ref() else { return false; };
         if levels.0[grade].flags & (1 << 1) == 0 { return false; }
-        if self.hockshop_buy_items.is_none() {
+        let strategy = self.hockshop_strategy;
+        let mut rng = rand::thread_rng();
+        let mut display = self.hockshop_buy_stock.get_or_generate(strategy, || {
             let data = self.asset_mgr.stats_data();
             let items = data.items().collect::<Vec<_>>();
-            self.hockshop_buy_items = Some(levels.buy_items(grade, self.hockshop_strategy, &items, &mut rand::thread_rng()));
+            levels.buy_items(grade, strategy, &items, &mut rng)
+        }).to_vec();
+        let count = levels.display_count(grade, &mut rng);
+        if display.len() > count {
+            for index in 0..count {
+                let pick = rng.gen_range(index..display.len());
+                display.swap(index, pick);
+            }
+            display.truncate(count);
         }
-        self.refresh_hockshop_display();
+        self.hockshop_display = display;
         true
     }
     pub(crate) fn update_hockshop_buy(&mut self, escape: bool) -> bool {
@@ -670,7 +680,7 @@ impl SceState {
             }).flatten()
         };
         if let Some(action) = button_action.or(escape.then_some(BuyAction::Exit)) {
-            let Some(stock) = self.hockshop_buy_items.as_mut() else {
+            let Some(stock) = self.hockshop_buy_stock.get_mut(self.hockshop_strategy) else {
                 log::error!("HockShop Buy opened without a stock list");
                 return true;
             };
@@ -697,21 +707,6 @@ impl SceState {
         if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
             log::warn!("Cannot play HockShop Buy sound {sound}: {error}");
         }
-    }
-    fn refresh_hockshop_display(&mut self) {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        let Some(levels) = self.hockshop_levels.as_ref() else { return; };
-        let mut rng = rand::thread_rng();
-        let count = levels.display_count(grade, &mut rng);
-        let mut items = self.hockshop_buy_items.clone().unwrap_or_default();
-        if items.len() > count {
-            for index in 0..count {
-                let pick = rng.gen_range(index..items.len());
-                items.swap(index, pick);
-            }
-            items.truncate(count);
-        }
-        self.hockshop_display = items;
     }
     pub(crate) fn enter_hockshop_exhibit(&mut self) {
         let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
@@ -745,7 +740,6 @@ impl SceState {
     }
     pub(crate) fn select_hockshop_strategy(&mut self, strategy: i32) {
         if let Ok(strategy) = usize::try_from(strategy) && strategy < 4 && self.hockshop_dealin {
-            if self.hockshop_strategy != strategy { self.hockshop_buy_items = None; }
             self.hockshop_strategy = strategy;
             self.hockshop_dealin = false;
             self.play_hockshop_settings_sound();

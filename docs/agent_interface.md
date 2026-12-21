@@ -836,8 +836,9 @@ Yes cue after setting the notice, not a second error cue. Changing a Buy row's
 quantity between zero and one requests `wa004` once; disabled controls and the
 host's Escape shortcut remain silent. PAL3A's HockShop opcode is a no-op.
 DealIn (`经营`) toggles the inline operating settings at grades C, B, and A.
-Choosing one of the four HSL strategies closes the settings, invalidates
-cached Buy stock if the strategy changed, and keeps opcode 103 waiting.
+Choosing one of the four HSL strategies closes the settings and keeps
+opcode 103 waiting. Each strategy keeps its own Buy stock and sold rows
+when switching away and back. A grade change still resets the host stock.
 Admitted toggle, strategy, and modifier actions each request `wa001` once.
 The host's modifier controls still cycle their values without closing the
 settings. Its Escape shortcut does not request the retail Exit cue.
