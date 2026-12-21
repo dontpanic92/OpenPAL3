@@ -10857,7 +10857,7 @@ fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
-fn shipped_pal3a_boss_713_draws_return_effect_at_departure() {
+fn shipped_pal3a_boss_713_draws_approach_and_return_departures() {
     use super::super::{
         arena::ArenaConfig, battle::PhysicalActor, movement::length, timeline::READY_THRESHOLD,
     };
@@ -10919,7 +10919,7 @@ fn shipped_pal3a_boss_713_draws_return_effect_at_departure() {
         Box::new(BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap());
     host.arena.scene.load();
     host.arena.scene.set_active(true);
-    // Isolate return artwork from the role's separate attack-marker cue, which
+    // Isolate departure artwork from the role's separate attack-marker cue, which
     // also uses guang1.tga.
     host.effects = Some(
         EffectRuntime::new(
@@ -10944,6 +10944,8 @@ fn shipped_pal3a_boss_713_draws_return_effect_at_departure() {
         .set_progress(5, READY_THRESHOLD, 0, false);
     host.queue_attack(5, 0).unwrap();
     let attacker = host.arena.actor(5).unwrap();
+    let controller = RoleController::get_role_controller(attacker.clone()).unwrap();
+    let controller = controller.inner::<RoleController>();
     let rest = host.arena.rest_positions[5].unwrap();
     let packets = |sink: &QuadSink| {
         sink.batches
@@ -10958,67 +10960,76 @@ fn shipped_pal3a_boss_713_draws_return_effect_at_departure() {
             })
             .collect::<Vec<_>>()
     };
+    let mut reference = EffectRuntime::new(
+        assets.combat_effect_catalog(),
+        assets.vfs_rc(),
+        assets.component_factory(),
+        host.time,
+    )
+    .unwrap();
     let mut saw_hit = false;
-    let mut departure = None;
+    let mut departures = [false; 2];
+    let mut saw_artwork = [false; 2];
+    let mut returned = false;
     for _ in 0..600 {
         host.arena.scene.update(1. / 60.);
         let before = attacker.transform().borrow().position();
         let report = host.advance(1. / 60.).unwrap();
         assert!(host.blocked().is_none(), "{:?}", host.blocked());
         for (_, step) in report.melees {
-            if saw_hit && step.travel.is_some_and(|travel| travel.start_animation) {
-                departure = Some((host.time, before));
+            if step.travel.is_some_and(|travel| travel.start_animation) {
+                let leg = usize::from(saw_hit);
+                assert!(!departures[leg], "duplicate departure on leg {leg}");
+                departures[leg] = true;
+                let distance_from_rest = length(Vec3::sub(&before, &rest));
+                if leg == 0 {
+                    assert!(distance_from_rest < 0.001);
+                } else {
+                    assert!(distance_from_rest >= 2.);
+                }
+                let moved_to = attacker.transform().borrow().position();
+                assert!(length(Vec3::sub(&moved_to, &before)) > 0.);
+                assert_eq!(controller.active_animation_name(), "z3");
+                assert_eq!(controller.model_alpha(), None);
+                reference
+                    .spawn_effect_at(221, [-before.x, before.y - 20., -before.z])
+                    .unwrap()
+                    .unwrap();
             }
             saw_hit |= step.hits.iter().any(|hit| hit.hp_change < 0);
+            returned |= step.finished;
         }
-        if departure.is_some() {
-            break;
-        }
-        let mut sink = QuadSink::default();
+        let camera = host.arena.scene.camera();
+        let mut actual = QuadSink::default();
+        let mut expected = QuadSink::default();
         host.effects
             .as_mut()
             .unwrap()
-            .submit_scene_quads(&mut sink, &host.arena.scene.camera())
+            .submit_scene_quads(&mut actual, &camera)
             .unwrap();
-        assert!(
-            packets(&sink).is_empty(),
-            "return art appeared before departure"
-        );
-    }
-    let (start, pos) = departure.expect("boss must complete its attack and begin returning");
-    assert!(length(Vec3::sub(&pos, &rest)) >= 2.);
-    let moved_to = attacker.transform().borrow().position();
-    assert!(length(Vec3::sub(&moved_to, &pos)) > 0.);
-    let mut reference = EffectRuntime::new(
-        assets.combat_effect_catalog(),
-        assets.vfs_rc(),
-        assets.component_factory(),
-        start,
-    )
-    .unwrap();
-    reference
-        .spawn_effect_at(221, [-pos.x, pos.y - 20., -pos.z])
-        .unwrap()
-        .unwrap();
-    let camera = host.arena.scene.camera();
-    let effects = host.effects.as_mut().unwrap();
-    let mut saw_artwork = false;
-    for frame in 0..60 {
-        let now = start + frame as f32 / 60.;
-        let mut actual = QuadSink::default();
-        let mut expected = QuadSink::default();
-        effects.world.advance_to(now).unwrap();
-        reference.world.advance_to(now).unwrap();
-        effects.submit_scene_quads(&mut actual, &camera).unwrap();
+        reference.world.advance_to(host.time).unwrap();
         reference
             .submit_scene_quads(&mut expected, &camera)
             .unwrap();
         let expected = packets(&expected);
-        assert!(packets(&actual) == expected, "departure frame {frame}");
-        saw_artwork |= !expected.is_empty();
+        assert!(
+            packets(&actual) == expected,
+            "departure draw mismatch at time {}, approach/return started: {departures:?}",
+            host.time,
+        );
+        if departures[0] {
+            saw_artwork[usize::from(departures[1])] |= !expected.is_empty();
+        }
+        if returned {
+            break;
+        }
     }
-    assert!(saw_artwork, "shipped group 221 must draw");
-    drop(camera);
+    assert!(saw_hit && returned && host.arena.actor_at_rest(5).unwrap());
+    assert_eq!(departures, [true; 2]);
+    assert_eq!(
+        saw_artwork, [true; 2],
+        "shipped group 221 must draw on both legs"
+    );
     host.arena.scene.unload();
 }
 

@@ -895,11 +895,19 @@ impl MeleePresentation {
             }
             Phase::Approach(mut travel) => {
                 let enabled = commands.battle().actor(self.source).unwrap().vitals.enabled;
+                let departure = (self.game == crate::GameType::PAL3A
+                    && self.source >= 5
+                    && self.enemy_role == Some(713))
+                .then(|| self.entity.transform().borrow().position());
                 let step = travel.advance(delta_sec, enabled)?;
                 if !enabled {
                     bail!("Disabled melee approach source");
                 }
                 if step.start_animation {
+                    // PAL3A queues a blink before ordinary approach. Keep
+                    // only its departure art without changing travel or pose.
+                    result.travel_particle =
+                        departure.map(|position| blink_departure_particle(self.source, position));
                     self.capture_playback();
                 }
                 self.phase = if step.finished {
