@@ -3743,12 +3743,25 @@ A two-node native probe with only eligibility and distance callbacks
 substituted selected node one at distances `(40, 40)` and `(39, 40)`,
 and node two at `(40, 39)`. In M10/1, the 60-unit radii of `mario001`
 (`func7006`) and `mario002` (`func7005`) overlap; the selected callback changes
-across the midpoint. NPC talk is unchanged. Q01/Q01Y's `func1012` and
+across the midpoint. Q01/Q01Y's `func1012` and
 `func1013` ladder handlers retain their existing mesh-extent admission so
 the approach at the other end of the climb does not depend on anchor distance.
 Live F input selected `func7005` in the M10 overlap and still started
 Q01's `func1013` at its authored endpoint `(756, -378, 951)`, outside
 the second ladder's 60-unit anchor radius.
+
+Physical NPC talk has its own probe before the GOB search. The keyboard
+dispatcher (`0x004251b3`–`0x00425229`) tries the nearest eligible NPC before
+the GOB paths (`0x004252e9` onward). The NPC record reader (`0x00523073`–
+`0x00523095`) loads visibility, talk-enable and radius fields in that order.
+The proximity scan (`0x0043c739`–`0x0043c7ac`) requires a visible, talk-enabled
+NPC and measures lookup-based **3D** distance from the live actor origin.
+The authored radius is inclusive; only a strictly closer candidate replaces
+the current choice. Native replay with the M10/1 `MN001` radius of 100
+admitted distances 75 and 100, rejected 101 along either the horizontal or
+vertical axis, and rejected hidden or talk-disabled actors at distance 10.
+OpenPAL4 no longer uses the old 50-unit XZ probe for NPCs. Named agent
+dispatch, ordinary GOB ranking and the Q01 ladder mesh probes are unchanged.
 
 Validation: 58 PAL4 library tests pass with original assets enabled, including
 metadata parsing, signed/silent/capped grants, equipment instance counts,

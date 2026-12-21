@@ -27,8 +27,8 @@ pub struct NpcInfo {
     pub position: [f32; 3],
     pub rotation: [f32; 3],
     pub default_visible: i32,
-    unknown2: i32,
-    unknown3: f32,
+    pub talk_enabled: i32,
+    pub talk_radius: f32,
 
     behaviour: Pal4NodeSection,
     buffer_cache: Pal4NodeSection,

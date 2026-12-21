@@ -300,10 +300,7 @@ pub struct Pal4Scene {
     /// `None` on the placeholder scene returned by `new_empty` and
     /// when no `actor_controller_factory` was installed.
     pub(crate) actor_controller: Option<ComRc<IPal4ActorController>>,
-    /// NPC name -> talk script function, taken from each `npcInfo.npc`
-    /// record's `script_function`. Talking to an NPC (proximity + "F")
-    /// dispatches through the same path as a GOB examine handler.
-    pub(crate) npc_functions: HashMap<String, String>,
+    npc_talk: HashMap<String, NpcTalk>,
     pub(crate) field_monsters: Vec<FieldMonster>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
@@ -318,6 +315,12 @@ pub(crate) enum WorldGob {
 }
 
 type WorldGobs = BTreeMap<(Vec<u8>, usize), WorldGob>;
+
+struct NpcTalk {
+    function: String,
+    enabled: bool,
+    radius: f32,
+}
 
 fn gob_name_key(name: &fileformats::utils::SizedString) -> &[u8] {
     name.data()
@@ -444,7 +447,6 @@ const SHOW_TRIGGER_POINT: bool = false;
 /// Interaction radius (world units, XZ) for NPC talk triggers.
 /// `npcInfo.npc` carries no per-NPC trigger distance, so this mirrors
 /// the fallback used for GOB entries with an unset `trigger_distance`.
-const NPC_TALK_DISTANCE: f32 = 50.0;
 
 impl Pal4Scene {
     const ID_YUN_TIANHE: usize = 0;
@@ -468,7 +470,7 @@ impl Pal4Scene {
             module: None,
             game_context: None,
             actor_controller: None,
-            npc_functions: HashMap::new(),
+            npc_talk: HashMap::new(),
             field_monsters: Vec::new(),
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
@@ -555,7 +557,7 @@ pub struct Pal4SceneLoader {
     actor_controller: Option<ComRc<IPal4ActorController>>,
     module: Option<Rc<RefCell<ScriptModule>>>,
     /// NPC name -> talk script function, collected by `stage_npcs`.
-    npc_functions: HashMap<String, String>,
+    npc_talk: HashMap<String, NpcTalk>,
     /// Field monsters loaded from `mstInfo.mst` during `stage_npcs`.
     field_monsters: Vec<FieldMonster>,
     world_gobs: WorldGobs,
@@ -666,7 +668,7 @@ impl Pal4SceneLoader {
             game_context: None,
             actor_controller: None,
             module: None,
-            npc_functions: HashMap::new(),
+            npc_talk: HashMap::new(),
             field_monsters: Vec::new(),
             world_gobs: BTreeMap::new(),
             effect_playback_seq: Cell::new(0),
@@ -1112,11 +1114,6 @@ impl Pal4SceneLoader {
                         entity.set_enabled(npc.default_visible == 1);
                         entity.add_tag(TAG_NPC);
 
-                        // `npcInfo` carries the NPC's talk handler; the
-                        // proximity trigger that dispatches it is
-                        // attached in `stage_finalize` (world transforms
-                        // are only final once the scene has been
-                        // assembled).
                         let script_function = npc
                             .script_function
                             .to_string()
@@ -1124,7 +1121,14 @@ impl Pal4SceneLoader {
                             .trim()
                             .to_string();
                         if !script_function.is_empty() {
-                            self.npc_functions.insert(npc_name.clone(), script_function);
+                            self.npc_talk.insert(
+                                npc_name,
+                                NpcTalk {
+                                    function: script_function,
+                                    enabled: npc.talk_enabled != 0,
+                                    radius: npc.talk_radius,
+                                },
+                            );
                         }
                         entity
                             .transform()
@@ -1631,18 +1635,6 @@ impl Pal4SceneLoader {
                 // consume only the `tag`), so a per-loop counter suffices.
                 world.attach_proximity_trigger(&e, i as i64, research, radius);
             }
-
-            // NPCs are interactable too: `npcInfo.npc`'s
-            // `script_function` is the talk handler, dispatched by the
-            // same proximity + "F" path as a GOB examine handler. NPC
-            // entities are skinned actors with no static mesh, so the
-            // volume degenerates to a point + radius around the NPC.
-            for (i, e) in scene.find_entities_by_tag(TAG_NPC).into_iter().enumerate() {
-                let Some(function) = self.npc_functions.get(&e.name()) else {
-                    continue;
-                };
-                world.attach_proximity_trigger(&e, i as i64, function.clone(), NPC_TALK_DISTANCE);
-            }
         }
 
         super::item_activation::admit(
@@ -1699,7 +1691,7 @@ impl Pal4SceneLoader {
             module: Some(module),
             game_context: Some(game_context),
             actor_controller: self.actor_controller.take(),
-            npc_functions: std::mem::take(&mut self.npc_functions),
+            npc_talk: std::mem::take(&mut self.npc_talk),
             field_monsters: std::mem::take(&mut self.field_monsters),
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
@@ -2121,7 +2113,7 @@ impl Pal4Scene {
     /// Talk handler for an NPC, as authored in `npcInfo.npc`. `None`
     /// when the NPC is unknown or has no handler.
     pub fn npc_script_function(&self, name: &str) -> Option<&str> {
-        self.npc_functions.get(name).map(|s| s.as_str())
+        self.npc_talk.get(name).map(|talk| talk.function.as_str())
     }
 
     /// All NPC entities in the scene (tagged `TAG_NPC`). Used by the
@@ -2205,7 +2197,12 @@ impl Pal4Scene {
     }
 
     fn interaction_at(&self, position: Vec3, tolerance: f32) -> Option<SceneInteraction> {
-        // NPC talk and the two Q01 ladder handlers retain their existing probes.
+        // The retail keyboard dispatcher claims an eligible NPC before searching GOBs.
+        if let Some(talk) = self.nearest_npc_talk(position) {
+            return Some(SceneInteraction::Script(talk.function.clone()));
+        }
+
+        // The two Q01 ladder handlers retain their mesh-extent probes.
         let nearest = self
             .scene
             .collision_world()
@@ -2309,6 +2306,32 @@ impl Pal4Scene {
             }
         }
         interaction
+    }
+
+    fn nearest_npc_talk(&self, position: Vec3) -> Option<&NpcTalk> {
+        let mut nearest = None;
+        let mut nearest_distance = f32::INFINITY;
+        for entity in self.scene.find_entities_by_tag(TAG_NPC) {
+            if !entity.enabled() || !entity.visible() {
+                continue;
+            }
+            let Some(talk) = self
+                .npc_talk
+                .get(&entity.name())
+                .filter(|talk| talk.enabled)
+            else {
+                continue;
+            };
+            let distance = super::native_math::vector_length(Vec3::sub(
+                &entity.world_transform().position(),
+                &position,
+            ));
+            if distance <= talk.radius && distance < nearest_distance {
+                nearest = Some(talk);
+                nearest_distance = distance;
+            }
+        }
+        nearest
     }
 
     pub fn get_player_metadata(&self, player_id: usize) -> Player {
@@ -3450,6 +3473,83 @@ mod tests {
             .is_none());
         first.set_enabled(false);
         assert_eq!(examine(35., 0.).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn physical_npc_talk_claims_before_gob_and_respects_talk_enabled() {
+        let mut scene = Pal4Scene::new_empty();
+        let npc = CoreEntity::create("npc".into(), true);
+        npc.add_tag(TAG_NPC);
+        scene.scene.add_entity(npc.clone());
+        scene.npc_talk.insert(
+            "npc".into(),
+            NpcTalk {
+                function: "talk".into(),
+                enabled: true,
+                radius: 100.,
+            },
+        );
+        let gob = CoreEntity::create("examine".into(), true);
+        let mut entry = test_gob_entry();
+        entry.research_function = "examine".into();
+        entry.trigger_distance = 60.;
+        let snap = *gob.world_transform().matrix();
+        add_test_gob(&scene, gob, entry, GobObjectType::GENERIC, snap);
+
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
+            Some(SceneInteraction::Script(name)) if name == "talk"
+        ));
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(0., 101., 10.), 30.),
+            Some(SceneInteraction::Script(name)) if name == "examine"
+        ));
+        npc.set_visible(false);
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
+            Some(SceneInteraction::Script(name)) if name == "examine"
+        ));
+        npc.set_visible(true);
+        scene.npc_talk.get_mut("npc").unwrap().enabled = false;
+        assert!(matches!(
+            scene.interaction_at(Vec3::new(0., 0., 10.), 30.),
+            Some(SceneInteraction::Script(name)) if name == "examine"
+        ));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m10_npc_talk_uses_authored_3d_radius() {
+        use super::super::platforms::tests::UnrenderedFactory;
+        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let loader = AssetLoader::new(
+            Rc::new(UnrenderedFactory(false)),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let scene = Pal4Scene::load(&loader, input, "M10", "1", "1", None).unwrap();
+        let npc = scene.scene.find_entity_by_tag(TAG_NPC).unwrap();
+        assert_eq!(npc.name(), "MN001");
+        let origin = npc.world_transform().position();
+        for offset in [75., 100.] {
+            assert!(matches!(
+                scene.interaction_at(Vec3::add(&origin, &Vec3::new(0., 0., offset)), 30.),
+                Some(SceneInteraction::Script(name)) if name == "func2002"
+            ));
+        }
+        for offset in [Vec3::new(0., 101., 0.), Vec3::new(0., 0., 101.)] {
+            assert!(
+                scene
+                    .nearest_npc_talk(Vec3::add(&origin, &offset))
+                    .is_none()
+            );
+        }
     }
 
     #[test]
