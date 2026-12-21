@@ -122,6 +122,22 @@ impl CameraCollision {
             min = Vec3::new(min.x.min(v.x), min.y.min(v.y), min.z.min(v.z));
             max = Vec3::new(max.x.max(v.x), max.y.max(v.y), max.z.max(v.z));
         }
+        if front_only {
+            let pad = |min: f32, max: f32| {
+                let (min, max) = (f64::from(min), f64::from(max));
+                // Two barycentric weights can each be slightly negative at a corner.
+                let margin = 2. * f64::from(EDGE_EPSILON) * (max - min);
+                (
+                    ((min - margin) as f32).next_down(),
+                    ((max + margin) as f32).next_up(),
+                )
+            };
+            let (min_x, max_x) = pad(min.x, max.x);
+            let (min_y, max_y) = pad(min.y, max.y);
+            let (min_z, max_z) = pad(min.z, max.z);
+            min = Vec3::new(min_x, min_y, min_z);
+            max = Vec3::new(max_x, max_y, max_z);
+        }
         self.meshes.push(CameraMesh {
             min,
             max,
@@ -704,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn bsp_triangle_keeps_retail_fractions_just_beyond_probe_endpoints() {
+    fn bsp_bounds_preserve_retail_triangle_tolerance() {
         let mut world = CameraCollision::default();
         world
             .add_mesh(
@@ -727,6 +743,16 @@ mod tests {
             let origin = Vec3::new(-0.1, -0.1, start);
             let delta = Vec3::new(0., 0., end - start);
             assert_eq!(world.cast_segment(origin, delta).map(f32::to_bits), expected);
+        }
+
+        for (x, y, expected) in [
+            (-1.00001, -0.5, Some(0.5)),
+            (-1.00003, -0.5, None),
+            (-1.00001, -1.00001, Some(0.5)),
+            (-1.00003, -1.00003, None),
+        ] {
+            let origin = Vec3::new(x, y, -1.);
+            assert_eq!(world.cast_segment(origin, Vec3::new(0., 0., 2.)), expected);
         }
     }
 

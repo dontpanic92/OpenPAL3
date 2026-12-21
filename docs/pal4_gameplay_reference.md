@@ -5975,6 +5975,12 @@ stores between wide operations. In a 600-ray native comparison of oblique
 fixtures, the reconstructed math matched all hit/miss decisions and
 fraction bits. The prior normalized comparisons accepted some rejected
 edge rays and could shift a hit fraction by one float.
+The single-leaf fixture also hit on a parallel ray at X=-1.00001
+next to the triangle's X=-1 edge, but missed at X=-1.00003. The
+same accepted/rejected offsets apply at its lower corner. OpenPAL4's
+BSP sector bounds are conservatively padded for the two possible
+negative barycentric weights so this coarse filter cannot discard those
+hits before the triangle test. EVF bounds are unchanged.
 The closest segment hit is
 converted to distance from the unoffset aim point, floored at 19, and
 cached together with its world-space point. The conversion calls the
