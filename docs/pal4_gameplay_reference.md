@@ -6279,19 +6279,36 @@ Native evidence from the original executable:
   actions are held. Neither the helper nor the setter seeks the player or
   changes the follow mask.
 - The temporary mouse peek at `0x004246aa` through `0x004248e0` accepts
-  either input record (`+0x1ed8`, `+0x1ee8`). The first held update captures
-  the cursor and base yaw/pitch without rotating. Later held updates apply
-  cursor deltas in yaw-then-pitch order. In-range deltas use eye-anchored
-  relative turns; totals below -60/-20 or above +60/+20 degrees use
-  target-anchored absolute setters against the captured angles.
+  either Ctrl key. Scan codes `0x1d`/`0x9d` map to internal codes
+  `0x82`/`0x83` (`0x00407c7d`, `0x00407ec1`) and action records
+  `+0x1ed8`/`+0x1ee8` (table `0x008a2788`, reducer `0x00407fa0`).
+  In a native input-reducer replay, the first raw down sample was not yet
+  a held action, and the first raw up sample was still held. Each change
+  reached the camera's action records on the next poll.
+  The first held update captures the cursor and base yaw/pitch without
+  rotating. Later held updates apply `-dx * (120 / width)` degrees of yaw
+  then `dy * (40 / height)` degrees of pitch. The constructor stores the
+  gains as floats from the configured display dimensions (`0x00423347`
+  through `0x004233a8`); a native replay checked 800x600, 1024x768, and
+  1920x1080.
+  In-range changes use relative turns; totals below -60/-20 or above
+  +60/+20 degrees use absolute setters against the captured angles.
+  Both call the same target-anchored rebuild: the trailing argument to
+  `0x005e9ef0` is **1**, even though its pitch/roll or yaw/roll delta
+  arguments are zero. The nonzero mode at `0x005e94c6` leaves target
+  `+0x74` intact and derives eye `+0x68`.
   A native branch replay with stubbed cursor and camera calls confirmed
   that switching held records does not recapture the base, and that a
   release on one record is ignored while the other is held. An all-idle
   sample without a release edge neither restores the angles nor clears
   the peek. An accepted release restores yaw, then pitch, then seeks the
-  player. The physical action bindings and retail gains by display mode
-  are not established by this replay; this is not equivalent to enabling
-  the current persistent RMB drag in a fixed view.
+  player. The ordinary peek branch additionally requires an entry at
+  `palGameArena +0x108` and skips it when the entry's `+0x34` is 1
+  (`0x0042467d`–`0x004246a4`; assignment at `0x00519343`–`0x0051936a`).
+  Other camera branches can restore an active peek before reaching this
+  gate. Mapping the arena entry to OpenPAL4 remains separate from the
+  input and angle math; this is not equivalent to enabling persistent RMB
+  drag in a fixed view.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
