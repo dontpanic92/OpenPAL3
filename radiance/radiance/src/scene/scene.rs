@@ -87,8 +87,8 @@ impl CoreScene {
             .track_deferred_frame(&self.deferred_frames);
     }
 
-    /// Model roots attach to a shared group frame in stream order. Invalidation
-    /// reaches the group, whose newest child dispatches first.
+    /// Track models in attachment order, descending each nested group in place.
+    /// Frame callbacks visit that list in reverse, newest child first.
     pub fn track_deferred_frame_group<'a>(
         &self,
         models: impl DoubleEndedIterator<Item = &'a ComRc<IEntity>>,

@@ -14215,6 +14215,14 @@ root; both originals preserved all 84 leaf tie lists, the 33-entry
 enqueue order, and the final draw order on either unchanged resync.
 The `H_070` regression confirms that writing either model advances
 both sync keys without changing their relative callback order.
+A second control placed `hd` beneath an EffectObject wrapper and
+left `hd2` directly attached. Reattaching the child group to its wrapper
+as Play does, or marking the wrapper, still queued only the common
+ancestor and preserved the 33-entry order in both dumps. Yaobow now
+tracks nested model attachments at their wrapper's position in the
+containing group; writes to a nested model resync its direct siblings
+too. Groups with nested branches still fall back as a whole because
+not all writes to the shared ancestor are represented.
 
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader

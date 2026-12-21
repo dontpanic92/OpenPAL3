@@ -2900,9 +2900,13 @@ impl EftCombatPlayer {
         let duration = effect.total_duration();
         let mut task_clocks = vec![EftTaskClock::default(); effect.tasks.len()];
         sample_position_targets(&effect, &mut task_clocks, &loader.eft_bias_random);
-        scene
-            .inner::<CoreScene>()
-            .track_deferred_frame_group(runtimes.iter().filter_map(|obj| obj.entity.as_ref()));
+        if depth == 0 {
+            let mut models = Vec::new();
+            collect_deferred_clump_frames(&runtimes, &mut models);
+            scene
+                .inner::<CoreScene>()
+                .track_deferred_frame_group(models.into_iter());
+        }
         prepare_rump_clumps(&effect, &runtimes);
         Some(ActiveEftInstance {
             tag,
@@ -3733,6 +3737,18 @@ fn publish_clump_color(obj: &mut EftObjectRuntime, label: &str, color: [f32; 4])
     }
 }
 
+fn collect_deferred_clump_frames<'a>(
+    objects: &'a [EftObjectRuntime],
+    models: &mut Vec<&'a ComRc<IEntity>>,
+) {
+    for object in objects {
+        models.extend(object.entity.as_ref());
+        if let Some(sub) = object.sub_instance.as_deref() {
+            collect_deferred_clump_frames(&sub.objects, models);
+        }
+    }
+}
+
 fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
@@ -4354,8 +4370,9 @@ fn update_instance_tasks(
 ) -> Option<(usize, EftNotification)> {
     let first_task = message_cursor.unwrap_or(0);
     let world_frame = parent_frame.map_or_else(|| root_effect_frame(inst), |(_, world)| *world);
-    // Nested and externally parented groups can share an ancestor outside this instance.
+    // Not all writes to nested or external ancestors are tracked yet.
     let deferred_owner = (parent_frame.is_none()
+        && !inst.objects.iter().any(|obj| obj.sub_instance.is_some())
         && !matches!(inst.attachment_socket, Some((Some(_), _)))
         && !matches!(
             inst.root_orientation,
@@ -4474,6 +4491,7 @@ fn update_instance_tasks(
                     obj_rt.sub_playing = true;
                     obj_rt.sub_looping = *looping;
                     stop_instance_cameras(sub, out.active_camera);
+                    // Play reattaches the child group, even when its local frame is unchanged.
                     restart_instance(sub);
                     if !sub.prepared {
                         register_instance_sources(
@@ -16612,6 +16630,7 @@ mod tests {
     #[ignore = "requires original H_070.eft and hd.dff; set PAL4_ASSET_ROOT"]
     fn eft_deferred_clump_writes_resync_siblings_in_attachment_order() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use fileformats::pal4::eft::EftSubEffect;
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
             .join("gamedata/effect/Effect");
@@ -16643,23 +16662,26 @@ mod tests {
         let scene = CoreScene::create();
         let core = scene.inner::<CoreScene>();
         let zero = Vec3::new_zeros();
+        let build = |player: &mut EftCombatPlayer, effect| {
+            player
+                .build_instance(
+                    None,
+                    effect,
+                    zero,
+                    zero,
+                    0.0,
+                    Vec3::new(1.0, 1.0, 1.0),
+                    false,
+                    false,
+                    &scene,
+                    &loader,
+                    0,
+                    false,
+                )
+                .unwrap()
+        };
         let mut player = EftCombatPlayer::new();
-        let instance = player
-            .build_instance(
-                None,
-                effect,
-                zero,
-                zero,
-                0.0,
-                Vec3::new(1.0, 1.0, 1.0),
-                false,
-                false,
-                &scene,
-                &loader,
-                0,
-                false,
-            )
-            .unwrap();
+        let instance = build(&mut player, effect);
         fn first_atomic(entity: &ComRc<IEntity>) -> Option<(u64, u32, u32)> {
             entity
                 .inner::<CoreEntity>()
@@ -16692,6 +16714,55 @@ mod tests {
         assert!(!a.visible() && !b.visible());
         core.sync_deferred_frames();
         assert_eq!(serials(), [Some(3), Some(3)]);
+
+        let retired = player.active.pop().unwrap();
+        player.release_instance(retired);
+        let show = EftTask {
+            object_index: 0,
+            wait_mode: 3,
+            ..show.clone()
+        };
+        let child = EftEffect {
+            objects: vec![object.clone()],
+            tasks: vec![show.clone()],
+            ..Default::default()
+        };
+        let mut wrapper = object.clone();
+        wrapper.kind = EftObjectKind::SubEffect(EftSubEffect {
+            scale: [1.0; 3],
+            effect: Some(Box::new(child)),
+            ..Default::default()
+        });
+        let nested = Rc::new(EftEffect {
+            objects: vec![wrapper, object.clone()],
+            tasks: vec![
+                EftTask {
+                    kind: EftTaskKind::PlayEffect { looping: true },
+                    ..show.clone()
+                },
+                EftTask {
+                    object_index: 1,
+                    ..show
+                },
+            ],
+            ..Default::default()
+        });
+        let instance = build(&mut player, nested);
+        let a = instance.objects[0].sub_instance.as_ref().unwrap().objects[0]
+            .entity
+            .clone()
+            .unwrap();
+        let b = instance.objects[1].entity.clone().unwrap();
+        player.active.push(instance);
+        player.update(0.);
+        assert!(a.visible() && b.visible());
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&a), Some((4, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((4, 0, 16)));
+        mark_clump_frame(Some(&a));
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&a), Some((5, 1, 16)));
+        assert_eq!(first_atomic(&b), Some((5, 0, 16)));
     }
 
     #[test]
