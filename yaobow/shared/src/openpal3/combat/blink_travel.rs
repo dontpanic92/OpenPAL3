@@ -43,6 +43,72 @@ pub(super) fn blink_departure_particle(slot: usize, mut position: Vec3) -> (u32,
     (if slot == 0 { 222 } else { 221 }, position)
 }
 
+/// PAL3A `0x500843` scalar phase, after the blink callback's distance gate.
+/// Deliberately separate from live travel, pose selection and model alpha.
+#[cfg(feature = "pal3a")]
+#[derive(Debug, Default)]
+pub enum Pal3aBlinkFade {
+    #[default]
+    FadingOut,
+    FadingIn,
+    Finished,
+}
+
+#[cfg(feature = "pal3a")]
+#[derive(Debug, PartialEq)]
+pub struct Pal3aBlinkFadeStep {
+    pub opacity: f32,
+    pub snap_to_destination: bool,
+    pub finished: bool,
+}
+
+#[cfg(feature = "pal3a")]
+impl Pal3aBlinkFade {
+    /// `opacity` is the current model sample, not the previous scalar request.
+    /// A completed callback emits no further requests.
+    pub fn advance(
+        &mut self,
+        delta_sec: f64,
+        opacity: f32,
+        eligible: bool,
+        condition23: bool,
+    ) -> Result<Option<Pal3aBlinkFadeStep>> {
+        if !delta_sec.is_finite() || delta_sec < 0. || !opacity.is_finite() {
+            bail!("Invalid PAL3A blink clock or opacity");
+        }
+        let cap = if condition23 { 0.44f32 } else { 1. };
+        let mut snap_to_destination = false;
+        let (mut opacity, at_cap) = match self {
+            Self::FadingOut => {
+                let next = (-2.5f64).mul_add(delta_sec, f64::from(opacity));
+                if next < 0. {
+                    *self = Self::FadingIn;
+                    snap_to_destination = true;
+                    (0., false)
+                } else {
+                    (next as f32, false)
+                }
+            }
+            Self::FadingIn => {
+                // Retail compares the stored f32 on fade-in, but not on fade-out.
+                let next = 2.5f64.mul_add(delta_sec, f64::from(opacity)) as f32;
+                (next, next >= cap)
+            }
+            Self::Finished => return Ok(None),
+        };
+        let finished = at_cap || !eligible;
+        if finished {
+            *self = Self::Finished;
+            opacity = cap;
+        }
+        Ok(Some(Pal3aBlinkFadeStep {
+            opacity: opacity.min(1.),
+            snap_to_destination,
+            finished,
+        }))
+    }
+}
+
 /// Scalar 0x50c970 plus 0x50ab10 alpha policy.
 #[derive(Clone)]
 pub struct BlinkTravel {
@@ -348,6 +414,81 @@ impl ActorBlinkTravel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "pal3a")]
+    #[test]
+    fn pal3a_fade_keeps_exact_zero_then_snaps_once_at_zero_opacity() {
+        let mut fade = Pal3aBlinkFade::default();
+        let zero = fade.advance(0.125, 0.3125, true, false).unwrap().unwrap();
+        assert_eq!(
+            zero,
+            Pal3aBlinkFadeStep {
+                opacity: 0.,
+                snap_to_destination: false,
+                finished: false,
+            }
+        );
+        let snap = fade
+            .advance(0.125, zero.opacity, true, false)
+            .unwrap()
+            .unwrap();
+        assert!(snap.snap_to_destination);
+        assert_eq!(snap.opacity, 0.);
+        assert!(!snap.finished);
+        let rising = fade.advance(0.125, 0., true, false).unwrap().unwrap();
+        assert_eq!(rising.opacity, 0.3125);
+        assert!(!rising.snap_to_destination && !rising.finished);
+    }
+
+    #[cfg(feature = "pal3a")]
+    #[test]
+    fn pal3a_fade_crossing_and_cap_use_different_rounding_boundaries() {
+        for (condition23, cap, rounded_up_delta) in [
+            (false, 1., 0.4f64.next_down()),
+            (true, 0.44f32, f64::from(0.44f32) / 2.5 - 1e-10),
+        ] {
+            let mut fade = Pal3aBlinkFade::default();
+            let above_zero = fade
+                .advance(0.4f64.next_down(), 1., true, condition23)
+                .unwrap()
+                .unwrap();
+            assert!(above_zero.opacity > 0. && !above_zero.snap_to_destination);
+            let snap = fade.advance(0.4, 1., true, condition23).unwrap().unwrap();
+            assert!(snap.snap_to_destination);
+            let below_cap = fade
+                .advance(0.125, 0.125, true, condition23)
+                .unwrap()
+                .unwrap();
+            assert_eq!(below_cap.opacity, 0.4375);
+            assert!(!below_cap.finished);
+            let done = fade
+                .advance(rounded_up_delta, 0., true, condition23)
+                .unwrap()
+                .unwrap();
+            assert_eq!(done.opacity, cap);
+            assert!(done.finished && !done.snap_to_destination);
+            assert!(
+                fade.advance(0.125, cap, true, condition23)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[cfg(feature = "pal3a")]
+    #[test]
+    fn pal3a_fade_applies_ineligibility_after_the_snap_decision() {
+        for (sample, condition23, cap, snap) in [(0.8, false, 1., false), (0.3, true, 0.44, true)] {
+            let mut fade = Pal3aBlinkFade::default();
+            let stopped = fade
+                .advance(0.125, sample, false, condition23)
+                .unwrap()
+                .unwrap();
+            assert_eq!(stopped.opacity, cap);
+            assert_eq!(stopped.snap_to_destination, snap);
+            assert!(stopped.finished);
+        }
+    }
 
     #[test]
     fn blink_waits_past_zero_then_restores_yaw_and_finishes_after_fade_in() {

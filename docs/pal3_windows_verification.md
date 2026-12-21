@@ -246,6 +246,10 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 
     The host restores only the approach departure artwork, at the pre-movement position on the first nontrivial travel step. The shipped `B13` regression now compares both departures against independent group `221` draw packets, checking movement, the existing `z3` travel pose, no alpha override, and a landed attack followed by return to rest. No new audio, fade, pose substitution, movement, damage, or turn-timing changes were made. Full blink playback and the missing-pose fallback remain outside this change and need live retail verification.
 
+45. **PAL3A blink scalar lifecycle:** `Pal3aBlinkFade` models the nontrivial blink after the distance gate. It takes the current model opacity as input and emits a CPU opacity request, one-shot snap flag, and completion flag. Isolated retail probes distinguished the fade-out sign check before rounding (`0x500883`–`0x500891`) from the fade-in cap comparison after storing to `f32` (`0x5008e8`–`0x5008f6`). From opacity 1, the double immediately below 0.4 seconds does not snap, but 0.4 seconds does. Fade-in completes when the stored value reaches 1.0 or condition 23's 0.44, including samples that reach the cap only by rounding. Loss of eligibility is evaluated after the snap decision and overrides the opacity request with the cap, even if a snap just occurred.
+
+    The scalar is covered by CPU regressions but is not wired into the live melee scheduler: applying its snap or completion would change movement or timing, and applying opacity alone would visibly fade an actor that still walks. The retail fallback pose and Windows model/attachment compositing remain unverified. The existing approach and return bursts, PAL3 behavior, and renderer are unchanged.
+
 ### SwitchRS factory audit
 
 These are factory selectors, not a list of direct opcode 102 callers. A recognized native selector can be reached through a dedicated opcode or the retail UI without having a direct shipped `SwitchRS` call.
