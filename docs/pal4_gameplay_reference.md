@@ -13749,6 +13749,15 @@ before the first capture and after pool reuse. Capture still replaces
 the frame with the source's world pose; Finish clears visibility and
 binding.
 
+Native Rump initialization calls the copy factory on each binding
+(`0x0062158d` → `0x0060aa80`); it does not re-show the old slots as
+part of rebinding. Yaobow reuses their mesh allocations but replaces
+the logical frame tracking at binding, invalidating any pending write
+or last sync from the previous copy. Start by itself still uses the
+frame prepared at binding. The shipped `SJ` regression retires and
+rebinds the copies before another camera drain and verifies that the
+new frame keys follow the new binding order.
+
 On cold group construction, `0x006294e5..0x006294f2` installs and
 rebuilds the outer frame before the object and task loops. A two-branch
 fixture based on `H_TM06.2` ran this block and the native attach and
@@ -14265,7 +14274,10 @@ fall back as a whole because not all writes to the ancestor are
 represented.
 
 In stock `H_TM06.2`, wrapper `rq` contains two branches with two and one
-`SJ` Clumps respectively. The two-Clump branch also owns three
+`SJ` Clumps respectively. Their three Rump bindings request 8, 8 and
+4 copies; all three start on the authored Clump task schedules, not
+on the top-level wrapper's Play. The top-level `rq2` and `rq3` are
+separate strip and camera branches. The two-Clump branch also owns three
 DynamicStrips with Revolute tasks. The outer group has Cylinders with
 Rotate/Scale tasks and straight strips with Rotate/Scale tasks. Both
 originals' Cylinder (`0x00643b90`), DynamicStrip (`0x00649450`) and

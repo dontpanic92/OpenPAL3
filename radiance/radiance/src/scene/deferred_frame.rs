@@ -39,6 +39,10 @@ impl DeferredFrameQueue {
 }
 
 impl DeferredFrame {
+    pub(super) fn replacement(&self) -> Option<Rc<Self>> {
+        self.queue.upgrade().map(|queue| queue.track())
+    }
+
     pub(super) fn mark(self: &Rc<Self>) {
         if let Some(queue) = self.queue.upgrade()
             && !self.pending.replace(true)

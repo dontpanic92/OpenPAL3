@@ -3855,6 +3855,7 @@ fn prepare_rump_clumps(effect: &EftEffect, objects: &[EftObjectRuntime]) {
         }
         let frame = clump_model_matrix(object.base_pos, object.base_rot, object.base_scale);
         for copy in object.rump.clumps.iter().take(max_count) {
+            copy.entity.inner::<CoreEntity>().renew_deferred_frame();
             copy.prepare(frame, object.base_color);
         }
     }
@@ -17572,6 +17573,19 @@ mod tests {
         assert!(!replay.objects[0].rump.clumps[7].entity.visible());
         assert_eq!(mesh_order(&source), None);
         assert_prepared(&copy);
+        assert_eq!(
+            copy.inner::<CoreEntity>().deferred_frame_sync_serial(),
+            None,
+            "a newly bound copy must not inherit its previous camera sync"
+        );
+        scene.inner::<CoreScene>().sync_deferred_frames();
+        let serial = |entity: &ComRc<IEntity>| {
+            entity
+                .inner::<CoreEntity>()
+                .deferred_frame_sync_serial()
+                .unwrap()
+        };
+        assert_eq!(serial(&source), serial(&copy) + 8);
         replay.attachment_socket = Some((
             Some(CoreEntity::create("Rump replay socket".into(), false)),
             Vec3::new_zeros(),

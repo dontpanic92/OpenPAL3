@@ -333,6 +333,18 @@ impl CoreEntity {
         }
     }
 
+    /// Reuse a model's draw resources without inheriting a previous frame's queue state.
+    pub fn renew_deferred_frame(&self) {
+        let frame = self
+            .props()
+            .deferred_frame
+            .as_ref()
+            .and_then(|frame| frame.replacement());
+        if let Some(frame) = frame {
+            self.bind_deferred_frame(frame, 0);
+        }
+    }
+
     pub fn deferred_frame_sync_serial(&self) -> Option<u64> {
         self.props().deferred_frame.as_ref()?.last_sync()
     }
