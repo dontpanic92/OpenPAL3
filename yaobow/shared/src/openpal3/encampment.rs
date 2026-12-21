@@ -11,6 +11,7 @@ use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUplo
 
 use super::{
     asset_manager::AssetManager,
+    comdef::IPal3UiAtlas,
     loaders::stats::StatsData,
     states::{persistent_state::PersistentState, stats::Resource},
 };
@@ -32,6 +33,15 @@ pub(crate) struct Encampment {
     sprites: Option<WheelSprites>,
     phase: IntroPhase,
     prompt_age: f32,
+    confirm_pressed: bool,
+    party_status: Vec<PartyCard>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ResultInput {
+    pub enter: bool,
+    pub press: Option<[f32; 2]>,
+    pub release: Option<[f32; 2]>,
 }
 
 pub(crate) struct WheelSprites {
@@ -42,6 +52,59 @@ pub(crate) struct WheelSprites {
     notes: [ComRc<ISprite>; 9],
     prompt: String,
     reward: RewardLabels,
+    confirm: Option<ComRc<ISprite>>,
+    status: Option<StatusSprites>,
+}
+
+const STATUS_ART: [&str; 6] = ["BlanceBk", "JingText", "ShenText", "BarBk", "JingProgress", "ShenProgress"];
+
+struct StatusSprites {
+    art: [ComRc<ISprite>; 6],
+    portraits: [Option<ComRc<ISprite>>; 5],
+}
+
+struct PartyCard {
+    role: i32,
+    meters: [Meter; 2],
+}
+
+impl PartyCard {
+    fn snapshot(state: &PersistentState, data: &StatsData) -> Vec<Self> {
+        state.party().members().filter_map(|role| {
+            let current = state.stats().character(role)?.current();
+            let max = state.stats().attributes(role, data)?;
+            Some(Self { role, meters: [Meter::new(current.hp, max.hp), Meter::new(current.mp, max.mp)] })
+        }).collect()
+    }
+}
+
+struct Meter {
+    max: i32,
+    target: f32,
+    displayed: f32,
+    ready: bool,
+}
+
+impl Meter {
+    const FILL_WIDTH: f32 = 72.;
+
+    fn new(current: i32, max: i32) -> Self {
+        let target = if max > 0 { current.clamp(0, max) as f32 / max as f32 * Self::FILL_WIDTH } else { 0. };
+        Self { max, target, displayed: 0., ready: false }
+    }
+
+    fn update(&mut self, dt: f32) {
+        // PAL3 0x440560 sets the ready flag on the tick *after* reaching the target.
+        self.ready = self.displayed == self.target;
+        if dt.is_finite() && dt > 0. {
+            self.displayed = (self.displayed + 36. * dt).min(self.target);
+        }
+    }
+
+    fn label(&self) -> String {
+        let current = (self.displayed / Self::FILL_WIDTH * self.max as f32).round_ties_even() as i32;
+        format!("{current}/{}", self.max)
+    }
 }
 
 struct RewardLabels {
@@ -79,7 +142,11 @@ impl RewardLabels {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IntroPhase { Remark, Prompt, Wheel }
+pub(crate) enum IntroPhase { Remark, Prompt, Wheel, Reward, Status }
+
+impl IntroPhase {
+    pub(crate) fn is_result(self) -> bool { matches!(self, Self::Reward | Self::Status) }
+}
 
 struct WheelLayout;
 
@@ -96,15 +163,21 @@ impl WheelLayout {
         [370., 496., 448., 574.],
         [538., 336., 616., 414.],
     ];
-    const CONFIRMATION: [f32; 4] = [246., 245., 446., 345.];
+    const CONFIRMATION: [f32; 4] = [246., 245., 554., 354.];
 
     fn center(rect: [f32; 4]) -> [f32; 2] {
         [(rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5]
     }
 
-    fn remark_hit([x, y]: [f32; 2]) -> bool {
-        let [left, top, right, bottom] = Self::REMARK;
+    fn hit([left, top, right, bottom]: [f32; 4], [x, y]: [f32; 2]) -> bool {
         x >= left && x < right && y >= top && y < bottom
+    }
+
+    fn confirm_button(sprite: Option<&ComRc<ISprite>>) -> [f32; 4] {
+        let [x, _] = Self::center(Self::CONFIRMATION);
+        let bottom = Self::CONFIRMATION[3] - 6.;
+        let (w, h) = sprite.map_or((56., 22.), |sprite| (sprite.width() as f32, sprite.height() as f32));
+        [x - w * 0.5, bottom - h, x + w * 0.5, bottom]
     }
 
     fn note_rects() -> [[f32; 4]; 9] {
@@ -118,7 +191,7 @@ impl WheelLayout {
 }
 
 impl WheelSprites {
-    fn load(assets: &AssetManager, uploader: &SpriteUploader) -> anyhow::Result<Self> {
+    fn load(assets: &AssetManager, uploader: &SpriteUploader, atlas: Option<&IPal3UiAtlas>) -> anyhow::Result<Self> {
         let load = |path: &str| -> anyhow::Result<ComRc<ISprite>> {
             let path = format!("/basedata/basedata/{path}");
             let bytes = assets.vfs().read_to_end(&path)?;
@@ -133,11 +206,26 @@ impl WheelSprites {
             .map_err(|error| anyhow::anyhow!("Cannot read PAL3 Encampment language: {error}"))?;
         let prompt = language_entry(&language, "Lang380").ok_or_else(|| anyhow::anyhow!("Missing PAL3 Encampment Lang380"))?.to_owned();
         let reward = RewardLabels::parse(&language)?;
+        let status = match STATUS_ART.map(|name| load(&format!("SubGame/Encampment/{name}.tga"))) {
+            [Ok(bg), Ok(hp), Ok(mp), Ok(bar), Ok(hp_fill), Ok(mp_fill)] => Some(StatusSprites {
+                art: [bg, hp, mp, bar, hp_fill, mp_fill],
+                portraits: std::array::from_fn(|role| atlas.and_then(|atlas| {
+                    atlas.sprite(&format!("ui/GameMainUI/Communal/AttFrameHead{role}.tga"))
+                })),
+            }),
+            results => {
+                for error in results.into_iter().filter_map(Result::err) {
+                    log::warn!("Cannot load PAL3 Encampment status art: {error:#}");
+                }
+                None
+            }
+        };
+        let confirm = atlas.and_then(|atlas| atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes0.tga"));
         Ok(Self { table: load("SubGame/Encampment/TurnTable.tga")?, pointer: load("SubGame/Encampment/Pointer.tga")?,
             remark: load("SubGame/Encampment/Remark.tga")?,
             heads: [load("SubGame/Encampment/head0.tga")?, load("SubGame/Encampment/head1.tga")?,
                 load("SubGame/Encampment/head2.tga")?, load("SubGame/Encampment/head3.tga")?,
-                load("SubGame/Encampment/head4.tga")?], notes, prompt, reward })
+                load("SubGame/Encampment/head4.tga")?], notes, prompt, reward, status, confirm })
     }
 }
 
@@ -272,7 +360,7 @@ impl Wheel {
 impl Encampment {
     pub(crate) fn phase(&self) -> IntroPhase { self.phase }
 
-    pub(crate) fn remark_hit(&self, pos: [f32; 2]) -> bool { WheelLayout::remark_hit(pos) }
+    pub(crate) fn remark_hit(&self, pos: [f32; 2]) -> bool { WheelLayout::hit(WheelLayout::REMARK, pos) }
 
     pub(crate) fn update_prompt(&mut self, dt: f32) {
         if self.phase == IntroPhase::Prompt { self.prompt_age += dt.max(0.); }
@@ -288,11 +376,65 @@ impl Encampment {
             IntroPhase::Prompt => {}
             IntroPhase::Wheel if !self.wheel.running && !self.wheel.completed => self.wheel.start(),
             IntroPhase::Wheel if self.wheel.running => self.wheel.braking = true,
-            IntroPhase::Wheel => {}
+            IntroPhase::Wheel | IntroPhase::Reward | IntroPhase::Status => {}
         }
     }
 
-    pub(crate) fn reset(&mut self) { self.wheel.reset(); self.phase = IntroPhase::Remark; self.prompt_age = 0.; }
+    pub(crate) fn reset(&mut self) {
+        self.wheel.reset();
+        self.phase = IntroPhase::Remark;
+        self.prompt_age = 0.;
+        self.confirm_pressed = false;
+        self.party_status.clear();
+    }
+
+    pub(crate) fn settle(&mut self, state: &mut PersistentState, data: &StatsData, draw: &mut impl FnMut() -> i32) {
+        self.wheel.settle(state, data, draw);
+        if self.phase == IntroPhase::Wheel && self.wheel.completed && !self.wheel.awaiting_settlement() {
+            self.phase = IntroPhase::Reward;
+        }
+    }
+
+    fn confirm_button(&self) -> [f32; 4] {
+        WheelLayout::confirm_button(self.sprites.as_ref().and_then(|sprites| sprites.confirm.as_ref()))
+    }
+
+    pub(crate) fn update_result(
+        &mut self,
+        dt: f32,
+        input: ResultInput,
+        state: &PersistentState,
+        data: &StatsData,
+    ) -> bool {
+        match self.phase {
+            IntroPhase::Reward => {
+                let button = self.confirm_button();
+                if let Some(pos) = input.press {
+                    self.confirm_pressed = WheelLayout::hit(button, pos);
+                }
+                // The affirmative control emits its command on an inside release (0x43ac87).
+                let clicked = input.release.is_some_and(|pos| {
+                    std::mem::take(&mut self.confirm_pressed) && WheelLayout::hit(button, pos)
+                });
+                if input.enter || clicked {
+                    self.party_status = PartyCard::snapshot(state, data);
+                    self.phase = IntroPhase::Status;
+                }
+            }
+            IntroPhase::Status => {
+                // The native parent releases the table when any present role's HP meter is ready.
+                let ready = self.party_status.iter().any(|card| card.meters[0].ready);
+                if ready && input.press.is_some_and(|pos| WheelLayout::hit(WheelLayout::TABLE, pos)) {
+                    return true;
+                }
+                for card in &mut self.party_status {
+                    for meter in &mut card.meters { meter.update(dt); }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 impl Encampment {
@@ -324,12 +466,12 @@ impl Encampment {
             .look_at(&Vec3::new(0., 20., -703.));
         scenes.push_scene(scene.clone());
         Ok(Self { scene, adventure, adventure_active, wheel: Wheel::default(), sprites: None,
-            phase: IntroPhase::Remark, prompt_age: 0. })
+            phase: IntroPhase::Remark, prompt_age: 0., confirm_pressed: false, party_status: Vec::new() })
     }
 
-    pub(crate) fn load_ui(&mut self, assets: &AssetManager, uploader: &SpriteUploader) {
+    pub(crate) fn load_ui(&mut self, assets: &AssetManager, uploader: &SpriteUploader, atlas: Option<&IPal3UiAtlas>) {
         if self.sprites.is_none() {
-            match WheelSprites::load(assets, uploader) {
+            match WheelSprites::load(assets, uploader, atlas) {
                 Ok(sprites) => self.sprites = Some(sprites),
                 Err(error) => log::warn!("Cannot load PAL3 Encampment wheel: {error:#}"),
             }
@@ -340,12 +482,7 @@ impl Encampment {
 
     pub(crate) fn draw(&self, ui: &imgui::Ui, textures: &mut dyn radiance_scripting::TextureResolver) -> anyhow::Result<()> {
         let Some(sprites) = &self.sprites else { return Ok(()); };
-        let mut draw = |sprite: &ComRc<ISprite>, rect: [f32; 4]| -> anyhow::Result<()> {
-            let texture = textures.resolve(i64::from(sprite.com_id()))
-                .ok_or_else(|| anyhow::anyhow!("Encampment texture unavailable"))?;
-            ui.get_background_draw_list().add_image(texture, [rect[0], rect[1]], [rect[2], rect[3]]).build();
-            Ok(())
-        };
+        let mut draw = |sprite: &ComRc<ISprite>, rect| draw_sprite(ui, textures, sprite, rect, 1.);
         if self.phase == IntroPhase::Remark {
             return draw(&sprites.remark, WheelLayout::REMARK);
         }
@@ -375,17 +512,50 @@ impl Encampment {
         let pivot = WheelLayout::center(WheelLayout::POINTER);
         let point = |x: f32, y: f32| [pivot[0] + (x - pivot[0]) * radians.cos() - (y - pivot[1]) * radians.sin(),
             pivot[1] + (x - pivot[0]) * radians.sin() + (y - pivot[1]) * radians.cos()];
-        let pointer = textures.resolve(i64::from(sprites.pointer.com_id()))
-            .ok_or_else(|| anyhow::anyhow!("Encampment pointer texture unavailable"))?;
+        let pointer = resolve_texture(textures, &sprites.pointer)?;
         let [left, top, right, bottom] = WheelLayout::POINTER;
         ui.get_background_draw_list().add_image_quad(pointer, point(left, top), point(right, top), point(right, bottom), point(left, bottom))
             .uv([sprites.pointer.u0(), sprites.pointer.v0()], [sprites.pointer.u1(), sprites.pointer.v0()],
                 [sprites.pointer.u1(), sprites.pointer.v1()], [sprites.pointer.u0(), sprites.pointer.v1()]).build();
-        if self.wheel.completed {
-            let text = sprites.reward.text(self.wheel.reward_role(), self.wheel.reward());
-            let [x, y] = WheelLayout::center(WheelLayout::CONFIRMATION);
-            let size = ui.calc_text_size(&text);
-            ui.get_background_draw_list().add_text([x - size[0] * 0.5, y - size[1] * 0.5], WheelLayout::PROMPT_COLOR, text);
+        if self.phase == IntroPhase::Reward {
+            let reward = sprites.reward.text(self.wheel.reward_role(), self.wheel.reward());
+            for (line, y) in reward.lines().filter(|line| !line.is_empty()).zip([266., 288.]) {
+                draw_result_text(ui, [400., y], line.trim_start());
+            }
+            let button = self.confirm_button();
+            if let Some(confirm) = &sprites.confirm {
+                draw_sprite(ui, textures, confirm, button, 1.)?;
+            } else {
+                draw_result_text(ui, WheelLayout::center(button), "确定");
+            }
+        } else if self.phase == IntroPhase::Status {
+            for (slot, card) in self.party_status.iter().enumerate() {
+                let x = slot as f32 * 202.;
+                if let Some(status) = &sprites.status {
+                    let [background, hp_label, mp_label, bar, hp_fill, mp_fill] = &status.art;
+                    draw_sprite(ui, textures, background, [x, 0., x + 192., 256.], 1.)?;
+                    if let Some(portrait) = &status.portraits[card.role as usize] {
+                        draw_sprite(ui, textures, portrait, [x + 58., 33., x + 123., 119.], 1.)?;
+                    } else {
+                        draw_result_text(ui, [x + 90., 87.], &sprites.reward.roles[card.role as usize]);
+                    }
+                    for (meter, (label, fill, y)) in card.meters.iter().zip([
+                        (hp_label, hp_fill, 132.), (mp_label, mp_fill, 158.),
+                    ]) {
+                        draw_sprite(ui, textures, label, [x + 40., y, x + 62., y + 19.], 1.)?;
+                        draw_sprite(ui, textures, bar, [x + 56., y + 6., x + 132., y + 18.], 1.)?;
+                        if meter.displayed > 0. {
+                            draw_sprite(ui, textures, fill, [x + 58., y + 8., x + 130., y + 17.],
+                                meter.displayed / Meter::FILL_WIDTH)?;
+                        }
+                        draw_result_text(ui, [x + 106., y], &meter.label());
+                    }
+                } else {
+                    draw_result_text(ui, [x + 90., 87.], &sprites.reward.roles[card.role as usize]);
+                    draw_result_text(ui, [x + 90., 132.], &format!("精 {}", card.meters[0].label()));
+                    draw_result_text(ui, [x + 90., 158.], &format!("神 {}", card.meters[1].label()));
+                }
+            }
         }
         Ok(())
     }
@@ -400,6 +570,30 @@ impl Encampment {
     }
 }
 
+fn resolve_texture(textures: &mut dyn radiance_scripting::TextureResolver, sprite: &ISprite) -> anyhow::Result<imgui::TextureId> {
+    textures.resolve(i64::from(sprite.com_id()))
+        .ok_or_else(|| anyhow::anyhow!("Encampment texture unavailable"))
+}
+
+fn draw_sprite(ui: &imgui::Ui, textures: &mut dyn radiance_scripting::TextureResolver, sprite: &ISprite,
+    [left, top, right, bottom]: [f32; 4], fraction: f32) -> anyhow::Result<()> {
+    let texture = resolve_texture(textures, sprite)?;
+    ui.get_background_draw_list()
+        .add_image(texture, [left, top], [left + (right - left) * fraction, bottom])
+        .uv_min([sprite.u0(), sprite.v0()])
+        .uv_max([sprite.u0() + (sprite.u1() - sprite.u0()) * fraction, sprite.v1()])
+        .build();
+    Ok(())
+}
+
+fn draw_result_text(ui: &imgui::Ui, [x, y]: [f32; 2], text: &str) {
+    let [w, h] = ui.calc_text_size(text);
+    let [x, y] = [x - w * 0.5, y - h * 0.5];
+    let list = ui.get_background_draw_list();
+    list.add_text([x + 1., y + 1.], [0., 0., 0., 1.], text);
+    list.add_text([x, y], WheelLayout::PROMPT_COLOR, text);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,8 +604,8 @@ mod tests {
         assert_eq!(WheelLayout::REMARK, [125., 172., 675., 428.]);
         assert_eq!(WheelLayout::PROMPT, [250., 200., 550., 328.]);
         assert_eq!(WheelLayout::PROMPT_TEXT, [256., 228., 544., 290.]);
-        assert!(WheelLayout::remark_hit([125., 172.]));
-        assert!(!WheelLayout::remark_hit([675., 172.]));
+        assert!(WheelLayout::hit(WheelLayout::REMARK, [125., 172.]));
+        assert!(!WheelLayout::hit(WheelLayout::REMARK, [675., 172.]));
         assert_eq!(WheelLayout::note_rects(), [
             [250., 200., 282., 232.], [250., 296., 282., 328.], [518., 296., 550., 328.],
             [518., 200., 550., 232.], [250., 232., 282., 296.], [282., 296., 518., 328.],
@@ -424,7 +618,7 @@ mod tests {
             [370., 160., 448., 238.], [202., 336., 280., 414.],
             [370., 496., 448., 574.], [538., 336., 616., 414.],
         ]);
-        assert_eq!(WheelLayout::center(WheelLayout::CONFIRMATION), [346., 295.]);
+        assert_eq!(WheelLayout::confirm_button(None), [372., 326., 428., 348.]);
     }
 
     #[test]
@@ -589,6 +783,53 @@ mod tests {
     }
 
     #[test]
+    fn encampment_acknowledgement_shows_post_payout_party_and_waits_for_a_fresh_table_click() {
+        let data = super::super::loaders::stats::test_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        state.party_mut().set_in_team(3, true);
+        state.stats_mut().fill_all_resources(&data);
+        state.stats_mut().set_resource(3, Resource::Hp, 1, &data);
+        let mut arena = Encampment {
+            scene: CoreScene::create(), adventure: CoreScene::create(), adventure_active: false,
+            wheel: Wheel { completed: true, pointer_angle: 175.68, ..Default::default() },
+            sprites: None, phase: IntroPhase::Wheel, prompt_age: 0., confirm_pressed: false,
+            party_status: Vec::new(),
+        };
+        arena.settle(&mut state, &data, &mut || 3);
+        assert_eq!(state.favor(3), 10);
+        let paid = state.stats().character(3).unwrap().current();
+        assert!(paid.hp > 1);
+        let table = ResultInput { press: Some([500., 400.]), ..Default::default() };
+        assert!(!arena.update_result(2., table, &state, &data));
+        assert_eq!(arena.phase(), IntroPhase::Reward);
+        let button = Some(WheelLayout::center(arena.confirm_button()));
+        let release = ResultInput { release: button, ..Default::default() };
+        assert!(!arena.update_result(2., release, &state, &data));
+        assert_eq!(arena.phase(), IntroPhase::Reward);
+        assert!(!arena.update_result(2., ResultInput { press: button, ..Default::default() }, &state, &data));
+        assert_eq!(arena.phase(), IntroPhase::Reward);
+        assert!(!arena.update_result(2., release, &state, &data));
+        assert_eq!(arena.phase(), IntroPhase::Status);
+        assert_eq!(arena.party_status.iter().map(|card| card.role).collect::<Vec<_>>(), [0, 3]);
+        assert!(arena.party_status.iter().all(|card| card.meters[0].displayed == 0.));
+
+        assert!(!arena.update_result(1.5, table, &state, &data));
+        assert!(!arena.update_result(0., table, &state, &data));
+        assert!(!arena.party_status[0].meters[0].ready);
+        let [hp, mp] = &arena.party_status[1].meters;
+        assert!(hp.ready);
+        assert_eq!(hp.label(), format!("{}/{}", paid.hp, hp.max));
+        assert_eq!(mp.displayed, 54.);
+        assert!(!arena.update_result(0., ResultInput {
+            enter: true, press: Some([199., 400.]), ..Default::default()
+        }, &state, &data));
+        assert!(arena.update_result(0., table, &state, &data));
+        arena.settle(&mut state, &data, &mut || panic!("acknowledgement must not settle again"));
+        assert_eq!(state.stats().character(3).unwrap().current(), paid);
+        assert_eq!(state.favor(3), 10);
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_encampment_enters_and_restores_adventure() {
         let assets = Rc::new(AssetManager::new_for_game(
@@ -615,14 +856,32 @@ mod tests {
         assert_eq!(arena.phase(), IntroPhase::Wheel);
         assert!(arena.wheel().running);
         let cache = radiance_scripting::services::texture_cache::ImguiTextureCache::new(super::super::scene::alpha_test_factory());
+        use crate::openpal3::{
+            loaders::tli::TliDict,
+            ui_atlas::{AtlasManifest, Pal3UiAtlas},
+        };
         let uploader = SpriteUploader::new(&cache);
-        arena.load_ui(&assets, &uploader);
+        let manifest = assets.vfs().read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
+        let atlas_index = TliDict::parse(&manifest);
+        assert!(atlas_index.get("ui/GameMainUI/MUIDialog/Normal/Yes0.tga").is_some());
+        for role in 0..5 {
+            assert!(atlas_index.get(&format!("ui/GameMainUI/Communal/AttFrameHead{role}.tga")).is_some());
+        }
+        arena.load_ui(&assets, &uploader, None);
         let sprites = arena.sprites.as_ref().unwrap();
         assert_eq!(sprites.notes.len(), 9);
         assert_eq!(sprites.prompt, "轮盘旋转开始后点击左键令其停止。指针停止的区域决定恢复量多少。");
         assert_eq!(sprites.reward.text(None, 50), "\n          全体恢复精50%");
-        arena.reset();
-        assert_eq!(arena.phase(), IntroPhase::Remark);
+        assert!(sprites.status.is_some());
+        let data = assets.stats_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        state.stats_mut().fill_all_resources(&data);
+        arena.wheel().completed = true;
+        arena.settle(&mut state, &data, &mut || 0);
+        assert!(!arena.update_result(0., ResultInput { enter: true, ..Default::default() }, &state, &data));
+        assert!(!arena.update_result(2., ResultInput::default(), &state, &data));
+        assert!(!arena.update_result(0., ResultInput::default(), &state, &data));
+        assert!(arena.update_result(0., ResultInput { press: Some([500., 400.]), ..Default::default() }, &state, &data));
         arena.leave(&scenes);
         assert!(field.is_active());
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));

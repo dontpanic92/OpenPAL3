@@ -65,6 +65,10 @@ pub struct Pal3StatusRenderer {
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
 impl Pal3StatusRenderer {
+    pub(crate) fn atlas(&self) -> &IPal3UiAtlas {
+        &self.atlas
+    }
+
     pub fn create(
         sprites: ComRc<ISpriteService>,
         atlas: ComRc<IPal3UiAtlas>,

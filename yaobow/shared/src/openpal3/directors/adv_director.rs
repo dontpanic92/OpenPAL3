@@ -914,45 +914,65 @@ impl AdventureDirectorProps {
     }
 
     fn update_encampment(&mut self, dt: f32) -> bool {
-        use crate::openpal3::encampment::IntroPhase;
+        use crate::openpal3::encampment::{IntroPhase, ResultInput};
         let Some(arena) = &self.encampment else { return false };
         if !arena.owns_current_scene(&self.scene_manager) {
             self.leave_encampment();
             return false;
         }
-        let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
-        if escape && arena.phase() != IntroPhase::Prompt {
+        let input = self.input_engine.borrow();
+        let escape = input.get_key_state(Key::Escape).pressed();
+        let enter = input.get_key_state(Key::Enter).pressed();
+        let result = arena.phase().is_result();
+        if escape && !result && arena.phase() != IntroPhase::Prompt {
+            drop(input);
             self.leave_encampment();
             return false;
         }
-        let reset = self.input_engine.borrow().get_key_state(Key::R).pressed();
-        if reset { self.encampment.as_mut().unwrap().reset(); }
-        self.encampment.as_mut().unwrap().update_prompt(dt);
+        let reset = !result && input.get_key_state(Key::R).pressed();
+        let intro_key = escape || enter || input.get_key_state(Key::Space).pressed()
+            || input.get_key_state(Key::Tab).pressed();
+        drop(input);
         let assets = self.sce_vm.state().asset_mgr().clone();
+        let ui = self.ui.ui();
+        let click = ui.is_mouse_clicked(imgui::MouseButton::Left).then_some(ui.io().mouse_pos);
+        let arena = self.encampment.as_mut().unwrap();
+        if reset { arena.reset(); }
+        arena.update_prompt(dt);
         if let Some(uploader) = &self.encampment_uploader {
-            self.encampment.as_mut().unwrap().load_ui(&assets, uploader);
+            let status = self.sce_vm.state().status_renderer();
+            arena.load_ui(&assets, uploader, Some(status.inner::<Pal3StatusRenderer>().atlas()));
         }
         if let Some(textures) = self.ui.texture_resolver() {
-            if let Err(error) = self.encampment.as_ref().unwrap().draw(self.ui.ui(), &mut *textures.borrow_mut()) {
+            if let Err(error) = arena.draw(ui, &mut *textures.borrow_mut()) {
                 log::warn!("Cannot draw PAL3 Encampment: {error:#}");
             }
         }
-        let click = escape || self.input_engine.borrow().get_key_state(Key::Enter).pressed()
-            || self.input_engine.borrow().get_key_state(Key::Space).pressed()
-            || self.input_engine.borrow().get_key_state(Key::Tab).pressed()
-            || (self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left)
-                && (self.encampment.as_ref().unwrap().phase() != IntroPhase::Remark
-                    || self.encampment.as_ref().unwrap().remark_hit(self.ui.ui().io().mouse_pos)));
-        let arena = self.encampment.as_mut().unwrap();
+        if result {
+            let input = ResultInput {
+                enter,
+                press: click,
+                release: ui.is_mouse_released(imgui::MouseButton::Left).then_some(ui.io().mouse_pos),
+            };
+            let exit = arena.update_result(
+                dt, input, &self.sce_vm.global_state().persistent_state(), &assets.stats_data(),
+            );
+            if exit {
+                self.leave_encampment();
+                return false;
+            }
+            return true;
+        }
         // The native table handles its click after the pointer child advances.
         arena.wheel().update(dt);
-        if click { arena.click_wheel(); }
-        let wheel = arena.wheel();
-        if wheel.awaiting_settlement() {
+        if intro_key || click.is_some_and(|pos| arena.phase() != IntroPhase::Remark || arena.remark_hit(pos)) {
+            arena.click_wheel();
+        }
+        if arena.wheel().awaiting_settlement() {
             use rand::Rng;
             let mut random = rand::thread_rng();
             let mut state = self.sce_vm.global_state_mut().persistent_state_mut();
-            wheel.settle(&mut state, &assets.stats_data(), &mut || random.gen_range(0..5));
+            arena.settle(&mut state, &assets.stats_data(), &mut || random.gen_range(0..5));
         }
         true
     }
