@@ -15031,6 +15031,14 @@ The corresponding inherited case moves local `(1,2,3)` to
 `(2.540402,2.734619,1.051887)`. The combat regression also checks that
 the velocity still changes only through scalar gravity.
 
+Ordinary world-space births (`0x646d26`), radial targets (`0x6472e7`)
+and inherited draw centers (`0x645972`) dispatch through the RenderWare
+point transform. Running these sites with both Windows SSE backends in
+both builds gives `(2,1,1)` for point `(16777216,1,1)` with first matrix
+row `(1,1,1,-16777216)` and unchanged Y/Z rows. The scalar summation
+gives `(0,1,1)`. Field and combat now share the Windows point order for
+these particle paths; vector displacement is unchanged.
+
 Bounded field emitters share combat's radial update: lookup-table
 normalization (`0x694260`), followed by displacement and position
 addition (`0x647324..0x647363`). At runtime, the squared length,

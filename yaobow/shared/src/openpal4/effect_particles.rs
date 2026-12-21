@@ -844,7 +844,7 @@ impl ParticleRuntime {
         let gravitate = self.definition.gravitate;
         let radial_motion = (gravitate.abs() >= GRAVITATE_EPS).then(|| {
             (
-                transform_point(&ltm, self.definition.gravitate_pos),
+                transform_windows_eft_point(&ltm, self.definition.gravitate_pos),
                 gravitate * dt,
             )
         });
@@ -1064,7 +1064,7 @@ impl ParticleRuntime {
             self.definition.box_size,
             || self.next_rand(),
         );
-        let pos = transform_point(ltm, local_pos);
+        let pos = transform_windows_eft_point(ltm, local_pos);
 
         let (start_color, color_rate) = sample_particle_ramp(
             self.definition.start_color.map(|c| c as f32 * (1. / 255.)),
@@ -1142,6 +1142,17 @@ pub(crate) fn transform_point(mat: &Mat44, v: Vec3) -> Vec3 {
         mat[0][0] * v.x + mat[0][1] * v.y + mat[0][2] * v.z + mat[0][3],
         mat[1][0] * v.x + mat[1][1] * v.y + mat[1][2] * v.z + mat[1][3],
         mat[2][0] * v.x + mat[2][1] * v.y + mat[2][2] * v.z + mat[2][3],
+    )
+}
+
+pub(crate) fn transform_windows_eft_point(frame: &Mat44, point: Vec3) -> Vec3 {
+    // Both Windows SSE point transforms pair translation with the X product.
+    let component =
+        |row: [f32; 4]| (row[0] * point.x + row[3]) + (row[1] * point.y + row[2] * point.z);
+    Vec3::new(
+        component(frame[0]),
+        component(frame[1]),
+        component(frame[2]),
     )
 }
 

@@ -46,6 +46,7 @@ use crate::openpal4::{
         particle_ramp_size, sample_particle_burst, sample_particle_position, sample_particle_ramp,
         sample_particle_rotation, sample_particle_scalar,
         transform_point as transform_particle_point, transform_vector as transform_particle_vector,
+        transform_windows_eft_point,
     },
     object_blend::Model as ClumpColorModel,
     world_effect::{FieldEffectPass, GOB_EFFECT_LOCAL_OFFSET, gob_effect_frame},
@@ -6907,17 +6908,6 @@ fn resolve_thunder_end(
     transform_windows_eft_point(&effect_world_to_modeling(world, local), point)
 }
 
-fn transform_windows_eft_point(frame: &Mat44, point: Vec3) -> Vec3 {
-    // Both Windows SSE point transforms pair translation with the X product.
-    let component =
-        |row: [f32; 4]| (row[0] * point.x + row[3]) + (row[1] * point.y + row[2] * point.z);
-    Vec3::new(
-        component(frame[0]),
-        component(frame[1]),
-        component(frame[2]),
-    )
-}
-
 fn prepare_instance_draws<'a>(
     instance: &'a mut ActiveEftInstance,
     parent: &Mat44,
@@ -7324,7 +7314,7 @@ fn step_emitter(
                 let position = if spec.inherit_frame {
                     position
                 } else {
-                    transform_particle_point(frame, position)
+                    transform_windows_eft_point(frame, position)
                 };
                 let (start_rgba, color_rate) = if spec.color_gradual
                     && !rt.particle_color.total
@@ -7396,7 +7386,7 @@ fn step_emitter(
         let target = if spec.inherit_frame {
             target
         } else {
-            transform_particle_point(frame, target)
+            transform_windows_eft_point(frame, target)
         };
         (target, (f64::from(spec.gravitate) * dt) as f32)
     });
@@ -7432,7 +7422,7 @@ fn step_emitter(
 }
 
 fn particle_world_position(p: &LiveParticle, frame: Option<&Mat44>) -> Vec3 {
-    frame.map_or(p.pos, |frame| transform_particle_point(frame, p.pos))
+    frame.map_or(p.pos, |frame| transform_windows_eft_point(frame, p.pos))
 }
 
 fn particle_size(p: &LiveParticle) -> [f32; 2] {
@@ -19066,6 +19056,35 @@ mod tests {
                 assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
             }
         }
+    }
+
+    #[test]
+    fn eft_particle_draw_and_radial_target_use_windows_point_order() {
+        let mut player = particle_color_task_player(false);
+        let object = &mut player.active[0].objects[0];
+        let mut frame = Mat44::new_identity();
+        frame[0] = [1., 1., 1., -16_777_216.];
+        let authored = Vec3::new(16_777_216., 1., 1.);
+        let spec = EftParticle {
+            prt_life: 4.,
+            prt_emit: 1,
+            max_prt: 1,
+            gravitate: 4.,
+            gravitate_pos: [authored.x, authored.y, authored.z],
+            ..Default::default()
+        };
+        let mut seed = 1;
+        update_emitter(object, &spec, &frame, 0., false, &mut seed);
+        let particle = &mut object.particles[0];
+        particle.pos = authored;
+        let rendered = particle_world_position(particle, Some(&frame));
+        assert_eq!([rendered.x, rendered.y, rendered.z], [2., 1., 1.]);
+
+        particle.pos = Vec3::new(1., 1., 1.);
+        particle.vel = Vec3::new_zeros();
+        update_emitter(object, &spec, &frame, 0.25, true, &mut seed);
+        let pos = object.particles[0].pos;
+        assert_eq!([pos.x, pos.y, pos.z], [2., 1., 1.]);
     }
 
     #[test]
