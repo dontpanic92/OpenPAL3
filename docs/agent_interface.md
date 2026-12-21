@@ -843,7 +843,9 @@ host's Escape shortcut remain silent. PAL3A's HockShop opcode is a no-op.
 DealIn (`经营`) toggles the inline operating settings at grades C, B, and A.
 Choosing one of the four HSL strategies closes the settings and keeps
 opcode 103 waiting. Each strategy keeps its own Buy stock and sold rows
-when switching away and back. A grade change still resets the host stock.
+when switching away and back. Raising the investment grade regenerates all
+four stock lists immediately; an investment that stays in the same grade
+leaves the lists and sold rows alone.
 Admitted toggle, strategy, and modifier actions each request `wa001` once.
 The host's modifier controls still cycle their values without closing the
 settings. Its Escape shortcut does not request the retail Exit cue.

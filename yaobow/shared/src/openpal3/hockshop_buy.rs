@@ -29,19 +29,21 @@ pub(crate) struct Offer {
 }
 
 #[derive(Default)]
-pub(crate) struct BuyStock([Option<Vec<u32>>; 4]);
+pub(crate) struct BuyStock(Option<(usize, [Vec<u32>; 4])>);
 
 impl BuyStock {
-    pub(crate) fn get_or_generate(
-        &mut self,
-        strategy: usize,
-        generate: impl FnOnce() -> Vec<u32>,
-    ) -> &[u32] {
-        self.0[strategy].get_or_insert_with(generate)
+    pub(crate) fn ensure_grade(&mut self, grade: usize, generate: impl FnMut(usize) -> Vec<u32>) {
+        if self.0.as_ref().is_none_or(|(stocked_grade, _)| *stocked_grade != grade) {
+            self.0 = Some((grade, std::array::from_fn(generate)));
+        }
+    }
+
+    pub(crate) fn get(&self, strategy: usize) -> Option<&[u32]> {
+        self.0.as_ref().map(|(_, lists)| lists[strategy].as_slice())
     }
 
     pub(crate) fn get_mut(&mut self, strategy: usize) -> Option<&mut Vec<u32>> {
-        self.0[strategy].as_mut()
+        self.0.as_mut().map(|(_, lists)| &mut lists[strategy])
     }
 }
 
@@ -165,8 +167,7 @@ mod tests {
         let mut state = PersistentState::new("pal3".to_owned());
         state.add_money(100);
         let mut stock = BuyStock::default();
-        stock.get_or_generate(0, || vec![1, 2]);
-        stock.get_or_generate(1, || vec![1, 3]);
+        stock.ensure_grade(2, |strategy| vec![1, strategy as u32 + 2]);
 
         let offer = Offer { id: 1, price: 20 };
         let mut draft = BuyDraft::new(vec![offer]);
@@ -177,8 +178,18 @@ mod tests {
             Transition::ReturnToShop
         );
 
-        assert_eq!(stock.get_or_generate(1, || panic!("rerolled strategy 1")), [1, 3]);
-        assert_eq!(stock.get_or_generate(0, || panic!("rerolled strategy 0")), [2]);
+        stock.ensure_grade(2, |_| panic!("same-grade investment should not reroll stock"));
+        assert_eq!(stock.get(1), Some([1, 3].as_slice()));
+        assert_eq!(stock.get(0), Some([2].as_slice()));
+
+        let mut regenerated = Vec::new();
+        stock.ensure_grade(4, |strategy| {
+            regenerated.push(strategy);
+            vec![1, strategy as u32 + 10]
+        });
+        assert_eq!(regenerated, [0, 1, 2, 3]);
+        assert_eq!(stock.get(0), Some([1, 10].as_slice()));
+        assert_eq!(stock.get(3), Some([1, 13].as_slice()));
     }
 
     #[test]

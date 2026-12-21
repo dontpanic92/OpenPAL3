@@ -262,24 +262,27 @@ mod tests {
     #[test]
     fn hockshop_buy_excludes_held_curio_records_only_when_generating_stock() {
         let levels = HockShopLevels::parse(
-            "HL_D\nBuy $1&\nPropNum $8&\nANY\nATTACK $0.5&\nANCIENT $0.5&\n&\n#",
+            "HL_D\nBuy $1&\nPropNum $8&\n\
+             JEWELLERY\nANCIENT $1&\n&\n\
+             ANY\nATTACK $0.5&\nANCIENT $0.5&\n&\n#",
         );
         let make = |id, category| ItemDefinition { id, category, price: 100, ..Default::default() };
         let items = [make(6002, 4), make(6003, 4), make(6004, 4), make(6005, 4), make(6414, 3)];
         let items = items.iter().collect::<Vec<_>>();
         let mut bag = InventoryState::default();
         let mut stock = crate::openpal3::hockshop_buy::BuyStock::default();
-        let generate = |bag: &InventoryState| {
+        let generate = |bag: &InventoryState, strategy| {
             let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-            levels.buy_items(1, 3, &items, bag, &mut rng)
+            levels.buy_items(1, strategy, &items, bag, &mut rng)
         };
-        assert!(stock.get_or_generate(3, || generate(&bag)).contains(&6002));
+        stock.ensure_grade(1, |strategy| generate(&bag, strategy));
 
         for (id, count) in [(6002, 1), (6003, 0), (6004, -2), (6414, 1)] {
             bag.add_stack(id, count);
         }
-        assert!(stock.get_or_generate(3, || panic!("existing stock should not be regenerated")).contains(&6002));
-        assert_eq!(generate(&bag), [6414, 6005]);
+        stock.ensure_grade(1, |_| panic!("existing stock should not be regenerated"));
+        assert!(stock.get(2).unwrap().contains(&6002));
+        assert_eq!(generate(&bag, 3), [6414, 6005]);
     }
 
     #[test]
