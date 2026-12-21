@@ -951,6 +951,10 @@ Page Up/Page Down or the mouse. Press Space or click Confirm Cast; Escape
 or right-click cancels without spending resources. Party heals affect all
 eligible allies and charge the caster once. The confirmation controls are
 OpenPAL3's; original Windows visuals, sound, and timing remain unverified.
+Ordinary party heals stay armed for another explicit confirmation while an
+eligible ally still needs healing and the caster can pay. A proficiency
+rank-up ends targeting even if another cast would be possible
+(PAL3 `0x489a3d..0x489b59`, PAL3A `0x48679e..0x4868b9`).
 
 Native PAL3 dispatches list
 activation (`0x3f0`) to `0x4901aa`, separate from browsing (`0x3ef`). Its
@@ -988,8 +992,14 @@ or clear poison. The resource loop ignores percentage modes, applies HP
 before MP, clamps each to its maximum, then charges Qi/MP and records
 one use. Bounded replay of both binaries verified the different
 single-target scaling, caps, HP/MP RNG draws, and untouched poison.
-Combined Actions and mixed status-effect profiles remain outside field
-casting.
+Status-only cleanses such as 净衣咒, 雨润, 灵血咒, and 百无禁忌
+request neither positive resource recovery nor any of the five poison
+counters read by the field check. They cannot be armed even if the
+party is injured or poisoned. PAL3's Combined Actions list is separate:
+its activation handler (`0x4905ba`, unlike the spell handlers at
+`0x4901e2..0x4905b5`) displays requirements and details rather than
+arming a cast. The recovery data on `2207`, `2218`, and `2221` does not
+make those actions field spells.
 
 洒金笺 (`4102` in PAL3, `4106` in PAL3A) uses prerequisite `10`, mode
 `0`. It restores up to `2 × caster level + 40` HP per active ally,

@@ -306,8 +306,8 @@ interface IPal3MenuState: IUnknown {
     int field_magic_targets(int caster, int id);
     // Recommended ally, -1 for party, or -2 when casting is unavailable.
     int field_magic_target(int caster, int id);
-    // Party spells use target -1. Invalid casts leave resources, proficiency and RNG unchanged.
-    bool cast_field_magic(int caster, int id, int target);
+    // Party uses target -1. Result: 0 rejected (no changes), 1 applied, 2 applied and still targeting.
+    int cast_field_magic(int caster, int id, int target);
     int handbook_count(int category);
     int handbook_id(int category, int index);
     &str handbook_name(int id);

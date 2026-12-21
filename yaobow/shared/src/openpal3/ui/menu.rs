@@ -517,10 +517,13 @@ impl Menu {
         let Some(target) = self.magic_target.take() else {
             return;
         };
-        self.feedback = if game.cast_field_magic(self.role, target.spell, target.role) {
-            "施放成功"
-        } else {
-            "此仙术当前无法施放"
+        self.feedback = match game.cast_field_magic(self.role, target.spell, target.role) {
+            2 => {
+                self.magic_target = Some(target);
+                "施放成功"
+            }
+            1 => "施放成功",
+            _ => "此仙术当前无法施放",
         }
         .into();
     }

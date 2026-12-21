@@ -1170,6 +1170,31 @@ fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
         let bytes = vfs.read_to_end(format!("/basedata/basedata/cbdata/{database}")).unwrap();
         let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
         let data = Rc::new(StatsData::load_for_game(&bytes, &combat, title).unwrap());
+        let status_cleanse = if title == crate::GameType::PAL3 { 4105 } else { 4202 };
+        for id in [307, 317, 327, status_cleanse] {
+            assert_eq!(PersistentState::field_magic_scope(data.magic(id).unwrap()), 0);
+        }
+        for spell in data.magics().filter(|spell| {
+            spell.kind <= 3
+                && matches!(spell.target_mode, 1 | 2)
+                && spell.usable_by.iter().any(|&usable| usable)
+                && PersistentState::field_magic_scope(spell) == 0
+        }) {
+            assert!(
+                spell.resource_amounts.iter().all(|&amount| amount <= 0)
+                    && spell.conditions[..5].iter().all(|&condition| condition == 0),
+                "unhandled player spell {} could pass original field eligibility",
+                spell.id
+            );
+        }
+        if title == crate::GameType::PAL3 {
+            for id in [2207, 2218, 2221] {
+                let action = data.magic(id).unwrap();
+                assert_eq!(action.kind, 4);
+                assert_eq!(PersistentState::field_magic_scope(action), 0);
+            }
+        }
+        assert_retail_party_heal_retargeting(data.clone());
         assert_retail_field_money_heal(data.clone(), money_heal, heal_qi);
         assert_retail_field_revives(data.clone());
         let mut state = PersistentState::new(title.app_name().into());
@@ -1248,6 +1273,88 @@ fn field_magic_shipped_heals_and_cures_charge_once_and_obey_target_rules() {
         assert!(state.cast_field_magic(caster, 0, cure, &data, no_draw));
         assert!(!state.has_field_poison());
         assert_eq!(state.field_magic_targets(caster, cure, &data), 0);
+    }
+}
+
+fn assert_retail_party_heal_retargeting(data: Rc<StatsData>) {
+    let spell = data.magic(324).unwrap();
+    let caster = spell.usable_by.iter().position(|&usable| usable).unwrap() as i32;
+    let target = 2;
+    let native = StatusHarness::new(Some(data.clone()), &[]);
+    native.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let canvas = Canvas::fitted(&native.ui, Some(&atlas)).unwrap();
+    let idle = Pointer { x: 0., y: 0., press: false, release: false, down: false };
+    let mut menu = Menu { tab: 3, role: caster, ..Default::default() };
+    let reset = |hp, casts, uses| {
+        let mut state = native.state.borrow_mut();
+        *state = PersistentState::new(data.game().app_name().into());
+        for role in 0..5 {
+            state.party_mut().set_in_team(role, true);
+        }
+        for _ in 0..10 {
+            assert!(state.advance_level(caster, &data));
+        }
+        state.stats_mut().fill_all_resources(&data);
+        state.stats_mut().set_resource(target, Resource::Hp, hp, &data);
+        state.stats_mut().set_resource(caster, Resource::Mp, casts * spell.mp_cost, &data);
+        assert_eq!(state.stats().character(caster).unwrap().current().mp, casts * spell.mp_cost);
+        assert!(state.magic_mut().learn(caster, spell.id, &data));
+        for _ in 0..uses {
+            state.magic_mut().record_spell_use(caster as usize, spell.id);
+        }
+    };
+    let confirm = |menu: &mut Menu| {
+        menu.keys.space = true;
+        assert!(menu.paint(&canvas, &native.game, idle));
+    };
+    let progress = || native.state.borrow().magic().progress(caster, spell.id).unwrap().clone();
+
+    reset(1, 3, 0);
+    menu.arm_magic(&native.game, spell.id as i32);
+    assert!(menu.magic_target.is_some(), "could not arm {}", data.game().app_name());
+    confirm(&mut menu);
+    assert_eq!(
+        menu.magic_target.as_ref().map(|target| target.role),
+        Some(-1),
+        "{}: HP {}/{}, MP {}, progress {:?}",
+        data.game().app_name(),
+        native.game.role_value(target, 3),
+        native.game.role_value(target, 6),
+        native.game.role_value(caster, 5),
+        progress()
+    );
+    assert_eq!(native.game.role_value(caster, 5), spell.mp_cost * 2);
+    assert_eq!(progress().uses, 1);
+    confirm(&mut menu);
+    assert_eq!(native.game.role_value(caster, 5), spell.mp_cost);
+    assert_eq!(progress().uses, 2);
+
+    reset(1, 3, 0);
+    menu.arm_magic(&native.game, spell.id as i32);
+    confirm(&mut menu);
+    assert!(menu.magic_target.is_some());
+    let before_cancel = serde_json::to_value(&*native.state.borrow()).unwrap();
+    menu.keys.cancel = true;
+    confirm(&mut menu);
+    assert!(menu.magic_target.is_none());
+    assert_eq!(serde_json::to_value(&*native.state.borrow()).unwrap(), before_cancel);
+
+    for (hp, casts, uses) in [
+        (1, 1, 0),
+        (native.game.role_value(target, 6) - 1, 2, 0),
+        (1, 2, spell.proficiency_uses[0].checked_sub(1).unwrap()),
+    ] {
+        reset(hp, casts, uses);
+        menu.arm_magic(&native.game, spell.id as i32);
+        assert!(menu.magic_target.is_some());
+        confirm(&mut menu);
+        assert!(menu.magic_target.is_none());
+        assert_eq!(progress().uses, uses + 1);
+        if uses != 0 {
+            assert_eq!(progress().level, 1);
+            assert_ne!(native.game.field_magic_targets(caster, spell.id as i32), 0);
+        }
     }
 }
 

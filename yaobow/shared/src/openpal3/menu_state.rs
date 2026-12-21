@@ -1110,13 +1110,28 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             .unwrap_or(-2)
     }
 
-    fn cast_field_magic(&self, caster: i32, id: i32, target: i32) -> bool {
-        let Some(data) = self.data.as_deref() else { return false };
-        data.magic(id as u32).is_some_and(|spell| {
-            self.state.borrow_mut().cast_field_magic(caster, target, spell, data, || {
-                GlobalState::draw_adventure_rng(&self.adventure_rng)
-            })
-        })
+    fn cast_field_magic(&self, caster: i32, id: i32, target: i32) -> i32 {
+        let Some(data) = self.data.as_deref() else { return 0 };
+        let Some(spell) = data.magic(id as u32) else { return 0 };
+        let mut state = self.state.borrow_mut();
+        let level_before = state.magic().progress(caster, spell.id).map(|p| p.level);
+        if !state.cast_field_magic(caster, target, spell, data, || {
+            GlobalState::draw_adventure_rng(&self.adventure_rng)
+        }) {
+            return 0;
+        }
+        // Ordinary party recovery rechecks eligibility after settlement unless a rank-up
+        // has dismissed targeting (PAL3 0x489a39..0x489b59, PAL3A 0x48679e..0x4868b9).
+        if target == -1
+            && spell.prerequisite == -1
+            && spell.resource_amounts[0] > 0
+            && state.magic().progress(caster, spell.id).map(|p| p.level) == level_before
+            && state.field_magic_targets(caster, spell, data) != 0
+        {
+            2
+        } else {
+            1
+        }
     }
 
     fn handbook_count(&self, category: i32) -> i32 {
