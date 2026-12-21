@@ -53,8 +53,10 @@ impl HockShopLevels {
         let Some(level) = self.0.get(level) else { return 0; };
         if level.display_max <= 0 { return 0; }
         let min = level.display_min.max(0);
-        let max = level.display_max.max(min);
-        rng.gen_range(min..=max) as usize
+        let max = level.display_max;
+        if max <= min { return min as usize; }
+        // Retail Buy samples DisMinNum + rand() % (DisMaxNum - DisMinNum).
+        rng.gen_range(min..max) as usize
     }
 
     pub fn buy_items(&self, level: usize, strategy: usize, items: &[&ItemDefinition], rng: &mut impl Rng) -> Vec<u32> {
@@ -229,6 +231,24 @@ mod tests {
     }
 
     #[test]
+    fn hockshop_buy_display_excludes_the_configured_maximum() {
+        use rand::{SeedableRng, rngs::StdRng};
+        use std::collections::BTreeSet;
+
+        let levels = HockShopLevels::parse(
+            "HL_D\nDisMinNum $2&\nDisMaxNum $4&\n#\n\
+             HL_A\nDisMinNum $6&\nDisMaxNum $10&\n#",
+        );
+        let mut rng = StdRng::seed_from_u64(0);
+        for (grade, expected) in [(1, 2..4), (4, 6..10)] {
+            let sampled = (0..256)
+                .map(|_| levels.display_count(grade, &mut rng))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(sampled, expected.collect());
+        }
+    }
+
+    #[test]
     fn native_hockshop_payout_consumes_gut_once_and_keeps_principal() {
         let levels = HockShopLevels::parse("HL_D\nBaseDividend $0.2&\nDIVIDEND_CATHOLICON\nlo_PeriodPlus $0.1&\nmi_PeriodPlus $0.05&\nlo_UnHockPlus $0.1&\n*\n#");
         let mut state = PersistentState::new("test".to_owned());
@@ -256,9 +276,10 @@ mod tests {
         assert_eq!(levels.0[1].flags, 0x57);
         assert_eq!(levels.0[2].flags, 0x5f);
         assert_eq!(levels.0[4].flags, 0x6f);
+        assert_eq!((levels.0[1].display_min, levels.0[1].display_max), (2, 4));
         assert_eq!(levels.0[4].buy_discount, 0.7);
         assert_eq!(levels.0[4].prop_num, 40);
-        assert_eq!(levels.0[4].display_max, 10);
+        assert_eq!((levels.0[4].display_min, levels.0[4].display_max), (6, 10));
         assert_eq!(levels.0[4].item_weights[0][0], 0.92);
         assert_eq!(levels.0[4].dividend[0][8], -0.25);
         assert_eq!(levels.display_count(1, &mut rand::rngs::mock::StepRng::new(0, 1)), 2);

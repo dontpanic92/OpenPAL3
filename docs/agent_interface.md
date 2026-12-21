@@ -818,7 +818,9 @@ shortcut discards the draft and returns without settlement. Both returns
 keep opcode 103 waiting; neither invokes its continuation. The host rejects
 stale inventory or out-of-range totals before making any change.
 Buy unlocks at D and above, samples stock using HSL level/strategy weights,
-and opens its own screen. Players can stage one unit per offer. Yes on a
+and opens its own screen. The displayed count includes `DisMinNum` but
+excludes `DisMaxNum`: with enough eligible stock, grade D offers 2–3 rows
+and grade A offers 6–9. Players can stage one unit per offer. Yes on a
 nonempty affordable cart deducts the sum of the discounted row prices,
 adds the items through the standard 99-unit stack merge, and returns to the
 operating shop. A nonempty Yes records the attempted rows before checking
