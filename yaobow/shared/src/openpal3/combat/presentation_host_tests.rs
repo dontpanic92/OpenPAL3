@@ -9230,6 +9230,22 @@ fn shipped_combined_spell_509_presents_against_center_enemy() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_spell_509_presents_with_three_attack_buffs() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        509,
+        0,
+        [101, 102, 103, 104, 0],
+        "z08",
+        1020,
+        12.,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_spell_510_presents_with_knocked_out_partners() {
     verify_shipped_combined_presentation(
@@ -9300,7 +9316,8 @@ fn verify_shipped_combined_presentation(
     let pal3a_505 = pal3a && move_id == 505;
     let pal3a_506 = pal3a && move_id == 506;
     let pal3a_507 = pal3a && move_id == 507;
-    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=507);
+    let pal3a_509 = pal3a && move_id == 509;
+    let check_pal3a_settlement = pal3a && matches!(move_id, 501..=507 | 509);
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9357,7 +9374,11 @@ fn verify_shipped_combined_presentation(
     } else if move_id == 507 {
         assert_eq!((rule.action, rule.target_mode), (309, 2));
     }
-    if move_id == 509 {
+    if pal3a_509 {
+        assert_eq!((rule.action, rule.target_mode), (333, 3));
+        assert_eq!(rule.formations, [6, 0, 0, 0]);
+        assert_eq!(rule.weapons, [0; 4]);
+    } else if move_id == 509 {
         assert_eq!((rule.action, rule.target_mode), (325, 2));
     }
     if move_id == 510 {
@@ -9404,11 +9425,12 @@ fn verify_shipped_combined_presentation(
         if let Some(index) = rule.roles.iter().position(|&id| role == id) {
             actor.formation = match rule.formations[index] {
                 0 if move_id == 510 => index as i32 + 1,
+                0 if pal3a_509 => [1, 3, 5][index - 1],
                 7 if move_id == 507 => index as i32 + 1,
                 8 if move_id == 509 => [1, 2, 5][index - 1],
                 formation => formation.into(),
             };
-            actor.weapon_subtype = if pal3a_507 && rule.weapons[index] == 0 {
+            actor.weapon_subtype = if (pal3a_507 || pal3a_509) && rule.weapons[index] == 0 {
                 1
             } else {
                 rule.weapons[index]
@@ -9487,6 +9509,7 @@ fn verify_shipped_combined_presentation(
         504 if !pal3a => &[(1, 0), (2, 2)],
         506 if !pal3a => &[(0, 6), (2, 6)],
         507 if pal3a_507 => &[(0, 6), (3, 6)],
+        509 if pal3a_509 => &[(1, 0), (2, 0), (3, 0)],
         509 => &[(4, 0), (3, 2), (1, 4)],
         _ => &[],
     };
@@ -9647,9 +9670,14 @@ fn verify_shipped_combined_presentation(
         );
     }
 
-    let spell_combo = pal3a_503 || (!pal3a && matches!(move_id, 507 | 509 | 510));
-    let selected_enemy = if pal3a_503 || move_id == 509 { 10 } else { 5 };
+    let spell_combo = pal3a_503 || pal3a_509 || (!pal3a && matches!(move_id, 507 | 509 | 510));
+    let selected_enemy = if pal3a_503 || (!pal3a && move_id == 509) {
+        10
+    } else {
+        5
+    };
     let relocates_enemy = single_enemy && selected_enemy != 10;
+    let enemy_group = || SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)));
     match data.magic(rule.action) {
         None => {
             assert_eq!(rule.action, 0);
@@ -9661,9 +9689,7 @@ fn verify_shipped_combined_presentation(
                     party.get(slot).is_some_and(|&role| role != 0)
                 })),
                 (502..=506, 3) => SpellTargets::Single(selected_enemy),
-                (501 | 504 | 505 | 507, 4) => {
-                    SpellTargets::Group(std::array::from_fn(|slot| matches!(slot, 5 | 10)))
-                }
+                (501 | 504 | 505 | 507, 4) => enemy_group(),
                 (_, mode) => panic!("unexpected skill target mode {mode} for {move_id}"),
             };
             host.queue_player_skill_command(source, rule.action, targets)
@@ -9675,19 +9701,18 @@ fn verify_shipped_combined_presentation(
                 });
         }
         Some(def) if spell_combo => {
-            let spell_target = if move_id == 510 {
+            let targets = if pal3a_509 {
+                assert_eq!(def.target_mode, 4);
+                enemy_group()
+            } else if move_id == 510 {
                 assert_eq!(def.target_mode, 1);
-                source
+                SpellTargets::Single(source)
             } else {
                 assert_eq!(def.target_mode, 3);
-                selected_enemy
+                SpellTargets::Single(selected_enemy)
             };
-            host.queue_player_spell_command(
-                source,
-                rule.action,
-                SpellTargets::Single(spell_target),
-            )
-            .unwrap();
+            host.queue_player_spell_command(source, rule.action, targets)
+                .unwrap();
         }
         Some(_) => {
             host.queued[source] = Some(
@@ -9757,6 +9782,8 @@ fn verify_shipped_combined_presentation(
                     }
                     if pal3a_507 {
                         assert_eq!(impact.plan.participants, [2, 0, 3], "{path}");
+                    } else if pal3a_509 {
+                        assert_eq!(impact.plan.participants, [0, 1, 2, 3], "{path}");
                     } else if check_pal3a_settlement {
                         let partner = match move_id {
                             502 | 505 => 1,
