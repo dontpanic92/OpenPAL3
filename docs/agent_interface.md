@@ -825,8 +825,11 @@ supplies and equipment, as well as retail's fixed equipment and curio
 exclusions. When a strategy's stock is generated, any curio already
 recorded in the party bag is excluded, even if its stack count is zero.
 This does not remove a curio from stock that was already generated.
-If a category runs short of eligible items, its unfilled slots do not
-become offers from another category.
+Each stock slot checks supplies, equipment, then curios, stopping at the
+first successful chance. A complete miss retries the slot; a chance that
+truncates to zero or less does not draw from the RNG. If a category runs
+short of eligible items, its unfilled slots do not become offers from
+another category. The host does not reproduce the retail global RNG state.
 Players can stage one unit per offer. Yes on a
 nonempty affordable cart deducts the sum of the discounted row prices,
 adds the items through the standard 99-unit stack merge, and returns to the

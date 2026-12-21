@@ -27,6 +27,31 @@ impl Default for HockShopLevel {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HockShopLevels(pub [HockShopLevel; 5]);
 
+fn buy_category_quotas(weights: [f32; 3], count: i32, mut roll: impl FnMut() -> u32) -> [usize; 3] {
+    // Retail truncates the authored percent, then rounds the scaled cutoff.
+    // Use fixed host rounding rather than depending on the active x87 mode.
+    let cutoffs = weights.map(|weight| {
+        let percent = (f64::from(weight) * 100.).trunc();
+        (percent as f32 * 10.24).round_ties_even() as u32
+    });
+    let mut quotas = [0; 3];
+    if cutoffs == [0; 3] {
+        if count > 0 {
+            log::warn!("HockShop cannot allocate {count} stock slots with no positive category chances");
+        }
+        return quotas;
+    }
+
+    let mut remaining = count;
+    while remaining > 0 {
+        if let Some(category) = cutoffs.iter().position(|&cutoff| cutoff > 0 && roll() < cutoff) {
+            quotas[category] += 1;
+            remaining -= 1;
+        }
+    }
+    quotas
+}
+
 impl HockShopLevels {
     pub fn investment_grade(total: i32) -> usize {
         if total >= crate::openpal3::states::persistent_state::HOCKSHOP_MAX { return 4; }
@@ -81,17 +106,7 @@ impl HockShopLevels {
             };
             pools[category].push(item.id);
         }
-        let mut quotas = [0; 3];
-        for _ in 0..level.prop_num {
-            let draw = rng.r#gen::<f32>();
-            let mut category = 0;
-            let mut cumulative = 0.;
-            for (index, weight) in weights.iter().enumerate() {
-                cumulative += weight;
-                if draw < cumulative { category = index; break; }
-            }
-            quotas[category] += 1;
-        }
+        let quotas = buy_category_quotas(*weights, level.prop_num, || rng.r#gen::<u32>() & 0x3ff);
         let mut selected = Vec::new();
         for (mut eligible, quota) in pools.into_iter().zip(quotas) {
             for _ in 0..quota {
@@ -250,12 +265,43 @@ mod tests {
         let items = [make(5001, 1), make(6201, 2), make(6202, 2), make(6203, 3)];
         let items = items.iter().collect::<Vec<_>>();
         let bag = InventoryState::default();
-        // The four draws are 0, 0.25, 0.5, 0.75: three supply slots and one equipment slot.
-        let mut rng = rand::rngs::mock::StepRng::new(0, 1 << 30);
+        // Supply takes 0, 257, 514, then misses on 771; equipment takes 4.
+        let mut rng = rand::rngs::mock::StepRng::new(0, 257);
         assert_eq!(levels.buy_items(1, 3, &items, &bag, &mut rng), [5001, 6201]);
 
-        let mut rng = rand::rngs::mock::StepRng::new(0, 1 << 30);
+        let mut rng = rand::rngs::mock::StepRng::new(0, 257);
         assert_eq!(levels.buy_items(1, 3, &items[1..], &bag, &mut rng), [6201]);
+    }
+
+    #[test]
+    fn hockshop_buy_chances_short_circuit_in_category_order() {
+        let mut rolls = [511, 512, 255, 512, 256, 122].into_iter();
+        assert_eq!(
+            buy_category_quotas([0.5, 0.25, 0.125], 3, || rolls.next().unwrap()),
+            [1, 1, 1]
+        );
+        assert_eq!(rolls.next(), None);
+    }
+
+    #[test]
+    fn hockshop_buy_chances_retry_a_full_miss_without_allocating_a_slot() {
+        let mut rolls = [512, 256, 123, 511].into_iter();
+        assert_eq!(
+            buy_category_quotas([0.5, 0.25, 0.125], 1, || rolls.next().unwrap()),
+            [1, 0, 0]
+        );
+        assert_eq!(rolls.next(), None);
+    }
+
+    #[test]
+    fn hockshop_buy_chances_skip_nonpositive_whole_percentages() {
+        let mut rolls = [1023].into_iter();
+        assert_eq!(
+            buy_category_quotas([0., 0.001, 1.], 1, || rolls.next().unwrap()),
+            [0, 0, 1]
+        );
+        assert_eq!(rolls.next(), None);
+        assert_eq!(buy_category_quotas([0., 0.001, -1.], 1, || unreachable!()), [0; 3]);
     }
 
     #[test]
