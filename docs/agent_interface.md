@@ -767,27 +767,39 @@ its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
 GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
 dialogue and HarshTalkbuy after harsh refusal, and can return from sale to the
 shop. HockShop investment uses shipped
-`Invest_Frame.tga` / `DragBar_bk.tga` at native rectangles; remaining Deal
-graphics and other exact HockShop child artwork are not evidenced in the
-shipped archive (the `Buy` directory is empty). Its shipped
+`Invest_Frame.tga` / `DragBar_bk.tga` at native rectangles. Other exact
+HockShop child artwork has not been verified. Its shipped
 `Control/rawbtn0/1/2.tga` and `unrawbtn.tga` now render normal/hover/pressed/
 disabled parent controls at native `[173,111]` with 86×24 and 26-pixel stride.
-The direct PAL3
-Deal `FlagT/M/B.tga` paths are absent from the shipped basedata CPK; the host
-retains the verified flag rectangle and list fallback.
-Deal now also exposes configured Equip/Prop rows and purchases at base price
-or a native 50–90% discount when invoked through the purchase helper.
-The host Deal and HockShop lists expose native half-price selling from
-inventory (native shared sale UI `0x4767d0`); bargain selection uses native
-0x460a00's separate LCG and accept/refuse/harsh tiers.
-PAL3 `SwitchRS` mode 3 now shows the native smelting flag and word artwork
-at their original rectangles; Escape closes this visual entry. Native recipe
+Ordinary Deal shops in both titles use shipped atlas art for shop headers,
+list frames, grids, and quantity controls. The full merchant stock and
+eligible sale inventory are scrollable using the wheel, scrollbar, or
+keyboard. Select an item to see its description and preview; use the quantity
+controls and confirm to buy at list price or sell at half price. Single-item
+bargaining retains the 50–90% price offers and the separate RNG and
+accept/refuse/harsh tiers. The sell screen uses six tabs in PAL3 and five in
+PAL3A, in their original order with title-specific art and captions. Changing
+tabs resets the selection, quantity and scroll position. The property-buy
+screen does not show the sell tabs. Selecting equipment
+on the buy side shows the active party and each eligible member's attack,
+speed, defense, and luck changes versus the gear they have equipped. This
+preview does not equip the item. Accessories are compared against each slot
+independently, with an empty slot counting as zero. The original equipment
+shops offer Equip/Don't Equip while items are still staged in the cart.
+Choosing Equip opens eligible role and slot targets; canceling the cart
+restores the original equipment. Yaobow's buy confirmation settles a single
+item or stack directly and leaves it in the bag, so it does not show a
+post-purchase equip prompt. On PAL3 equipment stock, a separate offer panel
+uses the original 50–90% buttons and applies the discount to the selected
+stack's total, rounding once. The retail multi-item cart and dialogue sequence
+are not reproduced. PAL3 property offers and PAL3A offers still use the
+existing single-item controls. The separate HockShop interface is unchanged.
+PAL3 `SwitchRS` mode 3 resolves the smelting flag and word artwork from the
+UI atlas first and draws them at their original rectangles. Missing artwork
+doesn't block the recipe controls; Escape closes this screen. Native recipe
 category 12 and item fields `0x308`/`0x30c` now enumerate owned input pairs;
 confirming consumes one of each and grants the output after 5 seconds.
-PAL3 `SwitchRS` mode 2 requests the native Deal flag at
-`[360,136,428,168]`; the direct asset is absent from the shipped basedata CPK,
-so the host Deal list remains the fallback. Escape closes this visual entry.
-PAL3A uses the same host Deal list when its direct flag asset is unavailable.
+Escape or the Exit control closes the ordinary Deal screen in both titles.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three
 initial fly positions. Opcode 105 waits for screen exit; Escape is a host exit

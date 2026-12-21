@@ -9,6 +9,7 @@ use radiance_scripting::comdef::services::{IInputService, ISprite, ISpriteServic
 
 use super::{
     canvas::{Canvas, Pointer},
+    deal::{DealAction, DealView, DealWindow},
     loading::LoadingScreen,
     kill_flyer::KillFlyer,
     menu::{Menu, description_lines, resource_fraction},
@@ -19,6 +20,11 @@ use super::{
 use crate::openpal3::comdef::{
     IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
 };
+
+pub(super) const SMELTING_ART: [&str; 2] = [
+    "ui/assistant/deal/FlagT.tga",
+    "ui/GameMainUI/Communal/Smelt_word.tga",
+];
 
 pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
     let Some(c) = Canvas::fitted(ui, None) else { return; };
@@ -46,8 +52,8 @@ pub struct Pal3StatusRenderer {
     kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
     kill_flyer_state: RefCell<KillFlyer>,
     kill_flyer_started: Cell<bool>,
-    smelting: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
-    deal: RefCell<Option<ComRc<ISprite>>>,
+    smelting: RefCell<Option<[Option<ComRc<ISprite>>; 2]>>,
+    deal: RefCell<DealWindow>,
     hockshop: RefCell<Option<ComRc<ISprite>>>,
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
     hockshop_invest: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>)>>,
@@ -110,7 +116,7 @@ impl Pal3StatusRenderer {
             kill_flyer_state: RefCell::new(KillFlyer::default()),
             kill_flyer_started: Cell::new(false),
             smelting: RefCell::new(None),
-            deal: RefCell::new(None),
+            deal: RefCell::default(),
             hockshop: RefCell::new(None),
             hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
             hockshop_invest: RefCell::new(None),
@@ -122,6 +128,38 @@ impl Pal3StatusRenderer {
             menu_needs_refresh: Cell::new(false),
             input,
         })
+    }
+
+    pub(crate) fn reset_deal(&self) {
+        self.deal.borrow_mut().reset();
+    }
+
+    pub(crate) fn prepare_deal(&self, pal3a: bool) {
+        self.deal.borrow_mut().prepare(&self.atlas, &self.sprites, pal3a);
+    }
+
+    pub(crate) fn prepare_smelting(&self) {
+        self.smelting.borrow_mut().get_or_insert_with(|| {
+            SMELTING_ART.map(|name| {
+                self.atlas.sprite(name).or_else(|| {
+                    self.sprites.load_sprite(&format!("/basedata/basedata/{name}"))
+                })
+            })
+        });
+    }
+
+    pub(crate) fn render_deal(
+        &self,
+        ui: &ComRc<IUiHost>,
+        game: &IPal3MenuState,
+        view: DealView<'_>,
+    ) -> Option<DealAction> {
+        self.deal.borrow_mut().paint(
+            ui,
+            game,
+            view,
+            self.input.as_ref().map(BrowserKeys::read).unwrap_or_default(),
+        )
     }
 
     fn minimap(&self, style: MinimapStyle) -> &RefCell<MinimapHud> {
@@ -261,65 +299,14 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         -1
     }
 
-    fn render_deal(&self, ui: ComRc<IUiHost>, items: &str) -> i32 {
-        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
-        let mut cache = self.deal.borrow_mut();
-        if cache.is_none() {
-            *cache = self.sprites.load_sprite("/basedata/basedata/UI/Assistant/Deal/FlagT.tga");
-        }
-        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        if let Some(flag) = cache.as_ref() { c.sprite(Some(flag), [360., 136., 428., 168.]); }
-        let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
-        let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        for (index, item) in items.lines().take(8).enumerate() {
-            let top = 190. + index as f64 * 28.;
-            let over = (100. .. 700.).contains(&x) && (top .. top + 26.).contains(&y);
-            c.fill([100., top, 700., top + 26.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-            c.text(110., top + 3., 18., [1., 1., 1., 1.], item);
-            if over && ui.mouse_clicked(0) { return index as i32; }
-        }
-        for (index, label) in ["50%", "60%", "70%", "80%", "90%"].iter().enumerate() {
-            let left = 100. + index as f64 * 110.;
-            let over = (left .. left + 90.).contains(&x) && (430. .. 456.).contains(&y);
-            c.fill([left, 430., left + 90., 456.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-            c.text(left + 15., 433., 18., [1., 1., 1., 1.], label);
-            if over && ui.mouse_clicked(0) { return 100 + index as i32; }
-        }
-        let over = (100. .. 190.).contains(&x) && (470. .. 496.).contains(&y);
-        c.fill([100., 470., 190., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-        c.text(115., 473., 18., [1., 1., 1., 1.], "Buy");
-        if over && ui.mouse_clicked(0) { return 200; }
-        let over = (200. .. 290.).contains(&x) && (470. .. 496.).contains(&y);
-        c.fill([200., 470., 290., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-        c.text(215., 473., 18., [1., 1., 1., 1.], "Sell");
-        if over && ui.mouse_clicked(0) { return 201; }
-        let over = (300. .. 420.).contains(&x) && (470. .. 496.).contains(&y);
-        c.fill([300., 470., 420., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-        c.text(315., 473., 18., [1., 1., 1., 1.], "Inventory");
-        if over && ui.mouse_clicked(0) { return 202; }
-        let over = (430. .. 520.).contains(&x) && (470. .. 496.).contains(&y);
-        c.fill([430., 470., 520., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-        c.text(445., 473., 18., [1., 1., 1., 1.], "Shop");
-        if over && ui.mouse_clicked(0) { return 203; }
-        let over = (530. .. 620.).contains(&x) && (470. .. 496.).contains(&y);
-        c.fill([530., 470., 620., 496.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-        c.text(545., 473., 18., [1., 1., 1., 1.], "Cancel");
-        if over && ui.mouse_clicked(0) { return 204; }
-        -1
-    }
-
     fn render_smelting(&self, ui: ComRc<IUiHost>, recipes: &str) -> i32 {
         let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
-        let mut cache = self.smelting.borrow_mut();
-        if cache.is_none() {
-            let flag = self.sprites.load_sprite("/basedata/basedata/UI/Assistant/Deal/FlagT.tga");
-            let word = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/Communal/Smelt_word.tga");
-            if let (Some(flag), Some(word)) = (flag, word) { *cache = Some((flag, word)); }
-        }
-        let Some((flag, word)) = cache.as_ref() else { return -1 };
         c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        c.sprite(Some(flag), [360., 136., 428., 168.]);
-        c.sprite(Some(word), [265., 150., 281., 182.]);
+        let art = self.smelting.borrow();
+        if let Some([flag, word]) = art.as_ref() {
+            c.sprite(flag.as_ref(), [360., 136., 428., 168.]);
+            c.sprite(word.as_ref(), [265., 150., 281., 182.]);
+        }
         let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         for (index, recipe) in recipes.lines().take(8).enumerate() {

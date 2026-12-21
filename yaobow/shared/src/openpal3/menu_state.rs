@@ -311,6 +311,7 @@ impl Pal3MenuState {
     pub(crate) fn render_preview(
         &self,
         open: bool,
+        deal: bool,
         engine: &mut dyn radiance::rendering::RenderingEngine,
     ) {
         if open != self.menu_was_open.replace(open) || !open {
@@ -330,7 +331,7 @@ impl Pal3MenuState {
             if let Some(visuals) = self.sword_visuals.borrow().as_ref() {
                 preview.set_sword_texture(visuals.image(), visuals.revision());
             }
-            preview.render(open, engine);
+            preview.render(open || deal, engine);
         }
     }
 

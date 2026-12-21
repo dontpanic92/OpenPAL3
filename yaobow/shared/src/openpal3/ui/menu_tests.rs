@@ -62,10 +62,11 @@ fn shipped_pal3_kill_flyer_entry_artwork_exists() {
 fn smelting_native_flag_and_word_use_original_rectangles() {
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
+    native.renderer.inner::<Pal3StatusRenderer>().prepare_smelting();
     native.renderer.render_smelting(native.ui.clone(), "recipe");
     for (name, rect) in [
-        ("/basedata/basedata/UI/Assistant/Deal/FlagT.tga", [360., 136., 428., 168.]),
-        ("/basedata/basedata/UI/GameMainUI/Communal/Smelt_word.tga", [265., 150., 281., 182.]),
+        ("ui/assistant/deal/FlagT.tga", [360., 136., 428., 168.]),
+        ("ui/GameMainUI/Communal/Smelt_word.tga", [265., 150., 281., 182.]),
     ] {
         assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
             UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
@@ -79,27 +80,365 @@ fn smelting_native_flag_and_word_use_original_rectangles() {
 }
 
 #[test]
-fn deal_native_flag_uses_original_rectangle() {
-    let native = StatusHarness::new(None, &[]);
-    native.recorder.set_display_size(800, 600);
-    native.renderer.render_deal(native.ui.clone(), "");
-    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
-        UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
-        if *texture_com_id == sprite_id("/basedata/basedata/UI/Assistant/Deal/FlagT.tga")
-        && [*x0, *y0, *x1, *y1] == [360., 136., 428., 168.])));
-    native.recorder.mouse_pos.replace((200., 225.));
-    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 1);
-    native.recorder.mouse_pos.replace((150., 440.));
-    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 100);
-    native.recorder.mouse_pos.replace((230., 480.));
-    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 201);
-    native.recorder.mouse_pos.replace((350., 480.));
-    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 202);
-    native.recorder.mouse_pos.replace((470., 480.));
-    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 203);
-    native.recorder.mouse_pos.replace((570., 480.));
-    assert_eq!(native.renderer.render_deal(native.ui.clone(), "first\nsecond"), 204);
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn smelting_shipped_art_resolves_from_the_atlas_or_loose_files() {
+    use crate::openpal3::{
+        loaders::tli::TliDict,
+        ui_atlas::{AtlasManifest, Pal3UiAtlas},
+    };
+    use common::store_ext::StoreExt2;
+    let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+    let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
+    let atlas = TliDict::parse(&bytes);
+    let [flag, word] = super::super::status::SMELTING_ART;
+    assert!(atlas.get(flag).is_some(), "{flag}");
+    assert!(atlas.get(word).is_some() || vfs.read_to_end(format!("/basedata/basedata/{word}")).is_ok(), "{word}");
+}
+
+#[test]
+fn deal_lists_use_native_rows_and_reach_the_last_buy_and_sell_items() {
+    use super::super::deal::{DealAction, DealRow, DealView, DealWindow};
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let items = (0..35).map(|i| ItemDefinition {
+        id: 7000 + i,
+        name: format!("Item {i}"),
+        ..Default::default()
+    }).collect::<Vec<_>>();
+    let rows = items.iter().map(|item| DealRow { item, price: 10, owned: 2, limit: 2, equipment_stock: false }).collect::<Vec<_>>();
+    for (game, x, y, buy_rows, sale_rows) in [
+        (crate::GameType::PAL3, 476., 81., 13, 12),
+        (crate::GameType::PAL3A, 466., 63., 14, 14),
+    ] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        native.recorder.set_display_size(800, 600);
+        for selling in [false, true] {
+            let mut window = DealWindow::default();
+            window.prepare(&atlas, &sprites, game == crate::GameType::PAL3A);
+            let count = if selling { sale_rows } else { buy_rows };
+            let mut paint = |keys, selected, quantity, px, py, press, down, wheel| {
+                native.recorder.mouse_pos.replace((px, py));
+                native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+                native.recorder.set_mouse_down(down);
+                native.recorder.set_mouse_wheel(wheel);
+                native.recorder.calls.borrow_mut().clear();
+                window.paint(&native.ui, &native.game, DealView {
+                    rows: &rows, party: &[], selected, quantity, selling, category: Default::default(), can_bargain: !selling, offer_floor: None, merchant: "Merchant", money: 100,
+                }, keys)
+            };
+            assert_eq!(paint(BrowserKeys::default(), Some(7000), 1, 0., 0., false, false, 0.), None);
+            assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id("ui/assistant/communal/ListBoxSelPic.tga")
+                && [*x0, *y0, *x1, *y1] == [x, y, if game == crate::GameType::PAL3A { 759. } else { 732. }, y + 23.])));
+            let last_y = y + (count - 1) as f32 * 23. + 10.;
+            // A scroll between pressing and releasing cannot select the replacement item.
+            assert_eq!(paint(BrowserKeys::default(), None, 1, x + 24., last_y, true, true, 0.), None);
+            assert_eq!(paint(BrowserKeys::default(), None, 1, x + 24., last_y, false, false, -100.), None);
+            assert_eq!(paint(BrowserKeys::default(), None, 1, x + 24., last_y, true, true, 0.), None);
+            assert_eq!(paint(BrowserKeys::default(), None, 1, x + 24., last_y, false, false, 0.), Some(DealAction::Select(7034)));
+            let mut click = |quantity, x, y| {
+                assert_eq!(paint(BrowserKeys::default(), Some(7034), quantity, x, y, true, true, 0.), None);
+                paint(BrowserKeys::default(), Some(7034), quantity, x, y, false, false, 0.)
+            };
+            assert_eq!(click(1, x + 85., 448.), Some(DealAction::Quantity(7034, 2)));
+            assert_eq!(click(2, x + 85., 448.), None);
+            assert_eq!(click(2, 380., 580.), Some(DealAction::Trade(7034, 2)));
+            assert_eq!(click(2, 560., 580.), Some(DealAction::CancelSelection));
+            assert_eq!(
+                paint(BrowserKeys { confirm: true, ..Default::default() }, Some(7034), 2, 0., 0., false, false, 0.),
+                Some(DealAction::Trade(7034, 2)),
+            );
+            assert_eq!(
+                paint(BrowserKeys { up: true, ..Default::default() }, Some(7034), 1, 0., 0., false, false, 0.),
+                Some(DealAction::Select(7033)),
+            );
+        }
+    }
+}
+
+#[test]
+fn deal_sale_tabs_use_title_specific_art_and_do_not_appear_while_buying() {
+    use super::super::deal::{DealAction, DealView, DealWindow, SaleCategory};
+
+    for (game, second, second_art, pos, last_pos, last_rect, caption, caption_rect) in [
+        (crate::GameType::PAL3, SaleCategory::Treasure, "Treasure",
+            (540., 55.), (750., 55.), [737., 30., 779., 80.],
+            "Treasure_word", [403., 159., 419., 191.]),
+        (crate::GameType::PAL3A, SaleCategory::Attack, "Attack",
+            (550., 24.), (750., 24.), [735., -2., 777., 48.],
+            "wz_gj", [430., 150., 448., 189.]),
+    ] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        native.recorder.set_display_size(800, 600);
+        let mut window = DealWindow::default();
+        window.prepare(&atlas, &sprites, game == crate::GameType::PAL3A);
+        let mut paint = |selling, category, keys, (x, y), down| {
+            native.recorder.mouse_pos.replace((x, y));
+            native.recorder.mouse_clicked_buttons.borrow_mut()[0] = down;
+            native.recorder.set_mouse_down(down);
+            native.recorder.calls.borrow_mut().clear();
+            window.paint(
+                &native.ui, &native.game,
+                DealView { rows: &[], party: &[], selected: None, quantity: 1, selling, category,
+                    can_bargain: false, offer_floor: None, merchant: "Merchant", money: 0 },
+                keys,
+            )
+        };
+        let art = |name| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id(name)));
+        let keys = BrowserKeys::default();
+        paint(false, SaleCategory::Recovery, keys, pos, false);
+        assert!(!art("ui/GameMainUI/Prop/Resume2.tga"));
+        assert!(!art("ui/GameMainUI/Communal/Info.tga"));
+        paint(true, SaleCategory::Recovery, keys, pos, false);
+        assert!(art("ui/GameMainUI/Prop/Resume2.tga"));
+        assert!(art("ui/GameMainUI/Communal/Info.tga"));
+        assert_eq!(art("ui/GameMainUI/Prop/Ancient0.tga"), game == crate::GameType::PAL3);
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/Equip/Cloth0.tga")
+            && [*x0, *y0, *x1, *y1] == last_rect)));
+        assert_eq!(paint(true, SaleCategory::Recovery, keys, pos, true), None);
+        assert_eq!(paint(true, SaleCategory::Recovery, keys, pos, false), Some(DealAction::SaleTab(second)));
+        paint(true, second, keys, (0., 0.), false);
+        assert!(art(&format!("ui/GameMainUI/Prop/{second_art}2.tga")));
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+            if *texture_com_id == sprite_id(&format!("ui/GameMainUI/Communal/{caption}.tga"))
+            && [*x0, *y0, *x1, *y1] == caption_rect)));
+        assert_eq!(paint(true, second, keys, last_pos, true), None);
+        assert_eq!(paint(true, second, keys, last_pos, false), Some(DealAction::SaleTab(SaleCategory::Equipment)));
+        assert_eq!(
+            paint(true, SaleCategory::Equipment, BrowserKeys { right: true, ..keys }, (0., 0.), false),
+            (game == crate::GameType::PAL3A).then_some(DealAction::SaleTab(SaleCategory::Recovery)),
+        );
+    }
+}
+
+#[test]
+fn deal_sale_categories_offer_equipment_but_exclude_native_protected_items() {
+    use super::super::deal::SaleCategory;
+    use fileformats::pal3::gdb::ItemDefinition;
+    let item = |id, category| ItemDefinition { id, category, ..Default::default() };
+    for pal3a in [false, true] {
+        assert!(SaleCategory::Equipment.contains(&item(80001, 11), pal3a));
+        assert!(!SaleCategory::Recovery.contains(&item(80001, 11), pal3a));
+        assert!(!SaleCategory::Equipment.contains(&item(8149, 7), pal3a));
+        assert!(!SaleCategory::Attack.contains(&item(6119, 2), pal3a));
+        assert!(SaleCategory::Material.contains(&item(6510, 12), pal3a));
+        assert_eq!(SaleCategory::Antique.contains(&item(6600, 4), pal3a), !pal3a);
+    }
+}
+
+#[test]
+fn deal_equipment_preview_compares_worn_gear_for_eligible_party_members() {
+    use super::super::deal::{DealEquipmentRole, DealRow, DealView, DealWindow};
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let weapon = |id, attack, defense| {
+        let mut item = ItemDefinition {
+            id, category: 11, usable_by: [true, false, false, true, false],
+            ..Default::default()
+        };
+        item.amounts[3] = attack;
+        item.amounts[4] = defense;
+        item
+    };
+    let worn = weapon(80001, 7, 9);
+    let stock = weapon(80002, 10, 5);
+    let accessory = |id, attack, defense| ItemDefinition {
+        category: 10,
+        ..weapon(id, attack, defense)
+    };
+    let first_accessory = accessory(80003, 1, -2);
+    let second_accessory = accessory(80004, 18, 5);
+    let stock_accessory = accessory(80005, 12, -2);
+    let medicine = ItemDefinition { id: 1, category: 1, ..Default::default() };
+    let rows = [&stock, &medicine, &stock_accessory].map(|item| DealRow { item, owned: 0, price: 10, limit: 1, equipment_stock: false });
+    let party = [
+        DealEquipmentRole { role: 0, worn: [None, None, None, Some(&first_accessory), Some(&second_accessory), Some(&worn)] },
+        DealEquipmentRole { role: 1, worn: [None; 6] },
+        DealEquipmentRole { role: 3, worn: [None; 6] },
+    ];
+    for (game, head, first, third) in [
+        (crate::GameType::PAL3, "ui/GameMainUI/Communal/AttFrameHead",
+            [68., 32., 133., 118.], [68., 332., 133., 418.]),
+        (crate::GameType::PAL3A, "ui/Assistant/Communal/RoleHead",
+            [57., 9., 145., 137.], [57., 301., 145., 429.]),
+    ] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        native.recorder.set_display_size(800, 600);
+        let mut window = DealWindow::default();
+        window.prepare(&atlas, &sprites, game == crate::GameType::PAL3A);
+        let mut paint = |selected, selling, keys| {
+            native.recorder.calls.borrow_mut().clear();
+            window.paint(
+                &native.ui, &native.game,
+                DealView { rows: &rows, party: &party, selected, quantity: 1, selling,
+                    category: Default::default(), can_bargain: false, offer_floor: None, merchant: "Merchant", money: 100 },
+                keys,
+            )
+        };
+        let art = |name: &str| native.recorder.calls.borrow().iter().filter(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == sprite_id(name))).count();
+        let keys = BrowserKeys::default();
+        paint(Some(stock.id), false, keys);
+        assert_eq!(art("ui/Assistant/Equip/W_up.tga"), 2);
+        assert_eq!(art("ui/Assistant/Equip/F_down.tga"), 1);
+        assert_eq!(art("ui/Assistant/Equip/F_up.tga"), 1);
+        for (role, rect) in [(0, first), (3, third)] {
+            assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(&format!("{head}{role}.tga"))
+                && [*x0, *y0, *x1, *y1] == rect)));
+        }
+        for value in ["+3", "-4", "+10", "+5"] {
+            assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::TextAt { s, .. } if s == value)));
+        }
+        assert_eq!(
+            paint(Some(stock.id), false, BrowserKeys { down: true, ..keys }),
+            Some(super::super::deal::DealAction::Select(medicine.id)),
+        );
+        assert_eq!(art(&format!("{head}0.tga")), 0);
+        paint(Some(stock.id), true, keys);
+        assert_eq!(art(&format!("{head}0.tga")), 0);
+        paint(Some(stock_accessory.id), false, keys);
+        for (value, left, top) in [
+            ("+11", true, first[1] + 16.),
+            ("-6", false, first[1] + 16.),
+            ("-7", false, first[1] + 46.),
+            ("-2", true, third[1] + 46.),
+            ("-2", false, third[1] + 46.),
+        ] {
+            assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+                UiCall::TextAt { x, y, s, .. }
+                if s == value && *y == top && (*x < first[0]) == left)), "{head}: {value}");
+        }
+        assert_eq!(art("ui/Assistant/Equip/F_down.tga"), 3);
+        assert_eq!(art("ui/Assistant/Equip/W_up.tga"), 3);
+        assert_eq!(art("ui/Assistant/Equip/W_down.tga"), 1);
+    }
+}
+
+#[test]
+fn deal_pal3_equipment_offers_use_a_separate_affordable_tier_panel() {
+    use super::super::deal::{DealAction, DealRow, DealView, DealWindow};
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let item = ItemDefinition { id: 80001, name: "Equipment".into(), category: 11, ..Default::default() };
+    let rows = [DealRow { item: &item, owned: 0, price: 51, limit: 3, equipment_stock: true }];
+    for (game, pal3a) in [(crate::GameType::PAL3, false), (crate::GameType::PAL3A, true)] {
+        let native = StatusHarness::new(Some(Rc::new(menu_data().with_game_for_test(game))), &[]);
+        let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
+        let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+        native.recorder.set_display_size(800, 600);
+        let mut window = DealWindow::default();
+        window.prepare(&atlas, &sprites, pal3a);
+        let mut paint = |offer_floor, (x, y), down| {
+            native.recorder.mouse_pos.replace((x, y));
+            native.recorder.mouse_clicked_buttons.borrow_mut()[0] = down;
+            native.recorder.set_mouse_down(down);
+            native.recorder.calls.borrow_mut().clear();
+            window.paint(
+                &native.ui, &native.game,
+                DealView { rows: &rows, party: &[], selected: Some(item.id), quantity: if pal3a { 1 } else { 3 },
+                    selling: false, category: Default::default(), can_bargain: true,
+                    offer_floor, merchant: "Merchant", money: 100 },
+                BrowserKeys::default(),
+            )
+        };
+        let art = |name: &str, rect| native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect));
+        let pos = (495., 488.);
+        assert_eq!(paint(None, pos, true), None);
+        assert_eq!(paint(None, pos, false), (!pal3a).then_some(DealAction::OpenOffer(item.id, 3)));
+        assert!(!art("ui/Assistant/Equip/bDK50.tga", [492., 439., 576., 489.]));
+        if pal3a {
+            assert_eq!(paint(None, (480., 513.), true), None);
+            assert_eq!(paint(None, (480., 513.), false), Some(DealAction::Bargain(item.id, 0)));
+            continue;
+        }
+        paint(Some(1), (0., 0.), false);
+        assert!(art("ui/Assistant/Equip/UnDK5.tga", [492., 439., 576., 489.]));
+        assert!(art("ui/Assistant/Equip/bDK60.tga", [576., 439., 660., 489.]));
+        assert!(art("ui/Assistant/Equip/UnDK7.tga", [660., 439., 744., 489.]));
+        assert!(art("ui/Assistant/Equip/UnDK8.tga", [492., 491., 576., 541.]));
+        assert!(art("ui/Assistant/Equip/UnDK9.tga", [576., 491., 660., 541.]));
+        for (x, expected) in [(520., None), (600., Some(DealAction::Bargain(item.id, 1)))] {
+            assert_eq!(paint(Some(1), (x, 455.), true), None);
+            assert_eq!(paint(Some(1), (x, 455.), false), expected);
+        }
+        assert_eq!(paint(Some(1), (550., 580.), true), None);
+        assert_eq!(paint(Some(1), (550., 580.), false), Some(DealAction::CloseOffer));
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
+fn deal_shipped_art_is_available_in_both_titles() {
+    use crate::openpal3::{loaders::{pos, tli::TliDict}, ui_atlas::{AtlasManifest, Pal3UiAtlas}};
+    use common::store_ext::StoreExt2;
+    for (variable, kind, frame, grid) in [
+        ("PAL3_ASSET_PATH", AtlasManifest::Tli, "Equip", "Buy_Grid"),
+        ("PAL3A_ASSET_PATH", AtlasManifest::Plug, "Communal", "Sale_Grid"),
+    ] {
+        let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
+        let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(kind)).unwrap();
+        let manifest = match kind {
+            AtlasManifest::Tli => TliDict::parse(&bytes),
+            AtlasManifest::Plug => pos::parse(&bytes),
+        };
+        for path in [
+            "ui/assistant/deal/FlagT.tga".to_owned(),
+            "ui/assistant/communal/BuyFlag.tga".to_owned(),
+            "ui/assistant/communal/SaleFlag.tga".to_owned(),
+            "ui/assistant/communal/Add0.tga".to_owned(),
+            "ui/GameMainUI/Prop/Resume2.tga".to_owned(),
+            "ui/GameMainUI/Prop/Attack0.tga".to_owned(),
+            "ui/GameMainUI/Prop/Treasure0.tga".to_owned(),
+            "ui/GameMainUI/Prop/Smelt0.tga".to_owned(),
+            "ui/GameMainUI/Equip/Cloth0.tga".to_owned(),
+            format!("ui/assistant/communal/{grid}.tga"),
+            format!("ui/GameMainUI/{frame}/ListFrame.tga"),
+        ] {
+            assert!(manifest.get(&path).is_some(), "{variable}: {path}");
+        }
+        let head = if kind == AtlasManifest::Tli {
+            "ui/GameMainUI/Communal/AttFrameHead0.tga"
+        } else {
+            "ui/Assistant/Communal/RoleHead0.tga"
+        };
+        let (weapon, accessory) = if kind == AtlasManifest::Tli {
+            ("ui/GameMainUI/Communal/wq_word.tga", "ui/GameMainUI/Communal/Adorn_word.tga")
+        } else {
+            ("ui/GameMainUI/Communal/wz_wq.tga", "ui/GameMainUI/Communal/wz_pd.tga")
+        };
+        for path in [head, "ui/Assistant/Equip/W_up.tga", "ui/Assistant/Equip/F_down.tga", weapon, accessory] {
+            assert!(manifest.get(path).is_some() || vfs.read_to_end(format!("/basedata/basedata/{path}")).is_ok(),
+                "{variable}: {path}");
+        }
+        let bytes = vfs.read_to_end("/basedata/basedata/ui/assistant/communal/ListBoxSelPic.tga").unwrap();
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga).unwrap();
+        if kind == AtlasManifest::Tli {
+            for tier in 5..=9 {
+                for suffix in 0..3 {
+                    let path = format!("ui/Assistant/Equip/bDK{tier}{suffix}.tga");
+                    assert!(manifest.get(&path).is_some(), "{path}");
+                }
+                let path = format!("ui/Assistant/Equip/UnDK{tier}.tga");
+                assert!(manifest.get(&path).is_some(), "{path}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -30,12 +30,15 @@ impl SceCommand for SceCommandAssistantEntry {
             self.requested = true;
             if let Some(path) = &self.path {
                 match super::deal::DealConfig::load(state.asset_mgr().vfs(), path) {
-                    Ok(config) => state.set_deal_config(config),
-                    Err(error) => log::warn!("Cannot load PAL3 Deal {path}: {error:#}"),
+                    Ok(config) => state.set_deal_entry(config),
+                    Err(error) => {
+                        log::warn!("Cannot load PAL3 Deal {path}: {error:#}");
+                        return true;
+                    }
                 }
-                state.set_deal_entry(path.clone());
+            } else {
+                state.set_assistant_entry(self.mode, self.operand);
             }
-            else { state.set_assistant_entry(self.mode, self.operand); }
             return false;
         }
         !state.assistant_active(self.mode)

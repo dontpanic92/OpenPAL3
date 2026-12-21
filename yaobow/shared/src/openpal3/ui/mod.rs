@@ -1,5 +1,6 @@
 mod canvas;
 mod cover;
+pub(crate) mod deal;
 mod gallery;
 mod loading;
 mod kill_flyer;

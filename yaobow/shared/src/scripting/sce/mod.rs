@@ -1,7 +1,7 @@
 use std::{
     any::Any,
     cell::{Ref, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -24,6 +24,10 @@ use crate::openpal3::{
     directors::SceneManagerExtensions,
     loaders::sce_loader::SceFile,
     states::global_state::{FopState, GlobalState},
+    ui::{
+        Pal3StatusRenderer,
+        deal::{DealAction, DealEquipmentRole, DealRow, DealView, SaleCategory},
+    },
 };
 
 use self::vm::{SceExecutionContext, SceExecutionOptions};
@@ -259,12 +263,14 @@ pub struct SceState {
     hockshop_exhibit: bool,
     hockshop_display: Vec<u32>,
     assistant_operand: Option<(i32, i32)>,
-    deal_path: Option<String>,
     deal_config: Option<commands::DealConfig>,
     deal_rng: commands::DealRng,
     deal_refusals: i32,
     deal_harsh: bool,
     deal_selected: Option<i32>,
+    deal_quantity: i32,
+    deal_offer_floor: Option<i32>,
+    deal_category: SaleCategory,
     deal_sale: bool,
 }
 
@@ -412,12 +418,14 @@ impl SceState {
             hockshop_exhibit: false,
             hockshop_display: vec![],
             assistant_operand: None,
-            deal_path: None,
             deal_config: None,
             deal_rng: commands::DealRng::default(),
             deal_refusals: 0,
             deal_harsh: false,
             deal_selected: None,
+            deal_quantity: 1,
+            deal_offer_floor: None,
+            deal_category: SaleCategory::default(),
             deal_sale: false,
         }
     }
@@ -460,6 +468,10 @@ impl SceState {
         advance_smelting(&mut self.smelting_pending, dt, state.inventory_mut());
     }
     pub(crate) fn set_deal(&mut self, active: bool) {
+        if active != self.deal {
+            self.deal_offer_floor = None;
+            self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
+        }
         if active && !self.deal {
             if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("begintalk")).map(str::to_owned) {
                 self.show_mechanism_notice(text);
@@ -469,7 +481,13 @@ impl SceState {
                 self.show_mechanism_notice(text);
             }
         }
-        if !active { self.deal_sale = false; self.deal_selected = None; self.deal_harsh = false; }
+        if !active {
+            self.deal_config = None;
+            self.deal_sale = false;
+            self.deal_selected = None;
+            self.deal_quantity = 1;
+            self.deal_harsh = false;
+        }
         self.deal = active;
     }
     pub(crate) fn deal(&self) -> bool { self.deal }
@@ -672,7 +690,7 @@ impl SceState {
             if stack.count <= 0 || !matches!(item.category, 1..=6 | 12) { return None; }
             if item.category == 3 && matches!(stack.id, 6408..=6413 | 6427) { return None; }
             Some(stack.id)
-        }).take(8).collect()
+        }).collect()
     }
     pub(crate) fn select_hockshop_sale(&mut self, index: i32) {
         self.hockshop_sale_selected = self.sale_items().get(usize::try_from(index).ok().unwrap_or(usize::MAX)).copied();
@@ -680,7 +698,7 @@ impl SceState {
     pub(crate) fn sell_hockshop_item(&mut self) -> Option<i32> {
         let item = self.hockshop_sale_selected?;
         let data = self.asset_mgr.stats_data();
-        commands::DealConfig::sell(&mut self.global_state.persistent_state_mut(), &data, i32::try_from(item).ok()?)
+        commands::DealConfig::sell(&mut self.global_state.persistent_state_mut(), &data, i32::try_from(item).ok()?, 1)
     }
 
     pub(crate) fn set_assistant_entry(&mut self, mode: i32, operand: i32) {
@@ -692,37 +710,47 @@ impl SceState {
             _ => {}
         }
     }
-    pub(crate) fn set_deal_entry(&mut self, path: String) {
-        self.deal_path = Some(path);
+    pub(crate) fn set_deal_entry(&mut self, config: commands::DealConfig) {
+        self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
+        self.deal_config = Some(config);
         self.deal_refusals = 0;
         self.deal_harsh = false;
         self.deal_selected = None;
+        self.deal_quantity = 1;
+        self.deal_offer_floor = None;
         self.deal_sale = false;
         self.set_deal(true);
     }
     pub(crate) fn enter_deal_sale(&mut self) {
         if !self.deal_sale {
+            self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
             if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("entrysale")).map(str::to_owned) {
                 self.show_mechanism_notice(text);
             }
         }
-        self.deal_sale = true; self.deal_selected = None;
+        self.deal_sale = true;
+        self.deal_category = SaleCategory::default();
+        self.deal_selected = None;
+        self.deal_quantity = 1;
     }
     pub(crate) fn enter_deal_buy(&mut self) {
         if self.deal_sale {
+            self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
             if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("entrybuy")).map(str::to_owned) {
                 self.show_mechanism_notice(text);
             }
         }
-        self.deal_sale = false; self.deal_selected = None;
+        self.deal_sale = false;
+        self.deal_selected = None;
+        self.deal_quantity = 1;
     }
     pub(crate) fn cancel_deal(&mut self) {
         if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("normalcnsltalk")).map(str::to_owned) {
             self.show_mechanism_notice(text);
         }
         self.deal_selected = None;
+        self.deal_quantity = 1;
     }
-    pub(crate) fn set_deal_config(&mut self, config: commands::DealConfig) { self.deal_config = Some(config); }
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
         match mode { 2 => self.deal, 3 => self.smelting, 7 => self.hockshop, _ => false }
     }
@@ -747,41 +775,155 @@ impl SceState {
         let sale = if self.hockshop_buy { 2 } else if self.hockshop_dealin { 3 } else if self.hockshop_melon { 4 } else if self.hockshop_exhibit { 5 } else { i32::from(self.hockshop_sale) };
         self.ui.with_ui_host(|ui| self.status_renderer.render_hockshop(ui.clone(), i32::from(flags), i32::from(self.hockshop_invest), sale, &items, state.hockshop_investment(), self.hockshop_invest_selected, state.money())).unwrap_or(-1)
     }
-    pub(crate) fn render_deal(&self) -> Option<(i32, i32)> {
+    fn render_deal(&self) -> Option<DealAction> {
+        let config = self.deal_config.as_ref();
+        let pal3a = self.menu_state.is_pal3a();
         let data = self.asset_mgr.stats_data();
-        let items = if self.deal_sale { self.sale_items().iter().filter_map(|&id| i32::try_from(id).ok()).collect() } else {
-            self.deal_config.as_ref().map(|config| config.equip.iter().chain(&config.prop)
-                .copied().filter(|&id| data.item(id as u32).is_some()).take(8).collect::<Vec<_>>()).unwrap_or_default()
+        let state = self.global_state.persistent_state();
+        let ids: Vec<_> = if self.deal_sale {
+            state.inventory().stacks().iter().filter_map(|stack| {
+                let item = data.item(stack.id)?;
+                (stack.count > 0 && self.deal_category.contains(item, pal3a)).then_some(stack.id)
+            }).collect()
+        } else {
+            config.into_iter().flat_map(|config| config.equip.iter().chain(&config.prop))
+                .filter_map(|&id| u32::try_from(id).ok()).collect()
         };
-        let lines = items.iter().filter_map(|&id| data.item(id as u32).map(|item| format!("{}  {}", item.name, if self.deal_sale { item.price / 2 } else { item.price }))).collect::<Vec<_>>().join("\n");
-        let index = self.ui.with_ui_host(|ui| self.status_renderer.render_deal(ui.clone(), &lines)).unwrap_or(-1);
-        if (100..105).contains(&index) || (200..=204).contains(&index) { return Some((index, 0)); }
-        items.get(usize::try_from(index).ok()?).copied().map(|item| (0, item))
+        let mut rows = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::with_capacity(ids.len());
+        for id in ids {
+            let Some(item) = data.item(id).filter(|item| item.price >= 0 && seen.insert(id)) else {
+                continue;
+            };
+            let owned = state.inventory().quantity(id);
+            let equipment_stock = !self.deal_sale && config.is_some_and(|config| config.equip.contains(&(id as i32)));
+            let buy_limit = commands::DealConfig::buy_limit(state.money(), item.price, owned);
+            rows.push(DealRow {
+                item,
+                owned,
+                equipment_stock,
+                price: if self.deal_sale { item.price / 2 } else { item.price },
+                limit: if self.deal_sale {
+                    commands::DealConfig::sell_limit(state.money(), item.price / 2, owned)
+                } else if !pal3a && equipment_stock && config.is_some_and(|config| config.dk != 0) {
+                    buy_limit.max(commands::DealConfig::equipment_offer_limit(state.money(), item.price, owned))
+                } else {
+                    buy_limit
+                },
+            });
+        }
+        let party: Vec<_> = if self.deal_sale {
+            Vec::new()
+        } else {
+            state
+                .party()
+                .members()
+                .filter_map(|role| {
+                    let character = state.stats().character(role)?;
+                    Some(DealEquipmentRole {
+                        role: role as usize,
+                        worn: character.equipment().map(|id| id.and_then(|id| data.item(id))),
+                    })
+                })
+                .collect()
+        };
+        let view = DealView {
+            rows: &rows,
+            party: &party,
+            selected: self.deal_selected.and_then(|id| u32::try_from(id).ok()),
+            quantity: self.deal_quantity,
+            selling: self.deal_sale,
+            category: self.deal_category,
+            can_bargain: config.is_some_and(|config| config.dk != 0),
+            offer_floor: self.deal_offer_floor,
+            merchant: config.map_or("", |config| config.merchant_name.as_str()),
+            money: state.money(),
+        };
+        let renderer = self.status_renderer.inner::<Pal3StatusRenderer>();
+        renderer.prepare_deal(pal3a);
+        self.ui
+            .with_ui_host(|ui| renderer.render_deal(ui, &self.menu_state, view))
+            .flatten()
     }
-    pub(crate) fn select_deal_item(&mut self, item: i32) { self.deal_selected = Some(item); }
-    pub(crate) fn buy_selected_deal_item(&mut self, discount: i32) -> Option<i32> {
+
+    pub(crate) fn update_deal(&mut self, escape: bool) {
+        if escape {
+            if self.deal_offer_floor.take().is_none() {
+                self.set_deal(false);
+            }
+            return;
+        }
+        match self.render_deal() {
+            Some(DealAction::Select(id)) => self.select_deal_item(id as i32),
+            Some(DealAction::Quantity(id, quantity)) => {
+                self.select_deal_item(id as i32);
+                self.deal_quantity = quantity;
+            }
+            Some(DealAction::Trade(id, quantity)) => {
+                self.select_deal_item(id as i32);
+                if self.deal_sale {
+                    if self.sell_selected_deal_item(quantity).is_some() {
+                        self.deal_quantity = 1;
+                        if self.global_state.persistent_state().inventory().quantity(id) == 0 {
+                            self.deal_selected = None;
+                        }
+                    }
+                } else if self.buy_selected_deal_item(-1, quantity).is_some() {
+                    self.deal_quantity = 1;
+                }
+            }
+            Some(DealAction::Bargain(id, discount)) => {
+                self.select_deal_item(id as i32);
+                self.bargain_deal(discount);
+            }
+            Some(DealAction::OpenOffer(id, count)) => {
+                self.select_deal_item(id as i32);
+                self.deal_quantity = count;
+                self.deal_offer_floor = Some(0);
+            }
+            Some(DealAction::CloseOffer) => {
+                self.deal_offer_floor = None;
+            }
+            Some(DealAction::SaleTab(category)) if self.deal_sale && category != self.deal_category => {
+                self.deal_category = category;
+                self.deal_selected = None;
+                self.deal_quantity = 1;
+                self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
+            }
+            Some(DealAction::SaleTab(_)) => {}
+            Some(DealAction::SwitchSide) if self.deal_sale => self.enter_deal_buy(),
+            Some(DealAction::SwitchSide) => self.enter_deal_sale(),
+            Some(DealAction::CancelSelection) => self.cancel_deal(),
+            Some(DealAction::Leave) => self.set_deal(false),
+            None => {}
+        }
+    }
+    fn select_deal_item(&mut self, item: i32) {
+        if self.deal_selected != Some(item) { self.deal_quantity = 1; }
+        self.deal_selected = Some(item);
+    }
+
+    fn buy_selected_deal_item(&mut self, discount: i32, quantity: i32) -> Option<i32> {
         let item = self.deal_selected?;
-        self.buy_deal_item(item, discount)
-    }
-    pub(crate) fn sell_selected_deal_item(&mut self) -> Option<i32> {
-        let item = self.deal_selected?;
-        let data = self.asset_mgr.stats_data();
-        commands::DealConfig::sell(&mut self.global_state.persistent_state_mut(), &data, item)
-    }
-    pub(crate) fn buy_deal_item(&mut self, item: i32, discount: i32) -> Option<i32> {
         let config = self.deal_config.as_ref()?;
         let data = self.asset_mgr.stats_data();
         let notice = |key: &str| config.fields.get(key).cloned();
         let success = notice("normalacpttalk");
         let failure = notice("noenoughmoney");
         let harsh = self.deal_harsh.then(|| notice("harshtalkbuy")).flatten();
-        let price = config.buy(&mut self.global_state.persistent_state_mut(), &data, item, discount);
+        let price = config.buy(&mut self.global_state.persistent_state_mut(), &data, item, discount, quantity);
         if let Some(text) = harsh.or_else(|| if price.is_some() { success } else { failure }) { self.show_mechanism_notice(text); }
         if price.is_some() { self.deal_harsh = false; }
         price
     }
 
-    pub(crate) fn bargain_deal(&mut self, discount: i32) -> Option<commands::BargainOutcome> {
+    fn sell_selected_deal_item(&mut self, quantity: i32) -> Option<i32> {
+        let item = self.deal_selected?;
+        let data = self.asset_mgr.stats_data();
+        commands::DealConfig::sell(&mut self.global_state.persistent_state_mut(), &data, item, quantity)
+    }
+
+    fn bargain_deal(&mut self, discount: i32) -> Option<commands::BargainOutcome> {
         let config = self.deal_config.as_ref()?.clone();
         let outcome = config.bargain(discount, self.deal_refusals, &mut self.deal_rng,
             &mut || i32::from(self.global_state.next_chest_rng()))?;
@@ -796,8 +938,35 @@ impl SceState {
             commands::BargainOutcome::Forced => Some(harsh.force_accept_to[variant].clone()),
             commands::BargainOutcome::Harsh => Some(harsh.harsh_talk[variant].clone()),
         });
-        if let Some(text) = text.filter(|text| !text.is_empty()) { self.show_mechanism_notice(text); }
-        if outcome == commands::BargainOutcome::Accepted { self.buy_selected_deal_item(discount); }
+        if let Some(floor) = self.deal_offer_floor {
+            self.deal_offer_floor = match outcome {
+                commands::BargainOutcome::Refused => Some(floor.max(discount)),
+                _ => None,
+            };
+            let settle = match outcome {
+                commands::BargainOutcome::Accepted => Some(discount),
+                commands::BargainOutcome::Forced => Some(-1),
+                _ => None,
+            };
+            if let Some(discount) = settle {
+                let id = u32::try_from(self.deal_selected?).ok()?;
+                let data = self.asset_mgr.stats_data();
+                let price = config.buy_equipment_offer(
+                    &mut self.global_state.persistent_state_mut(), &data, id, discount, self.deal_quantity,
+                );
+                if price.is_some() {
+                    self.deal_quantity = 1;
+                    self.deal_harsh = false;
+                } else {
+                    self.show_mechanism_notice(config.dialogue("noenoughmoney").unwrap_or("无法完成交易。").to_owned());
+                    return Some(outcome);
+                }
+            }
+            if let Some(text) = text.filter(|text| !text.is_empty()) { self.show_mechanism_notice(text); }
+        } else {
+            if let Some(text) = text.filter(|text| !text.is_empty()) { self.show_mechanism_notice(text); }
+            if outcome == commands::BargainOutcome::Accepted { self.buy_selected_deal_item(discount, 1); }
+        }
         Some(outcome)
     }
     pub(crate) fn render_smelting(&self) -> Option<(i32, (u32, u32))> {
@@ -806,6 +975,7 @@ impl SceState {
         let lines = recipes.iter().map(|&(ingredient, input)| format!("{} + {}",
             data.item(ingredient).map(|item| item.name.as_str()).unwrap_or(""),
             data.item(input).map(|item| item.name.as_str()).unwrap_or(""))).collect::<Vec<_>>().join("\n");
+        self.status_renderer.inner::<Pal3StatusRenderer>().prepare_smelting();
         let index = self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone(), &lines)).unwrap_or(-1);
         if index == 100 { return Some((index, (0, 0))); }
         recipes.get(usize::try_from(index).ok()?).copied().map(|recipe| (0, recipe))
@@ -1680,7 +1850,7 @@ impl SceState {
     pub fn render_menu_preview(&self, engine: &mut dyn radiance::rendering::RenderingEngine) {
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
-            .render_preview(self.status_renderer.is_menu_open(), engine);
+            .render_preview(self.status_renderer.is_menu_open(), self.deal, engine);
     }
 
     pub(crate) fn capture_save_thumbnail(

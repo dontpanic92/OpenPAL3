@@ -1845,7 +1845,7 @@ pub(super) fn description_lines(text: &str) -> Vec<String> {
     wrap_description(text, 26)
 }
 
-fn wrap_description(text: &str, maximum: usize) -> Vec<String> {
+pub(super) fn wrap_description(text: &str, maximum: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     let mut width = 0;

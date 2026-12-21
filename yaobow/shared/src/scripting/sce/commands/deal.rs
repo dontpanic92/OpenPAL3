@@ -73,23 +73,73 @@ impl DealConfig {
         Some((i64::from(price) * i64::from(discount + 5) / 10) as i32)
     }
 
-    pub fn buy(&self, state: &mut PersistentState, data: &StatsData, item: i32, discount: i32) -> Option<i32> {
+    pub fn buy_limit(money: i32, unit_price: i32, owned: i32) -> i32 {
+        let room = 99 - owned.clamp(0, 99);
+        if unit_price == 0 { room } else { room.min(money / unit_price) }
+    }
+
+    pub fn sell_limit(money: i32, unit_price: i32, owned: i32) -> i32 {
+        let stock = owned.min(99);
+        if unit_price == 0 { stock } else { stock.min((i32::MAX - money.max(0)) / unit_price) }
+    }
+
+    pub fn buy(&self, state: &mut PersistentState, data: &StatsData, item: i32, discount: i32, count: i32) -> Option<i32> {
         if !self.equip.contains(&item) && !self.prop.contains(&item) { return None; }
         let id = u32::try_from(item).ok()?;
-        let price = Self::discounted_price(data.item(id)?.price, discount)?;
-        if state.money() < price { return None; }
+        let unit = Self::discounted_price(data.item(id)?.price, discount)?;
+        if !(1..=Self::buy_limit(state.money(), unit, state.inventory().quantity(id))).contains(&count) {
+            return None;
+        }
+        let price = unit.checked_mul(count)?;
         state.add_money(-price);
-        state.inventory_mut().add_stack(id, 1);
+        state.inventory_mut().add_stack(id, count);
         Some(price)
     }
 
-    pub fn sell(state: &mut PersistentState, data: &StatsData, item: i32) -> Option<i32> {
+    pub fn equipment_offer_limit(money: i32, unit_price: i32, owned: i32) -> i32 {
+        if unit_price <= 0 || money <= 0 {
+            return 0;
+        }
+        let affordable_total = (i64::from(money) * 2 + 1).min(i64::from(i32::MAX));
+        (99 - owned.clamp(0, 99)).min((affordable_total / i64::from(unit_price)) as i32)
+    }
+
+    pub fn buy_equipment_offer(
+        &self,
+        state: &mut PersistentState,
+        data: &StatsData,
+        id: u32,
+        discount: i32,
+        count: i32,
+    ) -> Option<i32> {
+        if self.dk == 0 || !self.equip.contains(&i32::try_from(id).ok()?)
+            || !(1..=99 - state.inventory().quantity(id).clamp(0, 99)).contains(&count)
+        {
+            return None;
+        }
+        // The equipment cart discounts the whole total, then truncates once.
+        let total = data.item(id)?.price.checked_mul(count)?;
+        let price = Self::discounted_price(total, discount)?;
+        if !(1..=state.money()).contains(&price) {
+            return None;
+        }
+        state.add_money(-price);
+        state.inventory_mut().add_stack(id, count);
+        Some(price)
+    }
+
+    pub fn sell(state: &mut PersistentState, data: &StatsData, item: i32, count: i32) -> Option<i32> {
         let id = u32::try_from(item).ok()?;
-        if state.inventory().quantity(id) <= 0 { return None; }
-        let price = data.item(id)?.price;
-        if price < 0 { return None; }
-        let price = price / 2;
-        state.inventory_mut().remove_one(id);
+        let base = data.item(id)?.price;
+        if base < 0 { return None; }
+        let unit = base / 2;
+        if !(1..=Self::sell_limit(state.money(), unit, state.inventory().quantity(id))).contains(&count) {
+            return None;
+        }
+        let price = unit * count;
+        for _ in 0..count {
+            state.inventory_mut().remove_one(id);
+        }
         state.add_money(price);
         Some(price)
     }
@@ -239,13 +289,13 @@ mod tests {
         ]);
         let mut state = PersistentState::new("deal-test".into());
         let config = DealConfig { prop: vec![42], ..Default::default() };
-        assert_eq!(config.buy(&mut state, &data, 43, -1), None);
-        assert_eq!(config.buy(&mut state, &data, 42, -1), None);
+        assert_eq!(config.buy(&mut state, &data, 43, -1, 1), None);
+        assert_eq!(config.buy(&mut state, &data, 42, -1, 1), None);
         state.add_money(100);
-        assert_eq!(config.buy(&mut state, &data, 42, 0), Some(50));
+        assert_eq!(config.buy(&mut state, &data, 42, 0, 1), Some(50));
         assert_eq!(state.money(), 50);
         assert_eq!(state.inventory().quantity(42), 1);
-        assert_eq!(DealConfig::sell(&mut state, &data, 42), Some(50));
+        assert_eq!(DealConfig::sell(&mut state, &data, 42, 1), Some(50));
         assert_eq!(state.money(), 100);
         assert_eq!(state.inventory().quantity(42), 0);
     }
@@ -262,6 +312,45 @@ mod tests {
         config.harsh[0].accept_quantum = 0.01;
         config.harsh[0].refuse_quantum = 1.;
         assert_eq!(config.bargain(0, 1, &mut DealRng::default(), &mut || 0), Some(BargainOutcome::Forced));
+    }
+
+    #[test]
+    fn deal_equipment_offer_discounts_the_stack_total_and_does_not_overdraw() {
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+            fileformats::pal3::gdb::ItemDefinition { id: 42, price: 101, ..Default::default() },
+        ]);
+        let mut state = PersistentState::new("deal-offer-test".into());
+        state.add_money(101);
+        let config = DealConfig { dk: 1, equip: vec![42], ..Default::default() };
+        assert_eq!(DealConfig::equipment_offer_limit(state.money(), 101, 0), 2);
+        assert_eq!(config.buy_equipment_offer(&mut state, &data, 42, -1, 2), None);
+        assert_eq!(config.buy_equipment_offer(&mut state, &data, 42, 0, 3), None);
+        assert_eq!(state.money(), 101);
+        assert_eq!(state.inventory().quantity(42), 0);
+        assert_eq!(config.buy_equipment_offer(&mut state, &data, 42, 0, 2), Some(101));
+        assert_eq!(state.money(), 0);
+        assert_eq!(state.inventory().quantity(42), 2);
+    }
+
+    #[test]
+    fn deal_bulk_trades_reject_invalid_totals_without_mutating_either_balance() {
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[
+            fileformats::pal3::gdb::ItemDefinition { id: 42, price: 101, ..Default::default() }
+        ]);
+        let mut state = PersistentState::new("deal-bulk-test".into());
+        state.add_money(250);
+        state.inventory_mut().add_stack(42, 97);
+        let config = DealConfig { prop: vec![42], ..Default::default() };
+        assert_eq!(config.buy(&mut state, &data, 42, 0, 3), None);
+        assert_eq!(config.buy(&mut state, &data, 42, -1, 2), Some(202));
+        assert_eq!(config.buy(&mut state, &data, 42, 0, 1), None);
+        assert_eq!((state.money(), state.inventory().quantity(42)), (48, 99));
+        assert_eq!(DealConfig::sell(&mut state, &data, 42, 100), None);
+        assert_eq!(DealConfig::sell(&mut state, &data, 42, 2), Some(100));
+        assert_eq!((state.money(), state.inventory().quantity(42)), (148, 97));
+        state.add_money(i32::MAX - 148);
+        assert_eq!(DealConfig::sell(&mut state, &data, 42, 1), None);
+        assert_eq!((state.money(), state.inventory().quantity(42)), (i32::MAX, 97));
     }
 
     #[test]
