@@ -99,6 +99,8 @@ pub struct RoleDefinition {
     pub chase_speed_class: u8,
     pub spells: [u32; 4],
     pub spell_levels: [u8; 4],
+    /// PAL3A reads this numeric visual cue at a normal attack's animation marker.
+    pub normal_attack_cue: f32,
     /// Native conditions 1..23 installed at battle entry.
     pub initial_conditions: [bool; 23],
     pub status_immune: bool,
@@ -157,6 +159,7 @@ pub fn read_roles(bytes: &[u8]) -> io::Result<Vec<RoleDefinition>> {
                 chase_speed_class: record[0x2f4],
                 spells: std::array::from_fn(|i| integer(0x2f8 + i * 4) as u32),
                 spell_levels: record[0x308..0x30c].try_into().unwrap(),
+                normal_attack_cue: f32::from_bits(integer(0x310) as u32),
                 initial_conditions: std::array::from_fn(|i| record[0x2ac + i] != 0),
                 status_immune: record[0x2c5] != 0,
                 turn_escape_chance: f32::from_le_bytes(record[0x2d4..0x2d8].try_into().unwrap()),

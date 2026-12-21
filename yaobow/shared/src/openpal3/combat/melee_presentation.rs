@@ -142,6 +142,7 @@ fn party_attack_sound_for_game(
 #[derive(Default)]
 pub struct MeleeStep {
     pub hits: Vec<AttackReport>,
+    pub(super) attack_markers: usize,
     pub attack_sounds: Vec<&'static str>,
     pub travel: Option<TravelStep>,
     pub travel_particle: Option<(u32, Vec3)>,
@@ -922,6 +923,7 @@ impl MeleePresentation {
                     .map_err(|error| anyhow::anyhow!("Invalidated melee animation: {error:?}"))?;
                 for event in step.events {
                     if let Some(marker) = AttackMarkers::event_id(&event.name) {
+                        result.attack_markers += 1;
                         let actor = commands.battle().actor(self.source).unwrap();
                         if let Some(sound) = party_attack_sound_for_game(
                             self.game,
@@ -1162,6 +1164,11 @@ impl MeleePresentation {
                 Phase::Approach(_) | Phase::PendingBlinkApproach(_, _)
             ))
         .then_some((self.source, self.target))
+    }
+
+    #[cfg(not(vita))]
+    pub(super) fn target(&self) -> usize {
+        self.target
     }
 
     pub(super) fn refresh_approach(&mut self, contact: Vec3) -> Result<()> {

@@ -4310,6 +4310,43 @@ impl BattlePresentationHost {
         Ok(())
     }
 
+    #[cfg(not(vita))]
+    fn spawn_enemy_attack_cues(
+        &mut self,
+        source: usize,
+        target: usize,
+        markers: usize,
+    ) -> Result<()> {
+        if source < 5 || markers == 0 || self.commands.battle().game() != crate::GameType::PAL3A {
+            return Ok(());
+        }
+        let (Some((data, _)), Some(effects)) = (&self.trial_casting, &mut self.effects) else {
+            return Ok(());
+        };
+        let role = self
+            .commands
+            .battle()
+            .actor(source)
+            .and_then(|actor| actor.role_id)
+            .and_then(|id| data.combat_role(id))
+            .context("Missing PAL3A enemy attack role")?;
+        // PAL3A 0x5020ac: cues 122 and 126 play audio only, with no ground group.
+        let group = match role.normal_attack_cue as i32 {
+            121 => 216,
+            123 => 273,
+            124 => 218,
+            125 => 219,
+            cue @ 127..=133 => cue + 93,
+            _ => return Ok(()),
+        };
+        let rest = self.arena.rest_positions[target]
+            .context("Missing PAL3A enemy attack target rest position")?;
+        for _ in 0..markers {
+            effects.spawn_effect_at(group, [-rest.x, 0., -rest.z])?;
+        }
+        Ok(())
+    }
+
     fn advance_melee_group(
         &mut self,
         group_id: GroupId,
@@ -4389,6 +4426,8 @@ impl BattlePresentationHost {
         if step.released_reaction.is_some() || (step.finished && !current.death_released()) {
             self.actor_tasks[slot] = current.take_tasks();
         }
+        #[cfg(not(vita))]
+        let target = current.target();
         if step.cancelled {
             self.melees[slot] = None;
             self.retire_command_group(id);
@@ -4399,6 +4438,8 @@ impl BattlePresentationHost {
         if step.cancelled {
             self.cancel_selection();
         }
+        #[cfg(not(vita))]
+        self.spawn_enemy_attack_cues(slot, target, step.attack_markers)?;
         self.apply_death_presentations()?;
         report.melees.push((slot, step));
         Ok(())

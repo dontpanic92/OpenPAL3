@@ -232,6 +232,10 @@ All clean-room static analysis, Unicorn x86 emulation oracles, portable unit tes
 
     The host had consumed the entire debris lifetime on its first scan by integrating from clock zero. Group 470 now starts only its Explosive child after the first advancing scan boundary. The shipped fixture verifies no debris on the first scan, 400 fading tiles on subsequent scans, and expiry, alongside the unchanged flash, ordinary-hit and miss checks. This verifies CPU draw submission, not the retail geometry trajectory, GPU blending or exact presentation in Windows. PAL3 schedules and other effects are unchanged.
 
+42. **PAL3A enemy normal-attack ground cues:** The attack marker callback (`0x501f31`) has a separate enemy branch (`0x50203f`) that reads the float cue at GDB role offset `0x310`. The switch at `0x5020ac` maps codes 121, 123–125, and 127–133 to ground groups 216, 273, 218–219, and 220–226 respectively. Codes 122 and 126 take the audio-only branch. At `0x502115` the group is placed at the selected target's rest X/Z (`actor + 0x1a54`) with Y zero. Isolated retail execution confirmed both placements with independently varied current coordinates, and no visual call for the two audio-only codes or an invalid target index.
+
+    The host now starts this visual at the existing enemy melee marker, independent of the hit result. The shipped regression checks roles `7312` (`dongdongbo.tga`, hit) and `7301` (`boom13.tga`, miss), no pre-marker artwork, and draw packets at the retail ground anchor rather than the displaced target. Enemy cue audio, PAL3, damage, and turn timing are unchanged. This verifies CPU draw submission, not Windows GPU blending.
+
 ### SwitchRS factory audit
 
 These are factory selectors, not a list of direct opcode 102 callers. A recognized native selector can be reached through a dedicated opcode or the retail UI without having a direct shipped `SwitchRS` call.

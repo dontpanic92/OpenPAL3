@@ -10857,6 +10857,164 @@ fn shipped_pal3a_self_destruct_starts_both_retail_effect_groups() {
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
+fn shipped_pal3a_enemy_attack_marker_draws_ground_cue_at_target_rest() {
+    use super::super::{arena::ArenaConfig, battle::PhysicalActor, timeline::READY_THRESHOLD};
+    use crate::openpal3::states::stats::{Attributes, Resources};
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let catalog = assets.combat_effect_catalog();
+    for (role_id, group, texture, lands) in [
+        (7312, 273, "/effect/dongdongbo.tga", true),
+        (7301, 216, "/effect/boom13.tga", false),
+    ] {
+        let enemy = data.combat_role(role_id).unwrap();
+        let mut actors = std::array::from_fn(|_| None);
+        let mut formation = [None; ACTOR_SLOTS];
+        for slot in [0, 5] {
+            let mut actor = PhysicalActor::new(
+                20,
+                Attributes {
+                    hp: 10000,
+                    attack: 350,
+                    defense: 30,
+                    speed: 20,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 10000,
+                    ..Default::default()
+                },
+            );
+            actor.formation = 1;
+            actors[slot] = Some(actor);
+            formation[slot] = Some(1);
+        }
+        actors[5].as_mut().unwrap().role_id = Some(role_id);
+        let config = ArenaConfig::load(&assets).unwrap();
+        let (mut arena, entry) = BattleArena::load_ordinary_entry(
+            &assets,
+            &config,
+            config.select("q01", "q01", 0).unwrap(),
+            &formation,
+            4. / 3.,
+        )
+        .unwrap();
+        for (slot, model) in [(0, "101"), (5, enemy.model.as_str())] {
+            arena
+                .add_actor(
+                    slot,
+                    assets.load_role(model, "z1", model.into(), true).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+        battle.set_game(crate::GameType::PAL3A);
+        let mut host = Box::new(
+            BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap(),
+        );
+        host.arena.scene.load();
+        host.arena.scene.set_active(true);
+        host.enable_trial_casting(&assets).unwrap();
+        for _ in 0..180 {
+            host.advance(1. / 60.).unwrap();
+            host.arena.scene.update(1. / 60.);
+            if host.entry_finished() {
+                break;
+            }
+        }
+        assert!(host.entry_finished());
+        host.commands
+            .battle_mut_for_test()
+            .timeline_mut()
+            .set_progress(5, READY_THRESHOLD, 0, false);
+        host.queue_attack(5, 0).unwrap();
+        let target = host.arena.actor(0).unwrap();
+        let rest = host.arena.visual_anchors().actor_rest[0].unwrap();
+        let displaced = Vec3::new(
+            -rest[0] + if lands { 8. } else { 20. },
+            rest[1] + 2.,
+            -rest[2] - 3.,
+        );
+        let packets = |sink: &QuadSink| {
+            sink.batches
+                .iter()
+                .flatten()
+                .filter_map(|draw| {
+                    draw.material().textures()[0]
+                        .name()
+                        .to_ascii_lowercase()
+                        .ends_with(texture)
+                        .then(|| draw.vertices().data().to_vec())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut marker_time = None;
+        for _ in 0..600 {
+            host.arena.scene.update(1. / 60.);
+            target.transform().borrow_mut().set_position(&displaced);
+            let step = host.advance(1. / 60.).unwrap();
+            assert!(host.blocked().is_none(), "{:?}", host.blocked());
+            if let Some(hit) = step.melees.iter().flat_map(|(_, step)| &step.hits).next() {
+                assert_eq!(hit.recipient, lands.then_some(0));
+                marker_time = Some(host.time);
+                break;
+            }
+            let mut sink = QuadSink::default();
+            host.effects
+                .as_mut()
+                .unwrap()
+                .submit_scene_quads(&mut sink, &host.arena.scene.camera())
+                .unwrap();
+            assert!(
+                packets(&sink).is_empty(),
+                "{role_id} drew before its attack marker"
+            );
+        }
+        let marker_time = marker_time.expect("shipped enemy melee must reach its attack marker");
+        let mut reference = EffectRuntime::new(
+            catalog.clone(),
+            assets.vfs_rc(),
+            assets.component_factory(),
+            marker_time,
+        )
+        .unwrap();
+        reference
+            .spawn_effect_at(group, [rest[0], 0., rest[2]])
+            .unwrap()
+            .unwrap();
+        let camera = host.arena.scene.camera();
+        let effects = host.effects.as_mut().unwrap();
+        let mut saw_artwork = false;
+        for frame in 0..60 {
+            let now = marker_time + frame as f32 / 60.;
+            let mut actual = QuadSink::default();
+            let mut expected = QuadSink::default();
+            effects.world.advance_to(now).unwrap();
+            reference.world.advance_to(now).unwrap();
+            effects.submit_scene_quads(&mut actual, &camera).unwrap();
+            reference
+                .submit_scene_quads(&mut expected, &camera)
+                .unwrap();
+            let expected = packets(&expected);
+            assert!(packets(&actual) == expected, "{role_id} frame {frame}");
+            saw_artwork |= !expected.is_empty();
+        }
+        assert!(saw_artwork, "shipped group {group} must draw");
+        host.arena.scene.unload();
+    }
+}
+
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3A assets"]
 fn shipped_pal3a_party_melee_critical_draws_group_470_at_impact() {
     use super::super::{arena::ArenaConfig, battle::PhysicalActor, timeline::READY_THRESHOLD};
     use crate::openpal3::states::stats::{Attributes, Resources};
