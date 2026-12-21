@@ -4782,8 +4782,10 @@ fn update_instance_tasks(
                                     .chain(close_raw_path.then_some(points[0]))
                                     .map(|point| {
                                         track_modeling.map_or(point, |matrix| {
-                                            let p =
-                                                transform_particle_point(matrix, vec3_from(point));
+                                            let p = transform_windows_eft_point(
+                                                matrix,
+                                                vec3_from(point),
+                                            );
                                             [p.x, p.y, p.z]
                                         })
                                     })
@@ -8801,6 +8803,41 @@ mod tests {
         for (point, expected) in points.iter().zip([[0.0, 1.0, 1.0], [0.0, 1.0, 11.0]]) {
             assert!(Vec3::sub(&vec3_from(*point), &vec3_from(expected)).norm() < 1e-5);
         }
+    }
+
+    #[test]
+    fn eft_track_start_models_points_in_windows_array_order() {
+        let mut player = nested_sub_effect_player();
+        let mut root = *player.active[0].objects[0].sub_instance.take().unwrap();
+        let effect = Rc::make_mut(&mut root.effect);
+        effect.objects[0].kind = EftObjectKind::DynamicStrip(EftDynamicStrip::default());
+        effect.tasks[0].kind = EftTaskKind::Track {
+            points: vec![[16_777_216., 1., 1.], [16_777_216., 3., 4.]],
+            track_time: 2.,
+            looping: false,
+            result_relative: false,
+            track_type: 1,
+            autoface: false,
+            sampled: false,
+            sampled_points: None,
+            min_time: 0.,
+        };
+        effect.tasks[0].expect_time = 2.;
+        root.duration = 2.;
+        let mut basis = Mat44::new_identity();
+        basis[0] = [1., 1., 1., 0.];
+        root.root_orientation = Some(EftRootOrientation::Fixed(basis));
+        root.anchor_pos = Vec3::new(-16_777_216., 0., 0.);
+        root.parent_scale = Vec3::new(1., 1., 1.);
+        player.active[0] = root;
+        player.update(0.);
+        let root = &player.active[0];
+        assert_eq!(
+            root.task_clocks[0].modeled_track_points.as_deref().unwrap(),
+            [[2., 1., 1.], [7., 3., 4.]]
+        );
+        let start = root.objects[0].cur_pos;
+        assert_eq!([start.x, start.y, start.z], [2., 1., 1.]);
     }
 
     #[test]

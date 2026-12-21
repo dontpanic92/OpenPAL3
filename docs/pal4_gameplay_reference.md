@@ -9946,6 +9946,15 @@ into `[0, 1, 1]` to `[0, 1, 11]` with the native socket-local offset
 and X rotation. The native point transform read the modeling matrix
 even with a distinct socket-composed world matrix present.
 
+Track Start (`0x00624a90`) transforms the point list in place through
+RenderWare's array dispatcher (`0x00694640`). Both Windows array backends
+(`0x006acc60`, `0x006ace70`) pair the X product with translation, like
+the single-point backends. In both original builds, points
+`(16777216,1,1)` and `(16777216,3,4)` become `(2,1,1)` and `(7,3,4)`
+with first matrix row `(1,1,1,-16777216)` and unchanged Y/Z rows.
+Combat captures these rounded points before publishing the initial
+receiver position or calculating segment lengths.
+
 Running the native wrapper frame builder with RenderWare calls
 substituted confirmed XYZ scale, X/Y/Z rotation, then translation.
 Fallback billboard and afterimage positions now use the same composed
