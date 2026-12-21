@@ -9,9 +9,21 @@ const SPEED: f64 = 0.6666666865348816;
 const START_X: f32 = 14.;
 const END_X: f32 = 269.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Damage,
+    TimedWalk,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Success,
+    Failure(Mode),
+}
+
 #[derive(Default)]
 pub(super) struct RepeatTouch {
-    progress: Option<f32>,
+    active: Option<(Mode, f32)>,
     just_opened: bool,
     click_armed: bool,
     slow_elapsed: Option<f32>,
@@ -20,8 +32,8 @@ pub(super) struct RepeatTouch {
 }
 
 impl RepeatTouch {
-    pub(super) fn start(&mut self) {
-        self.progress = Some(0.);
+    pub(super) fn start(&mut self, mode: Mode) {
+        self.active = Some((mode, 0.));
         self.just_opened = true;
         self.click_armed = false;
     }
@@ -39,7 +51,7 @@ impl RepeatTouch {
     }
 
     pub(super) fn pointer_x(&self) -> Option<f32> {
-        self.progress.map(pointer_x)
+        self.active.map(|(_, progress)| pointer_x(progress))
     }
 
     pub(super) fn tick(
@@ -48,7 +60,7 @@ impl RepeatTouch {
         enter: bool,
         mouse_pressed: bool,
         mouse_released: bool,
-    ) -> Option<bool> {
+    ) -> Option<Outcome> {
         if std::mem::take(&mut self.just_opened) {
             return None;
         }
@@ -56,18 +68,22 @@ impl RepeatTouch {
         self.advance(dt, enter || (self.click_armed && mouse_released))
     }
 
-    fn advance(&mut self, dt: f32, confirm: bool) -> Option<bool> {
-        let progress = self.progress.as_mut()?;
+    fn advance(&mut self, dt: f32, confirm: bool) -> Option<Outcome> {
+        let (mode, progress) = self.active.as_mut()?;
         if !confirm {
             *progress = (f64::from(*progress) + SPEED * f64::from(dt)) as f32;
             if *progress < 1. {
                 return None;
             }
         }
-        let success = (133. ..=153.).contains(&pointer_x(*progress));
-        self.progress = None;
+        let outcome = if (133. ..=153.).contains(&pointer_x(*progress)) {
+            Outcome::Success
+        } else {
+            Outcome::Failure(*mode)
+        };
+        self.active = None;
         self.unfreeze();
-        Some(success)
+        Some(outcome)
     }
 
     pub(super) fn start_slow(&mut self) {
@@ -128,17 +144,23 @@ mod tests {
     #[test]
     fn repeat_touch_resolves_the_published_pointer_and_times_out() {
         let mut touch = RepeatTouch::default();
-        touch.start();
+        touch.start(Mode::TimedWalk);
         assert_eq!(touch.pointer_x(), Some(14.));
         assert_eq!(touch.advance(0.75, false), None);
         assert!(touch.pointer_x().is_some_and(|x| (x - 141.5).abs() < 0.001));
-        assert_eq!(touch.advance(0.1, true), Some(true));
+        assert_eq!(touch.advance(0.1, true), Some(Outcome::Success));
         assert_eq!(touch.advance(0., true), None);
-        touch.start();
-        assert_eq!(touch.advance(0., true), Some(false));
-        touch.start();
+        touch.start(Mode::Damage);
+        assert_eq!(
+            touch.advance(0., true),
+            Some(Outcome::Failure(Mode::Damage))
+        );
+        touch.start(Mode::TimedWalk);
         assert_eq!(touch.advance(1.499, false), None);
-        assert_eq!(touch.advance(0.0011, false), Some(false));
+        assert_eq!(
+            touch.advance(0.0011, false),
+            Some(Outcome::Failure(Mode::TimedWalk))
+        );
     }
 
     #[test]
@@ -155,11 +177,11 @@ mod tests {
     #[test]
     fn repeat_touch_ignores_opening_edges_and_requires_a_complete_click() {
         let mut touch = RepeatTouch::default();
-        touch.start();
+        touch.start(Mode::TimedWalk);
         assert_eq!(touch.tick(0., true, true, false), None);
         assert_eq!(touch.tick(0.75, false, false, true), None);
         assert_eq!(touch.tick(0., false, true, false), None);
-        assert_eq!(touch.tick(0.1, false, false, true), Some(true));
+        assert_eq!(touch.tick(0.1, false, false, true), Some(Outcome::Success));
     }
 
     #[test]
@@ -168,11 +190,14 @@ mod tests {
 
         let session = Pal4Session::new();
         session.cycle_field_locomotion();
-        session.repeat_touch().borrow_mut().start();
+        session.repeat_touch().borrow_mut().start(Mode::TimedWalk);
         assert!(session.player_input_blocked());
         {
             let mut touch = session.repeat_touch().borrow_mut();
-            assert_eq!(touch.advance(1.5, false), Some(false));
+            assert_eq!(
+                touch.advance(1.5, false),
+                Some(Outcome::Failure(Mode::TimedWalk))
+            );
             touch.start_slow();
         }
         assert!(!session.player_input_blocked());

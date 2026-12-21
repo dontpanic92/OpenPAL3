@@ -491,7 +491,7 @@ impl Pal4VmContext {
         Some(notice_dt)
     }
 
-    pub(super) fn start_repeat_touch(&mut self) {
+    pub(super) fn start_repeat_touch(&mut self, mode: super::repeat_touch::Mode) {
         use radiance::components::mesh::skinned_mesh::AnimationState;
 
         let session = self.session.borrow();
@@ -510,7 +510,7 @@ impl Pal4VmContext {
                 ),
             ));
         }
-        touch.start();
+        touch.start(mode);
         let actor = self.scene.borrow().get_player(session.state().leader());
         if let Some(armature) = object_armature(&actor)
             && armature.animation_state() == AnimationState::Playing
@@ -520,11 +520,12 @@ impl Pal4VmContext {
     }
 
     fn tick_repeat_touch(&mut self, dt: f32) {
-        let (expired, slowed, outcome) = {
+        use super::repeat_touch::{Mode, Outcome};
+
+        let (expired, outcome) = {
             let session = self.session.borrow();
             let mut touch = session.repeat_touch().borrow_mut();
             let expired = touch.advance_slow(dt);
-            let slowed = touch.slowed();
             let outcome = if touch.pointer_x().is_some() {
                 let input = self.input.borrow();
                 let mouse = input.get_mouse_button_state(MouseButton::Left);
@@ -537,32 +538,49 @@ impl Pal4VmContext {
             } else {
                 None
             };
-            (expired, slowed, outcome)
+            (expired, outcome)
         };
         if expired || outcome.is_some() {
-            self.scene.borrow().update_repeat_touch_effect(None);
-        } else if slowed {
-            self.scene
-                .borrow()
-                .update_repeat_touch_effect(Some(self.leader_pos()));
+            self.scene.borrow().stop_repeat_touch_effect();
+        } else {
+            let leader = self.session.borrow().state().leader();
+            self.scene.borrow().follow_repeat_touch_effect(leader);
         }
-        if let Some(success) = outcome {
-            let sound = if success {
-                "WA32"
-            } else {
+        let sound = match outcome {
+            None => return,
+            Some(Outcome::Success) => "WA32",
+            Some(Outcome::Failure(Mode::Damage)) => {
+                {
+                    let mut session = self.session.borrow_mut();
+                    let leader = session.state().leader();
+                    let player = session.state_mut().player_mut(leader);
+                    super::obstacle::apply_obstacle_damage(&mut player.hp, player.max_hp, 25.);
+                }
+                self.scene.borrow().start_repeat_touch_effect(
+                    &self.loader,
+                    self.leader_pos(),
+                    "H_188",
+                    1,
+                );
+                return;
+            }
+            Some(Outcome::Failure(Mode::TimedWalk)) => {
                 self.session
                     .borrow()
                     .repeat_touch()
                     .borrow_mut()
                     .start_slow();
-                self.scene
-                    .borrow()
-                    .start_repeat_touch_effect(&self.loader, self.leader_pos());
+                self.scene.borrow().start_repeat_touch_effect(
+                    &self.loader,
+                    self.leader_pos(),
+                    "H_189",
+                    -1,
+                );
                 "WA29"
-            };
-            if let Err(error) = self.play_sound(sound) {
-                log::warn!("Could not play PAL4 repeat-touch sound {sound}: {error:#}");
             }
+        };
+        if let Err(error) = self.play_sound(sound) {
+            log::warn!("Could not play PAL4 repeat-touch sound {sound}: {error:#}");
         }
     }
 
