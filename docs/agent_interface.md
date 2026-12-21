@@ -627,8 +627,10 @@ caption texture as 42-pixel columns: two seconds per column, five seconds held,
 then a three-second fade. PAL3 waits for completion; PAL3A waits only when its
 extra operand is nonpositive.
 `XJ_Pic` (156) now runs the native four-second 256×256 overlay in both titles,
-with sine alpha peaking at 160/255. PAL3 ships `EffectScn/104s.dds`; PAL3A's
-archive lacks it, so its native wait still completes without drawing a sprite.
+with sine alpha peaking at 160/255. Both executables request `EffectScn/104s.tga`;
+the engine tries the same stem as DDS first. PAL3 ships `EffectScn/104s.dds`.
+The audited PAL3A installation has neither file, so OpenPAL3 completes the
+wait there without drawing a sprite.
 `Snow` (140) and `Rain` (151) now decode literals and SCE variables in both
 titles; a nonzero operand enables only that weather flag, and the two flags
 can coexist. They persist across scene transitions and save/load. Both native
@@ -644,8 +646,9 @@ An empty native-style frame is not replaced with screen-space drops.
 `WaterMagic` (152) now enables or disables the shared `slht.par` particle
 effect in both titles. It persists across save/load, follows the controlled
 role 40 units above its position, and removes the effect when disabled. Native
-PAL3 and PAL3A use the same particle and height offset. PAL3 ships `slht.par`;
-the PAL3A archive lacks it, so its flag still persists and clears without drawing.
+PAL3 and PAL3A request `effect/gbParticle/slht.par` and use the same height
+offset. PAL3 ships the particle definition; the audited PAL3A installation does
+not, so its flag still persists and clears without drawing.
 Both titles draw a field minimap in the bottom-left HUD using their shipped map
 shutter, compass and player arrow. Click the compass to expand the nine-piece
 map frame from its bottom corner or hide it immediately. The map is drawn from
@@ -681,7 +684,7 @@ animation rate, including the wall painting in Q05/n02.
 `ScrEft` (141) now clears both native screen-effect flags, then selects effect
 0 or frame 1; other values leave both off. The flags persist independently
 across save/load. The frame uses the native fullscreen `EffectScn/Frame.Tga`
-resource (shipped as `frame.dds` in PAL3); PAL3A's archive lacks it, so its
+resource (shipped as `frame.dds` in PAL3); the audited PAL3A installation lacks it, so its
 flag persists without drawing. Both originals capture the scene into a D3D9
 offscreen target and composite it back at display size later in the same frame.
 Their normal path samples a display-sized source; the legacy capture fallback
@@ -1037,9 +1040,9 @@ ledger also retains unsupported synthetic resource/status profiles; those
 profiles are controlled rejection gates, while the shipped action audit has no
 failures.
 Original Windows GPU/audio and extended story playthrough checks are separate
-in `pal3_windows_verification.md`. PAL3A's native opcode stubs and absent
-`XJ_Pic`, `WaterMagic`, screen-frame and snow artwork are intentional
-no-ops/fallbacks, not missing implementations. The menu Formation panel now
+in `pal3_windows_verification.md`. PAL3A's `XJ_Pic`, `WaterMagic`, and screen
+frame handlers exist, but the inspected retail installation lacks their resources.
+OpenPAL3 does not substitute other artwork for them. The menu Formation panel now
 supports leader/slot editing in both titles; Magic supports field healing, 洒金笺, poison cures, and revive spells.
 PAL3 F world interaction now checks the native 435-unit outer range, facing
 cone beyond 96 units, and radius-adjusted 100-unit cutoff before starting an
