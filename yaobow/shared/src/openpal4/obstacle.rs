@@ -227,15 +227,16 @@ pub(crate) struct ObstaclePlayerImpact {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ObstacleDamageState {
     dot: Option<ObstacleDot>,
+    stun_remaining: f32,
 }
 
 #[derive(Clone, Debug)]
 struct ObstacleDot {
     duration: f32,
     interval: f32,
-    hurt_pct: f32,
     elapsed: f32,
     since_tick: f32,
+    hurt_pct: f32,
 }
 
 impl ObstacleDamageState {
@@ -256,6 +257,10 @@ impl ObstacleDamageState {
                 });
                 apply_obstacle_damage(hp, max_hp, spec.eff_hurt)
             }
+            3 => {
+                self.stun_remaining = self.stun_remaining.max(spec.eff_time.max(0.0));
+                0
+            }
             _ => 0,
         }
     }
@@ -264,6 +269,9 @@ impl ObstacleDamageState {
     pub(crate) fn advance(&mut self, delta_sec: f32, hp: &mut i32, max_hp: i32) -> i32 {
         if !delta_sec.is_finite() || delta_sec < 0.0 {
             return 0;
+        }
+        if self.stun_remaining > 0.0 {
+            self.stun_remaining = (self.stun_remaining - delta_sec).max(0.0);
         }
         let Some(dot) = &mut self.dot else {
             return 0;
@@ -282,6 +290,11 @@ impl ObstacleDamageState {
             dot.since_tick = since_tick as f32;
             0
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_stunned(&self) -> bool {
+        self.stun_remaining > 0.0
     }
 
     pub(crate) fn clear(&mut self) {
@@ -1708,6 +1721,42 @@ mod tests {
         assert_eq!(state.advance(1.0, &mut hp, 100), 0);
         assert_eq!(state.trigger(replacement, &mut hp, 100), 19);
         assert_eq!(hp, 45);
+    }
+
+    #[test]
+    #[ignore = "requires stock M17 GameObjs.gob; set PAL4_ASSET_ROOT"]
+    fn stock_cookie_damage_cannot_refresh_or_tick_at_expiry() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(&root, None);
+        let bytes = vfs
+            .read_to_end("/gamedata/scenedata/M17/1/GameObjs.gob")
+            .unwrap();
+        let gob = GobFile::read(&mut std::io::Cursor::new(bytes)).unwrap();
+        let spec = |name| {
+            let entry = gob
+                .entries
+                .iter()
+                .find(|e| e.name.to_string().unwrap() == name)
+                .unwrap();
+            ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner()
+                .effect
+        };
+        let slow_cookie = spec("cookie01_1");
+        let projectile = spec("cookie01_2");
+        let mut state = ObstacleDamageState::default();
+        let mut hp = 100;
+        let initial_damage = state.trigger(projectile, &mut hp, 100);
+        assert!(initial_damage > 0);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 0);
+        assert_eq!(state.trigger(slow_cookie, &mut hp, 100), 0);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 0);
+        assert_eq!(hp, 100 - initial_damage);
+        assert!(state.trigger(slow_cookie, &mut hp, 100) > 0);
     }
 
     #[test]

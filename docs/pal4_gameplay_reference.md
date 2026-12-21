@@ -9398,6 +9398,15 @@ interleaved sequence. Until it can be matched against the port, both
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
   enabled (`lava*`, `gravitation*`, `burning*`, `patch*`, `cookie*_2`).
+- **Timed obstacle damage:** In both binaries, type 2 goes through
+  `0x004262c0`, which ignores another application while its controller
+  slot is active. Admission applies one immediate hit. The tick at
+  `0x004263e0` expires the slot before considering periodic damage, applies
+  at most one hit per update, and resets the interval clock to zero
+  rather than carrying overshoot. For stock M17/1 `cookie01_2`, duration
+  and interval are both one second, so it only deals the immediate hit.
+  Yaobow now matches these timer boundaries and rejects overlapping
+  applications; contact and frame dispatch order are unchanged.
 - **Task 22 (`moveAndSelfRot`):** `direct=0` lerps `start_pos -> target_pos`
   over `expt_time`; `direct=1` translates along the object's local +Z forward
   axis by `directDist * t`; non-zero `speed_X/Y/Z` rotates around local axes
