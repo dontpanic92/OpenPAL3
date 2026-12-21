@@ -14169,8 +14169,11 @@ A follow-up ran the single-target stunt block (`0x0055b836`) through
 The real battle getter selected `+0x1a8`. The call registered `.2` for
 one play, bound `T1` to the actor's live target interface, set the root
 position to the actor's X/Z with Y=2, copied its full rotation, and
-started the handle in that order. Resource registration and handle
-endpoints were substituted; this is not a replay of retail animation
+started the handle in that order. The listener registration and
+`cbCast`/`cbTarget` writes followed on that same handle (`0x0052e316`,
+`0x0055b8c5`, `0x0055b939`), with the stunt action and selected actor
+as the respective payloads. Resource and handle endpoints were
+substituted; this is not a replay of retail animation
 timing or the rendered battle. Yaobow now preserves the separate live
 `T1` reference for `hook_ef_pos` while retaining the fixed root frame.
 This only wires the root binding: it does not infer a live target for
@@ -14184,7 +14187,10 @@ target impacts rather than another launch. These are authored waits,
 not observed wall-clock timestamps from the original's frame loop. The
 stock Yaobow regression drives the real animation and attachment
 through presentation and checks that the target-owned root starts
-near the authored launch wait, on the selected actor's frame.
+near the authored launch wait, on the selected actor's frame. It submits
+the stock stunt through timed combat, verifies that the attachment
+does not deal damage, and checks both target impacts, a single rage
+charge, and cast settlement.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate

@@ -10301,14 +10301,17 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_stunt_5521_launches_the_target_effect_from_the_numbered_attachment() {
-        use super::super::{catalog::MonsterDefinition, state::BattleConfig};
+        use super::super::{
+            catalog::MonsterDefinition,
+            state::{BattleConfig, BattlePhase, CombatCommand},
+        };
         use crate::openpal4::gameplay::GameplayCatalog;
 
         let data = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
         let loader = original_combat_effect_loader(&data);
         let vfs = packfs::init_virtual_fs(&data, None);
         let catalog = Rc::new(CombatCatalog::load(&vfs).unwrap());
-        let combatants = ["105", "104"]
+        let mut combatants: Vec<_> = ["105", "104"]
             .into_iter()
             .enumerate()
             .map(|(id, model)| {
@@ -10323,7 +10326,13 @@ mod tests {
                 )
             })
             .collect();
-        let sim = BattleSimulation::from_combatants(
+        combatants[0].side = CombatSide::Player;
+        combatants[0].rage = 60;
+        combatants[0].atb_progress = 1.0;
+        combatants[0].stats.physical = 100;
+        combatants[1].stats.max_hp = 10_000;
+        combatants[1].hp = 10_000;
+        let mut sim = BattleSimulation::from_combatants(
             Rc::new(GameplayCatalog::load(&vfs).unwrap()),
             catalog,
             combatants,
@@ -10333,36 +10342,45 @@ mod tests {
                 ..Default::default()
             },
         );
+        sim.enable_timed_actions();
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
         let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
         pres.scene.load();
         assert!(pres.amf_atk_tick(0, "T06").is_none());
-        pres.on_events(
-            &[CombatEvent::StuntUsed {
-                caster: 0,
-                stunt_id: 5521,
-                rage_cost: 30,
-                target: CombatTarget::Single(1),
-                targets: vec![1],
-            }],
-            &sim,
-            &sim.catalog,
-        );
-        let action = pres.active_casts[0].id;
+        let started = sim
+            .submit_command(
+                0,
+                CombatCommand::Stunt {
+                    stunt_id: 5521,
+                    target: CombatTarget::Single(1),
+                },
+            )
+            .unwrap();
+        pres.on_events(&started, &sim, &sim.catalog);
+        let action = pres.timed_cast.as_ref().unwrap().action;
         let slot = AmfEftSlot {
             action: pres.amf_eft_owner(Some(action)).slots,
             index: 1,
         };
+        let no_impact = |pres: &mut CombatPresentation, sim: &mut BattleSimulation| {
+            let (_, events) = pres.update_live(0.05, false, sim);
+            assert!(!events.iter().any(is_target_impact));
+            assert_eq!(sim.combatant(1).unwrap().hp, 10_000);
+        };
+        fn is_target_impact(event: &CombatEvent) -> bool {
+            matches!(event, CombatEvent::CastTargetImpact { target: 1, .. })
+        }
         assert!((0..4).any(|_| {
-            pres.update(0.05, false, &sim);
+            no_impact(&mut pres, &mut sim);
             pres.eft_player.tag_root_frame(&slot.tag()).is_some()
         }));
         for _ in 0..52 {
             assert!(pres.eft_player.cast_root_frames(action).is_empty());
-            pres.update(0.05, false, &sim);
+            no_impact(&mut pres, &mut sim);
         }
         assert!(pres.eft_player.cast_root_frames(action).is_empty());
         assert!((0..3).any(|_| {
-            pres.update(0.05, false, &sim);
+            no_impact(&mut pres, &mut sim);
             pres.eft_player.cast_root_frames(action).len() == 1
         }));
         let owner = EftActionOwner::Cast(action, Some(1));
@@ -10376,6 +10394,38 @@ mod tests {
         let frame = pres.eft_player.cast_root_frames(action)[0];
         assert_eq!([t1.x, t1.z], [target_pos.x, target_pos.z]);
         assert_eq!([frame[0][3], frame[1][3], frame[2][3]], [t1.x, 2.0, t1.z]);
+
+        let mut impact_frames = Vec::new();
+        let mut damage_events = 0;
+        let mut settled = false;
+        for frame in 1..=160 {
+            let (_, events) = pres.update_live(0.05, false, &mut sim);
+            impact_frames.extend(
+                events
+                    .iter()
+                    .filter(|event| is_target_impact(event))
+                    .map(|_| frame),
+            );
+            damage_events += events
+                .iter()
+                .filter(|event| matches!(event, CombatEvent::HpChanged { target: 1, delta, .. } if *delta < 0))
+                .count();
+            if sim.pending_cast_caster().is_none() {
+                settled = true;
+                break;
+            }
+        }
+        let [first, second] = impact_frames[..] else {
+            panic!("expected two target impacts, got {impact_frames:?}");
+        };
+        assert!((18..=21).contains(&first), "first impact frame {first}");
+        assert!(
+            (9..=11).contains(&(second - first)),
+            "impact frames {impact_frames:?}"
+        );
+        assert!(settled);
+        assert_eq!(damage_events, 2);
+        assert_eq!(sim.combatant(0).unwrap().rage, 30);
     }
 
     #[test]
