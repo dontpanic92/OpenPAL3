@@ -1318,18 +1318,13 @@ impl SceState {
         );
         let Some(event) = event else { return };
         use commands::ChatRestEvent;
-        let chat = matches!(event, ChatRestEvent::Chat(_));
-        let pal3_answer = self.asset_mgr.game() == crate::GameType::PAL3
-            && matches!(
-                event,
-                ChatRestEvent::Declined | ChatRestEvent::Enough(_) | ChatRestEvent::NotEnough(_)
-            );
-        if chat || pal3_answer {
-            if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
-                log::warn!("Cannot play inn sound wa001: {error}");
+        if let Some(sound) = event.sound(self.asset_mgr.game()) {
+            if let Err(error) = self.global_state.play_sound_with_count(sound, 1) {
+                log::warn!("Cannot play inn sound {sound}: {error}");
             }
         }
         match event {
+            ChatRestEvent::OpenPricePrompt => (),
             ChatRestEvent::BeginRestDialogue => {
                 self.begin_dialog();
                 let text = self

@@ -28,9 +28,7 @@ impl SceCommand for SceCommandShowChatRest {
     ) -> bool {
         let assets = state.asset_mgr();
         let result = ChatRestConfig::load(assets.vfs(), &self.config_file).and_then(|config| {
-            let price_prompt = (assets.game() == GameType::PAL3)
-                .then(|| config.load_price_prompt(assets.vfs()))
-                .transpose()?;
+            let price_prompt = config.load_price_prompt(assets.vfs())?;
             Ok(ChatRestState::new(
                 config,
                 self.enough_money_proc,
@@ -154,6 +152,7 @@ enum Phase {
 
 pub(crate) enum ChatRestEvent {
     BeginRestDialogue,
+    OpenPricePrompt,
     Close,
     Declined,
     Chat(u32),
@@ -163,6 +162,16 @@ pub(crate) enum ChatRestEvent {
     Finish(u32, i32),
 }
 
+impl ChatRestEvent {
+    pub(crate) fn sound(&self, game: GameType) -> Option<&'static str> {
+        match self {
+            Self::OpenPricePrompt if game == GameType::PAL3A => Some("wa003"),
+            Self::Chat(_) | Self::Declined | Self::Enough(_) | Self::NotEnough(_) => Some("wa001"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ChatRestState {
     config: ChatRestConfig,
@@ -170,7 +179,7 @@ pub(crate) struct ChatRestState {
     not_enough: u32,
     after: u32,
     phase: Phase,
-    pal3_price_prompt: Option<String>,
+    price_prompt: String,
     price_opened_at: Option<f64>,
     waiting: Option<ScriptInstanceId>,
     elapsed: f32,
@@ -182,7 +191,7 @@ impl ChatRestState {
         enough: u32,
         not_enough: u32,
         after: u32,
-        pal3_price_prompt: Option<String>,
+        price_prompt: String,
     ) -> Self {
         Self {
             config,
@@ -190,7 +199,7 @@ impl ChatRestState {
             not_enough,
             after,
             phase: Phase::Choice,
-            pal3_price_prompt,
+            price_prompt,
             price_opened_at: None,
             waiting: None,
             elapsed: 0.,
@@ -204,7 +213,7 @@ impl ChatRestState {
         }
     }
 
-    fn request_rest(&mut self, game: GameType, state: &PersistentState) -> Option<ChatRestEvent> {
+    fn request_rest(&mut self, game: GameType, state: &PersistentState) -> ChatRestEvent {
         if game == GameType::PAL3A
             && state.get_global(G_STORY) == Some(140300)
             && state
@@ -214,14 +223,10 @@ impl ChatRestState {
                 .sub_scene_name()
                 .is_some_and(|s| s.eq_ignore_ascii_case("N02"))
         {
-            return Some(ChatRestEvent::ScriptedRest(2007));
+            return ChatRestEvent::ScriptedRest(2007);
         }
-        if self.pal3_price_prompt.is_some() {
-            self.phase = Phase::RestDialogue;
-            return Some(ChatRestEvent::BeginRestDialogue);
-        }
-        self.phase = Phase::ConfirmRest;
-        None
+        self.phase = Phase::RestDialogue;
+        ChatRestEvent::BeginRestDialogue
     }
 
     pub(crate) fn rest_dialogue(&self) -> Option<&str> {
@@ -236,12 +241,16 @@ impl ChatRestState {
         }
     }
 
-    fn update_price_guard(&mut self, now: f64) {
-        let opened_at = *self.price_opened_at.get_or_insert(now);
+    fn update_price_guard(&mut self, now: f64) -> Option<ChatRestEvent> {
+        let Some(opened_at) = self.price_opened_at else {
+            self.price_opened_at = Some(now);
+            return Some(ChatRestEvent::OpenPricePrompt);
+        };
         // The retail dialog arms on the first update strictly past 600 ms.
         if now > opened_at + 0.6 {
             self.phase = Phase::ConfirmRest;
         }
+        None
     }
 
     fn confirm_rest(&mut self, accepted: bool, money: i32) -> ChatRestEvent {
@@ -295,7 +304,7 @@ impl ChatRestState {
                             }
                             ui.same_line();
                             if ui.button("住宿") {
-                                event = self.request_rest(game, state);
+                                event = Some(self.request_rest(game, state));
                             }
                             ui.same_line();
                             if ui.button("离开") {
@@ -303,27 +312,21 @@ impl ChatRestState {
                             }
                         }
                         Phase::PriceDelay | Phase::ConfirmRest => {
-                            if let Some(price) = &self.pal3_price_prompt {
-                                ui.text_wrapped(price);
-                            } else {
-                                ui.text_wrapped(&self.config.rest);
-                                ui.text(format!("住宿共需 {} 文钱", self.config.price));
-                            }
-                            let pal3 = self.pal3_price_prompt.is_some();
+                            ui.text_wrapped(&self.price_prompt);
                             let ready = self.phase == Phase::ConfirmRest;
                             let _disabled = ui.begin_disabled(!ready);
-                            let yes = ui.button(if pal3 { "是" } else { "确定" });
+                            let yes = ui.button("是");
                             ui.same_line();
-                            let no = ui.button(if pal3 { "否" } else { "取消" });
+                            let no = ui.button("否");
                             if !ready {
-                                self.update_price_guard(ui.time());
+                                event = self.update_price_guard(ui.time());
                             } else if yes
-                                || (pal3 && ui.is_key_pressed_no_repeat(imgui::Key::Enter))
+                                || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                                || (game == GameType::PAL3A
+                                    && ui.is_key_pressed_no_repeat(imgui::Key::Space))
                             {
                                 event = Some(self.confirm_rest(true, state.money()));
-                            } else if no
-                                || (pal3 && ui.is_key_pressed_no_repeat(imgui::Key::Escape))
-                            {
+                            } else if no || ui.is_key_pressed_no_repeat(imgui::Key::Escape) {
                                 event = Some(self.confirm_rest(false, state.money()));
                             }
                         }
@@ -374,17 +377,20 @@ mod tests {
             price: 50,
             rest: String::new(),
         };
-        let mut state = ChatRestState::new(config, 10, 11, 12, Some("50".into()));
+        let mut state = ChatRestState::new(config, 10, 11, 12, "50".into());
         assert!(matches!(
             state.request_rest(GameType::PAL3, &persistent),
-            Some(ChatRestEvent::BeginRestDialogue)
+            ChatRestEvent::BeginRestDialogue
         ));
         assert_eq!(state.phase, Phase::RestDialogue);
         state.phase = Phase::PriceDelay;
-        state.update_price_guard(0.);
-        state.update_price_guard(0.6);
+        assert!(matches!(
+            state.update_price_guard(0.),
+            Some(ChatRestEvent::OpenPricePrompt)
+        ));
+        assert!(state.update_price_guard(0.6).is_none());
         assert_eq!(state.phase, Phase::PriceDelay);
-        state.update_price_guard(0.601);
+        assert!(state.update_price_guard(0.601).is_none());
         assert_eq!(state.phase, Phase::ConfirmRest);
         assert!(matches!(
             state.confirm_rest(false, persistent.money()),
@@ -433,11 +439,11 @@ mod tests {
             10,
             11,
             12,
-            Some("Price 50".into()),
+            "Price 50".into(),
         );
         assert!(matches!(
             rest.request_rest(game, &persistent),
-            Some(ChatRestEvent::BeginRestDialogue)
+            ChatRestEvent::BeginRestDialogue
         ));
 
         let mut imgui = imgui::Context::create();
@@ -475,7 +481,7 @@ mod tests {
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, false);
 
-        for key in [
+        for (frame, key) in [
             None,
             Some((Key::Escape, true)),
             Some((Key::Escape, false)),
@@ -484,14 +490,21 @@ mod tests {
             Some((Key::Enter, false)),
             Some((Key::Space, true)), // Space advances dialogue, but cannot select Yes.
             Some((Key::Space, false)),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if let Some((key, down)) = key {
                 imgui.io_mut().add_key_event(key, down);
             }
-            assert!(
-                rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false)
-                    .is_none()
-            );
+            let event = rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false);
+            if frame == 0 {
+                let event = event.unwrap();
+                assert!(matches!(event, ChatRestEvent::OpenPricePrompt));
+                assert_eq!(event.sound(game), None);
+            } else {
+                assert!(event.is_none());
+            }
             imgui.render();
         }
         assert_eq!(rest.phase, Phase::ConfirmRest);
@@ -507,6 +520,63 @@ mod tests {
                 .is_none()
         );
         imgui.render();
+    }
+
+    #[test]
+    fn pal3a_rest_plays_one_open_cue_and_requires_a_fresh_price_answer() {
+        use imgui::Key;
+
+        let game = GameType::PAL3A;
+        let persistent = PersistentState::new(game.config_key().into());
+        let mut rest = ChatRestState::new(
+            ChatRestConfig {
+                chat_proc: 0,
+                price: persistent.money(),
+                rest: "Innkeeper".into(),
+            },
+            10,
+            11,
+            12,
+            "Price".into(),
+        );
+        assert!(matches!(
+            rest.request_rest(game, &persistent),
+            ChatRestEvent::BeginRestDialogue
+        ));
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.io_mut().display_size = [800., 600.];
+        imgui.io_mut().delta_time = 0.25;
+        imgui.fonts().build_rgba32_texture();
+
+        imgui.io_mut().add_key_event(Key::Space, true);
+        rest.advance_rest_dialogue(imgui.frame(), || false);
+        imgui.render();
+        assert_eq!(rest.phase, Phase::PriceDelay);
+        let mut advance = |rest: &mut ChatRestState, key| {
+            if let Some((key, down)) = key {
+                imgui.io_mut().add_key_event(key, down);
+            }
+            let event = rest.advance(imgui.frame(), 0.25, false, game, &persistent, |_| false);
+            imgui.render();
+            event
+        };
+        let opened = advance(&mut rest, None).unwrap();
+        assert!(matches!(opened, ChatRestEvent::OpenPricePrompt));
+        assert_eq!(opened.sound(game), Some("wa003"));
+        for _ in 0..4 {
+            assert!(advance(&mut rest, None).is_none());
+        }
+        assert_eq!(rest.phase, Phase::ConfirmRest);
+        assert!(advance(&mut rest, Some((Key::Space, false))).is_none());
+        let decline = advance(&mut rest.clone(), Some((Key::Escape, true))).unwrap();
+        assert!(matches!(decline, ChatRestEvent::Declined));
+        assert_eq!(decline.sound(game), Some("wa001"));
+
+        let answer = advance(&mut rest, Some((Key::Space, true))).unwrap();
+        assert!(matches!(answer, ChatRestEvent::Enough(10)));
+        assert_eq!(answer.sound(game), Some("wa001"));
+        assert!(advance(&mut rest, None).is_none());
     }
 
     #[test]
@@ -554,22 +624,21 @@ mod tests {
                 GameType::PAL3
             };
             let persistent = PersistentState::new(game.config_key().into());
-            let price_prompt =
-                (game == GameType::PAL3).then(|| config.load_price_prompt(&vfs).unwrap());
+            let price_prompt = config.load_price_prompt(&vfs).unwrap();
             let mut rest = ChatRestState::new(config, enough, not_enough, after, price_prompt);
-            if game == GameType::PAL3 {
-                assert!(matches!(
-                    rest.request_rest(game, &persistent),
-                    Some(ChatRestEvent::BeginRestDialogue)
-                ));
-                assert_eq!(rest.rest_dialogue(), Some(rest.config.rest.as_str()));
-                assert_eq!(rest.pal3_price_prompt.as_deref(), Some("住宿共需50文钱"));
-                rest.phase = Phase::PriceDelay;
-                rest.update_price_guard(0.);
-                rest.update_price_guard(0.601);
-            } else {
-                assert!(rest.request_rest(game, &persistent).is_none());
-            }
+            assert!(matches!(
+                rest.request_rest(game, &persistent),
+                ChatRestEvent::BeginRestDialogue
+            ));
+            assert_eq!(rest.rest_dialogue(), Some(rest.config.rest.as_str()));
+            assert_eq!(rest.price_prompt, "住宿共需50文钱");
+            rest.phase = Phase::PriceDelay;
+            assert!(matches!(
+                rest.update_price_guard(0.),
+                Some(ChatRestEvent::OpenPricePrompt)
+            ));
+            assert!(rest.update_price_guard(0.601).is_none());
+            assert_eq!(rest.phase, Phase::ConfirmRest);
             assert!(
                 matches!(rest.confirm_rest(true, 50), ChatRestEvent::Enough(id) if id == enough)
             );
@@ -668,14 +737,16 @@ mod tests {
             persistent.set_scene_name(scene.into(), block.into());
             persistent.set_global(G_STORY, story);
             persistent.add_money(-persistent.money());
-            let mut rest = ChatRestState::new(config.clone(), 5032, 5033, 5034, None);
+            let price_prompt = config.load_price_prompt(&vfs).unwrap();
+            let mut rest = ChatRestState::new(config.clone(), 5032, 5033, 5034, price_prompt);
             let event = rest.request_rest(game, &persistent);
             if bypass {
-                assert!(matches!(event, Some(ChatRestEvent::ScriptedRest(2007))));
+                assert!(matches!(event, ChatRestEvent::ScriptedRest(2007)));
+                assert_eq!(event.sound(game), None);
                 assert_eq!(rest.phase, Phase::Choice);
             } else {
-                assert!(event.is_none());
-                assert_eq!(rest.phase, Phase::ConfirmRest);
+                assert!(matches!(event, ChatRestEvent::BeginRestDialogue));
+                assert_eq!(rest.phase, Phase::RestDialogue);
             }
             assert_eq!(persistent.money(), 0);
             assert_eq!(persistent.get_global(G_STORY), Some(story));

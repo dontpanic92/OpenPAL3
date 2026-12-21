@@ -1026,11 +1026,12 @@ PAL3A's retail Magic menu registers seven spell lists, ending at `0xa00223`
 rest and leave choices. Chat plays `wa001`, closes the panel, and dispatches
 the configured `M_ID` scene procedure if nonzero. The script owns story
 checks, dialogue and any state changes; the inn does not charge for Chat.
-In PAL3, Rest opens the authored innkeeper dialogue. Advance it with Space or a
-left click; closing it opens the separate localized price prompt. The price
-prompt accepts a fresh Enter (Yes), Escape (No), or button click only after
-an update has passed the 600 ms guard, and plays `wa001` for either answer.
-PAL3A still shows the innkeeper's text and price together for ordinary Rest.
+Ordinary Rest opens the authored innkeeper dialogue in both titles. Advance it
+with Space or a left click; closing it opens the separate localized price
+prompt. PAL3A plays `wa003` when that prompt opens. After an update has passed
+the 600 ms guard, the prompt accepts a fresh Enter (Yes), Escape (No), or
+button click. PAL3A also accepts Space for Yes. Both play `wa001` for either
+answer.
 Cancel closes without spending, restoring resources, or running a continuation.
 Confirm runs the configured enough/not-enough script. The
 host waits for the enough script, then after more than one second restores
