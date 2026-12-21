@@ -230,6 +230,76 @@ pub(super) struct CameraAxes {
     pub up: Vec3,
 }
 
+impl CameraAxes {
+    fn probe_starts(&self) -> [Vec3; 4] {
+        [
+            self.up,
+            Vec3::scalar_mul(-1., &self.up),
+            Vec3::scalar_mul(-1., &self.right),
+            self.right,
+        ]
+        .map(|axis| Vec3::add(&self.target, &Vec3::scalar_mul(PROBE_OFFSET, &axis)))
+    }
+
+    fn cache_box_contains(&self, starts: [Vec3; 4], radius: f32, point: Vec3) -> bool {
+        let forward = Vec3::scalar_mul(-1., &self.away);
+        let basis = [self.right, self.up, forward];
+        let displacement = Vec3::scalar_mul(radius, &self.away);
+        let eye = Vec3::add(&self.target, &displacement);
+        let basis = basis.map(|axis| [axis.x, axis.y, axis.z].map(f64::from));
+        let eye = [eye.x, eye.y, eye.z].map(f64::from);
+        let inverse_position =
+            basis.map(|[x, y, z]| (-(eye[0] * x + eye[1] * y + eye[2] * z)) as f32);
+        let transform = |point: [f32; 3], translation: [f32; 3]| {
+            let [x, y, z] = point.map(f64::from);
+            std::array::from_fn::<_, 3, _>(|i| {
+                let [a, b, c] = basis[i];
+                // Scalar RenderWare spills the X product on Y/Z and the Y dot
+                // product before adding translation.
+                let first = if i == 0 {
+                    x * a
+                } else {
+                    f64::from((x * a) as f32)
+                };
+                let local = first + y * b + z * c;
+                let local = if i == 1 {
+                    f64::from(local as f32)
+                } else {
+                    local
+                };
+                (local + f64::from(translation[i])) as f32
+            })
+        };
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for start in starts {
+            for endpoint in [start, Vec3::add(&start, &displacement)] {
+                let local = transform([endpoint.x, endpoint.y, endpoint.z], inverse_position);
+                for (i, local) in local.into_iter().enumerate() {
+                    min[i] = min[i].min(local);
+                    max[i] = max[i].max(local);
+                }
+            }
+        }
+        let center = std::array::from_fn::<_, 3, _>(|i| {
+            ((f64::from(min[i]) + f64::from(max[i])) * 0.5) as f32
+        });
+        // The native test rotates both the local center and the local point
+        // before projecting their difference onto the inverse matrix's axes.
+        let center = transform(center, [0.; 3]);
+        let point = transform(
+            transform([point.x, point.y, point.z], inverse_position),
+            [0.; 3],
+        );
+        let [x, y, z] = std::array::from_fn(|i| f64::from(point[i]) - f64::from(center[i]));
+        (0..3).all(|i| {
+            let projected = (x * basis[0][i] + y * basis[1][i] + z * basis[2][i]) as f32;
+            let extent = ((f64::from(max[i]) - f64::from(min[i])) * 0.5) as f32;
+            f64::from(projected.abs()) - f64::from(extent) < f64::from(BOX_EPSILON)
+        })
+    }
+}
+
 impl FollowCameraCollision {
     pub fn update(
         &mut self,
@@ -259,13 +329,8 @@ impl FollowCameraCollision {
         };
         let mut primary = None;
         let mut nearest = trial;
-        for axis in [
-            axes.up,
-            Vec3::scalar_mul(-1., &axes.up),
-            Vec3::scalar_mul(-1., &axes.right),
-            axes.right,
-        ] {
-            let start = Vec3::add(&axes.target, &Vec3::scalar_mul(PROBE_OFFSET, &axis));
+        let starts = axes.probe_starts();
+        for start in starts {
             if let Some(distance) = geometry.cast(start, axes.away, trial)
                 && (primary.is_none() || distance < nearest)
             {
@@ -280,18 +345,7 @@ impl FollowCameraCollision {
         } else if recovering {
             self.radius = self
                 .hit
-                .filter(|hit| {
-                    let local = Vec3::sub(&hit.point, &axes.target);
-                    let axial = f64::from(Vec3::dot(&local, &axes.away));
-                    let side_excess = |axis| {
-                        f64::from(Vec3::dot(&local, axis).abs()) - f64::from(PROBE_OFFSET)
-                    };
-                    let tolerance = f64::from(BOX_EPSILON);
-                    side_excess(&axes.right) < tolerance
-                        && side_excess(&axes.up) < tolerance
-                        && -axial < tolerance
-                        && axial - f64::from(old_radius) < tolerance
-                })
+                .filter(|hit| axes.cache_box_contains(starts, old_radius, hit.point))
                 .map_or(trial, |hit| hit.radius);
         }
         if recovering {
@@ -487,6 +541,32 @@ mod tests {
                 }),
             };
             let radius = state.update(&clear, &axes(), orbit, true, 0.1);
+            assert_eq!(radius, if holds { 40. } else { 50.69 });
+        }
+    }
+
+    #[test]
+    fn translated_oblique_cache_box_matches_the_retail_side_edge() {
+        let (sin, cos) = 0.7_f64.sin_cos();
+        let (sin, cos) = (sin as f32, cos as f32);
+        let axes = CameraAxes {
+            target: Vec3::new(8000., 200., 6000.),
+            away: Vec3::new(-sin, 0., -cos),
+            right: Vec3::new(cos, 0., -sin),
+            up: Vec3::new(0., 1., 0.),
+        };
+        let orbit = (0, 100.);
+        let clear = CameraCollision::default();
+        for (x_bits, holds) in [(0x45fa_2808, true), (0x45fa_2809, false)] {
+            let mut state = FollowCameraCollision {
+                orbit: Some(orbit),
+                radius: 40.,
+                hit: Some(Hit {
+                    point: Vec3::new(f32::from_bits(x_bits), 200., f32::from_bits(0x45ba_f5b0)),
+                    radius: 40.,
+                }),
+            };
+            let radius = state.update(&clear, &axes, orbit, true, 0.1);
             assert_eq!(radius, if holds { 40. } else { 50.69 });
         }
     }

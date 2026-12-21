@@ -5966,6 +5966,14 @@ rounding the expanded face to `f32`. In an identity-frame fixture with
 a side extent of 14.96, the cache holds at `0x416f70a3` and releases
 at the next float, `0x416f70a4`.
 
+The cached-point test uses the box from the current radius, not the
+longer recovery trial. The native builder (`0x005e9b30` → `0x005f9ee0`)
+transforms all eight probe endpoints into the camera frame before finding
+minima and maxima. A fixture with aim `(8000, 200, 6000)`, yaw 0.7 radians
+and radius 40 uses the stock scalar RenderWare transforms. At world
+Y 200 and Z `0x45baf5b0`, retail holds at X `0x45fa2808` and releases
+at `0x45fa2809`. An idealized 14.96-unit side extent releases both.
+
 Native queries cover the
 RenderWare world and a separate camera-only callback. Class-4 EVFs feed
 that callback, not the scripted movement trigger registry. OpenPAL4 now
