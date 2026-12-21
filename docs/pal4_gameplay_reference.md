@@ -13935,6 +13935,29 @@ in mode 2, with seeded planes, a cached camera frame and the base
 sync/render-state callbacks substituted. A leaf tangent to a camera
 plane remained in the visible array.
 
+An asset-backed fixture in both originals combined the full shipped Q01
+split tree with all 17 `hd` and 16 `hd2` atomics, using the original frame
+drain, sector sync, camera traversal, enqueue and deferred sort/drain.
+It reconstructed the streamed frames and spheres and supplied synthetic
+placement, camera volumes, and allocator/draw endpoints. The broad
+volume visited all 84 leaves; a restricted volume visited the same three
+leaves in both modes. Within either volume, the `hd` tie pair first
+entered the queue from leaf 34 in mode 2 and leaf 15 in mode 1
+(zero-based stream indices). Both modes enqueued all 33 atomics once,
+even on repeated traversal with the same render stamp.
+
+Initially the queue received `hd` then `hd2`, each in stream order.
+Re-marking only the unchanged `hd2` root reversed the two submission
+blocks without changing camera traversal or any distance key. The native
+33-entry sort then swapped only the two tied `hd` draws at the head of
+the final queue; the tied `hd2` pair kept its order. A stable sort using
+the current enqueue order would miss that swap, and a fixed reversal of
+all ties would incorrectly swap `hd2` as well. This establishes that
+another Clump's resync can change a stationary Clump's draw order. It
+does not identify the mode overrides, other deferred entries, or dirty
+root history in a live field or battle frame. Yaobow's tie order is
+unchanged.
+
 The plane-sector struct holds a byte-offset axis (`0`, `4`, or `8`),
 a split value, child type flags, and optional per-child thresholds.
 Native loading (`0x006b83c0`) uses both stored thresholds only when
