@@ -14272,6 +14272,14 @@ Clump. Yaobow now marks that reattachment on the preparation tick,
 separately from task polling. The regression distinguishes the finite
 child's completion from its next replay tick.
 
+The absolute root Position setter (`0x00627f20`) rebuilds and queues
+the modeling frame even for an unchanged position. Both originals
+dispatched the sibling atomic on each unchanged setter call. The
+repeat-touch status handle reaches that setter through `0x00639690`;
+the translation-only GOB poll calls it after task evaluation
+(`0x00629cb0`). Yaobow records both publications at those call sites
+rather than waiting for the composed model transform to change.
+
 The draw key combines the root serial, the model's callback position
 within that group, and the DFF atomic callback ordinal. The loader
 walks reverse stream attachments before reverse stream children; the

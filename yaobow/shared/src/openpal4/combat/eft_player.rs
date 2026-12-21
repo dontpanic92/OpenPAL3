@@ -1562,7 +1562,7 @@ impl EftCombatPlayer {
     pub fn update_tag_anchor(&mut self, tag: &str, anchor_pos: Vec3) {
         for inst in &mut self.active {
             if inst.tag.as_deref() == Some(tag) {
-                inst.anchor_pos = anchor_pos;
+                write_root_anchor(inst, anchor_pos);
             }
         }
     }
@@ -3763,6 +3763,11 @@ fn first_deferred_clump_frame(objects: &[EftObjectRuntime]) -> Option<&ComRc<IEn
     })
 }
 
+fn write_root_anchor(inst: &mut ActiveEftInstance, position: Vec3) {
+    inst.anchor_pos = position;
+    mark_clump_frame(first_deferred_clump_frame(&inst.objects));
+}
+
 fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
@@ -4242,7 +4247,8 @@ fn poll_attached_root(
         None => {
             // The position-only binding publishes after the root's task pass.
             if let Some(EftRootOrientation::GobPosition(owner)) = &inst.root_orientation {
-                inst.anchor_pos = owner.transform().borrow().position();
+                let position = owner.transform().borrow().position();
+                write_root_anchor(inst, position);
             }
             RootTaskPoll::Objects {
                 check_estimated_end: !use_task_completion,
@@ -16931,7 +16937,8 @@ mod tests {
             ],
             ..Default::default()
         });
-        let instance = build(&mut player, replay);
+        let mut instance = build(&mut player, replay);
+        instance.tag = Some("replay".into());
         let b = instance.objects[1].entity.clone().unwrap();
         player.active.push(instance);
         player.update(0.);
@@ -16944,6 +16951,19 @@ mod tests {
         player.update(0.125); // Reattach the re-prepared child, which has no Clump.
         core.sync_deferred_frames();
         assert_eq!(first_atomic(&b), Some((initial_sync.0 + 1, 0, 16)));
+
+        let frame = *b.transform().borrow().matrix().floats();
+        player.update_tag_anchor("replay", zero);
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&b), Some((initial_sync.0 + 2, 0, 16)));
+        assert_eq!(*b.transform().borrow().matrix().floats(), frame);
+
+        let owner = CoreEntity::create("fixed-position-gob".into(), false);
+        player.active[0].root_orientation = Some(EftRootOrientation::GobPosition(owner));
+        player.update(0.125);
+        core.sync_deferred_frames();
+        assert_eq!(first_atomic(&b), Some((initial_sync.0 + 3, 0, 16)));
+        assert_eq!(*b.transform().borrow().matrix().floats(), frame);
     }
 
     #[test]
