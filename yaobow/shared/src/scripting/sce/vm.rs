@@ -1633,6 +1633,64 @@ mod assignment_tests {
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_tents_dispatch_the_blocking_encampment_command() {
+        use crate::openpal3::loaders::{
+            sce_loader::sce_load_from_file, scn_loader::scn_load_from_file,
+        };
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        for (scene, proc, flag, tent, blocks) in [
+            ("M06", 119, 0, "wz07.pol", &[("1", 8)][..]),
+            (
+                "Q08",
+                185,
+                1,
+                "wz08.pol",
+                &[("Q08", 22), ("Q08F", 19), ("Q08P", 25)],
+            ),
+            ("M15", 122, 2, "wz09.pol", &[("2", 30)]),
+            ("Q14", 107, 3, "wz10.pol", &[("Q14", 20)]),
+        ] {
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                format!("/scene/{scene}/{scene}.sce"),
+            ));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            assert_eq!(
+                context.decode_next_cmd(false).unwrap().debug(),
+                SceCommandScriptRunMode::new(2).debug()
+            );
+            assert_eq!(context.program_counter, 8);
+            let entry = context.decode_next_cmd(false).unwrap();
+            assert_eq!(entry.debug(), SceCommandEncampEntry::new(flag).debug());
+            assert!(entry.blocks_script());
+            assert_eq!(context.program_counter, 16);
+            assert_eq!(
+                context.decode_next_cmd(false).unwrap().debug(),
+                SceCommandScriptRunMode::new(1).debug()
+            );
+            assert!(context.proc_completed());
+
+            for &(block, object) in blocks {
+                let scn = scn_load_from_file(
+                    &vfs,
+                    format!("/scene/{scene}/{block}.scn"),
+                    crate::GameType::PAL3,
+                );
+                let node = scn.nodes
+                    .iter()
+                    .find(|node| node.index == object)
+                    .unwrap_or_else(|| panic!("Missing tent {object} in {scene}/{block}"));
+                assert_eq!(node.name.to_ascii_lowercase(), tent);
+                assert_eq!((node.node_type, node.sce_proc_id), (16, proc));
+                assert_ne!(node.active, 0);
+                assert_eq!(node.remaining_triggers, u8::MAX);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_composition_lessons_decode_at_instruction_boundaries() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);

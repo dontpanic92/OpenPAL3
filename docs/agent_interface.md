@@ -914,8 +914,19 @@ but they do not warn, block, load a scene, or call a procedure. PAL3 is differen
 `EntryRow` selects native Row stage 1 or 3, stores its continuation procedure,
 and switches to mode 12 without blocking the script. The Rust path now enters
 the shipped Q17 Row model and invokes the continuation on explicit exit.
-`ENCAMP_Entry` stores operand `0xdba248`, switches to native screen 10, and
-queues a mode-10 wait task. The screen is the 3D `SubGame/Encampment` scene
+PAL3's `ENCAMP_Entry` stores its operand at `0xdba248`, requests native
+screen 10, and queues a mode-10 wait task. It is reached by interacting
+with the shipped field tents, not by opening a minigame gallery:
+
+| Scene/block | SCE procedure | Flag operand |
+|---|---:|---|
+| `M06/1` | 119 | 0 (East, `WZ07`) |
+| `Q08/Q08`, `Q08/Q08F`, `Q08/Q08P` | 185 | 1 (West, `WZ08`) |
+| `M15/2` | 122 | 2 (South, `WZ09`) |
+| `Q14/Q14` | 107 | 3 (North, `WZ10`) |
+
+Each tent script issues `ScriptRunMode(2)`, `ENCAMP_Entry(flag)`, and
+`ScriptRunMode(1)`. The screen is the 3D `SubGame/Encampment` scene
 (`Encamp_scene.lgt`, `Encamp.rmk` and flag POLs). Opcode 106 now loads the
 scene, five native role models and selected flag, and freezes adventure until
 the arena returns to the previous scene. Shipped Remark/TurnTable/Pointer and
