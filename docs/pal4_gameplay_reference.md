@@ -15851,8 +15851,14 @@ unprojects `(750,110)` at depth `300.1` into **camera coordinates**
 translation. Only afterward does it attach the frame to `CombatCamera`
 (`0x0054ce16..0x0054ce32`). Both original unprojection routines returned
 `[-108.76731, 78.726814, 300.1]` for an 800×600 raster and horizontal
-view window `tan(22.5°)`; the helper uses that horizontal window for
-both axes. The shipped effect has a two-second warm-up and uses inherited
+view window `tan(22.5°)` in the earlier probe; the helper uses that
+horizontal window for both axes. With the window set to the f32
+reciprocal of projection scale `2.4142137`, executing both builds
+after startup gives `jdg` camera-coordinate bits
+`[0xc2d988db, 0x429d7420, 0x43960ccd]`. The helper multiplies the
+pixel offset by depth and twice the window, then divides by the
+raster extent, rounding at each step. The shipped effect has a
+two-second warm-up and uses inherited
 particle frames. Yaobow now warms the detached root before enabling its
 camera parent, then composes the root with the live camera rather than
 turning and pinning the effect at a world position. The asset regression

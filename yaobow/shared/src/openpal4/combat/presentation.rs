@@ -6228,16 +6228,16 @@ fn native_target_cursor_pos(transform: &Transform, local_bounds: Option<(Vec3, V
 
 /// Native PAL4 ATB ready sparkle (`jdg.eft`, `pal4_dump.exe` `0x54cd8d..0x54cdfc`):
 /// virtual 800x600 UI point `(750.0, 110.0)` unprojected at depth `300.1`.
-const ATB_READY_EFT_NORM_X: f32 = 750.0 / 800.0;
-const ATB_READY_EFT_NORM_Y: f32 = 110.0 / 600.0;
 const ATB_READY_EFT_DEPTH: f32 = 300.1;
 
 fn atb_ready_camera_position(horizontal_projection_scale: f32) -> Vec3 {
     // The native helper uses the horizontal view window for both axes.
-    let span = 2.0 * f64::from(ATB_READY_EFT_DEPTH) / f64::from(horizontal_projection_scale);
+    let window = 2.0 * horizontal_projection_scale.recip();
+    let unproject =
+        |pixel: f32, extent: f32| (extent * 0.5 - pixel) * ATB_READY_EFT_DEPTH * window / extent;
     Vec3::new(
-        ((0.5 - f64::from(ATB_READY_EFT_NORM_X)) * span) as f32,
-        ((0.5 - f64::from(ATB_READY_EFT_NORM_Y)) * span) as f32,
+        unproject(750.0, 800.0),
+        unproject(110.0, 600.0),
         ATB_READY_EFT_DEPTH,
     )
 }
@@ -11479,10 +11479,13 @@ mod tests {
 
     #[test]
     fn atb_ready_sparkle_uses_native_camera_coordinates() {
-        let camera_pos = atb_ready_camera_position(1.0 / (std::f32::consts::FRAC_PI_8).tan());
-        assert!((camera_pos.x + 108.767_31).abs() < 0.00002);
-        assert!((camera_pos.y - 78.726_814).abs() < 0.00002);
-        assert_eq!(camera_pos.z, 300.1);
+        for (scale, expected) in [
+            (2.414_213_7, [0xc2d9_88db, 0x429d_7420, 0x4396_0ccd]),
+            (1.3, [0xc349_fd8a, 0x4312_33db, 0x4396_0ccd]),
+        ] {
+            let pos = atb_ready_camera_position(scale);
+            assert_eq!([pos.x, pos.y, pos.z].map(f32::to_bits), expected);
+        }
     }
 
     #[test]
