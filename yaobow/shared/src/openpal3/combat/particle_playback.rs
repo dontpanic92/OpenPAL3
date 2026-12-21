@@ -180,8 +180,12 @@ impl ParticleAsset {
                 format!("invalid particle path: {par_path}"),
             )
         })?;
-        let full_path = format!("/basedata/basedata/{normalized}");
-        let bytes = vfs.read_to_end(&full_path)?;
+        let read = |path: &str| {
+            let full_path = format!("/basedata/basedata/{path}");
+            vfs.read_to_end(&full_path)
+                .map_err(|error| std::io::Error::new(error.kind(), format!("{full_path}: {error}")))
+        };
+        let bytes = read(&normalized)?;
         let definition = Rc::new(ParticleFile::read(&bytes).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -197,11 +201,22 @@ impl ParticleAsset {
                 )
             })? {
                 Some(csf_path) => {
-                    let csf_bytes = vfs.read_to_end(format!("/basedata/basedata/{csf_path}"))?;
+                    let (csf_bytes, resolved_path) = match read(&csf_path) {
+                        Ok(bytes) => (bytes, csf_path),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            let Some(name) = csf_path.strip_prefix("effect/gbparticle/csf/") else {
+                                return Err(error);
+                            };
+                            // PAL3A ships some particle emitter shapes in the shared CSF directory.
+                            let shared_path = format!("effect/csf/{name}");
+                            (read(&shared_path)?, shared_path)
+                        }
+                        Err(error) => return Err(error),
+                    };
                     Some(Rc::new(CsfFile::read(&csf_bytes).map_err(|error| {
                         std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
-                            format!("invalid CSF file {csf_path}: {error}"),
+                            format!("invalid CSF file {resolved_path}: {error}"),
                         )
                     })?))
                 }

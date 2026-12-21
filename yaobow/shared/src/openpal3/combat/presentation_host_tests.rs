@@ -9070,6 +9070,22 @@ fn shipped_combined_skill_503_presents_and_heals_all_allies() {
 
 #[cfg(not(vita))]
 #[test]
+#[ignore = "requires local shipped PAL3A assets"]
+fn shipped_combined_pal3a_spell_503_presents_with_defense_up() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        503,
+        1,
+        [0, 102, 103, 0, 0],
+        "z08",
+        978,
+        10.5,
+    );
+}
+
+#[cfg(not(vita))]
+#[test]
 #[ignore = "requires local shipped PAL3 assets"]
 fn shipped_combined_skill_504_presents_with_both_partner_buffs() {
     verify_shipped_combined_presentation(
@@ -9215,6 +9231,7 @@ fn verify_shipped_combined_presentation(
     let pal3a = game == crate::GameType::PAL3A;
     let pal3a_501 = pal3a && move_id == 501;
     let pal3a_502 = pal3a && move_id == 502;
+    let pal3a_503 = pal3a && move_id == 503;
     if pal3a_501 {
         assert_eq!(
             (rule.action, rule.target_mode, rule.formations),
@@ -9230,7 +9247,11 @@ fn verify_shipped_combined_presentation(
     } else if move_id == 502 {
         assert_eq!((rule.action, rule.target_mode), (4101, 3));
     }
-    if move_id == 503 {
+    if pal3a_503 {
+        assert_eq!((rule.action, rule.target_mode), (319, 2));
+        assert_eq!(rule.formations, [1, 3, 0, 0]);
+        assert_eq!(rule.weapons, [3, 6, 0, 0]);
+    } else if move_id == 503 {
         assert_eq!((rule.action, rule.target_mode), (4502, 1));
     }
     if move_id == 504 {
@@ -9373,6 +9394,7 @@ fn verify_shipped_combined_presentation(
     }
     let required_modifiers: &[(usize, usize)] = match move_id {
         502 if pal3a_502 => &[(1, 6)],
+        503 if pal3a_503 => &[(2, 2)],
         504 => &[(1, 0), (2, 2)],
         506 => &[(0, 6), (2, 6)],
         509 => &[(4, 0), (3, 2), (1, 4)],
@@ -9510,8 +9532,8 @@ fn verify_shipped_combined_presentation(
         );
     }
 
-    let spell_combo = matches!(move_id, 507 | 509 | 510);
-    let selected_enemy = if move_id == 509 { 10 } else { 5 };
+    let spell_combo = pal3a_503 || matches!(move_id, 507 | 509 | 510);
+    let selected_enemy = if pal3a_503 || move_id == 509 { 10 } else { 5 };
     let relocates_enemy = single_enemy && selected_enemy != 10;
     match data.magic(rule.action) {
         None => {
@@ -9618,9 +9640,9 @@ fn verify_shipped_combined_presentation(
                     if move_id == 510 {
                         assert_eq!(impact.plan.participants, [0, 4, 3, 2]);
                     }
-                    if pal3a_501 || pal3a_502 {
-                        let partner = if pal3a_501 { 2 } else { 1 };
-                        assert_eq!(impact.plan.participants, [0, partner], "{path}");
+                    if pal3a && matches!(move_id, 501..=503) {
+                        let partner = if pal3a_502 { 1 } else { 2 };
+                        assert_eq!(impact.plan.participants, [source, partner], "{path}");
                     }
                     impact.at
                 });
@@ -9683,7 +9705,7 @@ fn verify_shipped_combined_presentation(
                         } else {
                             assert!(after.hp < before.hp, "{path}: slot {slot} not damaged");
                         }
-                        if pal3a_501 || pal3a_502 {
+                        if pal3a && matches!(move_id, 501..=503) {
                             assert!(
                                 after.qi < before.qi && after.mp < before.mp,
                                 "{path}: slot {slot} did not lose both Qi and MP"
@@ -9703,6 +9725,16 @@ fn verify_shipped_combined_presentation(
         }
     }
     assert!(settled.is_some(), "{path}: timed impact");
+    #[cfg(not(vita))]
+    if pal3a_503 {
+        let effects = host.effects.as_ref().unwrap();
+        assert!(
+            effects
+                .particle_assets
+                .contains_key("effect/gbparticle/boom000.par"),
+            "{path}: missing the group 978 particle with a shared CSF dependency"
+        );
+    }
     assert!(saw_group, "{path}: linked effect group {effect}");
     #[cfg(not(vita))]
     assert!(
