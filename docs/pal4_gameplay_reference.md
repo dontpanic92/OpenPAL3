@@ -6720,6 +6720,26 @@ Native evidence from the original executable:
   resets. No such arbitration boundary exists in the current update path;
   adding it requires the port equivalents of the native movement and
   interaction claims rather than a new enum over existing outcomes.
+  At the source level, `DefaultSceneManager::update` runs the director
+  first, then fetches the active scene and ticks its entities. The
+  director polls `interact_with_scene` only when it can start a script
+  and is not doing the block's initial music evaluation. That call's
+  `Option<String>` is a script dispatch value: a started reward or
+  traversal and no interaction can all return `None`. The active
+  scene's `PartyRoot` component runs later and has neither that decision
+  nor the original climb attempt; the Q01 ladder exceptions are
+  scripted examines, not a local climb controller. Nor is the local
+  `LeapStep` an equivalent claim: the `Flying` branch already performs
+  collision and landing queries before returning, while a completed
+  landing can go back to `Walk` in the same call. The native dispatcher
+  instead restores on an existing leap owner before its update and
+  does not fall through to walk on the release tick.
+  Passing an enum between the director and `PartyRoot` would therefore
+  either report a decision after its side effects or require changing
+  which updates run. A behavior-preserving implementation first needs
+  explicit claims from the interaction and movement producers and a
+  separation of leap ownership selection from its physics update;
+  introducing a result type alone cannot supply those semantics.
   No peek runtime or keyboard-yaw behavior changes here.
 
 Both fixed-pivot and following Q/E input use the verified 200-degree/second
