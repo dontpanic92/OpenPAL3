@@ -14311,7 +14311,7 @@ These are native-informed fixes with original-asset regressions, not a
 running-original visual comparison or full simulation parity. No parity
 todo is closed.
 
-### EFT particle emission-before-aging and unrounded clock comparisons
+### EFT particle emission-before-aging and clock boundaries
 
 The owned original's emitter update `0x6447c0` calls emission dispatcher
 `0x645330` at `0x6447f3`, then simulation `0x645100` at `0x6447fc`,
@@ -14331,15 +14331,17 @@ the current particles have aged. This has observable consequences:
 Both native emission variants (`0x645e58..0x645e7a` and
 `0x646208..0x64622a`) add double delta to the float emission accumulator,
 store the float result with non-popping `fst`, and compare the retained
-unrounded sum against the next float interval. Particle age update
+sum against the next float interval. Particle age update
 `0x645148..0x64516e` does the same before testing age against life.
-Equality triggers emission or expiration, respectively. A sum slightly
-below the threshold can round up in stored state without triggering the
-comparison until the next update, even if that next delta is zero.
+The game's x87 control word `0x007f` rounds the addition itself to 24
+significand bits, so equality triggers immediately. In both original
+executables, adding `2^-26` to `0x3f7fffff` stays below a one-second
+threshold, while `2^-25` triggers emission and expiration. The latter
+case only defers under the CRT control word `0x027f`.
 
-Combat and the bounded world dust emitter now emit before simulation and
-compare wider sums while retaining float clock storage. World dust also
-accepts zero-delta updates so a due initial burst or stored boundary state
+Combat and the bounded world dust emitter emit before simulation and
+compare the rounded clocks. World dust also accepts zero-delta updates
+so a due initial burst or stored boundary state
 can be processed without advancing time; negative/nonfinite deltas remain
 rejected. Combat removes expired particles before their movement/color
 updates. Existing color/drain expectations now include birth-frame age;
@@ -14351,7 +14353,7 @@ tests, including owned original effect/model playback, plus five combat
 E2E tests, the game build and targeted format/whitespace checks. Four new tests
 cover combat/world full-cap retirement, delayed refill, birth-frame aging
 and immediate expiration, plus emission/age sums just below a threshold
-whose stored float rounds up. Existing color, visibility, reset and
+whose runtime addition rounds up to equality. Existing color, visibility, reset and
 smooth-stop tests pass with their phase-dependent expectations updated.
 
 This fixes phase order and the demonstrated comparison boundaries,

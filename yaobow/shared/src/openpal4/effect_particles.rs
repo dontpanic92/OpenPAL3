@@ -882,9 +882,8 @@ impl ParticleRuntime {
         });
 
         if self.emission.is_emitting() {
-            let elapsed = self.emit_accum as f64 + dt as f64;
-            self.emit_accum = elapsed as f32;
-            if elapsed >= self.emit_next as f64 {
+            self.emit_accum += dt;
+            if self.emit_accum >= self.emit_next {
                 self.emit_accum = 0.;
                 self.emission
                     .sample_next_gap(self.definition.emit_gap, 0., &mut self.rng_state);
@@ -915,9 +914,8 @@ impl ParticleRuntime {
         }
 
         self.particles.retain_mut(|particle| {
-            let age = particle.age as f64 + dt as f64;
-            particle.age = age as f32;
-            if age >= particle.life as f64 {
+            particle.age += dt;
+            if particle.age >= particle.life {
                 return false;
             }
             let step = transform_vector(
@@ -1896,7 +1894,7 @@ mod tests {
     }
 
     #[test]
-    fn particle_clock_comparisons_use_unrounded_sums_not_stored_floats() {
+    fn particle_clocks_admit_rounded_equality() {
         let mut node = fixture();
         set_prop(&mut node, "Attr_Prt_MaxPrt", 1.);
         set_prop(&mut node, "Attr_Prt_PrtEmit", 1.);
@@ -1908,17 +1906,17 @@ mod tests {
         let dt = f32::EPSILON / 4.;
         runtime.show();
         runtime.emit_accum = previous;
-        runtime.update(dt, &identity);
+        runtime.update(dt / 2., &identity);
         assert!(runtime.particles().is_empty());
-        assert_eq!(runtime.emit_accum, 1.);
-        runtime.update(0., &identity);
+        assert_eq!(runtime.emit_accum, previous);
+        runtime.update(dt, &identity);
         assert_eq!(runtime.particles().len(), 1);
         runtime.particles[0].age = previous;
         runtime.emission.apply_task(false, false, 0., 1);
-        runtime.update(dt, &identity);
+        runtime.update(dt / 2., &identity);
         assert_eq!(runtime.particles().len(), 1);
-        assert_eq!(runtime.particles()[0].age, 1.);
-        runtime.update(0., &identity);
+        assert_eq!(runtime.particles()[0].age, previous);
+        runtime.update(dt, &identity);
         assert!(runtime.particles().is_empty());
     }
 

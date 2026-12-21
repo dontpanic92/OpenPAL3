@@ -7277,10 +7277,10 @@ fn step_emitter(
 ) {
     rt.particle_render_frame = spec.inherit_frame.then_some(*frame);
     if !draining && rt.particle_emission.is_emitting() {
-        let elapsed = rt.emit_accum as f64 + dt;
-        rt.emit_accum = elapsed as f32;
+        // The native x87 clock rounds to float precision even with a double delta.
+        rt.emit_accum = (f64::from(rt.emit_accum) + dt) as f32;
         let gap = rt.particle_emission.next_gap();
-        if elapsed >= gap as f64 {
+        if rt.emit_accum >= gap {
             rt.emit_accum = 0.0;
             rt.particle_emission
                 .sample_next_gap(spec.emit_gap, spec.emit_gap_bias, random_seed);
@@ -7402,9 +7402,8 @@ fn step_emitter(
     });
     // Native emits before aging, including the new particles in this full tick.
     rt.particles.retain_mut(|p| {
-        let age = p.age as f64 + dt;
-        p.age = age as f32;
-        if age >= p.life as f64 {
+        p.age = (f64::from(p.age) + dt) as f32;
+        if p.age >= p.life {
             return false;
         }
         if rt.particle_color.total {
@@ -18884,7 +18883,14 @@ mod tests {
         update_emitter(object, &spec, &frame, 0.0, false, &mut seed);
         assert!(!object.particles.is_empty());
         let sampled_gap = object.particle_emission.next_gap();
-        assert!(sampled_gap > 0.0);
+        assert_eq!(sampled_gap, 2.0);
+        object.emit_accum = f32::from_bits(sampled_gap.to_bits() - 1);
+        let before_boundary = seed;
+        update_emitter(object, &spec, &frame, f32::EPSILON / 4.0, false, &mut seed);
+        assert_eq!(seed, before_boundary);
+        update_emitter(object, &spec, &frame, f32::EPSILON / 2.0, false, &mut seed);
+        assert_ne!(seed, before_boundary);
+        assert_eq!(object.emit_accum, 0.0);
         player.stop_tag("first");
 
         let index = start(&mut player, "reused");
@@ -19853,7 +19859,7 @@ mod tests {
     }
 
     #[test]
-    fn eft_particle_clock_comparisons_use_unrounded_sums_not_stored_floats() {
+    fn eft_particle_clocks_admit_rounded_equality() {
         let mut player = particle_color_task_player(false);
         player.active[0].duration = 10.0;
         let effect = Rc::make_mut(&mut player.active[0].effect);
@@ -19870,18 +19876,18 @@ mod tests {
             .particle_emission
             .sample_next_gap(1., 0., &mut player.task_random_seed);
         player.active[0].objects[0].emit_accum = previous;
-        player.update(dt);
+        player.update(dt / 2.0);
         assert!(player.active[0].objects[0].particles.is_empty());
-        assert_eq!(player.active[0].objects[0].emit_accum, 1.0);
-        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].emit_accum, previous);
+        player.update(dt);
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
         let object = &mut player.active[0].objects[0];
         object.particles[0].age = previous;
         object.particle_emission.apply_task(false, false, 0.0, 1);
-        player.update(dt);
+        player.update(dt / 2.0);
         assert_eq!(player.active[0].objects[0].particles.len(), 1);
-        assert_eq!(player.active[0].objects[0].particles[0].age, 1.0);
-        player.update(0.0);
+        assert_eq!(player.active[0].objects[0].particles[0].age, previous);
+        player.update(dt);
         assert!(player.active[0].objects[0].particles.is_empty());
     }
 
