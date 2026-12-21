@@ -136,7 +136,7 @@ impl WheelSprites {
     }
 }
 
-fn language_entry<'a>(language: &'a str, key: &str) -> Option<&'a str> {
+pub(super) fn language_entry<'a>(language: &'a str, key: &str) -> Option<&'a str> {
     language.lines().find_map(|line| {
         let (label, value) = line.trim_start().split_once('$')?;
         if label.trim() != key { return None; }

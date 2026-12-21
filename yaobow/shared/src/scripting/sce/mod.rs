@@ -293,6 +293,11 @@ fn project_damage_number(
         role_position.y + 64. + elapsed * 20.,
         role_position.z,
     );
+    let (ndc_x, ndc_y) = project_field_position(view_projection, position)?;
+    Some(((ndc_x * 0.5 + 0.45) * width, (1. - ndc_y) * 0.5 * height))
+}
+
+fn project_field_position(view_projection: &Mat44, position: Vec3) -> Option<(f32, f32)> {
     let m = view_projection.floats();
     let clip_x = m[0][0] * position.x + m[0][1] * position.y + m[0][2] * position.z + m[0][3];
     let clip_y = m[1][0] * position.x + m[1][1] * position.y + m[1][2] * position.z + m[1][3];
@@ -303,7 +308,7 @@ fn project_damage_number(
 
     let ndc_x = clip_x / clip_w;
     let ndc_y = clip_y / clip_w;
-    Some(((ndc_x * 0.5 + 0.45) * width, (1. - ndc_y) * 0.5 * height))
+    (ndc_x.is_finite() && ndc_y.is_finite()).then_some((ndc_x, ndc_y))
 }
 
 fn damage_number_alpha(elapsed: f32) -> f32 {
@@ -1308,7 +1313,8 @@ impl SceState {
             .map(|role| role.transform().borrow().position());
         let return_proc = crate::openpal3::menu_state::earth_pearl_proc(self.asset_mgr.game());
         let can_call_return = !self.context.is_running() && self.context.has_proc(return_proc);
-        if let Some(scene) = scene_manager.scn_scene() {
+        let scn_scene = scene_manager.scn_scene();
+        if let Some(scene) = &scn_scene {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
             menu.set_earth_pearl_context(scene.scene_type(), scene.name(), can_call_return);
             let bee_proc = if !self.context.is_running() {
@@ -1380,6 +1386,22 @@ impl SceState {
             if let (Some(position), Some(view_projection)) = (role_position, view_projection) {
                 let width = ui_host.display_size_x() as f32;
                 let height = ui_host.display_size_y() as f32;
+                if let Some(scene) = &scn_scene
+                    && !renderer.is_menu_open()
+                    && !renderer.is_game_over()
+                    && let Some((x, y)) = project_field_position(
+                        &view_projection,
+                        Vec3::new(position.x, position.y + 80., position.z),
+                    )
+                {
+                    let x = (x + 1.) * 0.5 * width;
+                    let y = (1. - y) * 0.5 * height;
+                    scene
+                        .inner::<crate::openpal3::scene::ScnScene>()
+                        .draw_chest_reactions(|text, alpha| {
+                            renderer.render_chest_reaction(ui_host.clone(), text, x, y, alpha);
+                        });
+                }
                 for feedback in &self.hazard_damage_feedback {
                     if let Some((x, y)) = project_damage_number(
                         &view_projection,

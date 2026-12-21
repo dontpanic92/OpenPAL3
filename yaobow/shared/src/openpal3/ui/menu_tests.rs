@@ -1698,6 +1698,28 @@ fn native_pickup_notice_centers_stacked_text_and_fades_without_a_panel() {
 }
 
 #[test]
+fn pal3a_chest_reaction_draws_the_tinted_bubble_above_its_anchor() {
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    let renderer = Pal3StatusRenderer::create(
+        ComRc::from_object(TestSprites),
+        ComRc::from_object(TestAtlas),
+    );
+    renderer.render_chest_reaction(ui, "Chest reaction", 400., 300., 0.5);
+    let calls = recorder.calls.borrow();
+    assert!(calls.iter().any(|call| matches!(call,
+        UiCall::TintedImageRect { texture_com_id, rect, uv, color }
+        if *texture_com_id == sprite_id("/basedata/basedata/ui/combat/dialog.tga")
+            && *rect == [327., 159., 533., 232.] && *color == [50. / 255., 1., 1., 0.5]
+            && *uv == [0., 1. - 72.5 / 128., 205.5 / 256., 1.]
+    )));
+    assert!(calls.iter().any(|call| matches!(call,
+        UiCall::TextAt { x, y, size: Some(size), a, s, .. }
+        if (*x, *y, *size, *a) == (332., 191., 16., 0.5) && s == "Chest reaction"
+    )));
+}
+
+#[test]
 fn native_mechanism_notice_uses_shipped_note_nine_slice() {
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(800, 600);
@@ -2116,7 +2138,9 @@ impl ISpriteImpl for TestSprite {
     }
     fn height(&self) -> i32 {
         let base = "/basedata/basedata/ui/Loading/loading_";
-        if self.0 == sprite_id(&format!("{base}2.tga")) {
+        if self.0 == sprite_id("/basedata/basedata/ui/combat/dialog.tga") {
+            128
+        } else if self.0 == sprite_id(&format!("{base}2.tga")) {
             8
         } else if [3, 5]
             .iter()

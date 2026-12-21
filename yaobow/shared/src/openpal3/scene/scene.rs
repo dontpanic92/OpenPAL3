@@ -62,6 +62,7 @@ pub struct ScnScene {
     mechanism_procs: RefCell<Vec<u32>>,
     pickup_rewards: RefCell<Vec<(i32, i32)>>,
     chest_rewards: RefCell<Vec<ChestReward>>,
+    chest_reactions: RefCell<Vec<ChestReaction>>,
     broken_chest_models: RefCell<HashSet<u16>>,
     mechanism_script_running: Cell<bool>,
     mechanism_player: RefCell<Option<(ComRc<IEntity>, usize)>>,
@@ -125,6 +126,26 @@ impl IComponentImpl for ScnScene {
         if self.asset_mgr.game() == crate::GameType::PAL3 {
             self.step_role_overlap();
         }
+    }
+}
+
+struct ChestReaction {
+    text: String,
+    elapsed: f32,
+    hold: f32,
+    alpha: f32,
+}
+
+impl ChestReaction {
+    fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed += dt;
+        // PAL3A 0x4036ce..0x403719 consumes accumulated age on each tick.
+        if self.hold > 0. {
+            self.hold = (self.hold - self.elapsed).max(0.);
+        } else {
+            self.alpha = (self.alpha - 36. * self.elapsed).trunc();
+        }
+        self.alpha > 0.
     }
 }
 
@@ -200,6 +221,7 @@ impl ScnScene {
             mechanism_procs: RefCell::new(vec![]),
             pickup_rewards: RefCell::new(vec![]),
             chest_rewards: RefCell::new(vec![]),
+            chest_reactions: RefCell::new(vec![]),
             broken_chest_models: RefCell::new(HashSet::new()),
             mechanism_script_running: Cell::new(false),
             mechanism_player: RefCell::new(None),
@@ -498,6 +520,7 @@ impl ScnScene {
         self.chest_rewards.borrow_mut().clear();
         self.broken_chest_models.borrow_mut().clear();
         self.mechanism_notices.borrow_mut().clear();
+        self.chest_reactions.borrow_mut().clear();
         self.mechanism_sounds.borrow_mut().clear();
         self.nav.enabled_groups.borrow_mut().clear();
         self.nav.reset_script_clearances();
@@ -1758,6 +1781,11 @@ impl ScnScene {
         delta_sec: f32,
         rng: &mut dyn FnMut() -> u16,
     ) -> Vec<u32> {
+        if delta_sec > 0. {
+            self.chest_reactions
+                .borrow_mut()
+                .retain_mut(|reaction| reaction.advance(delta_sec));
+        }
         // A traversal that retires this frame must not immediately trigger boarding.
         let was_traversing = self.traversal_in_progress();
         self.update_climb(delta_sec);
@@ -2214,6 +2242,25 @@ impl ScnScene {
             .filter(|&id| id < 5)
     }
 
+    fn show_chest_reaction(&self, role: usize, reaction: &str, variant: u16) {
+        let speaker = ["NGH", "WH", "WPX", "XX", "LYG"][role];
+        let key = format!("{speaker}_{reaction}{variant}");
+        if let Some(text) = self.asset_mgr.pal3a_chest_dialogue(&key) {
+            self.chest_reactions.borrow_mut().push(ChestReaction {
+                text,
+                elapsed: 0.,
+                hold: 8.6,
+                alpha: 255.,
+            });
+        }
+    }
+
+    pub(crate) fn draw_chest_reactions(&self, mut draw: impl FnMut(&str, f32)) {
+        for reaction in self.chest_reactions.borrow().iter() {
+            draw(&reaction.text, reaction.alpha / 255.);
+        }
+    }
+
     fn face_chest(player: &ComRc<IEntity>, center: Vec3) {
         let position = player.transform().borrow().position();
         if position.x != center.x || position.z != center.z {
@@ -2300,7 +2347,16 @@ impl ScnScene {
                             .unwrap();
                         let color = (node.nav_layer >> 8) as usize;
                         let opened = if self.asset_mgr.game() == crate::GameType::PAL3A {
-                            chest.try_open_pal3a(color, role, rng)
+                            let (opened, variant) = chest.try_open_pal3a(color, role, rng);
+                            let reaction = if opened {
+                                "OPEN_TBOX"
+                            } else if chest.attempts >= 3 {
+                                "DEST_TBOX"
+                            } else {
+                                "FAIL_TBOX"
+                            };
+                            self.show_chest_reaction(role, reaction, variant);
+                            opened
                         } else {
                             chest.try_open(color, role, rng())
                         };
@@ -2361,11 +2417,15 @@ impl ScnScene {
                         if chest.attempts < 3
                             && let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)
                         {
-                            reward.pal3a_exp_percent = Some(chest.pal3a_exp_percent(
+                            let (percent, variant) = chest.pal3a_exp_percent(
                                 (node.nav_layer >> 8) as usize,
                                 role as usize,
                                 rng,
-                            ));
+                            );
+                            reward.pal3a_exp_percent = Some(percent);
+                            if let Some(variant) = variant {
+                                self.show_chest_reaction(role as usize, "OPEN_OBJ", variant);
+                            }
                         }
                     }
                     self.chest_rewards.borrow_mut().push(reward);

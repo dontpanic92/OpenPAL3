@@ -12,7 +12,7 @@ use super::{audio_playback::AudioCue, camera::Ending};
 
 /// Native 0x540210 crops standalone bitmaps with a half-texel bias.
 /// Decoding bottom-origin TGAs reverses the native V interval.
-pub(super) fn bitmap_uv(texture: [i32; 2], size: [f32; 2]) -> [f32; 4] {
+pub(in crate::openpal3) fn bitmap_uv(texture: [i32; 2], size: [f32; 2]) -> [f32; 4] {
     [
         0.,
         1. - (size[1] - 0.5) / texture[1] as f32,

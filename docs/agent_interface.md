@@ -521,7 +521,11 @@ path (the shipped PAL3A SCN archive contains no kind-28 hazards). PAL3A chests
 use native role/color outcomes and percentage EXP rewards. PAL3A loot IDs
 are stored as floats in SCN records, and ground pickups and small chests use
 the low byte of their packed NAV layer. Older saves with packed loot layers
-are normalized when the scene is restored. Its in-game tabs
+are normalized when the scene is restored. Colored chests use the shipped
+role-specific opening, failure, destruction, and EXP-follow-up speech
+(`*_TBOX*` and `*_OPEN_OBJ*`) in a bubble above the controlled character.
+These are separate from framed failure notices and the plain reward toasts.
+Its in-game tabs
 are Status, Inventory, Equipment, Magic (read-only), Formation, RWTS
 (read-only), and System; PAL3's Sword/Handbook toolbar entries are not
 PAL3A tabs. Formation now lets both titles select a leader and assign

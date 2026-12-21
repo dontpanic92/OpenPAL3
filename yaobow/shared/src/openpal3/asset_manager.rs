@@ -155,6 +155,26 @@ impl AssetManager {
         })
     }
 
+    pub(super) fn pal3a_chest_dialogue(&self, key: &str) -> Option<String> {
+        let path = self.basedata_path.join("datascript/lang.txt");
+        match self.vfs.read_to_end_from_gbk(&path) {
+            Ok(language) => match super::encampment::language_entry(&language, key) {
+                Some(text) if !text.is_empty() => Some(text.to_owned()),
+                _ => {
+                    log::warn!("Missing PAL3A chest dialogue {key}");
+                    None
+                }
+            },
+            Err(error) => {
+                log::warn!(
+                    "Cannot read PAL3A chest dialogue from {}: {error}",
+                    path.display()
+                );
+                None
+            }
+        }
+    }
+
     pub fn stats_data(&self) -> Rc<StatsData> {
         assert!(self.game.is_pal3_family());
         self.stats_data

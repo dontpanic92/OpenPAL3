@@ -389,6 +389,8 @@ interface IPal3StatusRenderer: IUnknown {
     ISprite? caption_sprite(&str name);
     // Native XJ picture (EffectScn/104s.dds; the original requests .tga).
     ISprite? xj_pic_sprite();
+
+    void render_chest_reaction(IUiHost ui, &str text, float x, float y, float alpha);
 }
 
 [uuid(8e5a1d3f-4c2b-4061-ad7e-3b9c2f85fab1)]

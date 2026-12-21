@@ -117,21 +117,19 @@ impl ChestState {
         color: usize,
         role: usize,
         rng: &mut dyn FnMut() -> u16,
-    ) -> bool {
-        // PAL3A 0x432139: the first draw selects a dialogue variant, then
-        // separate threshold rolls choose opening, destruction, or retry.
-        rng();
+    ) -> (bool, u16) {
+        let variant = pal3a_chest_dialogue_variant(rng());
         let category = pal3a_chest_category(color, role);
         if pal3a_chest_chance([100, 70, 0][category], rng) {
             self.attempts = 0;
-            return true;
+            return (true, variant);
         }
         if pal3a_chest_chance([0, 10, 50][category], rng) {
             self.attempts = 3;
         } else {
             self.attempts = 0;
         }
-        false
+        (false, variant)
     }
 
     pub fn pal3a_exp_percent(
@@ -139,9 +137,8 @@ impl ChestState {
         color: usize,
         role: usize,
         rng: &mut dyn FnMut() -> u16,
-    ) -> i32 {
-        // PAL3A 0x432733: a dialogue draw precedes the reward-chance draw.
-        rng();
+    ) -> (i32, Option<u16>) {
+        let variant = pal3a_chest_dialogue_variant(rng());
         let category = pal3a_chest_category(color, role);
         let chance = if role == 1 {
             [100, 70, 40]
@@ -149,9 +146,12 @@ impl ChestState {
             [80, 50, 20]
         }[category];
         if !pal3a_chest_chance(chance, rng) {
-            return 0;
+            return (0, None);
         }
-        (if role == 1 { [10, 5, 3] } else { [10, 5, 0] })[category]
+        (
+            (if role == 1 { [10, 5, 3] } else { [10, 5, 0] })[category],
+            Some(variant),
+        )
     }
 
     pub fn try_open(&mut self, color: usize, role: usize, roll: u16) -> bool {
@@ -185,6 +185,11 @@ impl ChestState {
             pal3a_exp_percent: None,
         }
     }
+}
+
+fn pal3a_chest_dialogue_variant(roll: u16) -> u16 {
+    // Both PAL3A callbacks bucket the first RNG draw into dialogue variants.
+    (roll % 28) / 10
 }
 
 fn pal3a_chest_category(color: usize, role: usize) -> usize {
@@ -1406,21 +1411,36 @@ mod tests {
         assert_eq!(pal3a_chest_category(0, 0), 2);
         assert_eq!(pal3a_chest_category(0, 1), 0);
         assert_eq!(pal3a_chest_category(4, 1), 2);
-        let mut draws = std::collections::VecDeque::from([0, 511]);
-        assert!(!chest.try_open_pal3a(0, 0, &mut || draws.pop_front().unwrap()));
+        let mut draws = std::collections::VecDeque::from([27, 511]);
+        assert_eq!(
+            chest.try_open_pal3a(0, 0, &mut || draws.pop_front().unwrap()),
+            (false, 2)
+        );
         assert_eq!(chest.attempts, 3);
         assert!(draws.is_empty());
-        let mut draws = std::collections::VecDeque::from([0, 512]);
-        assert!(!chest.try_open_pal3a(0, 0, &mut || draws.pop_front().unwrap()));
+        let mut draws = std::collections::VecDeque::from([38, 512]);
+        assert_eq!(
+            chest.try_open_pal3a(0, 0, &mut || draws.pop_front().unwrap()),
+            (false, 1)
+        );
         assert_eq!(chest.attempts, 0);
         let mut draws = std::collections::VecDeque::from([0]);
-        assert!(chest.try_open_pal3a(0, 1, &mut || draws.pop_front().unwrap()));
+        assert_eq!(
+            chest.try_open_pal3a(0, 1, &mut || draws.pop_front().unwrap()),
+            (true, 0)
+        );
         assert!(draws.is_empty());
         let mut draws = std::collections::VecDeque::from([0, 716]);
-        assert!(chest.try_open_pal3a(0, 2, &mut || draws.pop_front().unwrap()));
+        assert_eq!(
+            chest.try_open_pal3a(0, 2, &mut || draws.pop_front().unwrap()),
+            (true, 0)
+        );
         assert!(draws.is_empty());
         let mut draws = std::collections::VecDeque::from([0, 717, 101]);
-        assert!(!chest.try_open_pal3a(0, 2, &mut || draws.pop_front().unwrap()));
+        assert_eq!(
+            chest.try_open_pal3a(0, 2, &mut || draws.pop_front().unwrap()),
+            (false, 0)
+        );
         assert_eq!(chest.attempts, 3);
     }
 
@@ -1430,22 +1450,22 @@ mod tests {
             attempts: 0,
             phase: ChestPhase::Closed,
         };
-        let mut draws = std::collections::VecDeque::from([0]);
+        let mut draws = std::collections::VecDeque::from([20]);
         assert_eq!(
             chest.pal3a_exp_percent(0, 1, &mut || draws.pop_front().unwrap()),
-            10
+            (10, Some(2))
         );
         assert!(draws.is_empty());
         let mut draws = std::collections::VecDeque::from([0, 409]);
         assert_eq!(
             chest.pal3a_exp_percent(0, 0, &mut || draws.pop_front().unwrap()),
-            0
+            (0, None)
         );
         assert!(draws.is_empty());
         let mut draws = std::collections::VecDeque::from([0, 409]);
         assert_eq!(
             chest.pal3a_exp_percent(4, 1, &mut || draws.pop_front().unwrap()),
-            3
+            (3, Some(0))
         );
         assert!(draws.is_empty());
     }

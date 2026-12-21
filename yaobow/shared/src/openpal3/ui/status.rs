@@ -32,6 +32,7 @@ pub struct Pal3StatusRenderer {
     hp: Option<ComRc<ISprite>>,
     mp: Option<ComRc<ISprite>>,
     notes: [Option<ComRc<ISprite>>; 9],
+    chest_bubble: Option<ComRc<ISprite>>,
     faces: [Option<ComRc<ISprite>>; 15],
     menu: RefCell<Menu>,
     loading: RefCell<LoadingScreen>,
@@ -79,6 +80,7 @@ impl Pal3StatusRenderer {
             notes: std::array::from_fn(|i| {
                 sprites.load_sprite(&format!("/basedata/basedata/ui/flex/Note{i}.tga"))
             }),
+            chest_bubble: sprites.load_sprite("/basedata/basedata/ui/combat/dialog.tga"),
             faces: std::array::from_fn(|i| {
                 let role = i / 3;
                 let variant = i % 3;
@@ -514,6 +516,51 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             [1., 1., 1., alpha],
             text,
         );
+    }
+
+    fn render_chest_reaction(&self, ui: ComRc<IUiHost>, text: &str, x: f32, y: f32, alpha: f32) {
+        let Some(sprite) = &self.chest_bubble else {
+            return;
+        };
+        let scale = (ui.display_size_x() as f32 / 800.).min(ui.display_size_y() as f32 / 600.);
+        if scale <= 0. || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        // Native PAL3A type-2 field dialog (0x403450, 0x403729).
+        let x = x - 73. * scale;
+        let y = y - 141. * scale;
+        let [u0, v0, u1, v1] = crate::openpal3::combat::ending_ui::bitmap_uv(
+            [sprite.width(), sprite.height()],
+            [206., 73.],
+        );
+        let cyan = 50. / 255.;
+        ui.image_rect_tinted(
+            sprite.com_id(),
+            x,
+            y,
+            x + 206. * scale,
+            y + 73. * scale,
+            u0,
+            v0,
+            u1,
+            v1,
+            cyan,
+            1.,
+            1.,
+            alpha,
+        );
+        for (row, line) in description_lines(text).iter().enumerate() {
+            ui.text_at_size(
+                x + 5. * scale,
+                y + (32. + row as f32 * 16.) * scale,
+                16. * scale,
+                cyan,
+                1.,
+                1.,
+                alpha,
+                line,
+            );
+        }
     }
 
     fn render_notice(&self, ui: ComRc<IUiHost>, text: &str) {

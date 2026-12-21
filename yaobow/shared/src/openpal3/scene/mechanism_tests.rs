@@ -9219,6 +9219,7 @@ fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
 #[ignore = "requires PAL3A_ASSET_PATH"]
 fn shipped_pal3a_loot_interacts_on_its_nav_layer_and_grants_catalog_items() {
     use crate::{GameType::PAL3A, openpal3::comdef::IScnSceneComponent};
+    use common::store_ext::StoreExt2;
 
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),
@@ -9254,6 +9255,22 @@ fn shipped_pal3a_loot_interacts_on_its_nav_layer_and_grants_catalog_items() {
     save.set_mechanism_states("m12", "1", old_states);
 
     let catalog = assets.stats_data();
+    let bubble = assets
+        .vfs()
+        .read_to_end("/basedata/basedata/ui/combat/dialog.tga")
+        .unwrap();
+    let bubble = image::load_from_memory_with_format(&bubble, image::ImageFormat::Tga)
+        .unwrap()
+        .to_rgba8();
+    assert!(bubble.width() >= 206 && bubble.height() >= 73);
+    for role in ["NGH", "WH", "WPX", "XX", "LYG"] {
+        for reaction in ["OPEN_TBOX", "FAIL_TBOX", "DEST_TBOX", "OPEN_OBJ"] {
+            for variant in 0..3 {
+                let key = format!("{role}_{reaction}{variant}");
+                assert!(assets.pal3a_chest_dialogue(&key).is_some(), "{key}");
+            }
+        }
+    }
     for (id, start, items) in [
         (16, Vec3::new(-1280.6392, 91.65468, 602.5266), &[6209][..]),
         (17, Vec3::new(1515.3608, 91.65468, 602.5266), &[6115][..]),
@@ -9277,8 +9294,15 @@ fn shipped_pal3a_loot_interacts_on_its_nav_layer_and_grants_catalog_items() {
             Some(None),
             "object {id}"
         );
+        let mut reactions = Vec::new();
         for _ in 0..600 {
-            scene.update_mechanisms_with_rng(1. / 60., &mut || 0);
+            let roll = if reactions.is_empty() { 0 } else { 20 };
+            scene.update_mechanisms_with_rng(1. / 60., &mut || roll);
+            scene.draw_chest_reactions(|text, _| {
+                if !reactions.iter().any(|seen| seen == text) {
+                    reactions.push(text.to_owned());
+                }
+            });
             player.update(1. / 60.);
             if !scene.mechanism_input_locked() {
                 break;
@@ -9293,6 +9317,19 @@ fn shipped_pal3a_loot_interacts_on_its_nav_layer_and_grants_catalog_items() {
         );
         for (item, _) in rewards {
             assert!(save.grant_world_item(item, &catalog), "object {id}: {item}");
+        }
+        if id == 21 {
+            assert_eq!(
+                reactions,
+                ["NGH_OPEN_TBOX0", "NGH_OPEN_OBJ2"]
+                    .map(|key| assets.pal3a_chest_dialogue(key).unwrap())
+            );
+            for _ in 0..60 {
+                scene.update_mechanisms_with_rng(1. / 60., &mut || 0);
+            }
+            scene.draw_chest_reactions(|_, _| panic!("expired chest reaction"));
+        } else {
+            assert!(reactions.is_empty(), "object {id}");
         }
     }
 }
