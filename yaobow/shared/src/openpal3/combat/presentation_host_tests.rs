@@ -10773,6 +10773,43 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         total_quad_submissions > 0 && saw_model,
         "shipped PAL3A live effects {probe_details:?} must produce GPU quad submissions ({total_quad_submissions}) and mount scene models ({saw_model})"
     );
+    let transform = EffectPlan::prepare(&catalog, 164).unwrap();
+    assert_eq!(
+        transform.sparticle_resource_names(),
+        ["effect/spar/ct010.par"]
+    );
+    assert!(
+        transform
+            .quad_texture_names()
+            .iter()
+            .any(|name| name.replace('\\', "/") == "effect/guang9.tga")
+    );
+
+    host.commands
+        .battle_mut_for_test()
+        .set_five_wheel_charges([9; 5]);
+    assert!(host.ui.select_source(&host.commands, 0));
+    assert!(host.ui.choose_five_wheel_transform(&host.commands));
+    host.dispatch_pending_ui_command(&mut PresentationHostStep::default())
+        .unwrap();
+    assert_eq!(
+        host.commands.battle_mut().take_pending_party_transforms(),
+        [(0, "107")]
+    );
+    let rendered_transform = (0..120).any(|_| {
+        host.advance(1. / 60.).unwrap();
+        sink.batches.clear();
+        host.submit_effect_quads(&mut sink).unwrap();
+        sink.batches.iter().flatten().any(|draw| {
+            draw.material().textures().iter().any(|texture| {
+                texture.name().to_ascii_lowercase().contains("/effect/guang9.")
+            })
+        })
+    });
+    assert!(
+        rendered_transform,
+        "the accepted transform must draw retail effect 164"
+    );
     host.arena.scene.unload();
 }
 

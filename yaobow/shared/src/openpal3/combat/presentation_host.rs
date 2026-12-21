@@ -2593,9 +2593,22 @@ impl BattlePresentationHost {
                 }
             }
             BattleUiCommand::FiveWheelTransform { source } => {
-                self.commands
+                if self
+                    .commands
                     .battle_mut()
-                    .activate_five_wheel_transform(source);
+                    .activate_five_wheel_transform(source)
+                    && let Some(effects) = &mut self.effects
+                {
+                    // PAL3A 0x4f36ac/0x4f32cc: effect 164 at the transforming actor's position.
+                    let pos = self
+                        .arena
+                        .actor(source)
+                        .context("Missing Five-Spirit transform actor")?
+                        .transform()
+                        .borrow()
+                        .position();
+                    effects.spawn_effect_at(164, [-pos.x, pos.y, -pos.z])?;
+                }
             }
             _ => {
                 let result = match command {
