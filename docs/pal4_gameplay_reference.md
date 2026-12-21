@@ -13777,6 +13777,17 @@ thresholds distinct from the split; `Q01/Q01` alone has 84 leaves.
 The loader still flattens those leaves into render geometry, so this
 decoding fix alone does not reproduce camera traversal or tie order.
 
+The camera tests the loose sector box at leaf `+0x48`, not the bounds
+stored in the atomic-sector stream. At world load (`0x006b7e81`),
+`0x006b3ad0` starts with the world box and propagates it down the tree:
+replace the maximum on the split axis with the left threshold for
+the left child, and the minimum with the right threshold for the
+right child. These are replacements, not clamps against the parent.
+Both original dumps produced the same expected box bytes for all 376
+leaves reconstructed from the 13 shipped BSP trees. In 375 leaves
+the derived box differed from the stored geometry box; retaining only
+the geometry bounds cannot reproduce native sector visibility.
+
 Three stock atomics have multiple vertex-bearing morph targets. Their
 geometry extension `0x105` is a RenderWare morph track: native reader
 `0x00792dc0` reads a count followed by 20-byte records with two target
