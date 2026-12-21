@@ -914,6 +914,7 @@ fn hockshop_parent_uses_native_dialog_rectangle_not_appraisal() {
     native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, .. }
         if *texture_com_id == sprite_id("/basedata/basedata/SubGame/HockShop/Control/rawbtn1.tga"))));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
     native.recorder.set_mouse_down(true);
     native.renderer.render_hockshop(native.ui.clone(), 0x11, 0, 0, "", 0, 0, 0);
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call, UiCall::ImageRect { texture_com_id, .. }
@@ -974,7 +975,7 @@ fn hockshop_operating_exit_requires_capture_and_works_with_settings_open() {
 }
 
 #[test]
-fn hockshop_settings_blocks_main_actions_with_feedback_on_captured_release() {
+fn hockshop_operating_buttons_capture_release_with_or_without_settings_open() {
     use crate::openpal3::ui::HOCKSHOP_SETTINGS_BLOCKED;
 
     let native = StatusHarness::new(None, &[]);
@@ -992,27 +993,24 @@ fn hockshop_settings_blocks_main_actions_with_feedback_on_captured_release() {
             UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
                 if *texture_com_id == sprite_id("/basedata/basedata/SubGame/HockShop/Control/rawbtn2.tga")
                     && [*x0, *y0, *x1, *y1] == [173., y, 259., y + 24.])));
-        assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), HOCKSHOP_SETTINGS_BLOCKED);
-        assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), -1);
-        assert_eq!(frame(0x5f, 3, 160., y + 5., true, true), -1);
-        assert_eq!(frame(0x5f, 3, 180., y + 5., false, false), -1);
-        assert_eq!(frame(0x5f, 3, 180., y + 5., true, true), -1);
         assert_eq!(frame(0x5f, 3, 160., y + 5., false, false), -1);
-        if id == 4 {
-            assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), -1);
-            assert_eq!(frame(0x5f, 0, 160., y + 5., false, false), -1);
-            assert_eq!(frame(0x5f, 0, 160., y + 5., true, true), -1);
-            assert_eq!(frame(0x5f, 0, 180., y + 5., false, false), -1);
-            assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), -1);
-            assert_eq!(frame(0x5f, 0, 180., y + 5., false, false), 4);
-            assert_eq!(frame(0x6f, 0, 180., y + 5., true, true), -1);
-            assert_eq!(frame(0x6f, 0, 180., y + 5., false, false), -1);
-        } else {
-            assert_eq!(frame(0x5f, 0, 180., y + 5., true, true), id);
+        for (panel, action) in [(0, id), (3, HOCKSHOP_SETTINGS_BLOCKED)] {
+            assert_eq!(frame(0x5f, panel, 160., y + 5., true, true), -1);
+            assert_eq!(frame(0x5f, panel, 180., y + 5., false, false), -1);
+            assert_eq!(frame(0x5f, panel, 180., y + 5., true, true), -1);
+            assert_eq!(frame(0x5f, panel, 160., y + 5., false, false), -1);
+            assert_eq!(frame(0x5f, panel, 180., y + 5., true, true), -1);
+            assert_eq!(frame(0x5f, panel, 180., y + 5., false, true), -1);
+            assert_eq!(frame(0x5f, panel, 180., y + 5., false, false), action);
+            assert_eq!(frame(0x5f, panel, 180., y + 5., false, false), -1);
         }
     }
-    assert_eq!(frame(0x5d, 3, 180., 145., true, true), -1);
-    assert_eq!(frame(0x5d, 3, 180., 145., false, false), -1, "grade-disabled Buy stays silent");
+    for panel in [0, 3] {
+        for (flags, y) in [(0x11, 145.), (0x6f, 220.)] {
+            assert_eq!(frame(flags, panel, 180., y, true, true), -1);
+            assert_eq!(frame(flags, panel, 180., y, false, false), -1);
+        }
+    }
 }
 
 #[test]
@@ -1117,23 +1115,26 @@ fn shipped_pal3_hockshop_chat_is_separate_from_operating_settings() {
 
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    let click = |grade: usize, panel, x, y| {
+    let frame = |grade: usize, panel, x, y, press| {
         native.recorder.mouse_pos.replace((x, y));
+        native.recorder.mouse_clicked_buttons.borrow_mut()[0] = press;
+        native.recorder.set_mouse_down(press);
         native.renderer.render_hockshop(
             native.ui.clone(), i32::from(levels.0[grade].flags),
             0, panel, "", 0, 0, 0,
         )
     };
     for grade in 0..5 {
-        assert_eq!(click(grade, 0, 180., 303.), HOCKSHOP_CHAT);
-        assert_eq!(click(grade, 0, 180., 120.), 0, "funded operating shop admits Sale");
-        assert_eq!(click(grade, 0, 180., 198.), if grade >= 2 { 3 } else { -1 });
+        for (y, action) in [(303., HOCKSHOP_CHAT), (120., 0), (145., if grade == 0 { -1 } else { 1 })] {
+            assert_eq!(frame(grade, 0, 180., y, true), -1);
+            assert_eq!(frame(grade, 0, 180., y, false), action);
+        }
+        assert_eq!(frame(grade, 0, 180., 198., true), if grade >= 2 { 3 } else { -1 });
     }
-    assert_eq!(click(2, 3, 180., 198.), 3, "the inline settings toggle can close itself");
-    assert_eq!(click(2, 3, 270., 250.), 507, "settings admit the strategy group");
+    assert_eq!(frame(2, 3, 180., 198., true), 3, "the inline settings toggle can close itself");
+    assert_eq!(frame(2, 3, 270., 250., true), 507, "settings admit the strategy group");
     for (x, y) in [(180., 303.), (180., 120.), (180., 145.), (180., 225.)] {
-        assert_eq!(click(2, 3, x, y), -1, "blocked action must wait for release");
+        assert_eq!(frame(2, 3, x, y, true), -1, "blocked action must wait for release");
     }
 }
 

@@ -888,7 +888,9 @@ inside its bounds, even with settings open. It saves the shop snapshot,
 closes without invoking opcode 103's continuation, and requests `wa001`
 once. The separate Escape shortcut remains silent.
 The separate Chat (`聊天`) button is available at every operating grade
-when the settings are closed. Chat exits the shop and invokes the
+when the settings are closed. Sale, Buy, and Chat activate only after a press
+and release inside the same enabled button; pressing alone does not open a
+screen or resume the script. Chat exits the shop and invokes the
 positive opcode 103 continuation, then requests `wa001` once. Without a
 positive continuation, it still closes and requests the cue. With settings
 open, pressing and releasing inside an available Sale, Buy, Invest, or Chat

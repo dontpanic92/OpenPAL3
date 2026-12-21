@@ -493,8 +493,8 @@ impl Pal3StatusRenderer {
             let id = index as i32;
             let chat = id == HOCKSHOP_CHAT;
             let enabled = chat || flags & (1 << index) != 0;
-            let blocked = sale == 3 && (matches!(index, 0 | 1 | 4) || chat);
-            let captured = blocked || index == 4;
+            let captured = matches!(index, 0 | 1 | 4) || chat;
+            let blocked = sale == 3 && captured;
             let x = 173.;
             // Keep the host-only Rest control clear of the retail Exit rectangle.
             let row = if index == 5 { 8 } else { index };
