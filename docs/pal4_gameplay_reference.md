@@ -10000,7 +10000,10 @@ the shared Clump root at Track publication so that comparison
 against the already published matrix cannot suppress a native write.
 The regression uses two shipped `hd` Clumps and a synthetic Track:
 none of the 499 scanned effect definitions binds Track to a non-dummy
-Clump.
+Clump. Its Track interface at `0x0084b334` contains facing and
+translation, not Scale. Facing (`0x004b1e50`) left the model frame
+and dirty list unchanged for different and repeated directions in
+both builds; only the Track translation invalidates a Clump.
 
 Sampled Camera Autoface passes the next modeled point directly as a
 direction, without subtracting the eye. After translation, the facing
@@ -14215,7 +14218,15 @@ Transform callbacks and per-frame entity publication are not
 interchangeable. The native Position, Rotate and Scale adapters
 (`0x0060a0b0`, `0x0060a150`, `0x0060a1a0`) route to the model writers:
 Position and Rotate rebuild the frame even for an unchanged input,
-while the all-zero Scale case skips the rebuild. The combined callback
+while the all-zero Scale case skips the rebuild. Direct tests of the
+standalone Rotate and Scale adapters in both builds confirmed one
+callback per drain for repeated identical Rotate, nonzero Scale and
+Scale with just one zero axis. All-zero Scale (including a negative
+input clamped to zeros) stored the new scale without disturbing the
+matrix or queue; the next identical Rotate rebuilt it with that
+stored zero basis. Yaobow already distinguishes these writes from
+the Scale no-op, so no change was needed.
+The combined callback
 (`0x0060a270`) is the Clump's `RevoluteTask` capability: Start requests
 it (`0x0061fbd7`), the Clump query returns `this + 0x20`
 (`0x00608b85`), and Update calls its slot `+4` (`0x0061fd19`). The
