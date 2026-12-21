@@ -14104,6 +14104,26 @@ fixture admits both material draws of a frustum-tangent sphere without
 a BSP, rejects both when its only tied sector is not visited, then
 admits both as the camera moves into the sector's range.
 
+Static EFT Clump triangle order comes from the streamed BinMesh
+(`0x50e`), not the raw geometry triangle table. Both original dumps
+were run through the static instancer (`0x006babf0`) with index-buffer
+allocation and D3D lock/unlock substituted. Across 699 shipped
+geometries without a Skin plugin, 690 retained the indexed strip in
+stream order. The other nine exceeded three streamed indices per raw
+face and converted to triangle lists, which the original sorted
+lexicographically by each triangle's three ascending vertex indices.
+None of those shipped converted lists had tied sort keys. The first
+lantern atomic (`HY/deng/deng`) retained the strip; once expanded,
+its first face is `(23, 7, 31)`, not the first raw face.
+
+Yaobow still submits Vulkan triangle lists: it expands static EFT
+strips, advances winding even across degenerate connectors, and
+applies the native vertex-set sort only on the converted-list path.
+Missing or unsupported strips retain raw order; invalid strips or
+ambiguous sort ties log a warning before falling back. This does not
+change skinned EFTs, ordinary DFF models, source vertex order, or the
+deferred queue between atomics.
+
 Three stock atomics have multiple vertex-bearing morph targets. Their
 geometry extension `0x105` is a RenderWare morph track: native reader
 `0x00792dc0` reads a count followed by 20-byte records with two target

@@ -315,6 +315,14 @@ enum DffHooks {
 }
 
 impl DffHooks {
+    fn uses_eft_static_bin_mesh(self) -> bool {
+        match self {
+            #[cfg(feature = "pal4")]
+            Self::Pal4Effect => true,
+            _ => false,
+        }
+    }
+
     fn captures_hef_hooks(self) -> bool {
         match self {
             #[cfg(feature = "pal4")]
@@ -821,6 +829,7 @@ fn load_clump(
             entity.clone(),
             component_factory,
             geometry,
+            !is_skinned && hooks.uses_eft_static_bin_mesh(),
             hanim_bone.as_ref(),
             armature.clone(),
             vfs,
@@ -1097,10 +1106,68 @@ fn create_foliage_geometry(
     );
 }
 
+fn eft_strip_triangles(
+    strips: &[fileformats::rwbs::extension::BinMesh],
+    vertices: usize,
+    materials: usize,
+    raw_triangle_count: usize,
+) -> anyhow::Result<Vec<Triangle>> {
+    fn unordered_vertices(triangle: &Triangle) -> [u16; 3] {
+        let mut key = triangle.index;
+        key.sort_unstable();
+        key
+    }
+
+    let mut triangles = Vec::new();
+    let mut seen = vec![false; materials];
+    let sort_lists = strips
+        .iter()
+        .map(|strip| strip.indices.len())
+        .sum::<usize>()
+        > raw_triangle_count.saturating_mul(3);
+    for strip in strips {
+        let material = u16::try_from(strip.material)?;
+        let seen = seen
+            .get_mut(usize::from(material))
+            .context("invalid BinMesh material")?;
+        anyhow::ensure!(!*seen, "multiple BinMesh strips for a single material");
+        *seen = true;
+        anyhow::ensure!(
+            strip.indices.iter().all(|&index| {
+                u16::try_from(index).is_ok_and(|index| usize::from(index) < vertices)
+            }),
+            "invalid BinMesh vertex index"
+        );
+        let start = triangles.len();
+        for (i, face) in strip.indices.windows(3).enumerate() {
+            let [a, b, c] = [face[0] as u16, face[1] as u16, face[2] as u16];
+            if a != b && b != c && c != a {
+                // Degenerate connectors still advance strip winding.
+                let index = if i % 2 == 0 { [a, b, c] } else { [c, b, a] };
+                triangles.push(Triangle { index, material });
+            }
+        }
+        if sort_lists {
+            // The D3D instancer converts long strips to lists and sorts by vertex set.
+            let mesh = &mut triangles[start..];
+            mesh.sort_by_key(unordered_vertices);
+            anyhow::ensure!(
+                !mesh.windows(2).any(|pair| {
+                    unordered_vertices(&pair[0]) == unordered_vertices(&pair[1])
+                        && pair[0].index != pair[1].index
+                }),
+                "ambiguous BinMesh list sort ties"
+            );
+        }
+    }
+    Ok(triangles)
+}
+
 fn create_geometry(
     entity: ComRc<IEntity>,
     component_factory: &Rc<dyn ComponentFactory>,
     geometry: &fileformats::rwbs::geometry::Geometry,
+    use_eft_static_bin_mesh: bool,
     hanim_bone: Option<&HAnimBone>,
     armature: Option<ComRc<IArmatureComponent>>,
     vfs: &MiniFs,
@@ -1125,7 +1192,38 @@ fn create_geometry(
 
     let vertices = geometry.morph_targets[0].vertices.as_ref().unwrap();
     let normals = geometry.morph_targets[0].normals.as_ref();
-    let triangles = &geometry.triangles;
+    let ordered_triangles = if use_eft_static_bin_mesh {
+        geometry
+            .extensions
+            .iter()
+            .find_map(|extension| match extension {
+                Extension::BinMeshPlugin(mesh) => mesh.triangle_strips(),
+                _ => None,
+            })
+            .and_then(|strips| {
+                match eft_strip_triangles(
+                    strips,
+                    vertices.len(),
+                    geometry.materials.len(),
+                    geometry.triangles.len(),
+                ) {
+                    Ok(triangles) if !triangles.is_empty() || geometry.triangles.is_empty() => {
+                        Some(triangles)
+                    }
+                    Ok(_) => {
+                        log::warn!("PAL4 EFT BinMesh has no drawable faces in {path:?}");
+                        None
+                    }
+                    Err(error) => {
+                        log::warn!("PAL4 EFT BinMesh rejected for {path:?}: {error:#}");
+                        None
+                    }
+                }
+            })
+    } else {
+        None
+    };
+    let triangles = ordered_triangles.as_deref().unwrap_or(&geometry.triangles);
     // Preserve *all* UV sets the DFF ships, not just UV0. PAL4 DFFs
     // are single-UV in practice, but a future format/game (or a fan
     // mod) could ship a 2-UV DFF and the lightmap path in
@@ -3227,6 +3325,7 @@ mod lightmap_cache_key_tests {
                 entity.clone(),
                 &factory,
                 &geometry,
+                false,
                 None,
                 None,
                 &vfs,
@@ -3588,6 +3687,45 @@ mod lightmap_cache_key_tests {
             !std::sync::Arc::ptr_eq(&md_q01.textures()[0], &md_m01.textures()[0]),
             "Q01 and M01 lightmap atlases must NOT share an Arc<TextureDef>"
         );
+    }
+}
+
+#[cfg(test)]
+mod eft_bin_mesh_tests {
+    use super::*;
+    use fileformats::rwbs::extension::BinMesh;
+
+    #[test]
+    fn eft_bin_mesh_preserves_strip_parity_and_sorts_only_converted_lists() {
+        let mut strip = BinMesh {
+            material: 1,
+            indices: vec![5, 4, 3, 3, 3, 0, 1, 2],
+        };
+        let faces = |strip: &BinMesh| {
+            eft_strip_triangles(std::slice::from_ref(strip), 6, 2, 3)
+                .unwrap()
+                .into_iter()
+                .map(|triangle| (triangle.material, triangle.index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            faces(&strip),
+            [(1, [5, 4, 3]), (1, [3, 0, 1]), (1, [2, 1, 0])]
+        );
+        strip.indices.extend([2, 2]);
+        assert_eq!(
+            faces(&strip),
+            [(1, [2, 1, 0]), (1, [3, 0, 1]), (1, [5, 4, 3])]
+        );
+    }
+
+    #[test]
+    fn eft_bin_mesh_rejects_an_invalid_index_even_in_a_degenerate_connector() {
+        let strip = BinMesh {
+            material: 0,
+            indices: vec![0, 1, 2, 2, 3, 3],
+        };
+        assert!(eft_strip_triangles(&[strip], 3, 1, 1).is_err());
     }
 }
 

@@ -16422,6 +16422,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original HY/deng/deng.dff; set PAL4_ASSET_ROOT"]
+    fn eft_shipped_clump_submits_triangles_in_native_bin_mesh_order() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let clump = loader.load_effect_clump_rel(r"HY\deng\deng").unwrap();
+        let atomic_frame = clump.children()[0].children()[0].children()[0].clone();
+        let component = atomic_frame
+            .get_component(IStaticMeshComponent::uuid())
+            .unwrap();
+        let geometries = component.inner::<StaticMeshComponent>().get_geometries();
+        let [geometry] = &*geometries else {
+            panic!("The first lantern atomic must have one material");
+        };
+        assert_eq!(geometry.indices.len(), 66 * 3);
+        assert_eq!(
+            &geometry.indices[..12],
+            &[23, 7, 31, 15, 31, 7, 20, 30, 47, 50, 47, 30]
+        );
+    }
+
+    #[test]
     #[ignore = "requires original H_070.eft and hd.dff; set PAL4_ASSET_ROOT"]
     fn eft_shipped_clump_replaces_the_streamed_model_root() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
