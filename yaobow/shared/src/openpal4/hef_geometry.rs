@@ -71,7 +71,7 @@ impl HefVertexSource {
         }
     }
 
-    pub(super) fn refresh(&mut self, emitter: &Mat44, pool: &mut Vec<Vec3>) {
+    pub(super) fn refresh(&mut self, static_frame: Option<&Mat44>, pool: &mut Vec<Vec3>) {
         pool.clear();
         if let Some(skin) = &self.geometry.skin {
             for ((output, bone), bind) in self
@@ -92,13 +92,15 @@ impl HefVertexSource {
                     .zip(&skin.weights)
                     .map(|((&p, &ids), &weights)| skin_vertex(p, ids, weights, &self.projections)),
             );
-        } else {
+        } else if let Some(frame) = static_frame {
             pool.extend(
                 self.geometry
                     .positions
                     .iter()
-                    .map(|&v| transform_windows_eft_point(emitter, v)),
+                    .map(|&v| transform_windows_eft_point(frame, v)),
             );
+        } else {
+            pool.extend_from_slice(&self.geometry.positions);
         }
     }
 }
@@ -195,12 +197,12 @@ mod tests {
         let mut emitter = Mat44::new_identity();
         emitter[0][3] = 100.0;
         let mut pool = Vec::new();
-        source.refresh(&emitter, &mut pool);
+        source.refresh(Some(&emitter), &mut pool);
         assert_eq!([pool[0].x, pool[1].x], [2.0, 16777216.0]);
 
         bones[3].set_position(4.0, 16.0, 0.0);
         model.update_world_transform(&Transform::new());
-        source.refresh(&emitter, &mut pool);
+        source.refresh(None, &mut pool);
         assert_eq!([pool[0].y, pool[1].y], [4.0, 0.0]);
     }
 }

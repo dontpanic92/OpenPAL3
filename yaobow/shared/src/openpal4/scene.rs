@@ -4896,6 +4896,13 @@ mod tests {
     #[cfg(not(vita))]
     #[ignore = "requires extracted original HEF assets; set PAL4_ASSET_ROOT"]
     fn field_object_hef_particle_replacement_and_stop_are_owner_scoped() {
+        for is_point in [false, true] {
+            check_field_object_hef_particle_lifecycle(is_point);
+        }
+    }
+
+    #[cfg(not(vita))]
+    fn check_field_object_hef_particle_lifecycle(is_point: bool) {
         use super::super::{
             hef_geometry::{HefHookGeometry, Pal4HefHookGeometry},
             object_blend::tests::eft_fixture_loader,
@@ -4927,10 +4934,10 @@ mod tests {
                 let file =
                     fileformats::pal4::eft::EftFile::read(&std::fs::read(path).unwrap()).unwrap();
                 let (spec, _) = file.decode_model_hook_particle()?;
-                (spec.is_point && spec.pre_render_time > 0.0 && spec.prt_life > 0.0)
+                (spec.is_point == is_point && spec.prt_life > 0.0 && spec.prt_emit > 0)
                     .then(|| (path.file_stem().unwrap().to_str().unwrap(), spec))
             })
-            .expect("a shipped pre-rolled point HEF");
+            .expect("a shipped emitting HEF for this geometry mode");
         let life = spec.prt_life + spec.prt_life_bias;
         let scene = Pal4Scene::new_empty();
         for name in ["first", "other"] {

@@ -1122,7 +1122,10 @@ impl FieldHefParticle {
     fn refresh_pool(&mut self) {
         self.refresh_frame();
         if let Some((_, source)) = &mut self.attachment {
-            source.refresh(&self.frame, &mut self.pool);
+            let static_frame = (!self.spec.inherit_frame
+                && !(self.spec.is_point && self.spec.is_strip))
+                .then_some(&self.frame);
+            source.refresh(static_frame, &mut self.pool);
         }
     }
 
@@ -1718,9 +1721,6 @@ impl EftCombatPlayer {
         let Some(source) = HefVertexSource::bind(model, &hook) else {
             return false;
         };
-        if !spec.is_point || spec.is_strip || spec.inherit_frame || spec.axis_xz {
-            return false;
-        }
         let origin = Vec3::new(0.0, 0.0, 0.0);
         let Some(mut emitter) = self.build_instance(
             None,
@@ -7560,11 +7560,16 @@ fn step_emitter_with_pool(
 ) {
     let point_strip = spec.is_point && spec.is_strip;
     let modeling = (point_strip && !spec.strip_twice).then(|| {
-        particle_emitter_matrix(
-            rt.cur_pos,
-            rt.cur_rot,
-            rt.clump_retained_scale.unwrap_or(rt.cur_scale),
-        )
+        if draining && hef.is_some() {
+            // HEF stop replaces the unparented emitter's modeling matrix with its LTM.
+            *frame
+        } else {
+            particle_emitter_matrix(
+                rt.cur_pos,
+                rt.cur_rot,
+                rt.clump_retained_scale.unwrap_or(rt.cur_scale),
+            )
+        }
     });
     let motion_frame = if point_strip {
         modeling.as_ref()
@@ -19526,6 +19531,57 @@ mod tests {
                 radial[2] * 4. + 330.,
             ];
             assert_eq!(xyz(player.collect_sprites()[0].world_pos), expected);
+        }
+    }
+
+    #[test]
+    fn hef_point_strip_birth_keeps_local_pool_and_retirement_uses_detached_modeling_frame() {
+        let frame = particle_emitter_matrix(
+            Vec3::new(110., 240., 330.),
+            Vec3::new_zeros(),
+            Vec3::new(2., 6., 4.),
+        );
+        for (strip_twice, after_stop) in [(false, [3., 8., 7.]), (true, [2., 3., 4.])] {
+            let mut player = particle_color_task_player(false);
+            let object = &mut player.active[0].objects[0];
+            let spec = EftParticle {
+                is_point: true,
+                is_strip: true,
+                strip_twice,
+                prt_life: 10.,
+                prt_emit: 1,
+                max_prt: 1,
+                ..Default::default()
+            };
+            let vertex = Vec3::new(1., 2., 3.);
+            let mut seed = 1;
+            step_emitter_with_pool(
+                object,
+                &spec,
+                &frame,
+                0.,
+                false,
+                &mut seed,
+                Some((&[vertex], [0.; 3])),
+            );
+            let p = &mut object.particles[0];
+            assert_eq!([p.pos.x, p.pos.y, p.pos.z], [1., 2., 3.]);
+            assert!(matches!(
+                object.particle_render_frame,
+                Some(ParticleRenderFrame::Strip(_))
+            ));
+            p.vel = Vec3::new(1., 1., 1.);
+            step_emitter_with_pool(
+                object,
+                &spec,
+                &frame,
+                1.,
+                true,
+                &mut seed,
+                Some((&[], [0.; 3])),
+            );
+            let p = &object.particles[0];
+            assert_eq!([p.pos.x, p.pos.y, p.pos.z], after_stop);
         }
     }
 
