@@ -382,6 +382,13 @@ impl ScriptVm<Pal4VmContext> {
         app.finish_world_update(delta_sec, world_dt.is_some());
         // The scene's EFT manager runs after the GOB updates (0x519930 -> 0x5199a8).
         app.tick_world_effects(delta_sec);
+        // The native GUI pulse follows the field update, including the EFT
+        // manager. A timeout hides the window now but settles on the next poll.
+        app.session
+            .borrow()
+            .repeat_touch()
+            .borrow_mut()
+            .advance_window(delta_sec);
     }
 
     pub(crate) fn start_gob_task_script(
@@ -499,7 +506,7 @@ impl Pal4VmContext {
 
         let session = self.session.borrow();
         let mut touch = session.repeat_touch().borrow_mut();
-        if touch.mode().is_some() {
+        if touch.busy() {
             return;
         }
         if touch.art(mode).is_none()
@@ -562,8 +569,7 @@ impl Pal4VmContext {
                 let input = self.input.borrow();
                 let mouse = input.get_mouse_button_state(MouseButton::Left);
                 let enter = input.get_key_state(Key::Enter);
-                touch.tick(
-                    dt,
+                touch.poll(
                     if mode == Mode::Click {
                         enter.released()
                     } else {
@@ -573,7 +579,7 @@ impl Pal4VmContext {
                     mouse.released(),
                 )
             } else {
-                None
+                touch.poll(false, false, false)
             };
             (expired, outcome)
         };

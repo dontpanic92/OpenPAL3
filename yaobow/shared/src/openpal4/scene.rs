@@ -4712,11 +4712,14 @@ mod tests {
 
     #[test]
     #[ignore = "requires extracted original H_212 EFT; set PAL4_ASSET_ROOT"]
-    fn click_touch_status_root_lives_until_modal_close() {
-        use super::super::repeat_touch::EFFECT_TAG;
+    fn click_touch_status_root_stays_owned_until_the_field_polls_a_timeout() {
+        use super::super::repeat_touch::{EFFECT_TAG, Mode, Outcome, RepeatTouch};
 
         let loader = stock_field_actor_loader();
         let scene = Pal4Scene::new_empty();
+        let mut touch = RepeatTouch::default();
+        touch.start(Mode::Click);
+        touch.advance_window(29.5);
         let position = Vec3::new(1., 2., 3.);
         scene.start_repeat_touch_effect(&loader, position, "H_212", -1);
         let group = scene.field_effects.borrow().as_ref().unwrap().clone();
@@ -4725,11 +4728,19 @@ mod tests {
             scene.tick_field_effects(1. / 30., &mut |_| {});
             assert!(group.player.borrow().has_tag(EFFECT_TAG), "frame {frame}");
         }
+        scene.tick_field_effects(0.5, &mut |_| {});
+        touch.advance_window(0.5);
+        assert_eq!(touch.mode(), None);
+        assert!(touch.busy());
+        assert!(group.player.borrow().has_tag(EFFECT_TAG));
+
         let last_position = Vec3::new(4., 5., 6.);
         scene
             .get_player(0)
             .set_position(last_position.x, last_position.y, last_position.z);
-        scene.settle_repeat_touch_effect(0, false, true);
+        let outcome = touch.poll(false, false, false);
+        assert_eq!(outcome, Some(Outcome::ClickClosed));
+        scene.settle_repeat_touch_effect(0, false, outcome.is_some());
         assert!(!group.player.borrow().has_tag(EFFECT_TAG));
         let expected = *Transform::new().set_position(&last_position).matrix();
         assert_eq!(

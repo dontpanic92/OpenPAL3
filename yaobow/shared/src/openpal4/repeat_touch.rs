@@ -108,6 +108,7 @@ impl ClickButton {
 #[derive(Default)]
 pub(super) struct RepeatTouch {
     active: Option<(Mode, f32)>,
+    pending: Option<Outcome>,
     click_elapsed: f32,
     just_opened: bool,
     click_armed: bool,
@@ -142,6 +143,10 @@ impl RepeatTouch {
         self.active.map(|(mode, _)| mode)
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.active.is_some() || self.pending.is_some()
+    }
+
     pub(super) fn art(&self, mode: Mode) -> Option<&NativeLayout> {
         self.art[mode.layout_index()].as_ref()
     }
@@ -159,17 +164,14 @@ impl RepeatTouch {
         self.art[mode.layout_index()] = Some(art);
     }
 
-    pub(super) fn tick(
+    pub(super) fn poll(
         &mut self,
-        dt: f32,
         enter: bool,
         mouse_pressed: bool,
         mouse_released: bool,
     ) -> Option<Outcome> {
-        if self.mode() == Some(Mode::Click)
-            && let Some(button) = self.click_button.as_mut()
-        {
-            button.advance(dt);
+        if self.pending.is_some() {
+            return self.take_outcome();
         }
         if std::mem::take(&mut self.just_opened) {
             return None;
@@ -179,38 +181,52 @@ impl RepeatTouch {
         if click {
             self.click_armed = false;
         }
-        if self.mode() == Some(Mode::Click) {
-            let (_, progress) = self.active.as_mut()?;
+        let (mode, progress) = self.active.as_mut()?;
+        if *mode == Mode::Click {
             for _ in 0..u8::from(enter) + u8::from(click) {
                 *progress += 1. / 36.;
             }
-            self.click_elapsed += dt;
-            if *progress >= 1. || self.click_elapsed >= 30. {
-                self.active = None;
-                self.slow_elapsed = None;
-                self.unfreeze();
-                return Some(Outcome::ClickClosed);
+            if *progress >= 1. {
+                self.close(Outcome::ClickClosed);
             }
-            return None;
+        } else if enter || click {
+            let outcome = pointer_outcome(*mode, *progress);
+            self.close(outcome);
         }
-        self.advance(dt, enter || click)
+        self.take_outcome()
     }
 
-    fn advance(&mut self, dt: f32, confirm: bool) -> Option<Outcome> {
-        let (mode, progress) = self.active.as_mut()?;
-        if !confirm {
+    pub(super) fn advance_window(&mut self, dt: f32) {
+        let Some((mode, progress)) = self.active.as_mut() else {
+            return;
+        };
+        if *mode == Mode::Click {
+            if let Some(button) = self.click_button.as_mut() {
+                button.advance(dt);
+            }
+            self.click_elapsed += dt;
+            if self.click_elapsed >= 30. {
+                self.close(Outcome::ClickClosed);
+            }
+        } else {
             *progress += SPEED * dt;
-            if *progress < 1. {
-                return None;
+            if *progress >= 1. {
+                let outcome = pointer_outcome(*mode, *progress);
+                self.close(outcome);
             }
         }
-        let outcome = match mode {
-            Mode::Click => return None,
-            _ if (133. ..=153.).contains(&pointer_x(*progress)) => Outcome::Success,
-            Mode::Damage => Outcome::Damage,
-            Mode::TimedWalk => Outcome::TimedWalk,
-        };
+    }
+
+    fn close(&mut self, outcome: Outcome) {
         self.active = None;
+        self.pending = Some(outcome);
+    }
+
+    fn take_outcome(&mut self) -> Option<Outcome> {
+        let outcome = self.pending.take()?;
+        if outcome == Outcome::ClickClosed {
+            self.slow_elapsed = None;
+        }
         self.unfreeze();
         Some(outcome)
     }
@@ -286,6 +302,16 @@ fn pointer_x(progress: f32) -> f32 {
     (END_X - START_X) * progress + START_X
 }
 
+fn pointer_outcome(mode: Mode, progress: f32) -> Outcome {
+    if (133. ..=153.).contains(&pointer_x(progress)) {
+        Outcome::Success
+    } else if mode == Mode::Damage {
+        Outcome::Damage
+    } else {
+        Outcome::TimedWalk
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,19 +324,24 @@ mod tests {
             touch.active.map(|(_, progress)| pointer_x(progress)),
             Some(14.)
         );
-        assert_eq!(touch.advance(0.75, false), None);
+        touch.poll(false, false, false);
+        touch.advance_window(0.75);
         assert!(
             touch
                 .active
                 .is_some_and(|(_, p)| (pointer_x(p) - 141.5).abs() < 0.001)
         );
-        assert_eq!(touch.advance(0.1, true), Some(Outcome::Success));
-        assert_eq!(touch.advance(0., true), None);
+        assert_eq!(touch.poll(true, false, false), Some(Outcome::Success));
+        assert_eq!(touch.poll(true, false, false), None);
         touch.start(Mode::Damage);
-        assert_eq!(touch.advance(0., true), Some(Outcome::Damage));
+        touch.poll(false, false, false);
+        assert_eq!(touch.poll(true, false, false), Some(Outcome::Damage));
         touch.start(Mode::TimedWalk);
-        assert_eq!(touch.advance(1.499, false), None);
-        assert_eq!(touch.advance(0.0011, false), Some(Outcome::TimedWalk));
+        touch.advance_window(1.499);
+        assert_eq!(touch.mode(), Some(Mode::TimedWalk));
+        touch.advance_window(0.0011);
+        assert_eq!(touch.mode(), None);
+        assert_eq!(touch.poll(false, false, false), Some(Outcome::TimedWalk));
     }
 
     #[test]
@@ -328,12 +359,12 @@ mod tests {
     fn repeat_touch_native_rounding_publishes_the_inclusive_left_edge() {
         let mut touch = RepeatTouch::default();
         touch.active = Some((Mode::Damage, 0.375));
-        assert_eq!(touch.advance(f32::from_bits(0x3e0c_ccc8), false), None);
+        touch.advance_window(f32::from_bits(0x3e0c_ccc8));
         assert_eq!(
             touch.active.map(|(_, progress)| pointer_x(progress)),
             Some(133.),
         );
-        assert_eq!(touch.advance(0., true), Some(Outcome::Success));
+        assert_eq!(touch.poll(true, false, false), Some(Outcome::Success));
     }
 
     #[test]
@@ -345,22 +376,22 @@ mod tests {
         assert!(touch.advance_slow(just_under_one));
 
         touch.start(Mode::Click);
-        touch.tick(0., false, false, false);
-        assert_eq!(touch.tick(29., false, false, false), None);
-        assert_eq!(
-            touch.tick(just_under_one, false, false, false),
-            Some(Outcome::ClickClosed),
-        );
+        touch.advance_window(29.);
+        assert_eq!(touch.mode(), Some(Mode::Click));
+        touch.advance_window(just_under_one);
+        assert_eq!(touch.mode(), None);
+        assert_eq!(touch.poll(false, false, false), Some(Outcome::ClickClosed),);
     }
 
     #[test]
     fn repeat_touch_ignores_opening_edges_and_requires_a_complete_click() {
         let mut touch = RepeatTouch::default();
         touch.start(Mode::TimedWalk);
-        assert_eq!(touch.tick(0., true, true, false), None);
-        assert_eq!(touch.tick(0.75, false, false, true), None);
-        assert_eq!(touch.tick(0., false, true, false), None);
-        assert_eq!(touch.tick(0.1, false, false, true), Some(Outcome::Success));
+        assert_eq!(touch.poll(true, true, false), None);
+        touch.advance_window(0.75);
+        assert_eq!(touch.poll(false, false, true), None);
+        assert_eq!(touch.poll(false, true, false), None);
+        assert_eq!(touch.poll(false, false, true), Some(Outcome::Success));
     }
 
     #[test]
@@ -371,11 +402,15 @@ mod tests {
         session.cycle_field_locomotion();
         session.repeat_touch().borrow_mut().start(Mode::TimedWalk);
         assert!(session.player_input_blocked());
-        {
-            let mut touch = session.repeat_touch().borrow_mut();
-            assert_eq!(touch.advance(1.5, false), Some(Outcome::TimedWalk));
-            touch.start_slow();
-        }
+        session.repeat_touch().borrow_mut().advance_window(1.5);
+        assert!(
+            session.player_input_blocked(),
+            "timeout awaits the field poll"
+        );
+        let mut touch = session.repeat_touch().borrow_mut();
+        assert_eq!(touch.poll(false, false, false), Some(Outcome::TimedWalk));
+        touch.start_slow();
+        drop(touch);
         assert!(!session.player_input_blocked());
         assert_eq!(session.effective_field_locomotion(), FieldLocomotion::Walk);
         session.cycle_field_locomotion();
@@ -384,25 +419,16 @@ mod tests {
     }
 
     #[test]
-    fn click_touch_closes_on_36_confirmations_or_30_seconds() {
+    fn click_touch_closes_immediately_on_the_36th_confirmation() {
         let mut touch = RepeatTouch::default();
         touch.start(Mode::Click);
-        assert_eq!(touch.tick(0., false, false, false), None);
+        assert_eq!(touch.poll(false, false, false), None);
         for _ in 0..35 {
-            assert_eq!(touch.tick(0., true, false, false), None);
+            assert_eq!(touch.poll(true, false, false), None);
         }
-        assert_eq!(
-            touch.tick(0., false, true, true),
-            Some(Outcome::ClickClosed)
-        );
+        assert_eq!(touch.poll(false, true, true), Some(Outcome::ClickClosed));
         assert_eq!(touch.mode(), None);
-        touch.start(Mode::Click);
-        touch.tick(0., false, false, false);
-        assert_eq!(touch.tick(29.5, false, false, false), None);
-        assert_eq!(
-            touch.tick(0.5, false, false, false),
-            Some(Outcome::ClickClosed)
-        );
+        assert!(!touch.busy());
     }
 
     #[test]
@@ -426,19 +452,20 @@ mod tests {
             (0., 1),
             (0.05, 0),
         ] {
-            touch.tick(dt, false, false, false);
+            touch.advance_window(dt);
             assert_eq!(frame(&touch), Some(expected), "delta {dt}");
         }
-        touch.tick(0.1, false, false, false);
+        touch.advance_window(0.1);
+        touch.poll(false, false, false);
         for _ in 0..36 {
-            touch.tick(0., true, false, false);
+            touch.poll(true, false, false);
         }
         assert_eq!(touch.mode(), None);
-        touch.tick(0.15, false, false, false);
+        touch.advance_window(0.15);
         touch.start(Mode::Click);
-        touch.tick(0., false, false, false);
+        touch.advance_window(0.);
         assert_eq!(frame(&touch), Some(1));
-        touch.tick(0.15, false, false, false);
+        touch.advance_window(0.15);
         assert_eq!(frame(&touch), Some(0));
     }
 

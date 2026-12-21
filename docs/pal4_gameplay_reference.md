@@ -15253,6 +15253,16 @@ deadline before comparison. Yaobow uses single-precision operations
 for those M09 paths. This verifies the arithmetic, not event dispatch
 ordering in the running original.
 
+In the ordinary field frame, both originals run the leader status poll
+(`0x00440d47` → `0x00424340` → `0x00426900`) and then the field EFT
+manager (`0x005199a8`) before updating the GUI (`0x0058e155`).
+The GUI's late window update (`0x004beadb`) can hide a timed-out
+window in that frame, but the field owner will not resume the actor,
+resolve the penalty, or stop `H_212` until the next status poll.
+Yaobow keeps this separation. Event-driven closure is still read by
+the field poll without waiting for the GUI clock. Exact delivery of
+Windows input messages still needs live comparison.
+
 ### Authored field GOB effect coverage
 
 `cargo run -p pal4_gob_inspect -- --root "$HOME/data/PAL4" --effects`
