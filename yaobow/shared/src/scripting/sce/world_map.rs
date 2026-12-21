@@ -463,7 +463,7 @@ impl WorldMapState {
             );
             let canvas = [sprite.width() as f32, sprite.height() as f32];
             for (id, sprite) in &self.element_sprites {
-                if !marker_visible(self.game, *id, option) {
+                if !marker_visible(option(*id)) {
                     continue;
                 }
                 let Some(element) = elements(self.game).get(*id as usize) else {
@@ -552,7 +552,7 @@ impl WorldMapState {
                     rect,
                     [sprite.width() as f32, sprite.height() as f32],
                     mouse,
-                    |id| marker_visible(self.game, id, &option),
+                    |id| marker_visible(option(id)),
                 )
                 && Access::from_option(option(id)) == Access::Travel
                 && let Some(destination) = self
@@ -595,8 +595,8 @@ impl WorldMapState {
     }
 }
 
-fn marker_visible(game: GameType, id: i32, option: &impl Fn(i32) -> Option<i32>) -> bool {
-    game != GameType::PAL3A || Access::from_option(option(id)) != Access::Hidden
+fn marker_visible(option: Option<i32>) -> bool {
+    Access::from_option(option) != Access::Hidden
 }
 
 fn load_image(vfs: &mini_fs::MiniFs, path: &str) -> anyhow::Result<image::RgbaImage> {
@@ -682,6 +682,29 @@ mod tests {
         assert_eq!(map.pending, Some(WorldMapChoice::Destination(100)));
         assert!(map.choose("cancel", |_| None).is_ok());
         assert_eq!(map.take_pending(&|_| None), Some(WorldMapChoice::Cancel));
+    }
+
+    #[test]
+    fn pal3_hidden_markers_do_not_intercept_overlapping_visible_markers() {
+        let game = GameType::PAL3;
+        let hit = |hidden_option| {
+            hit_element(
+                game,
+                [0., 0., 1536., 1024.],
+                [1536., 1024.],
+                [672., 505.],
+                |id| {
+                    marker_visible(match id {
+                        3 => Some(2),
+                        31 => hidden_option,
+                        _ => None,
+                    })
+                },
+            )
+        };
+        assert_eq!(hit(None), Some(3));
+        assert_eq!(hit(Some(0)), Some(3));
+        assert_eq!(hit(Some(1)), Some(31));
     }
 
     #[test]
@@ -898,7 +921,7 @@ mod tests {
                 expected != 0,
                 "flag for element {id}"
             );
-            assert_eq!(marker_visible(game, id, &option), expected != 0);
+            assert_eq!(marker_visible(option(id)), expected != 0);
             let proc = 100 + id as u32;
             let allowed = [102, 104, 105, 107, 108].contains(&proc);
             assert_eq!(

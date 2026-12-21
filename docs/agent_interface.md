@@ -729,9 +729,10 @@ route as `SwitchRS(13)`. Rejection plays `wa002` and shows `Lang373`
 `SetBigMapElement` (125) stores the world-map option; native saves retain
 its low byte. PAL3 has 38 element IDs and PAL3A has 16.
 `SwitchRS` mode 13 opens a destination list from shipped `ui/bigmap/bigmap.sce`.
-Option `1` shows a disabled list entry; only option `2` can dispatch the
-element's native `100 + id` procedure. Option `0` omits it from the list,
-and missing or empty routes cannot be selected regardless of the option.
+Option `1` shows a marker and a disabled list entry; only option `2` can dispatch
+the element's native `100 + id` procedure. Option `0` hides the marker from
+drawing and hit-testing and omits the list entry. Missing or empty routes cannot
+be selected regardless of the option.
 In PAL3A, opening the map in Shengzhou (`Q05/Q05`) at `g_story == 60100`
 rewrites the saved options. Only routes 102, 104, 105, 107 and 108 allow
 travel; the Inner Shushan marker is visible but cannot be selected.
