@@ -10,6 +10,7 @@ mod save_load;
 mod save_font;
 mod start_menu;
 mod status;
+pub(crate) mod smelting;
 
 pub use start_menu::Pal3StartMenuDirector;
 pub use save_font::SaveFont;

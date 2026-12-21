@@ -16,15 +16,11 @@ use super::{
     minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
     save_font::SaveFont,
     save_load::BrowserKeys,
+    smelting::{SmeltingAction, SmeltingRow, SmeltingWindow},
 };
 use crate::openpal3::comdef::{
     IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
 };
-
-pub(super) const SMELTING_ART: [&str; 2] = [
-    "ui/assistant/deal/FlagT.tga",
-    "ui/GameMainUI/Communal/Smelt_word.tga",
-];
 
 pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
     let Some(c) = Canvas::fitted(ui, None) else { return; };
@@ -52,7 +48,7 @@ pub struct Pal3StatusRenderer {
     kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
     kill_flyer_state: RefCell<KillFlyer>,
     kill_flyer_started: Cell<bool>,
-    smelting: RefCell<Option<[Option<ComRc<ISprite>>; 2]>>,
+    smelting: RefCell<SmeltingWindow>,
     deal: RefCell<DealWindow>,
     hockshop: RefCell<Option<ComRc<ISprite>>>,
     hockshop_dialog: [Option<ComRc<ISprite>>; 9],
@@ -115,7 +111,7 @@ impl Pal3StatusRenderer {
             kill_flyer: RefCell::new(None),
             kill_flyer_state: RefCell::new(KillFlyer::default()),
             kill_flyer_started: Cell::new(false),
-            smelting: RefCell::new(None),
+            smelting: RefCell::default(),
             deal: RefCell::default(),
             hockshop: RefCell::new(None),
             hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
@@ -138,14 +134,18 @@ impl Pal3StatusRenderer {
         self.deal.borrow_mut().prepare(&self.atlas, &self.sprites, pal3a);
     }
 
-    pub(crate) fn prepare_smelting(&self) {
-        self.smelting.borrow_mut().get_or_insert_with(|| {
-            SMELTING_ART.map(|name| {
-                self.atlas.sprite(name).or_else(|| {
-                    self.sprites.load_sprite(&format!("/basedata/basedata/{name}"))
-                })
-            })
-        });
+    pub(crate) fn reset_smelting(&self) {
+        self.smelting.borrow_mut().reset();
+    }
+
+    pub(crate) fn render_smelting(
+        &self,
+        ui: &ComRc<IUiHost>,
+        rows: &[SmeltingRow<'_>],
+        selected: Option<(u32, u32)>,
+        busy: bool,
+    ) -> Option<SmeltingAction> {
+        self.smelting.borrow_mut().paint(ui, &self.atlas, &self.sprites, rows, selected, busy)
     }
 
     pub(crate) fn render_deal(
@@ -297,29 +297,6 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         }
         if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }
         -1
-    }
-
-    fn render_smelting(&self, ui: ComRc<IUiHost>, recipes: &str) -> i32 {
-        let Some(c) = Canvas::fitted(&ui, None) else { return -1 };
-        c.fill([0., 0., 800., 600.], [0., 0., 0., 0.8]);
-        let art = self.smelting.borrow();
-        if let Some([flag, word]) = art.as_ref() {
-            c.sprite(flag.as_ref(), [360., 136., 428., 168.]);
-            c.sprite(word.as_ref(), [265., 150., 281., 182.]);
-        }
-        let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
-        let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        for (index, recipe) in recipes.lines().take(8).enumerate() {
-            let top = 200. + index as f64 * 28.;
-            let over = (100. .. 700.).contains(&x) && (top .. top + 26.).contains(&y);
-            c.fill([100., top, 700., top + 26.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-            c.text(110., top + 3., 18., [1., 1., 1., 1.], recipe);
-            if over && ui.mouse_clicked(0) { return index as i32; }
-        }
-        let over = (100. .. 190.).contains(&x) && (450. .. 476.).contains(&y);
-        c.fill([100., 450., 190., 476.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
-        c.text(115., 453., 18., [1., 1., 1., 1.], "Smelt");
-        if over && ui.mouse_clicked(0) { 100 } else { -1 }
     }
 
     fn render_kill_flyer(&self, ui: ComRc<IUiHost>, started: bool) -> bool {

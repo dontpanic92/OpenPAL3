@@ -775,8 +775,8 @@ Exhibit displays a native per-grade random subset of the Buy stock; Rest
 (`0x51fc83`) is B/A gated and exits the shop without invoking the opcode continuation.
 The parent children and dedicated opcode 103 continuation are wired.
 PAL3 dedicated opcodes 100 (Deal), 103 (HockShop), and 146 (smelting) now
-preserve their native operand and wait on their corresponding visual entry
-until Escape. PAL3A opcode 100 also uses the native string path and waits on
+preserve their native operand and wait while the corresponding screen is open.
+PAL3A opcode 100 also uses the native string path and waits on
 mode 2. Deal opcode 100 uses a native string path (parameter type 3);
 its `sec1` ST/DK/M_ID/M_Name/MC/Patience and text fields are parsed from
 GBK. Deal now presents configured Begin/EntryBuy/EntrySale/Leave/NormalCnsl
@@ -829,11 +829,16 @@ and property confirmation paths charge the undiscounted cart total, and its
 UI assets do not include PAL3's offer buttons. Yaobow keeps its generic
 single-item fallback for custom PAL3A shops that explicitly set `DK`, rather
 than presenting it as retail UI. The separate HockShop interface is unchanged.
-PAL3 `SwitchRS` mode 3 resolves the smelting flag and word artwork from the
-UI atlas first and draws them at their original rectangles. Missing artwork
-doesn't block the recipe controls; Escape closes this screen. Native recipe
-category 12 and item fields `0x308`/`0x30c` now enumerate owned input pairs;
-confirming consumes one of each and grants the output after 5 seconds.
+PAL3 `SwitchRS` mode 3 uses the original smelting flag, word, list frame,
+selection art and ten 29-pixel rows (`0x479a13`, `0x479d9e`, `0x47a08f`).
+The list has separate corpse-part and ore names with their owned quantities
+(`0x47a9ad..0x47aa63`); the product name is not a list column. Native recipe
+category 12 and item fields `0x308`/`0x30c` supply the owned pairs. Scroll with
+the wheel or scrollbar. Select a row and use Yes to consume one of each input
+and receive the output after 5 seconds. Exit and Escape close the screen when
+no smelt is pending. This uses the existing direct transaction: the original
+Yes/No, acknowledgement, result and exit dialogs, staged cancellation, list
+ordering and depleted-row behavior have not been reproduced.
 Escape or the Exit control closes the ordinary Deal screen in both titles.
 PAL3 mode 9 and opcode 105 enter the KillFlyer UI: shipped `Kill`, `Kill_pa`,
 and `Flyer_gold` artwork are wired, with the native start control and three

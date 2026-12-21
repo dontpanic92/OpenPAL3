@@ -439,21 +439,14 @@ impl SceState {
     pub(crate) fn set_switch_loading(&mut self, active: bool) { self.switch_loading = active; }
     pub(crate) fn switch_loading(&self) -> bool { self.switch_loading }
 
-    pub(crate) fn set_smelting(&mut self, active: bool) { self.smelting = active; }
-    pub(crate) fn smelting(&self) -> bool { self.smelting }
-    pub(crate) fn smelting_recipes(&self) -> Vec<(u32, u32)> {
-        let data = self.asset_mgr.stats_data();
-        let state = self.global_state.persistent_state();
-        let inventory = state.inventory();
-        let mut recipes = Vec::new();
-        for ingredient in data.items().filter(|item| item.category == 12 && item.smelt_input != 0 && item.smelt_output != 0) {
-            if inventory.quantity(ingredient.id) > 0 && inventory.quantity(ingredient.smelt_input) > if ingredient.id == ingredient.smelt_input { 1 } else { 0 } && data.item(ingredient.smelt_output).is_some() {
-                recipes.push((ingredient.id, ingredient.smelt_input));
-            }
+    pub(crate) fn set_smelting(&mut self, active: bool) {
+        if self.smelting != active {
+            self.smelting_selected = None;
+            self.status_renderer.inner::<Pal3StatusRenderer>().reset_smelting();
+            self.smelting = active;
         }
-        recipes.sort_by_key(|recipe| recipe.0);
-        recipes
     }
+    pub(crate) fn smelting(&self) -> bool { self.smelting }
     pub(crate) fn select_smelting_recipe(&mut self, recipe: (u32, u32)) { self.smelting_selected = Some(recipe); }
     pub(crate) fn start_smelting(&mut self) -> bool {
         if self.smelting_pending.is_some() { return false; }
@@ -472,6 +465,9 @@ impl SceState {
         if self.smelting_pending.is_none() { return; }
         let mut state = self.global_state.persistent_state_mut();
         advance_smelting(&mut self.smelting_pending, dt, state.inventory_mut());
+        if self.smelting_pending.is_none() {
+            self.smelting_selected = None;
+        }
     }
     pub(crate) fn set_deal(&mut self, active: bool) {
         if active != self.deal {
@@ -1131,16 +1127,32 @@ impl SceState {
         }
         outcome
     }
-    pub(crate) fn render_smelting(&self) -> Option<(i32, (u32, u32))> {
-        let recipes = self.smelting_recipes();
+    pub(crate) fn update_smelting_screen(&mut self, dt: f32, escape: bool) {
+        use crate::openpal3::ui::smelting::{SmeltingAction, recipes};
         let data = self.asset_mgr.stats_data();
-        let lines = recipes.iter().map(|&(ingredient, input)| format!("{} + {}",
-            data.item(ingredient).map(|item| item.name.as_str()).unwrap_or(""),
-            data.item(input).map(|item| item.name.as_str()).unwrap_or(""))).collect::<Vec<_>>().join("\n");
-        self.status_renderer.inner::<Pal3StatusRenderer>().prepare_smelting();
-        let index = self.ui.with_ui_host(|ui| self.status_renderer.render_smelting(ui.clone(), &lines)).unwrap_or(-1);
-        if index == 100 { return Some((index, (0, 0))); }
-        recipes.get(usize::try_from(index).ok()?).copied().map(|recipe| (0, recipe))
+        let busy = self.smelting_pending.is_some();
+        let action = {
+            let state = self.global_state.persistent_state();
+            let rows = recipes(&data, state.inventory());
+            self.ui.with_ui_host(|ui| {
+                self.status_renderer.inner::<Pal3StatusRenderer>()
+                    .render_smelting(ui, &rows, self.smelting_selected, busy)
+            }).flatten()
+        };
+        if !busy && (escape || action == Some(SmeltingAction::Exit)) {
+            self.set_smelting(false);
+            return;
+        }
+        match action {
+            Some(SmeltingAction::Select(recipe)) => self.select_smelting_recipe(recipe),
+            Some(SmeltingAction::Start) => {
+                if !self.start_smelting() {
+                    log::warn!("PAL3 smelting inputs no longer available");
+                }
+            }
+            _ => {}
+        }
+        self.update_smelting(dt);
     }
 
     pub(crate) fn set_kill_flyer(&mut self, active: bool) {

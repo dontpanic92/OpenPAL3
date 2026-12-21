@@ -59,40 +59,109 @@ fn shipped_pal3_kill_flyer_entry_artwork_exists() {
 }
 
 #[test]
-fn smelting_native_flag_and_word_use_original_rectangles() {
+fn smelting_controls_use_original_rectangles_and_require_an_available_selection() {
+    use super::super::smelting::{FLAG, FRAME, GRID, SELECTION, SmeltingAction, WORD, recipes};
+    use crate::openpal3::{loaders::stats::test_data_with_items, states::inventory::InventoryState};
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let data = test_data_with_items(&[
+        ItemDefinition { id: 7001, name: "Bone".into(), category: 12, smelt_input: 7002, smelt_output: 7003, ..Default::default() },
+        ItemDefinition { id: 7002, name: "Ore".into(), ..Default::default() },
+        ItemDefinition { id: 7003, name: "Product".into(), ..Default::default() },
+    ]);
+    let mut inventory = InventoryState::default();
+    inventory.add_stack(7001, 3);
+    inventory.add_stack(7002, 8);
+    let rows = recipes(&data, &inventory);
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    native.renderer.inner::<Pal3StatusRenderer>().prepare_smelting();
-    native.renderer.render_smelting(native.ui.clone(), "recipe");
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    let paint = |selected, busy| renderer.render_smelting(&native.ui, &rows, selected, busy);
+    assert_eq!(paint(Some((7001, 7002)), false), None);
     for (name, rect) in [
-        ("ui/assistant/deal/FlagT.tga", [360., 136., 428., 168.]),
-        ("ui/GameMainUI/Communal/Smelt_word.tga", [265., 150., 281., 182.]),
+        (FLAG, [220., 6., 348., 134.]),
+        (WORD, [265., 150., 281., 182.]),
+        (FRAME, [342., 20., 715., 414.]),
+        (GRID, [362., 331., 695., 360.]),
+        (SELECTION, [363., 70., 660., 99.]),
     ] {
         assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
             UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
             if *texture_com_id == sprite_id(name) && [*x0, *y0, *x1, *y1] == rect)), "{name}");
     }
-    native.recorder.mouse_pos.replace((200., 210.));
+    for (value, x) in [("Bone", 366.), ("3", 477.), ("Ore", 513.), ("8", 624.)] {
+        assert!(native.recorder.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::TextAt { s, x: left, y, .. } if s == value && *left == x && *y == 75.)));
+    }
+    assert!(!native.recorder.calls.borrow().iter().any(|call| matches!(call,
+        UiCall::TextAt { s, .. } if s == "Product")));
+    native.recorder.mouse_pos.replace((400., 75.));
     native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
-    assert_eq!(native.renderer.render_smelting(native.ui.clone(), "recipe"), 0);
-    native.recorder.mouse_pos.replace((150., 460.));
-    assert_eq!(native.renderer.render_smelting(native.ui.clone(), "recipe"), 100);
+    let selected = Some((7001, 7002));
+    assert_eq!(paint(None, false), Some(SmeltingAction::Select((7001, 7002))));
+    native.recorder.mouse_pos.replace((250., 580.));
+    assert_eq!(paint(None, false), None);
+    assert_eq!(paint(Some((999, 7002)), false), None);
+    assert_eq!(paint(selected, true), None);
+    assert_eq!(paint(selected, false), Some(SmeltingAction::Start));
+    native.recorder.mouse_pos.replace((780., 575.));
+    assert_eq!(paint(selected, true), None);
+    assert_eq!(paint(selected, false), Some(SmeltingAction::Exit));
 }
 
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH"]
-fn smelting_shipped_art_resolves_from_the_atlas_or_loose_files() {
+fn smelting_shipped_list_art_and_recipes_scroll_past_ten_rows() {
     use crate::openpal3::{
         loaders::tli::TliDict,
+        states::inventory::InventoryState,
         ui_atlas::{AtlasManifest, Pal3UiAtlas},
     };
+    use super::super::smelting::{FLAG, FRAME, GRID, SELECTION, SmeltingAction, WORD, recipes};
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
     let bytes = vfs.read_to_end(Pal3UiAtlas::manifest_path(AtlasManifest::Tli)).unwrap();
     let atlas = TliDict::parse(&bytes);
-    let [flag, word] = super::super::status::SMELTING_ART;
-    assert!(atlas.get(flag).is_some(), "{flag}");
-    assert!(atlas.get(word).is_some() || vfs.read_to_end(format!("/basedata/basedata/{word}")).is_ok(), "{word}");
+    for name in [
+        FLAG, WORD, FRAME, GRID, SELECTION,
+        "ui/GameMainUI/MUIDialog/Normal/Yes0.tga",
+        "ui/GameMainUI/MUIDialog/Normal/UnYes.tga",
+        "ui/GameMainUI/Communal/StpCtl/Exit0.tga",
+        "ui/GameMainUI/Communal/Scroll/scrollbar0.tga",
+    ] {
+        assert!(atlas.get(name).is_some(), "{name}");
+    }
+    let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
+    let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
+    let data = StatsData::load(&bytes, &combat).unwrap();
+    let mut inventory = InventoryState::default();
+    for item in data.items().filter(|item| item.category == 12 && item.smelt_input != 0 && item.smelt_output != 0) {
+        inventory.add_stack(item.id, 1);
+        inventory.add_stack(item.smelt_input, 2);
+    }
+    let rows = recipes(&data, &inventory);
+    assert!(rows.len() > 10);
+    let native = StatusHarness::new(None, &[]);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    native.recorder.set_display_size(800, 600);
+    native.recorder.mouse_pos.replace((400., 338.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
+        Some(SmeltingAction::Select(rows[9].ids())));
+    native.recorder.set_mouse_wheel(-1.);
+    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
+        Some(SmeltingAction::Select(rows[10].ids())));
+    native.recorder.set_mouse_wheel(0.);
+    native.recorder.mouse_pos.replace((675., 340.));
+    native.recorder.set_mouse_down(true);
+    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false), None);
+    native.recorder.set_mouse_down(false);
+    native.recorder.mouse_pos.replace((400., 338.));
+    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
+        Some(SmeltingAction::Select(rows.last().unwrap().ids())));
+    renderer.reset_smelting();
+    assert_eq!(renderer.render_smelting(&native.ui, &rows, None, false),
+        Some(SmeltingAction::Select(rows[9].ids())));
 }
 
 #[test]
