@@ -2715,6 +2715,71 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_lava04_matches_native_link_to_settlement_trace() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let gob = GobFile::read(&mut std::io::Cursor::new(
+            vfs.read_to_end("/gamedata/scenedata/M14/3/GameObjs.gob")
+                .unwrap(),
+        ))
+        .unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|e| e.name.to_string().unwrap() == "lava04")
+            .unwrap();
+        let obstacle = || {
+            ObjectObstacle::from_entry(entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner()
+        };
+        let mut child = obstacle();
+        let ObstacleTask::StartPose { pos: low, .. } = child.tasks[0] else {
+            panic!("reset pose")
+        };
+        let entity = CoreEntity::create("lava04".into(), true);
+        let ObstacleTask::Move { target: high, .. } = child.tasks[1] else {
+            panic!("rise pose")
+        };
+        let player = Vec3::new(low.x, low.y + (high.y - low.y) / 4., low.z);
+        let random = Pal4CrtRandom::new();
+        assert!(child.start_program(&entity, &random));
+
+        // Native trace starts with lava04's same-pass visit after lava03's touch.
+        let quarter_steps = [0_u8, 0, 0, 1, 2, 3, 4, 4, 3, 2, 1, 0, 0, 0, 0];
+        for (i, level) in quarter_steps.into_iter().enumerate() {
+            let scan = i + 1;
+            assert!(child.advance_tasks(&entity, 0.5, &random).is_empty());
+            let y = entity.transform().borrow().position().y;
+            let expected = low.y + (high.y - low.y) * f32::from(level) / 4.;
+            assert!((y - expected).abs() < 0.001, "pose on scan {scan}");
+            let impact = child.apply_player_interaction(&entity, player, 5., 10., 0.5);
+            assert!(impact.triggered_effect.is_none());
+            assert!(impact.submissions.iter().all(Option::is_none));
+            let mut probe = obstacle();
+            probe.thrust = 1.;
+            let overlap = probe
+                .apply_player_interaction(&entity, player, 5., 10., 0.5)
+                .triggered_effect
+                .is_some();
+            assert_eq!(overlap, matches!(scan, 4 | 11), "overlap on scan {scan}");
+            assert_eq!(
+                child.lava_move_effects.attached.len(),
+                match scan {
+                    3..=7 => 1,
+                    8..=12 => 2,
+                    _ => 0,
+                },
+                "attached roots on scan {scan}"
+            );
+            assert_eq!(child.running(), scan < 14, "busy on scan {scan}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_lava03_scans_both_groups_and_contacts_only_at_the_published_pose() {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};

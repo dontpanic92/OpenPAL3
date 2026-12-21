@@ -6007,13 +6007,27 @@ damage paths.
 
 The original `lava03` scan fixture checks both movement legs in each
 direction, one outbound `lava04` touch, child and parent group disposal,
-cleanup-time reseeding, and contact at the published pose. Both controllers
-and their movement targets still fail closed: the isolated fixtures do not
-verify native live-scene order across all linked GOBs, the leader, and effect
-updates. Admission still needs a matched retail scene trace spanning
-controller touch, nested target updates, movement and contact through a
-complete outbound/return cycle. Static obstacle contact and the separate
-`H_187` wall host are unchanged.
+cleanup-time reseeding, and contact at the published pose. An offline
+retail replay joins the native name-ordered registry (`0x005a6480`),
+task-17 touch, child machine/task scans, movement interpolation and
+obstacle contact. It starts at the first `lava03` link update, with a
+two-object registry and the original `lava04` reset/rise/descent parameters.
+Lookup, task construction, transform storage and media resource operations
+are fixture boundaries. At a fixed 0.5-second step, `lava04` visits and
+publishes its reset pose on the touch scan, starts the rise on scan 3, and
+first moves on scan 4. A fixed leader at the first rise step overlaps on
+scans 4 and 11, both after the new Y (`-285.9159`) is published; the
+authored zero thrust never invokes the effect callback. Both movement-task
+destructors are called on scan 13, and the child is no longer busy after
+scan 14. Reversing the registry as a control delays those events one scan.
+The original-asset OpenPAL4 regression matches that child trace.
+
+Both controllers and their movement targets still fail closed. The
+pair replay does not run `antoLava`'s six-target dispatch, either parent
+return/re-arm chain, moving-leader integration, or the real EFT manager in
+the same native frame loop. Admission still needs those composed
+dependencies, including the separate M14/1 `autoLava` sequence. Static
+obstacle contact and the separate `H_187` wall host are unchanged.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
