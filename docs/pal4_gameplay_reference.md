@@ -13738,6 +13738,24 @@ original sector ties, and the instruction probes do not identify their
 enqueue order for a shipped scene. Live mixed field/battle ordering
 remains unverified.
 
+Sector membership is itself order-sensitive. Native atomic frame sync
+(`0x006b4c30`) unlinks the old ties, gets the world sphere, and walks
+the BSP using its per-axis min/max extents. At a split, it visits the
+left child when the sphere minimum is strictly below the left
+threshold, and the right child when the maximum is strictly above
+the right threshold. Unlike the frustum test, a tangent alone does
+not add a tie to the adjacent sector. New ties go at each leaf's
+list head (`0x006b4d60..0x006b4d89`). In both dumps, two spanning
+atomics `A,B` followed by left-only `L` and right-only `R` produced
+`L,B,A` and `R,B,A`. Syncing `A` again without changing its sphere
+changed those lists to `A,L,B` and `A,R,B`. The two one-sided
+spheres touched the split, and a zero-radius sphere on it received
+no tie. The fixture seeded cached world spheres and substituted
+the base frame-sync and tie allocator callbacks. Consequently,
+neither reverse registration order nor a fixed BSP leaf sort is
+sufficient to reproduce the queue in a moving scene. The camera's
+world sync (`0x006b48d0`) fills the visible-sector list separately.
+
 Three stock atomics have multiple vertex-bearing morph targets. Their
 geometry extension `0x105` is a RenderWare morph track: native reader
 `0x00792dc0` reads a count followed by 20-byte records with two target
