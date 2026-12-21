@@ -880,6 +880,16 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
         };
         let mut links = fresh();
         assert!(!links.targets.is_empty());
+        if name == "antoLava" {
+            assert_eq!(
+                links
+                    .targets
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+                ["lava01", "lava02", "lava03", "lava05", "lava06", "lava08"]
+            );
+        }
         let mut target_scene = Pal4Scene::new_empty();
         assert!(!links.targets_supported(&target_scene.scene));
         let last_index = links.targets.len() - 1;
@@ -904,15 +914,27 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
             target_scene.scene.add_entity(entity);
             assert_eq!(
                 links.targets_supported(&target_scene.scene),
-                target_idx == last_index,
-                "{scene}/{block}/{name}: every dependency is required before starting"
+                scene != "M14" && target_idx == last_index,
+                "{scene}/{block}/{name}: all dependencies must be present and supported"
             );
+        }
+        if scene == "M14" {
+            links.render_ready = true;
+            for _ in 0..40 {
+                assert!(
+                    links
+                        .advance_supported(&target_scene.scene, 0.125)
+                        .is_empty()
+                );
+            }
+            assert!(links.clocks.is_none());
+            continue;
         }
         if name != "autoexe" {
             links.render_ready = true;
             let mut dispatched = Vec::new();
             for _ in 0..40 {
-                dispatched.extend(links.advance(0.125));
+                dispatched.extend(links.advance_supported(&target_scene.scene, 0.125));
             }
             let expected: Vec<String> = links.targets.iter().map(|(n, _)| n.clone()).collect();
             assert_eq!(dispatched, expected);
@@ -923,7 +945,7 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
         links.render_ready = true;
         let mut dispatched = Vec::new();
         for tick in 0..20 {
-            for target in links.advance(0.125) {
+            for target in links.advance_supported(&target_scene.scene, 0.125) {
                 dispatched.push((tick, target));
             }
             let before = serde_json::to_value(&links.clocks).unwrap();

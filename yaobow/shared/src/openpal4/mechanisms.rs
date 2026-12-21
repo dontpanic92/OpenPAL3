@@ -1438,6 +1438,17 @@ impl ObjectLinks {
         targets
     }
 
+    fn advance_supported(
+        &mut self,
+        scene: &ComRc<radiance::comdef::IScene>,
+        delta_sec: f32,
+    ) -> Vec<String> {
+        if !self.targets_supported(scene) {
+            return Vec::new();
+        }
+        self.advance(delta_sec)
+    }
+
     pub(crate) fn targets_supported(&self, scene: &ComRc<radiance::comdef::IScene>) -> bool {
         use radiance::scene::ISceneExt;
         let entities = scene.find_entities_by_tag(TAG_OBJECT);
@@ -1449,7 +1460,9 @@ impl ObjectLinks {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
                         component.continuous_rotation.is_some()
-                            || component.obstacle.is_some()
+                            || component.obstacle.as_ref().is_some_and(|obstacle| {
+                                obstacle.borrow().task_presentation_supported()
+                            })
                             || (component
                                 .motion
                                 .as_ref()
@@ -2136,10 +2149,9 @@ impl Pal4VmContext {
         links: &RefCell<ObjectLinks>,
         delta_sec: f32,
     ) {
-        if !links.borrow().targets_supported(&self.scene.borrow().scene) {
-            return;
-        }
-        let targets = links.borrow_mut().advance(delta_sec);
+        let targets = links
+            .borrow_mut()
+            .advance_supported(&self.scene.borrow().scene, delta_sec);
         for target in targets {
             self.touch_object_motion(&target);
             log::debug!("PAL4 linked touch: {} -> {}", entity.name(), target);

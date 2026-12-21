@@ -243,6 +243,7 @@ pub(crate) struct ObjectObstacle {
     pub(crate) repeat: bool,
     pub(crate) auto_touch: bool,
     pub(crate) tasks: Vec<ObstacleTask>,
+    task_presentation_supported: bool,
 
     // Runtime state
     research_count: i32,
@@ -321,6 +322,7 @@ impl ObjectObstacle {
 
         let mut tasks = Vec::new();
         let mut zero_delay_mode_one = true;
+        let mut task_presentation_supported = true;
         for property in &entry.parameters {
             let GobProperty::GobPropertyObjectArray(array) = property else {
                 continue;
@@ -367,6 +369,13 @@ impl ObjectObstacle {
                         tasks.push(ObstacleTask::Wait { min_sec, max_sec });
                     }
                     0 => {
+                        task_presentation_supported &=
+                            [Task::MOVE_EFFECT_NAME, Task::MOVE_SOUND_NAME]
+                                .into_iter()
+                                .all(|name| {
+                                    task.get_property(name)
+                                        .is_none_or(|property| property.value_string() == Some(""))
+                                });
                         let duration = tf(Task::EXPT_TIME, 0.0).max(0.0);
                         tasks.push(ObstacleTask::Move {
                             target: Vec3::new(
@@ -462,9 +471,10 @@ impl ObjectObstacle {
             repeat,
             auto_touch,
             tasks,
+            task_presentation_supported,
             research_count,
             research_remaining: research_count,
-            start_pending: auto_touch,
+            start_pending: auto_touch && task_presentation_supported,
             running: false,
             sampled_waits: Vec::new(),
             task_index: 0,
@@ -500,8 +510,16 @@ impl ObjectObstacle {
         self.running
     }
 
+    pub(super) fn task_presentation_supported(&self) -> bool {
+        self.task_presentation_supported
+    }
+
     pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
-        if self.running || self.research_remaining == 0 || self.tasks.is_empty() {
+        if !self.task_presentation_supported
+            || self.running
+            || self.research_remaining == 0
+            || self.tasks.is_empty()
+        {
             return false;
         }
         if self.research_remaining > 0 {
@@ -541,7 +559,7 @@ impl ObjectObstacle {
 
     pub(crate) fn set_active(&mut self, active: bool) {
         self.cancel();
-        self.start_pending = active && self.auto_touch;
+        self.start_pending = active && self.auto_touch && self.task_presentation_supported;
     }
 
     pub(crate) fn relaunch(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) {
@@ -2040,7 +2058,7 @@ mod tests {
         let mut single_projectiles = 0;
         let mut compound_by_block = [0; 2];
         let mut saw_cookie_launcher = false;
-        let mut saw_wait = false;
+        let mut gated_lava = Vec::new();
         let random = Pal4CrtRandom::new();
         random.set_seed_override(Some(1));
         for (scene, block) in blocks {
@@ -2087,18 +2105,20 @@ mod tests {
                 *random.state() = 0x1234_5678;
                 obstacle.sample_launch_interval(&random);
                 assert_eq!(*random.state(), 0x0029_e2c0, "{scene}/{block}/{name}");
-                if !saw_wait
-                    && obstacle.research_remaining != 0
-                    && obstacle
-                        .tasks
-                        .iter()
-                        .any(|task| matches!(task, ObstacleTask::Wait { .. }))
-                {
+                if scene == "M14" && block == "3" && name.starts_with("lava") {
                     let entity = CoreEntity::create(name.clone(), true);
-                    *random.state() = 0x1234_5678;
-                    assert!(obstacle.start(&entity, &random));
-                    assert_eq!(random.script_integer(0, 100), 67);
-                    saw_wait = true;
+                    let rng_before = *random.state();
+                    let pose_before = *entity.transform().borrow().matrix();
+                    assert!(!obstacle.start(&entity, &random), "{name}");
+                    obstacle.set_active(true);
+                    assert!(obstacle.advance_tasks(&entity, 60., &random).is_empty());
+                    assert!(!obstacle.running());
+                    assert_eq!(*random.state(), rng_before);
+                    assert_eq!(
+                        entity.transform().borrow().matrix().floats(),
+                        pose_before.floats()
+                    );
+                    gated_lava.push(name.clone());
                 }
                 if scene == "M17" && block == "1" && name == "cookie01_1" {
                     saw_cookie_launcher = true;
@@ -2118,6 +2138,13 @@ mod tests {
                 total += 1;
             }
         }
+        gated_lava.sort_unstable();
+        assert_eq!(
+            gated_lava,
+            [
+                "lava01", "lava02", "lava03", "lava04", "lava05", "lava06", "lava07", "lava08"
+            ]
+        );
         assert_eq!(total, 237);
         assert_eq!(launch_effects, 20);
         assert!(saw_direct_thrust);
@@ -2125,6 +2152,5 @@ mod tests {
         assert_eq!(single_projectiles, 20);
         assert_eq!(compound_by_block, [33, 18]);
         assert!(saw_cookie_launcher);
-        assert!(saw_wait);
     }
 }

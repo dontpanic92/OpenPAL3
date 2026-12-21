@@ -5639,6 +5639,38 @@ programs with randomized task19 waits, movement effects and task6; M17/1 and
 M17/3 `ctrlr` target obstacle launch/effect programs with task22 self-rotation
 and rollback. Their complete dependencies, hazards and lifecycle remain gated.
 
+**M14/3 `antoLava` admission:** The original GOB orders its six nonwaiting
+task-17 touches as `lava01`, `lava02`, `lava03`, `lava05`, `lava06`, `lava08`.
+The six targets reset, wait a sampled 1–2 seconds, rise for 2 seconds,
+descend for 2 seconds, wait another sampled 1–2 seconds, then start task 6.
+Between rise and descent, `lava03` touches `lava04` and `lava06` touches
+`lava07`; those two targets only reset, rise and descend. All 16 authored
+movement legs name `H_187` with count `-1`.
+
+Retail task 0 creates the effect with the authored count and attaches it
+to the owner (`0x00595280`–`0x005952e6`). The update clamps travel at the
+duration, but the attached effect is stopped at task cleanup
+(`0x00595338`–`0x00595365`, `0x0059506c`–`0x0059507f`). Its return
+constructor copies the effect name and count along with the captured start
+position and duration (`0x00595437`–`0x00595471`). Task 19's return constructor
+copies the sampled duration (`0x0059869e`–`0x005986aa`). For the nested task-17 links
+with a predecessor, the rollback routine recurses into that predecessor
+when the owner and return group exist (`0x00598b2a`–`0x00598b58`); it
+does not issue a second touch on that branch. These routines do not
+establish the per-frame interaction between the primary and secondary task
+scans, moving particles and damage contact in the authored scene.
+
+OpenPAL4's obstacle runner still drops task-0 presentation and uses its
+linear scheduler for the mixed M14 groups. The dedicated `H_187` wall
+host does not supply or verify a moving task-0 attachment. Admission now
+rejects obstacle programs with unsupported task-0 effects or sound, both
+on direct startup and during controller target validation. This prevents
+partial `antoLava` dispatch even when all six direct targets are loaded,
+and prevents independent starts of `lava04`/`lava07`. Existing static
+obstacle contact is unchanged. Before enabling the program, implement and
+verify moving `H_187` attachment and release on outbound and return legs,
+native mixed-task scheduling, and contact timing against the moving poses.
+
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
 rendering gates, busy/restart/cancellation, reset wiring and existing ring
@@ -8964,11 +8996,11 @@ Clean-room disassembly of `GameObjectObstacle` (`pal4_dump.exe`, vtable
 `0x0084a1a0`, `ReadProperties` `0x005a4930`, `Update` `0x005a3fd0`,
 `ApplyEffect` `0x005a4550`, damage `0x00426500`) and
 `palGameOMTask_moveAndSelfRot` (`Task 22`, vtable `0x00849878`, `Start`
-`0x00595b10`, `Update` `0x00595d60`) completes all 237 `OBSTACLE` entries
+`0x00595b10`, `Update` `0x00595d60`) parses all 237 `OBSTACLE` entries
 across 10 blocks (`M10/1`, `M10/10`, `M14/1`, `M14/3`, `M17/1`, `M17/3`,
-`M17/5`, `M18/1`, `Q06/Q06Q`, `Q06/Q06QY`) and admits the final 4 `MACHINE`
-link controllers (`M14/1/autoLava`, `M14/3/antoLava`, `M17/1/ctrlr`,
-`M17/3/ctrlr`), reaching **441/441** task-list GOB mechanisms admitted:
+`M17/5`, `M18/1`, `Q06/Q06Q`, `Q06/Q06QY`) and supports the M17/1 and
+M17/3 `ctrlr` link controllers. Parsing is not admission: the M14 lava
+controllers need the task-0 presentation and mixed-task lifecycle above.
 
 - **Visibility (`selfvisible`):** `PAL4_GameObject-obstacle_selfvisible`
   defaults to `1`; `0` hides the placeholder mesh while keeping the obstacle
