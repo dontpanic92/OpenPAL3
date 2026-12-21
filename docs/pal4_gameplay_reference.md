@@ -352,9 +352,33 @@ virtual `+0x30` (`0x005845dc`).
 Yaobow now clamps battle resources when a maximum modifier is removed by
 refresh, dispel, explicit skill removal, or expiry. This does not emit a
 damage/healing event or modify the persistent stat block. HP classification
-uses the effective maximum. The replay verifies rebuild and restore, not
-the exact callback arithmetic, conversion, and ordering of mixed stat
-modifiers; those remain open.
+uses the effective maximum.
+
+A second replay ran native function `9100` (`0x0057f010`) and the native
+integer reflection adapters in both builds, with registry lookups, RNG
+and notifications supplied by the fixture. The two operands are computed
+before either write (`0x0057f081`/`0x0057f0a2`); mode 1 reads the effective
+stat at callback entry. Additive writes round the new absolute value to
+binary32 and truncate to integer (`0x0057c140` → `0x005ed0a0` →
+`0x0067441c`), not the delta. With source physical 113, stock `7300`
+(+100) then `7434` (-10%) yields 191; reversing them yields 201.
+Rebuilding again preserves 191 rather than compounding it, expiry of
+`7434` leaves 213, and saved HP/MP/rage are unchanged. A phase-two row
+does not participate. Native mode-3 maximum modifiers `7027`/`7028`
+raise source caps 503/107 to 603/128. With equipment-adjusted caps of
+533/127, they instead yield 633/148: the bonus still uses 503/107.
+Battle role initialization copies both field stat blocks and the timed
+and everlasting row vectors (`0x00537ff0..0x0053802f`). That establishes
+field-to-battle copying, not write-back at settlement or save lifetime.
+
+Yaobow keeps ordered operands for deterministic phase-one `9100` core
+integer stats and maximum HP/MP, recomputes them from combat baseline
+stats, and uses the unequipped source caps for mode 3 on party roles.
+Retained deterministic integer effects survive a rebuild; expired effects
+do not. This models rebuild order, not incremental cross-lifetime
+attachment history. It does not replay RNG or notifications on a stat
+read, port other callbacks or float/decorator arithmetic, or add native
+row transfer to Yaobow's field or save model.
 
 The phase-two state work did not expose a menu or implement item effects.
 The phase-three slice below adds those interfaces for verified recovery forms.

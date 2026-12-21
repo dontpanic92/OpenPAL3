@@ -306,6 +306,12 @@ impl BattleSimulation {
                 0,
                 Default::default(),
             );
+            if !member.base_stats.integers.is_empty() {
+                stats.source_maxima = Some([
+                    member.base_stats.integer("CA_MAX_HP"),
+                    member.base_stats.integer("CA_MAX_MP"),
+                ]);
+            }
             if stats.additional_rage == 0 {
                 stats.additional_rage = role_def
                     .map(|r| r.stats.integer("CA_ADDITIONAL_RAGE"))
@@ -4514,11 +4520,7 @@ mod tests {
                 mutex_id: 0,
                 kind: StatusKind::Bound,
                 remaining_turns: 1,
-                stat_deltas: std::collections::BTreeMap::new(),
-                phys_atk_mult: 1.0,
-                magic_atk_mult: 1.0,
-                periodic_hp_delta: 0,
-                periodic_hp_ratio: 0.0,
+                ..Default::default()
             });
         let mut enemy = make_combatant(1, CombatSide::Enemy, 10, 500, 10);
         enemy.atb_progress = 0.0;
@@ -4796,11 +4798,7 @@ mod tests {
             mutex_id: 0,
             kind,
             remaining_turns: 2,
-            stat_deltas: std::collections::BTreeMap::new(),
-            phys_atk_mult: 1.0,
-            magic_atk_mult: 1.0,
-            periodic_hp_delta: 0,
-            periodic_hp_ratio: 0.0,
+            ..Default::default()
         };
 
         // Partner eligibility (`pal4_dump.exe` `0x00557a40`): Seal/Forbidden are eligible,
@@ -4891,11 +4889,7 @@ mod tests {
                     mutex_id: 0,
                     kind: status,
                     remaining_turns: 2,
-                    stat_deltas: std::collections::BTreeMap::new(),
-                    phys_atk_mult: 1.0,
-                    magic_atk_mult: 1.0,
-                    periodic_hp_delta: 0,
-                    periodic_hp_ratio: 0.0,
+                    ..Default::default()
                 });
             assert!(!p0.can_use_item());
             assert_eq!(p0.can_use_magic(), status != StatusKind::Seal);
@@ -5000,10 +4994,7 @@ mod tests {
                 kind: StatusKind::Mad,
                 remaining_turns: 2,
                 stat_deltas: deltas,
-                phys_atk_mult: 1.0,
-                magic_atk_mult: 1.0,
-                periodic_hp_delta: 0,
-                periodic_hp_ratio: 0.0,
+                ..Default::default()
             });
         // `pal4_dump.exe` (`0x0056ce30..0x0056ce50`): Mad doubles `CA_PHYSICAL`.
         assert_eq!(p.effective_physical(), 240);
@@ -5020,11 +5011,8 @@ mod tests {
                 mutex_id: 0,
                 kind: StatusKind::FirePoison,
                 remaining_turns: 2,
-                stat_deltas: std::collections::BTreeMap::new(),
-                phys_atk_mult: 1.0,
-                magic_atk_mult: 1.0,
                 periodic_hp_delta: -50,
-                periodic_hp_ratio: 0.0,
+                ..Default::default()
             });
         let enemy = make_combatant(1, CombatSide::Enemy, 10, 200, 10);
         let mut sim = BattleSimulation::from_combatants(
@@ -5046,11 +5034,7 @@ mod tests {
             mutex_id: 0,
             kind,
             remaining_turns: 2,
-            stat_deltas: std::collections::BTreeMap::new(),
-            phys_atk_mult: 1.0,
-            magic_atk_mult: 1.0,
-            periodic_hp_delta: 0,
-            periodic_hp_ratio: 0.0,
+            ..Default::default()
         };
         let mut a = make_combatant(0, CombatSide::Player, 50, 200, 50);
         a.hp = 100;
@@ -6293,11 +6277,7 @@ mod tests {
             mutex_id: 0,
             kind: StatusKind::Mad,
             remaining_turns: 40,
-            stat_deltas: std::collections::BTreeMap::new(),
-            phys_atk_mult: 1.0,
-            magic_atk_mult: 1.0,
-            periodic_hp_delta: 0,
-            periodic_hp_ratio: 0.0,
+            ..Default::default()
         };
         use super::super::ai::{AI_TYPE_MAD, EAES_NORMAL, EATS_NORMAL};
         use super::super::catalog::{AiConfigDefinition, AiPropertyDefinition};

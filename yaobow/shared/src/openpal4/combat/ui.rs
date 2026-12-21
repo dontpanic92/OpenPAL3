@@ -567,8 +567,7 @@ impl CombatHudState {
             );
         }
         if self.role_hp_dec.is_none() {
-            self.role_hp_dec =
-                CombatChromeAtlas::load_role_damage_font(vfs, cache);
+            self.role_hp_dec = CombatChromeAtlas::load_role_damage_font(vfs, cache);
         }
         if self.hp_inc.is_none() {
             self.hp_inc =
@@ -4392,9 +4391,21 @@ fn status_icon_sprite(status: &ActiveStatus) -> Option<&'static str> {
         StatusKind::MagicAbsorb => Some("ning"),
         StatusKind::ImmunePoison => Some("bi2"),
         StatusKind::StatMod => {
-            if let Some((key, &val)) = status.stat_deltas.iter().next() {
+            let first_modifier = status
+                .stat_deltas
+                .iter()
+                .map(|(key, &val)| (key.as_str(), val))
+                .chain(
+                    status
+                        .integer_stat_ops
+                        .iter()
+                        .flatten()
+                        .map(|op| (op.key, op.amount)),
+                )
+                .min_by_key(|&(key, _)| key);
+            if let Some((key, val)) = first_modifier {
                 let up = val >= 0.0;
-                match key.as_str() {
+                match key {
                     "CA_PHYSICAL" => Some(if up { "wu1" } else { "wu2" }),
                     "CA_TOUGHNESS" => Some(if up { "fang1" } else { "fang2" }),
                     "CA_SPEED" => Some(if up { "su1" } else { "su2" }),

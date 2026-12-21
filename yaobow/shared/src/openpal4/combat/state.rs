@@ -66,6 +66,21 @@ impl StatusKind {
 }
 
 #[derive(Debug, Clone)]
+pub struct IntegerStatOp {
+    pub(super) key: &'static str,
+    pub(super) amount: f32,
+    pub(super) mode: IntegerStatMode,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum IntegerStatMode {
+    Add,
+    EffectiveRatio,
+    Set,
+    SourceRatio,
+}
+
+#[derive(Debug, Clone)]
 pub struct ActiveStatus {
     pub skill_id: i32,
     pub status_id: i32,
@@ -75,6 +90,8 @@ pub struct ActiveStatus {
     pub remaining_turns: i32,
     /// Optional stat modifiers applied while active.
     pub stat_deltas: BTreeMap<String, f32>,
+    /// Ordered operands of a phase-one integer-stat callback.
+    pub integer_stat_ops: [Option<IntegerStatOp>; 2],
     pub phys_atk_mult: f32,
     pub magic_atk_mult: f32,
     /// Per-turn HP delta (negative = poison/DoT, positive = HoT).
@@ -91,6 +108,7 @@ impl Default for ActiveStatus {
             kind: StatusKind::StatMod,
             remaining_turns: 1,
             stat_deltas: BTreeMap::new(),
+            integer_stat_ops: [None, None],
             phys_atk_mult: 1.0,
             magic_atk_mult: 1.0,
             periodic_hp_delta: 0,
@@ -101,7 +119,13 @@ impl Default for ActiveStatus {
 
 impl ActiveStatus {
     pub(super) fn modifies_resource_limits(&self) -> bool {
-        self.stat_deltas.contains_key("CA_MAX_HP") || self.stat_deltas.contains_key("CA_MAX_MP")
+        self.stat_deltas.contains_key("CA_MAX_HP")
+            || self.stat_deltas.contains_key("CA_MAX_MP")
+            || self
+                .integer_stat_ops
+                .iter()
+                .flatten()
+                .any(|op| matches!(op.key, "CA_MAX_HP" | "CA_MAX_MP"))
     }
 }
 
@@ -110,6 +134,8 @@ pub struct CombatantStats {
     pub level: i32,
     pub max_hp: i32,
     pub max_mp: i32,
+    /// Unequipped source caps for native mode-3 maximum modifiers on party roles.
+    pub source_maxima: Option<[i32; 2]>,
     /// `CA_ADDITIONAL_RAGE`: attacker's own rage gain per basic-attack hit (`cbActor::vtable[+0x1b0]`).
     pub additional_rage: i32,
     pub physical: i32,
@@ -141,6 +167,7 @@ impl Default for CombatantStats {
             level: 1,
             max_hp: 100,
             max_mp: 50,
+            source_maxima: None,
             additional_rage: 5,
             physical: 20,
             toughness: 10,
@@ -177,6 +204,7 @@ impl CombatantStats {
             level: level.max(1),
             max_hp: stats.integer("CA_MAX_HP").max(1),
             max_mp: stats.integer("CA_MAX_MP").max(0),
+            source_maxima: None,
             additional_rage: stats.integer("CA_ADDITIONAL_RAGE"),
             physical: stats.integer("CA_PHYSICAL"),
             toughness: stats.integer("CA_TOUGHNESS"),
@@ -398,21 +426,14 @@ impl Combatant {
     }
 
     pub fn effective_speed(&self) -> i32 {
-        let delta: f32 = self
-            .statuses
-            .iter()
-            .filter_map(|s| s.stat_deltas.get("CA_SPEED"))
-            .sum();
-        (self.stats.speed as f32 + delta).round().max(1.0) as i32
+        self.effective_integer_stat("CA_SPEED", self.stats.speed)
+            .max(1)
     }
 
     pub fn effective_physical(&self) -> i32 {
-        let delta: f32 = self
-            .statuses
-            .iter()
-            .filter_map(|s| s.stat_deltas.get("CA_PHYSICAL"))
-            .sum();
-        let base = (self.stats.physical as f32 + delta).round().max(0.0) as i32;
+        let base = self
+            .effective_integer_stat("CA_PHYSICAL", self.stats.physical)
+            .max(0);
         // Original `pal4_dump.exe` (`0x0056ce30..0x0056ce50`, Mad decorator vtable `+0x94`):
         // Mad (`狂`) doubles `CA_PHYSICAL` (`add eax, eax`).
         if self.has_status(StatusKind::Mad) {
@@ -423,30 +444,18 @@ impl Combatant {
     }
 
     pub fn effective_toughness(&self) -> i32 {
-        let delta: f32 = self
-            .statuses
-            .iter()
-            .filter_map(|s| s.stat_deltas.get("CA_TOUGHNESS"))
-            .sum();
-        (self.stats.toughness as f32 + delta).round().max(0.0) as i32
+        self.effective_integer_stat("CA_TOUGHNESS", self.stats.toughness)
+            .max(0)
     }
 
     pub fn effective_will(&self) -> i32 {
-        let delta: f32 = self
-            .statuses
-            .iter()
-            .filter_map(|s| s.stat_deltas.get("CA_WILL"))
-            .sum();
-        (self.stats.will as f32 + delta).round().max(0.0) as i32
+        self.effective_integer_stat("CA_WILL", self.stats.will)
+            .max(0)
     }
 
     pub fn effective_lucky(&self) -> i32 {
-        let delta: f32 = self
-            .statuses
-            .iter()
-            .filter_map(|s| s.stat_deltas.get("CA_LUCKY"))
-            .sum();
-        (self.stats.lucky as f32 + delta).round().max(0.0) as i32
+        self.effective_integer_stat("CA_LUCKY", self.stats.lucky)
+            .max(0)
     }
 
     fn status_delta(&self, key: &str) -> f32 {
@@ -457,11 +466,50 @@ impl Combatant {
     }
 
     pub fn effective_max_hp(&self) -> i32 {
-        (self.stats.max_hp + self.status_delta("CA_MAX_HP").round() as i32).max(1)
+        self.effective_integer_stat("CA_MAX_HP", self.stats.max_hp)
+            .max(1)
     }
 
     pub fn effective_max_mp(&self) -> i32 {
-        (self.stats.max_mp + self.status_delta("CA_MAX_MP").round() as i32).max(0)
+        self.effective_integer_stat("CA_MAX_MP", self.stats.max_mp)
+            .max(0)
+    }
+
+    fn effective_integer_stat(&self, key: &str, base: i32) -> i32 {
+        let (source, mut current) = match key {
+            "CA_MAX_HP" | "CA_MAX_MP" => (
+                self.stats
+                    .source_maxima
+                    .map_or(base, |caps| caps[usize::from(key == "CA_MAX_MP")]),
+                base.saturating_add(self.status_delta(key).round() as i32),
+            ),
+            _ => (base, (base as f32 + self.status_delta(key)).round() as i32),
+        };
+        // The native rebuild walks everlasting rows, then timed rows, preserving order within each.
+        for everlasting in [true, false] {
+            for status in self
+                .statuses
+                .iter()
+                .filter(|s| (s.remaining_turns < 0) == everlasting)
+            {
+                let before = current as f32;
+                for op in status
+                    .integer_stat_ops
+                    .iter()
+                    .flatten()
+                    .filter(|op| op.key == key)
+                {
+                    // Both operands are prepared before either write; each write truncates the new value.
+                    current = match op.mode {
+                        IntegerStatMode::Add => current as f32 + op.amount,
+                        IntegerStatMode::EffectiveRatio => current as f32 + before * op.amount,
+                        IntegerStatMode::Set => op.amount,
+                        IntegerStatMode::SourceRatio => current as f32 + source as f32 * op.amount,
+                    } as i32;
+                }
+            }
+        }
+        current
     }
 
     /// HP recovery multiplier (`cbActor::vtable[+0x28](2)`): defaults to `1.0`,

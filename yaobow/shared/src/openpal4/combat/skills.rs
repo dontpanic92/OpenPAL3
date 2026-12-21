@@ -10,7 +10,7 @@ use super::catalog::PrizeCategory;
 use super::formulas::{magic_damage, skill_physical_damage};
 use super::state::{
     ActiveStatus, BattleOutcome, BattlePhase, CombatEvent, CombatSide, Combatant, CombatantId,
-    StatusKind,
+    IntegerStatMode, IntegerStatOp, StatusKind,
 };
 
 /// Exact `Skill.TRIGER` (`ESTT_*`) enum from `pal4_dump.exe` (`0x0050e8f0..0x0050ec63`).
@@ -298,13 +298,17 @@ fn execute_single_skill(
                     continue;
                 }
                 let mut stat_deltas = BTreeMap::new();
+                let mut integer_stat_ops = [None, None];
                 let mut phys_atk_mult = 1.0_f32;
                 let mut magic_atk_mult = 1.0_f32;
                 let mut instant_applied = false;
-                for (code, amount, mode) in [
+                for (index, (code, amount, mode)) in [
                     (p[3] as i32, p[4], p[5] as i32),
                     (p[6] as i32, p[7], p[8] as i32),
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     if code == 0 {
                         continue;
                     }
@@ -363,15 +367,28 @@ fn execute_single_skill(
                             }
                             instant_applied = true;
                         }
-                        _ => apply_stat_param(
-                            &tgt_snap,
-                            code,
-                            amount,
-                            mode,
-                            &mut stat_deltas,
-                            &mut phys_atk_mult,
-                            &mut magic_atk_mult,
-                        ),
+                        _ => {
+                            let op =
+                                if skill.trigger == ESTT_EVER_LASTING && p[0] == 1.0 && p[1] == 0.0
+                                {
+                                    phase_one_integer_op(code, amount, mode)
+                                } else {
+                                    None
+                                };
+                            if let Some(op) = op {
+                                integer_stat_ops[index] = Some(op);
+                            } else {
+                                apply_stat_param(
+                                    &tgt_snap,
+                                    code,
+                                    amount,
+                                    mode,
+                                    &mut stat_deltas,
+                                    &mut phys_atk_mult,
+                                    &mut magic_atk_mult,
+                                );
+                            }
+                        }
                     }
                 }
                 if rebuilding_passives {
@@ -381,6 +398,7 @@ fn execute_single_skill(
                 }
                 if instant_applied
                     && stat_deltas.is_empty()
+                    && integer_stat_ops.iter().all(Option::is_none)
                     && (phys_atk_mult - 1.0).abs() < 1e-6
                     && (magic_atk_mult - 1.0).abs() < 1e-6
                     && skill.status == 0
@@ -398,6 +416,7 @@ fn execute_single_skill(
                         skill.duration
                     },
                     stat_deltas,
+                    integer_stat_ops,
                     phys_atk_mult,
                     magic_atk_mult,
                     periodic_hp_delta: 0,
@@ -669,8 +688,7 @@ fn execute_single_skill(
                     stat_deltas,
                     phys_atk_mult,
                     magic_atk_mult,
-                    periodic_hp_delta: 0,
-                    periodic_hp_ratio: 0.0,
+                    ..Default::default()
                 };
                 attach_status(sim, aid, status, events);
             }
@@ -1619,6 +1637,27 @@ fn apply_stat_param(
     *stat_deltas.entry(key.to_string()).or_insert(0.0) += delta;
 }
 
+fn phase_one_integer_op(code: i32, amount: f32, mode: i32) -> Option<IntegerStatOp> {
+    let key = match code {
+        1 => "CA_MAX_HP",
+        5 => "CA_MAX_MP",
+        7 => "CA_PHYSICAL",
+        8 => "CA_TOUGHNESS",
+        9 => "CA_SPEED",
+        10 => "CA_LUCKY",
+        11 => "CA_WILL",
+        _ => return None,
+    };
+    let mode = match mode {
+        0 => IntegerStatMode::Add,
+        1 => IntegerStatMode::EffectiveRatio,
+        2 => IntegerStatMode::Set,
+        3 if matches!(code, 1 | 5) => IntegerStatMode::SourceRatio,
+        _ => return None,
+    };
+    Some(IntegerStatOp { key, amount, mode })
+}
+
 /// Exact horizontal formation neighbor table from `pal4_dump.exe` `0x0052c950`
 /// (`cbActor::vtable[+0x15c]`, jump table `0x52cbfc`): front row `0-1-2`, back row `3-4-5`.
 fn adjacent_formation_slots(slot: usize) -> &'static [usize] {
@@ -2247,6 +2286,86 @@ mod tests {
         execute_skill_chain(&mut sim, 0, 7231, None, 0.0, &[1], &mut events, 0);
         assert!(sim.combatant(1).unwrap().alive());
         assert_eq!(sim.combatant(1).unwrap().hp, 1);
+    }
+
+    #[test]
+    fn phase_one_integer_modifiers_rebuild_in_order_without_refilling_resources() {
+        let mut gp = GameplayCatalog::default();
+        for (id, duration, mutex, params) in [
+            (7027, -1, 0, [1.0, 0.2, 3.0, 0.0, 0.0, 0.0]),
+            (7028, -1, 0, [5.0, 0.2, 3.0, 0.0, 0.0, 0.0]),
+            (7300, 5, 1, [7.0, 100.0, 0.0, 0.0, 0.0, 0.0]),
+            (7434, 3, 8, [7.0, -0.1, 1.0, 0.0, 0.0, 0.0]),
+            (1, 5, 0, [7.0, 0.1, 1.0, 7.0, -0.2, 1.0]),
+        ] {
+            let mut parameters = [0.0; 9];
+            parameters[0] = 1.0;
+            parameters[3..].copy_from_slice(&params);
+            gp.skills.insert(
+                id,
+                SkillDefinition {
+                    kind: 1,
+                    function: 9100,
+                    trigger: ESTT_EVER_LASTING,
+                    duration,
+                    parameters,
+                    attached: 0,
+                    mutex,
+                    status: 0,
+                },
+            );
+        }
+        let mut player = make_unit(0, CombatSide::Player, 451);
+        player.stats.physical = 113;
+        player.stats.max_hp = 533;
+        player.stats.max_mp = 127;
+        player.stats.source_maxima = Some([503, 107]);
+        player.mp = 97;
+        player.rage = 71;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(gp),
+            Rc::new(CombatCatalog::default()),
+            vec![player, make_unit(1, CombatSide::Enemy, 500)],
+            BattleConfig::default(),
+        );
+        let mut events = Vec::new();
+        for id in [7027, 7028, 7300, 7434] {
+            execute_skill_chain(&mut sim, 0, id, None, 0.0, &[0], &mut events, 0);
+        }
+        let player = sim.combatant(0).unwrap();
+        assert_eq!(player.effective_physical(), 191);
+        assert_eq!(
+            (player.effective_max_hp(), player.effective_max_mp()),
+            (633, 148)
+        );
+        assert_eq!((player.hp, player.mp, player.rage), (451, 97, 71));
+
+        let player = sim.combatant_mut(0).unwrap();
+        player
+            .statuses
+            .iter_mut()
+            .find(|s| s.skill_id == 7434)
+            .unwrap()
+            .remaining_turns = 1;
+        player.atb_progress = 1.0;
+        sim.tick(0.01);
+        let player = sim.combatant_mut(0).unwrap();
+        assert_eq!(player.effective_physical(), 213);
+        assert_eq!((player.hp, player.mp, player.rage), (451, 97, 71));
+        remove_statuses(player, &mut events, |s| s.skill_id == 7300);
+        for id in [7434, 7300] {
+            execute_skill_chain(&mut sim, 0, id, None, 0.0, &[0], &mut events, 0);
+        }
+        let player = sim.combatant_mut(0).unwrap();
+        assert_eq!(player.effective_physical(), 201);
+        remove_statuses(player, &mut events, |s| matches!(s.skill_id, 7300 | 7434));
+        execute_skill_chain(&mut sim, 0, 1, None, 0.0, &[0], &mut events, 0);
+        let player = sim.combatant(0).unwrap();
+        assert_eq!(player.effective_physical(), 101);
+        assert_eq!(
+            (player.stats.physical, player.hp, player.mp, player.rage),
+            (113, 451, 97, 71)
+        );
     }
 
     #[test]
