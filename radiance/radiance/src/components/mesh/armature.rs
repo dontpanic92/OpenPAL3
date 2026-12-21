@@ -45,6 +45,8 @@ pub struct ArmatureComponent {
     renderware_actor_playback: Cell<bool>,
     renderware_script_action: Cell<bool>,
     renderware_frame_clock: Cell<bool>,
+    renderware_gob_cycles: Cell<u32>,
+    renderware_gob_paused: Cell<bool>,
     /// Remaining cycles for a finite non-looping clip. The legacy clock
     /// keeps `1` on completion; native-mode finite clips count to zero.
     animation_repeat_count: RefCell<u32>,
@@ -96,6 +98,8 @@ impl ArmatureComponent {
             renderware_actor_playback: Cell::new(false),
             renderware_script_action: Cell::new(false),
             renderware_frame_clock: Cell::new(false),
+            renderware_gob_cycles: Cell::new(0),
+            renderware_gob_paused: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: false,
@@ -125,6 +129,8 @@ impl ArmatureComponent {
             renderware_actor_playback: Cell::new(false),
             renderware_script_action: Cell::new(false),
             renderware_frame_clock: Cell::new(false),
+            renderware_gob_cycles: Cell::new(0),
+            renderware_gob_paused: Cell::new(false),
             animation_repeat_count: RefCell::new(1),
             animation_hold_end: RefCell::new(false),
             frame_driven: true,
@@ -159,6 +165,7 @@ impl ArmatureComponent {
 impl IArmatureComponentImpl for ArmatureComponent {
     fn clear_animation(&self) {
         self.renderware_script_action.set(false);
+        self.renderware_gob_paused.set(false);
         self.set_renderware_frame_clock(false);
         self.start_pose_blend.take();
         self.animation_state.replace(AnimationState::NoAnimation);
@@ -204,6 +211,7 @@ impl ArmatureComponent {
     /// Inherent counterpart to the formerly-IDL `set_animation`.
     pub fn set_animation(&self, keyframes: Vec<Vec<AnimKeyFrame>>, events: Vec<AnimationEvent>) {
         self.renderware_script_action.set(false);
+        self.renderware_gob_paused.set(false);
         self.set_renderware_frame_clock(false);
         self.start_pose_blend.take();
         if keyframes.len() != self.bones.len() {
@@ -362,6 +370,21 @@ impl ArmatureComponent {
         duration: f32,
         play_times: i32,
     ) {
+        self.set_renderware_gob_cycles(play_times);
+        self.start_renderware_frame_action(keyframes, duration, play_times);
+    }
+
+    /// Set the authored ACTION budget independently of the current script clip.
+    pub fn set_renderware_gob_cycles(&self, play_times: i32) {
+        self.renderware_gob_cycles.set(play_times.max(0) as u32);
+    }
+
+    fn start_renderware_frame_action(
+        &self,
+        keyframes: Vec<Vec<AnimKeyFrame>>,
+        duration: f32,
+        play_times: i32,
+    ) {
         debug_assert!(self.frame_driven && duration.is_finite() && duration > 0.);
         self.set_animation(keyframes, Vec::new());
         self.animation_length.replace(duration);
@@ -379,7 +402,7 @@ impl ArmatureComponent {
         duration: f32,
         play_times: i32,
     ) {
-        self.play_renderware_action(keyframes, duration, play_times);
+        self.start_renderware_frame_action(keyframes, duration, play_times);
         self.renderware_script_action.set(true);
         if play_times == -1 {
             self.set_looping(false);
@@ -565,16 +588,30 @@ impl ArmatureComponent {
                     self.pause();
                     return None;
                 }
+                if self.renderware_gob_paused.get() {
+                    // A paused native model retains its last completion flag.
+                    self.animation_repeat_count
+                        .replace(self.animation_repeat_count().saturating_sub(1));
+                    return None;
+                }
                 let time = if new_tick >= length {
+                    let gob_cycles = self.renderware_gob_cycles.get();
+                    let gob_stops = gob_cycles == 1;
+                    self.renderware_gob_cycles.set(gob_cycles.saturating_sub(1));
                     let hold_end = if !self.animation_looping() {
                         let remaining = self.animation_repeat_count().saturating_sub(1);
                         self.animation_repeat_count.replace(remaining);
                         let hold_end = *self.animation_hold_end.borrow();
                         if remaining == 0 && (hold_end || !self.renderware_script_action.get()) {
                             self.pause();
+                        } else if gob_stops {
+                            self.renderware_gob_paused.set(true);
                         }
                         hold_end
                     } else {
+                        if gob_stops {
+                            self.pause();
+                        }
                         false
                     };
                     // The model rewinds before the task decides where to pause.

@@ -7350,6 +7350,16 @@ and wait semantics across all three PAL4 animation lifecycles:
   Yaobow's scripted rigid type-1 props use the ANM header clock and keep
   positive-count waits active until the scene update after the last wrap.
   Other scripted prop types retain the legacy clock.
+- The GOB wrapper's repeat budget survives a scripted start even when
+  autoplay was disabled. With `treasure01`'s authored GOB count `1`,
+  both originals paused the model at the first wrap and left its
+  completion flag set. The stock `-1` task still sought the endpoint.
+  In a controlled script count `2`, the next task poll counted the
+  latched completion without advancing another cycle, and the following
+  poll completed at zero. With script count `0`, only the GOB wrapper
+  paused the clip. Yaobow preserves this separate budget for rigid
+  type-1 ACTION props without restoring an already consumed count on
+  later script starts.
 - **GOB `ACTION` props (`0x0059a090` / `0x00599d50`):** `action-play-times`
   defaults to `0`, and any `<= 0` loops indefinitely. The ordinary ACTION
   model setup enables rewind (`0x00599eb0`); the inner model tick evaluates

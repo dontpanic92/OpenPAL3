@@ -1621,16 +1621,23 @@ impl Pal4SceneLoader {
 
                     let initial_matrix = *entity.transform().borrow().matrix();
 
-                    // ACTION props can auto-play their own clip on block load.
-                    if object_type == GobObjectType::ACTION && entry.action_default_play() {
-                        play_object_default_animation(
-                            &entity,
-                            &self.asset_loader,
-                            &folder,
-                            &file_name,
-                            entry.action_play_times().unwrap_or(0),
-                            entry.action_holding_end(),
-                        );
+                    if object_type == GobObjectType::ACTION {
+                        let play_times = entry.action_play_times().unwrap_or(0);
+                        if let Some(armature) = object_armature(&entity) {
+                            armature
+                                .inner::<radiance::components::mesh::armature::ArmatureComponent>()
+                                .set_renderware_gob_cycles(play_times);
+                        }
+                        if entry.action_default_play() {
+                            play_object_default_animation(
+                                &entity,
+                                &self.asset_loader,
+                                &folder,
+                                &file_name,
+                                play_times,
+                                entry.action_holding_end(),
+                            );
+                        }
                     }
 
                     objects.push(entity.clone());
@@ -4405,9 +4412,29 @@ mod tests {
         };
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
-        let pack = packfs::cpk::CpkFs::new(root.join("gamedata/palobject.cpk")).unwrap();
-        let loader =
-            eft_fixture_loader(mini_fs::MiniFs::new(false).mount("/gamedata/palobject", pack));
+        let pack = |name| packfs::cpk::CpkFs::new(root.join("gamedata").join(name)).unwrap();
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/palobject", pack("palobject.cpk"))
+                .mount("/gamedata/scenedata", pack("scenedata.cpk")),
+        );
+        let gob = loader.load_gob("M10", "10").unwrap();
+        let chest = gob
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                (entry
+                    .name
+                    .to_string()
+                    .is_ok_and(|name| name == "treasure01")
+                    && gob.header.object_types[index] == GobObjectType::ACTION)
+                    .then_some(entry)
+            })
+            .unwrap();
+        assert!(!chest.action_default_play());
+        let authored_count = chest.action_play_times().unwrap();
+        assert_eq!(authored_count, 1);
         let folder = "gamedata\\PALObject\\OM08\\";
         let entity = loader.load_object("treasure01", folder, "OM08").unwrap();
         let armature = object_armature(&entity).unwrap();
@@ -4431,6 +4458,7 @@ mod tests {
         };
         for overshoot in [0., 0.125] {
             // M10::func7013 requests exactly this hold-at-end action.
+            inner.set_renderware_gob_cycles(authored_count);
             assert!(play_object_script_action(
                 &entity, &loader, folder, "OM08", -1
             ));
@@ -4466,6 +4494,28 @@ mod tests {
             scene.update(duration + overshoot);
             assert_eq!(inner.animation_tick(), 0.);
             assert_eq!(inner.animation_state(), AnimationState::Playing);
+            assert_eq!(pose(), start);
+
+            inner.set_renderware_gob_cycles(authored_count);
+            assert!(play_object_script_action(
+                &entity, &loader, folder, "OM08", 2
+            ));
+            scene.update(duration + overshoot);
+            assert_eq!(inner.animation_repeat_count(), 1);
+            assert_eq!(inner.animation_state(), AnimationState::Playing);
+            scene.update(0.125);
+            assert_eq!(inner.animation_repeat_count(), 0);
+            assert_eq!(inner.animation_state(), AnimationState::Playing);
+            scene.update(0.125);
+            assert_eq!(inner.animation_state(), AnimationState::Paused);
+            assert_eq!(pose(), start);
+
+            inner.set_renderware_gob_cycles(authored_count);
+            assert!(play_object_script_action(
+                &entity, &loader, folder, "OM08", 0
+            ));
+            scene.update(duration + overshoot);
+            assert_eq!(inner.animation_state(), AnimationState::Paused);
             assert_eq!(pose(), start);
         }
     }
