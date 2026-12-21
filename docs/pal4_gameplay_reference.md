@@ -14151,9 +14151,18 @@ alpha and deferred registration for the 60 placements. GOB-frame-bound
 effects still use Yaobow's fallback sort, not the native owner-order path,
 because the external ancestor's frame history is not fully tracked. Neither replay
 captures unrelated live scene objects, the retail camera, or subsequent
-one-shot expiry. The unpacked `105/T06.amd`
-cue names `H_TM06.1`, not `H_TM06.2`; the 23-atomic replay of `.2`
-is not evidence that that battle action starts `.2`.
+one-shot expiry.
+
+The two `H_TM06` effects enter the same stunt through different data
+paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
+`T06`, leaves `EFFECT` empty, and sets `TARGET_EF=H_TM06.2` and
+`TARGET_BIND=hook_ef_pos` for a single enemy. Attached `Skill` row 7422
+has empty `EF` and `BIND`. The separate cue in `105/T06.amd` names
+`H_TM06.1`. Yaobow's stunt launch already reads the target pair and
+assigns that root to the selected target under the cast's action
+owner. This identifies the stock battle call site for the `.2` fixture;
+the earlier 23-atomic replay still did not execute that stunt's launch
+or capture its live target frame and neighboring queue entries.
 
 In both dumps, putting `hd2` on a second owner queue in the Q01
 fixture kept the same camera and sector traversal but yielded separate
