@@ -9100,6 +9100,22 @@ fn shipped_combined_spell_507_presents_with_three_dying_partners() {
     );
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires local shipped PAL3 assets"]
+fn shipped_combined_spell_509_presents_against_center_enemy() {
+    verify_shipped_combined_presentation(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        509,
+        0,
+        [101, 104, 0, 107, 102],
+        "z06",
+        446,
+        8.,
+    );
+}
+
 fn verify_shipped_combined_presentation(
     game: crate::GameType,
     path: &str,
@@ -9175,6 +9191,9 @@ fn verify_shipped_combined_presentation(
     if move_id == 507 {
         assert_eq!((rule.action, rule.target_mode), (309, 2));
     }
+    if move_id == 509 {
+        assert_eq!((rule.action, rule.target_mode), (325, 2));
+    }
     let heals_allies = rule.target_mode == 1;
     let start_clip = if game == crate::GameType::PAL3A {
         "z03"
@@ -9206,12 +9225,13 @@ fn verify_shipped_combined_presentation(
         if let Some(index) = rule.roles.iter().position(|&id| role == id) {
             actor.formation = match rule.formations[index] {
                 7 if move_id == 507 => index as i32 + 1,
+                8 if move_id == 509 => [1, 2, 5][index - 1],
                 formation => formation.into(),
             };
             actor.weapon_subtype = rule.weapons[index];
             if index != 0 {
                 match rule.conditions[index] {
-                    selector @ (5 | 7) => {
+                    selector @ (5 | 7 | 9) => {
                         let modifier = (selector - 5) as usize;
                         assert!(actor.stat_modifiers.set(modifier, true, false));
                     }
@@ -9260,17 +9280,18 @@ fn verify_shipped_combined_presentation(
             None
         );
     }
-    let required_modifiers = match move_id {
-        504 => Some([(1, 0), (2, 2)]),
-        506 => Some([(0, 6), (2, 6)]),
-        _ => None,
+    let required_modifiers: &[(usize, usize)] = match move_id {
+        504 => &[(1, 0), (2, 2)],
+        506 => &[(0, 6), (2, 6)],
+        509 => &[(4, 0), (3, 2), (1, 4)],
+        _ => &[],
     };
-    if let Some(required_modifiers) = required_modifiers {
+    if !required_modifiers.is_empty() {
         assert_eq!(
             battle.unsupported_action_redirect(source, rule.action),
             Some(move_id)
         );
-        for (slot, modifier) in required_modifiers {
+        for &(slot, modifier) in required_modifiers {
             let partner = battle.actor(slot).unwrap().clone();
             assert!(partner.stat_modifiers.active[modifier]);
             let mut unbuffed = partner.clone();
@@ -9382,6 +9403,9 @@ fn verify_shipped_combined_presentation(
         );
     }
 
+    let spell_combo = matches!(move_id, 507 | 509);
+    let selected_enemy = if move_id == 509 { 10 } else { 5 };
+    let relocates_enemy = single_enemy && selected_enemy != 10;
     match data.magic(rule.action) {
         None => {
             assert_eq!(rule.action, 0);
@@ -9404,10 +9428,14 @@ fn verify_shipped_combined_presentation(
                     )
                 });
         }
-        Some(def) if move_id == 507 => {
+        Some(def) if spell_combo => {
             assert_eq!(def.target_mode, 3);
-            host.queue_player_spell_command(source, rule.action, SpellTargets::Single(5))
-                .unwrap();
+            host.queue_player_spell_command(
+                source,
+                rule.action,
+                SpellTargets::Single(selected_enemy),
+            )
+            .unwrap();
         }
         Some(_) => {
             host.queued[source] = Some(
@@ -9422,7 +9450,7 @@ fn verify_shipped_combined_presentation(
     };
     let expected_targets: &[usize] = match rule.target_mode {
         1 => &[0, 3, 4],
-        2 => &[5],
+        2 => std::slice::from_ref(&selected_enemy),
         3 => &[5, 10],
         mode => panic!("unexpected target mode {mode} for {move_id}"),
     };
@@ -9436,7 +9464,7 @@ fn verify_shipped_combined_presentation(
     let mut saw_pose = [false; 5];
     let mut saw_group = false;
     #[cfg(not(vita))]
-    let expect_quads = !single_enemy || move_id == 507;
+    let expect_quads = move_id != 508;
     #[cfg(not(vita))]
     let mut drew_before_impact = false;
     let mut impact_at = None;
@@ -9446,7 +9474,7 @@ fn verify_shipped_combined_presentation(
     let mut draws = QuadSink::default();
     for _ in 0..1800 {
         let _ = host.advance(1. / 60.).unwrap();
-        if move_id == 507 {
+        if spell_combo {
             assert!(
                 host.casts[source].is_none(),
                 "{path}: ordinary spell started"
@@ -9479,7 +9507,7 @@ fn verify_shipped_combined_presentation(
                         .any(|&group| effects.world.group_active(group).unwrap());
             }
             let pos5 = host.arena.actor(5).unwrap().transform().borrow().position();
-            let expected = if single_enemy {
+            let expected = if relocates_enemy {
                 enemy_center
             } else {
                 enemy5_rest
@@ -9488,11 +9516,12 @@ fn verify_shipped_combined_presentation(
             let pos10 = slot10.transform().borrow().position();
             let layout_matches = (pos5.x - expected.x).abs() < 1e-3
                 && (pos5.z - expected.z).abs() < 1e-3
-                && (single_enemy || radiance::math::Vec3::sub(&pos10, &enemy10_rest).norm() < 1e-3)
-                && slot10.visible() != single_enemy
+                && (relocates_enemy
+                    || radiance::math::Vec3::sub(&pos10, &enemy10_rest).norm() < 1e-3)
+                && slot10.visible() != relocates_enemy
                 && host.commands.battle().timeline().paused();
-            if !single_enemy && impact_at.is_some_and(|at| host.time < at) {
-                assert!(layout_matches, "{path}: group layout changed before impact");
+            if !relocates_enemy && impact_at.is_some_and(|at| host.time < at) {
+                assert!(layout_matches, "{path}: enemies moved before impact");
             }
             saw_layout |= layout_matches;
             #[cfg(not(vita))]
