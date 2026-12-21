@@ -1193,6 +1193,11 @@ agent saves return 409 during traversal.
   PAL3 M01/1 and PAL3A M16/3 both contain authored kind-44 zones. The PAL3
   slot-5 save position `(497.05197,121.000046,-934.40186)` is in M01/1 but
   about 553 units from the nearest authored kind-44 cell `(213,110)`.
+  Near that cell, active kind-24 pickup `XA` (object 15, item 83001) is about
+  178 units away, within F's 200-unit interaction radius. F therefore walks
+  toward that object instead of jumping. At `(213,110)`, navigation blocks the
+  approach before collection; the pickup lock is released and the role returns
+  to idle. Use Space or right-click to jump when the character is in the zone.
 - **Landing:** Setup (`PAL3 0x414a30`, `PAL3A 0x412832`) caps the requested
   **3D displacement** to 168 units before sampling the landing surface.
   Picking uphill or downhill therefore shortens horizontal reach even when

@@ -9156,6 +9156,48 @@ fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
     assert_eq!(cell, (194, 68));
     assert!(nearby.iter().any(|(distance, index, kind, _, _)| *distance < 100. && *index == 10 && *kind == 29));
     assert!(zones.first().is_some_and(|(distance, _)| (550. ..560.).contains(distance)));
+    let xa = scn.nodes.iter().find(|node| node.index == 15).unwrap();
+    assert_eq!((xa.node_type, xa.name.as_str(), xa.sce_proc_id, xa.active, xa.remaining_triggers), (24, "XA", 0, 1, 1));
+    let point = scene.nav().role_grid_position(0, (213,110)).unwrap();
+    assert!((xa.position.x - point.x).hypot(xa.position.z - point.z) < 200.);
+    assert!(scene.get_root_object(15).is_some());
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_f_near_jump_zone_walks_to_xa_and_releases_control() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+    let assets = Rc::new(AssetManager::new_for_game(Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+        crate::GameType::PAL3));
+    let root = assets.load_scn("m01", "1");
+    let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
+    component.on_loading();
+    let scene = component.query_interface::<IScnSceneComponent>().unwrap();
+    let scene = scene.inner::<ScnScene>();
+    let player = scene.get_role_entity(0).unwrap();
+    let controller = super::RoleController::get_role_controller(player.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    player.load();
+    let mut start = scene.nav().role_grid_position(0, (213,110)).unwrap();
+    start.y += 1.;
+    player.transform().borrow_mut().set_position(&start);
+    controller.sync_external_position(start);
+    scene.set_mechanism_player(Some((player.clone(), 0)));
+    assert_eq!(scene.interact_world(0, &start, 0), Some(None));
+    assert!(scene.mechanism_input_locked());
+    for _ in 0..600 {
+        scene.update_mechanisms(1. / 60.);
+        player.update(1. / 60.);
+        if !scene.mechanism_input_locked() { break; }
+    }
+    assert!(!scene.mechanism_input_locked());
+    let end = player.transform().borrow().position();
+    let rewards = scene.take_pickup_rewards();
+    assert!(end.z > start.z + 50.);
+    assert!(rewards.is_empty());
+    assert_eq!(controller.state(), super::RoleState::Idle);
 }
 
 #[test]
