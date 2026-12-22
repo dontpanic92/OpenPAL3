@@ -25,6 +25,7 @@ pub mod save_slots;
 pub mod scene;
 pub mod states;
 pub mod completion;
+pub(crate) mod compose_donate;
 pub(crate) mod smelting;
 mod sword_visuals;
 pub(crate) mod task_journal;

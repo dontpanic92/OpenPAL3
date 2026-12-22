@@ -159,6 +159,7 @@ pub(crate) enum ChatRestEvent {
     ScriptedRest(u32),
     Enough(u32),
     NotEnough(u32),
+    ComposeDonate,
     Finish(u32, i32),
 }
 
@@ -182,6 +183,7 @@ pub(crate) struct ChatRestState {
     price_prompt: String,
     price_opened_at: Option<f64>,
     waiting: Option<ScriptInstanceId>,
+    compose_checked: bool,
     elapsed: f32,
 }
 
@@ -202,6 +204,7 @@ impl ChatRestState {
             price_prompt,
             price_opened_at: None,
             waiting: None,
+            compose_checked: false,
             elapsed: 0.,
         }
     }
@@ -341,7 +344,18 @@ impl ChatRestState {
                 }
                 None
             }
-            Phase::Resting => self.finish_rest(delta, fast_forward),
+            Phase::Resting => {
+                let finish = self.finish_rest(delta, fast_forward);
+                // Retail opens the companion screen on or after the fade midpoint.
+                if (fast_forward || self.elapsed >= 0.5)
+                    && !std::mem::replace(&mut self.compose_checked, true)
+                    && game == GameType::PAL3A
+                    && crate::openpal3::compose_donate::Session::eligible(state)
+                {
+                    return Some(ChatRestEvent::ComposeDonate);
+                }
+                finish
+            }
         }
     }
 }
@@ -350,6 +364,38 @@ impl ChatRestState {
 mod tests {
     use super::*;
     use crate::openpal3::loaders::{sce_loader::sce_load_from_file, stats::test_data};
+
+    #[test]
+    fn compose_donate_requires_the_pal3a_rest_gate() {
+        use crate::openpal3::compose_donate::Session;
+
+        let mut state = PersistentState::new(GameType::PAL3A.app_name().into());
+        state.party_mut().set_in_team(1, true);
+        state.set_global(G_STORY, 60099);
+        assert!(!Session::eligible(&state));
+        state.set_global(G_STORY, 60100);
+        assert!(Session::eligible(&state));
+        let mut rest = ChatRestState::new(ChatRestConfig::default(), 0, 0, 12, String::new());
+        rest.set_wait(None);
+        let mut imgui = imgui::Context::create();
+        imgui.set_ini_filename(None);
+        imgui.io_mut().display_size = [800., 600.];
+        imgui.fonts().build_rgba32_texture();
+        let ui = imgui.frame();
+        assert!(rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false).is_none());
+        assert!(matches!(rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::ComposeDonate)));
+        assert!(matches!(rest.advance(ui, 0.6, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::Finish(12, 0))));
+
+        state.party_mut().set_in_team(1, false);
+        assert!(!Session::eligible(&state));
+
+        let mut pal3 = PersistentState::new(GameType::PAL3.app_name().into());
+        pal3.party_mut().set_in_team(1, true);
+        pal3.set_global(G_STORY, 60100);
+        assert!(!Session::eligible(&pal3));
+    }
 
     #[test]
     fn rest_config_parses_native_fields_and_invalid_price_defaults_to_zero() {

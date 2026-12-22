@@ -278,6 +278,7 @@ pub struct SceState {
     weather: weather::WeatherOverlay,
     screen_frame: screen_effect::ScreenFrame,
     chat_rest: Option<commands::ChatRestState>,
+    compose_donate: Option<crate::openpal3::compose_donate::Session>,
     world_map: Option<world_map::WorldMapState>,
     world_map_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
     fades: Rc<RefCell<fade::FadeController>>,
@@ -496,6 +497,7 @@ impl SceState {
             weather: weather::WeatherOverlay::default(),
             screen_frame: screen_effect::ScreenFrame::default(),
             chat_rest: None,
+            compose_donate: None,
             world_map: None,
             world_map_uploader: None,
             pending_hide_and_seek_entry: false,
@@ -1647,6 +1649,16 @@ impl SceState {
         }
     }
 
+    pub(crate) fn update_compose_donate(&mut self) -> bool {
+        let Some(session) = &mut self.compose_donate else { return false };
+        let data = self.asset_mgr.stats_data();
+        let mut state = self.global_state.persistent_state_mut();
+        if session.update(self.ui.ui(), &data, &mut state) {
+            self.compose_donate = None;
+        }
+        true
+    }
+
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {
         let Some(rest) = &mut self.chat_rest else { return };
         if let Some(text) = rest.rest_dialogue() {
@@ -1701,6 +1713,16 @@ impl SceState {
                     .then(|| self.context.spawn_instance(proc, false, &mut self.global_state))
                     .flatten();
                 self.chat_rest.as_mut().unwrap().set_wait(id);
+            }
+            ChatRestEvent::ComposeDonate => {
+                match crate::openpal3::compose_donate::Session::open(
+                    self.asset_mgr.vfs(),
+                    &self.asset_mgr.stats_data(),
+                    &mut self.global_state.persistent_state_mut(),
+                ) {
+                    Ok(session) => self.compose_donate = Some(session),
+                    Err(error) => log::warn!("Cannot open PAL3A Compose/Donate: {error:#}"),
+                }
             }
             ChatRestEvent::Finish(proc, price) => {
                 let data = self.asset_mgr.stats_data();

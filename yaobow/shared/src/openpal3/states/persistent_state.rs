@@ -264,6 +264,8 @@ pub struct PersistentState {
     #[serde(default)]
     achievements: AchievementProgress,
     #[serde(default)]
+    compose_donate: crate::openpal3::compose_donate::History,
+    #[serde(default)]
     q01_unlocked: bool,
     #[serde(default)]
     favor: [i32; 5],
@@ -389,6 +391,7 @@ impl PersistentState {
             hockshop_snapshot: None,
             handbook_records: Vec::new(),
             achievements: AchievementProgress::default(),
+            compose_donate: Default::default(),
             q01_unlocked: false,
             // PAL3A's fresh-game initialization sets Wen Hui and Wang Pengxu to 20.
             favor: if game == crate::GameType::PAL3A {
@@ -1116,6 +1119,7 @@ impl PersistentState {
             self.money,
             self.play_seconds,
             self.collection_title_count(data),
+            self.compose_donate.completed_title(),
         ) {
             if self.achievements.earn_title(index) {
                 self.inventory.add_stack(item, 1);
@@ -1131,6 +1135,14 @@ impl PersistentState {
         for item in self.achievements.earn_prerequisite_titles() {
             self.inventory.add_stack(item, 1);
         }
+    }
+
+    pub(crate) fn compose_donate(&self) -> &crate::openpal3::compose_donate::History {
+        &self.compose_donate
+    }
+
+    pub(crate) fn compose_donate_mut(&mut self) -> &mut crate::openpal3::compose_donate::History {
+        &mut self.compose_donate
     }
 
     fn collection_title_count(&self, data: &StatsData) -> usize {

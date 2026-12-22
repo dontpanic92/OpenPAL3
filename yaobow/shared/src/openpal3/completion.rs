@@ -216,7 +216,7 @@ impl StatusTitleThresholds {
     const HEMOSTATIC_HERB_TITLE: (u32, u32) = (2, 6604);
     const SPIRIT_RESTORING_PILL_TITLE: (u32, u32) = (3, 6605);
     const CRITICAL_ATTACK_REWARD: u32 = 6611;
-    const TITLES: [(u32, u32); 8] = [
+    const TITLES: [(u32, u32); 9] = [
         (38, 6602),
         (39, 6603),
         (40, 6613),
@@ -224,6 +224,7 @@ impl StatusTitleThresholds {
         (42, 6615),
         (43, 6616),
         (44, 6621),
+        (45, 6622),
         (46, 6628),
     ];
 
@@ -317,6 +318,7 @@ impl StatusTitleThresholds {
         money: i32,
         play_seconds: f64,
         collected: usize,
+        all_recipes_composed: bool,
     ) -> impl Iterator<Item = (u32, u32)> {
         // Native status refresh 0x404091 checks all five roles and truncates
         // play time to whole hours before comparing it with JHSR_TIME.
@@ -342,6 +344,7 @@ impl StatusTitleThresholds {
                 .all(|&value| (value as u32) < self.low_favor),
             collected as u64 * 100
                 >= u64::from(self.collection_percent) * u64::from(self.collection_total),
+            all_recipes_composed,
             play_seconds >= f64::from(self.hours) * 3600.,
         ]
         .into_iter()
