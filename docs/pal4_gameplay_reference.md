@@ -6360,6 +6360,26 @@ CRT state `2252093992` and all 16 looping actor-bottom roots. A controlled
 removal of one root of each model after scan 90 releases them on
 drain scan 47 and reuses them without new CRT draws or a reseed.
 
+A separate offline replay compared the moving `Z01` poses of
+`m14-01-01` (`462`) and `m14-01-07` (`464`) over three 30 Hz scans.
+Native root rebuild (`0x00629cc0`) applies local +90 degrees about X
+and translation `(0, 1, 1)` under `hook_ef_bottom`. Native emitter rebuild
+(`0x006466c0`) then adds its own local Y offset, 48 for `462` and 30 for
+`464`. The frame attached to the particle atomic at `0x0064542c` is
+the same emitter frame whose LTM the clipping wrapper queries at
+`0x00613579`; clipping does not supply a separate draw transform.
+The first two scans captured inherited births in emitter-local space,
+not in the already transformed world frame.
+
+Both retail dumps agreed. Across both actors and all three scans, the
+headless port's hook, root, and inherited emitter frame differed by
+less than `0.000001` per basis component and `0.0001` per translation
+component. Projecting the same captured birth coordinates with either
+emitter frame also agreed within `0.0001` per world coordinate. The
+offline comparison supplies the animated retail owner frame, adapts
+renderer allocation, and stops short of GPU submission; it verifies
+the attachment transform, not full actor creation or rendered output.
+
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
 clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
