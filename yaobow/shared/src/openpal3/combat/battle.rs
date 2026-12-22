@@ -12,6 +12,7 @@ use super::{
         AiError, EnemyAction, EnemyAiProfile, choose_noncasting_physical,
         choose_noncasting_physical_with_rest,
     },
+    lifecycle::M19_FINAL_BOSS,
     loot::{StealPool, TheftReport},
     magic::{
         SpellError, SpellReport, SpellTargetReport, SpellTargets, enemy_spell_delta,
@@ -19,7 +20,7 @@ use super::{
     },
     native_integer, physical_base_delta,
     poison::{PoisonState, PoisonTick, StatModifiers},
-    resources::{CombatVitals, ResourceNotice},
+    resources::{CombatVitals, PartyResourceLosses, ResourceNotice},
     settlement::DeathCredit,
     sword::MagicSwordCharge,
     timeline::{ACTOR_SLOTS, InitiativeTimeline, Opening, READY_THRESHOLD},
@@ -1069,6 +1070,21 @@ impl BattleState {
 
     pub(crate) fn set_game(&mut self, game: crate::GameType) {
         self.game = game;
+    }
+
+    pub(super) fn apply_m19_carryover(&mut self, losses: PartyResourceLosses) -> bool {
+        let Some(boss) = self.actors[5..]
+            .iter_mut()
+            .flatten()
+            .find(|actor| actor.role_id == Some(M19_FINAL_BOSS))
+        else {
+            return false;
+        };
+        boss.vitals.current.hp = boss.vitals.current.hp.wrapping_add(losses.hp);
+        boss.vitals.maximum.hp = boss.vitals.maximum.hp.wrapping_add(losses.hp);
+        boss.vitals.current.mp = boss.vitals.current.mp.wrapping_add(losses.mp);
+        boss.vitals.maximum.mp = boss.vitals.maximum.mp.wrapping_add(losses.mp);
+        true
     }
 
     pub(crate) fn action_clips(&self) -> super::action_clips::CombatActionClips {

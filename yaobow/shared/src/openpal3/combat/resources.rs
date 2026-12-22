@@ -8,6 +8,20 @@ pub struct ResourceNotice {
     pub duration: f32,
 }
 
+/// Mitigated HP and discounted MP losses before clamping, for PAL3A opcode 216.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::openpal3) struct PartyResourceLosses {
+    pub hp: i32,
+    pub mp: i32,
+}
+
+impl PartyResourceLosses {
+    pub(super) fn accumulate(&mut self, other: Self) {
+        self.hp = self.hp.wrapping_add(other.hp);
+        self.mp = self.mp.wrapping_add(other.mp);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CombatVitals {
     pub current: Resources,
@@ -19,6 +33,7 @@ pub struct CombatVitals {
     pub money_shield: bool,
     pub qi_discount_percent: f32,
     pub mp_discount_percent: f32,
+    party_losses: Option<PartyResourceLosses>,
 }
 
 pub(super) struct HpMutation {
@@ -38,7 +53,16 @@ impl CombatVitals {
             money_shield: false,
             qi_discount_percent: 0.0,
             mp_discount_percent: 0.0,
+            party_losses: None,
         }
+    }
+
+    pub(super) fn track_party_losses(&mut self) {
+        self.party_losses = Some(PartyResourceLosses::default());
+    }
+
+    pub(super) fn party_losses(&self) -> PartyResourceLosses {
+        self.party_losses.unwrap_or_default()
     }
 
     /// Native 0x4f2c70 with ordinary lethal cleanup at 0x5136d0.
@@ -128,6 +152,9 @@ impl CombatVitals {
                 });
             }
         }
+        if delta < 0 && let Some(losses) = &mut self.party_losses {
+            losses.hp = losses.hp.wrapping_sub(delta);
+        }
         let before = self.current.hp;
         self.current.hp = clamp_resource(before.wrapping_add(delta), self.maximum.hp);
         if restore_hp {
@@ -211,6 +238,9 @@ impl CombatVitals {
             return 0;
         }
         let delta = discounted_cost(delta, self.mp_discount_percent);
+        if delta < 0 && let Some(losses) = &mut self.party_losses {
+            losses.mp = losses.mp.wrapping_sub(delta);
+        }
         let before = self.current.mp;
         self.current.mp = clamp_resource(self.current.mp.wrapping_add(delta), self.maximum.mp);
         notified_delta(
@@ -318,6 +348,23 @@ mod tests {
                 mp: 20,
             },
         )
+    }
+
+    #[test]
+    fn m19_carryover_counts_mitigated_losses_before_clamping_and_ignores_healing() {
+        let mut actor = vitals();
+        actor.track_party_losses();
+        actor.current.hp = 10;
+        actor.current.mp = 3;
+        actor.defending = true;
+        actor.mp_discount_percent = 25.0;
+        let mut money = 0;
+        assert_eq!(actor.change_hp(-41, &mut money), -10);
+        actor.change_mp(-40);
+        assert_eq!((actor.current.hp, actor.current.mp), (0, 0));
+        actor.change_hp(10, &mut money);
+        actor.change_mp(3);
+        assert_eq!(actor.party_losses(), PartyResourceLosses { hp: 20, mp: 30 });
     }
 
     #[test]

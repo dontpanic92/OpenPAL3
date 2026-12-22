@@ -1,9 +1,11 @@
 use super::{
     battle::BattleState,
     encounters::EncounterApproach,
-    resources::{CombatSide, DefeatCheck, side_defeated},
+    resources::{CombatSide, DefeatCheck, PartyResourceLosses, side_defeated},
     timeline::ACTOR_SLOTS,
 };
+
+pub(super) const M19_FINAL_BOSS: u32 = 722;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BattleSettings {
@@ -132,6 +134,7 @@ pub struct StoryBattleRequest {
     pub ordinary_approach: Option<EncounterApproach>,
     pub(super) starts_in_wolf_form: bool,
     pub(super) music: Option<String>,
+    pub(super) m19_bonus: Option<PartyResourceLosses>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +191,8 @@ pub struct StoryBattleLifecycle {
     next_id: u64,
     last_result: bool,
     start_in_wolf_form: bool,
+    m19_carry_armed: bool,
+    party_losses: PartyResourceLosses,
 }
 
 impl Default for StoryBattleLifecycle {
@@ -200,6 +205,8 @@ impl Default for StoryBattleLifecycle {
             next_id: 0,
             last_result: false,
             start_in_wolf_form: false,
+            m19_carry_armed: false,
+            party_losses: PartyResourceLosses::default(),
         }
     }
 }
@@ -242,6 +249,15 @@ impl StoryBattleLifecycle {
         self.start_in_wolf_form = true;
     }
 
+    pub(crate) fn arm_m19_carryover(&mut self) {
+        self.m19_carry_armed = true;
+    }
+
+    fn m19_bonus_for(&self, enemies: &[Option<u32>; 6]) -> Option<PartyResourceLosses> {
+        (self.m19_carry_armed && enemies.contains(&Some(M19_FINAL_BOSS)))
+            .then_some(self.party_losses)
+    }
+
     pub fn request(
         &mut self,
         enemies: [i32; 6],
@@ -268,14 +284,16 @@ impl StoryBattleLifecycle {
             .ok_or(LifecycleError::IdExhausted)?;
         let id = BattleId(next);
         self.next_id = next;
+        let enemies = enemies.map(|id| (id != 0).then_some(id as u32));
         self.request = Some(StoryBattleRequest {
             id,
-            enemies: enemies.map(|id| (id != 0).then_some(id as u32)),
+            enemies,
             settings: self.settings,
             restore_input,
             ordinary_approach: None,
             starts_in_wolf_form: self.start_in_wolf_form,
             music,
+            m19_bonus: self.m19_bonus_for(&enemies),
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -311,6 +329,7 @@ impl StoryBattleLifecycle {
             ordinary_approach: Some(approach),
             starts_in_wolf_form: self.start_in_wolf_form,
             music: None,
+            m19_bonus: self.m19_bonus_for(&enemies),
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -320,6 +339,16 @@ impl StoryBattleLifecycle {
         self.check(id)?;
         if self.phase != StoryPhase::Requested {
             return Err(LifecycleError::WrongPhase);
+        }
+        // Retail resets the counters on unarmed battle entry, not when arming.
+        if !self.m19_carry_armed {
+            self.party_losses = PartyResourceLosses::default();
+        } else if self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.m19_bonus.is_some())
+        {
+            self.m19_carry_armed = false;
         }
         self.phase = StoryPhase::Active;
         Ok(())
@@ -357,11 +386,21 @@ impl StoryBattleLifecycle {
         id: BattleId,
         commit: impl FnOnce() -> Result<(), E>,
     ) -> Result<BattleReturn, SettlementError<E>> {
+        self.settle_with_losses(id, PartyResourceLosses::default(), commit)
+    }
+
+    pub(in crate::openpal3) fn settle_with_losses<E>(
+        &mut self,
+        id: BattleId,
+        losses: PartyResourceLosses,
+        commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<BattleReturn, SettlementError<E>> {
         self.check(id).map_err(SettlementError::Lifecycle)?;
         let StoryPhase::AwaitingSettlement(outcome) = self.phase else {
             return Err(SettlementError::Lifecycle(LifecycleError::WrongPhase));
         };
         commit().map_err(SettlementError::Commit)?;
+        self.party_losses.accumulate(losses);
         let request = self.request.as_ref().unwrap();
         let action = BattleReturn::for_outcome(
             outcome,
@@ -444,6 +483,63 @@ mod tests {
         actors[0] = actor(party);
         actors[5] = actor(enemy);
         BattleState::new(actors, Opening::PartyReady, 1, 0)
+    }
+
+    #[test]
+    fn m19_carryover_preserves_existing_totals_and_only_accepts_committed_losses() {
+        let mut lifecycle = StoryBattleLifecycle::default();
+        let earlier = lifecycle.request([701, 0, 0, 0, 0, 0], false).unwrap();
+        lifecycle.begin(earlier).unwrap();
+        lifecycle
+            .finish_presentation(earlier, BattleOutcome::Victory)
+            .unwrap();
+        lifecycle
+            .settle_with_losses(earlier, PartyResourceLosses { hp: 5, mp: 3 }, || Ok::<_, ()>(()))
+            .unwrap();
+        lifecycle.take_return(earlier).unwrap();
+
+        lifecycle.arm_m19_carryover();
+        lifecycle.arm_m19_carryover();
+        let first = lifecycle.request([721, 0, 0, 0, 0, 0], false).unwrap();
+        assert!(lifecycle.current().unwrap().m19_bonus.is_none());
+        lifecycle.begin(first).unwrap();
+        lifecycle
+            .finish_presentation(first, BattleOutcome::Victory)
+            .unwrap();
+        let losses = PartyResourceLosses { hp: 20, mp: 30 };
+        assert_eq!(
+            lifecycle.settle_with_losses(first, losses, || Err("failed commit")),
+            Err(SettlementError::Commit("failed commit"))
+        );
+        lifecycle
+            .settle_with_losses(first, losses, || Ok::<_, ()>(()))
+            .unwrap();
+        assert_eq!(
+            lifecycle.settle_with_losses(first, losses, || panic!("duplicate commit")),
+            Err::<BattleReturn, SettlementError<()>>(SettlementError::Lifecycle(
+                LifecycleError::WrongPhase
+            ))
+        );
+        lifecycle.take_return(first).unwrap();
+
+        let second = lifecycle.request([722, 0, 0, 0, 0, 0], false).unwrap();
+        assert_eq!(
+            lifecycle.current().unwrap().m19_bonus,
+            Some(PartyResourceLosses { hp: 25, mp: 33 })
+        );
+        assert!(lifecycle.m19_carry_armed);
+        lifecycle.begin(second).unwrap();
+        assert!(!lifecycle.m19_carry_armed);
+        lifecycle
+            .finish_presentation(second, BattleOutcome::Victory)
+            .unwrap();
+        lifecycle.settle(second, || Ok::<_, ()>(())).unwrap();
+        lifecycle.take_return(second).unwrap();
+
+        let unarmed = lifecycle.request([722, 0, 0, 0, 0, 0], false).unwrap();
+        assert!(lifecycle.current().unwrap().m19_bonus.is_none());
+        lifecycle.begin(unarmed).unwrap();
+        assert_eq!(lifecycle.party_losses, PartyResourceLosses::default());
     }
 
     #[test]

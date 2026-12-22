@@ -227,6 +227,12 @@ impl ActiveTrial {
         };
         let action_clips = super::action_clips::CombatActionClips::for_game(assets.game());
         setup.battle.set_game(assets.game());
+        if assets.game() == crate::GameType::PAL3A
+            && let Some(losses) = request.m19_bonus
+            && !setup.battle.apply_m19_carryover(losses)
+        {
+            bail!("The M19 carryover battle is missing enemy 722");
+        }
         if assets.game() == crate::GameType::PAL3A && request.starts_in_wolf_form {
             setup.battle.start_in_wolf_form();
         }

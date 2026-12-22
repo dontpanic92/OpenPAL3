@@ -169,6 +169,9 @@ impl BattleSetup {
                 stats.attributes(role as i32, data).unwrap(),
                 character.current(),
             );
+            if data.game() == crate::GameType::PAL3A {
+                actor.vitals.track_party_losses();
+            }
             actor.experience = character.experience();
             // Native 0x4ed3d8..0x4ed40e: copy persistent party poisons directly into battle flags.
             for (index, &value) in character.poisons().iter().enumerate() {

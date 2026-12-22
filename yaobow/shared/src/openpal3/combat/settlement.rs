@@ -12,7 +12,7 @@ use crate::openpal3::{
 
 use super::{
     battle::BattleState, ending_exp::ExpCharacter, ending_gains::Gain, lifecycle::BattleOutcome,
-    native_integer,
+    native_integer, resources::PartyResourceLosses,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,6 +60,7 @@ pub struct BattleSettlement {
     after: BattleFields,
     report: SettlementReport,
     handbook: Vec<u32>,
+    party_losses: PartyResourceLosses,
 }
 
 impl BattleSettlement {
@@ -75,6 +76,10 @@ impl BattleSettlement {
     ) -> Result<Self, SettlementFailure> {
         let before = state.battle_fields();
         validate_party_roster(battle, &before)?;
+        let mut party_losses = PartyResourceLosses::default();
+        for actor in (0..5).filter_map(|role| battle.actor(role)) {
+            party_losses.accumulate(actor.vitals.party_losses());
+        }
         let mut staged = state.clone();
         repair_missing_weapons(&mut staged, data)?;
         let handbook = if data.game().is_pal3_family() {
@@ -100,6 +105,7 @@ impl BattleSettlement {
                 after: staged.battle_fields(),
                 report,
                 handbook,
+                party_losses,
             });
         }
         if outcome == BattleOutcome::Other {
@@ -109,6 +115,7 @@ impl BattleSettlement {
                 after: staged.battle_fields(),
                 report,
                 handbook,
+                party_losses,
             });
         }
         if let Some(magic) = battle.party_magic() {
@@ -146,7 +153,12 @@ impl BattleSettlement {
             after: staged.battle_fields(),
             report,
             handbook,
+            party_losses,
         })
+    }
+
+    pub(in crate::openpal3) fn party_losses(&self) -> PartyResourceLosses {
+        self.party_losses
     }
 
     pub fn report(&self) -> &SettlementReport {

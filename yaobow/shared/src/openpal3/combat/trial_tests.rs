@@ -1041,6 +1041,80 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
 
 #[test]
 #[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn shipped_m19_carryover_flows_from_721_settlement_into_722_setup() {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let data = assets.stats_data();
+    let persistent = Rc::new(RefCell::new(PersistentState::new("OpenPAL3A".into())));
+    let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+    state.story_battle_mut().arm_m19_carryover();
+    let id = state
+        .request_story_battle_with_music([0, 0, 0, 0, 0, 721], "P31".into())
+        .unwrap();
+    let enemies = state.story_battle().current().unwrap().enemies;
+    let mut battle = {
+        let persistent = state.persistent_state();
+        BattleSetup::new(
+            persistent.party(),
+            persistent.stats(),
+            persistent.magic(),
+            &data,
+            enemies,
+            Opening::Normal,
+            CombatRng::new(1),
+            persistent.money(),
+        )
+        .unwrap()
+        .battle
+    };
+    state.story_battle_mut().begin(id).unwrap();
+    let party = &mut battle.actor_mut_for_test(0).unwrap().vitals;
+    party.current.hp = 10;
+    party.current.mp = 3;
+    let mut money = 0;
+    party.change_hp(-60, &mut money);
+    party.change_mp(-20);
+    let enemy = &mut battle.actor_mut_for_test(10).unwrap().vitals;
+    enemy.change_hp(-1_000_000, &mut money);
+    enemy.change_mp(-50);
+    assert_eq!(enemy.party_losses(), Default::default());
+    state
+        .story_battle_mut()
+        .finish_presentation(id, BattleOutcome::Victory)
+        .unwrap();
+    state.settle_story_battle(id, &battle, false).unwrap();
+    state.take_battle_return(id).unwrap();
+
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    scenes.push_scene(assets.load_scn("m19", "2"));
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+    state
+        .request_story_battle_with_music([0, 0, 0, 0, 0, 722], "P33".into())
+        .unwrap();
+    let request = state.story_battle().current().unwrap().clone();
+    let trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
+    context.render();
+    let boss = trial.host.commands().battle().actor(10).unwrap();
+    let base = data.combat_role(722).unwrap();
+    assert_eq!(boss.vitals.current, boss.vitals.maximum);
+    assert_eq!(boss.vitals.current.hp, base.attributes[0] + 60);
+    assert_eq!(boss.vitals.current.qi, base.attributes[1]);
+    assert_eq!(boss.vitals.current.mp, base.attributes[2] + 20);
+    trial.host.arena().scene.unload();
+    scenes.unload_all_scenes();
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
 fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),

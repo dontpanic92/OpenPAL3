@@ -311,8 +311,9 @@ impl GlobalState {
         plan: BattleSettlement,
     ) -> Result<BattleReturn, lifecycle::SettlementError<SettlementFailure>> {
         let persistent = self.persistent_state.clone();
-        self.story_battle
-            .settle(id, || plan.commit(&mut persistent.borrow_mut()).map(|_| ()))
+        self.story_battle.settle_with_losses(id, plan.party_losses(), || {
+            plan.commit(&mut persistent.borrow_mut()).map(|_| ())
+        })
     }
 
     pub fn set_adv_input_enabled(&mut self, adv_input_enabled: bool) {

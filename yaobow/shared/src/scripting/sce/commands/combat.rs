@@ -54,6 +54,19 @@ impl SceCommand for SceCommandCombatStartWolfForm {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandArmM19Carryover;
+
+impl SceCommand for SceCommandArmM19Carryover {
+    fn initialize(&mut self, _: ComRc<ISceneManager>, state: &mut SceState) {
+        state.global_state_mut().story_battle_mut().arm_m19_carryover();
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+        true
+    }
+}
+
 impl SceCommand for SceCommandCombatBoss {
     fn blocks_script(&self) -> bool {
         true

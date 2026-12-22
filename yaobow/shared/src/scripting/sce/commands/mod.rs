@@ -121,7 +121,7 @@ pub(crate) enum ScalarOperand {
 
 pub(crate) use cmp::SceCommandNativeCmp;
 pub use combat::{SceCommandCombatBoss, SceCommandCombatSetting};
-pub(crate) use combat::SceCommandCombatStartWolfForm;
+pub(crate) use combat::{SceCommandArmM19Carryover, SceCommandCombatStartWolfForm};
 pub use dlg::SceCommandDlg;
 pub use dlg_face::SceCommandDlgFace;
 pub use dlg_sel::SceCommandDlgSel;

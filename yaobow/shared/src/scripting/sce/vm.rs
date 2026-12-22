@@ -1862,6 +1862,7 @@ impl SceProcContext {
                     unknown: i32
                 )
             }
+            216 if pal3a => Some(Box::new(SceCommandArmM19Carryover)),
             221 => {
                 // RoleEndAction
                 command!(self, SceCommandRoleEndAction, role_id: i32)
@@ -4364,6 +4365,33 @@ mod gameplay_tests {
                 assert_eq!(command.debug(), SceCommandProtagonistSmoke(enabled).debug());
                 assert!(!command.blocks_script());
                 assert_eq!(context.program_counter, offset + 4);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_216_arms_m19_carryover_before_the_two_battles() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m19.sce"));
+        for (proc, arm, second_battle) in [(2002, 5924, 12487), (2003, 5844, 12036)] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            context.program_counter = arm;
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(command.debug(), SceCommandArmM19Carryover.debug());
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, arm + 4);
+            for (pc, enemy, music) in [(arm + 4, 721, "P31"), (second_battle, 722, "P33")] {
+                context.program_counter = pc;
+                let command = context.decode_next_cmd(true).unwrap();
+                let enemies = [0, 0, 0, 0, 0, enemy].map(ScalarOperand::Literal);
+                assert_eq!(
+                    command.debug(),
+                    SceCommandCombatBoss::with_music(enemies, music.into()).debug()
+                );
+                assert!(command.blocks_script());
+                assert_eq!(context.program_counter, pc + 34);
             }
         }
     }
