@@ -1,5 +1,6 @@
 #[cfg(feature = "agent")]
 pub mod agent;
+mod appraisal_art;
 #[cfg(vulkan)]
 mod appraisal_preview;
 pub mod asset_manager;

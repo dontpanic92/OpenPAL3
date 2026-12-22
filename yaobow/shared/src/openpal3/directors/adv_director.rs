@@ -374,12 +374,13 @@ impl AdventureDirector {
                 appraisal: None,
                 #[cfg(vulkan)]
                 appraisal_preview: Default::default(),
+                appraisal_art: None,
                 appraisal_return_to_cover: false,
                 skiing: None,
                 skiing_return_to_cover: false,
                 ghost_hunt: None,
                 encampment: None,
-                encampment_uploader: None,
+                minigame_uploader: None,
                 row: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
@@ -509,12 +510,13 @@ impl AdventureDirector {
                 appraisal: None,
                 #[cfg(vulkan)]
                 appraisal_preview: Default::default(),
+                appraisal_art: None,
                 appraisal_return_to_cover: false,
                 skiing: None,
                 skiing_return_to_cover: false,
                 ghost_hunt: None,
                 encampment: None,
-                encampment_uploader: None,
+                minigame_uploader: None,
                 row: None,
                 #[cfg(feature = "agent")]
                 agent_bridge: None,
@@ -579,7 +581,7 @@ impl AdventureDirector {
             .sce_vm
             .state_mut()
             .set_field_ui_uploader(uploader.clone());
-        props.encampment_uploader = Some(uploader.clone());
+        props.minigame_uploader = Some(uploader.clone());
         if !props.sce_vm.global_state().story_battle().trial_enabled() {
             return;
         }
@@ -896,12 +898,13 @@ struct AdventureDirectorProps {
     appraisal: Option<AppraisalSession>,
     #[cfg(vulkan)]
     appraisal_preview: crate::openpal3::appraisal_preview::AppraisalPreview,
+    appraisal_art: Option<crate::openpal3::appraisal_art::AppraisalArt>,
     appraisal_return_to_cover: bool,
     skiing: Option<(SkiingSession, Option<SkiingCourse>)>,
     skiing_return_to_cover: bool,
     ghost_hunt: Option<GhostHuntArena>,
     encampment: Option<crate::openpal3::encampment::Encampment>,
-    encampment_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
+    minigame_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
     row: Option<crate::openpal3::row::RowArena>,
     /// Agent-server bridge. `None` when the embedded HTTP listener
     /// is not running; `Some(_)` gates pause/step + provides the
@@ -1007,7 +1010,7 @@ impl AdventureDirectorProps {
         let arena = self.encampment.as_mut().unwrap();
         if reset { arena.reset(); }
         arena.update_prompt(dt);
-        if let Some(uploader) = &self.encampment_uploader {
+        if let Some(uploader) = &self.minigame_uploader {
             let status = self.sce_vm.state().status_renderer();
             arena.load_ui(&assets, uploader, Some(status.inner::<Pal3StatusRenderer>().atlas()));
         }
@@ -1464,7 +1467,7 @@ impl AdventureDirectorProps {
 
     fn start_appraisal(&mut self, is_cover: bool) {
         use common::store_ext::StoreExt2;
-        let assets = self.sce_vm.state().asset_mgr();
+        let assets = self.sce_vm.state().asset_mgr().clone();
         let dft_text = assets
             .vfs()
             .read_to_end_from_gbk("/basedata/basedata/SubGame/Appraise/Exhibit/Appraise.dft")
@@ -1498,6 +1501,9 @@ impl AdventureDirectorProps {
         }
         self.sce_vm.state_mut().set_appraisal_active(true);
         self.appraisal_return_to_cover = false;
+        self.appraisal_art = self.minigame_uploader.as_ref().map(|uploader| {
+            crate::openpal3::appraisal_art::AppraisalArt::load(&assets, uploader)
+        });
         self.appraisal = Some(AppraisalSession::new(
             is_cover,
             genuine_on_right,
@@ -1528,8 +1534,10 @@ impl AdventureDirectorProps {
             )
         };
         #[cfg(not(vulkan))]
-        let mut draw_exhibits = |_: &imgui::Ui, _: &[u32], _: Option<bool>| false;
+        let mut draw_exhibits =
+            |_: &imgui::Ui, _: &[u32], _: Option<(bool, u32, Option<imgui::TextureId>)>| false;
         let ui = self.ui.ui();
+        let textures = self.ui.texture_resolver();
         ui.window("鉴宝小游戏")
             .collapsible(false)
             .resizable(false)
@@ -1578,14 +1586,17 @@ impl AdventureDirectorProps {
                 }
                 AppraisalPhase::Doing => {
                     let round = session.current_round();
-                    let (name, g_desc, f_desc) = session.antique_info(round);
-                    let secs = session.remaining_sec().ceil() as u32;
+                    let (name, _, _) = session.antique_info(round);
+                    let secs = session.remaining_sec();
                     ui.text(format!(
                         "剩余时间：{:02}:{:02}   放大镜剩余：{}",
                         secs / 60,
                         secs % 60,
                         session.magnifiers_left()
                     ));
+                    if let (Some(art), Some(textures)) = (&self.appraisal_art, &textures) {
+                        art.draw_timer(ui, &mut *textures.borrow_mut(), secs);
+                    }
                     ui.text(format!("当前古董 ({}/5)：{}", round + 1, name));
                     if let Some(fb) = session.last_feedback() {
                         ui.text_wrapped(fb);
@@ -1593,29 +1604,20 @@ impl AdventureDirectorProps {
                     ui.separator();
                     let right_is_genuine = session.genuine_on_right(round);
                     let (genuine, fake) = APPRAISAL_PAIRS[round];
-                    let (ids, left_desc, right_desc) = if right_is_genuine {
-                        ([fake, genuine], f_desc, g_desc)
+                    let ids = if right_is_genuine {
+                        [fake, genuine]
                     } else {
-                        ([genuine, fake], g_desc, f_desc)
+                        [genuine, fake]
                     };
-                    let magnified = session.magnified_side();
-                    let has_models = draw_exhibits(ui, &ids, magnified);
-                    if magnified.is_some() && !has_models {
-                        let note = session.exhibit_note(round);
-                        ui.text_wrapped(format!("【放大镜提示】{}", if note.is_empty() { g_desc } else { note }));
-                        ui.text_wrapped(format!("左侧：{left_desc}"));
-                        ui.text_wrapped(format!("右侧：{right_desc}"));
-                    } else if magnified.is_none() && session.magnifiers_left() > 0 {
-                        if has_models {
-                            if ui.button("放大左侧") {
-                                session.use_magnifier(false);
+                    draw_exhibits(ui, &ids, None);
+                    if session.magnified_side().is_none() && session.magnifiers_left() > 0 {
+                        for (right, label) in [(false, "放大左侧"), (true, "放大右侧")] {
+                            if right {
+                                ui.same_line();
                             }
-                            ui.same_line();
-                            if ui.button("放大右侧") {
-                                session.use_magnifier(true);
+                            if ui.button(label) && session.use_magnifier(right) {
+                                ui.open_popup("放大镜");
                             }
-                        } else if ui.button("使用放大镜") {
-                            session.use_magnifier(false);
                         }
                     }
                     ui.separator();
@@ -1632,6 +1634,24 @@ impl AdventureDirectorProps {
                         && ui.button("确认鉴定")
                     {
                         session.submit_choice(pick_right);
+                    }
+                    if let Some(right) = session.magnified_side() {
+                        ui.modal_popup("放大镜", || {
+                            ui.text(if right { "右侧展品" } else { "左侧展品" });
+                            let backdrop = self.appraisal_art.as_ref().zip(textures.as_ref())
+                                .and_then(|(art, textures)| art.magnifier_texture(&mut *textures.borrow_mut()));
+                            let magnified = Some((right, session.magnifiers_left(), backdrop));
+                            if !draw_exhibits(ui, &ids, magnified) {
+                                let (_, g_desc, f_desc) = session.antique_info(round);
+                                ui.text_wrapped(if right == right_is_genuine { g_desc } else { f_desc });
+                                let note = session.exhibit_note(round);
+                                ui.text_wrapped(if note.is_empty() { g_desc } else { note });
+                            }
+                            if ui.button("返回鉴定") || ui.is_key_pressed(imgui::Key::Escape) {
+                                session.close_magnifier();
+                                ui.close_current_popup();
+                            }
+                        });
                     }
                 }
                 AppraisalPhase::Finished { won } => {
@@ -1677,6 +1697,7 @@ impl AdventureDirectorProps {
                 }
             }
             self.sce_vm.state_mut().set_appraisal_active(false);
+            self.appraisal_art = None;
             #[cfg(vulkan)]
             {
                 self.appraisal_preview = Default::default();

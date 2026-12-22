@@ -296,7 +296,7 @@ pub const APPRAISAL_PAIRS: [(u32, u32); 5] = [
 ];
 
 /// Native Appraisal timer (`0x52548f`: 1 minute, 0 seconds = 60 seconds total).
-pub const APPRAISAL_TIME_LIMIT_SEC: f32 = 60.0;
+const APPRAISAL_TIME_LIMIT_SEC: u32 = 60;
 /// Native Appraisal magnifier count (`0x525374`: `dword ptr [esi + 0x3aac] = 3`).
 pub const APPRAISAL_MAX_MAGNIFIERS: u32 = 3;
 
@@ -334,10 +334,12 @@ pub struct AppraisalSession {
     passed: [bool; 5],
     /// Remaining magnifier uses (`esi + 0x3aac`, starts at 3).
     magnifiers_left: u32,
-    /// Round and side inspected with the magnifier.
-    magnified_exhibit: Option<(usize, bool)>,
-    /// Remaining time in seconds (`esi + 0x1834`/`0x1838`, starts at 60.0s).
-    remaining_sec: f32,
+    /// Side shown in the currently open magnifier preview.
+    magnified_side: Option<bool>,
+    /// The displayed minute/second pair, represented as whole seconds.
+    remaining_sec: u32,
+    /// Time since the current native timer interval was armed.
+    clock_elapsed: Option<f64>,
     /// Selected side in the current round (`None`, `Some(false)` = Left, `Some(true)` = Right).
     selected_right: Option<bool>,
     /// Last feedback banner text.
@@ -371,8 +373,9 @@ impl AppraisalSession {
             completed: [false; 5],
             passed: [false; 5],
             magnifiers_left: APPRAISAL_MAX_MAGNIFIERS,
-            magnified_exhibit: None,
+            magnified_side: None,
             remaining_sec: APPRAISAL_TIME_LIMIT_SEC,
+            clock_elapsed: None,
             selected_right: None,
             last_feedback: None,
             accepted_entry: cover_mode,
@@ -434,13 +437,11 @@ impl AppraisalSession {
     }
 
     pub fn magnified_side(&self) -> Option<bool> {
-        self.magnified_exhibit
-            .filter(|&(round, _)| round == self.current_round)
-            .map(|(_, right)| right)
+        self.magnified_side
     }
 
-    pub fn remaining_sec(&self) -> f32 {
-        self.remaining_sec.max(0.0)
+    pub fn remaining_sec(&self) -> u32 {
+        self.remaining_sec
     }
 
     pub fn selected_right(&self) -> Option<bool> {
@@ -448,7 +449,7 @@ impl AppraisalSession {
     }
 
     pub fn set_selected_right(&mut self, right: bool) {
-        if self.phase == AppraisalPhase::Doing {
+        if self.phase == AppraisalPhase::Doing && self.magnified_side.is_none() {
             self.selected_right = Some(right);
         }
     }
@@ -491,8 +492,9 @@ impl AppraisalSession {
             self.phase = AppraisalPhase::Doing;
             self.current_round = 0;
             self.remaining_sec = APPRAISAL_TIME_LIMIT_SEC;
+            self.clock_elapsed = None;
             self.magnifiers_left = APPRAISAL_MAX_MAGNIFIERS;
-            self.magnified_exhibit = None;
+            self.magnified_side = None;
             self.selected_right = None;
             self.last_feedback = None;
         }
@@ -507,29 +509,46 @@ impl AppraisalSession {
             return false;
         }
         self.magnifiers_left -= 1;
-        self.magnified_exhibit = Some((self.current_round, right));
+        self.magnified_side = Some(right);
         true
     }
 
-    /// Advance the 60s timer while in `AppraisalPhase::Doing` (`0x5267c5..0x526856`).
+    /// Close the magnifier without refunding the use (`0x527370`).
+    pub fn close_magnifier(&mut self) {
+        self.magnified_side = None;
+    }
+
+    /// Retail arms the interval on an eligible update and decrements once after
+    /// more than 1,000 ms, discarding overshoot (`0x5267ad`–`0x526851`).
     pub fn tick(&mut self, delta_sec: f32) -> bool {
         if self.phase != AppraisalPhase::Doing {
             return false;
         }
-        if delta_sec.is_finite() && delta_sec > 0.0 {
-            self.remaining_sec = (self.remaining_sec - delta_sec).max(0.0);
+        if let Some(elapsed) = &mut self.clock_elapsed
+            && delta_sec.is_finite() && delta_sec > 0.
+        {
+            *elapsed += f64::from(delta_sec);
         }
-        if self.remaining_sec <= 0.0 {
+        if self.magnified_side.is_some() {
+            return false;
+        }
+        let elapsed = self.clock_elapsed.get_or_insert(0.);
+        if (*elapsed * 1000.).floor() <= 1000. {
+            return false;
+        }
+        self.clock_elapsed = None;
+        if self.remaining_sec == 0 {
             self.phase = AppraisalPhase::Finished { won: false };
             self.last_feedback = Some("时间已到，鉴定失败。".to_string());
             return true;
         }
+        self.remaining_sec -= 1;
         false
     }
 
     /// Submit Left (`false`) or Right (`true`) as the genuine antique (`0x5273d0` + `0x527510`).
     pub fn submit_choice(&mut self, pick_right: bool) -> Option<AppraisalChoiceOutcome> {
-        if self.phase != AppraisalPhase::Doing {
+        if self.phase != AppraisalPhase::Doing || self.magnified_side.is_some() {
             return None;
         }
         let round = self.current_round;
@@ -554,7 +573,6 @@ impl AppraisalSession {
             let next = (round + step) % APPRAISAL_PAIRS.len();
             if !self.completed[next] {
                 self.current_round = next;
-                self.magnified_exhibit = None;
                 self.last_feedback = Some("鉴定正确！请继续鉴定下一件古董。".to_string());
                 return Some(AppraisalChoiceOutcome::CorrectNextRound(next));
             }
@@ -1219,8 +1237,9 @@ Lang258 $outside&\n";
         assert_eq!(win.magnifiers_left(), 3);
         assert!(win.use_magnifier(true));
         assert_eq!(win.magnified_side(), Some(true));
-        assert!(!win.use_magnifier(false)); // already revealed for current round
+        assert!(!win.use_magnifier(false)); // preview is still open
         assert_eq!(win.magnifiers_left(), 2);
+        win.close_magnifier();
 
         for round in 0..4 {
             assert_eq!(
@@ -1229,6 +1248,7 @@ Lang258 $outside&\n";
             );
             assert_eq!(win.magnified_side(), None);
         }
+
         assert_eq!(win.submit_choice(placement[4]), Some(AppraisalChoiceOutcome::WonAll));
         assert_eq!(win.phase(), AppraisalPhase::Finished { won: true });
         assert_eq!(
@@ -1251,7 +1271,7 @@ Lang258 $outside&\n";
         assert_eq!(partial.phase(), AppraisalPhase::Finished { won: false });
         assert_eq!(partial.earned_story_reward_items(), vec![6025]);
 
-        // Cover mode skips IntroPrompt, times out at 60s, and never awards story inventory items.
+        // Cover mode skips IntroPrompt and never awards story inventory items.
         let mut cover = AppraisalSession::new(true, placement, notes, info);
         assert_eq!(cover.phase(), AppraisalPhase::Exhibit);
         cover.start_doing();
@@ -1259,9 +1279,71 @@ Lang258 $outside&\n";
             cover.submit_choice(placement[0]),
             Some(AppraisalChoiceOutcome::CorrectNextRound(1))
         );
-        assert!(!cover.tick(59.5));
-        assert!(cover.tick(0.5));
-        assert_eq!(cover.phase(), AppraisalPhase::Finished { won: false });
         assert!(cover.earned_story_reward_items().is_empty());
+    }
+
+    #[test]
+    fn appraisal_clock_waits_past_1000_ms_and_expires_after_showing_zero() {
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        session.start_doing();
+        assert_eq!(session.remaining_sec(), 60);
+        assert!(!session.tick(5.)); // First eligible update arms the interval.
+        assert!(!session.tick(1.));
+        assert!(!session.tick(0.0005));
+        assert_eq!(session.remaining_sec(), 60);
+        assert!(!session.tick(0.001));
+        assert_eq!(session.remaining_sec(), 59);
+
+        assert!(!session.tick(25.)); // Rearms; neither this nor the previous overshoot carries.
+        assert!(!session.tick(25.)); // Only one decrement even after a long frame.
+        assert_eq!(session.remaining_sec(), 58);
+        for seconds in (0..58).rev() {
+            assert!(!session.tick(0.));
+            assert!(!session.tick(1.001));
+            assert_eq!(session.remaining_sec(), seconds);
+        }
+        assert_eq!(session.phase(), AppraisalPhase::Doing);
+        assert!(!session.tick(0.));
+        assert!(!session.tick(1.));
+        assert!(session.tick(0.001));
+        assert_eq!(session.phase(), AppraisalPhase::Finished { won: false });
+    }
+
+    #[test]
+    fn appraisal_magnifier_pauses_timer_and_can_reopen_on_the_same_antique() {
+        let mut session = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        assert!(!session.use_magnifier(false));
+        session.start_doing();
+        session.tick(0.);
+        session.tick(0.25);
+        session.set_selected_right(false);
+        assert!(session.use_magnifier(true));
+        assert!(!session.tick(75.));
+        assert_eq!(session.remaining_sec(), 60);
+        session.set_selected_right(true);
+        assert_eq!(session.selected_right(), Some(false));
+        assert_eq!(session.submit_choice(false), None);
+        assert!(!session.use_magnifier(false));
+        assert_eq!(session.magnified_side(), Some(true));
+        session.close_magnifier();
+        assert_eq!(session.magnified_side(), None);
+        assert_eq!(session.magnifiers_left(), 2);
+        // The armed Windows timestamp survives the popup, so only one tick is
+        // applied when regular appraisal updates resume.
+        session.tick(0.);
+        assert_eq!(session.remaining_sec(), 59);
+
+        assert!(session.use_magnifier(false));
+        assert_eq!(session.magnified_side(), Some(false));
+        session.close_magnifier();
+        assert!(session.use_magnifier(true));
+        session.close_magnifier();
+        assert!(!session.use_magnifier(false));
+        assert_eq!(session.magnifiers_left(), 0);
+        assert_eq!(
+            session.submit_choice(false),
+            Some(AppraisalChoiceOutcome::CorrectNextRound(1))
+        );
+        assert!(!session.use_magnifier(false));
     }
 }

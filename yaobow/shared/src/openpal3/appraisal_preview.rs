@@ -11,6 +11,7 @@ use radiance::{
 use super::{asset_manager::AssetManager, loaders::pol::create_menu_preview};
 
 const SIZE: [f32; 2] = [208., 152.];
+const MAGNIFIER_SIZE: [f32; 2] = [312., 228.];
 
 struct Exhibit {
     scene: ComRc<IScene>,
@@ -54,20 +55,56 @@ impl Exhibit {
         })
     }
 
-    fn aim(&self, radius: f32, angle: f32, zoom: bool) {
-        let (sin, cos) = angle.to_radians().sin_cos();
-        let distance = radius * 2.8 + 10.;
-        let eye = Vec3::add(
-            &self.center,
-            &Vec3::new(sin * distance, distance * 0.22, cos * distance),
-        );
+    fn aim(&self, radius: f32, orbit: Orbit, zoom: bool, size: [f32; 2]) {
+        let eye = Vec3::add(&self.center, &orbit.offset(radius * 2.8 + 10.));
         let mut camera = self.scene.camera_mut();
-        camera.set_aspect(SIZE[0] / SIZE[1]);
+        camera.set_aspect(size[0] / size[1]);
         camera.set_fov43(if zoom { 24_f32 } else { 48_f32 }.to_radians());
         camera
             .transform_mut()
             .set_position(&eye)
             .look_at(&self.center);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Orbit {
+    yaw: f32,
+    pitch: f32,
+}
+
+impl Default for Orbit {
+    fn default() -> Self {
+        Self {
+            yaw: 0.,
+            pitch: 12.,
+        }
+    }
+}
+
+impl Orbit {
+    fn rotate(&mut self, [x, y]: [f32; 2], width: f32) {
+        let scale = 180. / width;
+        self.yaw = (self.yaw - x * scale).rem_euclid(360.);
+        self.pitch = (self.pitch + y * scale).clamp(-85., 85.);
+    }
+
+    fn offset(self, distance: f32) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.to_radians().sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.to_radians().sin_cos();
+        Vec3::scalar_mul(
+            distance,
+            &Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch),
+        )
+    }
+
+    fn input(&mut self, ui: &imgui::Ui, id: &str, size: [f32; 2]) -> [f32; 2] {
+        let pos = ui.cursor_screen_pos();
+        ui.invisible_button(id, size);
+        if ui.is_item_active() && ui.is_mouse_dragging(imgui::MouseButton::Left) {
+            self.rotate(ui.io().mouse_delta, size[0]);
+        }
+        pos
     }
 }
 
@@ -82,6 +119,7 @@ struct Panel {
     id: Option<u32>,
     exhibit: Option<Exhibit>,
     target: Option<Box<dyn RenderTarget>>,
+    orbit: Orbit,
 }
 
 impl Panel {
@@ -90,6 +128,7 @@ impl Panel {
             return;
         }
         self.id = Some(id);
+        self.orbit = Orbit::default();
         self.exhibit = match Exhibit::load(assets, id) {
             Ok(exhibit) => Some(exhibit),
             Err(error) => {
@@ -103,8 +142,44 @@ impl Panel {
 #[derive(Default)]
 pub(super) struct AppraisalPreview {
     panels: [Panel; 2],
-    angle: f32,
+    magnifier_target: Option<Box<dyn RenderTarget>>,
+    magnifier_orbit: Orbit,
+    magnifier_use: Option<u32>,
     study_zoom: bool,
+}
+
+fn draw_exhibit(
+    ui: &imgui::Ui,
+    assets: &AssetManager,
+    renderer: &mut dyn RenderingEngine,
+    exhibit: &Exhibit,
+    target: &mut Option<Box<dyn RenderTarget>>,
+    size: [f32; 2],
+    pos: [f32; 2],
+    backdrop: Option<imgui::TextureId>,
+) {
+    let target = target.get_or_insert_with(|| {
+        assets
+            .component_factory()
+            .create_render_target(size[0] as u32, size[1] as u32)
+    });
+    target.set_clear_color(if backdrop.is_some() {
+        [0.; 4]
+    } else {
+        [0.12, 0.10, 0.09, 1.]
+    });
+    renderer.render_scene_to_target(exhibit.scene.clone(), target.as_mut());
+    let end = [pos[0] + size[0], pos[1] + size[1]];
+    let list = ui.get_window_draw_list();
+    if let Some(backdrop) = backdrop {
+        list.add_image(backdrop, pos, end).build();
+    }
+    list.add_image(
+        imgui::TextureId::new(target.imgui_texture_id() as usize),
+        pos,
+        end,
+    )
+    .build();
 }
 
 impl AppraisalPreview {
@@ -114,11 +189,36 @@ impl AppraisalPreview {
         assets: &AssetManager,
         renderer: &mut dyn RenderingEngine,
         ids: &[u32],
-        magnified_side: Option<bool>,
+        magnified: Option<(bool, u32, Option<imgui::TextureId>)>,
     ) -> bool {
         let panels = &mut self.panels[..ids.len()];
         for (panel, &id) in panels.iter_mut().zip(ids) {
             panel.select(assets, id);
+        }
+        if let Some((right, use_count, backdrop)) = magnified {
+            let Some(exhibit) = panels[usize::from(right)].exhibit.as_ref() else {
+                return false;
+            };
+            if self.magnifier_use != Some(use_count) {
+                self.magnifier_use = Some(use_count);
+                self.magnifier_orbit = Orbit::default();
+            }
+            // Retail accumulates X and Y mouse motion in the zoom view (0x526f61).
+            let pos = self
+                .magnifier_orbit
+                .input(ui, "##appraisal_zoom", MAGNIFIER_SIZE);
+            exhibit.aim(exhibit.radius, self.magnifier_orbit, true, MAGNIFIER_SIZE);
+            draw_exhibit(
+                ui,
+                assets,
+                renderer,
+                exhibit,
+                &mut self.magnifier_target,
+                MAGNIFIER_SIZE,
+                pos,
+                backdrop,
+            );
+            return true;
         }
         if panels.iter().any(|panel| panel.exhibit.is_none()) {
             return false;
@@ -128,7 +228,7 @@ impl AppraisalPreview {
             .filter_map(|panel| panel.exhibit.as_ref())
             .map(|exhibit| exhibit.radius)
             .fold(0., f32::max);
-        ui.slider("旋转", -180., 180., &mut self.angle);
+        ui.text("拖动展品旋转");
         if ids.len() == 1 {
             ui.checkbox("放大展品", &mut self.study_zoom);
         }
@@ -139,25 +239,26 @@ impl AppraisalPreview {
             if index != 0 {
                 ui.same_line();
             }
-            let zoom = if ids.len() == 1 {
-                self.study_zoom
-            } else {
-                magnified_side == Some(index == 1)
-            };
-            exhibit.aim(radius, self.angle, zoom);
-            let target = panel.target.get_or_insert_with(|| {
-                let mut target = assets
-                    .component_factory()
-                    .create_render_target(SIZE[0] as u32, SIZE[1] as u32);
-                target.set_clear_color([0.12, 0.10, 0.09, 1.]);
-                target
-            });
-            renderer.render_scene_to_target(exhibit.scene.clone(), target.as_mut());
-            imgui::Image::new(
-                imgui::TextureId::new(target.imgui_texture_id() as usize),
+            let pos = panel.orbit.input(
+                ui,
+                if index == 0 {
+                    "##appraisal_left"
+                } else {
+                    "##appraisal_right"
+                },
                 SIZE,
-            )
-            .build(ui);
+            );
+            exhibit.aim(radius, panel.orbit, ids.len() == 1 && self.study_zoom, SIZE);
+            draw_exhibit(
+                ui,
+                assets,
+                renderer,
+                exhibit,
+                &mut panel.target,
+                SIZE,
+                pos,
+                None,
+            );
         }
         true
     }
@@ -169,6 +270,18 @@ mod tests {
 
     use super::*;
     use crate::{GameType, openpal3::minigames::APPRAISAL_PAIRS};
+
+    #[test]
+    fn appraisal_drag_orbits_both_axes_without_changing_distance() {
+        let mut orbit = Orbit::default();
+        let start = orbit.offset(100.);
+        orbit.rotate([104., 20.], 208.);
+        let end = orbit.offset(100.);
+        assert!(end.x < -80. && end.y > start.y);
+        assert!((end.norm() - 100.).abs() < 0.001);
+        orbit.rotate([0., 1_000.], 208.);
+        assert!(orbit.offset(100.).norm() > 99. && orbit.pitch < 90.);
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
@@ -200,9 +313,13 @@ mod tests {
             assert_ne!(texture_names(&genuine), texture_names(&fake));
             let radius = genuine.radius.max(fake.radius);
             for exhibit in [genuine, fake] {
-                exhibit.aim(radius, 180., false);
+                let orbit = Orbit {
+                    yaw: 180.,
+                    ..Orbit::default()
+                };
+                exhibit.aim(radius, orbit, false, SIZE);
                 let normal = *exhibit.scene.camera().projection_matrix();
-                exhibit.aim(radius, 180., true);
+                exhibit.aim(radius, orbit, true, MAGNIFIER_SIZE);
                 assert!(exhibit.scene.camera().projection_matrix()[1][1] > normal[1][1]);
             }
         }
