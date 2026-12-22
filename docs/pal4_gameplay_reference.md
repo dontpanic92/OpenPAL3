@@ -6380,6 +6380,29 @@ offline comparison supplies the animated retail owner frame, adapts
 renderer allocation, and stops short of GPU submission; it verifies
 the attachment transform, not full actor creation or rendered output.
 
+A follow-up headless replay reconstructs the stock DFF frame hierarchy
+and streams the `Z01` keys instead of supplying animated owner matrices.
+Native monster insertion (`0x0051c5a0`) reaches the bottom-slot function
+through the stock vtable; the stationary monster tick (`0x0043d820`)
+runs the actor clock and HAnim publication before the EFT update. In
+the mixed M14/1 scene, the first updates for `m14-01-01:lz2` and
+`m14-01-07:lz2` come through the native before-clump return site
+`0x00631479`, with 52 and 63 live particles, respectively. Both
+retail dumps agree across all 90 simulated scans and keep all 16
+actor-bottom roots live. OpenPAL4 matches the first three scans'
+per-emitter CRT states and live counts, and the scan-90 CRT state
+`2252093992` and actor-root count.
+
+The separate two-actor render-side control shows a remaining limit:
+the native hook LTM changes on scan 2, but the cached attached root and
+clipping-wrapper emitter LTM remain at scan 1 in this headless fixture.
+Explicitly dirtying the attached frame with `0x00693610` makes native
+propagation follow the moving hook without changing the emitter CRT
+trace. This control identifies cache invalidation as the difference
+from the supplied-matrix replay. Actor-resource construction and
+geometry/render registration are still adapted, so it does not
+establish that a fully loaded retail scene draws a stale attachment.
+
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
 clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
