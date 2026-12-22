@@ -183,6 +183,7 @@ pub use role_texture::SceCommandSetRoleTexture;
 pub use role_set_face::SceCommandRoleSetFace;
 pub use role_set_layer::SceCommandRoleSetLayer;
 pub use role_set_pos::SceCommandRoleSetPos;
+pub(crate) use role_set_pos::SceCommandRoleSetHeight;
 pub use role_show_action::SceCommandRoleShowAction;
 pub(crate) use role_show_action::SceCommandRoleWeaponAction;
 pub use role_stop::SceCommandRoleStop;

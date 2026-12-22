@@ -1605,6 +1605,32 @@ fn placement_navigation() -> Rc<Nav> {
 }
 
 #[test]
+fn pal3a_opcode_178_sets_absolute_role_height_without_ground_snap() {
+    let entity = CoreEntity::create("height".into(), true);
+    let (controller, _) = fixture_for_game(entity.clone(), crate::GameType::PAL3A);
+    let role = controller.inner::<RoleController>();
+    role.set_script_height_navigation(placement_navigation());
+    role.set_script_pose(ScriptMotionPose {
+        physical: Vec3::new(20., 0., 40.),
+        ground: Vec3::new(20., 10., 40.),
+        logical: Vec3::new(20., 11., 40.),
+        previous: Vec3::new(21., 0., 41.),
+    });
+    role.set_script_height(192.5);
+    let pose = role.script_pose.get().unwrap();
+    let xyz = |v: Vec3| [v.x, v.y, v.z];
+    assert_eq!(xyz(pose.physical), [20., 192.5, 40.]);
+    assert_eq!(xyz(pose.previous), [21., 192.5, 41.]);
+    assert_eq!(xyz(pose.ground), [20., 10., 40.]);
+    assert_eq!(xyz(pose.logical), [20., 192.5, 40.]);
+    role.on_updating(0.25);
+    assert_eq!(
+        xyz(entity.transform().borrow().position()),
+        [20., 192.5, 40.]
+    );
+}
+
+#[test]
 fn explicit_script_stop_resets_candidate_to_physical_pose_without_republishing() {
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let entity = CoreEntity::create("stop".into(), true);

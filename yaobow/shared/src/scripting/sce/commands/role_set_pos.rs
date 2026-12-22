@@ -8,6 +8,51 @@ use imgui::Ui;
 use radiance::comdef::IEntityExt;
 use radiance::comdef::ISceneManager;
 
+use super::ScalarOperand;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandRoleSetHeight {
+    pub height: ScalarOperand,
+    pub role: ScalarOperand,
+}
+
+impl SceCommand for SceCommandRoleSetHeight {
+    fn update(
+        &mut self,
+        scene_manager: ComRc<ISceneManager>,
+        _: &Ui,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
+        let persistent = state.global_state().persistent_state();
+        let scalar = |operand, kind| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+            ScalarOperand::Variable(var) => state.context().get_typed_local(var, kind),
+        };
+        let (Some(height), Some(role)) = (scalar(self.height, 2), scalar(self.role, 1)) else {
+            log::warn!("SCE 178: unresolved or mistyped height operands: {self:?}");
+            return true;
+        };
+        let height = f32::from_bits(height as u32);
+        let role = match role as u16 {
+            u16::MAX => -1,
+            id => i32::from(id),
+        };
+        if !height.is_finite() {
+            log::warn!("SCE 178: non-finite height for role {role}");
+        } else if let Some(controller) = scene_manager
+            .get_resolved_role(state, role)
+            .and_then(RoleController::get_role_controller)
+        {
+            controller.inner::<RoleController>().set_script_height(height);
+        } else {
+            log::warn!("SCE 178: role {role} has no controller");
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SceCommandRoleSetPos {
     role_id: i32,

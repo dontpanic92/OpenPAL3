@@ -1601,6 +1601,19 @@ impl SceProcContext {
                     }
                 },
             )))),
+            178 if pal3a => {
+                let mut scalar = |flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                };
+                Some(Box::new(SceCommandRoleSetHeight {
+                    height: scalar(2),
+                    role: scalar(1),
+                }))
+            }
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -3824,6 +3837,91 @@ mod gameplay_tests {
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
 
     #[test]
+    fn pal3a_opcode_178_decodes_shipped_heights_and_reference_widths() {
+        for (height, role) in [(40.4_f32, 14_i32), (192.5, 28), (17.8, 21)] {
+            for flags in 0..4_u16 {
+                let mut inst = Vec::new();
+                inst.extend(178_u16.to_le_bytes());
+                inst.extend(flags.to_le_bytes());
+                let mut operand = |flag, literal: i32, reference: i16| {
+                    if flags & flag != 0 {
+                        inst.extend(reference.to_le_bytes());
+                        format!("Variable({reference})")
+                    } else {
+                        inst.extend(literal.to_le_bytes());
+                        format!("Literal({literal})")
+                    }
+                };
+                let height_bits = operand(2, height.to_bits() as i32, 2);
+                let role_bits = operand(1, role, -3);
+                let len = inst.len();
+                inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 2001,
+                        offset: 0,
+                        name: "height".into(),
+                    }],
+                    procs: HashMap::from([(
+                        2001,
+                        SceProc {
+                            id: 2001,
+                            name: "height".into(),
+                            local_vars: vec![],
+                            inst,
+                        },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 2001);
+                let command = context.decode_next_cmd(true).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    format!("SceCommandRoleSetHeight {{ height: {height_bits}, role: {role_bits} }}")
+                );
+                assert!(!command.blocks_script());
+                assert_eq!(context.program_counter, len);
+                assert!(context.decode_next_cmd(true).is_some());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_178_decodes_all_role_heights() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (file, records) in [
+            ("m16", &[(2001, 1512, 40.4_f32, 14)][..]),
+            ("m13", &[(2002, 424, 192.5, 28)][..]),
+            (
+                "q06",
+                &[
+                    (2005, 1570, 17.8, 21),
+                    (2006, 1566, 17.8, 21),
+                    (6001, 416, 17.8, 21),
+                ][..],
+            ),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            for &(procedure, offset, height, role) in records {
+                let mut context = SceProcContext::new_from_id(sce.clone(), procedure);
+                context.program_counter = offset;
+                let command = context.decode_next_cmd(true).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    SceCommandRoleSetHeight {
+                        height: ScalarOperand::Literal(height.to_bits() as i32),
+                        role: ScalarOperand::Literal(role),
+                    }
+                    .debug()
+                );
+                assert_eq!(context.program_counter, offset + 12);
+            }
+        }
+    }
+
+    #[test]
     fn pal3a_opcode_174_consumes_float_and_integer_references() {
         let mut inst = Vec::new();
         inst.extend(174u16.to_le_bytes());
@@ -5030,6 +5128,17 @@ impl SceExecutionContext {
 
     pub fn get_local(&self, var: i16) -> Option<i32> {
         self.active_proc_context().unwrap().get_local(var)
+    }
+
+    pub(super) fn get_typed_local(&self, var: i16, kind: u8) -> Option<i32> {
+        let context = self.active_proc_context()?;
+        let local = context.sce.procs[&context.proc_id]
+            .local_vars
+            .get(var as usize)?;
+        if local.unknown != kind {
+            return None;
+        }
+        context.get_local(var)
     }
 
     pub fn current_proc_context_mut(&mut self) -> &mut SceProcContext {

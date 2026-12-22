@@ -1355,6 +1355,21 @@ impl RoleController {
         self.script_pose.get().map(|pose| pose.logical.y)
     }
 
+    pub(crate) fn set_script_height(&self, height: f32) {
+        if let Some(mut pose) = self.script_pose.get() {
+            pose.physical.y = height;
+            pose.previous.y = height;
+            pose.logical.y = height;
+            self.set_script_pose(pose);
+        } else {
+            let transform = self.entity.transform();
+            let mut transform = transform.borrow_mut();
+            let mut position = transform.position();
+            position.y = height;
+            transform.set_position(&position);
+        }
+    }
+
     pub(crate) fn horizontal_facing(&self) -> Vec3 {
         let transform = self.entity.transform();
         let transform = transform.borrow();
