@@ -6419,11 +6419,13 @@ records are supplied.
 The actual field-monster tick (`0x00431000`) advances both animations in
 a no-leader field context. After the native dirty-list flush
 (`0x006aa000`), the EFT scheduler dispatches both emitters through
-`0x00631479`. With the two roots alone, CRT seed `12345`, and three
-1/30-second scans, both dumps give live counts `47/39`, `70/70`, and
-`70/70`; the scan-end CRT states are `3595606087`, `1206340613`, and
+`0x00631479`. With the two roots alone, CRT seed `12345`, and 1/30-second
+scans, both dumps give initial live counts `47/39`, `70/70`, and `70/70`;
+the first three scan-end CRT states are `3595606087`, `1206340613`, and
 `3189195431`. OpenPAL4 matches each emitter's input and output CRT
-states and live counts with the same two roots and seed. These are
+states and live counts across all 180 updates in 90 scans. Both roots
+remain attached; the native pair consumes 11,660 draws and ends at
+CRT `1440720437`, with 67 particles live in each emitter. These are
 pair-only controls, not mixed-scene checkpoints.
 
 In the stock-constructor fixture, both dumps again keep the attached
