@@ -306,13 +306,6 @@ impl Pal5ScriptContext {
         match self.asset_loader.load_story_actor_role(model_id as u32) {
             Ok(entity) => {
                 entity.transform().borrow_mut().set_position(&position);
-                if entity.get_component(IArmatureComponent::uuid()).is_some() {
-                    if let Some(shadow) =
-                        shared::openpal5::shadow::build_actor_shadow(&self.asset_loader)
-                    {
-                        entity.attach(shadow);
-                    }
-                }
                 scene.scene.add_entity(entity.clone());
                 Some(entity)
             }
@@ -619,13 +612,6 @@ impl Pal5ScriptContext {
         match self.asset_loader.load_title_actor(model_id as u32) {
             Ok(entity) => {
                 entity.transform().borrow_mut().set_position(&position);
-                if model_id != 13581
-                    && npc_armature(&entity).is_some()
-                    && let Some(shadow) =
-                        shared::openpal5::shadow::build_actor_shadow(&self.asset_loader)
-                {
-                    entity.attach(shadow);
-                }
                 scene.scene.add_entity(entity.clone());
                 Some(entity)
             }

@@ -8022,8 +8022,9 @@ The SWD5 column applies identically to `--swd5`, `--swdhc` and
 | `/v1/scene/objects`, `/v1/object/interact` | **not_implemented** | SWD5 has **no role/actor entities** (see below) |
 | `/v1/script/trace/*`                  | **not_implemented** | No trace adapter for the Lua VM yet |
 
-For PAL5 shadow comparisons, the retail asset install's `[video] ShadowQuality=0`
-disables directional shadow maps without removing actor contact shadows. Set
+For PAL5/PAL5Q shadow comparisons, the retail asset install's `[video] ShadowQuality=0`
+disables directional shadow maps without substituting a blob in the ordinary actor
+render path. Yaobow likewise does not attach synthetic actor blobs. Set
 `PAL5_NO_SHADOWS=1` to force the maps off, or `PAL5_NO_SHADOWS=0` to force them on
 for an A/B capture at the same camera pose.
 
