@@ -5751,6 +5751,147 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original M17 GameObjs.gob and H_167/H_168; set PAL4_ASSET_ROOT"]
+    fn stock_m17_sibling_effect_lifecycle_matches_retail() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let random = loader.crt_random();
+
+        // Two warning starts and two trail retirements; trails start twenty scans after warnings.
+        let block1 = [
+            ([31, 82], [63, 114]),
+            ([36, 92], [68, 124]),
+            ([31, 82], [63, 114]),
+            ([41, 102], [76, 137]),
+            ([31, 82], [63, 114]),
+            ([31, 82], [63, 114]),
+            ([36, 92], [68, 124]),
+            ([31, 82], [63, 114]),
+            ([20, 60], [60, 100]),
+            ([20, 60], [55, 95]),
+            ([26, 72], [61, 107]),
+        ];
+        let block3 = [
+            ([26, 72], [58, 104]),
+            ([20, 60], [52, 92]),
+            ([26, 72], [58, 104]),
+            ([26, 72], [58, 104]),
+            ([26, 72], [58, 104]),
+            ([20, 60], [53, 93]),
+            ([26, 72], [58, 104]),
+            ([15, 50], [48, 83]),
+            ([26, 72], [57, 103]),
+        ];
+        for (block, expected) in [("1", &block1[..]), ("3", &block3[..])] {
+            random.set_seed_override(Some(31));
+            let mut scene = Pal4Scene::load_staged(
+                &loader, input.clone(), "M17", block, block, None, [false; 3],
+            )
+            .unwrap();
+            scene
+                .world_gobs
+                .retain(|(name, _), _| name.starts_with(b"cookie"));
+            assert_eq!(scene.world_gobs.len(), expected.len() * 2);
+            scene.get_player(0).set_position(100000., 100000., 100000.);
+            let tags: Vec<_> = (1..=expected.len())
+                .map(|index| {
+                    let owner = scene.get_object(&format!("cookie{index:02}_1")).unwrap();
+                    let projectile = scene.get_object(&format!("cookie{index:02}_2")).unwrap();
+                    (
+                        format!("obstacle-launch:{:p}", owner.ptr_value()),
+                        Pal4Scene::obstacle_task_effect_tag(&projectile),
+                    )
+                })
+                .collect();
+            let scene = Rc::new(RefCell::new(scene));
+            let mut vm = create_script_vm(Pal4VmContext::new(
+                factory.clone(),
+                loader.clone(),
+                ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+                ui.clone(),
+                input.clone(),
+                audio.clone(),
+                Rc::new(RefCell::new(Pal4Session::new())),
+                scene.clone(),
+                Rc::default(),
+                Rc::default(),
+            ));
+            vm.vm_context_mut().lock_player(false);
+            let mut observed = vec![[Vec::new(), Vec::new(), Vec::new()]; tags.len()];
+            let mut previous = vec![[false; 2]; tags.len()];
+            let mut trail_roots = BTreeMap::new();
+            for scan in 1..=140 {
+                vm.tick_world_gobs(0.1, 0.1, 0.1, false);
+                // Replay ctrlr's verified native touches at its slot after the cookie GOBs.
+                if scan % 2 == 0 && scan / 2 <= tags.len() {
+                    let name = format!("cookie{:02}_1", scan / 2);
+                    assert!(vm.vm_context_mut().touch_object_motion(&name), "{name}");
+                }
+                if let Some(group) = scene.borrow().field_effects.borrow().as_ref() {
+                    let effects = group.player.borrow();
+                    for (i, (warning, trail)) in tags.iter().enumerate() {
+                        for (kind, tag) in [warning, trail].into_iter().enumerate() {
+                            let root = effects.test_root_registrations().find_map(|(id, name)| {
+                                (name == Some(tag.as_str())).then_some(id)
+                            });
+                            if let Some(id) = root
+                                && !previous[i][kind]
+                                && observed[i][kind].len() < 2
+                            {
+                                observed[i][kind].push(scan);
+                                if kind == 1 {
+                                    assert!(trail_roots.insert(id, i).is_none());
+                                }
+                            }
+                            previous[i][kind] = root.is_some();
+                        }
+                    }
+                }
+                scene.borrow().tick_field_effects(0.1, &mut |_| {});
+                if let Some(group) = scene.borrow().field_effects.borrow().as_ref() {
+                    let effects = group.player.borrow();
+                    trail_roots.retain(|id, owner| {
+                        let alive = effects.test_root_registrations().any(|(root, _)| root == *id);
+                        if !alive {
+                            observed[*owner][2].push(scan);
+                        }
+                        alive
+                    });
+                }
+            }
+            for (i, (observed, (warnings, retirements))) in observed.iter().zip(expected).enumerate() {
+                let trails = warnings.map(|scan| scan + 20);
+                assert_eq!(
+                    [&observed[0][..], &observed[1][..], &observed[2][..]],
+                    [&warnings[..], &trails[..], &retirements[..]],
+                    "M17/{block} cookie{:02}",
+                    i + 1,
+                );
+            }
+        }
+    }
+
     fn check_cookie_launcher_warning(block: u8) {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};

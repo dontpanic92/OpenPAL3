@@ -1436,6 +1436,15 @@ impl EftCombatPlayer {
     }
 
     #[cfg(all(test, target_os = "windows"))]
+    pub(in crate::openpal4) fn test_root_registrations(
+        &self,
+    ) -> impl Iterator<Item = (u64, Option<&str>)> {
+        self.active
+            .iter()
+            .map(|instance| (instance.poll_order, instance.tag.as_deref()))
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
     pub(in crate::openpal4) fn field_obstacle_anchor(&self, tag: &str) -> Option<Vec3> {
         self.active
             .iter()
