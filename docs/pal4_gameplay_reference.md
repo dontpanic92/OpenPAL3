@@ -7722,9 +7722,9 @@ Native evidence from the original executable:
   branch and retained climb update. Any one of `+0x50/+0x54/+0x58`
   consumes the special route before climb. At `0x004255fc`, the cache
   clears if `input+0x21d4` is zero and `input+0x21d0` is nonzero,
-  or if `+0x21d4` is nonzero, `+0x18c4` is zero and `+0x18c0`
-  is nonzero. Even on that clearing tick the cursor returns one
-  without installing a persistent owner. The earlier inhibit
+  or if `+0x18c4` is zero and `+0x18c0` is nonzero, regardless
+  of the primary action's duration. Even on that clearing tick the cursor
+  returns one without installing a persistent owner. The earlier inhibit
   (`input+0x18b4 > 0` and a nonzero low nibble at `+0x18a8`) bypasses
   the cache without clearing it. With an already-armed, unpublished
   climb, that bypass ran the real climb update, reset leap and movement,
@@ -7892,6 +7892,46 @@ simultaneous authored EVF claim in this block. Ctrl-peek still needs a
 port cursor cache and a shared pre-movement claim boundary that can
 consume the primary edge against the same effective scene, leader and
 climb/leap state. No runtime gate changes follow from this replay.
+
+**Ctrl-peek: cursor cache across input ticks.**
+The Q03/SN03 replay now carries a single selected actor or GOB across
+consecutive frames. In both retail dumps the input updater (`0x00407a00`)
+and reducer (`0x004080b0`) produce the input records from sampled button
+states and a deterministic clock; the replay does not seed a click edge.
+Talk, pickup and camera endpoints are intercepted rather than executed.
+The first raw mouse-down sample does not itself claim. The fresh cursor
+route requires primary action duration `+0x21d4 == 1` and mode
+`(+0x21c8 & 0xf) == 1`, or the corresponding examine record. A
+quick re-press before the reducer clears its 100 ms chain state produces
+mode 2 with duration 1: the cursor refreshes, but this is not a new
+selection action. After the chain clears, a fresh mode-1 press can
+claim the projected pickup.
+
+The fresh actor or GOB callback runs after writing its cache slot and
+before the special dispatcher returns one. The outer frame restores yaw
+then pitch, clears the five peek fields and skips movement without
+seeking. The cached actor still consumes when the cursor moves off it
+and the leader is out of talk range. Cached frames issue no cursor
+query, GOB range check, or action callback. A reduced primary release
+clears the cache but still consumes that tick. A held primary with an
+examine press also leaves the cache in charge; the reduced examine
+release clears it. Examine release works with primary already idle,
+too. These are retained record markers, not one-shot release events:
+a still-nonzero examine marker clears a newly cached GOB on the next
+held-primary frame. Once the cache clears, the following uncached
+frame can project again without redispatch on a held input. The
+special route never writes the action records or installs a
+persistent climb/leap owner in these cases.
+
+On the same floor points, the headless port's examine selector responds
+to a fresh keyboard examine while primary is held; there is no
+cursor cache to defer it. Mouse edges remain unchanged after selection,
+and the party's separate walk sampler still reports held forward input
+on the claim, hold, and release ticks. This comparison stops at walk
+sampling, not displacement or script execution. The unresolved
+integration is a single post-world-update claim using the effective
+scene, leader, input records and climb/leap state before either action
+side effects or ordinary movement. No gate was changed.
 
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
