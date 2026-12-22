@@ -6323,15 +6323,33 @@ binds one. This probe does not instantiate those slots or recurse
 into child effects.
 
 Retail activates EFFECT GOBs during object loading before registry
-insertion. OpenPAL4 starts them after staged loading, after its actor
-bottom effects. The resulting order relative to obstacle interval
-sampling and particle constructor reseeding needs a joined entry trace,
-not a per-template comparison. Include the authored one-shot
-`effect017` (`H_059`) in M14/1 as well as that block's looping instances.
-The stock OpenPAL4 entry test starts all 24 general roots in M14/1 and
-22 in M14/3 without substituting effect assets. The six remaining
-M14/3 roots are bounded `H_187` walls. M14/3 also has 14 active FLOAT
-objects whose callbacks were not executed in the bounded lava replay.
+insertion (`0x005998d6` calls EFFECT's active-state slot, `0x0059bc00`).
+Gameplay loads GOBs at `0x00518f90`; the later registration passes call
+the NPC bottom slot at `0x0051b71b` and the monster bottom slot at
+`0x0051b87b`. OpenPAL4 still starts these roots only after staged loading
+succeeds, but now registers authored EFFECTs before the NPC and monster
+bottom roots. This preserves their order in the shared EFT poll list.
+The stock M14/1 roster contributes eight visible monsters using `462`
+and eight using `464`, all with `hook_ef_bottom`; no M14/1 NPC or M14/3
+placement contributes a root. The mixed startup lists therefore have
+40 and 28 roots respectively, including M14/1's one-shot `effect017`
+(`H_059`) and M14/3's six bounded `H_187` walls. M14/3 also has 14
+active FLOAT objects whose callbacks were not executed in the bounded
+lava replay.
+
+With the M14/1 bottom hooks supplied from stock bind frames and both
+root types in one manager, the first three native passes draw 33,392,
+9,338 and 2,852 CRT values; the port draws 33,249, 9,063 and 2,814.
+The authored-only replay agrees on those passes, so the mixed stream
+must not be treated as matched merely because it now has the right
+root order. By scan 90 the native and port totals are 232,337 and
+234,110 draws, respectively, from startup state 12345. Both retain all
+16 looping actor-bottom roots. A separate controlled removal of one
+root of each model after scan 90 releases them on drain scan 47 and
+reuses them without new CRT draws or a reseed in both implementations.
+The offline native pose and rendering boundary is supplied; this does
+not yet isolate the emitter divergence or verify the animated hook
+pose during ordinary actor creation.
 
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`

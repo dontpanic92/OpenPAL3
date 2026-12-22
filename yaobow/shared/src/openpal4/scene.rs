@@ -2083,13 +2083,7 @@ fn start_actor_bottom_effect(
 
 impl Pal4Scene {
     pub(super) fn start_initial_field_effects(&self) {
-        for tag in [TAG_NPC, TAG_MONSTER] {
-            for actor in self.scene.find_entities_by_tag(tag) {
-                if actor.visible() {
-                    self.start_actor_bottom_effect(&actor);
-                }
-            }
-        }
+        // Retail activates authored EFFECTs while loading GOBs, before inserting field actors.
         for owner in self.scene.find_entities_by_tag(TAG_OBJECT) {
             let Some(component) = object_component(&owner) else {
                 continue;
@@ -2099,6 +2093,13 @@ impl Pal4Scene {
                 && let Some(effect) = object.effect.borrow_mut().as_mut()
             {
                 effect.set_scene_active(&self.scene, &owner, true, &self.effect_playback_seq);
+            }
+        }
+        for tag in [TAG_NPC, TAG_MONSTER] {
+            for actor in self.scene.find_entities_by_tag(tag) {
+                if actor.visible() {
+                    self.start_actor_bottom_effect(&actor);
+                }
             }
         }
     }
@@ -8568,6 +8569,131 @@ mod tests {
         assert_eq!(actor_bottom_tags.len(), 16);
         for tag in actor_bottom_tags {
             player.stop_tag(&tag);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_authored_effects_register_before_actor_bottom_effects() {
+        use super::super::object_blend::tests::Factory;
+        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let input = CoreInputEngine::new(&mut Platform::new());
+        for (block, authored_count, actor_names) in [
+            (
+                "1",
+                24,
+                &[
+                    "m14-01-01",
+                    "m14-01-02",
+                    "m14-01-03",
+                    "m14-01-04",
+                    "m14-01-06",
+                    "m14-01-07",
+                    "m14-03-01",
+                    "m14-03-02",
+                    "m14-03-03",
+                    "m14-03-04",
+                    "m14-03-05",
+                    "m14-04-01",
+                    "m14-04-02",
+                    "m14-04-03",
+                    "m14-04-05",
+                    "m14-06-01",
+                ][..],
+            ),
+            ("3", 22, &[][..]),
+        ] {
+            let loader = AssetLoader::new(
+                Rc::new(Factory::default()),
+                Rc::new(SoftwareAudioEngine::new_headless(44100)),
+                input.clone(),
+                packfs::init_virtual_fs(&root, None),
+            );
+            loader.crt_random().set_seed_override(Some(12345));
+            loader.crt_random().set_ticks_override(31);
+            let mut scene =
+                Pal4Scene::load(&loader, input.clone(), "M14", block, block, None).unwrap();
+            let gob = loader.load_gob("M14", block).unwrap();
+            let mut expected = Vec::new();
+            for (index, entry) in gob.entries.iter().enumerate() {
+                if gob.header.object_types[index] == GobObjectType::EFFECT
+                    && entry.active != 0
+                    && !(block == "3" && entry.name.to_string().unwrap().starts_with("wall"))
+                {
+                    expected.push(format!("gob:{index}"));
+                }
+            }
+            assert_eq!(expected.len(), authored_count, "M14/{block}");
+            expected.extend(
+                actor_names
+                    .iter()
+                    .map(|name| actor_bottom_effect_tag(&scene.get_monster(name).unwrap())),
+            );
+
+            let group = scene.field_effects.borrow();
+            let player = group.as_ref().unwrap().player.borrow();
+            let mut actual: Vec<_> = player.test_root_registrations().collect();
+            actual.sort_unstable_by_key(|&(order, _)| order);
+            assert!(actual.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|&(_, tag)| tag.unwrap())
+                    .collect::<Vec<_>>(),
+                expected.iter().map(String::as_str).collect::<Vec<_>>(),
+                "M14/{block} startup roots in shared poll order",
+            );
+
+            drop(player);
+            drop(group);
+            assert_eq!(*loader.crt_random().state(), 12345, "M14/{block} startup");
+            if block == "3" {
+                continue;
+            }
+            let session = Pal4Session::new();
+            let view = scene.scene.camera().transform().clone();
+            for _ in 0..90 {
+                *scene.scene.camera_mut().transform_mut() = view.clone();
+                scene.advance_field_effects(1. / 30., &session);
+            }
+            let group = scene.field_effects.borrow();
+            let player = group.as_ref().unwrap().player.borrow();
+            assert_eq!(
+                player
+                    .test_root_frames()
+                    .filter(|(tag, _)| tag.is_some_and(|tag| tag.starts_with("actor-bottom:")))
+                    .count(),
+                actor_names.len(),
+            );
+            drop(player);
+            drop(group);
+
+            let actors = [("m14-04-05", "462"), ("m14-06-01", "464")];
+            for (name, _) in actors {
+                scene.set_script_monster_visible(name, false, true);
+            }
+            for scan in 1..=47 {
+                *scene.scene.camera_mut().transform_mut() = view.clone();
+                scene.advance_field_effects(1. / 30., &session);
+                for (_, model) in actors {
+                    assert_eq!(
+                        loader.released_effect_roots.borrow().available(model),
+                        usize::from(scan == 47),
+                        "{model} drain scan {scan}",
+                    );
+                }
+            }
+            for (name, model) in actors {
+                let before = *loader.crt_random().state();
+                scene.set_script_monster_visible(name, true, true);
+                assert_eq!(loader.released_effect_roots.borrow().available(model), 0);
+                assert_eq!(*loader.crt_random().state(), before, "{model} cache hit");
+                let tag = actor_bottom_effect_tag(&scene.get_monster(name).unwrap());
+                assert!(scene.test_field_effect_frame(&tag).is_some());
+            }
         }
     }
 
