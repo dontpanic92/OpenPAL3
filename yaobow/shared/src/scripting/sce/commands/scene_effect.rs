@@ -45,6 +45,55 @@ impl SceCommand for SceCommandPaperSpirit {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct SceCommandSkyEffect {
+    pub args: [ScalarOperand; 7],
+    pub name: String,
+}
+
+impl SceCommand for SceCommandSkyEffect {
+    fn update(
+        &mut self,
+        scene_manager: ComRc<ISceneManager>,
+        _: &Ui,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
+        let persistent = state.global_state().persistent_state();
+        let scalar = |operand| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+            ScalarOperand::Variable(var) => state.context().get_local(var),
+        };
+        let [Some(phase), Some(interval), Some(fps), Some(scale), Some(v), Some(u), Some(face)] =
+            self.args.map(scalar)
+        else {
+            log::warn!("SCE 167: unresolved sky effect operands: {self:?}");
+            return true;
+        };
+        #[cfg(not(vita))]
+        if let Some(scene) = scene_manager.scn_scene() {
+            use crate::openpal3::scene::{ScnScene, SkyEffectSpec};
+            let float = |value| f32::from_bits(value as u32);
+            let effect = SkyEffectSpec {
+                phase: float(phase),
+                interval: float(interval),
+                fps: float(fps),
+                scale: float(scale),
+                v: float(v),
+                u: float(u),
+                face,
+            };
+            if let Err(error) = scene.inner::<ScnScene>().add_sky_effect(&self.name, effect) {
+                log::warn!("SCE 167: cannot start sky effect {}: {error:#}", self.name);
+            }
+        }
+        #[cfg(vita)]
+        log::warn!("SCE 167: sky effects are not supported on Vita");
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum SceCommandSceneEffect {
     Position(Vec3),
     Role(i32),

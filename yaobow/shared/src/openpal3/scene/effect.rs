@@ -168,7 +168,7 @@ pub fn build_effect(
     Some(root)
 }
 
-fn load_texture(vfs: &MiniFs, path: &Path) -> Option<image::RgbaImage> {
+pub(super) fn load_texture(vfs: &MiniFs, path: &Path) -> Option<image::RgbaImage> {
     let bytes = vfs.read_to_end(path).ok()?;
     let image = if path.extension().is_some_and(|ext| ext == "tga") {
         image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)

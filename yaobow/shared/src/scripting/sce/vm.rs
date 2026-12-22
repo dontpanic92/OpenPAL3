@@ -1566,6 +1566,27 @@ impl SceProcContext {
                     scalar(1),
                 )))
             }
+            167 if pal3a => {
+                let args = std::array::from_fn(|i| {
+                    if access_local_var & (0x80 >> i) != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                });
+                if access_local_var & 1 != 0 {
+                    let _ = data_read::i16(self);
+                    log::warn!("SCE 167: string variable operands are not supported");
+                    return Some(Box::new(SceCommandNop::new()));
+                }
+                let len = data_read::u16(self) as usize;
+                if len == 0 {
+                    log::warn!("SCE 167: missing sky effect name");
+                    return Some(Box::new(SceCommandNop::new()));
+                }
+                let name = self.read_string(len);
+                Some(Box::new(SceCommandSkyEffect { args, name }))
+            }
             169 | 170 if pal3a => Some(Box::new(SceCommandPal3aTask {
                 id: data_read::string(self),
                 finish: cmd == 170,
@@ -3791,6 +3812,35 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_167_decodes_all_q02_lightning_calls() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/q02.sce"));
+        let mut reference = Vec::new();
+        for (proc, offset) in [(6007, 138), (6018, 114), (6024, 16), (6025, 16), (6026, 16)] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            context.program_counter = offset;
+            for index in 0..20 {
+                let command = context.decode_next_cmd(true).unwrap();
+                let decoded = command.debug();
+                assert!(decoded.starts_with("SceCommandSkyEffect"));
+                assert!(!command.blocks_script());
+                if proc == 6007 {
+                    reference.push(decoded);
+                } else {
+                    assert_eq!(decoded, reference[index]);
+                }
+                assert_eq!(context.program_counter, offset + (index + 1) * 39);
+            }
+        }
+        assert_eq!(
+            reference[0],
+            "SceCommandSkyEffect { args: [Literal(1065353216), Literal(1086324736), Literal(1101004800), Literal(1077936128), Literal(-986775552), Literal(-991887360), Literal(1)], name: \"L1_8\" }"
+        );
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]

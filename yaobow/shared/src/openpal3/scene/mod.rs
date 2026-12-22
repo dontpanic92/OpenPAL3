@@ -23,6 +23,8 @@ mod script_path;
 mod script_route;
 mod script_switch;
 mod shadow;
+#[cfg(not(vita))]
+mod sky_effect;
 mod treasure_mouse;
 
 pub(crate) use adventure_camera::{AdventureCameraPose, CameraTweenTarget};
@@ -33,6 +35,8 @@ pub use cvd_entity::{
 };
 pub use effect::build_effect;
 pub use mechanism::MechanismState;
+#[cfg(not(vita))]
+pub(crate) use sky_effect::SkyEffectSpec;
 pub(crate) use msh_actor::create_animation_from_msh;
 #[cfg(test)]
 pub(crate) use role_controller::actor_animation_tests::{
