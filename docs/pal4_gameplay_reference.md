@@ -6302,6 +6302,178 @@ pre-entry RNG history. In particular, M14/3's six authored `H_187`
 walls are not in the lava root replay. Static obstacle contact and the
 separate wall host are unchanged.
 
+The movement variant runs the native walk and stock model bounds with
+shipped floor/wall triangles and the nearby EVF in the first 550 scans
+of that same positive-clock replay, then retains the last leader pose
+through the second barriers. Both dumps retain the same lava effect
+schedule and final CRT state as the positive-clock replay without the
+movement path. The native outer cache lookup (`0x0062c090`) and detached
+return (`0x0062c2e0`) run in the same EFT replay: a cache miss requests
+`H_187` via `0x0062e420`; a hit bypasses that request, removes the cached
+entry and re-registers the original particles with no constructor reseed.
+The native class lists, Show updates, detached poll and return to cache
+are exercised, but the file/resource call supplies a root built from
+decoded shipped properties, not the native archive/parser/clone path.
+Transform and root-preparation leaves, texture/PTank I/O, full actor
+input, and unrelated scene objects are still substituted or absent.
+
+A separate cold-resource replay runs the original stream wrapper
+(`0x005f6330`), read method (`0x005f63e0`) and recursive property reader
+(`0x005f6f80` / `0x005f6ff0`) on the shipped, extracted `H_187.eft`
+bytes in both dumps. With only allocation and the file-read leaf
+(`0x007d5520`) adapted, each reader consumes all 11,309 bytes in 1,450
+reads and constructs 21 nodes and 335 properties. Every name, type and
+materialized value matches the packed `Effect.cpk` member. Changing the
+major version to 2 rejects it after the 8-byte header. The cold name
+loader (`0x0062e420`) now drives the native file façade and handle pool
+through open, read and close. A fixture filesystem supplies the extracted
+member at its backend callbacks; the retail archive mount/decompression
+backend is not exercised. Native insertion (`0x0051ff20`) registers one
+named parsed template; a second request clones a distinct root without
+reopening, rereading or reinserting the template. The same parsed tree feeds
+native `OxnList` registration (`0x0063ef20`) and case-sensitive lookup
+(`0x0063eae0`). It registers four definitions, but native `ObjectList`
+property reads bind only `lz2`, `lz2.1`, and `lz`, in that order. `mx`
+is registered as a `ClumpObject` template but occupies no bound slot.
+The native object factory (`0x0063d950` → `0x0063d7d0` → `0x00611c70`)
+creates all three emitters using those parsed definitions, with caps
+50/20/20 and the authored burst and lifetime values. Both dumps agree.
+Clearing the definition registry removes its lookup entries. The
+same replay runs native root attachment (`0x006288a0`) and preparation
+(`0x00629430`). They create the three real Show tasks in slot order and
+bind each to its actual emitter. Play (`0x00629880`) arms them; the first
+10-ms task update makes all three visible before their object updates.
+Those object updates consume 1,414 CRT draws and end at `0xc8d0f32f`
+in both dumps. The native manager (`0x0062f430`) runs both the task and
+object phases on this same cold-created root. Smooth stop
+(`0x00639b60`) invalidates the handle and clears the task group. The
+detached root stays registered for 171 more 10-ms updates with no births
+or further CRT draws; the next poll unregisters its objects and hands the
+same root to the cache-return boundary. This fixture seeds the particle
+and task class registrations, substitutes renderer/texture/frame leaves,
+and observes the cache return rather than reinserting the root.
+
+The standalone named-start variant executes `0x0062fcf0` from cold
+acquisition through actual active handle insertion, detached retirement and
+native released-root reinsertion under `NAME`. A second named start takes
+the exact same root and three emitters out of that cache and issues a new
+active handle, with no second file open or reparse. This uses native warm
+preparation, not the earlier fixture that assembled task groups by hand.
+The same standalone lifecycle passes when the original object and task
+registrars (`0x0063cf80` and `0x0063f1a0`) populate their own native trees.
+Those trees also register `StripObject`, `ChangeColorTask`, `ScaleTask`,
+`RotateTask` and `RumpShahdowTask` for the M17 warning/trail assets.
+
+The grounded replay now uses the named-start variant in place of its
+hand-built roots. The arena and EFT run in separate emulated address spaces
+with scan-ordered pose, start, bind, drain and CRT handoffs. Each block and
+dump opens and parses `H_187` once; later released-root misses clone the
+named template, and hits preserve the root's emitter identities and do
+not reseed. Native bind records the expected owner; detached retirement
+removes the emitters in manager order and inserts the released root before
+the next acquire can reuse it. With 200 accepted grounded strides in each
+block, the substitution changes neither the sibling/contact schedule nor
+the seeded replay's CRT totals. M14/1 has 81 starts, 28 reuse hits and
+1,490,259 draws through scan 1,918; M14/3 has 44 starts, 16 reuse hits and
+760,154 draws through scan 1,898. Both dumps agree. The joined run uses
+fixture-populated class trees and still substitutes RenderWare transform,
+texture and filesystem backend leaves. The stationary walls and other
+scene-entry CRT consumers are not part of that baseline.
+
+The six stationary M14/3 walls (`wallA` through `wallF`) use EFFECT8,
+not the obstacle Move start. Their authored repeat count is `-1` and
+distance clipping is enabled. In both dumps, native activation
+(`0x0059bc00`) starts them via `0x00630170`, attaches the acquired root
+to the GOB Clump frame, and arms the Show group. In an isolated
+20-update control (10 ms per update), turning off all six through
+the same GOB virtual makes their handles non-live. The manager keeps
+aging the detached emitters, then unlinks the six roots and returns
+them to the released cache. Only the active updates draw CRT values:
+12,565 draws, ending at `0x33afc0ec`. This executes RenderWare
+parent/child link changes with supplied owner frames; matrix
+propagation, distance-cull inputs and rendering remain fixture leaves.
+
+An extended M14/3 arena replay adds those activations at their authored
+GOB positions in loader order and keeps the walls active alongside
+the moving roots in the same EFT manager. With the controlled
+positive-clock input, the walls do not change the 200 grounded strides,
+the first `lava07` overlap at scan 80, or the sibling task/barrier
+schedule through scan 1,898. The joined manager now observes 50
+starts, 16 released-root reuses, 16 retirements, and 1,093,146 CRT
+draws; final state is `0x6a7ef278`. The port's stock moving-root fixture
+matches first-update CRT and the authored parent/group cleanup, and
+its stock wall fixture exercises the six bounded effects in order
+alongside the general roots. Neither fixture compares the complete
+wall-inclusive CRT stream.
+
+The wider scene-entry inventory has 24 active EFFECT GOBs in M14/1
+and 28 in M14/3, covering nine distinct EFT names across both blocks.
+Both retail dumps parse each named template cold, reuse it for a second
+request without another read, and agree with the OpenPAL4 asset decoder
+on the `OxnList` definition count and ordered `ObjectList` label/class
+bindings. In particular, `H_065` has seven definitions but nine slots
+because `yzt` and `yzt4` are each referenced twice. The M14/1
+`HW_TM01.1` and M14/3 `H_102` each bind three Sound3D slots; `H_103`
+binds one. This probe does not instantiate those slots or recurse
+into child effects.
+
+Retail activates EFFECT GOBs during object loading before registry
+insertion. OpenPAL4 starts them after staged loading, after its actor
+bottom effects. The resulting order relative to obstacle interval
+sampling and particle constructor reseeding needs a joined entry trace,
+not a per-template comparison. Include the authored one-shot
+`effect017` (`H_059`) in M14/1 as well as that block's looping instances.
+The stock OpenPAL4 entry test starts all 24 general roots in M14/1 and
+22 in M14/3 without substituting effect assets. The six remaining
+M14/3 roots are bounded `H_187` walls. M14/3 also has 14 active FLOAT
+objects whose callbacks were not executed in the bounded lava replay.
+
+M14/1 and /3 also ship 13 and eight active `WB013` SOUND GOBs with
+zero delay endpoints. Their native load continuation (`0x005a5780`)
+reads the timing bounds without invoking the range sampler. The call
+at `0x005a53c1` is in the update virtual, after the camera-distance,
+restart-state and elapsed-time checks, not an unconditional preload
+draw. An offline M14/3 composition now inserts all eight authored
+emitters into the same active GOB registry as the moving lava and
+bridges the outgoing CRT state into the named `H_187` manager with
+all six walls. With a controlled camera-target sweep and a mixer
+adapter reporting a stopped voice seven scans after each accepted
+start, both dumps issue 144 ordered SOUND draws. The effect manager
+then consumes 1,093,403 CRT draws and ends at `0xfb7226fc`, rather
+than the sound-free 1,093,146 draws and `0x6a7ef278`. The 50 starts,
+16 cache reuses, 16 retirements, and scan-80 first `lava07` overlap
+are unchanged. The corresponding /1 sweep also consumes 144 SOUND
+draws in both dumps, interleaved with 1,489,732 effect draws, and ends
+at `0x61df7171`; it keeps 81 starts, 28 cache reuses, 34 retirements
+and the scan-287 `lava03` overlap. The forced stops are a retry stress
+control, not the behavior of an uninterrupted `WB013` loop. The authored
+count is `-1`, forwarded to the voice backend as zero. With the same
+target sweep but a mixer adapter keeping successful loop starts active,
+both dumps draw once per emitter: 13 times in /1 (scans 2, 42, ..., 482)
+and eight times in /3 (scans 2, 42, ..., 282). The effect manager ends
+at `0xdf7baf1b` after 1,493,291 effect draws in /1 and `0x8edc8719`
+after 1,095,780 in /3. Both retain their sound-free lifecycle totals
+and first-overlap scans. After normalizing fixture-specific root pointers,
+the silent, forced-stop, and uninterrupted-loop controls have identical
+pose, root start, bind, and detach event sequences in both dumps
+(16,429 events in /1 and 8,852 in /3). Native retirement remains 171
+scans after detach. The playback probe checks the native request and
+returned handle; the fixture supplies the clip path and voice backend
+rather than running the retail mixer. OpenPAL4's
+asset-backed headless mixer checks every SOUND draw scan with and without
+forced stops across both blocks, using an elevated camera target. The joined
+port replay uses the same pinned timer, separate cold loads, authored
+controller links and a headless mixer in both voice controls. Moving lava
+roots register with the scene's field EFT manager, so the object phase interleaves them
+with the six bounded walls in registration order instead of polling
+a separate VM manager first. Both controls match every scan that changes
+native moving-root start, detach, retirement, or cache reuse counts
+(129 scans in /1, 60 in /3). EFT draw totals and final CRT states also match.
+The leader is parked clear of lava in this port control; it does not
+replay the grounded retail leader path, unrelated scene-entry effects,
+or a natural camera. The lava admission gate is unchanged; the test
+admits the verified lava task shape only inside its fixture.
+
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
 rendering gates, busy/restart/cancellation, reset wiring and existing ring

@@ -8156,6 +8156,46 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_scene_entry_starts_authored_general_effect_roots() {
+        use super::super::object_blend::tests::Factory;
+        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let input = CoreInputEngine::new(&mut Platform::new());
+        for (block, expected_roots) in [("1", 24), ("3", 22)] {
+            let loader = AssetLoader::new(
+                Rc::new(Factory::default()),
+                Rc::new(SoftwareAudioEngine::new_headless(44100)),
+                input.clone(),
+                packfs::init_virtual_fs(&root, None),
+            );
+            loader.crt_random().set_seed_override(Some(12345));
+            let scene = Pal4Scene::load(&loader, input.clone(), "M14", block, block, None).unwrap();
+            let gob = loader.load_gob("M14", block).unwrap();
+            let group = scene.field_effects.borrow();
+            let player = group.as_ref().unwrap().player.borrow();
+            let mut count = 0;
+            for (index, entry) in gob.entries.iter().enumerate() {
+                if gob.header.object_types[index] != GobObjectType::EFFECT || entry.active == 0 {
+                    continue;
+                }
+                let name = entry.name.to_string().unwrap();
+                if block == "3" && name.starts_with("wall") {
+                    continue;
+                }
+                assert_eq!(
+                    player.tag_root_frames(&format!("gob:{index}")).len(),
+                    1,
+                    "M14/{block} {name}"
+                );
+                count += 1;
+            }
+            assert_eq!(count, expected_roots, "M14/{block}");
+        }
+    }
+
     fn assert_stock_mixed_field_frame(map: &str, block_id: &str, bounded: &str, expected: &[&str]) {
         use super::super::{
             object_blend::tests::eft_fixture_loader,
