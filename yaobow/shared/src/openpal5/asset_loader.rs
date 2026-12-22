@@ -95,6 +95,7 @@ enum ModelUsage {
     General,
     StoryActor,
     SocketEffect,
+    TitleEffect,
 }
 
 pub struct AssetLoader {
@@ -615,18 +616,24 @@ impl AssetLoader {
         model_id: u32,
         fog_exempt: bool,
     ) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_role_effect_model(model_id, fog_exempt, ModelUsage::SocketEffect)
+    }
+
+    pub fn load_unlit_title_effect_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_role_effect_model(model_id, false, ModelUsage::TitleEffect)
+    }
+
+    fn load_role_effect_model(
+        &self,
+        model_id: u32,
+        fog_exempt: bool,
+        usage: ModelUsage,
+    ) -> anyhow::Result<ComRc<IEntity>> {
         let (asset, path) = self.role_model_asset(model_id)?;
         let folder = asset.folder_folder.to_string();
         let resolver = Pal5RoleTextureResolver(&folder);
-        self.load_model_ex(
-            &path,
-            Some(asset),
-            fog_exempt,
-            ModelUsage::SocketEffect,
-            1.0,
-            &resolver,
-        )
-        .map(|(model, _)| model)
+        self.load_model_ex(&path, Some(asset), fog_exempt, usage, 1.0, &resolver)
+            .map(|(model, _)| model)
     }
 
     pub fn role_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
@@ -787,8 +794,9 @@ impl AssetLoader {
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
-                dynamic_lighting: !fog_exempt || usage == ModelUsage::SocketEffect,
-                normal_maps: !fog_exempt,
+                dynamic_lighting: usage != ModelUsage::TitleEffect
+                    && (!fog_exempt || usage == ModelUsage::SocketEffect),
+                normal_maps: !fog_exempt && usage != ModelUsage::TitleEffect,
                 pal5_clump_pipeline: use_clump_pipeline,
                 billboard_lighting: (!fog_exempt
                     && matches!(self.game, crate::GameType::PAL5 | crate::GameType::PAL5Q))

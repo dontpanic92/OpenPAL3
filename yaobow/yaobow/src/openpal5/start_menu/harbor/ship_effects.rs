@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::pal5::special_effect::{ModelEffectChild, ModelEffectKey, indexed_model_effect};
+use fileformats::pal5::special_effect::{ModelEffectChild, indexed_model_effect};
 use radiance::{
     comdef::{IEntity, IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
     components::{
@@ -187,7 +187,7 @@ impl Instance {
         entity.set_visible(false);
         entity.set_enabled(false);
         let mut meshes = Vec::new();
-        let keyed_color = keys(spec).any(|key| key.argb != u32::MAX);
+        let keyed_color = spec.keys().any(|key| key.argb != u32::MAX);
         if keyed_color || wake {
             collect_static_meshes(&entity, &mut meshes);
         }
@@ -272,7 +272,7 @@ impl Instance {
             self.entity.set_visible(true);
             self.spawn = Some(spawn);
         }
-        let (from, to, t) = key_segment(spec, age);
+        let (from, to, t) = spec.key_segment(age);
         let [z, x, y] = lerp(from.rotation, to.rotation, t).map(f32::to_radians);
         let [sx, sy, sz] = if spec.hold_scale {
             spec.start.scale
@@ -305,11 +305,7 @@ impl Instance {
             .set_matrix(*pose.matrix());
 
         if !self.colored_meshes.is_empty() {
-            let rgba = |key: &ModelEffectKey| {
-                let [a, r, g, b] = key.argb.to_be_bytes();
-                [r, g, b, a].map(f32::from)
-            };
-            let color = lerp(rgba(from), rgba(to), t).map(|value| value as u8);
+            let color = spec.color_at(age);
             if self.color != Some(color) {
                 for mesh in &self.colored_meshes {
                     if !mesh
@@ -338,27 +334,6 @@ fn collect_static_meshes(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<IStatic
     for child in entity.children() {
         collect_static_meshes(&child, meshes);
     }
-}
-
-fn keys(spec: &ModelEffectChild) -> impl Iterator<Item = &ModelEffectKey> {
-    std::iter::once(&spec.start)
-        .chain(&spec.intermediate)
-        .chain(std::iter::once(&spec.end))
-}
-
-fn key_segment(spec: &ModelEffectChild, age: f32) -> (&ModelEffectKey, &ModelEffectKey, f32) {
-    let mut from = &spec.start;
-    for to in keys(spec).skip(1) {
-        if age < to.time {
-            return (
-                from,
-                to,
-                ((age - from.time) / (to.time - from.time)).clamp(0., 1.),
-            );
-        }
-        from = to;
-    }
-    (from, from, 0.)
 }
 
 fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {

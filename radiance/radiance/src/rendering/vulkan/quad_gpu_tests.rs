@@ -1490,9 +1490,9 @@ fn check_pal4_effect(
                 } else {
                     -1.
                 };
-                let keyed = lit && alpha_ref < 0. && cull == TwoSided;
+                let keyed = alpha_ref < 0. && cull == TwoSided;
                 let modulated = lit && alpha_ref >= 0.;
-                let authored_alpha = if keyed {
+                let authored_alpha = if lit && keyed {
                     201
                 } else if modulated {
                     vertex_alpha
@@ -1573,11 +1573,13 @@ fn check_pal4_effect(
                 let entity = CoreEntity::create("PAL4 effect GPU".into(), true);
                 let mut component = RenderingComponent::new();
                 for object in &objects {
-                    if keyed {
+                    if lit && keyed {
                         assert!(object.set_color_override(Some([128, 255, 64, 2])));
                         assert!(object.pal5_prelit_opacity_culled());
                         assert!(object.set_color_override(Some([128, 255, 64, 3])));
                         assert!(!object.pal5_prelit_opacity_culled());
+                    }
+                    if keyed {
                         assert!(object.set_color_override(Some([128, 255, 64, 128])));
                     }
                     component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
@@ -1636,6 +1638,12 @@ fn check_pal4_effect(
                             } else {
                                 (red, blue, 1.)
                             }
+                        } else if keyed {
+                            (
+                                251. / 255. * 128. / 255.,
+                                128. / 255. * 64. / 255.,
+                                vertex_alpha as f32 / 255. * 128. / 255.,
+                            )
                         } else {
                             (251. / 255., 128. / 255., vertex_alpha as f32 / 255.)
                         };

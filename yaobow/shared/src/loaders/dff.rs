@@ -1847,7 +1847,11 @@ pub(crate) fn create_geometry_internal(
                     .filter(|_| {
                         prelit.is_some()
                             && !(pal5_skin && has_normals)
-                            && (!lit_prelight || material.matfx_type == Some(5))
+                            && (!lit_prelight
+                                || material.matfx_type == Some(5)
+                                || (pal5_material_rules
+                                    && !dynamic_lighting
+                                    && skin_info.is_some()))
                     })
                     .map(|texture| {
                         use radiance::rendering::{ShaderProgram, TextureStore};

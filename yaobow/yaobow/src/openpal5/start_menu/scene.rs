@@ -8,9 +8,10 @@ use fileformats::pal5::special_effect::{ModelEffectChild, TitleLensCue, indexed_
 use mini_fs::MiniFs;
 use radiance::comdef::{
     IArmatureComponent, IArmatureComponentExt, IComponent, IEntity, IEntityExt, IScene,
-    ISkyboxComponent, IStaticMeshComponent,
+    ISkinnedMeshComponent, ISkyboxComponent, IStaticMeshComponent,
 };
-use radiance::components::mesh::skinned_mesh::AnimKeyFrame;
+use radiance::components::mesh::StaticMeshComponent;
+use radiance::components::mesh::skinned_mesh::{AnimKeyFrame, SkinnedMeshComponent};
 use radiance::components::skybox::SkyboxComponent;
 use radiance::math::{Mat44, Quaternion, Vec3};
 use radiance::rendering::{ComponentFactory, RenderingEngine};
@@ -105,24 +106,78 @@ impl ModelEffectTiming {
 }
 
 struct TimedBackdropModel {
+    phases: [bool; 2],
+    spec: ModelEffectChild,
     timing: ModelEffectTiming,
     entity: ComRc<IEntity>,
     active_start: Option<f32>,
+    colored_meshes: Vec<BackdropColorMesh>,
+    color: Option<[u8; 4]>,
 }
 
 impl TimedBackdropModel {
-    fn update(&mut self, age: f32, restarted: bool) {
-        let start = self.timing.active_start(age);
-        if !restarted && start == self.active_start {
-            return;
+    fn update(&mut self, main: bool, age: f32, restarted: bool) {
+        let start = self.phases[usize::from(main)]
+            .then(|| self.timing.active_start(age))
+            .flatten();
+        if restarted || start != self.active_start {
+            self.entity.set_enabled(start.is_some());
+            self.entity.set_visible(start.is_some());
+            if let Some(start) = start {
+                restart_model_animation(&self.entity);
+                self.entity.update(age - start);
+            }
+            self.active_start = start;
         }
-        self.entity.set_enabled(start.is_some());
-        self.entity.set_visible(start.is_some());
-        if let Some(start) = start {
-            restart_model_animation(&self.entity);
-            self.entity.update(age - start);
+        if let Some(start) = start
+            && !self.colored_meshes.is_empty()
+        {
+            let color = self.spec.color_at(age - start);
+            if self.color != Some(color) {
+                for mesh in &self.colored_meshes {
+                    if !mesh.set_color(color) {
+                        log::warn!("PAL5 title: cannot tint model {}", self.spec.model_id);
+                    }
+                }
+                self.color = Some(color);
+            }
         }
-        self.active_start = start;
+    }
+}
+
+enum BackdropColorMesh {
+    Static(ComRc<IStaticMeshComponent>),
+    Skinned(ComRc<ISkinnedMeshComponent>),
+}
+
+impl BackdropColorMesh {
+    fn collect(entity: &ComRc<IEntity>, meshes: &mut Vec<Self>) {
+        if let Some(mesh) = entity
+            .get_component(IStaticMeshComponent::uuid())
+            .and_then(|component| component.query_interface::<IStaticMeshComponent>())
+        {
+            meshes.push(Self::Static(mesh));
+        }
+        if let Some(mesh) = entity
+            .get_component(ISkinnedMeshComponent::uuid())
+            .and_then(|component| component.query_interface::<ISkinnedMeshComponent>())
+        {
+            meshes.push(Self::Skinned(mesh));
+        }
+        for child in entity.children() {
+            Self::collect(&child, meshes);
+        }
+    }
+
+    fn set_color(&self, color: [u8; 4]) -> bool {
+        match self {
+            Self::Static(mesh) => mesh
+                .inner::<StaticMeshComponent>()
+                .set_color_override(Some(color)),
+            Self::Skinned(mesh) => mesh
+                .inner::<SkinnedMeshComponent>()
+                .set_color_override(Some(color)),
+        }
     }
 }
 
@@ -163,40 +218,59 @@ impl TitleScene {
         let table = vfs.read_to_end("/Config/SETable.tb")?;
         let opening = title_composite(&table, TITLE_OPENING)?;
         let main = title_composite(&table, TITLE_MAIN)?;
-        let &[backdrop_id] = opening.model_effects.as_slice() else {
-            anyhow::bail!("PAL5 title opening must reference one model effect");
-        };
-        anyhow::ensure!(
-            main.model_effects.contains(&backdrop_id),
-            "PAL5 main title does not reference backdrop {backdrop_id}"
-        );
-        let backdrop = indexed_model_effect(&table, backdrop_id)
-            .with_context(|| format!("invalid PAL5 title backdrop {backdrop_id}"))?;
         let loader = AssetLoader::new(component_factory, vfs, GameType::PAL5);
         let scene = CoreScene::create();
         let mut model_effects = vec![];
-        for child in &backdrop {
-            let role = u32::from(child.model_id);
-            let timing = ModelEffectTiming::from_child(child)?;
-            match load_backdrop_child(&loader, child, timing.is_timed()) {
-                Ok(entity) if !timing.is_timed() => scene.add_entity(entity),
-                Ok(entity) => {
-                    entity.set_visible(false);
-                    entity.set_enabled(false);
-                    scene.add_entity(entity.clone());
-                    model_effects.push(TimedBackdropModel {
-                        timing,
-                        entity,
-                        active_start: None,
-                    });
+        let mut landscape_phases = [false; 2];
+        let mut seen = std::collections::HashSet::new();
+        for &id in opening.model_effects.iter().chain(&main.model_effects) {
+            if !seen.insert(id) {
+                continue;
+            }
+            let phases = [
+                opening.model_effects.contains(&id),
+                main.model_effects.contains(&id),
+            ];
+            let children = indexed_model_effect(&table, id)
+                .with_context(|| format!("invalid PAL5 title backdrop {id}"))?;
+            for child in children {
+                let role = u32::from(child.model_id);
+                let timing = ModelEffectTiming::from_child(&child)?;
+                match load_backdrop_child(&loader, &child, timing.is_timed()) {
+                    Ok((entity, colored_meshes)) => {
+                        if role == 7001 {
+                            for (has_landscape, in_phase) in landscape_phases.iter_mut().zip(phases)
+                            {
+                                *has_landscape |= in_phase;
+                            }
+                        }
+                        if !timing.is_timed() && phases == [true; 2] && colored_meshes.is_empty() {
+                            scene.add_entity(entity);
+                            continue;
+                        }
+                        entity.set_visible(false);
+                        entity.set_enabled(false);
+                        scene.add_entity(entity.clone());
+                        model_effects.push(TimedBackdropModel {
+                            phases,
+                            spec: child,
+                            timing,
+                            entity,
+                            active_start: None,
+                            colored_meshes,
+                            color: None,
+                        });
+                    }
+                    Err(error) if role == 7001 || phases != [true; 2] => {
+                        return Err(error.context(format!("PAL5 title backdrop {id}, role {role}")));
+                    }
+                    Err(error) => log::warn!("PAL5 title backdrop {id}, role {role}: {error:#}"),
                 }
-                Err(error) if role == 7001 => return Err(error.context("PAL5 title landscape")),
-                Err(error) => log::warn!("PAL5 title backdrop role {role} unavailable: {error:#}"),
             }
         }
         anyhow::ensure!(
-            backdrop.iter().any(|child| child.model_id == 7001),
-            "PAL5 title backdrop {backdrop_id} is missing the landscape"
+            landscape_phases == [true; 2],
+            "PAL5 title backdrop is missing the landscape in a phase"
         );
         let map_name = loader.map_name(9999).unwrap_or("jiemian");
         let environment = loader.load_map_env(map_name);
@@ -458,7 +532,7 @@ impl TitleScene {
             DEFAULT_VERTICAL_HALF_TAN * lens_multiplier(&self.lens_cues[usize::from(main)], age),
         );
         for model in &mut self.model_effects {
-            model.update(age, restarted);
+            model.update(main, age, restarted);
         }
     }
 
@@ -636,10 +710,15 @@ fn load_backdrop_child(
     loader: &AssetLoader,
     child: &ModelEffectChild,
     timed: bool,
-) -> anyhow::Result<ComRc<IEntity>> {
+) -> anyhow::Result<(ComRc<IEntity>, Vec<BackdropColorMesh>)> {
     let role = u32::from(child.model_id);
     let (definition, model_path) = loader.role_model_asset(role)?;
-    let entity = loader.load_model(&model_path)?;
+    let keyed_color = child.keys().any(|key| key.argb != u32::MAX);
+    let entity = if keyed_color {
+        loader.load_unlit_title_effect_model(role)?
+    } else {
+        loader.load_model(&model_path)?
+    };
     let [x, y, z] = child.offset;
     let [dx, dy, dz] = child.start.translation;
     let [sx, sy, sz] = child.start.scale;
@@ -664,7 +743,18 @@ fn load_backdrop_child(
             .or((role == 8000).then_some("load/jiemianyun.anm"));
         play_model_animation(loader, &entity, &model_path, animation_path);
     }
-    Ok(entity)
+    let mut colored_meshes = vec![];
+    if keyed_color {
+        BackdropColorMesh::collect(&entity, &mut colored_meshes);
+        anyhow::ensure!(
+            !colored_meshes.is_empty()
+                && colored_meshes
+                    .iter()
+                    .all(|mesh| mesh.set_color(child.color_at(0.))),
+            "no tintable meshes on role {role}"
+        );
+    }
+    Ok((entity, colored_meshes))
 }
 
 fn model_root(entity: &ComRc<IEntity>) -> anyhow::Result<ComRc<IEntity>> {
@@ -1190,13 +1280,8 @@ mod tests {
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
             .expect("hidden title rendering engine");
         super::super::verify_installed_menu_uploads(&vfs, engine.rendering_component_factory());
-        let mut title = TitleScene::load(
-            Rc::new(vfs),
-            engine.rendering_component_factory(),
-            GameType::PAL5,
-            &root,
-        )
-        .unwrap();
+        let mut title =
+            TitleScene::load_pal5(Rc::new(vfs), engine.rendering_component_factory()).unwrap();
         let fog = title.scene.lighting().fog.expect("native title fog");
         let sky = model_root(title.skybox.as_ref().expect("map-authored title sky")).unwrap();
         assert_eq!(sky.transform().borrow().position().y, -1600.);
@@ -1275,8 +1360,9 @@ mod tests {
         assert_eq!(gloss_materials, 41);
         assert_eq!(prelit_gloss_materials, 6);
         assert_eq!(normal_materials, 90);
-        assert_eq!(title.model_effects.len(), 4);
-        for model in &title.model_effects {
+        let is_crane = |model: &&TimedBackdropModel| model.spec.model_id == 7003;
+        assert_eq!(title.model_effects.iter().filter(is_crane).count(), 4);
+        for model in title.model_effects.iter().filter(is_crane) {
             for tag in [
                 "[@1]cankao01",
                 "[@2]cankao02",
@@ -1296,6 +1382,7 @@ mod tests {
         let early = title
             .model_effects
             .iter()
+            .filter(is_crane)
             .min_by(|a, b| a.timing.delay.total_cmp(&b.timing.delay))
             .unwrap();
         let carrier = early.entity.clone();
@@ -1396,6 +1483,7 @@ mod tests {
             for model in title
                 .model_effects
                 .iter()
+                .filter(is_crane)
                 .filter(|model| model.entity.visible())
             {
                 let locator =
@@ -1435,6 +1523,48 @@ mod tests {
             }
         }
         assert!(saw_expiry && saw_repeat);
+
+        let wave = |title: &TitleScene, timed| {
+            title
+                .model_effects
+                .iter()
+                .position(|model| model.spec.model_id == 10356 && model.timing.is_timed() == timed)
+                .expect("authored main-phase wave layer")
+        };
+        let steady = wave(&title, false);
+        let pulsing = wave(&title, true);
+        let timing = title.model_effects[pulsing].timing;
+        title.update_effects(false, 0.);
+        assert!(!title.model_effects[steady].entity.visible());
+        assert!(!title.model_effects[pulsing].entity.visible());
+        title.update_effects(true, 0.);
+        assert!(title.model_effects[steady].entity.visible());
+        assert_eq!(
+            title.model_effects[steady].color,
+            Some([255, 255, 255, 155])
+        );
+        assert!(!title.model_effects[pulsing].entity.visible());
+        title.update_effects(
+            true,
+            timing.delay + timing.duration / 2. - INITIAL_EFFECT_STEP,
+        );
+        let crest = &title.model_effects[pulsing];
+        assert!(crest.entity.visible());
+        let [r, g, b, alpha] = crest.color.unwrap();
+        assert_eq!([r, g, b], [255; 3]);
+        assert!(alpha.abs_diff(155) <= 1);
+        assert!(crest.colored_meshes.iter().any(|mesh| match mesh {
+            BackdropColorMesh::Skinned(mesh) => {
+                mesh.inner::<SkinnedMeshComponent>().color_override() == crest.color
+            }
+            BackdropColorMesh::Static(_) => false,
+        }));
+        title.update_effects(true, timing.repeat - timing.duration / 2. + 0.01);
+        assert_eq!(
+            title.model_effects[pulsing].active_start,
+            Some(timing.delay + timing.repeat)
+        );
+        assert!(title.model_effects[pulsing].color.unwrap()[3] < 2);
     }
 
     #[test]

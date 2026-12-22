@@ -18,6 +18,8 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;
+    vec4 uv_xform;
+    vec4 ambient;
 } material;
 
 layout(location = 0) in vec2 fragUv;
@@ -28,6 +30,9 @@ layout(location = 0) out vec4 outColor;
 void main() {
     // Keep straight RGBA through filtering; the pipeline applies SRC_ALPHA.
     outColor = texture(texSampler, fragUv) * diffuse;
+    if (material.ambient.z > 0.5) {
+        outColor *= material.tint;
+    }
     if (outColor.a < material.misc.x) {
         discard;
     }

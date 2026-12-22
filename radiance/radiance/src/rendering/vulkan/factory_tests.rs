@@ -48,7 +48,9 @@ fn model_colors_require_verified_blend_semantics_without_changing_actor_alpha() 
                 VulkanMaterial::supports_color_override(&material.key(), material.params()),
                 matches!(
                     program,
-                    ShaderProgram::TexturedNoLight | ShaderProgram::TexturedLightmap
+                    ShaderProgram::TexturedNoLight
+                        | ShaderProgram::TexturedLightmap
+                        | ShaderProgram::Pal4Effect
                 ) && !matches!(blend, BlendMode::Multiply)
             );
         }

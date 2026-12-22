@@ -57,6 +57,7 @@ impl VulkanMaterial {
             ShaderProgram::TexturedNoLight
                 | ShaderProgram::TexturedLightmap
                 | ShaderProgram::Pal5PrelitLit
+                | ShaderProgram::Pal4Effect
         ) && matches!(
             key.blend,
             BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend | BlendMode::Additive
@@ -118,6 +119,10 @@ impl VulkanMaterial {
             return;
         }
         params.tint = color.map(|channel| channel as f32 / 255.);
+        if self.key.program == ShaderProgram::Pal4Effect {
+            // Legacy prelit draws ignore material tint unless an instance overrides it.
+            params.ambient[2] = 1.;
+        }
         if let Some(byte) = fade {
             let gain = f32::from(byte) / 255.;
             params.tint[..3].fill(gain);

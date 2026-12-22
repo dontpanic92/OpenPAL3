@@ -137,6 +137,36 @@ pub struct ModelEffectChild {
     pub end: ModelEffectKey,
 }
 
+impl ModelEffectChild {
+    pub fn keys(&self) -> impl Iterator<Item = &ModelEffectKey> {
+        std::iter::once(&self.start)
+            .chain(&self.intermediate)
+            .chain(std::iter::once(&self.end))
+    }
+
+    pub fn key_segment(&self, age: f32) -> (&ModelEffectKey, &ModelEffectKey, f32) {
+        let mut from = &self.start;
+        for to in self.keys().skip(1) {
+            if age < to.time {
+                let t = ((age - from.time) / (to.time - from.time)).clamp(0., 1.);
+                return (from, to, t);
+            }
+            from = to;
+        }
+        (from, from, 0.)
+    }
+
+    pub fn color_at(&self, age: f32) -> [u8; 4] {
+        let (from, to, t) = self.key_segment(age);
+        let rgba = |key: &ModelEffectKey| {
+            let [a, r, g, b] = key.argb.to_be_bytes();
+            [r, g, b, a].map(f32::from)
+        };
+        let (from, to) = (rgba(from), rgba(to));
+        std::array::from_fn(|i| (from[i] + (to[i] - from[i]) * t) as u8)
+    }
+}
+
 #[derive(Debug)]
 pub struct ModelEffectKey {
     pub time: f32,
