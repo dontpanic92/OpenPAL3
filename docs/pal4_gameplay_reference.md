@@ -6509,12 +6509,46 @@ queries, patrol timing, or render-time culling.
 
 Plot state `100200` takes a separate route: WorldMap loads the same
 block without its ordinary pose suffix. `M14_1_init` calls `func2001`,
-which stops pursuit, locks the player, and calls `giMonsterSetHide` on
-`m14-01-01` before preparing `MC001` and running shots `001` and `002`.
-The explicit `giArenaReady` comes after the second shot is requested.
-This branch was identified from the shipped CSB, not replayed through
-the full native camera and field loop. The ordinary-entry control does
-not establish plot-entry parity or justify widening the lava gate.
+which stops pursuit at `0x0026`, terminates the arena timer, locks the
+player, and calls `giMonsterSetHide("m14-01-01", false)` at `0x009e`.
+It disables camera collision and autoseek and explicitly places the
+party before either shot. The port executes this prefix from the stock
+CSBs and places the leader at `(-694.17767, -198.445, 1994.7102)`,
+facing 300 degrees, rather than at the ordinary entrance.
+
+The native stop callback (`0x005d2f60` → `0x00433040`) sets each
+monster's pursuit-inhibition flag (`+0x704`). This flag prevents
+ordinary awareness from starting pursuit independently of the player
+lock. The subsequent hide clears that flag only on `m14-01-01`,
+through the behavior unbind (`0x005d4853` → `0x004313a0` →
+`0x00433050`), and invalidates its bottom handle on removal. In both
+native dumps the nearby `m14-01-02` control keeps its inhibition and
+its root. The detached `462` root retires on drain scan 47; a separate
+explicit re-show control rebinds the monster, clears inhibition, and
+reuses the exact cached root with no CRT draw. OpenPAL4 now clears
+pursuit inhibition when script hide unbinds behavior or scripted show
+rebinds it, without changing ordinary visibility-only removal or
+bottom-effect ownership. The stock plot-entry regression checks the
+selective clear and the same 47-scan drain.
+
+The script prepares `MC001` at `0x0312`, runs `001` synchronously at
+`0x0382`, runs `002` asynchronously at `0x04c6`, and calls explicit
+`giArenaReady` at `0x0502`, before waiting on `002`. In both native
+dumps `001` publishes its authored instant pose on camera scan 1 and
+the queue clears on scan 3; its authored two-second duration does not
+hold script execution. `002` starts from that pose, advances on scan
+2, and reaches the clamped endpoint on scan 152 at 30 Hz; the queue
+clears on scan 153. The headless port starts both shots before ready,
+makes the arena ready while `002` is moving, and matches their
+authored targets (eye positions agree to within 0.02 world units at
+both endpoints). A separate native gate control fed the scan-4 target
+of `002` to the explicit-ready call: both dumps published ready and
+the next GOB pass read that interpolated target, not the `001` pose.
+Native probes supply decoded CAM data and substitute render endpoints,
+and replay the two monster lifecycles separately from the camera
+scheduler. They do not prove a full native plot-frame draw,
+terrain/camera collision, or mixed EFT dispatch through the entire
+cutscene. The lava eligibility gate remains unchanged.
 
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`

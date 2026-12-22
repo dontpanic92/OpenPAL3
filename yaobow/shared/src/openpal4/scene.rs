@@ -2930,6 +2930,17 @@ impl Pal4Scene {
             actor.set_enabled(true);
             self.start_actor_bottom_effect(&actor);
         }
+        // The script hide syscall unbinds behavior, and both show syscalls
+        // rebind it. A visibility-only removal leaves the pursuit state alone.
+        if (visible || !reinsert)
+            && let Some(monster) = self
+                .field_monsters
+                .iter_mut()
+                .find(|m| m.name.eq_ignore_ascii_case(name))
+        {
+            monster.ai_state = FieldMonsterAiState::Idle;
+            monster.pursuit_suppressed = false;
+        }
         if visible {
             Self::start_monster_idle(&actor, false);
         }
@@ -4048,6 +4059,18 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_m14_authored_entry_publishes_actor_camera_target() {
+        run_stock_m14_entry(false);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_first_visit_unbinds_hidden_monster_and_drains_bottom() {
+        run_stock_m14_entry(true);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn run_stock_m14_entry(first_visit: bool) {
         use super::super::{
             director::OpenPAL4Director, game_menu::Pal4NativeFactory, object_blend::tests::Factory,
         };
@@ -4110,14 +4133,130 @@ mod tests {
             Rc::new(|path| panic!("unexpected title transition to {path}")),
         ));
         let vm = native.vm_handle();
-        vm.borrow_mut()
-            .set_function_by_name2(loader.load_script_module("M14").unwrap(), "func1004");
+        if first_visit {
+            vm.borrow().g.borrow_mut().restore_globals(&[100200]);
+            vm.borrow_mut()
+                .set_function_by_name2(loader.load_script_module("worldMap").unwrap(), "M14");
+        } else {
+            vm.borrow_mut()
+                .set_function_by_name2(loader.load_script_module("M14").unwrap(), "func1004");
+        }
         manager.set_director(director);
         let _unset = UnsetDirector(manager.clone());
         let tick = || {
             ui.update(1. / 30., |_| manager.update(1. / 30.));
             input.borrow().end_frame();
         };
+        if first_visit {
+            use crate::scripting::angelscript::{TraceEvent, TraceEventKind, TraceSink};
+            #[derive(Default)]
+            struct Trace(RefCell<Vec<String>>);
+            impl TraceSink for Trace {
+                fn record(&self, event: TraceEvent) {
+                    if let TraceEventKind::CallSys {
+                        fn_name,
+                        sysfn_name,
+                        ..
+                    } = event.kind
+                        && fn_name == "func2001"
+                    {
+                        self.0.borrow_mut().push(sysfn_name);
+                    }
+                }
+            }
+            let trace = Rc::new(Trace::default());
+            vm.borrow_mut().set_trace_sink(Some(trace.clone()));
+            let mut detach_scan = None;
+            let mut shot_starts = Vec::new();
+            let mut ready = false;
+            for scan in 1..=240 {
+                tick();
+                let vm = vm.borrow();
+                let ctx = &vm.vm_context;
+                let scene = ctx.scene.borrow();
+                let Some(monster) = scene.field_monsters.iter().find(|m| m.name == "m14-01-01")
+                else {
+                    continue;
+                };
+                let other = scene
+                    .field_monsters
+                    .iter()
+                    .find(|m| m.name == "m14-01-02")
+                    .unwrap();
+                let has_root = |entity| {
+                    scene
+                        .test_field_effect_frame(&actor_bottom_effect_tag(entity))
+                        .is_some()
+                };
+                let calls = trace.0.take();
+                for call in &calls {
+                    match call.as_str() {
+                        "giMonsterStopPursuit" => {
+                            assert!(monster.pursuit_suppressed && other.pursuit_suppressed);
+                            assert!(has_root(&monster.entity));
+                        }
+                        "giMonsterSetHide" => {
+                            assert!(detach_scan.replace(scan).is_none());
+                            assert!(ctx.is_player_locked());
+                            assert_eq!(monster.ai_state, FieldMonsterAiState::Idle);
+                            assert!(!monster.pursuit_suppressed && other.pursuit_suppressed);
+                            assert!(!monster.entity.visible() && other.entity.visible());
+                            assert!(!has_root(&monster.entity) && has_root(&other.entity));
+                        }
+                        "giCameraRunSingle" => {
+                            assert!(scene.ambient_sound_waiting_for_arena_ready);
+                            assert!(ctx.camera_running());
+                            let target = session.borrow().state().camera_target().unwrap();
+                            assert_eq!(
+                                [target.x, target.y, target.z],
+                                [-769.2047, -124., 1908.4164]
+                            );
+                            shot_starts.push(scan);
+                        }
+                        "giArenaReady" => {
+                            assert_eq!(shot_starts.len(), 2);
+                            assert!(!scene.ambient_sound_waiting_for_arena_ready);
+                            assert!(ctx.camera_running() && ctx.is_player_locked());
+                            ready = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(first_drain_scan) = detach_scan {
+                    assert_eq!(
+                        loader.released_effect_roots.borrow().available("462"),
+                        usize::from(scan - first_drain_scan + 1 >= 47),
+                        "scan {scan}",
+                    );
+                }
+                if calls.iter().any(|name| name == "giTalk") {
+                    assert!(ready && !ctx.camera_running());
+                    let target = session.borrow().state().camera_target().unwrap();
+                    assert_eq!(
+                        [target.x, target.y, target.z],
+                        [-736.8605, -220., 1780.5924]
+                    );
+                    drop(scene);
+                    let mut scene = ctx.scene.borrow_mut();
+                    scene.stop_monster_pursuit();
+                    let before = *random.state();
+                    scene.set_script_monster_visible("m14-01-01", true, false);
+                    let monster = scene
+                        .field_monsters
+                        .iter()
+                        .find(|m| m.name == "m14-01-01")
+                        .unwrap();
+                    assert!(monster.entity.visible() && !monster.pursuit_suppressed);
+                    assert!(scene
+                        .test_field_effect_frame(&actor_bottom_effect_tag(&monster.entity))
+                        .is_some());
+                    assert_eq!(*random.state(), before);
+                    assert_eq!(loader.released_effect_roots.borrow().available("462"), 0);
+                    return;
+                }
+            }
+            panic!("first M14 cutscene did not reach its first dialog");
+        }
         let playing_wb013 = || {
             let vm = vm.borrow();
             let scene = vm.vm_context.scene.borrow();
