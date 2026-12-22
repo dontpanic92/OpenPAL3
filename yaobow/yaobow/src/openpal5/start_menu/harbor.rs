@@ -1,12 +1,11 @@
 use std::{cell::RefCell, rc::Rc};
 
-use anyhow::{Context, Result};
-use crosscom::ComRc;
+use anyhow::{Context, Result, ensure};
 use mini_fs::MiniFs;
-use radiance::{comdef::IScene, radiance::CoreRadianceEngine};
+use radiance::radiance::CoreRadianceEngine;
 use shared::{
     GameType,
-    openpal5::{asset_loader::AssetLoader, ground::GroundCollision, script::ScriptIndex},
+    openpal5::{asset_loader::AssetLoader, scene::Pal5Scene, script::ScriptIndex},
 };
 
 use super::super::{commands::create_lua_vm, context::Pal5ScriptContext, lua51::Lua51Vm, profile};
@@ -23,11 +22,13 @@ impl HarborScript {
     pub(super) fn load(
         engine: &CoreRadianceEngine,
         vfs: Rc<MiniFs>,
-        scene: ComRc<IScene>,
-        ground: Option<Rc<GroundCollision>>,
+        map: &mut Option<Pal5Scene>,
         asset_path: &str,
     ) -> Result<Self> {
-        let ground = ground.context("missing title map ground collision")?;
+        ensure!(
+            map.as_ref().and_then(Pal5Scene::ground_collision).is_some(),
+            "missing title map ground collision"
+        );
         let factory = engine.rendering_component_factory();
         let loader = AssetLoader::new(factory.clone(), vfs.clone(), GameType::PAL5Q);
         let entry = loader
@@ -35,7 +36,7 @@ impl HarborScript {
             .context("missing title map script")?;
         let index = Rc::new(ScriptIndex::load(&vfs)?);
         let cycle = profile::game_cycle(GameType::PAL5Q, asset_path);
-        let mut context = Pal5ScriptContext::new(
+        let context = Rc::new(RefCell::new(Pal5ScriptContext::new(
             GameType::PAL5Q,
             cycle,
             loader,
@@ -46,19 +47,21 @@ impl HarborScript {
             engine.audio_engine(),
             engine.input_engine(),
             engine.ui_manager(),
-        );
-        context.use_title_scene(scene, MAP, ground);
-        context.queue_script(entry);
-        let context = Rc::new(RefCell::new(context));
+        )));
         let mut vm = create_lua_vm(context.clone())?;
         vm.start_function("__pal5_loop")?;
-        let sleep = vm.execute()?;
-        context.borrow_mut().set_sleep(sleep);
-        Ok(Self {
+        {
+            let mut context = context.borrow_mut();
+            context.use_title_scene(map.take().context("missing title map")?, MAP);
+            context.queue_script(entry);
+        }
+        let mut harbor = Self {
             context,
             vm,
             failed: false,
-        })
+        };
+        harbor.run_script();
+        Ok(harbor)
     }
 
     pub(super) fn update(&mut self, dt: f32, music: Option<u32>) {
@@ -71,14 +74,22 @@ impl HarborScript {
             !context.is_sleeping() && (context.is_script_active() || context.has_pending_script())
         };
         if runnable {
-            match self.vm.execute() {
-                Ok(sleep) => self.context.borrow_mut().set_sleep(sleep),
-                Err(error) => {
-                    self.failed = true;
-                    log::warn!("PAL5Q title script stopped: {error:#}");
-                }
+            self.run_script();
+        }
+    }
+
+    fn run_script(&mut self) {
+        match self.vm.execute() {
+            Ok(sleep) => self.context.borrow_mut().set_sleep(sleep),
+            Err(error) => {
+                self.failed = true;
+                log::warn!("PAL5Q title script stopped: {error:#}");
             }
         }
+    }
+
+    pub(super) fn update_view(&self, dt: f32) {
+        self.context.borrow_mut().update_title_view(dt);
     }
 
     pub(super) fn stop_sounds(&mut self) {

@@ -28,7 +28,7 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use imgui::TextureId;
 use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec as AudioCodec};
-use radiance::comdef::{IEntity, IEntityExt, IScene, ISceneManager};
+use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
@@ -38,7 +38,6 @@ use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
 
 use shared::openpal5::asset_loader::AssetLoader;
-use shared::openpal5::ground::GroundCollision;
 use shared::openpal5::scene::Pal5Scene;
 use shared::openpal5::script::ScriptIndex;
 
@@ -84,7 +83,6 @@ enum DeferredScriptCommand {
 }
 
 struct TitleScript {
-    ground: Rc<GroundCollision>,
     commands: VecDeque<DeferredScriptCommand>,
 }
 
@@ -447,22 +445,20 @@ impl Pal5ScriptContext {
         true
     }
 
-    pub(super) fn use_title_scene(
-        &mut self,
-        scene: ComRc<IScene>,
-        map_id: i32,
-        ground: Rc<GroundCollision>,
-    ) {
-        let mut map = Pal5Scene::new_empty();
-        map.scene = scene;
-        self.scene = Some(map);
+    pub(super) fn use_title_scene(&mut self, scene: Pal5Scene, map_id: i32) {
+        self.scene = Some(scene);
         self.current_map_id = Some(map_id);
         self.play_time_seconds = None;
         self.script_active = false;
         self.title_script = Some(TitleScript {
-            ground,
             commands: VecDeque::new(),
         });
+    }
+
+    pub(super) fn update_title_view(&mut self, dt: f32) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.update_camera_view(dt, &mut *self.rendering_engine.borrow_mut());
+        }
     }
 
     pub(super) fn update_title_script(&mut self, dt: f32, music: Option<u32>) {

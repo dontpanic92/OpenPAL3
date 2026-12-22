@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use crosscom::ComRc;
 use fileformats::{pal5::mapinfo::DEFAULT_VIS_LEN_SCALE, role_bin::AssetItem};
 use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
@@ -17,7 +15,7 @@ pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
-    pub ground_collision: Option<Rc<GroundCollision>>,
+    ground_collision: Option<GroundCollision>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
     sun: Option<Pal5Sun>,
@@ -31,19 +29,6 @@ impl Pal5Scene {
         let mut lighting = self.scene.lighting().clone();
         lighting.grass_color = Some(rgb.map(|channel| channel as f32 / 255.0));
         self.scene.set_lighting(lighting);
-    }
-
-    pub fn new_empty() -> Self {
-        Self {
-            scene: CoreScene::create(),
-            ground_collision: None,
-            terrain_patches: Vec::new(),
-            grass_fades: Vec::new(),
-            sun: None,
-            lens_flare: None,
-            weather: None,
-            sprite_emitters: Vec::new(),
-        }
     }
 
     pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
@@ -282,7 +267,7 @@ impl Pal5Scene {
         let (blocks, complete_terrain) = asset_loader.load_map_blocks(scene_name);
         let ground_collision = if complete_terrain {
             match GroundCollision::load(asset_loader, scene_name, &blocks) {
-                Ok(ground) => Some(Rc::new(ground)),
+                Ok(ground) => Some(ground),
                 Err(error) => {
                     log::warn!("Pal5Scene '{scene_name}': {error:#}");
                     None
@@ -522,6 +507,20 @@ impl Pal5Scene {
         for emitter in &mut self.sprite_emitters {
             emitter.update(dt, right, up);
         }
+    }
+
+    pub fn update_camera_view(
+        &mut self,
+        dt: f32,
+        engine: &mut dyn radiance::rendering::RenderingEngine,
+    ) {
+        let eye = self.scene.camera().transform().position();
+        self.update_grass(dt, eye);
+        self.update_camera_effects(dt, engine);
+    }
+
+    pub fn ground_collision(&self) -> Option<&GroundCollision> {
+        self.ground_collision.as_ref()
     }
 
     pub fn npc_placement_height(&self, x: f32, z: f32) -> f32 {

@@ -544,11 +544,12 @@ impl Pal5ScriptContext {
             .unwrap_or((npc_id, Vec3::new(1.0, 1.0, 1.0)));
         let (x, z) = (x as f32, z as f32);
         let entity = self.scene.as_ref().and_then(|scene| {
-            let y = match (&self.title_script, &placement) {
-                (_, NpcPlacement::Explicit(y)) => *y,
-                (Some(title), _) => title.ground.npc_placement_height(x, z),
-                (None, NpcPlacement::Ground) => scene.npc_placement_height(x, z),
-                (None, NpcPlacement::Heightfield) => scene.height_at(x, z).unwrap_or(0.0),
+            let y = match &placement {
+                NpcPlacement::Explicit(y) => *y,
+                NpcPlacement::Heightfield if self.title_script.is_none() => {
+                    scene.height_at(x, z).unwrap_or(0.0)
+                }
+                _ => scene.npc_placement_height(x, z),
             };
             self.spawn_model(model_id, Vec3::new(x, y, z))
         });
@@ -661,16 +662,20 @@ impl Pal5ScriptContext {
             };
             let npc = self.npcs.get_mut(&handle).unwrap();
             if let Some((x, z, facing)) = point {
-                let y = if let Some(title) = &self.title_script {
+                let y = if title {
+                    let Some(ground) = self.scene.as_ref().and_then(|scene| scene.ground_collision())
+                    else {
+                        log::warn!("PAL5: NPC {handle} patrol stopped: no ground collision");
+                        npc.patrol = None;
+                        continue;
+                    };
                     let current_y = npc.entity.transform().borrow().position().y;
                     if facing.is_none() {
-                        title
-                            .ground
+                        ground
                             .height_at(x, z, current_y + 10_000.)
                             .unwrap_or(current_y)
                     } else {
-                        let Some(y) = title
-                            .ground
+                        let Some(y) = ground
                             .height_at(x, z, current_y + 20.)
                             .filter(|&y| current_y - y < 50.)
                         else {

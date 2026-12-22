@@ -24,7 +24,6 @@ use shared::GameType;
 use shared::loaders::anm::{load_anm, load_anm_action};
 use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
-use shared::openpal5::ground::GroundCollision;
 use shared::openpal5::scene::{DEFAULT_NEAR_CLIP, DEFAULT_VERTICAL_HALF_TAN, Pal5Scene};
 
 use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
@@ -44,7 +43,7 @@ pub struct TitleScene {
     lens_cues: [Vec<TitleLensCue>; 2],
     effect_clock: Option<(bool, f32)>,
     elapsed: f32,
-    prequel: Option<Pal5Scene>,
+    pub(super) prequel_map: Option<Pal5Scene>,
 }
 
 struct TitleCamera {
@@ -197,10 +196,6 @@ fn restart_model_animation(entity: &ComRc<IEntity>) {
 }
 
 impl TitleScene {
-    pub(super) fn harbor_ground(&self) -> Option<Rc<GroundCollision>> {
-        self.prequel.as_ref()?.ground_collision.clone()
-    }
-
     pub fn load(
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
@@ -369,7 +364,7 @@ impl TitleScene {
             lens_cues: [opening.lens_cues, main.lens_cues],
             effect_clock: None,
             elapsed: 0.0,
-            prequel: None,
+            prequel_map: None,
         })
     }
 
@@ -420,9 +415,13 @@ impl TitleScene {
             lens_cues: [opening.lens_cues, camera_effect.lens_cues],
             effect_clock: None,
             elapsed: 0.0,
-            prequel: Some(map),
+            prequel_map: Some(map),
         };
-        title.update(0.0);
+        title.update_camera(0.0);
+        let eye = title.scene.camera().transform().position();
+        if let Some(map) = &mut title.prequel_map {
+            map.update_grass(0.0, eye);
+        }
         let camera = title.scene.camera();
         log::info!(
             "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, general fog off",
@@ -435,19 +434,12 @@ impl TitleScene {
         Ok(title)
     }
 
-    pub fn update(&mut self, delta_sec: f32) {
+    pub fn update_camera(&mut self, delta_sec: f32) {
         self.elapsed += delta_sec;
-        if self.prequel.is_none() {
-            self.advance_sky(delta_sec);
-        }
         let Some(camera) = &self.camera else {
             return;
         };
         let transform = camera.matrix(self.elapsed);
-        if let Some(prequel) = &mut self.prequel {
-            let eye = Vec3::new(transform[0][3], transform[1][3], transform[2][3]);
-            prequel.update_grass(delta_sec, eye);
-        }
         self.scene
             .camera_mut()
             .transform_mut()
@@ -468,9 +460,9 @@ impl TitleScene {
         }
     }
 
-    pub fn update_camera_effects(&mut self, delta_sec: f32, engine: &mut dyn RenderingEngine) {
-        if let Some(prequel) = &mut self.prequel {
-            prequel.update_camera_effects(delta_sec, engine);
+    pub fn update_fallback_view(&mut self, delta_sec: f32, engine: &mut dyn RenderingEngine) {
+        if let Some(map) = &mut self.prequel_map {
+            map.update_camera_view(delta_sec, engine);
         }
     }
 

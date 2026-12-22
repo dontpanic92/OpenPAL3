@@ -262,16 +262,15 @@ impl Pal5StartMenuDirector {
                 engine.scene_manager().clone(),
             )
         };
-        let title_scene = TitleScene::load(vfs.clone(), component_factory.clone(), game);
+        let mut title_scene = TitleScene::load(vfs.clone(), component_factory.clone(), game);
         let harbor_script = title_scene
-            .as_ref()
+            .as_mut()
             .filter(|_| game == GameType::PAL5Q)
             .and_then(|title| {
                 match HarborScript::load(
                     &app.engine().borrow(),
                     vfs.clone(),
-                    title.scene.clone(),
-                    title.harbor_ground(),
+                    &mut title.prequel_map,
                     asset_path,
                 ) {
                     Ok(script) => Some(script),
@@ -1579,10 +1578,17 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                     self.scene_manager.push_scene(title_scene.scene.clone());
                     self.scene_pushed.set(true);
                 }
-                title_scene.update(delta_sec);
+                if self.game == GameType::PAL5 {
+                    title_scene.advance_sky(delta_sec);
+                }
+                title_scene.update_camera(delta_sec);
                 if self.game == GameType::PAL5Q {
-                    let renderer = self.app.engine().borrow().rendering_engine();
-                    title_scene.update_camera_effects(delta_sec, &mut *renderer.borrow_mut());
+                    if let Some(script) = self.harbor_script.borrow().as_ref() {
+                        script.update_view(delta_sec);
+                    } else {
+                        let renderer = self.app.engine().borrow().rendering_engine();
+                        title_scene.update_fallback_view(delta_sec, &mut *renderer.borrow_mut());
+                    }
                 }
             }
         }
