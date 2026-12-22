@@ -6403,6 +6403,22 @@ from the supplied-matrix replay. Actor-resource construction and
 geometry/render registration are still adapted, so it does not
 establish that a fully loaded retail scene draws a stale attachment.
 
+A separate offline probe runs the stock monster factory (`0x0043d690`),
+model-resource loader (`0x00664f70`), and animation setup (`0x00668430`)
+against both retail dumps. The native loader builds the clump from the
+unmodified DFF, resolves the authored `hook_ef_bottom`, and reads the
+animation table and streams from disk through the fixture's file adapter.
+The native geometry callback (`0x005fe430` -> `0x005feda0`) registers all
+31 atomics for `462` and all seven for `464` in a natively constructed
+renderer registry. No bind matrices, actor vtables, or geometry records
+are supplied. RenderWare plugin initialization runs natively from reset
+registry state with host allocation and headless device operations adapted.
+The model loader calls `0x00693610` on the clump frame at `0x006652f4`
+during construction; the probe does not inject a later frame invalidation.
+This does not yet connect the stock resources to scene monster insertion
+(`0x0051b800`) or render the attached EFT, so the render-side cache result
+above remains provisional.
+
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
 clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
