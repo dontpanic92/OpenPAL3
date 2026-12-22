@@ -1,9 +1,12 @@
+use std::rc::Rc;
+
 use crosscom::ComRc;
 use fileformats::{pal5::mapinfo::DEFAULT_VIS_LEN_SCALE, role_bin::AssetItem};
 use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
 use super::grass::GrassPatchFade;
+use super::ground::GroundCollision;
 use super::lens_flare::LensFlare;
 use super::particles::{ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5Sun, Pal5WeatherSystem, WeatherKind};
@@ -14,6 +17,7 @@ pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
+    pub ground_collision: Option<Rc<GroundCollision>>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
     sun: Option<Pal5Sun>,
@@ -32,6 +36,7 @@ impl Pal5Scene {
     pub fn new_empty() -> Self {
         Self {
             scene: CoreScene::create(),
+            ground_collision: None,
             terrain_patches: Vec::new(),
             grass_fades: Vec::new(),
             sun: None,
@@ -42,21 +47,22 @@ impl Pal5Scene {
     }
 
     pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
-        Self::load_with_prop_setup(asset_loader, scene_name, |_, _| Ok(()))
+        Self::load_impl(asset_loader, scene_name, false, &mut |_, _| Ok(()))
     }
 
-    /// Initialize each authored prop before adding it to the scene.
-    pub fn load_with_prop_setup(
+    /// Load authored collision alongside the map and initialize each placed prop.
+    pub fn load_with_ground_and_prop_setup(
         asset_loader: &AssetLoader,
         scene_name: &str,
         mut setup_prop: impl FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
     ) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, &mut setup_prop)
+        Self::load_impl(asset_loader, scene_name, true, &mut setup_prop)
     }
 
     fn load_impl(
         asset_loader: &AssetLoader,
         scene_name: &str,
+        load_ground: bool,
         setup_prop: &mut dyn FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
     ) -> anyhow::Result<Self> {
         let _upload_batch =
@@ -275,6 +281,17 @@ impl Pal5Scene {
         // decode/build failure is non-fatal — the scene's objects still
         // load.
         let blocks = asset_loader.load_map_blocks(scene_name);
+        let ground_collision = if load_ground {
+            match GroundCollision::load(asset_loader, scene_name, &blocks) {
+                Ok(ground) => Some(Rc::new(ground)),
+                Err(error) => {
+                    log::warn!("Pal5Scene '{scene_name}': {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let patch_count: usize = blocks.iter().map(|b| b.mp.patches.len()).sum();
         if !blocks.is_empty() {
             if let Some(terrain) =
@@ -426,6 +443,7 @@ impl Pal5Scene {
         let mut this = Self {
             scene,
             terrain_patches,
+            ground_collision,
             grass_fades,
             sun: sun_model,
             lens_flare,

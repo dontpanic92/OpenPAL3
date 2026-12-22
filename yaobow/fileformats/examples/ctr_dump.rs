@@ -74,9 +74,9 @@ fn main() {
             }
         }
         println!(
-            "leaf#{i} tex0={} tex1={} g={:?} verts={} tris={} density_cells={} vbbox min={:?} max={:?}",
-            l.tex0,
-            l.tex1,
+            "leaf#{i} patch_x={} patch_z={} g={:?} verts={} tris={} density_cells={} vbbox min={:?} max={:?}",
+            l.patch_x,
+            l.patch_z,
             l.g,
             l.vertices.len(),
             l.triangles.len(),
@@ -102,9 +102,9 @@ fn main() {
         .take(6)
     {
         println!(
-            "leaf#{i} tex0={} tex1={} g={:?} cols={} rows={} density={:?}",
-            l.tex0,
-            l.tex1,
+            "leaf#{i} patch_x={} patch_z={} g={:?} cols={} rows={} density={:?}",
+            l.patch_x,
+            l.patch_z,
             l.g,
             l.cols(),
             l.rows(),
@@ -243,9 +243,9 @@ fn main() {
     if let Some(l) = ctr.leaves.get(li) {
         println!("\n=== deep dump leaf#{li} ===");
         println!(
-            "tex0={} tex1={} g={:?} verts={} tris={} density_cells={}",
-            l.tex0,
-            l.tex1,
+            "patch_x={} patch_z={} g={:?} verts={} tris={} density_cells={}",
+            l.patch_x,
+            l.patch_z,
             l.g,
             l.vertices.len(),
             l.triangles.len(),

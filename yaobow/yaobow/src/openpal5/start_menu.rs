@@ -271,6 +271,7 @@ impl Pal5StartMenuDirector {
                     &app.engine().borrow(),
                     vfs.clone(),
                     title.scene.clone(),
+                    title.harbor_ground(),
                     asset_path,
                 ) {
                     Ok(script) => Some(script),

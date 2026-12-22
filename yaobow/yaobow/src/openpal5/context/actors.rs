@@ -611,11 +611,8 @@ impl Pal5ScriptContext {
         z: f32,
     ) -> Option<ComRc<IEntity>> {
         let scene = self.scene.as_ref()?;
-        let y = y.or_else(|| self.npc_surface_height(x, z));
-        let Some(y) = y else {
-            log::warn!("PAL5: no title NPC surface at {x}, {z}");
-            return None;
-        };
+        let title = self.title_script.as_ref()?;
+        let y = y.unwrap_or_else(|| title.ground.height_at(x, z, 10_000.).unwrap_or(0.));
         let loaded = if ship {
             self.asset_loader.load_role_model(model_id as u32)
         } else {
@@ -682,18 +679,6 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn npc_surface_height(&self, x: f32, z: f32) -> Option<f32> {
-        if let Some(title) = &self.title_script {
-            let origin = Vec3::new(x, 200., z);
-            return title
-                .dock
-                .as_ref()?
-                .cast_aaray(&origin, radiance::utils::ray_casting::AARayDirection::NY)
-                .map(|distance| origin.y - distance);
-        }
-        self.scene.as_ref()?.height_at(x, z)
-    }
-
     fn update_patrols(&mut self, dt: f32) {
         let mut steps = Vec::new();
         let title = self.title_script.is_some();
@@ -714,13 +699,35 @@ impl Pal5ScriptContext {
                 PatrolStep::Arrive(x, z, dwell) => (Some((x, z, None)), dwell.then_some(IDLE)),
                 PatrolStep::Move(x, z, dx, dz) => (Some((x, z, Some((dx, dz)))), Some(WALK)),
             };
-            let height = point.and_then(|(x, z, _)| self.npc_surface_height(x, z));
             let npc = self.npcs.get_mut(&handle).unwrap();
             if let Some((x, z, facing)) = point {
-                let Some(y) = height else {
-                    log::warn!("PAL5: NPC {handle} patrol stopped: no surface at {x}, {z}");
-                    npc.patrol = None;
-                    continue;
+                let y = if let Some(title) = &self.title_script {
+                    let current_y = npc.entity.transform().borrow().position().y;
+                    if facing.is_none() {
+                        title
+                            .ground
+                            .height_at(x, z, current_y + 10_000.)
+                            .unwrap_or(current_y)
+                    } else {
+                        let Some(y) = title
+                            .ground
+                            .height_at(x, z, current_y + 20.)
+                            .filter(|&y| current_y - y < 50.)
+                        else {
+                            // Retail's separate movement resolver can retry off-axis.
+                            // Do not publish an unsupported step or discard the patrol.
+                            continue;
+                        };
+                        y
+                    }
+                } else {
+                    let Some(y) = self.scene.as_ref().and_then(|scene| scene.height_at(x, z))
+                    else {
+                        log::warn!("PAL5: NPC {handle} patrol stopped: no surface at {x}, {z}");
+                        npc.patrol = None;
+                        continue;
+                    };
+                    y
                 };
                 npc.entity
                     .transform()

@@ -38,6 +38,7 @@ use radiance::utils::interp_value::InterpValue;
 use radiance::video::VideoStreamState;
 
 use shared::openpal5::asset_loader::AssetLoader;
+use shared::openpal5::ground::GroundCollision;
 use shared::openpal5::scene::Pal5Scene;
 use shared::openpal5::script::ScriptIndex;
 
@@ -83,7 +84,7 @@ enum DeferredScriptCommand {
 }
 
 struct TitleScript {
-    dock: Option<radiance::utils::ray_casting::RayCaster>,
+    ground: Rc<GroundCollision>,
     commands: VecDeque<DeferredScriptCommand>,
 }
 
@@ -450,7 +451,7 @@ impl Pal5ScriptContext {
         &mut self,
         scene: ComRc<IScene>,
         map_id: i32,
-        dock: Option<radiance::utils::ray_casting::RayCaster>,
+        ground: Rc<GroundCollision>,
     ) {
         let mut map = Pal5Scene::new_empty();
         map.scene = scene;
@@ -459,7 +460,7 @@ impl Pal5ScriptContext {
         self.play_time_seconds = None;
         self.script_active = false;
         self.title_script = Some(TitleScript {
-            dock,
+            ground,
             commands: VecDeque::new(),
         });
     }

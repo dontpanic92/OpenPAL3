@@ -3,22 +3,15 @@ use std::{cell::RefCell, rc::Rc};
 use anyhow::{Context, Result};
 use crosscom::ComRc;
 use mini_fs::MiniFs;
-use radiance::{
-    comdef::{IEntityExt, IScene, ISceneExt},
-    components::collision::bake_entity_collider,
-    math::Transform,
-    radiance::CoreRadianceEngine,
-    utils::ray_casting::RayCaster,
-};
+use radiance::{comdef::IScene, radiance::CoreRadianceEngine};
 use shared::{
     GameType,
-    openpal5::{asset_loader::AssetLoader, script::ScriptIndex},
+    openpal5::{asset_loader::AssetLoader, ground::GroundCollision, script::ScriptIndex},
 };
 
 use super::super::{commands::create_lua_vm, context::Pal5ScriptContext, lua51::Lua51Vm, profile};
 
 const MAP: i32 = 9999;
-const DOCK_MODEL: &str = "/Model/BuildingP5W/jianzhu/jz_mingzhou_matou.dff";
 
 pub(super) struct HarborScript {
     context: Rc<RefCell<Pal5ScriptContext>>,
@@ -31,8 +24,10 @@ impl HarborScript {
         engine: &CoreRadianceEngine,
         vfs: Rc<MiniFs>,
         scene: ComRc<IScene>,
+        ground: Option<Rc<GroundCollision>>,
         asset_path: &str,
     ) -> Result<Self> {
+        let ground = ground.context("missing title map ground collision")?;
         let factory = engine.rendering_component_factory();
         let loader = AssetLoader::new(factory.clone(), vfs.clone(), GameType::PAL5Q);
         let entry = loader
@@ -40,14 +35,6 @@ impl HarborScript {
             .context("missing title map script")?;
         let index = Rc::new(ScriptIndex::load(&vfs)?);
         let cycle = profile::game_cycle(GameType::PAL5Q, asset_path);
-        let dock = scene
-            .entities()
-            .into_iter()
-            .find(|entity| entity.name().eq_ignore_ascii_case(DOCK_MODEL))
-            .context("missing title dock model")?;
-        dock.update_world_transform(&Transform::new());
-        let mut collider = RayCaster::new();
-        bake_entity_collider(&mut collider, &dock);
         let mut context = Pal5ScriptContext::new(
             GameType::PAL5Q,
             cycle,
@@ -60,7 +47,7 @@ impl HarborScript {
             engine.input_engine(),
             engine.ui_manager(),
         );
-        context.use_title_scene(scene, MAP, Some(collider));
+        context.use_title_scene(scene, MAP, ground);
         context.queue_script(entry);
         let context = Rc::new(RefCell::new(context));
         let mut vm = create_lua_vm(context.clone())?;

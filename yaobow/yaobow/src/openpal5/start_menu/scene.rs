@@ -23,6 +23,7 @@ use shared::GameType;
 use shared::loaders::anm::load_anm;
 use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
+use shared::openpal5::ground::GroundCollision;
 use shared::openpal5::scene::{DEFAULT_NEAR_CLIP, DEFAULT_VERTICAL_HALF_TAN, Pal5Scene};
 
 use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
@@ -194,6 +195,10 @@ fn restart_model_animation(entity: &ComRc<IEntity>) {
 }
 
 impl TitleScene {
+    pub(super) fn harbor_ground(&self) -> Option<Rc<GroundCollision>> {
+        self.prequel.as_ref()?.map.ground_collision.clone()
+    }
+
     pub fn load(
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
@@ -443,7 +448,7 @@ impl TitleScene {
                 camera_effect.camera_clip,
             )?,
         )?;
-        let map = Pal5Scene::load_with_prop_setup(&loader, map_name, |role, prop| {
+        let map = Pal5Scene::load_with_ground_and_prop_setup(&loader, map_name, |role, prop| {
             if loader.animation_path(role.id as i32, 0).is_some()
                 && role
                     .attachments

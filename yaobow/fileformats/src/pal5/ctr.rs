@@ -22,24 +22,24 @@
 //! level child `c` splits the square as `x_bit = c & 1`, `z_bit = (c >> 1) & 1`
 //! (validated against the in-file collision vertices to <64u of the tile
 //! centre). A depth-5 tree therefore tiles the block into `32×32` tiles of
-//! `160` units, and each leaf's `8×8` density grid resolves to a `256×256`
-//! grass-density map at the `20`-unit terrain-cell resolution.
+//! `160` units, and each leaf covers up to `8×8` cells at the `20`-unit
+//! terrain-cell resolution.
 //!
 //! * Every node first consumes an **8-byte header** (two height-bound floats).
 //! * **Internal** node: recurse into 4 children.
 //! * **Leaf** node: nine `i32` fields
-//!   `[tex0, tex1, color_len, g0, g1, g2, g3, vertex_count, index_count]`,
+//!   `[patch_x, patch_z, grid_tri_count, g0, g1, g2, g3, vertex_count, triangle_count]`,
 //!   then three variable sections in order:
-//!   1. `color_len / 2` bytes — the **per-cell density grid**, one byte per
-//!      cell, row-major (`row` outer, `col` inner). `color_len == 2*cols*rows`.
-//!   2. `vertex_count` × 12-byte `(x, y, z)` custom vertices (collision
-//!      "curtains"); usually `0`.
-//!   3. `(index_count - color_len)` × 12-byte extra triangle records
-//!      `(u16 i0, u16 i1, u16 i2, u32 color)` indexing those vertices.
+//!   1. `grid_tri_count / 2` bytes — per-cell collision metadata, one byte
+//!      per cell, row-major (`row` outer, `col` inner).
+//!   2. `vertex_count` × 12-byte world-space `(x, y, z)` custom vertices.
+//!   3. `(triangle_count - grid_tri_count)` × 12-byte extra triangle
+//!      records: three `u16` indices, two padding bytes, and a `u32` flags word.
 //!
-//! Grid triangle vertex indices are `(S+1)*row + col` (`S = 16`), referencing
-//! the shared grass-vertex grid — i.e. the terrain surface at grass-grid
-//! resolution; the renderer reconstructs them from the terrain heightfield.
+//! Grid triangles reference the owning `.mp` patch's 17×17 vertex grid.
+//! The importer emits two faces per cell with flags `(cell_byte << 12) | 1`.
+//! Custom faces normally index the leaf's own vertices; the importer moves
+//! their serialized metadata byte from bits 16–23 to bits 12–19.
 //!
 //! The remainder of the inflated buffer is MSVC `0xcd` fill (a raw memory
 //! dump). The depth is auto-detected as the value whose structural parse
@@ -74,33 +74,24 @@ pub enum CtrError {
     BadTree,
 }
 
-/// One grass triangle: three indices into the owning leaf's `vertices`, plus
-/// a packed color/flag word as authored. Only present on the minority of
-/// leaves that carry custom (non-grid) slope geometry in-file.
+/// One custom collision triangle and its unconverted serialized flags word.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct GrassTri {
     pub indices: [u16; 3],
     pub color: u32,
 }
 
-/// One leaf of the grass quadtree: a grass **texture layer** over a
-/// rectangular range of the block's coarse grass grid (16×16 cells, one cell
-/// per 320-unit terrain patch). See module docs.
+/// One collision quadtree leaf. Field names retain the historical grass naming.
 #[derive(Debug, Clone, Serialize)]
 pub struct GrassLeaf {
-    /// Grass texture-set indices into the terrain texture table
-    /// ([`fileformats::pal5::alp::terrain_texture_name`], the `cao###`
-    /// ground-grass textures); `-1` when unused.
-    pub tex0: i32,
-    pub tex1: i32,
-    /// Inclusive cell sub-range `[col_min, row_min, col_max, row_max]`
-    /// (`g0,g1,g2,g3`) in the block's grass grid. Its extent gives the leaf's
-    /// density-grid dimensions (`cols`×`rows`); the **placement** comes from the
-    /// quadtree tile ([`GrassLeaf::tile_x`]/`tile_z`), not these offsets.
+    /// Terrain patch coordinates within the block; negative when unused.
+    pub patch_x: i32,
+    pub patch_z: i32,
+    /// Inclusive cell sub-range `[col_min, row_min, col_max, row_max]` within
+    /// the owning terrain patch. The quadtree tile identifies that patch.
     pub g: [i32; 4],
-    /// Per-cell density, row-major: outer `row`, inner `col`, of size
-    /// `cols*rows`. Values are small coverage levels (observed 1/2/5/7, never
-    /// 0). An empty vec means the leaf carries no grid layer.
+    /// Per-cell collision metadata, row-major, of size `cols*rows`.
+    /// An empty vec means the leaf carries no grid layer.
     pub density: Vec<u8>,
     /// This leaf's tile position in the block's complete quadtree, recovered
     /// from the recursion path: `tile_x`/`tile_z` in `0..tiles_per_edge`, where
@@ -262,8 +253,8 @@ impl<'a> TreeParser<'a> {
 
     fn leaf(&mut self, tile_x: u32, tile_z: u32, tiles_per_edge: u32) {
         let Some(o) = self.need(36) else { return };
-        let tex0 = read_i32(self.body, o);
-        let tex1 = read_i32(self.body, o + 4);
+        let patch_x = read_i32(self.body, o);
+        let patch_z = read_i32(self.body, o + 4);
         let color_len = read_i32(self.body, o + 8);
         // o+12..o+28: the cell sub-range [g0, g1, g2, g3] (col_min, row_min,
         // col_max, row_max) in the block's grass grid.
@@ -347,8 +338,8 @@ impl<'a> TreeParser<'a> {
         // grid but no in-file vertices.
         if !density.is_empty() || !vertices.is_empty() {
             self.leaves.push(GrassLeaf {
-                tex0,
-                tex1,
+                patch_x,
+                patch_z,
                 g,
                 density,
                 tile_x,
@@ -388,8 +379,8 @@ mod tests {
     /// optional custom vertices/extra-triangles.
     fn push_leaf(
         body: &mut Vec<u8>,
-        tex0: i32,
-        tex1: i32,
+        patch_x: i32,
+        patch_z: i32,
         g: [i32; 4],
         density: &[u8],
         verts: &[[f32; 3]],
@@ -400,8 +391,8 @@ mod tests {
         let color_len = (density.len() * 2) as i32;
         let index_count = color_len + tris.len() as i32;
         for v in [
-            tex0,
-            tex1,
+            patch_x,
+            patch_z,
             color_len,
             g[0],
             g[1],
@@ -472,7 +463,7 @@ mod tests {
         assert_eq!(ctr.leaves.len(), 2);
 
         let grid = &ctr.leaves[0];
-        assert_eq!((grid.tex0, grid.tex1), (10, 7));
+        assert_eq!((grid.patch_x, grid.patch_z), (10, 7));
         assert_eq!(grid.g, [0, 0, 1, 0]);
         assert_eq!(grid.density, vec![3, 5]);
         assert_eq!((grid.cols(), grid.rows()), (2, 1));

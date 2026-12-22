@@ -43,7 +43,7 @@ use super::asset_loader::{AssetLoader, MapBlock};
 
 const PATCHES_PER_BLOCK: usize = 16; // patches per block edge
 /// World size of one terrain block edge (`16 patches × 320`).
-const BLOCK_WORLD_SIZE: f32 = PATCH_WORLD_SIZE * PATCHES_PER_BLOCK as f32;
+pub(super) const BLOCK_WORLD_SIZE: f32 = PATCH_WORLD_SIZE * PATCHES_PER_BLOCK as f32;
 /// Weight-atlas edge in texels (`16 patches × 64`).
 const ATLAS_EDGE: usize = PATCHES_PER_BLOCK * WEIGHT_EDGE; // 1024
 
