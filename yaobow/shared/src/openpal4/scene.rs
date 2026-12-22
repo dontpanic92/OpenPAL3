@@ -2624,6 +2624,15 @@ impl Pal4Scene {
         }
     }
 
+    #[cfg(all(test, target_os = "windows"))]
+    pub(super) fn test_field_effect_frame(&self, tag: &str) -> Option<Mat44> {
+        let group = self.field_effects.borrow();
+        let effects = group.as_ref()?.player.borrow();
+        effects
+            .test_root_frames()
+            .find_map(|(name, frame)| (name == Some(tag)).then_some(frame))
+    }
+
     fn tick_field_effects(
         &self,
         dt: f32,
@@ -5803,7 +5812,27 @@ mod tests {
             ([15, 50], [48, 83]),
             ([26, 72], [57, 103]),
         ];
-        for (block, expected) in [("1", &block1[..]), ("3", &block3[..])] {
+        // Leader poses sampled from the controlled two-dump replay.
+        let contact1 = [
+            (47, [56.754974, 18.9674, 1571.7114]),
+            (48, [56.754974, 18.9674, 1671.7114]),
+            (49, [56.754974, 18.9674, 1771.7114]),
+            (93, [-168.71565, 18.9674, 1577.5605]),
+            (94, [-168.71565, 18.9674, 1677.5605]),
+            (95, [-168.71565, 18.9674, 1777.5605]),
+        ];
+        let contact3 = [
+            (47, [-177.65201, 492.0891, 850.9122]),
+            (48, [-204.99591, 486.27823, 925.86914]),
+            (49, [-232.33981, 480.46738, 1000.8261]),
+            (93, [-341.9916, 489.5291, 793.49396]),
+            (94, [-369.3355, 483.71823, 868.4509]),
+            (95, [-396.6794, 477.90738, 943.4079]),
+        ];
+        for (block, expected, contact, approach, first_hit) in [
+            ("1", &block1[..], contact1, [575.2776, 18.9674, 1564.4862], 47),
+            ("3", &block3[..], contact3, [-153.8613, 488.72113, 775.3713], 46),
+        ] {
             random.set_seed_override(Some(31));
             let mut scene = Pal4Scene::load_staged(
                 &loader, input.clone(), "M17", block, block, None, [false; 3],
@@ -5813,7 +5842,20 @@ mod tests {
                 .world_gobs
                 .retain(|(name, _), _| name.starts_with(b"cookie"));
             assert_eq!(scene.world_gobs.len(), expected.len() * 2);
-            scene.get_player(0).set_position(100000., 100000., 100000.);
+            let leader = scene.get_player(0);
+            // Match the native contact adapter's height and selected projectile radius.
+            scene.player_interaction_diameters[0] = 20.;
+            let projectile = scene
+                .get_object(&format!("cookie{:02}_2", expected.len()))
+                .unwrap();
+            object_component(&projectile)
+                .unwrap()
+                .inner::<Pal4ObjectComponent>()
+                .obstacle
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .touch_radius = 10.;
             let tags: Vec<_> = (1..=expected.len())
                 .map(|index| {
                     let owner = scene.get_object(&format!("cookie{index:02}_1")).unwrap();
@@ -5825,6 +5867,7 @@ mod tests {
                 })
                 .collect();
             let scene = Rc::new(RefCell::new(scene));
+            let session = Rc::new(RefCell::new(Pal4Session::new()));
             let mut vm = create_script_vm(Pal4VmContext::new(
                 factory.clone(),
                 loader.clone(),
@@ -5832,17 +5875,46 @@ mod tests {
                 ui.clone(),
                 input.clone(),
                 audio.clone(),
-                Rc::new(RefCell::new(Pal4Session::new())),
+                session.clone(),
                 scene.clone(),
                 Rc::default(),
                 Rc::default(),
             ));
             vm.vm_context_mut().lock_player(false);
+            {
+                let mut session = session.borrow_mut();
+                let stats = session.state_mut().player_mut(0);
+                stats.hp = 100;
+                stats.max_hp = 100;
+            }
             let mut observed = vec![[Vec::new(), Vec::new(), Vec::new()]; tags.len()];
             let mut previous = vec![[false; 2]; tags.len()];
             let mut trail_roots = BTreeMap::new();
+            let mut hits = Vec::new();
+            let mut hp = 100;
+            let mut active_status = false;
+            let mut status_expirations = Vec::new();
             for scan in 1..=140 {
+                let [x, y, z] = contact
+                    .iter()
+                    .find_map(|&(tick, pos)| (scan == tick).then_some(pos))
+                    .unwrap_or(if scan <= 2 * tags.len() {
+                        [100000.; 3]
+                    } else {
+                        approach
+                    });
+                leader.set_position(x, y, z);
                 vm.tick_world_gobs(0.1, 0.1, 0.1, false);
+                let new_hp = session.borrow().state().player(0).unwrap().hp;
+                if new_hp != hp {
+                    hits.push((scan, new_hp));
+                    hp = new_hp;
+                }
+                let new_status = vm.vm_context().obstacle_damage.dot_active();
+                if active_status && !new_status {
+                    status_expirations.push(scan);
+                }
+                active_status = new_status;
                 // Replay ctrlr's verified native touches at its slot after the cookie GOBs.
                 if scan % 2 == 0 && scan / 2 <= tags.len() {
                     let name = format!("cookie{:02}_1", scan / 2);
@@ -5889,6 +5961,8 @@ mod tests {
                     i + 1,
                 );
             }
+            assert_eq!(hits, [(first_hit, 94), (93, 88)], "M17/{block}");
+            assert_eq!(status_expirations, [first_hit + 9, 102], "M17/{block}");
         }
     }
 

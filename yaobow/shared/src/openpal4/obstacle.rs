@@ -314,6 +314,11 @@ impl ObstacleDamageState {
         self.stun_remaining > 0.0
     }
 
+    #[cfg(all(test, target_os = "windows"))]
+    pub(super) fn dot_active(&self) -> bool {
+        self.dot.is_some()
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -325,8 +330,10 @@ pub(crate) fn apply_obstacle_damage(hp: &mut i32, max_hp: i32, hurt_pct: f32) ->
     if *hp <= 1 {
         return 0;
     }
-    // Retail uses the low 32 bits of the x87 i64 conversion, zero on invalid conversion.
-    let product = f64::from(max_hp) * f64::from(0.01_f32) * f64::from(hurt_pct);
+    // FILD loads max HP exactly; RenderWare's x87 mode rounds each multiply to 24 bits.
+    let percent_base = (f64::from(max_hp) * f64::from(0.01_f32)) as f32;
+    let product = f64::from(percent_base * hurt_pct);
+    // Retail reads the low 32 bits of the truncating x87 i64 conversion.
     let raw = if product.abs() < (i64::MAX as f64) {
         (product as i64) as i32
     } else {
@@ -1666,12 +1673,12 @@ mod tests {
     #[test]
     fn obstacle_damage_uses_max_hp_percent_and_clamps_to_one() {
         let mut hp = 100;
-        assert_eq!(apply_obstacle_damage(&mut hp, 200, 10.0), 19);
+        assert_eq!(apply_obstacle_damage(&mut hp, 200, 10.0), 20);
         assert_eq!(apply_obstacle_damage(&mut hp, 200, 0.0), 1);
-        assert_eq!(hp, 80);
+        assert_eq!(hp, 79);
 
         let mut low_hp = 5;
-        assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 19);
+        assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 20);
         assert_eq!(low_hp, 1, "obstacle damage never kills leader");
 
         assert_eq!(apply_obstacle_damage(&mut low_hp, 200, 10.0), 0);
@@ -1734,7 +1741,7 @@ mod tests {
             eff_duration: 1.0,
             eff_hurt: 10.0,
         };
-        assert_eq!(state.trigger(spec, &mut hp, 100), 9);
+        assert_eq!(state.trigger(spec, &mut hp, 100), 10);
         assert_eq!(state.advance(0.5, &mut hp, 100), 0);
         let replacement = ObstacleEffectSpec {
             eff_time: 99.0,
@@ -1743,13 +1750,13 @@ mod tests {
             ..spec
         };
         assert_eq!(state.trigger(replacement, &mut hp, 100), 0);
-        assert_eq!(state.advance(0.5, &mut hp, 100), 9);
-        assert_eq!(state.advance(2.5, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 10);
+        assert_eq!(state.advance(2.5, &mut hp, 100), 10);
         assert_eq!(state.advance(0.5, &mut hp, 100), 0);
-        assert_eq!(state.advance(0.5, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.5, &mut hp, 100), 10);
         assert_eq!(state.advance(1.0, &mut hp, 100), 0);
-        assert_eq!(state.trigger(replacement, &mut hp, 100), 19);
-        assert_eq!(hp, 45);
+        assert_eq!(state.trigger(replacement, &mut hp, 100), 20);
+        assert_eq!(hp, 40);
     }
 
     #[test]
@@ -1798,9 +1805,9 @@ mod tests {
             eff_duration: 0.0,
             eff_hurt: 10.0,
         };
-        assert_eq!(state.trigger(spec, &mut hp, 100), 9);
-        assert_eq!(state.advance(0.0, &mut hp, 100), 9);
-        assert_eq!(state.advance(0.25, &mut hp, 100), 9);
+        assert_eq!(state.trigger(spec, &mut hp, 100), 10);
+        assert_eq!(state.advance(0.0, &mut hp, 100), 10);
+        assert_eq!(state.advance(0.25, &mut hp, 100), 10);
         assert_eq!(state.advance(0.75, &mut hp, 100), 0);
         assert_eq!(state.advance(0.0, &mut hp, 100), 0);
     }
@@ -1817,10 +1824,10 @@ mod tests {
             eff_duration: interval,
             eff_hurt: 10.0,
         };
-        assert_eq!(state.trigger(spec, &mut hp, 100), 9);
+        assert_eq!(state.trigger(spec, &mut hp, 100), 10);
         assert_eq!(state.advance(below, &mut hp, 100), 0);
         assert_eq!(state.advance((interval - below) * 0.75, &mut hp, 100), 0);
-        assert_eq!(state.advance(0.0, &mut hp, 100), 9);
+        assert_eq!(state.advance(0.0, &mut hp, 100), 10);
         assert_eq!(state.advance(0.0, &mut hp, 100), 0);
     }
 

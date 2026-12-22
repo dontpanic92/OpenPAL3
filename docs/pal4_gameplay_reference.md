@@ -10365,10 +10365,11 @@ existing port ordering; it does not justify opening either gate.
   (`0x005a418b`), including a zero vector at the center.
   Damage removes `max(1, (int)(max_hp * 0.01 * effHurt))` and clamps leader HP
   to `>= 1` (obstacles never kill the leader).
-  The retail routine multiplies by the binary32 `0.01` constant in a wider
-  accumulator, then truncates (`0x00426576`–`0x00426592`). Thus 10% of
-  200 max HP removes 19 HP, and an admitted zero-percent hit still removes
-  one HP.
+  The retail routine multiplies by the binary32 `0.01` constant and by
+  `effHurt` at RenderWare's 24-bit x87 precision, then truncates
+  (`0x00426576`–`0x00426592`). Thus 10% of 200 max HP removes 20 HP
+  before the clamp; 19 HP is the wider-precision result, not the
+  gameplay result. An admitted zero-percent hit still removes one HP.
   Retail also creates a `RoleHpDec` bitmap
   number for each admitted damage tick. It skips both HP mutation and the
   label if the role's HP is already at or below 1. The `"%d"` label formats
@@ -10386,7 +10387,7 @@ existing port ordering; it does not justify opening either gate.
   scale and Y offset are `(1.625, -10)` at 0.125 seconds and `(1, -20)`
   at 0.25 seconds. OpenPAL4 draws the same atlas with a fixed screen
   anchor and advances the pulse in simulation, not in the UI draw.
-  The M17/1 obstacle fixture records the shipped atlas's `-19` glyph quads
+  The M17/1 obstacle fixture records the shipped atlas's `-20` glyph quads
   for a hit that removes only 9 HP, then verifies no draw at expiry.
   An active damage-over-time effect rejects a new one without refreshing its
   clocks or applying another initial hit (`0x004262c0`). The update checks

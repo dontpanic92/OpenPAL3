@@ -4371,7 +4371,7 @@ mod tests {
             let labels = &vm.vm_context().obstacle_damage_labels;
             if expected_hp == 1 {
                 assert_eq!(labels.len(), 1);
-                assert_eq!(labels[0].damage, 19);
+                assert_eq!(labels[0].damage, 20);
                 assert_eq!(labels[0].anchor, [0.5, 0.5]);
             } else {
                 assert!(labels.is_empty());
@@ -4393,7 +4393,7 @@ mod tests {
         {
             let calls = recorder.calls.borrow();
             assert_eq!(calls.len(), 3);
-            for ((call, glyph), left) in calls.iter().zip(["-", "1", "9"]).zip([
+            for ((call, glyph), left) in calls.iter().zip(["-", "2", "0"]).zip([
                 353.6875, 384.5625, 415.4375,
             ]) {
                 let UiCall::TintedImageRect { rect, uv, color, .. } = call else {
@@ -4420,10 +4420,9 @@ mod tests {
         use crate::openpal4::{
             comdef::IPal4ObjectComponent,
             object_component::Pal4ObjectComponent,
-            obstacle::ObstacleLaunch,
             scene::{WorldGob, object_component},
             scripting::create_script_vm,
-            world_effect::tests::Factory,
+            world_effect::{gob_effect_frame, tests::Factory},
         };
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
@@ -4511,6 +4510,8 @@ mod tests {
         vm.tick_world_gobs(1000., 1000., 1000., false);
         assert!(!projectile.enabled());
         camera_input.set(false);
+        vm.tick_world_gobs(1000., 0., 0., false);
+        let tag = format!("obstacle-launch:{:p}", launcher.ptr_value());
         vm.vm_context_mut().lock_player(true);
         let component = object_component(&launcher).unwrap();
         let obstacle = component
@@ -4518,13 +4519,6 @@ mod tests {
             .obstacle
             .as_ref()
             .unwrap();
-        assert!(matches!(
-            obstacle.borrow_mut().advance_launch(&launcher, 1000.0, false),
-            Some(ObstacleLaunch::Effect(name)) if name == "H_167"
-        ));
-        let tag = "obstacle-launch:cookie01_1";
-        vm.vm_context_mut()
-            .play_obstacle_effect(tag, "H_167", &launcher, false);
         assert!(obstacle
             .borrow_mut()
             .start(&launcher, &vm.vm_context().loader.crt_random()));
@@ -4535,18 +4529,18 @@ mod tests {
         }
         let position = launcher.transform().borrow().position();
         assert!(Vec3::sub(&position, &start).norm() > 1.);
-        let effects = vm.vm_context().field_effects.as_ref().unwrap();
-        let anchor = effects.field_obstacle_anchor(tag).unwrap();
+        let scene = vm.vm_context().scene.clone();
+        let frame = scene.borrow().test_field_effect_frame(&tag).unwrap();
         assert_eq!(
-            (anchor.x, anchor.y, anchor.z),
-            (position.x, position.y, position.z)
+            frame.floats(),
+            gob_effect_frame(&launcher).floats()
         );
         assert!(!projectile.enabled());
 
         for _ in 0..180 {
             vm.vm_context_mut().tick_world_effects(1. / 60.);
         }
-        assert!(!vm.vm_context().field_effects.as_ref().unwrap().has_tag(tag));
+        assert!(scene.borrow().test_field_effect_frame(&tag).is_none());
         vm.tick_world_gobs(0., 0., 0., true);
         assert!(!projectile.enabled(), "a retired warning cannot release while locked");
         vm.vm_context_mut().lock_player(false);
