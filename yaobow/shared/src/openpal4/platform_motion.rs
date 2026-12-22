@@ -273,6 +273,10 @@ impl SequentialMotion {
         self.progress.phase != Phase::Idle
     }
 
+    pub(super) fn automatic_pending(&self) -> bool {
+        self.progress.automatic_pending
+    }
+
     pub fn sound_ready(&self) -> bool {
         self.progress
             .clocks

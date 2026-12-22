@@ -5124,6 +5124,15 @@ roll and scale. Fixed flipped/tilted poses remain intact throughout translation.
 The shared task-clock helper preserves strict predecessor-relative waits and
 separate start/update/finish ticks without adding artificial leg-transition ticks.
 
+Both retail builds auto-touch M14/3 `trans01` through `trans08` in the
+FLOAT activation virtual (`0x0059ceb0`) during load. Feeding each authored
+first task into the native group scheduler reaches task 16 on scan 6 at
+250 ms per scan (at equality), and scan 76 at 20 ms per scan. Subsequent
+tasks retain their strict predecessor-relative waits. Fresh OpenPAL4 entry
+now starts admitted sequential FLOAT groups alongside linear and rollback
+groups, rather than spending the first world scan on setup for `trans02`
+and `trans08`. Successful saved-cursor restore still takes precedence.
+
 Stored state includes both groups' per-leg position/rotation captures, phase,
 task clocks, pending automatic activation and exact current pose. Every cursor
 is validated before mutation. Restoring a settled or cancelled program does not

@@ -2822,7 +2822,12 @@ impl Pal4VmContext {
                     || motion
                         .linear
                         .as_ref()
-                        .is_some_and(|linear| linear.automatic_pending))
+                        .is_some_and(|linear| linear.automatic_pending)
+                    || (component.object_type() == GobObjectType::FLOAT
+                        && motion
+                            .sequential
+                            .as_ref()
+                            .is_some_and(SequentialMotion::automatic_pending)))
             {
                 motion.start(&entity);
             }

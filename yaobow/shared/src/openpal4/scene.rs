@@ -8217,6 +8217,82 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires original M14/3 platform assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_float_entry_starts_task_16_at_the_native_boundary() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(UnrenderedFactory(true));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let field = Pal4Scene::load(&loader, input.clone(), "M14", "3", "3", None).unwrap();
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        field
+            .game_context
+            .as_ref()
+            .unwrap()
+            .inner::<Pal4GameContext>()
+            .set_session(Rc::downgrade(&session));
+        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        manager.push_scene(field.scene.clone());
+        let field = Rc::new(RefCell::new(field));
+        let mut vm = create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            manager,
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            session,
+            field.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        vm.vm_context_mut().note_block_loaded("M14");
+
+        let probe = Vec3::new(12345., 23456., 34567.);
+        let floats = (1..=8)
+            .map(|index| {
+                let entity = field
+                    .borrow()
+                    .get_object(&format!("trans{index:02}"))
+                    .unwrap();
+                let component = object_component(&entity).unwrap();
+                let object = component.inner::<Pal4ObjectComponent>();
+                assert!(object.platform.get(), "{} was not admitted", entity.name());
+                entity.transform().borrow_mut().set_position(&probe);
+                entity
+            })
+            .collect::<Vec<_>>();
+        for scan in 1..=6 {
+            vm.tick_world_gobs(0.25, 0., 0., false);
+            for entity in &floats {
+                let pose = entity.transform().borrow().position();
+                assert_eq!(
+                    pose.x == probe.x,
+                    scan < 6,
+                    "{} task-16 start, scan {scan}",
+                    entity.name()
+                );
+            }
+        }
+    }
+
     fn assert_stock_mixed_field_frame(map: &str, block_id: &str, bounded: &str, expected: &[&str]) {
         use super::super::{
             object_blend::tests::eft_fixture_loader,
