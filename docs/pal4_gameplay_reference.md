@@ -6191,23 +6191,26 @@ selection. Shipped wall and floor triangles are supplied at the atomic
 enumeration boundary. The actor callback publishes only the position
 accepted by the walk tail. Feeding model `101`'s clump-local atomic
 spheres to the retail merge with its own RenderWare lookup tables gives
-a diameter of `78.49729` in both builds. With that diameter, M14/3
-`lava07` first overlaps on scan **80**, when the moving leader reaches
-the inclusive 60-unit horizontal radius while the lava is still at
-its initial pose. M14/1 `lava03` first overlaps on scan **345**, after
-the lava publishes its pose on that scan. The M14/1 wall stage changes
-the leader's Z at that overlap from `1087.0024` in the floor-only
-control to `1104.2524`; it does not change the first overlap scan.
-Neither replay dispatches damage. These are fixture results for a
-controlled walk and model, not claims about retail input timing.
-Adding the nearby authored class-2 EVF to each static registry leaves
-both lava timestamps unchanged. In M14/1, the native body-sphere
-probe contacts the volume from the first scan and keeps the leap latch
-set through all 550 scans. In M14/3, neither the body spheres nor the
-downward ray contacts the volume on that path, even though the same
-leader overlaps `lava07`. The overlap and leap-admission latch are
-independent. The fixture runs the class-2 contact handler and latch
-write but substitutes the jump-hint UI.
+a diameter of `78.49729` in both builds. The earlier atomic adapter
+reversed the two walk probes and passed AABB candidates directly to
+the wall callback. That produced a false stop at Z `1104.2524`: the
+first two candidate triangles were over 25 units from the radius-18
+probe. Retail initializes the low probe at `0x008e1244` and the high
+probe at `0x008e1254`, and RenderWare calls the sphere-triangle test
+(`0x007d7db0`) before it invokes the callback. With both corrected,
+the M14/1 leader stops at Z `1097.0024` after scan 160 in both dumps,
+matching OpenPAL4 in the controlled walk.
+
+With the controller activated before the first scan, M14/1 `lava03`
+overlaps on scans 287–335; M14/3 `lava07` first overlaps on scan 80
+and overlaps on 422 of the 550 scans. No contact dispatches damage.
+In both blocks, the corrected replay and the test-eligible,
+preactivated OpenPAL4 control agree on every overlap and on both
+tracked poses to within `0.0001` units per component. The selected
+class-2 EVF reports contact from scan 1 in M14/1 and scan 75 in
+M14/3; its latch is not a lava-contact gate. The fixture runs the
+class-2 handler but substitutes the jump-hint UI. These results are
+not claims about full retail entry or input timing.
 
 Both controllers and their movement targets still fail closed. The
 arena fixture seeds the registry, supplies decoded task fields, and
