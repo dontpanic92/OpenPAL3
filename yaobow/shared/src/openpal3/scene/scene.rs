@@ -31,10 +31,12 @@ use crate::openpal3::scene::{
 use crate::openpal3::states::persistent_state::PersistentState;
 use crosscom::ComRc;
 use radiance::comdef::{
-    IComponentImpl, IEntity, IEntityExt, IScene, ISceneExt, IStaticMeshComponent,
+    IAnimatedMeshComponent, IComponent, IComponentImpl, IEntity, IEntityExt, IScene, ISceneExt,
+    IStaticMeshComponent,
 };
 use radiance::components::mesh::{AnimatedMeshComponent, MorphAnimationState, StaticMeshComponent};
 use radiance::math::Vec3;
+use radiance::scene::CoreEntity;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -80,9 +82,33 @@ pub struct ScnScene {
     source_role_entities: RefCell<Vec<Option<ComRc<IEntity>>>>,
     bee: OnceCell<Option<RefCell<super::bee::BeeGuide>>>,
     mouse: OnceCell<Option<RefCell<super::treasure_mouse::TreasureMouse>>>,
+    paper_spirits: RefCell<[Option<PaperSpirit>; 3]>,
     #[cfg(not(vita))]
     emitters: RefCell<super::scene_emitters::SceneEmitters>,
 }
+
+struct PaperSpirit {
+    entity: ComRc<IEntity>,
+    animation: ComRc<IAnimatedMeshComponent>,
+    high: bool,
+}
+
+impl PaperSpirit {
+    fn place(&self, mut position: Vec3, yaw: f32) {
+        position.y += if self.high { 6. } else { -6. };
+        self.entity
+            .transform()
+            .borrow_mut()
+            .clear_rotation()
+            .set_position(&position)
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::PI - yaw.to_radians());
+        self.animation
+            .inner::<AnimatedMeshComponent>()
+            .set_playback_paused(false);
+    }
+}
+
+const PAPER_SPIRIT_MODELS: [&str; 3] = ["110", "108", "109"];
 
 enum PickupWalk {
     Moving,
@@ -109,6 +135,7 @@ impl IComponentImpl for ScnScene {
         #[cfg(not(vita))]
         self.emitters.take();
         self.source_role_entities.borrow_mut().fill(None);
+        self.paper_spirits.take();
         self.adventure_camera.borrow_mut().take();
         self.clear_ground_control();
         self.climb.borrow_mut().take();
@@ -243,6 +270,7 @@ impl ScnScene {
             source_role_entities: RefCell::new(source_role_entities),
             bee: OnceCell::new(),
             mouse: OnceCell::new(),
+            paper_spirits: RefCell::default(),
             #[cfg(not(vita))]
             emitters: RefCell::default(),
         };
@@ -4621,6 +4649,95 @@ impl ScnScene {
         } else {
             None
         }
+    }
+
+    pub(crate) fn set_paper_spirit(&self, mode: i32, slot: i32) {
+        let high = match mode {
+            0 => false,
+            1 => true,
+            _ => return,
+        };
+        let slot = (0..3).contains(&slot).then_some(slot as usize);
+        let anchor = slot.and_then(|_| self.paper_spirit_anchor());
+        if slot.is_some() && anchor.is_none() {
+            return;
+        }
+
+        let mut spirits = self.paper_spirits.borrow_mut();
+        for spirit in spirits.iter().flatten() {
+            spirit.entity.set_visible(false);
+            spirit
+                .animation
+                .inner::<AnimatedMeshComponent>()
+                .set_playback_paused(true);
+        }
+        let (Some(slot), Some((position, yaw))) = (slot, anchor) else {
+            return;
+        };
+        let spirit = &mut spirits[slot];
+        if spirit.as_ref().is_none_or(|spirit| spirit.high != high) {
+            let model = PAPER_SPIRIT_MODELS[slot];
+            let clip = if high { "C02" } else { "C01" };
+            let entity = spirit
+                .as_ref()
+                .map(|spirit| spirit.entity.clone())
+                .unwrap_or_else(|| CoreEntity::create(format!("PAL3A_PAPER_SPIRIT_{slot}"), false));
+            let Some(animation) = self.asset_mgr.load_role_anim(entity.clone(), model, clip) else {
+                log::warn!("SCE 164: could not load paper-spirit model {model}, clip {clip}");
+                return;
+            };
+            let mesh = animation.inner::<AnimatedMeshComponent>();
+            mesh.set_loop_playback(true);
+            mesh.set_hold_enabled(false);
+            animation.play(true);
+            entity.add_component(
+                IAnimatedMeshComponent::uuid(),
+                animation.query_interface::<IComponent>().unwrap(),
+            );
+            if spirit.is_none() {
+                self.scene.add_entity(entity.clone());
+            }
+            *spirit = Some(PaperSpirit {
+                entity,
+                animation,
+                high,
+            });
+        }
+        if let Some(spirit) = spirit {
+            spirit.place(position, yaw);
+            spirit.entity.set_visible(true);
+        }
+    }
+
+    pub(crate) fn update_paper_spirit(&self) {
+        let spirits = self.paper_spirits.borrow();
+        let Some(spirit) = spirits
+            .iter()
+            .flatten()
+            .find(|spirit| spirit.entity.visible())
+        else {
+            return;
+        };
+        if let Some((position, yaw)) = self.paper_spirit_anchor() {
+            spirit.place(position, yaw);
+        } else {
+            spirit
+                .animation
+                .inner::<AnimatedMeshComponent>()
+                .set_playback_paused(true);
+        }
+    }
+
+    fn paper_spirit_anchor(&self) -> Option<(Vec3, f32)> {
+        let actor = self.get_role_entity(4)?;
+        let controller = RoleController::get_role_controller(actor.clone())?;
+        let controller = controller.inner::<RoleController>();
+        if controller.presence() == 0 {
+            return None;
+        }
+        let mut position = actor.transform().borrow().position();
+        position.y += controller.collision_bounds()?.1.y;
+        Some((position, controller.native_yaw()))
     }
 
     pub(crate) fn apply_hy_mode(&self, mode: i32, work: bool) {

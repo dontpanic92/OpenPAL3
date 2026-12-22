@@ -9918,6 +9918,92 @@ fn scene_with_nav(nodes: Vec<ScnNode>, cpk: &str, nav: NavFile, game: crate::Gam
 }
 
 #[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_opcode_164_models_follow_lei_yuange_and_clear() {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let core = CoreScene::create();
+    let anchor = assets
+        .load_role("105", "C01", "ROLE_4".into(), false)
+        .unwrap();
+    core.add_entity(anchor.clone());
+    let controller = super::RoleController::get_role_controller(anchor.clone()).unwrap();
+    let controller = controller.inner::<super::RoleController>();
+    controller.set_active(true);
+    let top = controller.collision_bounds().unwrap().1.y;
+    core.load();
+    let scene = ScnScene::new(
+        core.clone(),
+        &assets,
+        "q02",
+        "qn08",
+        ScnFile {
+            cpk_name: "q02".into(),
+            scn_name: "qn08".into(),
+            scn_base_name: "qn08".into(),
+            scene_type: 0,
+            is_night: false,
+            skybox_id: 0,
+            roles: vec![],
+            nodes: vec![],
+        },
+        NavFile {
+            version: 1,
+            maps: vec![],
+            unknown2: vec![],
+        },
+    );
+    let visible_slots = || {
+        core.entities()
+            .into_iter()
+            .filter(|entity| entity.name().starts_with("PAL3A_PAPER_SPIRIT_") && entity.visible())
+            .collect::<Vec<_>>()
+    };
+    for (mode, lift) in [(0, -6.), (1, 6.)] {
+        for slot in 0..3 {
+            scene.set_paper_spirit(mode, slot);
+            let visible = visible_slots();
+            assert_eq!(visible.len(), 1);
+            let spirit = &visible[0];
+            assert_eq!(spirit.name(), format!("PAL3A_PAPER_SPIRIT_{slot}"));
+            assert!(spirit.get_rendering_component().is_some());
+            assert!((spirit.transform().borrow().position().y - (top + lift)).abs() < 0.001);
+        }
+    }
+    anchor
+        .transform()
+        .borrow_mut()
+        .set_position(&Vec3::new(8., 13., -5.));
+    controller.set_native_yaw(73.);
+    scene.update_paper_spirit();
+    let spirit = visible_slots().pop().unwrap();
+    let transform = spirit.transform();
+    let transform = transform.borrow();
+    let position = transform.position();
+    assert_eq!((position.x, position.z), (8., -5.));
+    assert!((position.y - (13. + top + 6.)).abs() < 0.001);
+    assert!(
+        (transform.matrix()[0][2] - anchor.transform().borrow().matrix()[0][2]).abs() < 0.001
+    );
+    drop(transform);
+
+    scene.set_paper_spirit(2, 3);
+    assert_eq!(visible_slots().len(), 1);
+    controller.set_active(false);
+    scene.set_paper_spirit(1, 0);
+    assert_eq!(visible_slots()[0].name(), spirit.name());
+    scene.set_paper_spirit(0, 3);
+    assert!(visible_slots().is_empty());
+    core.unload();
+}
+
+#[test]
 fn locked_camera_follows_a_model_less_object_when_following_is_enabled() {
     let core = CoreScene::create();
     let assets = Rc::new(AssetManager::new_for_game(

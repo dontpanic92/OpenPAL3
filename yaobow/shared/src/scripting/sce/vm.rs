@@ -1540,6 +1540,19 @@ impl SceProcContext {
                     _ => Some(Box::new(SceCommandNop::new())),
                 }
             }
+            164 if pal3a => {
+                let mut scalar = |flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                };
+                Some(Box::new(SceCommandPaperSpirit {
+                    mode: scalar(2),
+                    slot: scalar(1),
+                }))
+            }
             169 | 170 if pal3a => Some(Box::new(SceCommandPal3aTask {
                 id: data_read::string(self),
                 finish: cmd == 170,
@@ -3765,6 +3778,39 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_164_decodes_paper_spirit_calls() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (map, proc, offset, mode, slot) in [
+            ("m06", 3002, 2459, 0, 2),
+            ("m11", 2001, 7737, 1, 2),
+            ("m12", 2001, 1768, 1, 2),
+            ("q02", 1088, 1230, 1, 0),
+            ("q02", 2019, 370, 1, 0),
+            ("q02", 2027, 992, 1, 1),
+            ("q02", 2038, 4397, 0, 3),
+            ("q03", 1005, 15533, 1, 1),
+            ("q03", 2004, 958, 1, 1),
+            ("q05", 2003, 1294, 0, 0),
+            ("q05", 3005, 361, 0, 2),
+            ("q10", 1027, 4988, 0, 2),
+            ("q10", 1401, 5979, 1, 0),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/sce/Sce/{map}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            context.program_counter = offset;
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                command.debug(),
+                format!("SceCommandPaperSpirit {{ mode: Literal({mode}), slot: Literal({slot}) }}")
+            );
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, offset + 12);
+        }
+    }
 
     #[test]
     fn pal3a_opcode_163_only_writes_a_matching_saved_status() {

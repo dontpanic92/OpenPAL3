@@ -9,6 +9,41 @@ use radiance::{
     math::Vec3,
 };
 
+use super::ScalarOperand;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandPaperSpirit {
+    pub mode: ScalarOperand,
+    pub slot: ScalarOperand,
+}
+
+impl SceCommand for SceCommandPaperSpirit {
+    fn update(
+        &mut self,
+        scene_manager: ComRc<ISceneManager>,
+        _: &Ui,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
+        let persistent = state.global_state().persistent_state();
+        let scalar = |operand| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+            ScalarOperand::Variable(var) => state.context().get_local(var),
+        };
+        if let (Some(mode), Some(slot)) = (scalar(self.mode), scalar(self.slot)) {
+            if let Some(scene) = scene_manager.scn_scene() {
+                scene
+                    .inner::<crate::openpal3::scene::ScnScene>()
+                    .set_paper_spirit(mode, slot);
+            }
+        } else {
+            log::warn!("SCE 164: unresolved paper-spirit operands: {:?}", self);
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum SceCommandSceneEffect {
     Position(Vec3),
