@@ -6115,6 +6115,14 @@ contact handler. The module's `danger` routine is separately reached by the
 airborne-fall branch described above. This does not rule out other field
 damage paths.
 
+Both retail dumps call the native table-based vector length at `0x005a403b`
+before the inclusive radius comparison. With the actor at the same height
+and an authored radius of 60, both accept XZ offsets `(60, 0)` and
+`(60, 0.25)` and reject `(60, 1)`. The middle offset rounds to 60 in the
+native length routine but exceeds 60 with `hypot`. OpenPAL4 uses the native
+length for admission, the suction cutoff, and direct thrust's scale. Radial
+forces still normalize the displacement separately, as at `0x00667700`.
+
 The original `lava03` scan fixture checks both movement legs in each
 direction, one outbound `lava04` touch, child and parent group disposal,
 cleanup-time reseeding, and contact at the published pose. An offline

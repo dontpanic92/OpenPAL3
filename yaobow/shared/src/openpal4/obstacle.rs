@@ -1468,7 +1468,7 @@ impl ObjectObstacle {
         let obj_pos = entity.transform().borrow().position();
         let dx = obj_pos.x - player_pos.x;
         let dz = obj_pos.z - player_pos.z;
-        let dist = dx.hypot(dz);
+        let dist = super::native_math::vector_length(Vec3::new(dx, 0., dz));
         let height_gap = (f64::from(player_pos.y) - f64::from(obj_pos.y)).abs();
         let in_range = dist <= self.touch_radius && height_gap < f64::from(player_height);
 
@@ -1477,7 +1477,8 @@ impl ObjectObstacle {
                 * f64::from(SUCTION_STOP_RATIO);
             let outside_stop_radius = f64::from(dist) > stop_dist;
             let toward = if outside_stop_radius {
-                let divisor = f64::from(dist) + f64::from(f32::EPSILON);
+                // Retail normalizes separately from the table-based contact length.
+                let divisor = f64::from(dx.hypot(dz)) + f64::from(f32::EPSILON);
                 Vec3::new(
                     (f64::from(dx) / divisor) as f32,
                     0.,
@@ -2404,6 +2405,21 @@ mod tests {
                 expected,
                 "radius {radius}, x {x}"
             );
+        }
+    }
+
+    #[test]
+    fn obstacle_contact_uses_native_length_at_the_lava_radius() {
+        let mut entry = sample_obstacle_entry(vec![prop_f32(Obstacle::THRUST, 2.0)]);
+        entry.trigger_distance = 60.;
+        let entity = CoreEntity::create("obstacle".to_owned(), true);
+        for (z, expected) in [(0., true), (0.25, true), (1., false)] {
+            let mut obstacle = ObjectObstacle::from_entry(&entry, GobObjectType::OBSTACLE)
+                .unwrap()
+                .into_inner();
+            let impact =
+                obstacle.apply_player_interaction(&entity, Vec3::new(60., 0., z), 10., 50., 0.01);
+            assert_eq!(impact.submissions[1].is_some(), expected, "Z offset {z}");
         }
     }
 
