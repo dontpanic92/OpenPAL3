@@ -44,7 +44,7 @@ use flash::{
     DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelButtonFade, PrequelDissolves,
     StartupSplash,
 };
-use harbor::{HarborTimerEvent, HarborTimers};
+use harbor::HarborScript;
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use panels::music;
 use scene::TitleScene;
@@ -202,7 +202,7 @@ pub struct Pal5StartMenuDirector {
     standard_layout: MenuLayout,
     widescreen_layout: MenuLayout,
     title_scene: RefCell<Option<TitleScene>>,
-    harbor_timers: RefCell<Option<HarborTimers>>,
+    harbor_script: RefCell<Option<HarborScript>>,
     harbor_return: bool,
     texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
@@ -286,8 +286,24 @@ impl Pal5StartMenuDirector {
                 engine.scene_manager().clone(),
             )
         };
-        let title_scene =
-            TitleScene::load(vfs.clone(), component_factory.clone(), game, asset_path);
+        let title_scene = TitleScene::load(vfs.clone(), component_factory.clone(), game);
+        let harbor_script = title_scene
+            .as_ref()
+            .filter(|_| game == GameType::PAL5Q)
+            .and_then(|title| {
+                match HarborScript::load(
+                    &app.engine().borrow(),
+                    vfs.clone(),
+                    title.scene.clone(),
+                    asset_path,
+                ) {
+                    Ok(script) => Some(script),
+                    Err(error) => {
+                        log::warn!("PAL5Q title harbor script unavailable: {error:#}");
+                        None
+                    }
+                }
+            });
         let standard_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Standard);
         let widescreen_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Widescreen);
         let uvlist = match vfs.read_to_end("/Config/uvlist.tb") {
@@ -411,11 +427,7 @@ impl Pal5StartMenuDirector {
             app,
             scene_manager,
             input,
-            audio: MenuAudio::new(
-                vfs.clone(),
-                audio_engine,
-                game == GameType::PAL5Q && title_scene.is_some(),
-            ),
+            audio: MenuAudio::new(vfs.clone(), audio_engine),
             ui,
             component_factory: component_factory.clone(),
             video_player: RefCell::new(component_factory.create_video_player()),
@@ -426,7 +438,7 @@ impl Pal5StartMenuDirector {
             game,
             standard_layout,
             widescreen_layout,
-            harbor_timers: RefCell::new(title_scene.as_ref().and_then(TitleScene::harbor_timers)),
+            harbor_script: RefCell::new(harbor_script),
             title_scene: RefCell::new(title_scene),
             harbor_return,
             texture_cache,
@@ -1550,7 +1562,9 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         let new_game = self.new_game.replace(false);
         if self.game == GameType::PAL5Q && new_game {
             self.new_game_fade.set(Some(0.0));
-            self.audio.stop_latest_wave();
+            if let Some(script) = self.harbor_script.borrow_mut().as_mut() {
+                script.stop_sounds();
+            }
         } else if let Some(elapsed) = self.new_game_fade.get() {
             let elapsed = elapsed + delta_sec.max(0.0);
             self.new_game_fade.set(Some(elapsed));
@@ -1578,30 +1592,14 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         let scene_ready =
             intro_elapsed.is_some_and(|elapsed| self.game != GameType::PAL5Q || elapsed >= reveal);
         if self.game == GameType::PAL5Q && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0) {
-            let harbor_running = self.new_game_fade.get().is_none();
-            let ship_phase = if harbor_running {
-                match self
-                    .harbor_timers
-                    .borrow_mut()
-                    .as_mut()
-                    .and_then(|timers| timers.update(delta_sec))
-                {
-                    Some(HarborTimerEvent::Wave) => {
-                        self.audio.tick_harbor_wave();
-                        None
-                    }
-                    Some(HarborTimerEvent::Ship(phase)) => Some(phase),
-                    None => None,
-                }
-            } else {
-                None
-            };
+            if self.new_game_fade.get().is_none()
+                && let Some(script) = self.harbor_script.borrow_mut().as_mut()
+            {
+                script.update(delta_sec, self.audio.music_id());
+            }
             if let Some(title_scene) = self.title_scene.borrow_mut().as_mut() {
                 // The first logo frame still carries the preceding splash or load delta.
                 title_scene.advance_sky(delta_sec);
-                if harbor_running {
-                    title_scene.update_harbor(delta_sec, ship_phase);
-                }
             }
         }
         if scene_ready && self.scene_frame_started.replace(true) {
@@ -1657,6 +1655,9 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     fn deactivate(&self) {
         self.video_player.borrow_mut().stop();
         self.audio.stop_all();
+        if let Some(script) = self.harbor_script.borrow_mut().as_mut() {
+            script.stop_sounds();
+        }
         self.ui
             .ui()
             .set_mouse_cursor(Some(imgui::MouseCursor::Arrow));

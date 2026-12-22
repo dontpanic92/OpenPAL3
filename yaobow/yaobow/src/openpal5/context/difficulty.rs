@@ -132,12 +132,6 @@ impl Picker {
 }
 
 impl Pal5ScriptContext {
-    pub fn global_clear_timer(&mut self) {
-        // The title timers are owned by the title director and dropped on handoff.
-        // The story VM doesn't schedule AddTimer callbacks yet.
-        log::debug!("PAL5: ClearTimer (no active story timers)");
-    }
-
     pub fn global_get_game_mode(&mut self) -> f64 {
         self.difficulty as i32 as f64
     }

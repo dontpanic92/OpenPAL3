@@ -1,3 +1,4 @@
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt},
@@ -5,6 +6,8 @@ use radiance::{
     scene::CoreEntity,
 };
 use shared::openpal5::asset_loader::WeaponMount;
+
+use crate::openpal5::model_effects::MountedModelEffect;
 
 use super::{Pal5ScriptContext, point_light::socket_anchor};
 
@@ -61,6 +64,48 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn npc_create_se(&mut self, handle: f64, effect_id: f64) {
+        let Some(id) = effect_id_from_lua(effect_id) else {
+            log::warn!("PAL5: invalid npc.CreateSE effect {effect_id}");
+            return;
+        };
+        let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
+            log::warn!("PAL5: npc.CreateSE({handle}, {id}) has no NPC");
+            return;
+        };
+        let table = match &mut self.npc_effect_table {
+            Some(table) => table,
+            slot @ None => match self.asset_loader.vfs().read_to_end("/Config/SETable.tb") {
+                Ok(table) => slot.insert(table),
+                Err(error) => {
+                    log::warn!("PAL5: cannot load NPC effects: {error:#}");
+                    return;
+                }
+            },
+        };
+        match MountedModelEffect::load(&self.asset_loader, &npc.entity, npc.model_id, table, id) {
+            Ok(effect) => npc.effects.push(effect),
+            Err(error) => log::warn!("PAL5: npc.CreateSE({handle}, {id}): {error:#}"),
+        }
+    }
+
+    pub fn npc_stop_se(&mut self, handle: f64, effect_id: Option<f64>) {
+        let id = match effect_id {
+            None => None,
+            Some(id) => match effect_id_from_lua(id) {
+                Some(id) => Some(id),
+                None => {
+                    log::warn!("PAL5: invalid npc.StopSE effect {id}");
+                    return;
+                }
+            },
+        };
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.effects
+                .retain(|effect| id.is_some_and(|id| id != effect.id));
+        }
+    }
+
     fn attach_model(&self, anchor: &ComRc<IEntity>, name: &str, model: u32, offset: Transform) {
         if model == 0 {
             return;
@@ -70,6 +115,10 @@ impl Pal5ScriptContext {
             Err(err) => log::warn!("PAL5: attachment model {model}: {err}"),
         }
     }
+}
+
+fn effect_id_from_lua(id: f64) -> Option<u32> {
+    ((1. ..=f64::from(u32::MAX)).contains(&id) && id.fract() == 0.).then_some(id as u32)
 }
 
 fn attach_at_socket(anchor: &ComRc<IEntity>, name: &str, offset: Transform, model: ComRc<IEntity>) {

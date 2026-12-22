@@ -48,7 +48,6 @@ pub struct TitleScene {
 struct PrequelBackdrop {
     map: Pal5Scene,
     camera_tracks: Vec<Vec<AnimKeyFrame>>,
-    actors: Option<super::harbor::HarborActors>,
 }
 
 struct CameraDff {
@@ -199,10 +198,9 @@ impl TitleScene {
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
-        asset_path: &str,
     ) -> Option<Self> {
         if game == GameType::PAL5Q {
-            return Self::load_prequel(vfs, component_factory, asset_path)
+            return Self::load_prequel(vfs, component_factory)
                 .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
                 .ok();
         }
@@ -429,7 +427,6 @@ impl TitleScene {
     fn load_prequel(
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
-        asset_path: &str,
     ) -> anyhow::Result<Self> {
         let loader = AssetLoader::new(component_factory, vfs.clone(), GameType::PAL5Q);
         let map_name = loader
@@ -447,12 +444,6 @@ impl TitleScene {
             )?,
         )?;
         let map = Pal5Scene::load(&loader, map_name)?;
-        let cycle = super::super::profile::game_cycle(GameType::PAL5Q, asset_path);
-        let actors = super::harbor::stage(&loader, &map, 9999, cycle)
-            .map_err(|error| {
-                log::warn!("PAL5Q title harbor: cannot stage authored script: {error:#}")
-            })
-            .ok();
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
         if let Err(error) = animate_prequel_gulls(&loader, &scene) {
@@ -476,11 +467,7 @@ impl TitleScene {
             lens_cues: [opening.lens_cues, camera_effect.lens_cues],
             effect_clock: None,
             elapsed: 0.0,
-            prequel: Some(PrequelBackdrop {
-                map,
-                camera_tracks,
-                actors,
-            }),
+            prequel: Some(PrequelBackdrop { map, camera_tracks }),
         };
         title.update(0.0);
         let camera = title.scene.camera();
@@ -549,24 +536,6 @@ impl TitleScene {
                 .borrow_mut()
                 .rotate_axis_angle(&Vec3::UP, title_sky_yaw_delta(self.sky_rotation, delta_sec));
         }
-    }
-
-    pub(super) fn update_harbor(
-        &mut self,
-        delta_sec: f32,
-        ship_phase: Option<super::harbor::ShipPhase>,
-    ) {
-        if let Some(actors) = self
-            .prequel
-            .as_mut()
-            .and_then(|prequel| prequel.actors.as_mut())
-        {
-            actors.update(delta_sec, ship_phase);
-        }
-    }
-
-    pub(super) fn harbor_timers(&self) -> Option<super::harbor::HarborTimers> {
-        Some(self.prequel.as_ref()?.actors.as_ref()?.timers())
     }
 
     pub fn advance_water_time(&self, delta_sec: f32) {
@@ -1042,6 +1011,9 @@ mod tests {
     fn installed_prequel_title_loads_camera_gulls_and_water() {
         use crate::openpal5::profile::{TEST_PROFILE_DIR, retail_cycle_fixture};
 
+        let _ = simple_logger::SimpleLogger::new()
+            .with_level(log::LevelFilter::Warn)
+            .init();
         let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
         let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
         let mut platform = radiance::application::Platform::new();
@@ -1057,17 +1029,24 @@ mod tests {
         let retail_profile = save_dir.join("global.sav");
         std::fs::write(&retail_profile, retail_cycle_fixture(2)).unwrap();
         let previous_profile = TEST_PROFILE_DIR.replace(Some(profile_root.clone()));
-        let title = TitleScene::load(
-            Rc::new(vfs),
+        let vfs = Rc::new(vfs);
+        let mut title = TitleScene::load(
+            vfs.clone(),
             engine.rendering_component_factory(),
             GameType::PAL5Q,
+        )
+        .unwrap();
+        let mut harbor = super::super::harbor::HarborScript::load(
+            &engine,
+            vfs.clone(),
+            title.scene.clone(),
             profile_root.to_str().unwrap(),
-        );
+        )
+        .unwrap();
         TEST_PROFILE_DIR.set(previous_profile);
         std::fs::remove_file(retail_profile).unwrap();
         std::fs::remove_dir(save_dir).unwrap();
         std::fs::remove_dir(profile_root).unwrap();
-        let mut title = title.unwrap();
         let cast_positions = [
             [8092., 3445.],
             [7864., 3153.],
@@ -1090,6 +1069,16 @@ mod tests {
         assert!(
             !positions.contains(&[7384., 3364.]),
             "an imported later cycle must not stage the first-cycle dock worker"
+        );
+        harbor.assert_installed_callbacks();
+        let loader = AssetLoader::new(engine.rendering_component_factory(), vfs, GameType::PAL5Q);
+        crate::openpal5::model_effects::assert_installed_playback(
+            &loader,
+            [(
+                loader.load_role_model(13581).unwrap(),
+                [3922, 3921],
+                Some(3944),
+            )],
         );
         let sky = model_root(title.skybox.as_ref().unwrap()).unwrap();
         let offset = sky.transform().borrow().position();

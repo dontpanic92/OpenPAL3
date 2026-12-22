@@ -23,13 +23,22 @@ use super::context::Pal5ScriptContext;
 /// entry function (or nil), so `CallScript` invokes it as a Lua→Lua call
 /// — keeping the inner `Wait` yield legal.
 const HARNESS: &str = r#"
+local floor = math.floor
+function __pal5_mod(a, b)
+  return a - floor(a / b) * b
+end
+
 function global.Include(id)
   __pal5_load(id)
 end
 
-function global.CallScript(id)
+local function call_script(id)
   local f = __pal5_load(id)
   if f then return f() end
+end
+
+function global.CallScript(id)
+  if __pal5_defer_call(id) == 0 then return call_script(id) end
 end
 
 local raw_pal5_dialog = ui.Dialog
@@ -110,7 +119,7 @@ function __pal5_loop()
     local next_id = __pal5_poll_script()
     if next_id and next_id > 0 then
       __pal5_set_script_active(1)
-      global.CallScript(next_id)
+      call_script(next_id)
       __pal5_set_script_active(0)
     else
       global.Wait(0)
@@ -181,6 +190,26 @@ macro_rules! cmd {
 /// Logged no-op for commands not yet implemented for the bootstrap.
 extern "C" fn pal5_stub(_state: *mut lua_State) -> i32 {
     0
+}
+
+extern "C" fn pal5_npc_stop_se(state: *mut lua_State) -> i32 {
+    unsafe {
+        let handle = lua50_32_sys::lua_tonumber(state, 1);
+        let effect = (lua50_32_sys::lua_gettop(state) >= 2
+            && lua50_32_sys::lua_type(state, 2) != lua50_32_sys::LUA_TNIL as i32)
+            .then(|| lua50_32_sys::lua_tonumber(state, 2));
+        borrow_ctx!(state).borrow_mut().npc_stop_se(handle, effect);
+    }
+    0
+}
+
+extern "C" fn pal5_defer_call(state: *mut lua_State) -> i32 {
+    unsafe {
+        let id = lua50_32_sys::lua_tonumber(state, 1) as u32;
+        let deferred = borrow_ctx!(state).borrow_mut().defer_script_call(id);
+        lua50_32_sys::lua_pushnumber(state, f64::from(u8::from(deferred)));
+    }
+    1
 }
 
 /// `global.Wait(sec)` — yields `sec` to the driver as the sleep time.
@@ -379,6 +408,47 @@ extern "C" fn pal5_battle_begin(state: *mut lua_State) -> i32 {
     0
 }
 
+// Adapt only the Lua 5.1 conditional form observed in retail source, at the
+// line rejected by Lua 5.0. Keep comments, encoding and line numbers intact.
+fn legacy_modulo_condition(source: &[u8], diagnostic: &[u8]) -> Option<Vec<u8>> {
+    let diagnostic = std::str::from_utf8(diagnostic).ok()?;
+    if !diagnostic.ends_with("near `%'") {
+        return None;
+    }
+    let (_, location) = diagnostic.split_once("\"]:")?;
+    let line_number: usize = location.split_once(':')?.0.parse().ok()?;
+    let mut lines = source.split_inclusive(|&byte| byte == b'\n');
+    let line_start: usize = lines
+        .by_ref()
+        .take(line_number.checked_sub(1)?)
+        .map(<[u8]>::len)
+        .sum();
+    let line = lines.next()?;
+    let code = line.splitn(2, |&byte| byte == b'-').next()?;
+    let code = std::str::from_utf8(code).ok()?;
+    let trimmed = code.trim_start();
+    let condition = trimmed.strip_prefix("if ")?;
+    let (left, rest) = condition.split_once('%')?;
+    let (right, tail) = rest.split_once("==")?;
+    let (left, right) = (left.trim(), right.trim());
+    let (function, arg) = left.strip_suffix(')')?.split_once('(')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let identifier = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let (namespace, name) = function.split_once('.')?;
+    if !identifier(namespace) || !identifier(name) || !digits(arg.trim()) || !digits(right) {
+        return None;
+    }
+    let expression_start = line_start + code.len() - trimmed.len() + 3;
+    let expression_end = line_start + code.len() - tail.len() - 2;
+    let mut compatible = source[..expression_start].to_vec();
+    compatible.extend_from_slice(format!("__pal5_mod({left}, {right}) ").as_bytes());
+    compatible.extend_from_slice(&source[expression_end..]);
+    Some(compatible)
+}
+
 /// `__pal5_load(id)` — resolve, read (auto-decrypt) and execute a script
 /// by id so its functions are defined on the shared state, then push and
 /// return its entry function (or nil). Used by the harness'
@@ -404,14 +474,56 @@ extern "C" fn pal5_load(state: *mut lua_State) -> i32 {
 
         let cname = std::ffi::CString::new(name.clone()).unwrap();
         let chunk_name = std::ffi::CString::new(format!("script:{}", name)).unwrap();
-        let ret = lua50_32_sys::luaL_loadbuffer(
-            state,
-            source.as_ptr() as *const std::os::raw::c_char,
-            source.len(),
-            chunk_name.as_ptr(),
-        );
+        let compile = |source: &[u8]| {
+            lua50_32_sys::luaL_loadbuffer(
+                state,
+                source.as_ptr().cast(),
+                source.len(),
+                chunk_name.as_ptr(),
+            )
+        };
+        let mut ret = compile(&source);
         if ret > 0 {
-            log::error!("PAL5: loadbuffer({}) failed: {}", name, ret);
+            let message = lua50_32_sys::lua_tostring(state, -1);
+            if !message.is_null()
+                && let Some(source) =
+                    legacy_modulo_condition(&source, std::ffi::CStr::from_ptr(message).to_bytes())
+            {
+                lua50_32_sys::lua_settop(state, -2);
+                ret = compile(&source);
+            }
+        }
+        if ret > 0 {
+            let message = lua50_32_sys::lua_tostring(state, -1);
+            if message.is_null() {
+                log::error!("PAL5: loadbuffer({name}) failed: {ret}");
+            } else {
+                log::error!(
+                    "PAL5: loadbuffer({name}): {}",
+                    std::ffi::CStr::from_ptr(message).to_string_lossy()
+                );
+            }
+
+            #[cfg(test)]
+            mod tests {
+                use super::legacy_modulo_condition;
+
+                #[test]
+                fn adapts_only_the_rejected_modulo_condition() {
+                    let source =
+                        b"-- if x.y(1)%2==0 then\r\n\tif x.y(3) % 4 == 1 then -- \xff\r\nend";
+                    let diagnostic = b"[string \"script:test\"]:2: `then' expected near `%'";
+                    assert_eq!(
+                        legacy_modulo_condition(source, diagnostic).unwrap(),
+                        b"-- if x.y(1)%2==0 then\r\n\tif __pal5_mod(x.y(3), 4) == 1 then -- \xff\r\nend"
+                    );
+                    assert!(
+                        legacy_modulo_condition(b"\nif x.y(3) + 1 % 4 == 1 then", diagnostic)
+                            .is_none()
+                    );
+                }
+            }
+            lua50_32_sys::lua_settop(state, -2);
             lua50_32_sys::lua_pushnil(state);
             return 1;
         }
@@ -445,6 +557,7 @@ pub fn create_lua_vm(
 
     // Engine hooks used by the harness.
     vm.register("__pal5_load", Some(pal5_load));
+    vm.register("__pal5_defer_call", Some(pal5_defer_call));
     vm.register("__pal5_done", Some(pal5_done));
     vm.register("__pal5_dialog_open", Some(pal5_dialog_open));
     vm.register("__pal5_movie_playing", Some(pal5_movie_playing));
@@ -476,6 +589,7 @@ pub fn create_lua_vm(
     } else {
         vm.register_namespaced("global", "Restart", Some(pal5_stub));
     }
+    cmd!(vm, "global", "AddTimer", global_add_timer, delay: number, script: number);
     cmd!(vm, "global", "ClearTimer", global_clear_timer);
     cmd!(vm, "global", "MusicFadeIn", global_music_fade_in, a: number);
     cmd!(vm, "global", "MusicFadeOut", global_music_fade_out, a: number);
@@ -523,6 +637,11 @@ pub fn create_lua_vm(
 
     // ---- npc ----
     cmd!(vm, "npc", "Create", npc_create, a: number, b: number, c: number, d: number);
+    cmd!(vm, "npc", "CreateSE", npc_create_se, handle: number, effect: number);
+    vm.register_namespaced("npc", "StopSE", Some(pal5_npc_stop_se));
+    cmd!(vm, "npc", "ScaleTo", npc_scale_to, handle: number, percent: number, seconds: number);
+    cmd!(vm, "npc", "SetPatrolType", npc_set_patrol_type, handle: number, mode: number);
+    cmd!(vm, "npc", "AddPatrolPoint", npc_add_patrol_point, handle: number, x: number, z: number, dwell: number);
     cmd!(vm, "npc", "AddRefItem", npc_add_ref_item, handle: number, socket: number, model: number);
     cmd!(vm, "npc", "RemoveRefItem", npc_remove_ref_item, handle: number, socket: number);
     cmd!(vm, "npc", "CreateFloat", npc_create_float, a: number, b: number, c: number, d: number, e: number);
@@ -624,7 +743,6 @@ pub fn create_lua_vm(
 const STUBS: &[(&str, &str)] = &[
     // global extras.
     ("global", "SetMotionSpeed"),
-    ("global", "AddTimer"),
     ("global", "ClearSE"),
     ("global", "CreateSE"),
     ("global", "CreateSERot"),
@@ -632,7 +750,6 @@ const STUBS: &[(&str, &str)] = &[
     ("global", "PlaySoundLoop"),
     ("global", "Print"),
     ("global", "SetSoundVolume"),
-    ("global", "StopLastSound"),
     ("global", "WaitForNpcDisappear"),
     // player grants / stats / lighting.
     ("player", "AddEquip"),
@@ -646,11 +763,8 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "SetSpeed"),
     ("player", "SetXiuWei"),
     // npc AI / collision / attachments / props.
-    ("npc", "AddPatrolPoint"),
-    ("npc", "SetPatrolType"),
     ("npc", "Follow"),
     ("npc", "SetFollowDist"),
-    ("npc", "CreateSE"),
     ("npc", "CreateScaledSE"),
     ("npc", "CreateMonster"),
     ("npc", "CreateObject"),
@@ -664,7 +778,6 @@ const STUBS: &[(&str, &str)] = &[
     ("npc", "SetRot"),
     ("npc", "SetSEVisible"),
     ("npc", "SetViewSpace"),
-    ("npc", "StopSE"),
     // camera extras.
     ("camera", "Shake"),
     // map / effect / ui extras.

@@ -130,23 +130,27 @@ impl Pal5ScriptContext {
 }
 
 pub(in crate::openpal5) fn socket_anchor(actor: &ComRc<IEntity>, socket: u8) -> ComRc<IEntity> {
-    socket_slot(socket)
-        .and_then(|slot| {
-            let tag = format!("[@{}]", char::from(socket));
-            find_tagged_frame(actor, &tag).or_else(|| {
-                let id = socket_bone_id(slot)?;
-                actor
-                    .get_component(IArmatureComponent::uuid())?
-                    .query_interface::<IArmatureComponent>()?
-                    .inner::<ArmatureComponent>()
-                    .frame_for_bone_id(id)
-            })
-        })
-        .unwrap_or_else(|| actor.clone())
+    find_socket_anchor(actor, socket).unwrap_or_else(|| actor.clone())
+}
+
+pub(in crate::openpal5) fn find_socket_anchor(
+    actor: &ComRc<IEntity>,
+    socket: u8,
+) -> Option<ComRc<IEntity>> {
+    let slot = socket_slot(socket)?;
+    let tag = format!("[@{}]", char::from(socket));
+    find_tagged_frame(actor, &tag).or_else(|| {
+        let id = socket_bone_id(slot)?;
+        actor
+            .get_component(IArmatureComponent::uuid())?
+            .query_interface::<IArmatureComponent>()?
+            .inner::<ArmatureComponent>()
+            .frame_for_bone_id(id)
+    })
 }
 
 fn find_tagged_frame(entity: &ComRc<IEntity>, tag: &str) -> Option<ComRc<IEntity>> {
-    if entity.name().contains(tag) {
+    if entity.name().contains(tag) || entity.tags().iter().any(|entry| entry.starts_with(tag)) {
         return Some(entity.clone());
     }
     entity

@@ -14,22 +14,21 @@ mod actors;
 mod attachments;
 mod camera;
 mod difficulty;
-mod point_light;
+pub(super) mod point_light;
 mod scene_title;
 mod ui;
 
-pub(super) use point_light::socket_anchor;
 pub use ui::decode_gbk;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::raw::c_char;
 use std::rc::Rc;
 
 use crosscom::ComRc;
 use imgui::TextureId;
 use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec as AudioCodec};
-use radiance::comdef::{IEntity, IEntityExt, ISceneManager};
+use radiance::comdef::{IEntity, IEntityExt, IScene, ISceneManager};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
@@ -64,6 +63,7 @@ struct Dialog {
 
 struct Npc {
     entity: ComRc<IEntity>,
+    effects: Vec<super::model_effects::MountedModelEffect>,
     model_id: i32,
     source_id: i32,
     model_scale: Vec3,
@@ -74,6 +74,17 @@ struct Npc {
     move_speed: f32,
     animation: Option<i32>,
     next_animation: Option<i32>,
+    patrol: Option<actors::NpcPatrol>,
+}
+
+enum DeferredScriptCommand {
+    Call(u32),
+    Flag(i32, i32),
+}
+
+struct TitleScript {
+    dock: Option<radiance::utils::ray_casting::RayCaster>,
+    commands: VecDeque<DeferredScriptCommand>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -228,6 +239,10 @@ pub struct Pal5ScriptContext {
     opening_title_fade_complete: bool,
     script_active: bool,
     pending_script: Option<u32>,
+    title_script: Option<TitleScript>,
+    npc_effect_table: Option<Vec<u8>>,
+    script_timers: super::script_timers::ScriptTimers<u32>,
+    expired_timer_scripts: VecDeque<u32>,
     needs_vm_reset: bool,
     finished: bool,
     return_to_harbor: bool,
@@ -319,6 +334,10 @@ impl Pal5ScriptContext {
             opening_title_fade_complete: false,
             script_active: true,
             pending_script: None,
+            title_script: None,
+            npc_effect_table: None,
+            script_timers: Default::default(),
+            expired_timer_scripts: VecDeque::new(),
             needs_vm_reset: false,
             finished: false,
             return_to_harbor: false,
@@ -394,10 +413,83 @@ impl Pal5ScriptContext {
 
     pub fn has_pending_script(&self) -> bool {
         self.pending_script.is_some()
+            || !self.expired_timer_scripts.is_empty()
+            || self
+                .title_script
+                .as_ref()
+                .is_some_and(|title| !title.commands.is_empty())
     }
 
     pub fn take_pending_script(&mut self) -> Option<u32> {
-        self.pending_script.take()
+        if let Some(title) = &mut self.title_script {
+            while let Some(command) = title.commands.pop_front() {
+                match command {
+                    DeferredScriptCommand::Call(id) => return Some(id),
+                    DeferredScriptCommand::Flag(id, value) => {
+                        self.flags.insert(id, value);
+                    }
+                }
+            }
+        }
+        self.pending_script
+            .take()
+            .or_else(|| self.expired_timer_scripts.pop_front())
+    }
+
+    pub(super) fn defer_script_call(&mut self, id: u32) -> bool {
+        let Some(title) = &mut self.title_script else {
+            return false;
+        };
+        if id != 0 {
+            title.commands.push_back(DeferredScriptCommand::Call(id));
+        }
+        true
+    }
+
+    pub(super) fn use_title_scene(
+        &mut self,
+        scene: ComRc<IScene>,
+        map_id: i32,
+        dock: Option<radiance::utils::ray_casting::RayCaster>,
+    ) {
+        let mut map = Pal5Scene::new_empty();
+        map.scene = scene;
+        self.scene = Some(map);
+        self.current_map_id = Some(map_id);
+        self.play_time_seconds = None;
+        self.script_active = false;
+        self.title_script = Some(TitleScript {
+            dock,
+            commands: VecDeque::new(),
+        });
+    }
+
+    pub(super) fn update_title_script(&mut self, dt: f32, music: Option<u32>) {
+        self.scripted_music_id = music.map(|id| id as i32);
+        self.sleep_sec = (self.sleep_sec - dt).max(0.);
+        self.advance_script_timers(dt);
+        self.update_npcs(dt);
+        self.update_audio(dt);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn npc_playback(&self, handle: i32) -> Option<(Option<i32>, Vec<u32>)> {
+        let npc = self.npcs.get(&handle)?;
+        Some((
+            npc.animation,
+            npc.effects.iter().map(|effect| effect.id).collect(),
+        ))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn script_sound_count(&self) -> usize {
+        self.sounds.len()
+    }
+
+    fn advance_script_timers(&mut self, dt: f32) {
+        if let Some(script) = self.script_timers.advance(dt) {
+            self.expired_timer_scripts.push_back(script);
+        }
     }
 
     pub fn take_needs_vm_reset(&mut self) -> bool {
@@ -535,6 +627,7 @@ impl Pal5ScriptContext {
         self.video_player.stop();
         self.movie_texture = None;
         self.pending_script = None;
+        self.global_clear_timer();
         self.script_active = false;
         self.needs_vm_reset = true;
         self.finished = false;
@@ -678,6 +771,9 @@ impl Pal5ScriptContext {
             if self.pause_menu_open {
                 self.refresh_pause_slot_summaries();
             }
+        }
+        if !self.pause_menu_open {
+            self.advance_script_timers(delta_sec);
         }
         let free_roam = can_free_roam && !self.pause_menu_open;
         if free_roam {
@@ -954,7 +1050,11 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub fn global_stop_last_sound(&mut self) {}
+    pub fn global_stop_last_sound(&mut self) {
+        if let Some(source) = self.sounds.pop() {
+            source.into_inner().stop();
+        }
+    }
 
     pub fn global_play_cg(&mut self, cg_id: f64) {
         let cg_id = cg_id as i32;
@@ -988,7 +1088,14 @@ impl Pal5ScriptContext {
     // ---- command handlers: flag ----------------------------------
 
     pub fn flag_set_value(&mut self, flag: f64, value: f64) {
-        self.flags.insert(flag as i32, value as i32);
+        let (flag, value) = (flag as i32, value as i32);
+        if let Some(title) = &mut self.title_script {
+            title
+                .commands
+                .push_back(DeferredScriptCommand::Flag(flag, value));
+        } else {
+            self.flags.insert(flag, value);
+        }
     }
 
     pub fn flag_get_value(&mut self, flag: f64) -> f64 {
@@ -1028,6 +1135,24 @@ impl Pal5ScriptContext {
 
     pub fn map_get_current_map_id(&mut self) -> f64 {
         self.current_map_id.unwrap_or(0) as f64
+    }
+
+    pub fn global_add_timer(&mut self, delay: f64, script: f64) {
+        let seconds = delay as f32;
+        if !seconds.is_finite()
+            || delay < 0.
+            || !(1. ..=f64::from(u32::MAX)).contains(&script)
+            || script.fract() != 0.
+        {
+            log::warn!("PAL5: invalid AddTimer({delay}, {script})");
+            return;
+        }
+        self.script_timers.add(seconds, script as u32);
+    }
+
+    pub fn global_clear_timer(&mut self) {
+        self.script_timers.clear();
+        self.expired_timer_scripts.clear();
     }
 
     pub fn map_change(&mut self, _variant: f64, map_id: f64) -> f64 {

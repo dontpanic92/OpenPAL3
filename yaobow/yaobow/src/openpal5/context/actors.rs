@@ -51,12 +51,46 @@ impl HeadTurn {
     }
 }
 
+#[derive(Default)]
+pub(super) struct NpcPatrol {
+    points: Vec<[f32; 3]>,
+    next: usize,
+    wait: f32,
+}
+
+enum PatrolStep {
+    Hold,
+    Arrive(f32, f32, bool),
+    Move(f32, f32, f32, f32),
+}
+
+impl NpcPatrol {
+    fn advance(&mut self, pos: Vec3, dt: f32, speed: f32) -> PatrolStep {
+        if self.wait > 0.001 {
+            self.wait -= dt;
+            return PatrolStep::Hold;
+        }
+        let [x, z, dwell] = self.points[self.next];
+        let (dx, dz) = (x - pos.x, z - pos.z);
+        let distance = dx.hypot(dz);
+        if distance <= 1. {
+            self.next = (self.next + 1) % self.points.len();
+            self.wait = dwell;
+            return PatrolStep::Arrive(x, z, dwell > 0.);
+        }
+        let fraction = (dt * speed / distance).min(1.);
+        PatrolStep::Move(pos.x + dx * fraction, pos.z + dz * fraction, dx, dz)
+    }
+}
+
 impl Pal5ScriptContext {
     pub(super) fn update_npcs(&mut self, delta_sec: f32) {
         self.update_npc_turns(delta_sec);
+        self.update_patrols(delta_sec);
         let mut animation_chains = Vec::new();
         let mut movement_done = Vec::new();
         for (handle, npc) in self.npcs.iter_mut() {
+            npc.effects.retain_mut(|effect| effect.advance(delta_sec));
             let animation_done = npc.animation.is_some()
                 && npc
                     .entity
@@ -508,17 +542,32 @@ impl Pal5ScriptContext {
     // ---- command handlers: npc -----------------------------------
 
     pub fn npc_create(&mut self, npc_id: f64, handle: f64, x: f64, z: f64) {
+        self.create_npc(npc_id, handle, x, None, z);
+    }
+
+    fn create_npc(&mut self, npc_id: f64, handle: f64, x: f64, y: Option<f32>, z: f64) {
         let npc_id = npc_id as i32;
         let (model_id, model_scale) = self
             .asset_loader
             .npc_model(npc_id)
             .unwrap_or((npc_id, Vec3::new(1.0, 1.0, 1.0)));
-        if let Some(e) = self.spawn_model(model_id, x as f32, z as f32) {
+        let is_title_ship = self.title_script.is_some() && model_id == 13581;
+        let (x, z) = (x as f32, z as f32);
+        let entity = if self.title_script.is_some() {
+            self.spawn_title_actor(model_id, is_title_ship, x, y, z)
+        } else {
+            self.spawn_model(model_id, x, z)
+        };
+        if let Some(e) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
+            if self.title_script.is_some() {
+                self.npc_destroy(handle);
+            }
             self.npcs.insert(
                 handle as i32,
                 Npc {
                     entity: e,
+                    effects: Vec::new(),
                     model_id,
                     source_id: npc_id,
                     model_scale,
@@ -529,10 +578,17 @@ impl Pal5ScriptContext {
                     move_speed: 90.0,
                     animation: None,
                     next_animation: None,
+                    patrol: None,
                 },
             );
-            if self.asset_loader.animation_path(model_id, IDLE).is_some() {
-                self.play_npc_anim(handle as i32, IDLE, true);
+            let idle = if is_title_ship { 0 } else { IDLE };
+            if self.asset_loader.animation_path(model_id, idle).is_some() {
+                self.play_npc_anim(handle as i32, idle, true);
+            }
+            if let Some(y) = y
+                && self.title_script.is_none()
+            {
+                self.npc_set_pos_3d(handle, f64::from(x), f64::from(y), f64::from(z));
             }
         } else {
             log::warn!(
@@ -543,8 +599,143 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_create_float(&mut self, npc_id: f64, handle: f64, x: f64, y: f64, z: f64) {
-        self.npc_create(npc_id, handle, x, z);
-        self.npc_set_pos_3d(handle, x, y, z);
+        self.create_npc(npc_id, handle, x, Some(y as f32), z);
+    }
+
+    fn spawn_title_actor(
+        &self,
+        model_id: i32,
+        ship: bool,
+        x: f32,
+        y: Option<f32>,
+        z: f32,
+    ) -> Option<ComRc<IEntity>> {
+        let scene = self.scene.as_ref()?;
+        let y = y.or_else(|| self.npc_surface_height(x, z));
+        let Some(y) = y else {
+            log::warn!("PAL5: no title NPC surface at {x}, {z}");
+            return None;
+        };
+        let loaded = if ship {
+            self.asset_loader.load_role_model(model_id as u32)
+        } else {
+            self.asset_loader.load_harbor_pedestrian(model_id as u32)
+        };
+        match loaded {
+            Ok(entity) => {
+                entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(x, y, z));
+                if !ship
+                    && npc_armature(&entity).is_some()
+                    && let Some(shadow) =
+                        shared::openpal5::shadow::build_actor_shadow(&self.asset_loader)
+                {
+                    entity.attach(shadow);
+                }
+                scene.scene.add_entity(entity.clone());
+                Some(entity)
+            }
+            Err(error) => {
+                log::warn!("PAL5: cannot load title actor {model_id}: {error:#}");
+                None
+            }
+        }
+    }
+
+    pub fn npc_scale_to(&mut self, handle: f64, percent: f64, _seconds: f64) {
+        let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
+            return;
+        };
+        if !percent.is_finite() || percent <= 0. {
+            log::warn!("PAL5: invalid npc.ScaleTo scale {percent}");
+            return;
+        }
+        let base = self
+            .asset_loader
+            .npc_model(npc.source_id)
+            .map_or(Vec3::new(1., 1., 1.), |(_, scale)| scale);
+        npc.model_scale = Vec3::scalar_mul(percent as f32 * 0.01, &base);
+        set_npc_facing(npc, npc.facing.x, npc.facing.z);
+    }
+
+    pub fn npc_set_patrol_type(&mut self, handle: f64, mode: f64) {
+        if mode != 0. {
+            log::warn!("PAL5: unsupported NPC patrol type {mode}");
+        } else if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.patrol.get_or_insert_with(NpcPatrol::default);
+        }
+    }
+
+    pub fn npc_add_patrol_point(&mut self, handle: f64, x: f64, z: f64, dwell: f64) {
+        let point = [x as f32, z as f32, dwell as f32];
+        if !point.into_iter().all(f32::is_finite) || dwell < 0. {
+            log::warn!("PAL5: invalid NPC patrol point ({x}, {z}, {dwell})");
+            return;
+        }
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.patrol
+                .get_or_insert_with(NpcPatrol::default)
+                .points
+                .push(point);
+        }
+    }
+
+    fn npc_surface_height(&self, x: f32, z: f32) -> Option<f32> {
+        if let Some(title) = &self.title_script {
+            let origin = Vec3::new(x, 200., z);
+            return title
+                .dock
+                .as_ref()?
+                .cast_aaray(&origin, radiance::utils::ray_casting::AARayDirection::NY)
+                .map(|distance| origin.y - distance);
+        }
+        self.scene.as_ref()?.height_at(x, z)
+    }
+
+    fn update_patrols(&mut self, dt: f32) {
+        let mut steps = Vec::new();
+        let title = self.title_script.is_some();
+        for (&handle, npc) in &mut self.npcs {
+            let Some(patrol) = &mut npc.patrol else {
+                continue;
+            };
+            if npc.move_target.is_some() || patrol.points.is_empty() {
+                continue;
+            }
+            let pos = npc.entity.transform().borrow().position();
+            let speed = if title { 30. } else { npc.move_speed };
+            steps.push((handle, patrol.advance(pos, dt, speed)));
+        }
+        for (handle, step) in steps {
+            let (point, clip) = match step {
+                PatrolStep::Hold => (None, Some(IDLE)),
+                PatrolStep::Arrive(x, z, dwell) => (Some((x, z, None)), dwell.then_some(IDLE)),
+                PatrolStep::Move(x, z, dx, dz) => (Some((x, z, Some((dx, dz)))), Some(WALK)),
+            };
+            let height = point.and_then(|(x, z, _)| self.npc_surface_height(x, z));
+            let npc = self.npcs.get_mut(&handle).unwrap();
+            if let Some((x, z, facing)) = point {
+                let Some(y) = height else {
+                    log::warn!("PAL5: NPC {handle} patrol stopped: no surface at {x}, {z}");
+                    npc.patrol = None;
+                    continue;
+                };
+                npc.entity
+                    .transform()
+                    .borrow_mut()
+                    .set_position(&Vec3::new(x, y, z));
+                if let Some((dx, dz)) = facing {
+                    set_npc_facing(npc, dx, dz);
+                }
+            }
+            if let Some(clip) = clip
+                && npc.animation != Some(clip)
+            {
+                self.play_npc_anim(handle, clip, true);
+            }
+        }
     }
 
     pub fn npc_create_monster(&mut self, monster_id: f64, handle: f64, x: f64, z: f64) {
@@ -683,7 +874,17 @@ impl Pal5ScriptContext {
 
     pub fn npc_set_anim(&mut self, handle: f64, animation_id: f64) {
         let animation_id = animation_id as i32;
-        self.play_npc_anim(handle as i32, animation_id, animation_id == IDLE);
+        let title_ship_idle = self.title_script.is_some()
+            && animation_id == 0
+            && self
+                .npcs
+                .get(&(handle as i32))
+                .is_some_and(|npc| npc.model_id == 13581);
+        self.play_npc_anim(
+            handle as i32,
+            animation_id,
+            animation_id == IDLE || title_ship_idle,
+        );
     }
 
     fn play_npc_anim(&mut self, handle: i32, animation_id: i32, looping: bool) {
@@ -978,6 +1179,7 @@ mod tests {
     #[test]
     fn npc_turn_crosses_yaw_wrap_without_snapping_or_reversing() {
         let mut npc = Npc {
+            effects: Vec::new(),
             entity: CoreEntity::create("actor".into(), true),
             model_id: 0,
             source_id: 0,
@@ -989,6 +1191,7 @@ mod tests {
             move_speed: 0.0,
             animation: None,
             next_animation: None,
+            patrol: None,
         };
         let start = 170.0f32.to_radians();
         set_npc_facing(&mut npc, start.sin(), start.cos());

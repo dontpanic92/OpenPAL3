@@ -176,8 +176,17 @@ pub struct ModelEffectKey {
     pub translation: [f32; 3],
 }
 
-/// Read v114 type-3 effects composed solely of model children, such as the PAL5Q title ships.
 pub fn indexed_model_effect(table: &[u8], id: u32) -> Option<Vec<ModelEffectChild>> {
+    indexed_model_effect_record(table, id).map(|effect| effect.children)
+}
+
+pub struct ModelEffectRecord {
+    pub duration: f32,
+    pub children: Vec<ModelEffectChild>,
+}
+
+/// Read v114 type-3 effects composed solely of model children, such as the PAL5Q title ships.
+pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectRecord> {
     const CHILD_SIZE: usize = 0xd8;
     const KEY_SIZE: usize = 0x30;
 
@@ -189,6 +198,10 @@ pub fn indexed_model_effect(table: &[u8], id: u32) -> Option<Vec<ModelEffectChil
     // The index offsets used by indexed_record do not include that advance.
     let record = indexed_record_at(table, id, 4)?;
     if word(record, 0)? != 3 || word(record, 4)? != 0x128 || word(record, 0x14)? != 0 {
+        return None;
+    }
+    let duration = f32::from_bits(word(record, 8)?);
+    if !duration.is_finite() || duration < 0. {
         return None;
     }
     let count = word(record, 0x0c)? as usize;
@@ -223,7 +236,9 @@ pub fn indexed_model_effect(table: &[u8], id: u32) -> Option<Vec<ModelEffectChil
         });
         remaining = following;
     }
-    remaining.is_empty().then_some(children)
+    remaining
+        .is_empty()
+        .then_some(ModelEffectRecord { duration, children })
 }
 
 fn model_effect_key(bytes: &[u8]) -> Option<ModelEffectKey> {
@@ -379,6 +394,7 @@ mod tests {
         for (offset, value) in [
             (20, 3),
             (24, 0x128),
+            (28, 4.5f32.to_bits()),
             (32, 2),
             (child, 13580),
             (child + 4, 1),
@@ -395,7 +411,9 @@ mod tests {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
 
-        let children = indexed_model_effect(&bytes, 3922).unwrap();
+        let effect = indexed_model_effect_record(&bytes, 3922).unwrap();
+        assert_eq!(effect.duration, 4.5);
+        let children = effect.children;
         assert_eq!(children[0].model_id, 13580);
         assert_eq!(children[0].start_delay, 2.25);
         assert_eq!(children[0].intermediate[0].time, 1.5);

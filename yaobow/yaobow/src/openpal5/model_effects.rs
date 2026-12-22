@@ -1,9 +1,11 @@
 use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::pal5::special_effect::{ModelEffectChild, indexed_model_effect};
+use fileformats::pal5::special_effect::{ModelEffectChild, indexed_model_effect_record};
 use radiance::{
-    comdef::{IEntity, IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
+    comdef::{
+        IArmatureComponent, IEntity, IEntityExt, IStaticMeshComponent, IUvAnimationComponent,
+    },
     components::{
         mesh::{StaticMeshComponent, skinned_mesh::ArmatureComponent},
         uv_anim::UvAnimationComponent,
@@ -14,14 +16,18 @@ use radiance::{
 };
 use shared::openpal5::asset_loader::AssetLoader;
 
-use super::ShipPhase;
+use super::context::point_light::find_socket_anchor;
 
-pub(super) struct ShipEffects {
+const PREQUEL_TITLE_SHIP: i32 = 13581;
+
+#[cfg(all(test, windows))]
+struct ShipEffects {
     wake: [Effect; 2],
     passengers: Option<Effect>,
     elapsed: f32,
 }
 
+#[cfg(all(test, windows))]
 impl ShipEffects {
     pub(super) fn load(
         loader: &AssetLoader,
@@ -30,8 +36,10 @@ impl ShipEffects {
         passenger: Option<u32>,
     ) -> Result<Self> {
         let table = loader.vfs().read_to_end("/Config/SETable.tb")?;
-        let load =
-            |id| Effect::load(loader, ship, &table, id).with_context(|| format!("effect {id}"));
+        let load = |id| {
+            Effect::load(loader, ship, PREQUEL_TITLE_SHIP, &table, id)
+                .with_context(|| format!("effect {id}"))
+        };
         let mut effects = Self {
             wake: [load(wake[0])?, load(wake[1])?],
             passengers: passenger.map(load).transpose()?,
@@ -44,38 +52,46 @@ impl ShipEffects {
                 }
             }
         }
-        effects.update(ShipPhase::Docked, 0.);
+        effects.update(false, 0.);
         Ok(effects)
     }
 
-    pub(super) fn restart(&mut self, phase: ShipPhase) {
+    pub(super) fn restart(&mut self, sailing: bool) {
         self.elapsed = 0.;
         for effect in self.wake.iter_mut().chain(self.passengers.iter_mut()) {
             effect.stop();
         }
-        self.update(phase, 0.);
+        self.update(sailing, 0.);
     }
 
-    pub(super) fn update(&mut self, phase: ShipPhase, dt: f32) {
+    pub(super) fn update(&mut self, sailing: bool, dt: f32) {
         self.elapsed += dt.max(0.);
-        self.wake[usize::from(phase == ShipPhase::Sailing)].update(self.elapsed);
+        self.wake[usize::from(sailing)].update(self.elapsed);
         if let Some(passengers) = &mut self.passengers {
             passengers.update(self.elapsed);
         }
     }
 }
 
-struct Effect(Vec<Child>);
+struct Effect(Vec<Child>, f32);
 
 impl Effect {
-    fn load(loader: &AssetLoader, ship: &ComRc<IEntity>, table: &[u8], id: u32) -> Result<Self> {
-        let children = indexed_model_effect(table, id).context("invalid model effect record")?;
-        ensure!(!children.is_empty(), "empty model effect");
-        children
+    fn load(
+        loader: &AssetLoader,
+        actor: &ComRc<IEntity>,
+        actor_model: i32,
+        table: &[u8],
+        id: u32,
+    ) -> Result<Self> {
+        let record = indexed_model_effect_record(table, id)
+            .context("unsupported or malformed effect (expected a model-only type-3 record)")?;
+        ensure!(!record.children.is_empty(), "empty model effect");
+        let children = record
+            .children
             .into_iter()
-            .map(|spec| Child::load(loader, ship, spec))
-            .collect::<Result<_>>()
-            .map(Self)
+            .map(|spec| Child::load(loader, actor, actor_model, spec))
+            .collect::<Result<_>>()?;
+        Ok(Self(children, record.duration))
     }
 
     fn stop(&mut self) {
@@ -88,6 +104,10 @@ impl Effect {
 
     fn update(&mut self, elapsed: f32) {
         for child in &mut self.0 {
+            let elapsed = elapsed - child.spec.start_delay;
+            if elapsed < 0. {
+                continue;
+            }
             let count = child.instances.len();
             let newest = if child.spec.repeat_interval > 0. {
                 (elapsed / child.spec.repeat_interval).floor() as usize
@@ -110,6 +130,63 @@ impl Effect {
     }
 }
 
+pub(super) struct MountedModelEffect {
+    pub(super) id: u32,
+    effect: Effect,
+    mounts: Vec<(ComRc<IEntity>, ComRc<IEntity>)>,
+    elapsed: f32,
+}
+
+impl MountedModelEffect {
+    pub(super) fn load(
+        loader: &AssetLoader,
+        actor: &ComRc<IEntity>,
+        actor_model: i32,
+        table: &[u8],
+        id: u32,
+    ) -> Result<Self> {
+        let mut effect = Effect::load(loader, actor, actor_model, table, id)?;
+        let mounts = effect
+            .0
+            .iter()
+            .map(|child| {
+                let mount = CoreEntity::create(String::new(), true);
+                mount.set_name(&format!("pal5-npc-effect-{:p}", mount.ptr_value()));
+                for instance in &child.instances {
+                    mount.attach(instance.entity.clone());
+                }
+                child.anchor.attach(mount.clone());
+                (child.anchor.clone(), mount)
+            })
+            .collect();
+        effect.update(0.);
+        Ok(Self {
+            id,
+            effect,
+            mounts,
+            elapsed: 0.,
+        })
+    }
+
+    pub(super) fn advance(&mut self, dt: f32) -> bool {
+        self.elapsed += dt.max(0.);
+        if self.effect.1 > 0. && self.elapsed >= self.effect.1 {
+            return false;
+        }
+        self.effect.update(self.elapsed);
+        true
+    }
+}
+
+impl Drop for MountedModelEffect {
+    fn drop(&mut self) {
+        self.effect.stop();
+        for (anchor, mount) in &self.mounts {
+            anchor.inner::<CoreEntity>().detach_first(&mount.name());
+        }
+    }
+}
+
 struct Child {
     spec: ModelEffectChild,
     anchor: ComRc<IEntity>,
@@ -117,22 +194,37 @@ struct Child {
 }
 
 impl Child {
-    fn load(loader: &AssetLoader, ship: &ComRc<IEntity>, spec: ModelEffectChild) -> Result<Self> {
+    fn load(
+        loader: &AssetLoader,
+        actor: &ComRc<IEntity>,
+        actor_model: i32,
+        spec: ModelEffectChild,
+    ) -> Result<Self> {
         // The socket labels are `prt` user data in this clump, rather than frame names.
-        let bone = match spec.socket {
-            b'1' => 2,
-            b'3' => 3,
-            socket => anyhow::bail!("unsupported {} ship socket {socket}", ship.name()),
+        let harbor_bone = match (actor_model, spec.socket) {
+            (PREQUEL_TITLE_SHIP, b'1') => Some(2),
+            (PREQUEL_TITLE_SHIP, b'3') => Some(3),
+            _ => None,
         };
-        let anchor = super::actor_armature(ship)
-            .and_then(|armature| {
-                armature
-                    .inner::<ArmatureComponent>()
-                    .frame_for_bone_id(bone)
-            })
-            .with_context(|| format!("{} missing ship socket bone {bone}", ship.name()))?;
+        let anchor = if let Some(bone) = harbor_bone {
+            actor
+                .get_component(IArmatureComponent::uuid())
+                .and_then(|component| component.query_interface::<IArmatureComponent>())
+                .and_then(|armature| {
+                    armature
+                        .inner::<ArmatureComponent>()
+                        .frame_for_bone_id(bone)
+                })
+        } else if matches!(spec.socket, 0 | b'*') {
+            Some(actor.clone())
+        } else {
+            find_socket_anchor(actor, spec.socket)
+        }
+        .with_context(|| format!("{} missing effect socket {}", actor.name(), spec.socket))?;
         ensure!(
-            spec.repeat_interval.is_finite() && spec.duration.is_finite(),
+            [spec.start_delay, spec.repeat_interval, spec.duration]
+                .into_iter()
+                .all(|time| time.is_finite() && time >= 0.),
             "invalid timing"
         );
         let count = if spec.repeat_interval > 0. {
@@ -142,10 +234,10 @@ impl Child {
         };
         ensure!(
             (1..=4).contains(&count),
-            "unsupported title effect overlap: {count}"
+            "unsupported model effect overlap: {count}"
         );
         let instances = (0..count)
-            .map(|_| Instance::load(loader, &spec))
+            .map(|_| Instance::load(loader, &spec, harbor_bone == Some(2)))
             .collect::<Result<_>>()?;
         Ok(Self {
             spec,
@@ -164,12 +256,11 @@ struct Instance {
 }
 
 impl Instance {
-    fn load(loader: &AssetLoader, spec: &ModelEffectChild) -> Result<Self> {
-        let wake = spec.socket == b'1';
+    fn load(loader: &AssetLoader, spec: &ModelEffectChild, wake: bool) -> Result<Self> {
         let entity = loader.load_socket_effect_model(spec.model_id.into(), wake)?;
         let roots = entity.children();
         let [clump] = roots.as_slice() else {
-            anyhow::bail!("expected one clump in ship effect model {}", spec.model_id);
+            anyhow::bail!("expected one clump in effect model {}", spec.model_id);
         };
         let root_transform = clump.transform();
         let mut root_transform = root_transform.borrow_mut();
@@ -312,10 +403,7 @@ impl Instance {
                         .inner::<StaticMeshComponent>()
                         .set_color_override(Some(color))
                     {
-                        log::warn!(
-                            "PAL5Q title harbor: cannot tint effect model {}",
-                            spec.model_id
-                        );
+                        log::warn!("PAL5: cannot tint effect model {}", spec.model_id);
                     }
                 }
                 self.color = Some(color);
@@ -356,6 +444,30 @@ pub(super) fn assert_installed_playback(
             .count()
     };
     for (index, (ship, wakes, passenger)) in cases.into_iter().enumerate() {
+        if index == 0 {
+            let table = loader.vfs().read_to_end("/Config/SETable.tb").unwrap();
+            let mut first =
+                MountedModelEffect::load(loader, &ship, PREQUEL_TITLE_SHIP, &table, wakes[0])
+                    .unwrap();
+            let second =
+                MountedModelEffect::load(loader, &ship, PREQUEL_TITLE_SHIP, &table, wakes[1])
+                    .unwrap();
+            assert_eq!(active(&first.effect), 1);
+            assert!(first.advance(1.4));
+            assert_eq!(active(&first.effect), 2);
+            let (anchor, first_mount) = first.mounts[0].clone();
+            let (_, second_mount) = &second.mounts[0];
+            drop(first);
+            assert!(!first_mount.children().iter().any(|child| child.visible()));
+            let has_mount = |mount: &ComRc<IEntity>| {
+                anchor
+                    .children()
+                    .iter()
+                    .any(|child| child.ptr_value() == mount.ptr_value())
+            };
+            assert!(!has_mount(&first_mount));
+            assert!(has_mount(second_mount));
+        }
         let mut effects = ShipEffects::load(loader, &ship, wakes, passenger).unwrap();
         ship.load();
         let passenger_models = |effects: &ShipEffects| {
@@ -379,7 +491,7 @@ pub(super) fn assert_installed_playback(
             let expected = Vec3::new(2.7, 0., -2.7 * 3_f32.sqrt());
             assert!(Vec3::sub(&spawn, &expected).norm() < 0.001);
         }
-        effects.update(ShipPhase::Docked, 1.4);
+        effects.update(false, 1.4);
         assert_eq!(active(&effects.wake[0]), 2);
         if let Some(passengers) = &effects.passengers {
             for child in &passengers.0 {
@@ -439,9 +551,9 @@ pub(super) fn assert_installed_playback(
             .rotate_axis_angle(&Vec3::EAST, 0.5);
         ship.update_world_transform(&Transform::new());
         assert_world_offset(&effects.wake[0].0[0], 15.);
-        effects.update(ShipPhase::Docked, 2.2);
+        effects.update(false, 2.2);
         assert_eq!(active(&effects.wake[0]), 3);
-        effects.restart(ShipPhase::Sailing);
+        effects.restart(true);
         assert_eq!(active(&effects.wake[0]), 0);
         assert_eq!(active(&effects.wake[1]), 1);
         let sailing = &effects.wake[1].0[0];
@@ -520,7 +632,7 @@ pub(super) fn assert_installed_playback(
             wake.update(0.010_485_76);
             assert_draw_uv(-4.052_403);
         }
-        effects.restart(ShipPhase::Docked);
+        effects.restart(false);
         assert_eq!(active(&effects.wake[0]), 1);
         assert_eq!(active(&effects.wake[1]), 0);
         assert_eq!(effects.wake[0].0[0].instances[0].color.unwrap()[3], 0);
