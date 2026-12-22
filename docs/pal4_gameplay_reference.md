@@ -7854,6 +7854,45 @@ Native evidence from the original executable:
   scene, leader and gates. A keyboard check or the verified interior
   point cutoff alone cannot establish which owner consumes the frame.
 
+**Ctrl-peek: authored actor and pickup depth.**
+Q03/SN03 supplies an actor/GOB overlap without borrowing a pickup mesh
+for an NPC. Both retail dumps stream NPC `4058`'s `241.dff` and
+`item001`'s `DHD.dff`, using the authored positions, rotations, pickup scale
+and action radii. From a controlled camera, the center ray starts at
+`(90.32055, 47.57076, -197.16525)` and ends at
+`(-561.48212, -151.23523, -922.18561)`. Inside the field dispatcher the
+native model query (`0x00599930`) returns segment fractions `0.08556757`
+for the actor and `0.02209286` for the pickup. These are hits against
+the streamed clumps at their base poses, not supplied depths.
+
+An exact-tie control duplicates each candidate's registry record while
+sharing its authored geometry and pose. Swapping the two records in
+each registry swaps the projected winner for that class in both
+dumps: the first visited equal-depth hit stays selected. This is a
+traversal-order control, not a second authored NPC or pickup. Across
+classes the actor claims first despite the closer GOB. With a fresh
+click on the floor at `(60.4326, -0.10005, -217.9905)`, the actor wins;
+at `(78.4326, -0.10004, -211.9905)` the same ray still hits both but
+the actor fails its action radius and the pickup wins. Each claim
+caches only its winner, restores yaw then pitch without seeking,
+clears all five peek fields and skips ordinary movement. Without a
+fresh edge the frame attempts climb and reaches ordinary movement
+with peek intact. The replay intercepts action and camera setters;
+it does not run dialogue or grant the pickup.
+
+The headless port loads the same block and selects `func5001` and
+`item001` at the two floor points using keyboard examine. A primary
+mouse edge alone selects neither. This matches the winners at those
+positions through proximity only; the port has no field cursor depth
+ordering or shared primary-edge consumption to compare.
+
+This closes the supplied-depth gap for a stock actor/GOB pair. It does
+not establish live animated model picks, a full scene registry, or a
+simultaneous authored EVF claim in this block. Ctrl-peek still needs a
+port cursor cache and a shared pre-movement claim boundary that can
+consume the primary edge against the same effective scene, leader and
+climb/leap state. No runtime gate changes follow from this replay.
+
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
 retail produced 250 for the positive action or both actions, and 200 for the
