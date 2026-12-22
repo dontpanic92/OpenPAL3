@@ -9,7 +9,9 @@ use crate::{
 
 use crosscom::ComRc;
 use imgui::Ui;
-use radiance::comdef::ISceneManager;
+use radiance::comdef::{IEntity, ISceneManager};
+
+use super::ScalarOperand;
 
 #[derive(Clone, Default)]
 pub(super) struct RoleActionWait {
@@ -126,10 +128,148 @@ impl SceCommandRoleShowAction {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandRoleWeaponAction {
+    repeat: ScalarOperand,
+    role: ScalarOperand,
+    native: RoleActionWait,
+}
+
+impl SceCommandRoleWeaponAction {
+    pub(crate) fn new(repeat: ScalarOperand, role: ScalarOperand) -> Self {
+        Self {
+            repeat,
+            role,
+            native: RoleActionWait::default(),
+        }
+    }
+
+    fn start(&mut self, entity: ComRc<IEntity>, subtype: u8, repeat: i32) {
+        let Some(owner) = RoleController::get_role_controller(entity.clone()) else {
+            return;
+        };
+        let clip = match subtype {
+            1 | 3 | 5 | 7 | 8 => Some("z01"),
+            2 | 4 | 6 | 9 | 10 => Some("z02"),
+            _ => None,
+        };
+        if let Some(clip) = clip {
+            entity.set_visible(true);
+            owner
+                .inner::<RoleController>()
+                .play_script_action(clip, repeat);
+        }
+        // Retail registers the wait even when the subtype did not select a clip.
+        if RoleController::script_action_waits(repeat) {
+            self.native.attach(owner);
+        }
+    }
+}
+
+impl SceCommand for SceCommandRoleWeaponAction {
+    fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
+        let persistent = state.global_state().persistent_state();
+        let scalar = |operand| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+            ScalarOperand::Variable(var) => state.context().get_local(var),
+        };
+        let (Some(repeat), Some(role)) = (scalar(self.repeat), scalar(self.role)) else {
+            log::warn!("SCE 166: unresolved weapon-action operands: {self:?}");
+            return;
+        };
+        if repeat == 0 {
+            return;
+        }
+        let Some(weapon) = persistent
+            .stats()
+            .character(role)
+            .and_then(|character| character.equipment()[5])
+        else {
+            return;
+        };
+        let data = state.asset_mgr().stats_data();
+        let Some(weapon) = data.item(weapon) else {
+            log::warn!("SCE 166: unknown equipped weapon {weapon} for role {role}");
+            return;
+        };
+        if let Some(entity) = scene_manager.get_resolved_role(state, role) {
+            self.start(entity, weapon.subtype, repeat);
+        }
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+        self.native.poll()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use radiance::comdef::IComponentImpl;
+
+    #[test]
+    fn pal3a_opcode_166_selects_weapon_clip_and_waits_for_the_requested_repeats() {
+        let (entity, owner) = crate::openpal3::scene::blink_melee_fixture();
+        let role = owner.inner::<RoleController>();
+        let command = || {
+            SceCommandRoleWeaponAction::new(ScalarOperand::Literal(2), ScalarOperand::Literal(0))
+        };
+        let mut finite = command();
+        finite.start(entity.clone(), 1, 2);
+        assert_eq!(role.active_animation_name(), "z01");
+        assert!(!finite.native.poll());
+        role.on_updating(10.);
+        assert!(!finite.native.poll());
+        role.on_updating(10.);
+        assert!(finite.native.poll());
+
+        let mut looping = command();
+        looping.start(entity.clone(), 10, -1);
+        assert_eq!(role.active_animation_name(), "z02");
+        assert!(looping.native.poll());
+
+        let mut unknown_subtype = command();
+        unknown_subtype.start(entity, 0, 1);
+        assert_eq!(role.active_animation_name(), "z02");
+        assert!(!unknown_subtype.native.poll());
+        assert!(unknown_subtype.native.poll());
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_166_plays_role_zero_default_weapon_clip() {
+        use crate::openpal3::{asset_manager::AssetManager, scene, states::stats::StatsState};
+        use std::rc::Rc;
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            crate::GameType::PAL3A,
+        ));
+        let stats = StatsState::new_for_game(crate::GameType::PAL3A);
+        let weapon = stats.character(0).unwrap().equipment()[5].unwrap();
+        let subtype = assets.stats_data().item(weapon).unwrap().subtype;
+        let entity = assets
+            .load_role("101", "c01", "ROLE_0".into(), true)
+            .unwrap();
+        let owner = RoleController::get_role_controller(entity.clone()).unwrap();
+        let role = owner.inner::<RoleController>();
+        role.set_active(true);
+        role.set_auto_play_idle(false);
+        let mut command =
+            SceCommandRoleWeaponAction::new(ScalarOperand::Literal(2), ScalarOperand::Literal(0));
+        command.start(entity, subtype, 2);
+        assert_eq!(role.active_animation_name(), "z01");
+        assert!(!command.native.poll());
+        role.on_updating(10.);
+        assert!(!command.native.poll());
+        role.on_updating(10.);
+        assert!(command.native.poll());
+    }
 
     #[test]
     fn borrowed_role_waits_capture_the_owner_and_polling_or_dropping_does_not_tick_or_cancel_it() {

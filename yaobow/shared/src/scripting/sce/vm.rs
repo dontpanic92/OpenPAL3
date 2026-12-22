@@ -1553,6 +1553,19 @@ impl SceProcContext {
                     slot: scalar(1),
                 }))
             }
+            166 if pal3a => {
+                let mut scalar = |flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                };
+                Some(Box::new(SceCommandRoleWeaponAction::new(
+                    scalar(2),
+                    scalar(1),
+                )))
+            }
             169 | 170 if pal3a => Some(Box::new(SceCommandPal3aTask {
                 id: data_read::string(self),
                 finish: cmd == 170,
@@ -3778,6 +3791,27 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_166_decodes_q02_weapon_action() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/q02.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 2027);
+        context.program_counter = 2911;
+        let command = context.decode_next_cmd(true).unwrap();
+        assert_eq!(
+            command.debug(),
+            "SceCommandRoleWeaponAction { repeat: Literal(2), role: Literal(0), native: RoleActionWait { attached: false } }"
+        );
+        assert_eq!(context.program_counter, 2923);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandScriptRunMode { mode: Literal(1) }"
+        );
+        assert_eq!(context.program_counter, 2931);
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
