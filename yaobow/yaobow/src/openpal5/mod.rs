@@ -10,6 +10,7 @@ pub mod agent;
 pub mod commands;
 pub mod context;
 pub mod director;
+mod lua51;
 mod model_effects;
 mod profile;
 mod script_timers;

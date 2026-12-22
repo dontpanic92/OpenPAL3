@@ -1429,7 +1429,7 @@ mod tests {
         let index = ScriptIndex::load(&vfs).unwrap();
         for id in chapters.iter().filter_map(|chapter| chapter.script) {
             let (name, source) = index.load_source(&vfs, id).unwrap();
-            let vm = shared::scripting::lua50_32::Lua5032Vm::create(Rc::new(RefCell::new(())));
+            let vm = crate::openpal5::lua51::Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
             crate::openpal5::director::load_story_entry(&vm, &name, &source).unwrap();
             assert!(vm.has_function("NewGame"));
         }

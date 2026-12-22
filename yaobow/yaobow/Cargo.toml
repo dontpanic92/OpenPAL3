@@ -29,7 +29,7 @@ swdcf = ["shared/swdcf"]
 gujian = ["shared/gujian", "fileformats/npc"]
 gujian2 = ["shared/gujian2"]
 pal3-runtime = []
-pal5-runtime = ["dep:lua50-32-sys"]
+pal5-runtime = ["dep:lua-src", "dep:mlua-sys"]
 launcher = ["shared/desktop-dialogs"]
 agent = ["dep:agent_server", "shared/agent"]
 video-ffmpeg = ["shared/video-ffmpeg"]
@@ -44,7 +44,7 @@ paste = "1.0"
 byteorder = "1.3.4"
 common = { path = "../common" }
 encoding = "0.2.33"
-lua50-32-sys = { git = "https://github.com/dontpanic92/lua50-32-sys", optional = true }
+mlua-sys = { version = "0.14", features = ["lua51", "external"], optional = true }
 crosscom = { path = "../../crosscom/runtime/rust" }
 crosscom-protosept = { path = "../../crosscom/runtime/protosept" }
 imgui = { workspace = true }
@@ -98,5 +98,6 @@ orientation = "portrait"
 [build-dependencies]
 cfg_aliases = "0.2"
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }
+lua-src = { version = "=551.1.1", optional = true }
 script-package = { path = "../../radiance/script-package", features = ["build"] }
 vergen = { version = "8.0.0", features = [ "build", "git", "gitcl" ]}

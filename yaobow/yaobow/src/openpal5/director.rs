@@ -15,10 +15,10 @@ use radiance::utils::free_view::FreeViewController;
 
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
-use shared::scripting::lua50_32::Lua5032Vm;
 
 use super::commands::create_lua_vm;
 use super::context::Pal5ScriptContext;
+use super::lua51::Lua51Vm;
 
 /// Script id of the canonical "start a new game" entry (`NewGame.lua`).
 const NEWGAME_SCRIPT_ID: u32 = 1;
@@ -28,7 +28,7 @@ const NEWGAME_SCRIPT_ID: u32 = 1;
 const MACRO_SCRIPT_ID: u32 = 9601;
 
 pub(super) fn load_story_entry<T>(
-    vm: &Lua5032Vm<T>,
+    vm: &Lua51Vm<T>,
     name: &str,
     source: &[u8],
 ) -> anyhow::Result<()> {
@@ -49,7 +49,7 @@ pub(super) fn load_story_entry<T>(
 }
 
 pub struct Pal5StoryDirector {
-    vm: RefCell<Lua5032Vm<Pal5ScriptContext>>,
+    vm: RefCell<Lua51Vm<Pal5ScriptContext>>,
     context: Rc<RefCell<Pal5ScriptContext>>,
     /// Agent-server bridge. `None` for a normal windowed launch;
     /// `Some(_)` when `--pal5 --agent-port` was passed, in which case
@@ -102,7 +102,7 @@ impl Pal5StoryDirector {
         entry_script: Option<u32>,
     ) -> anyhow::Result<Self> {
         let context = Rc::new(RefCell::new(context));
-        let vm = create_lua_vm(context.clone())?;
+        let mut vm = create_lua_vm(context.clone())?;
 
         // Preload shared helper macros (`macro.lua`) so save-loads never miss
         // helpers like `fade()` even when `NewGame()` is cancelled before it runs.
@@ -124,7 +124,7 @@ impl Pal5StoryDirector {
             )?
         };
         load_story_entry(&vm, &name, &source)?;
-        vm.set_entry("__pal5_main")?;
+        vm.start_function("__pal5_main")?;
 
         let free_view = FreeViewController::new(input.clone());
 

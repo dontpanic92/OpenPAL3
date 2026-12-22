@@ -2719,6 +2719,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lua-src"
+version = "551.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "lua50-32-sys"
 version = "0.0.1"
 source = "git+https://github.com/dontpanic92/lua50-32-sys#8ad5856f0e4feb636015c4a016a905862143b127"
@@ -2889,6 +2898,18 @@ name = "mint"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e53debba6bda7a793e5f99b8dacf19e626084f525f7829104ba9898f367d85ff"
+
+[[package]]
+name = "mlua-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8db86de232224cf3909104dd1a2b46eaf94f0f31e137dd15f1ff185a1e54a31f"
+dependencies = [
+ "cc",
+ "cfg-if 1.0.5",
+ "libc",
+ "pkg-config",
+]
 
 [[package]]
 name = "moxcms"
@@ -6488,8 +6509,9 @@ dependencies = [
  "image 0.23.14",
  "imgui",
  "log",
- "lua50-32-sys",
+ "lua-src",
  "mini-fs",
+ "mlua-sys",
  "ndk 0.5.0",
  "ndk-glue",
  "ndk-sys 0.3.0",

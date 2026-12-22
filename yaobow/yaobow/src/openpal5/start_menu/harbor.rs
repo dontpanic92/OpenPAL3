@@ -13,17 +13,16 @@ use radiance::{
 use shared::{
     GameType,
     openpal5::{asset_loader::AssetLoader, script::ScriptIndex},
-    scripting::lua50_32::Lua5032Vm,
 };
 
-use super::super::{commands::create_lua_vm, context::Pal5ScriptContext, profile};
+use super::super::{commands::create_lua_vm, context::Pal5ScriptContext, lua51::Lua51Vm, profile};
 
 const MAP: i32 = 9999;
 const DOCK_MODEL: &str = "/Model/BuildingP5W/jianzhu/jz_mingzhou_matou.dff";
 
 pub(super) struct HarborScript {
     context: Rc<RefCell<Pal5ScriptContext>>,
-    vm: Lua5032Vm<Pal5ScriptContext>,
+    vm: Lua51Vm<Pal5ScriptContext>,
     failed: bool,
 }
 

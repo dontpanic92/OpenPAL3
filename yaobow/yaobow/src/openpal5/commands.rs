@@ -1,21 +1,18 @@
-//! PAL5 Lua command bridge: `extern "C"` trampolines, namespaced
+//! PAL5 Lua command bridge: `extern "C-unwind"` trampolines, namespaced
 //! registration, the dispatch harness, and the `__pal5_load`/
 //! `__pal5_done` engine hooks.
 //!
 //! PAL5's script API is table-namespaced (`global.Wait`, `npc.Create`,
 //! …) and coroutine-driven (`global.Wait` / `WaitForCameraLerp` yield
-//! the script thread). Because Lua 5.0 cannot `yield` across a C-call
+//! the script thread). Because Lua 5.1 cannot `yield` across a C-call
 //! boundary, `Include`/`CallScript` are implemented in the Lua harness
 //! (so the dispatched script's inner `Wait` stays a pure Lua→Lua call),
 //! and only the leaf commands are C functions.
 
 use std::cell::RefCell;
 
-use lua50_32_sys::lua_State;
-
-use shared::scripting::lua50_32::Lua5032Vm;
-
 use super::context::Pal5ScriptContext;
+use super::lua51::{Lua51Vm, ffi, ffi::lua_State};
 
 /// Lua dispatch harness. Loaded first, before `NewGame`. `global` (and
 /// the other namespace tables) already exist here because the C command
@@ -23,11 +20,6 @@ use super::context::Pal5ScriptContext;
 /// entry function (or nil), so `CallScript` invokes it as a Lua→Lua call
 /// — keeping the inner `Wait` yield legal.
 const HARNESS: &str = r#"
-local floor = math.floor
-function __pal5_mod(a, b)
-  return a - floor(a / b) * b
-end
-
 function global.Include(id)
   __pal5_load(id)
 end
@@ -143,7 +135,7 @@ end
 
 macro_rules! borrow_ctx {
     ($state:ident) => {{
-        let v = lua50_32_sys::lua_touserdata($state, lua50_32_sys::LUA_GLOBALSINDEX - 1);
+        let v = ffi::lua_touserdata($state, ffi::CONTEXT_UPVALUE);
         &*(v as *const RefCell<Pal5ScriptContext>)
     }};
 }
@@ -154,87 +146,86 @@ macro_rules! borrow_ctx {
 macro_rules! cmd {
     ($vm:ident, $ns:expr, $lua:expr, $rust:ident $(, $p:ident : $t:ident)*) => {
         paste::paste! {
-            extern "C" fn [<__pal5_ $rust>](state: *mut lua_State) -> i32 {
+            extern "C-unwind" fn [<__pal5_ $rust>](state: *mut lua_State) -> i32 {
                 unsafe {
                     let context = borrow_ctx!(state);
                     $(
-                        let $p = lua50_32_sys::[<lua_to $t>](state, 1);
-                        lua50_32_sys::lua_remove(state, 1);
+                        let $p = ffi::[<lua_to $t>](state, 1);
+                        ffi::lua_remove(state, 1);
                     )*
                     context.borrow_mut().$rust($($p),*);
                 }
                 0
             }
-            $vm.register_namespaced($ns, $lua, Some([<__pal5_ $rust>]));
+            $vm.register_namespaced($ns, $lua, [<__pal5_ $rust>]);
         }
     };
     ($vm:ident, $ns:expr, $lua:expr, $rust:ident $(, $p:ident : $t:ident)* => num) => {
         paste::paste! {
-            extern "C" fn [<__pal5_ $rust>](state: *mut lua_State) -> i32 {
+            extern "C-unwind" fn [<__pal5_ $rust>](state: *mut lua_State) -> i32 {
                 unsafe {
                     let context = borrow_ctx!(state);
                     $(
-                        let $p = lua50_32_sys::[<lua_to $t>](state, 1);
-                        lua50_32_sys::lua_remove(state, 1);
+                        let $p = ffi::[<lua_to $t>](state, 1);
+                        ffi::lua_remove(state, 1);
                     )*
                     let ret = context.borrow_mut().$rust($($p),*);
-                    lua50_32_sys::lua_pushnumber(state, ret);
+                    ffi::lua_pushnumber(state, ret);
                 }
                 1
             }
-            $vm.register_namespaced($ns, $lua, Some([<__pal5_ $rust>]));
+            $vm.register_namespaced($ns, $lua, [<__pal5_ $rust>]);
         }
     };
 }
 
 /// Logged no-op for commands not yet implemented for the bootstrap.
-extern "C" fn pal5_stub(_state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_stub(_state: *mut lua_State) -> i32 {
     0
 }
 
-extern "C" fn pal5_npc_stop_se(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_npc_stop_se(state: *mut lua_State) -> i32 {
     unsafe {
-        let handle = lua50_32_sys::lua_tonumber(state, 1);
-        let effect = (lua50_32_sys::lua_gettop(state) >= 2
-            && lua50_32_sys::lua_type(state, 2) != lua50_32_sys::LUA_TNIL as i32)
-            .then(|| lua50_32_sys::lua_tonumber(state, 2));
+        let handle = ffi::lua_tonumber(state, 1);
+        let effect = (ffi::lua_gettop(state) >= 2 && ffi::lua_type(state, 2) != ffi::LUA_TNIL)
+            .then(|| ffi::lua_tonumber(state, 2));
         borrow_ctx!(state).borrow_mut().npc_stop_se(handle, effect);
     }
     0
 }
 
-extern "C" fn pal5_defer_call(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_defer_call(state: *mut lua_State) -> i32 {
     unsafe {
-        let id = lua50_32_sys::lua_tonumber(state, 1) as u32;
+        let id = ffi::lua_tonumber(state, 1) as u32;
         let deferred = borrow_ctx!(state).borrow_mut().defer_script_call(id);
-        lua50_32_sys::lua_pushnumber(state, f64::from(u8::from(deferred)));
+        ffi::lua_pushnumber(state, f64::from(u8::from(deferred)));
     }
     1
 }
 
 /// `global.Wait(sec)` — yields `sec` to the driver as the sleep time.
-extern "C" fn pal5_wait(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_wait(state: *mut lua_State) -> i32 {
     unsafe {
-        let delay = lua50_32_sys::lua_tonumber(state, 1);
-        lua50_32_sys::lua_remove(state, 1);
-        lua50_32_sys::lua_pushnumber(state, delay);
-        lua50_32_sys::lua_yield(state, 1)
+        let delay = ffi::lua_tonumber(state, 1);
+        ffi::lua_remove(state, 1);
+        ffi::lua_pushnumber(state, delay);
+        ffi::lua_yield(state, 1)
     }
 }
 
 /// `global.WaitForCameraLerp()` — yields the remaining camera-lerp time.
-extern "C" fn pal5_wait_camera_lerp(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_wait_camera_lerp(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
         let remaining = context.borrow().camera_lerp_remaining();
-        lua50_32_sys::lua_pushnumber(state, remaining as f64);
-        lua50_32_sys::lua_yield(state, 1)
+        ffi::lua_pushnumber(state, remaining as f64);
+        ffi::lua_yield(state, 1)
     }
 }
 
 /// `__pal5_done()` — flags the story as finished (the coroutine returns
 /// right after, so it is never resumed again).
-extern "C" fn pal5_done(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_done(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
         context.borrow_mut().mark_finished();
@@ -242,10 +233,10 @@ extern "C" fn pal5_done(state: *mut lua_State) -> i32 {
     0
 }
 
-extern "C" fn pal5_dialog_open(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_dialog_open(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        lua50_32_sys::lua_pushnumber(
+        ffi::lua_pushnumber(
             state,
             context.borrow().dialog_text().is_some() as i32 as f64,
         );
@@ -253,35 +244,34 @@ extern "C" fn pal5_dialog_open(state: *mut lua_State) -> i32 {
     1
 }
 
-extern "C" fn pal5_movie_playing(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_movie_playing(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        lua50_32_sys::lua_pushnumber(state, context.borrow().is_movie_playing() as i32 as f64);
+        ffi::lua_pushnumber(state, context.borrow().is_movie_playing() as i32 as f64);
     }
     1
 }
 
-extern "C" fn pal5_npc_at(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_npc_at(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let handle = lua50_32_sys::lua_tonumber(state, 1);
-        let x = lua50_32_sys::lua_tonumber(state, 2);
-        let y = (lua50_32_sys::lua_isnumber(state, 3) != 0)
-            .then(|| lua50_32_sys::lua_tonumber(state, 3));
-        let z = lua50_32_sys::lua_tonumber(state, 4);
-        lua50_32_sys::lua_settop(state, 0);
+        let handle = ffi::lua_tonumber(state, 1);
+        let x = ffi::lua_tonumber(state, 2);
+        let y = (ffi::lua_isnumber(state, 3) != 0).then(|| ffi::lua_tonumber(state, 3));
+        let z = ffi::lua_tonumber(state, 4);
+        ffi::lua_settop(state, 0);
         let matches = context.borrow().npc_at(handle, x, y, z);
-        lua50_32_sys::lua_pushnumber(state, matches as i32 as f64);
+        ffi::lua_pushnumber(state, matches as i32 as f64);
     }
     1
 }
 
-extern "C" fn pal5_npc_anim_done(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_npc_anim_done(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let handle = lua50_32_sys::lua_tonumber(state, 1);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(
+        let handle = ffi::lua_tonumber(state, 1);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(
             state,
             context.borrow().npc_animation_done(handle) as i32 as f64,
         );
@@ -289,107 +279,107 @@ extern "C" fn pal5_npc_anim_done(state: *mut lua_State) -> i32 {
     1
 }
 
-extern "C" fn pal5_npc_turn_done(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_npc_turn_done(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let handle = lua50_32_sys::lua_tonumber(state, 1);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, context.borrow().npc_turn_done(handle) as i32 as f64);
+        let handle = ffi::lua_tonumber(state, 1);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, context.borrow().npc_turn_done(handle) as i32 as f64);
     }
     1
 }
 
-extern "C" fn pal5_player_at(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_player_at(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let x = lua50_32_sys::lua_tonumber(state, 1);
-        let z = lua50_32_sys::lua_tonumber(state, 2);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, context.borrow().player_at(x, z) as i32 as f64);
+        let x = ffi::lua_tonumber(state, 1);
+        let z = ffi::lua_tonumber(state, 2);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, context.borrow().player_at(x, z) as i32 as f64);
     }
     1
 }
 
-extern "C" fn pal5_camera_lerp_done(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_camera_lerp_done(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, context.borrow().camera_lerp_done() as i32 as f64);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, context.borrow().camera_lerp_done() as i32 as f64);
     }
     1
 }
 
-extern "C" fn pal5_poll_script(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_poll_script(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
         let next = context.borrow_mut().take_pending_script().unwrap_or(0);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, next as f64);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, next as f64);
     }
     1
 }
 
-extern "C" fn pal5_set_script_active(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_set_script_active(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let active = lua50_32_sys::lua_tonumber(state, 1) != 0.0;
-        lua50_32_sys::lua_settop(state, 0);
+        let active = ffi::lua_tonumber(state, 1) != 0.0;
+        ffi::lua_settop(state, 0);
         context.borrow_mut().set_script_active(active);
     }
     0
 }
 
-extern "C" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_player_get_weapon_model_id(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let role_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
+        let role_id = ffi::lua_tonumber(state, 1) as i32;
         let [first, second] = context.borrow().player_weapon_models(role_id);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, f64::from(first));
-        lua50_32_sys::lua_pushnumber(state, f64::from(second));
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, f64::from(first));
+        ffi::lua_pushnumber(state, f64::from(second));
     }
     2
 }
 
-extern "C" fn pal5_player_get_pos(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_player_get_pos(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let role_id = lua50_32_sys::lua_tonumber(state, 1);
+        let role_id = ffi::lua_tonumber(state, 1);
         let (x, y, z) = context.borrow().player_get_pos(role_id);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, x);
-        lua50_32_sys::lua_pushnumber(state, y);
-        lua50_32_sys::lua_pushnumber(state, z);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, x);
+        ffi::lua_pushnumber(state, y);
+        ffi::lua_pushnumber(state, z);
     }
     3
 }
 
-extern "C" fn pal5_npc_get_at(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_npc_get_at(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let handle = lua50_32_sys::lua_tonumber(state, 1);
+        let handle = ffi::lua_tonumber(state, 1);
         let (dx, dz) = context.borrow().npc_get_at(handle);
-        lua50_32_sys::lua_settop(state, 0);
-        lua50_32_sys::lua_pushnumber(state, dx);
-        lua50_32_sys::lua_pushnumber(state, dz);
+        ffi::lua_settop(state, 0);
+        ffi::lua_pushnumber(state, dx);
+        ffi::lua_pushnumber(state, dz);
     }
     2
 }
 
-extern "C" fn pal5_ui_popo_choose(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_ui_popo_choose(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let top = lua50_32_sys::lua_gettop(state);
-        let prompt_id = lua50_32_sys::lua_tonumber(state, 1) as i32;
-        let flag_id = lua50_32_sys::lua_tonumber(state, 2) as i32;
-        let callback_script_id = lua50_32_sys::lua_tonumber(state, 3).max(0.0) as u32;
-        let count = lua50_32_sys::lua_tonumber(state, 4).max(0.0) as i32;
+        let top = ffi::lua_gettop(state);
+        let prompt_id = ffi::lua_tonumber(state, 1) as i32;
+        let flag_id = ffi::lua_tonumber(state, 2) as i32;
+        let callback_script_id = ffi::lua_tonumber(state, 3).max(0.0) as u32;
+        let count = ffi::lua_tonumber(state, 4).max(0.0) as i32;
         let mut opt_ids = Vec::new();
         let max_arg = (4 + count).min(top);
         for idx in 5..=max_arg {
-            opt_ids.push(lua50_32_sys::lua_tonumber(state, idx) as i32);
+            opt_ids.push(ffi::lua_tonumber(state, idx) as i32);
         }
-        lua50_32_sys::lua_settop(state, 0);
+        ffi::lua_settop(state, 0);
         context
             .borrow_mut()
             .ui_popo_choose(prompt_id, flag_id, callback_script_id, &opt_ids);
@@ -397,67 +387,26 @@ extern "C" fn pal5_ui_popo_choose(state: *mut lua_State) -> i32 {
     0
 }
 
-extern "C" fn pal5_battle_begin(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_battle_begin(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let battle_map_id = lua50_32_sys::lua_tonumber(state, 1);
-        let team_id = lua50_32_sys::lua_tonumber(state, 2);
-        lua50_32_sys::lua_settop(state, 0);
+        let battle_map_id = ffi::lua_tonumber(state, 1);
+        let team_id = ffi::lua_tonumber(state, 2);
+        ffi::lua_settop(state, 0);
         context.borrow_mut().battle_begin(battle_map_id, team_id);
     }
     0
-}
-
-// Adapt only the Lua 5.1 conditional form observed in retail source, at the
-// line rejected by Lua 5.0. Keep comments, encoding and line numbers intact.
-fn legacy_modulo_condition(source: &[u8], diagnostic: &[u8]) -> Option<Vec<u8>> {
-    let diagnostic = std::str::from_utf8(diagnostic).ok()?;
-    if !diagnostic.ends_with("near `%'") {
-        return None;
-    }
-    let (_, location) = diagnostic.split_once("\"]:")?;
-    let line_number: usize = location.split_once(':')?.0.parse().ok()?;
-    let mut lines = source.split_inclusive(|&byte| byte == b'\n');
-    let line_start: usize = lines
-        .by_ref()
-        .take(line_number.checked_sub(1)?)
-        .map(<[u8]>::len)
-        .sum();
-    let line = lines.next()?;
-    let code = line.splitn(2, |&byte| byte == b'-').next()?;
-    let code = std::str::from_utf8(code).ok()?;
-    let trimmed = code.trim_start();
-    let condition = trimmed.strip_prefix("if ")?;
-    let (left, rest) = condition.split_once('%')?;
-    let (right, tail) = rest.split_once("==")?;
-    let (left, right) = (left.trim(), right.trim());
-    let (function, arg) = left.strip_suffix(')')?.split_once('(')?;
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let identifier = |s: &str| {
-        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    let (namespace, name) = function.split_once('.')?;
-    if !identifier(namespace) || !identifier(name) || !digits(arg.trim()) || !digits(right) {
-        return None;
-    }
-    let expression_start = line_start + code.len() - trimmed.len() + 3;
-    let expression_end = line_start + code.len() - tail.len() - 2;
-    let mut compatible = source[..expression_start].to_vec();
-    compatible.extend_from_slice(format!("__pal5_mod({left}, {right}) ").as_bytes());
-    compatible.extend_from_slice(&source[expression_end..]);
-    Some(compatible)
 }
 
 /// `__pal5_load(id)` — resolve, read (auto-decrypt) and execute a script
 /// by id so its functions are defined on the shared state, then push and
 /// return its entry function (or nil). Used by the harness'
 /// `Include`/`CallScript`.
-extern "C" fn pal5_load(state: *mut lua_State) -> i32 {
+extern "C-unwind" fn pal5_load(state: *mut lua_State) -> i32 {
     unsafe {
         let context = borrow_ctx!(state);
-        let id = lua50_32_sys::lua_tonumber(state, 1) as u32;
-        lua50_32_sys::lua_remove(state, 1);
+        let id = ffi::lua_tonumber(state, 1) as u32;
+        ffi::lua_remove(state, 1);
 
         let loaded = {
             let c = context.borrow();
@@ -467,80 +416,38 @@ extern "C" fn pal5_load(state: *mut lua_State) -> i32 {
             Ok(x) => x,
             Err(e) => {
                 log::error!("PAL5: __pal5_load({}) failed: {}", id, e);
-                lua50_32_sys::lua_pushnil(state);
+                ffi::lua_pushnil(state);
                 return 1;
             }
         };
 
         let cname = std::ffi::CString::new(name.clone()).unwrap();
         let chunk_name = std::ffi::CString::new(format!("script:{}", name)).unwrap();
-        let compile = |source: &[u8]| {
-            lua50_32_sys::luaL_loadbuffer(
-                state,
-                source.as_ptr().cast(),
-                source.len(),
-                chunk_name.as_ptr(),
-            )
-        };
-        let mut ret = compile(&source);
-        if ret > 0 {
-            let message = lua50_32_sys::lua_tostring(state, -1);
-            if !message.is_null()
-                && let Some(source) =
-                    legacy_modulo_condition(&source, std::ffi::CStr::from_ptr(message).to_bytes())
-            {
-                lua50_32_sys::lua_settop(state, -2);
-                ret = compile(&source);
-            }
-        }
-        if ret > 0 {
-            let message = lua50_32_sys::lua_tostring(state, -1);
-            if message.is_null() {
-                log::error!("PAL5: loadbuffer({name}) failed: {ret}");
-            } else {
-                log::error!(
-                    "PAL5: loadbuffer({name}): {}",
-                    std::ffi::CStr::from_ptr(message).to_string_lossy()
-                );
-            }
-
-            #[cfg(test)]
-            mod tests {
-                use super::legacy_modulo_condition;
-
-                #[test]
-                fn adapts_only_the_rejected_modulo_condition() {
-                    let source =
-                        b"-- if x.y(1)%2==0 then\r\n\tif x.y(3) % 4 == 1 then -- \xff\r\nend";
-                    let diagnostic = b"[string \"script:test\"]:2: `then' expected near `%'";
-                    assert_eq!(
-                        legacy_modulo_condition(source, diagnostic).unwrap(),
-                        b"-- if x.y(1)%2==0 then\r\n\tif __pal5_mod(x.y(3), 4) == 1 then -- \xff\r\nend"
-                    );
-                    assert!(
-                        legacy_modulo_condition(b"\nif x.y(3) + 1 % 4 == 1 then", diagnostic)
-                            .is_none()
-                    );
-                }
-            }
-            lua50_32_sys::lua_settop(state, -2);
-            lua50_32_sys::lua_pushnil(state);
+        let status = ffi::luaL_loadbuffer(
+            state,
+            source.as_ptr().cast(),
+            source.len(),
+            chunk_name.as_ptr(),
+        );
+        if status != 0 {
+            log::error!("PAL5: compile {name}: {}", ffi::take_error(state, status));
+            ffi::lua_pushnil(state);
             return 1;
         }
         // Execute the chunk to define its functions (no yield here).
-        let call = lua50_32_sys::lcall(state, 0, 0);
-        if call > 0 {
-            log::error!("PAL5: exec({}) failed: {}", name, call);
-            lua50_32_sys::lua_pushnil(state);
+        let status = ffi::lua_pcall(state, 0, 0, 0);
+        if status != 0 {
+            log::error!("PAL5: execute {name}: {}", ffi::take_error(state, status));
+            ffi::lua_pushnil(state);
             return 1;
         }
 
         // Push the entry function (file stem); nil if there is none
         // (e.g. the `macro` include defines many helpers, no `macro()`).
-        lua50_32_sys::lgetglobal(state, cname.as_ptr());
-        if lua50_32_sys::lua_type(state, -1) != lua50_32_sys::LUA_TFUNCTION as i32 {
-            lua50_32_sys::lua_settop(state, lua50_32_sys::lua_gettop(state) - 1);
-            lua50_32_sys::lua_pushnil(state);
+        ffi::get_global(state, cname.as_ptr());
+        if ffi::lua_type(state, -1) != ffi::LUA_TFUNCTION {
+            ffi::lua_settop(state, -2);
+            ffi::lua_pushnil(state);
         }
         1
     }
@@ -549,29 +456,29 @@ extern "C" fn pal5_load(state: *mut lua_State) -> i32 {
 /// Build the PAL5 VM: register every first-segment command (essentials
 /// real, the rest logged stubs), then load the dispatch harness. The
 /// caller loads `NewGame` and sets `__pal5_main` as the entry.
-pub fn create_lua_vm(
+pub(super) fn create_lua_vm(
     context: std::rc::Rc<RefCell<Pal5ScriptContext>>,
-) -> anyhow::Result<Lua5032Vm<Pal5ScriptContext>> {
+) -> anyhow::Result<Lua51Vm<Pal5ScriptContext>> {
     let prequel = context.borrow().game() == shared::GameType::PAL5Q;
-    let vm = Lua5032Vm::create(context);
+    let vm = Lua51Vm::create(context)?;
 
     // Engine hooks used by the harness.
-    vm.register("__pal5_load", Some(pal5_load));
-    vm.register("__pal5_defer_call", Some(pal5_defer_call));
-    vm.register("__pal5_done", Some(pal5_done));
-    vm.register("__pal5_dialog_open", Some(pal5_dialog_open));
-    vm.register("__pal5_movie_playing", Some(pal5_movie_playing));
-    vm.register("__pal5_npc_at", Some(pal5_npc_at));
-    vm.register("__pal5_npc_anim_done", Some(pal5_npc_anim_done));
-    vm.register("__pal5_npc_turn_done", Some(pal5_npc_turn_done));
-    vm.register("__pal5_player_at", Some(pal5_player_at));
-    vm.register("__pal5_camera_lerp_done", Some(pal5_camera_lerp_done));
-    vm.register("__pal5_poll_script", Some(pal5_poll_script));
-    vm.register("__pal5_set_script_active", Some(pal5_set_script_active));
+    vm.register("__pal5_load", pal5_load);
+    vm.register("__pal5_defer_call", pal5_defer_call);
+    vm.register("__pal5_done", pal5_done);
+    vm.register("__pal5_dialog_open", pal5_dialog_open);
+    vm.register("__pal5_movie_playing", pal5_movie_playing);
+    vm.register("__pal5_npc_at", pal5_npc_at);
+    vm.register("__pal5_npc_anim_done", pal5_npc_anim_done);
+    vm.register("__pal5_npc_turn_done", pal5_npc_turn_done);
+    vm.register("__pal5_player_at", pal5_player_at);
+    vm.register("__pal5_camera_lerp_done", pal5_camera_lerp_done);
+    vm.register("__pal5_poll_script", pal5_poll_script);
+    vm.register("__pal5_set_script_active", pal5_set_script_active);
 
     // Coroutine yields.
-    vm.register_namespaced("global", "Wait", Some(pal5_wait));
-    vm.register_namespaced("global", "WaitForCameraLerp", Some(pal5_wait_camera_lerp));
+    vm.register_namespaced("global", "Wait", pal5_wait);
+    vm.register_namespaced("global", "WaitForCameraLerp", pal5_wait_camera_lerp);
 
     // ---- global ----
     cmd!(vm, "global", "Print", global_print, t: string);
@@ -587,7 +494,7 @@ pub fn create_lua_vm(
         cmd!(vm, "global", "SetGameCycle", global_set_game_cycle, cycle: number);
         cmd!(vm, "global", "Restart", global_restart);
     } else {
-        vm.register_namespaced("global", "Restart", Some(pal5_stub));
+        vm.register_namespaced("global", "Restart", pal5_stub);
     }
     cmd!(vm, "global", "AddTimer", global_add_timer, delay: number, script: number);
     cmd!(vm, "global", "ClearTimer", global_clear_timer);
@@ -611,7 +518,7 @@ pub fn create_lua_vm(
     cmd!(vm, "player", "Stop", player_stop);
     cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
     cmd!(vm, "player", "MoveBackTo", player_move_back_to, a: number, b: number, c: number);
-    vm.register_namespaced("player", "GetPos", Some(pal5_player_get_pos));
+    vm.register_namespaced("player", "GetPos", pal5_player_get_pos);
     cmd!(vm, "player", "GetLevel", player_get_level, a: number => num);
     cmd!(vm, "player", "SetAnim", player_set_anim, a: number, b: number);
     cmd!(vm, "player", "GetMainPlayer", player_get_main_player => num);
@@ -632,13 +539,13 @@ pub fn create_lua_vm(
     vm.register_namespaced(
         "player",
         "GetWeaponModelID",
-        Some(pal5_player_get_weapon_model_id),
+        pal5_player_get_weapon_model_id,
     );
 
     // ---- npc ----
     cmd!(vm, "npc", "Create", npc_create, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "CreateSE", npc_create_se, handle: number, effect: number);
-    vm.register_namespaced("npc", "StopSE", Some(pal5_npc_stop_se));
+    vm.register_namespaced("npc", "StopSE", pal5_npc_stop_se);
     cmd!(vm, "npc", "ScaleTo", npc_scale_to, handle: number, percent: number, seconds: number);
     cmd!(vm, "npc", "SetPatrolType", npc_set_patrol_type, handle: number, mode: number);
     cmd!(vm, "npc", "AddPatrolPoint", npc_add_patrol_point, handle: number, x: number, z: number, dwell: number);
@@ -667,7 +574,7 @@ pub fn create_lua_vm(
     cmd!(vm, "npc", "__HeadTurnDone", npc_head_turn_done, handle: number => num);
     cmd!(vm, "npc", "TurnToPlayer", npc_turn_to_player, a: number);
     cmd!(vm, "npc", "GetCurrentID", npc_get_current_id => num);
-    vm.register_namespaced("npc", "GetAt", Some(pal5_npc_get_at));
+    vm.register_namespaced("npc", "GetAt", pal5_npc_get_at);
     cmd!(vm, "npc", "SetAnim", npc_set_anim, a: number, b: number);
     cmd!(vm, "npc", "AddAnimChain", npc_add_anim_chain, a: number, b: number, c: number);
     cmd!(vm, "npc", "TurnTo", npc_turn_to, a: number, b: number, c: number);
@@ -708,7 +615,7 @@ pub fn create_lua_vm(
         a: number, b: number, c: number, d: number, e: number, f: number);
     cmd!(vm, "ui", "DialogChoose", ui_dialog_choose,
         a: number, b: number, c: number, d: number, e: number, f: number);
-    vm.register_namespaced("ui", "PopoChoose", Some(pal5_ui_popo_choose));
+    vm.register_namespaced("ui", "PopoChoose", pal5_ui_popo_choose);
     cmd!(vm, "ui", "Message", ui_message, t: string);
     cmd!(vm, "ui", "CloseStartMenu", ui_close_start_menu);
     cmd!(vm, "ui", "ShowModelDlg", ui_show_model_dialog);
@@ -726,12 +633,12 @@ pub fn create_lua_vm(
     cmd!(vm, "map", "SetGrassColor", map_set_grass_color, r: number, g: number, b: number);
 
     // ---- battle ----
-    vm.register_namespaced("battle", "Begin", Some(pal5_battle_begin));
+    vm.register_namespaced("battle", "Begin", pal5_battle_begin);
     cmd!(vm, "battle", "GetRndNumber", battle_get_rnd_number, min: number, max: number => num);
 
     // ---- stubs (logged no-ops for deferred systems) ----
     for (ns, name) in STUBS {
-        vm.register_namespaced(ns, name, Some(pal5_stub));
+        vm.register_namespaced(ns, name, pal5_stub);
     }
 
     vm.load_chunk(HARNESS.as_bytes(), "pal5_harness")?;

@@ -2,8 +2,12 @@ use std::path::{Path, PathBuf};
 use vergen::EmitBuilder;
 
 mod features;
+#[cfg(feature = "pal5-runtime")]
+mod lua51_build;
 
 fn main() {
+    #[cfg(feature = "pal5-runtime")]
+    lua51_build::build();
     features::enable_features();
     generate_comdef("yaobow.idl", "yaobow_comdef.rs");
     generate_comdef("yaobow_services.idl", "yaobow_services_comdef.rs");
