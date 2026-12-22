@@ -329,7 +329,7 @@ pub struct Pal4Scene {
     field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
-    pub(super) ambient_sound_waiting_for_arena_ready: bool,
+    pub(super) waiting_for_arena_ready: bool,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
     field_weapons: RefCell<[Vec<FieldWeapon>; 4]>,
     effect_playback_seq: Rc<Cell<u64>>,
@@ -722,7 +722,7 @@ impl Pal4Scene {
             field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
-            ambient_sound_waiting_for_arena_ready: false,
+            waiting_for_arena_ready: false,
             field_effects: RefCell::new(None),
             field_weapons: RefCell::default(),
             effect_playback_seq: Rc::new(Cell::new(0)),
@@ -2005,7 +2005,7 @@ impl Pal4SceneLoader {
             field_pet: None,
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
-            ambient_sound_waiting_for_arena_ready: false,
+            waiting_for_arena_ready: false,
             field_effects: RefCell::new(self.field_effects.take()),
             field_weapons: RefCell::default(),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
@@ -2626,6 +2626,10 @@ impl Pal4Scene {
     }
 
     pub(super) fn advance_field_effects(&self, dt: f32, session: &Pal4Session) {
+        // The native normal arena pass gates both EFT task clocks and object dispatch.
+        if self.waiting_for_arena_ready {
+            return;
+        }
         // Standalone save draws the field group without advancing it; Property draws its own.
         if session.menu_tab().is_some() {
             if session.field_save_active() {
@@ -4168,7 +4172,7 @@ mod tests {
             vm.borrow_mut().set_trace_sink(Some(trace.clone()));
             let mut detach_scan = None;
             let mut shot_starts = Vec::new();
-            let mut ready = false;
+            let mut ready_scan = None;
             for scan in 1..=240 {
                 tick();
                 let vm = vm.borrow();
@@ -4204,7 +4208,7 @@ mod tests {
                             assert!(!has_root(&monster.entity) && has_root(&other.entity));
                         }
                         "giCameraRunSingle" => {
-                            assert!(scene.ambient_sound_waiting_for_arena_ready);
+                            assert!(scene.waiting_for_arena_ready);
                             assert!(ctx.camera_running());
                             let target = session.borrow().state().camera_target().unwrap();
                             assert_eq!(
@@ -4215,22 +4219,22 @@ mod tests {
                         }
                         "giArenaReady" => {
                             assert_eq!(shot_starts.len(), 2);
-                            assert!(!scene.ambient_sound_waiting_for_arena_ready);
+                            assert!(!scene.waiting_for_arena_ready);
                             assert!(ctx.camera_running() && ctx.is_player_locked());
-                            ready = true;
+                            assert!(ready_scan.replace(scan).is_none());
                         }
                         _ => {}
                     }
                 }
-                if let Some(first_drain_scan) = detach_scan {
+                if detach_scan.is_some() {
                     assert_eq!(
                         loader.released_effect_roots.borrow().available("462"),
-                        usize::from(scan - first_drain_scan + 1 >= 47),
+                        usize::from(ready_scan.is_some_and(|first| scan - first + 1 >= 47)),
                         "scan {scan}",
                     );
                 }
                 if calls.iter().any(|name| name == "giTalk") {
-                    assert!(ready && !ctx.camera_running());
+                    assert!(ready_scan.is_some() && !ctx.camera_running());
                     let target = session.borrow().state().camera_target().unwrap();
                     assert_eq!(
                         [target.x, target.y, target.z],
@@ -8709,6 +8713,93 @@ mod tests {
         for tag in actor_bottom_tags {
             player.stop_tag(&tag);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_mixed_effects_wait_for_explicit_ready() {
+        use super::super::object_blend::tests::Factory;
+        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let input = CoreInputEngine::new(&mut Platform::new());
+        let loader = AssetLoader::new(
+            Rc::new(Factory::default()),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let random = loader.crt_random();
+        random.set_seed_override(Some(12345));
+        random.set_ticks_override(31);
+        let mut scene = Pal4Scene::load(&loader, input, "M14", "1", "1", None).unwrap();
+        scene.waiting_for_arena_ready = true;
+        let session = Pal4Session::new();
+        let name = "m14-01-01";
+        let hidden_tag = actor_bottom_effect_tag(&scene.get_monster(name).unwrap());
+        let control_tag = actor_bottom_effect_tag(&scene.get_monster("m14-01-02").unwrap());
+        let controller = object_component(&scene.get_object("autoLava").unwrap()).unwrap();
+        let links = controller
+            .inner::<Pal4ObjectComponent>()
+            .links
+            .as_ref()
+            .unwrap();
+        let target_eligible = |scene: &Pal4Scene| links.borrow().targets_supported(&scene.scene);
+        assert!(!target_eligible(&scene));
+        let trigger = loader
+            .load_gob("M14", "1")
+            .unwrap()
+            .entries
+            .iter()
+            .position(|entry| gob_name_key(&entry.name) == b"Jeffect002")
+            .unwrap();
+        let trigger_tag = format!("gob:{trigger}");
+        scene.set_script_monster_visible(name, false, false);
+
+        for scan in 1..=7 {
+            scene.advance_field_effects(1. / 30., &session);
+            assert_eq!(*random.state(), 12345, "pre-ready scan {scan}");
+        }
+        scene.waiting_for_arena_ready = false;
+        let shot = EftCameraPose {
+            eye: Vec3::new(-726.71594, 192.39676, 2336.2593),
+            look_at: Vec3::new(-768.3422, -126.560005, 1905.0077),
+            up: None,
+        };
+        for scan in 1..=47 {
+            shot.apply_to_view(scene.scene.camera_mut().transform_mut());
+            scene.advance_field_effects(1. / 30., &session);
+            assert!(scene.test_field_effect_frame(&hidden_tag).is_none());
+            assert!(scene.test_field_effect_frame(&control_tag).is_some());
+            assert_eq!(
+                scene.test_field_effect_frame(&trigger_tag).is_some(),
+                scan < 35
+            );
+            assert_eq!(
+                loader.released_effect_roots.borrow().available("462"),
+                usize::from(scan == 47),
+                "admitted EFT scan {scan}",
+            );
+            let expected_crt = match scan {
+                1 => Some(1_133_909_794),
+                35 => Some(115_890_112),
+                47 => Some(3_699_814_617),
+                _ => None,
+            };
+            if let Some(expected) = expected_crt {
+                assert_eq!(*random.state(), expected, "admitted EFT scan {scan}");
+            }
+        }
+        let before = *random.state();
+        scene.set_script_monster_visible(name, true, false);
+        assert_eq!(*random.state(), before);
+        assert_eq!(loader.released_effect_roots.borrow().available("462"), 0);
+        assert!(scene.test_field_effect_frame(&hidden_tag).is_some());
+        shot.apply_to_view(scene.scene.camera_mut().transform_mut());
+        scene.advance_field_effects(1. / 30., &session);
+        assert_eq!(*random.state(), 751_005_638);
+        assert!(!target_eligible(&scene));
     }
 
     #[cfg(target_os = "windows")]

@@ -2205,7 +2205,7 @@ impl ScriptVm<Pal4VmContext> {
                     .world_gobs
                     .values()
                     .filter(|object| {
-                        !scene.ambient_sound_waiting_for_arena_ready
+                        !scene.waiting_for_arena_ready
                             || !matches!(object, WorldGob::Sound(..))
                     })
                     .cloned()

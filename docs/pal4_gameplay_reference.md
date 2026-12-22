@@ -6529,7 +6529,7 @@ reuses the exact cached root with no CRT draw. OpenPAL4 now clears
 pursuit inhibition when script hide unbinds behavior or scripted show
 rebinds it, without changing ordinary visibility-only removal or
 bottom-effect ownership. The stock plot-entry regression checks the
-selective clear and the same 47-scan drain.
+selective clear and the 47 admitted EFT scans needed to drain.
 
 The script prepares `MC001` at `0x0312`, runs `001` synchronously at
 `0x0382`, runs `002` asynchronously at `0x04c6`, and calls explicit
@@ -6544,11 +6544,40 @@ authored targets (eye positions agree to within 0.02 world units at
 both endpoints). A separate native gate control fed the scan-4 target
 of `002` to the explicit-ready call: both dumps published ready and
 the next GOB pass read that interpolated target, not the `001` pose.
-Native probes supply decoded CAM data and substitute render endpoints,
-and replay the two monster lifecycles separately from the camera
-scheduler. They do not prove a full native plot-frame draw,
-terrain/camera collision, or mixed EFT dispatch through the entire
-cutscene. The lava eligibility gate remains unchanged.
+
+The mixed first-visit replay joins the same 24 stock EFFECT roots and
+16 MST-bound monster bottoms at the authored hide and the explicit
+ready transition. In both retail builds, the normal adventure callback
+tests arena ready at `0x0058e128` before `0x005198f0`; the admitted
+arena pass calls the GOB traversal at `0x00519930`, then the EFT manager
+at `0x005199a8` → `0x0062f430`. The fixture feeds the native MC001 poses
+into this path and runs the ready publication block at `0x005d29d5`.
+While ready is closed, neither pass is entered: hiding invalidates the
+bottom handle immediately, but the detached root does not age and CRT
+stays at the entry value `12345`. Before the fix, the port admitted
+EFT dispatch on the first closed scan and advanced CRT to `1133909794`.
+The port now gates the scene-owned EFT task, drain and object phases
+alongside the existing ambient SOUND retry gate. Script and camera
+playback can still advance before ready.
+
+The first admitted EFT scan is during moving shot `002`. Both dumps
+and the port agree on all 48 aligned scan-end CRT states and on the
+ordered CRT transitions and live counts of 3,142 actual particle
+steps. `Jeffect002` retires on admitted scan 35; `m14-01-01`'s detached
+`462` root enters the cache on admitted scan 47 at CRT `3699814617`.
+The separate re-show control reuses the native root pointer and
+consumes the port's released entry without advancing CRT. The next
+mixed scan includes the re-bound bottom and ends at `751005638`;
+`m14-01-02` keeps its own root.
+
+This is a fixed-step dispatch control, not a reconstruction of native
+plot-frame timing. It samples the native camera scheduler separately,
+substitutes rendering and unrelated arena callbacks, and observes the
+GOB call boundary without running its SOUND, movement or lava tasks.
+The port fixes the premature consumption of the shared CRT input, not
+the lava target predicates: `autoLava` remains unsupported before and
+after the control. Full terrain/camera collision and CRT interleaving
+with live lava and unrelated GOB callbacks remain unverified.
 
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`

@@ -75,7 +75,7 @@ pub(super) fn arena_load(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
             let mut scene = vm.vm_context.scene.borrow_mut();
             // A normal scripted load leaves the retail arena pass closed until
             // giArenaReady. giArenaReadyRestore only opens the archive path.
-            scene.ambient_sound_waiting_for_arena_ready = true;
+            scene.waiting_for_arena_ready = true;
             scene.module.clone().unwrap()
         };
         set_block_init_function(vm, module, &scn_owned, &block_owned, &sub_owned);
@@ -129,7 +129,7 @@ fn set_block_init_function(
 
 pub(super) fn arena_ready(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     let mut scene = vm.vm_context.scene.borrow_mut();
-    scene.ambient_sound_waiting_for_arena_ready = false;
+    scene.waiting_for_arena_ready = false;
     scene.reanchor_field_pet();
     Pal4FunctionState::Completed
 }
