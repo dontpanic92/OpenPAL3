@@ -3,7 +3,8 @@ use std::rc::Rc;
 use anyhow::Context;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::pal5::special_effect::{ModelEffectChild, indexed_model_effect};
+use fileformats::pal5::mapinfo::DEFAULT_VIS_LEN_SCALE;
+use fileformats::pal5::special_effect::{ModelEffectChild, TitleLensCue, indexed_model_effect};
 use mini_fs::MiniFs;
 use radiance::comdef::{
     IArmatureComponent, IArmatureComponentExt, IComponent, IEntity, IEntityExt, IScene,
@@ -20,15 +21,15 @@ use shared::GameType;
 use shared::loaders::anm::load_anm;
 use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
-use shared::openpal5::scene::Pal5Scene;
+use shared::openpal5::scene::{DEFAULT_NEAR_CLIP, DEFAULT_VERTICAL_HALF_TAN, Pal5Scene};
 
 use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
 
 const PAL5_TITLE_ORIGIN: [f32; 3] = [100., 200., 300.];
-const PAL5_FLIGHT: u32 = 7003;
 const PAL5_TITLE_SKY: u32 = 2023;
-const PREQUEL_HARBOR_VERTICAL_HALF_TAN: f32 = 0.80625;
 const PREQUEL_GULL_FLIGHT: u32 = 13122;
+const INITIAL_EFFECT_STEP: f32 = 0.1;
+const MODEL_EFFECT_START_EPSILON: f32 = 0.0001;
 
 pub struct TitleScene {
     pub scene: ComRc<IScene>,
@@ -36,7 +37,9 @@ pub struct TitleScene {
     camera: Vec<AnimKeyFrame>,
     skybox: Option<ComRc<IEntity>>,
     sky_rotation: i32,
-    pending_flights: Vec<(f32, ComRc<IEntity>)>,
+    model_effects: Vec<TimedBackdropModel>,
+    lens_cues: [Vec<TitleLensCue>; 2],
+    effect_clock: Option<(bool, f32)>,
     elapsed: f32,
     prequel: Option<PrequelBackdrop>,
 }
@@ -50,6 +53,90 @@ struct PrequelBackdrop {
 struct CameraDff {
     parent: Mat44,
     local_position: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct ModelEffectTiming {
+    delay: f32,
+    duration: f32,
+    repeat: f32,
+}
+
+impl ModelEffectTiming {
+    fn from_child(child: &ModelEffectChild) -> anyhow::Result<Self> {
+        let timing = Self {
+            delay: child.start_delay,
+            duration: child.duration,
+            repeat: child.repeat_interval,
+        };
+        anyhow::ensure!(
+            [timing.delay, timing.duration, timing.repeat]
+                .into_iter()
+                .all(|time| time.is_finite() && time >= 0.0)
+                && (timing.repeat == 0.0
+                    || (timing.duration > 0.0 && timing.duration <= timing.repeat)),
+            "invalid or overlapping title model timing on role {}",
+            child.model_id
+        );
+        Ok(timing)
+    }
+
+    fn is_timed(self) -> bool {
+        self.delay > 0.0 || self.duration > 0.0 || self.repeat > 0.0
+    }
+
+    fn active_start(self, age: f32) -> Option<f32> {
+        let due = if self.repeat > 0.0 {
+            let cycle = ((age - self.delay) / self.repeat).floor().max(0.0);
+            let due = self.delay + cycle * self.repeat;
+            if cycle > 0.0 && age - due <= MODEL_EFFECT_START_EPSILON {
+                self.delay + (cycle - 1.0) * self.repeat
+            } else {
+                due
+            }
+        } else {
+            self.delay
+        };
+        let local_age = age - due;
+        (local_age > MODEL_EFFECT_START_EPSILON
+            && (self.duration == 0.0 || local_age < self.duration))
+            .then_some(due)
+    }
+}
+
+struct TimedBackdropModel {
+    timing: ModelEffectTiming,
+    entity: ComRc<IEntity>,
+    active_start: Option<f32>,
+}
+
+impl TimedBackdropModel {
+    fn update(&mut self, age: f32, restarted: bool) {
+        let start = self.timing.active_start(age);
+        if !restarted && start == self.active_start {
+            return;
+        }
+        self.entity.set_enabled(start.is_some());
+        self.entity.set_visible(start.is_some());
+        if let Some(start) = start {
+            restart_model_animation(&self.entity);
+            self.entity.update(age - start);
+        }
+        self.active_start = start;
+    }
+}
+
+fn restart_model_animation(entity: &ComRc<IEntity>) {
+    if let Some(armature) = entity
+        .get_component(IArmatureComponent::uuid())
+        .and_then(|component| component.query_interface::<IArmatureComponent>())
+    {
+        armature.stop();
+        armature.play();
+    }
+    for child in entity.children() {
+        restart_model_animation(&child);
+    }
 }
 
 impl TitleScene {
@@ -87,31 +174,30 @@ impl TitleScene {
             .with_context(|| format!("invalid PAL5 title backdrop {backdrop_id}"))?;
         let loader = AssetLoader::new(component_factory, vfs, GameType::PAL5);
         let scene = CoreScene::create();
-        // Retain reveal-relative crane timing until the native effect restart is understood.
-        // These delays follow the four crane children in backdrop-record order.
-        let mut flight_delays = [5.0_f32, 0., 4.2, 1.6].into_iter();
-        let mut pending_flights = vec![];
+        let mut model_effects = vec![];
         for child in &backdrop {
             let role = u32::from(child.model_id);
-            let delay = if role == PAL5_FLIGHT {
-                flight_delays
-                    .next()
-                    .context("unexpected extra PAL5 title crane")?
-            } else {
-                0.
-            };
-            match load_backdrop_child(&loader, child) {
-                Ok(entity) if delay == 0. => scene.add_entity(entity),
-                Ok(entity) => pending_flights.push((delay, entity)),
+            let timing = ModelEffectTiming::from_child(child)?;
+            match load_backdrop_child(&loader, child, timing.is_timed()) {
+                Ok(entity) if !timing.is_timed() => scene.add_entity(entity),
+                Ok(entity) => {
+                    entity.set_visible(false);
+                    entity.set_enabled(false);
+                    scene.add_entity(entity.clone());
+                    model_effects.push(TimedBackdropModel {
+                        timing,
+                        entity,
+                        active_start: None,
+                    });
+                }
                 Err(error) if role == 7001 => return Err(error.context("PAL5 title landscape")),
                 Err(error) => log::warn!("PAL5 title backdrop role {role} unavailable: {error:#}"),
             }
         }
         anyhow::ensure!(
-            flight_delays.next().is_none() && backdrop.iter().any(|child| child.model_id == 7001),
-            "PAL5 title backdrop {backdrop_id} is missing the landscape or crane children"
+            backdrop.iter().any(|child| child.model_id == 7001),
+            "PAL5 title backdrop {backdrop_id} is missing the landscape"
         );
-        pending_flights.sort_by(|(a, _), (b, _)| a.total_cmp(b));
         let map_name = loader.map_name(9999).unwrap_or("jiemian");
         let environment = loader.load_map_env(map_name);
         let map_lighting = loader.load_map_lighting(map_name);
@@ -158,8 +244,8 @@ impl TitleScene {
         });
         lighting.fog = environment.as_ref().and_then(|env| {
             // Use the native scene's 5000-unit range, not the renderer's sky-dome far plane.
-            let start = env.fog_param_a * 5000.;
-            let end = env.fog_param_b * 5000.;
+            let start = env.fog_param_a * DEFAULT_VIS_LEN_SCALE as f32;
+            let end = env.fog_param_b * DEFAULT_VIS_LEN_SCALE as f32;
             (end > start).then_some(Fog::new(
                 [env.fog_color[0], env.fog_color[1], env.fog_color[2]],
                 start,
@@ -198,8 +284,8 @@ impl TitleScene {
             .unwrap_or_default();
         {
             let mut camera = scene.camera_mut();
-            let aspect = camera.aspect();
-            camera.set_fov43(title_camera_fov43(aspect));
+            camera.set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN);
+            camera.set_clip_planes(DEFAULT_NEAR_CLIP, DEFAULT_VIS_LEN_SCALE as f32);
             let first = camera_parent.clone();
             camera.transform_mut().set_matrix(Self::camera_matrix(
                 first,
@@ -258,7 +344,9 @@ impl TitleScene {
             camera,
             skybox,
             sky_rotation,
-            pending_flights,
+            model_effects,
+            lens_cues: [opening.lens_cues, main.lens_cues],
+            effect_clock: None,
             elapsed: 0.0,
             prequel: None,
         })
@@ -274,6 +362,7 @@ impl TitleScene {
             .map_name(9999)
             .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
         let table = vfs.read_to_end("/Config/SETable.tb")?;
+        let opening = title_composite(&table, TITLE_OPENING)?;
         let camera_effect = title_composite(&table, TITLE_MAIN)?;
         let (camera_parent, camera_tracks) = prequel_camera_rig(
             role_camera(&loader, camera_effect.camera_role)?,
@@ -292,11 +381,6 @@ impl TitleScene {
             .ok();
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
-        // The title entry starts at 0.375; retail widens the main projection
-        // by 2.15 under the white flash, before the first visible harbor shot.
-        scene
-            .camera_mut()
-            .set_perspective_vertical_half_tan(PREQUEL_HARBOR_VERTICAL_HALF_TAN);
         if let Err(error) = animate_prequel_gulls(&loader, &scene) {
             log::warn!("PAL5Q title scene: cannot animate the harbor gulls: {error:#}");
         }
@@ -314,7 +398,9 @@ impl TitleScene {
             camera: Vec::new(),
             skybox,
             sky_rotation,
-            pending_flights: Vec::new(),
+            model_effects: Vec::new(),
+            lens_cues: [opening.lens_cues, camera_effect.lens_cues],
+            effect_clock: None,
             elapsed: 0.0,
             prequel: Some(PrequelBackdrop {
                 map,
@@ -337,14 +423,6 @@ impl TitleScene {
 
     pub fn update(&mut self, delta_sec: f32) {
         self.elapsed += delta_sec;
-        self.pending_flights.retain(|(delay, flight)| {
-            if self.elapsed >= *delay {
-                self.scene.add_entity(flight.clone());
-                false
-            } else {
-                true
-            }
-        });
         if let Some(prequel) = &mut self.prequel {
             let transform =
                 prequel_camera_matrix(&self.camera_parent, &prequel.camera_tracks, self.elapsed);
@@ -363,13 +441,25 @@ impl TitleScene {
         let duration = last.timestamp.max(0.001);
         let (position, rotation) = sample_camera(&self.camera, self.elapsed % duration);
         let mut camera = self.scene.camera_mut();
-        let aspect = camera.aspect();
-        camera.set_fov43(title_camera_fov43(aspect));
         camera.transform_mut().set_matrix(Self::camera_matrix(
             self.camera_parent.clone(),
             position,
             rotation,
         ));
+    }
+
+    pub(super) fn update_effects(&mut self, main: bool, delta_sec: f32) {
+        let (age, restarted) = match self.effect_clock {
+            Some((was_main, age)) if was_main == main => (age + delta_sec.max(0.0), false),
+            _ => (INITIAL_EFFECT_STEP, true),
+        };
+        self.effect_clock = Some((main, age));
+        self.scene.camera_mut().set_perspective_vertical_half_tan(
+            DEFAULT_VERTICAL_HALF_TAN * lens_multiplier(&self.lens_cues[usize::from(main)], age),
+        );
+        for model in &mut self.model_effects {
+            model.update(age, restarted);
+        }
     }
 
     pub fn update_camera_effects(&mut self, delta_sec: f32, engine: &mut dyn RenderingEngine) {
@@ -503,13 +593,10 @@ fn title_sun_direction(azimuth: f32, elevation: f32) -> Vec3 {
     )
 }
 
-fn title_camera_fov43(aspect: f32) -> f32 {
-    let horizontal = 2.0 * 0.6_f32.atan();
-    if aspect > 1.0 {
-        horizontal * 4.0 / (3.0 * aspect)
-    } else {
-        horizontal
-    }
+fn lens_multiplier(cues: &[TitleLensCue], age: f32) -> f32 {
+    cues.iter()
+        .rfind(|cue| cue.time <= age)
+        .map_or(1.0, |cue| cue.multiplier)
 }
 
 fn parse_camera_dff(raw: &[u8]) -> anyhow::Result<CameraDff> {
@@ -548,9 +635,10 @@ fn camera_track_distance(track: &[AnimKeyFrame], expected: Vec3) -> f32 {
 fn load_backdrop_child(
     loader: &AssetLoader,
     child: &ModelEffectChild,
+    timed: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
     let role = u32::from(child.model_id);
-    let (_, model_path) = loader.role_model_asset(role)?;
+    let (definition, model_path) = loader.role_model_asset(role)?;
     let entity = loader.load_model(&model_path)?;
     let [x, y, z] = child.offset;
     let [dx, dy, dz] = child.start.translation;
@@ -563,7 +651,12 @@ fn load_backdrop_child(
         .rotate_axis_angle_local(&Vec3::UP, child.start.rotation[2].to_radians())
         .scale_local(&Vec3::new(sx, sy, sz))
         .set_position(&position);
-    if role == PAL5_FLIGHT {
+    if timed
+        && definition
+            .attachments
+            .iter()
+            .any(|attachment| attachment.kind == 1)
+    {
         animate_title_birds(loader, &entity, role)?;
     } else {
         let animation_path = loader
@@ -960,15 +1053,17 @@ mod tests {
                 assert!((actual + incoming).abs() < 0.00001);
             }
         }
-        for aspect in [4.0 / 3.0, 16.0 / 9.0] {
-            title.scene.camera_mut().set_aspect(aspect);
-            title.update(1.0);
-            let camera = title.scene.camera();
-            let matrix = camera.projection_matrix();
-            assert!((matrix[1][1].abs().recip() - 0.80625).abs() < 0.0001);
-            assert!((matrix[0][0].abs().recip() - 0.80625 * aspect).abs() < 0.0001);
-            assert_eq!(camera.near_clip(), 10.0);
-            assert_eq!(camera.far_clip(), 5000.0);
+        for (main, vertical) in [(false, 0.6375), (true, 0.80625)] {
+            title.update_effects(main, 1.0);
+            for aspect in [4.0 / 3.0, 16.0 / 9.0] {
+                title.scene.camera_mut().set_aspect(aspect);
+                let camera = title.scene.camera();
+                let matrix = camera.projection_matrix();
+                assert!((matrix[1][1].abs().recip() - vertical).abs() < 0.0001);
+                assert!((matrix[0][0].abs().recip() - vertical * aspect).abs() < 0.0001);
+                assert_eq!(camera.near_clip(), 10.0);
+                assert_eq!(camera.far_clip(), 5000.0);
+            }
         }
         let pier = title
             .scene
@@ -1125,7 +1220,7 @@ mod tests {
                 .gloss_specular,
             0.5
         );
-        for entity in title.scene.entities() {
+        for entity in title.scene.visible_entities() {
             let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) else {
                 continue;
             };
@@ -1180,34 +1275,8 @@ mod tests {
         assert_eq!(gloss_materials, 41);
         assert_eq!(prelit_gloss_materials, 6);
         assert_eq!(normal_materials, 90);
-        assert_eq!(title.pending_flights.len(), 3);
-        for ((delay, flight), (expected_delay, position, basis_x)) in
-            title.pending_flights.iter().zip([
-                (
-                    1.6,
-                    [620., 1540., 1600.],
-                    [0.5223819, -0.08774282, 0.8481853],
-                ),
-                (
-                    4.2,
-                    [550., 1550., 1600.],
-                    [0.5223819, -0.08774282, 0.8481853],
-                ),
-                (
-                    5.,
-                    [-100., 1800., 1280.],
-                    [0.9390264, -0.07815173, 0.7430654],
-                ),
-            ])
-        {
-            assert_eq!(*delay, expected_delay);
-            let root = model_root(flight).unwrap();
-            let transform = root.transform();
-            let transform = transform.borrow();
-            for axis in 0..3 {
-                assert!((transform.matrix()[axis][3] - position[axis]).abs() < 0.001);
-                assert!((transform.matrix()[axis][0] - basis_x[axis]).abs() < 0.00002);
-            }
+        assert_eq!(title.model_effects.len(), 4);
+        for model in &title.model_effects {
             for tag in [
                 "[@1]cankao01",
                 "[@2]cankao02",
@@ -1216,7 +1285,7 @@ mod tests {
                 "[@6]cankao06",
                 "[@7]cankao07",
             ] {
-                let locator = find_flight_locator(flight, &|name| name == tag).unwrap();
+                let locator = find_flight_locator(&model.entity, &|name| name == tag).unwrap();
                 assert_eq!(
                     locator.children().len(),
                     if tag == "[@7]cankao07" { 2 } else { 1 }
@@ -1224,16 +1293,42 @@ mod tests {
             }
         }
         engine.scene_manager().push_scene(title.scene.clone());
+        let early = title
+            .model_effects
+            .iter()
+            .min_by(|a, b| a.timing.delay.total_cmp(&b.timing.delay))
+            .unwrap();
+        let carrier = early.entity.clone();
+        let early = early.timing;
+        let carrier_active = || {
+            assert_eq!(carrier.visible(), carrier.enabled());
+            carrier.visible()
+        };
+        title.update_effects(false, 0.0);
+        assert!(!carrier_active());
+        title.update_effects(false, early.delay);
+        assert!(carrier_active());
+        title.update_effects(true, 0.0);
+        assert!(!carrier_active());
+        {
+            let camera = title.scene.camera();
+            assert!((camera.projection_matrix()[1][1].recip() - 0.375).abs() < 0.0001);
+            assert_eq!((camera.near_clip(), camera.far_clip()), (10.0, 5000.0));
+        }
+
         // Original active-hierarchy samples, at the time recovered from its root keyframe.
         let native_time = 1.2571406;
+        let spawn_overshoot = 0.001;
+        title.update_effects(true, early.delay + spawn_overshoot - INITIAL_EFFECT_STEP);
+        assert!(carrier_active());
         title.update(native_time);
-        engine.update(native_time);
+        engine.update(native_time - spawn_overshoot);
         for (tag, position) in [
             ("[@1]cankao01", [-764.37604, 1790.0314, 1385.2034]),
             ("[@4]cankao04", [-901.17426, 1786.5018, 1918.3625]),
             ("[@7]cankao07", [-553.81195, 1831.5947, 883.14844]),
         ] {
-            let locator = title.scene.find_entity_by_tag(tag).unwrap();
+            let locator = find_flight_locator(&carrier, &|name| name == tag).unwrap();
             let bird = locator.children().into_iter().next().unwrap();
             let mut entities = vec![bird.clone()];
             let mut draws = 0;
@@ -1273,32 +1368,51 @@ mod tests {
                 }
             }
         }
+        title.update_effects(true, native_time - spawn_overshoot);
+        let mut saw_expiry = false;
+        let mut saw_repeat = false;
+        let capture_dir = std::env::var_os("PAL5_TITLE_CAPTURE_DIR");
         for sample in 0..=260 {
             if sample > 0 {
+                title.update_effects(true, 0.5);
                 title.update(0.5);
-                engine.update(0.5);
-            }
-            let expected_pending = if title.elapsed < 1.6 {
-                3
-            } else if title.elapsed < 4.2 {
-                2
-            } else if title.elapsed < 5. {
-                1
-            } else {
-                0
-            };
-            assert_eq!(title.pending_flights.len(), expected_pending);
-            let locator = title.scene.find_entity_by_tag("[@1]cankao01").unwrap();
-            let bird = locator.children().into_iter().next().unwrap();
-            let mesh_root = model_root(&bird).unwrap();
-            let expected = locator.world_transform().matrix().clone();
-            let actual = mesh_root.world_transform();
-            for row in 0..4 {
-                for column in 0..4 {
-                    assert!((actual.matrix()[row][column] - expected[row][column]).abs() < 0.001);
+                if capture_dir.is_some() {
+                    engine.update(0.5);
+                } else {
+                    title.scene.update(0.5);
                 }
             }
-            if let Ok(directory) = std::env::var("PAL5_TITLE_CAPTURE_DIR") {
+            let age = early.delay + native_time + sample as f32 * 0.5;
+            let present = carrier_active();
+            if age >= early.delay + early.duration && age < early.delay + early.repeat {
+                assert!(!present, "first flight did not retire at effect age {age}");
+                saw_expiry = true;
+            } else if age > early.delay + early.repeat + MODEL_EFFECT_START_EPSILON
+                && age < early.delay + early.repeat + early.duration
+            {
+                assert!(present, "second flight did not spawn at effect age {age}");
+                saw_repeat = true;
+            }
+            for model in title
+                .model_effects
+                .iter()
+                .filter(|model| model.entity.visible())
+            {
+                let locator =
+                    find_flight_locator(&model.entity, &|name| name == "[@1]cankao01").unwrap();
+                let bird = locator.children().into_iter().next().unwrap();
+                let mesh_root = model_root(&bird).unwrap();
+                let expected = locator.world_transform().matrix().clone();
+                let actual = mesh_root.world_transform();
+                for row in 0..4 {
+                    for column in 0..4 {
+                        assert!(
+                            (actual.matrix()[row][column] - expected[row][column]).abs() < 0.001
+                        );
+                    }
+                }
+            }
+            if let Some(directory) = &capture_dir {
                 if sample % 20 != 0 && !(68..=94).contains(&sample) {
                     continue;
                 }
@@ -1308,7 +1422,7 @@ mod tests {
                     .capture_last_frame()
                     .unwrap();
                 image::save_buffer(
-                    std::path::Path::new(&directory).join(format!(
+                    std::path::Path::new(directory).join(format!(
                         "scene-{:06.2}.png",
                         native_time + sample as f32 * 0.5
                     )),
@@ -1320,6 +1434,7 @@ mod tests {
                 .unwrap();
             }
         }
+        assert!(saw_expiry && saw_repeat);
     }
 
     #[test]
@@ -1337,16 +1452,55 @@ mod tests {
 
     #[test]
     fn title_camera_keeps_native_view_window_on_resize() {
+        let mut camera = radiance::scene::Camera::new();
+        camera.set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN);
         for aspect in [4.0 / 3.0, 16.0 / 10.0, 16.0 / 9.0] {
-            let camera = radiance::scene::Camera::new_with_params(
-                title_camera_fov43(aspect),
-                aspect,
-                10.0,
-                5000.0,
-            );
-            assert!((camera.projection_matrix()[0][0] - 1.0 / 0.6).abs() < 1e-5);
-            assert!((camera.projection_matrix()[1][1] - aspect / 0.6).abs() < 1e-5);
+            camera.set_aspect(aspect);
+            assert!((camera.projection_matrix()[0][0].recip() - 0.375 * aspect).abs() < 1e-5);
+            assert!((camera.projection_matrix()[1][1].recip() - 0.375).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn lens_cues_apply_at_authored_times_and_can_restore_default() {
+        let cues = [
+            TitleLensCue {
+                time: 0.5,
+                multiplier: 1.25,
+            },
+            TitleLensCue {
+                time: 2.0,
+                multiplier: 1.0,
+            },
+        ];
+        assert_eq!(lens_multiplier(&cues, 0.49), 1.0);
+        assert_eq!(lens_multiplier(&cues, 0.5), 1.25);
+        assert_eq!(lens_multiplier(&cues, 1.99), 1.25);
+        assert_eq!(lens_multiplier(&cues, 2.0), 1.0);
+    }
+
+    #[test]
+    fn timed_backdrop_waits_retires_and_repeats_on_the_effect_clock() {
+        let timing = ModelEffectTiming {
+            delay: 0.5,
+            duration: 1.0,
+            repeat: 2.0,
+        };
+        assert_eq!(timing.active_start(0.5), None);
+        assert_eq!(timing.active_start(0.5002), Some(0.5));
+        assert_eq!(timing.active_start(1.5), None);
+        assert_eq!(timing.active_start(2.5), None);
+        assert_eq!(timing.active_start(2.5002), Some(2.5));
+        assert_eq!(timing.active_start(7.5), None);
+        assert_eq!(timing.active_start(8.7), Some(8.5));
+        assert_eq!(
+            ModelEffectTiming {
+                repeat: 0.0,
+                ..timing
+            }
+            .active_start(2.5002),
+            None
+        );
     }
     #[test]
     fn title_sky_rot_is_two_tenths_degree_per_second() {

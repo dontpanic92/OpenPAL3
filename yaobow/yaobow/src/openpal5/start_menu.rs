@@ -1569,10 +1569,14 @@ impl IDirectorImpl for Pal5StartMenuDirector {
             }
         }
         let intro_elapsed = self.intro_elapsed.get();
-        let scene_ready = intro_elapsed.is_some_and(|elapsed| {
-            self.game != GameType::PAL5Q
-                || elapsed >= self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal)
-        });
+        let reveal = self.flash.as_ref().map_or(0.0, FlashTimeline::scene_reveal);
+        if let Some(elapsed) = intro_elapsed.or(self.harbor_return.then_some(reveal))
+            && let Some(title_scene) = self.title_scene.borrow_mut().as_mut()
+        {
+            title_scene.update_effects(elapsed >= reveal, delta_sec);
+        }
+        let scene_ready =
+            intro_elapsed.is_some_and(|elapsed| self.game != GameType::PAL5Q || elapsed >= reveal);
         if self.game == GameType::PAL5Q && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0) {
             let harbor_running = self.new_game_fade.get().is_none();
             let ship_phase = if harbor_running {

@@ -12,6 +12,13 @@ pub struct TitleComposite {
     pub camera_clip: i32,
     pub flashes: Vec<(f32, u32)>,
     pub button_open: Option<f32>,
+    pub lens_cues: Vec<TitleLensCue>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleLensCue {
+    pub time: f32,
+    pub multiplier: f32,
 }
 
 /// Read v114 type-7 title records with one camera and a list of flash cues.
@@ -51,15 +58,34 @@ pub fn indexed_title_composite(table: &[u8], id: u32) -> Option<TitleComposite> 
         return None;
     }
     let mut button_open = None;
+    let mut lens_cues = Vec::new();
     for row in commands.chunks_exact(24) {
         // Type 9 with argument 0 opens the root; argument 1 takes a different path.
-        if word(row, 0)? == 9 && word(row, 4)? == 0 {
+        let command = (word(row, 0)?, word(row, 4)?);
+        if command == (9, 0) {
             let delay = f32::from_bits(word(row, 20)?);
             if !(0.0..duration).contains(&delay) || button_open.replace(delay).is_some() {
                 return None;
             }
+        } else if matches!(command, (14, 0 | 1)) {
+            let time = f32::from_bits(word(row, 20)?);
+            let multiplier = if command.1 == 0 {
+                1.0
+            } else {
+                let percent = word(row, 8)? as i32;
+                // Title cues are immediate; nonzero ramp lengths use a different clock.
+                if percent <= 0 || word(row, 12)? != 0 {
+                    return None;
+                }
+                percent as f32 / 100.0
+            };
+            if !(0.0..duration).contains(&time) {
+                return None;
+            }
+            lens_cues.push(TitleLensCue { time, multiplier });
         }
     }
+    lens_cues.sort_by(|a, b| a.time.total_cmp(&b.time));
     (!flashes.is_empty()).then_some(TitleComposite {
         duration,
         model_effects,
@@ -67,6 +93,7 @@ pub fn indexed_title_composite(table: &[u8], id: u32) -> Option<TitleComposite> 
         camera_clip: i32::try_from(word(camera, 4)?).ok()?,
         flashes,
         button_open,
+        lens_cues,
     })
 }
 
@@ -99,6 +126,7 @@ pub struct ModelEffectChild {
     pub model_id: u16,
     pub socket: u8,
     pub offset: [f32; 3],
+    pub start_delay: f32,
     pub duration: f32,
     pub repeat_interval: f32,
     pub hold_scale: bool,
@@ -150,6 +178,7 @@ pub fn indexed_model_effect(table: &[u8], id: u32) -> Option<Vec<ModelEffectChil
             model_id: u16::from_le_bytes(child.get(..2)?.try_into().ok()?),
             socket: *child.get(0x2c)?,
             offset: effect_vec3(child, 0x0c)?,
+            start_delay: f32::from_bits(word(child, 8)?),
             duration: f32::from_bits(word(child, 0x18)?),
             repeat_interval: f32::from_bits(word(child, 0x34)?),
             hold_scale: word(child, 0x40)? != 0,
@@ -248,7 +277,7 @@ mod tests {
             0,
             0,
             0.25f32.to_bits(),
-            2,
+            4,
             9,
             1,
             0,
@@ -261,6 +290,18 @@ mod tests {
             0,
             0,
             3.55f32.to_bits(),
+            14,
+            0,
+            100,
+            0,
+            0,
+            9.0f32.to_bits(),
+            14,
+            1,
+            150,
+            0,
+            0,
+            0.75f32.to_bits(),
         ];
         let size = (payload.len() * 4) as u32;
         let mut table = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
@@ -278,9 +319,22 @@ mod tests {
         assert_eq!((title.camera_role, title.camera_clip), (7006, 2));
         assert_eq!(title.flashes, [(0.25, 28)]);
         assert_eq!(title.button_open, Some(3.55));
+        assert_eq!(
+            title.lens_cues,
+            [
+                TitleLensCue {
+                    time: 0.75,
+                    multiplier: 1.5
+                },
+                TitleLensCue {
+                    time: 9.0,
+                    multiplier: 1.0
+                },
+            ]
+        );
 
-        let command_count = 20 + 4 * (payload.len() - 13);
-        table[command_count..command_count + 4].copy_from_slice(&3u32.to_le_bytes());
+        let command_count = 20 + 4 * (payload.len() - 25);
+        table[command_count..command_count + 4].copy_from_slice(&5u32.to_le_bytes());
         assert!(indexed_title_composite(&table, 944).is_none());
     }
 
@@ -298,6 +352,7 @@ mod tests {
             (32, 2),
             (child, 13580),
             (child + 4, 1),
+            (child + 8, 2.25f32.to_bits()),
             (child + 0x38, 1),
             (key, 1.5f32.to_bits()),
             (key + 4, 0x28ffffff),
@@ -312,6 +367,7 @@ mod tests {
 
         let children = indexed_model_effect(&bytes, 3922).unwrap();
         assert_eq!(children[0].model_id, 13580);
+        assert_eq!(children[0].start_delay, 2.25);
         assert_eq!(children[0].intermediate[0].time, 1.5);
         assert_eq!(children[0].intermediate[0].argb, 0x28ffffff);
         assert_eq!(children[1].model_id, 13570);

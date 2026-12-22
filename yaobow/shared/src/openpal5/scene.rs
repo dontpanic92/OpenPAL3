@@ -9,6 +9,9 @@ use super::particles::{ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5Sun, Pal5WeatherSystem, WeatherKind};
 use radiance::comdef::{IEntityExt, ISceneExt};
 
+pub const DEFAULT_VERTICAL_HALF_TAN: f32 = 0.375;
+pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
+
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
@@ -51,12 +54,12 @@ impl Pal5Scene {
         let far = map_lighting
             .as_ref()
             .map(|map| map.vis_len_scale)
-            .filter(|&distance| distance > 10)
+            .filter(|&distance| distance as f32 > DEFAULT_NEAR_CLIP)
             .unwrap_or(DEFAULT_VIS_LEN_SCALE);
         {
             let mut camera = scene.camera_mut();
-            camera.set_perspective_vertical_half_tan(0.375);
-            camera.set_clip_planes(10., far as f32);
+            camera.set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN);
+            camera.set_clip_planes(DEFAULT_NEAR_CLIP, far as f32);
         }
 
         // Per-map atmosphere (`envinfo.env`): a dim ambient fill plus a
