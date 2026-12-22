@@ -6400,6 +6400,14 @@ first three samples and terminal state match. Separate port and
 retail runs also match the 90-scan state for each distinct M14/1 EFFECT
 template, including both authored repeat modes of `H_059`.
 
+The M14/1 bridged replay carries those 24 roots into the native arena.
+Both retail builds match through scan 1,918, with 13 `WB013` loop draws,
+first `lava03` overlap at scan 287, 34 moving-effect retirements at the
+171-scan tail, and terminal CRT `0x97b95101`. The corresponding port
+control matches the retirement count and terminal state. These controls
+still omit the 16 actor-bottom roots and use the controlled camera
+target and playback boundaries described above.
+
 The bounded native `H_102`/`wallA` control keeps both roots live through
 90 scans and emits 79 stage translations. That replay supplies the stage
 frame leaf and a fixed wobble clock, with no audio device. This does not

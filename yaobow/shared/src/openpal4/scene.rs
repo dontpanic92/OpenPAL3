@@ -5189,6 +5189,15 @@ mod tests {
                 Some(1_093_403),
             ),
             (
+                "1",
+                "autoLava",
+                1918,
+                false,
+                true,
+                (81, 34, 28, 0x97b95101),
+                None,
+            ),
+            (
                 "3",
                 "antoLava",
                 1898,
@@ -5305,6 +5314,9 @@ mod tests {
             assert!(links.borrow().targets_supported(&scene.scene));
             if mixed_entry {
                 scene.start_initial_field_effects();
+                if block == "1" {
+                    omit_m14_actor_bottom_roots(&scene);
+                }
             } else if block == "3" {
                 for name in ["wallA", "wallB", "wallC", "wallD", "wallE", "wallF"] {
                     let owner = scene.get_object(name).unwrap();
@@ -5344,7 +5356,7 @@ mod tests {
                 Rc::default(),
             ));
             vm.vm_context_mut().lock_player(false);
-            let preload_seed = if block == "1" {
+            let preload_seed = if block == "1" && !mixed_entry {
                 31_u32.wrapping_mul(214013).wrapping_add(2531011)
             } else {
                 12345
@@ -8261,6 +8273,21 @@ mod tests {
         }
     }
 
+    fn omit_m14_actor_bottom_roots(scene: &Pal4Scene) {
+        // The retail EFFECT replay does not run actor attachments.
+        let effects = scene.field_effects.borrow();
+        let mut player = effects.as_ref().unwrap().player.borrow_mut();
+        let actor_bottom_tags: Vec<_> = player
+            .test_root_frames()
+            .filter_map(|(tag, _)| tag.filter(|tag| tag.starts_with("actor-bottom:")))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(actor_bottom_tags.len(), 16);
+        for tag in actor_bottom_tags {
+            player.stop_tag(&tag);
+        }
+    }
+
     #[test]
     #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
     fn stock_m14_scene_entry_starts_authored_general_effect_roots() {
@@ -8304,20 +8331,7 @@ mod tests {
             drop(group);
 
             if block == "1" {
-                // The retail EFT replay contains only EFFECT GOBs, not actor attachments.
-                let effects = scene.field_effects.borrow();
-                let mut player = effects.as_ref().unwrap().player.borrow_mut();
-                let actor_bottom_tags: Vec<_> = player
-                    .test_root_registrations()
-                    .filter_map(|(_, tag)| tag.filter(|tag| tag.starts_with("actor-bottom:")))
-                    .map(str::to_owned)
-                    .collect();
-                assert_eq!(actor_bottom_tags.len(), 16);
-                for tag in actor_bottom_tags {
-                    player.stop_tag(&tag);
-                }
-                drop(player);
-                drop(effects);
+                omit_m14_actor_bottom_roots(&scene);
                 let session = Pal4Session::new();
                 for scan in 1..=90 {
                     scene.advance_field_effects(1. / 30., &session);
