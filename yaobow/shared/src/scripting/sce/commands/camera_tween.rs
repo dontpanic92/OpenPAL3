@@ -97,7 +97,7 @@ impl SceCommand for SceCommandCameraWagAndZoom {
             Some(yaw),
         ] = args
         else {
-            log::warn!("SCE 174: unresolved camera operands: {self:?}");
+            log::warn!("SCE: unresolved camera rotation/zoom operands: {self:?}");
             return true;
         };
         let float = |value| f32::from_bits(value as u32);

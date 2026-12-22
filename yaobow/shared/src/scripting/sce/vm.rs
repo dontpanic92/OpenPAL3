@@ -1591,7 +1591,8 @@ impl SceProcContext {
                 id: data_read::string(self),
                 finish: cmd == 170,
             })),
-            174 if pal3a => Some(Box::new(SceCommandCameraWagAndZoom(std::array::from_fn(
+            // PAL3A camera task modes 7 and 8 use the same tick handler.
+            174 | 175 if pal3a => Some(Box::new(SceCommandCameraWagAndZoom(std::array::from_fn(
                 |index| {
                     if access_local_var & (0x20 >> index) != 0 {
                         ScalarOperand::Variable(data_read::i16(self))
@@ -3877,30 +3878,51 @@ mod gameplay_tests {
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
-    fn shipped_pal3a_opcode_174_decodes_blocking_and_detached_camera_moves() {
+    fn shipped_pal3a_opcodes_174_and_175_decode_blocking_and_detached_camera_moves() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
-        for (map, proc, offset, args) in [
+        for (opcode, map, proc, offset, args) in [
             (
+                174u16,
                 "q09",
                 1041,
                 717,
                 [0, 1, 1099169792, 1143734272, -1043212534, 1110609756],
             ),
             (
+                174,
                 "q02",
                 2010,
                 126,
                 [1, 1, 1085276160, 1145307136, -1048041226, 1099720294],
             ),
             (
+                174,
                 "q04",
                 3011,
                 2537,
                 [0, 0, 1100742656, 1141374976, -1040963338, -1053714022],
             ),
+            (
+                175,
+                "q09",
+                1021,
+                657,
+                [0, 1, 1094293914, 1145700352, -1040048456, -1039075901],
+            ),
+            (
+                175,
+                "q09",
+                3006,
+                4222,
+                [1, 1, 1084227584, 1141374976, -1041356554, 1111608525],
+            ),
         ] {
             let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/sce/Sce/{map}.sce")));
+            assert_eq!(
+                sce.procs[&proc].inst[offset..offset + 2],
+                opcode.to_le_bytes()
+            );
             let mut context = SceProcContext::new_from_id(sce, proc);
             context.program_counter = offset;
             let command = context.decode_next_cmd(true).unwrap();
