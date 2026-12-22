@@ -21,13 +21,16 @@ use crate::{
             HideAndSeekSession, MinigameKind, SKIING_COURSE_LENGTH, SKIING_TREASURE_IDS,
             SkiingInput, SkiingPhase, SkiingSession, parse_appraise_dft, record_minigame_unlock,
         },
-        scene::{LadderTestResult, RoleController, RoleState},
+        scene::{
+            LadderTestResult, NpcApproach, NpcInteraction, RoleController, RoleState, ScnScene,
+            WorldInteraction,
+        },
         states::{global_state::GlobalState, persistent_state::PersistentState},
         ui::{Pal3StatusRenderer, minimap::MinimapStyle},
     },
     scripting::sce::{
         fade::FadeController,
-        vm::{SceExecutionOptions, SceVm},
+        vm::{SceExecutionOptions, SceVm, ScriptInstanceId},
     },
     utils::{get_camera_rotation, get_moving_direction, get_moving_direction_with_basis},
 };
@@ -357,6 +360,7 @@ impl AdventureDirector {
                 pending_load: None,
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
+                npc_interaction: None,
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
@@ -489,6 +493,7 @@ impl AdventureDirector {
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
+                npc_interaction: None,
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
@@ -664,6 +669,7 @@ impl IDirectorImpl for AdventureDirector {
         {
             let mut props = self.props_mut();
             if let Some(phase) = props.pending_load {
+                props.finish_npc_interaction();
                 match phase {
                     SaveLoadPhase::Paint => {
                         props.sce_vm.state().render_loading(0., 0.);
@@ -842,11 +848,18 @@ impl IDirectorImpl for AdventureDirector {
 
     fn deactivate(&self) {
         let mut props = self.props_mut();
+        props.finish_npc_interaction();
         props.leave_ghost_hunt();
         props.leave_encampment();
         props.leave_row();
         props.sce_vm.global_state_mut().stop_combat_travel_sounds();
     }
+}
+
+struct FieldNpcInteraction {
+    scene: ComRc<crate::openpal3::comdef::IScnSceneComponent>,
+    interaction: NpcInteraction,
+    script: Option<ScriptInstanceId>,
 }
 
 struct AdventureDirectorProps {
@@ -860,6 +873,7 @@ struct AdventureDirectorProps {
     pending_load: Option<SaveLoadPhase>,
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
+    npc_interaction: Option<FieldNpcInteraction>,
     hide_and_seek: Option<HideAndSeekSession>,
     hide_and_seek_return_to_cover: bool,
     appraisal: Option<AppraisalSession>,
@@ -2024,6 +2038,90 @@ impl AdventureDirectorProps {
         }
     }
 
+    fn finish_npc_interaction(&mut self) {
+        if let Some(owner) = self.npc_interaction.take() {
+            let same_scene = self
+                .scene_manager
+                .scn_scene()
+                .is_some_and(|scene| scene.ptr_value() == owner.scene.ptr_value());
+            owner.interaction.finish(same_scene);
+        }
+    }
+
+    fn check_npc_interaction_owner(&mut self) {
+        let Some(owner) = &self.npc_interaction else {
+            return;
+        };
+        let same_scene = self
+            .scene_manager
+            .scn_scene()
+            .is_some_and(|scene| scene.ptr_value() == owner.scene.ptr_value());
+        let same_leader = self
+            .scene_manager
+            .get_resolved_role(self.sce_vm.state(), -1)
+            .is_some_and(|leader| leader.ptr_value() == owner.interaction.leader.ptr_value());
+        if !same_scene
+            || !same_leader
+            || owner
+                .script
+                .is_some_and(|script| !self.sce_vm.is_instance_alive(script))
+        {
+            self.finish_npc_interaction();
+        }
+    }
+
+    fn update_npc_interaction(&mut self, delta_sec: f32, blocked: bool) -> bool {
+        let Some(owner) = &mut self.npc_interaction else {
+            return false;
+        };
+        if owner.script.is_some() {
+            return true;
+        }
+        let manual_movement = {
+            let input = self.input_engine.borrow();
+            [
+                Key::Left,
+                Key::Right,
+                Key::Up,
+                Key::Down,
+                Key::GamePadDPadLeft,
+                Key::GamePadDPadRight,
+                Key::GamePadDPadUp,
+                Key::GamePadDPadDown,
+            ]
+            .into_iter()
+            .any(|key| input.get_key_state(key).is_down())
+                || [Axis::LeftStickX, Axis::LeftStickY]
+                    .into_iter()
+                    .any(|axis| input.get_axis_state(axis).value().abs() >= 0.1)
+        };
+        if blocked || self.sce_vm.is_busy() || manual_movement {
+            self.finish_npc_interaction();
+            return false;
+        }
+        let scn = owner.scene.inner::<ScnScene>();
+        match scn.step_npc_approach(&mut owner.interaction, delta_sec) {
+            NpcApproach::Moving => {
+                let position = owner.interaction.leader.transform().borrow().position();
+                scn.update_player_camera(position, delta_sec, 0.);
+                self.sce_vm
+                    .global_state_mut()
+                    .persistent_state_mut()
+                    .set_position(position);
+            }
+            NpcApproach::Ready => {
+                let proc = owner.interaction.procedure;
+                owner.script = self.sce_vm.start_interaction_proc(proc);
+                if owner.script.is_none() {
+                    log::debug!("PAL3A NPC procedure {proc} is not loaded");
+                    self.finish_npc_interaction();
+                }
+            }
+            NpcApproach::Blocked => self.finish_npc_interaction(),
+        }
+        true
+    }
+
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         if self.row.is_some() && self.update_combat_trial(delta_sec) { return None; }
         if self.update_row(delta_sec) {
@@ -2044,6 +2142,7 @@ impl AdventureDirectorProps {
         }
         let was_loading = self.sce_vm.is_loading();
         self.sce_vm.update(delta_sec);
+        self.check_npc_interaction_owner();
         if let Some((id, proc)) = self.sce_vm.state_mut().take_row() {
             match crate::openpal3::row::RowArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager, id) {
                 Ok(arena) => {
@@ -2113,6 +2212,14 @@ impl AdventureDirectorProps {
         let renderer = self.sce_vm.state().status_renderer();
         let menu_open = renderer.is_menu_open() || renderer.is_game_over();
         let freeze = (adv_enabled && menu_open) || was_loading || self.sce_vm.is_loading();
+        if freeze
+            && self
+                .npc_interaction
+                .as_ref()
+                .is_some_and(|owner| owner.script.is_none())
+        {
+            self.finish_npc_interaction();
+        }
         if let Some(scene) = self.scene_manager.scene() {
             scene.set_active(!freeze);
         }
@@ -2257,6 +2364,7 @@ impl AdventureDirectorProps {
             if adv_enabled
                 && game.is_pal3_family()
                 && delta_sec > 0.
+                && self.npc_interaction.is_none()
                 && !self.sce_vm.state().context().is_running()
                 && let Some((entity, _)) = &player
             {
@@ -2272,7 +2380,16 @@ impl AdventureDirectorProps {
                     scene.begin_keyboard_jump(entity.clone());
                 }
             }
-            if !adv_enabled || scene.mechanism_input_locked() {
+            let mechanism_locked = scene.mechanism_input_locked();
+            if self.update_npc_interaction(delta_sec, mechanism_locked) {
+                if let Some((entity, _)) = &player
+                    && self.sce_vm.has_active_script()
+                {
+                    scene.update_locked_camera(entity.transform().borrow().position(), delta_sec);
+                }
+                return None;
+            }
+            if !adv_enabled || mechanism_locked {
                 scene.clear_ground_control();
                 if let Some((entity, _)) = player {
                     let position = entity.transform().borrow().position();
@@ -2509,18 +2626,32 @@ impl AdventureDirectorProps {
         {
             let trigger_proc_id = {
                 let scene = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
-                scene.interact_world(
+                scene.select_world_interaction(
                     nav_layer,
                     &position,
                     self.sce_vm.global_state().role_controlled(),
                 )
             };
-            if let Some(Some(proc_id)) = trigger_proc_id {
-                debug!("New proc triggerd: {}", proc_id);
-                self.sce_vm.call_proc(proc_id);
-            }
-            if trigger_proc_id.is_some() {
-                return None;
+            match trigger_proc_id {
+                Some(WorldInteraction::Procedure(proc_id)) => {
+                    debug!("New proc triggerd: {}", proc_id);
+                    self.sce_vm.call_proc(proc_id);
+                    return None;
+                }
+                Some(WorldInteraction::Npc(target, proc)) => {
+                    if !self.sce_vm.is_busy()
+                        && let Some(interaction) = scn.begin_npc_interaction(player, target, proc)
+                    {
+                        self.npc_interaction = Some(FieldNpcInteraction {
+                            scene: scene_rc,
+                            interaction,
+                            script: None,
+                        });
+                    }
+                    return None;
+                }
+                Some(WorldInteraction::Mechanism) => return None,
+                None => {}
             }
 
             let result = {

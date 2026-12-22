@@ -291,6 +291,12 @@ impl SceVm {
         self.state.call_proc(proc_id)
     }
 
+    pub(crate) fn start_interaction_proc(&mut self, proc_id: u32) -> Option<ScriptInstanceId> {
+        self.state
+            .context
+            .spawn_instance(proc_id, true, &mut self.state.global_state)
+    }
+
     pub fn state(&self) -> &SceState {
         &self.state
     }
@@ -1787,6 +1793,16 @@ impl SceProcContext {
                     log::warn!("SCE 195: string variable operands are not supported");
                     Some(Box::new(SceCommandNop::new()))
                 }
+            }
+            197 if pal3a => {
+                let [value, role] = [2, 1].map(|flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                });
+                Some(Box::new(SceCommandRoleInteractionFacing(value, role)))
             }
             198 if pal3a => Some(Box::new(SceCommandCameraControl::ClearHorizontalDirection)),
             199 if pal3a => Some(Box::new(SceCommandProtagonistSmoke(true))),
@@ -4326,6 +4342,55 @@ mod gameplay_tests {
             );
             assert!(battle.blocks_script());
             assert_eq!(context.program_counter, offset + 34);
+        }
+    }
+
+    #[test]
+    fn pal3a_opcode_197_decodes_all_integer_operand_widths() {
+        for flags in 0..4_u16 {
+            let mut inst = Vec::from(197_u16.to_le_bytes());
+            inst.extend(flags.to_le_bytes());
+            let [value, role] = [(2, -17_i32, -32767_i16), (1, 0x7123_ffff, 2)].map(
+                |(bit, literal, reference)| {
+                    if flags & bit != 0 {
+                        inst.extend(reference.to_le_bytes());
+                        ScalarOperand::Variable(reference)
+                    } else {
+                        inst.extend(literal.to_le_bytes());
+                        ScalarOperand::Literal(literal)
+                    }
+                },
+            );
+            let end = inst.len();
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "test".into() }],
+                procs: HashMap::from([(1, SceProc { id: 1, name: "test".into(), local_vars: vec![], inst })]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(command.debug(), SceCommandRoleInteractionFacing(value, role).debug());
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, end);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_197_sets_and_clears_lei_yuange_interaction_facing() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/q05.sce"));
+        for (proc, offset, value) in [(6001, 334, 1), (6001, 454, 1), (2003, 5369, 0)] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            context.program_counter = offset;
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                command.debug(),
+                SceCommandRoleInteractionFacing(ScalarOperand::Literal(value), ScalarOperand::Literal(4)).debug(),
+            );
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, offset + 12);
         }
     }
 

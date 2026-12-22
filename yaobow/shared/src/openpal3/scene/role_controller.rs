@@ -161,6 +161,16 @@ pub struct SavedSceneRole {
     pub procedure: i32,
 }
 
+pub(super) struct NpcFacingState {
+    yaw: f32,
+    movement_mode: u32,
+    animation: String,
+    repeat: RoleAnimationRepeatMode,
+    state: RoleState,
+    movement: Option<ScriptStraightMotion>,
+    reverse: Option<bool>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonsterAiState {
     Patrol = 0,
@@ -223,6 +233,8 @@ pub struct RoleController {
     script_scale_applied: Cell<bool>,
     script_scale_basis: Cell<Option<[[f32; 3]; 3]>>,
     script_overlap: Cell<Option<i32>>,
+    interaction_facing: Cell<i32>,
+    interaction_pauses_patrol: Cell<bool>,
     // Native role+4f8 pending deactivation set by SCE 201 (RolePathOut).
     script_pending_removal: Cell<bool>,
     // Native [ecx + 0x4f4] (authored ScnRole::dw58); mode 3 skips non-presence restore.
@@ -369,6 +381,8 @@ impl RoleController {
             script_scale_applied: Cell::new(false),
             script_scale_basis: Cell::new(None),
             script_overlap: Cell::new(None),
+            interaction_facing: Cell::new(0),
+            interaction_pauses_patrol: Cell::new(false),
             script_pending_removal: Cell::new(false),
             native_movement_mode: Cell::new(0),
             native_control_mode: Cell::new(0),
@@ -830,6 +844,78 @@ impl RoleController {
 
     pub(crate) fn set_script_overlap(&self, value: i32) {
         self.script_overlap.set(Some(value));
+    }
+
+    pub(crate) fn set_interaction_facing(&self, value: i32) {
+        self.interaction_facing.set(value);
+    }
+
+    pub(super) fn uses_npc_interaction(&self) -> bool {
+        !matches!(self.script_kind.get(), 1 | 2 | 5)
+    }
+
+    fn allows_interaction_facing(&self) -> bool {
+        self.interaction_facing.get() == 0 && self.native_movement_mode.get() != 3
+    }
+
+    pub(super) fn suspend_for_npc_interaction(&self, leader: Vec3) -> Option<NpcFacingState> {
+        if !self.allows_interaction_facing() {
+            return None;
+        }
+        let saved = NpcFacingState {
+            yaw: self.native_yaw(),
+            movement_mode: self.native_movement_mode.get(),
+            animation: self.active_animation_name(),
+            repeat: self.repeat_mode(),
+            state: self.state(),
+            movement: self.script_movement.take(),
+            reverse: self.script_facing_reversed.take(),
+        };
+        self.interaction_pauses_patrol.set(true);
+        self.face_interaction_point(leader);
+        self.idle();
+        Some(saved)
+    }
+
+    pub(super) fn face_npc_interaction(&self, point: Vec3) {
+        if self.allows_interaction_facing() {
+            self.face_interaction_point(point);
+        }
+    }
+
+    pub(super) fn face_interaction_point(&self, point: Vec3) {
+        let position = self.entity.transform().borrow().position();
+        let delta = Vec3::sub(&point, &position);
+        if delta.x.hypot(delta.z) > f32::EPSILON {
+            self.entity
+                .transform()
+                .borrow_mut()
+                .look_at(&Vec3::new(point.x, position.y, point.z));
+            self.reapply_script_scale();
+        }
+    }
+
+    pub(super) fn finish_npc_facing(&self, saved: NpcFacingState, restore: bool) {
+        self.interaction_pauses_patrol.set(false);
+        if restore && self.allows_interaction_facing() {
+            self.set_native_movement_mode(saved.movement_mode);
+            self.set_native_yaw(saved.yaw);
+            self.play_anim(&saved.animation, saved.repeat);
+            self.state.replace(saved.state);
+            if self
+                .script_movement
+                .borrow()
+                .as_ref()
+                .is_none_or(|work| !work.active())
+            {
+                self.script_movement.replace(saved.movement);
+                self.script_facing_reversed.set(saved.reverse);
+            }
+        }
+    }
+
+    pub(super) fn interaction_pauses_patrol(&self) -> bool {
+        self.interaction_pauses_patrol.get()
     }
 
     pub(crate) fn script_overlap(&self) -> Option<i32> {

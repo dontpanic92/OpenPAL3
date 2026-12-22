@@ -118,6 +118,48 @@ enum PickupWalk {
     Blocked,
 }
 
+pub(crate) enum WorldInteraction {
+    Procedure(u32),
+    Npc(ComRc<IEntity>, u32),
+    Mechanism,
+}
+
+pub(crate) struct NpcInteraction {
+    pub(crate) leader: ComRc<IEntity>,
+    pub(crate) target: ComRc<IEntity>,
+    pub(crate) procedure: u32,
+    saved_facing: Option<super::role_controller::NpcFacingState>,
+    approach: Vec<Vec3>,
+}
+
+pub(crate) enum NpcApproach {
+    Moving,
+    Ready,
+    Blocked,
+}
+
+impl NpcInteraction {
+    pub(crate) fn finish(mut self, restore: bool) {
+        self.release_facing(restore);
+    }
+
+    fn release_facing(&mut self, restore: bool) {
+        if let Some(saved) = self.saved_facing.take()
+            && let Some(owner) = RoleController::get_role_controller(self.target.clone())
+        {
+            owner
+                .inner::<RoleController>()
+                .finish_npc_facing(saved, restore);
+        }
+    }
+}
+
+impl Drop for NpcInteraction {
+    fn drop(&mut self) {
+        self.release_facing(false);
+    }
+}
+
 enum FloorSwitchEvent {
     Dispatch,
     Release,
@@ -2889,6 +2931,17 @@ impl ScnScene {
         target: &Vec3,
         delta_sec: f32,
     ) -> PickupWalk {
+        self.walk_interaction_to(player, layer, target, delta_sec, None)
+    }
+
+    fn walk_interaction_to(
+        &self,
+        player: &ComRc<IEntity>,
+        layer: usize,
+        target: &Vec3,
+        delta_sec: f32,
+        live_navigation: Option<&ScriptMutableNavigation>,
+    ) -> PickupWalk {
         if self.nav.nav_file.maps.get(layer).is_none() {
             return if self.walk_role_to(player, layer, target, delta_sec) {
                 PickupWalk::Arrived
@@ -2919,6 +2972,11 @@ impl ScnScene {
             let point = if self.nav.native {
                 self.nav
                     .role_cell(layer, &next)
+                    .filter(|&(x, z)| {
+                        live_navigation.is_none_or(|nav| {
+                            nav.cell(layer, x, z).is_some_and(|cell| cell.walkable)
+                        })
+                    })
                     .and_then(|(x, z)| self.nav.get_with_floor_block(layer, x, z, (12., 12.)))
             } else {
                 self.nav.point_at(layer, &next)
@@ -3688,6 +3746,16 @@ impl ScnScene {
     }
 
     pub fn test_role_trigger(&self, coord: &Vec3, exclude_role: i32) -> Option<u32> {
+        self.role_interaction_trigger(coord, exclude_role, None)
+            .map(|(_, proc_id)| proc_id)
+    }
+
+    fn role_interaction_trigger(
+        &self,
+        coord: &Vec3,
+        exclude_role: i32,
+        layer: Option<usize>,
+    ) -> Option<(ComRc<IEntity>, u32)> {
         const D: f32 = 100.;
         for role in self.scene.entities() {
             if role.name() == format!("ROLE_{}", exclude_role) {
@@ -3700,14 +3768,14 @@ impl ScnScene {
 
             let role_position = role.transform().borrow().position();
             if Vec3::sub(coord, &role_position).norm2() < D * D {
-                let role_model = RoleController::get_role_controller(role);
-                if role_model.is_none() {
+                let Some(role_model) = RoleController::get_role_controller(role.clone()) else {
                     continue;
-                }
+                };
 
-                let proc_id = role_model.unwrap().inner::<RoleController>().proc_id();
-                if proc_id > 0 {
-                    return Some(proc_id as u32);
+                let controller = role_model.inner::<RoleController>();
+                let proc_id = controller.proc_id();
+                if proc_id > 0 && layer.is_none_or(|layer| controller.nav_layer() == layer) {
+                    return Some((role, proc_id as u32));
                 }
             }
         }
@@ -3723,11 +3791,156 @@ impl ScnScene {
         position: &Vec3,
         controlled_role: i32,
     ) -> Option<Option<u32>> {
-        self.test_aabb_trigger(position)
-            .map(Some)
-            .or_else(|| self.test_item_trigger(position).map(Some))
-            .or_else(|| self.test_role_trigger(position, controlled_role).map(Some))
-            .or_else(|| self.interact_mechanism(layer, position))
+        self.select_world_interaction(layer, position, controlled_role)
+            .map(|trigger| match trigger {
+                WorldInteraction::Procedure(proc) | WorldInteraction::Npc(_, proc) => Some(proc),
+                WorldInteraction::Mechanism => None,
+            })
+    }
+
+    pub(crate) fn select_world_interaction(
+        &self,
+        layer: usize,
+        position: &Vec3,
+        controlled_role: i32,
+    ) -> Option<WorldInteraction> {
+        if let Some(proc) = self
+            .test_aabb_trigger(position)
+            .or_else(|| self.test_item_trigger(position))
+        {
+            return Some(WorldInteraction::Procedure(proc));
+        }
+        let pal3a = self.asset_mgr.game() == crate::GameType::PAL3A;
+        if let Some((entity, proc)) =
+            self.role_interaction_trigger(position, controlled_role, pal3a.then_some(layer))
+        {
+            let controller = RoleController::get_role_controller(entity.clone())?;
+            if pal3a && controller.inner::<RoleController>().uses_npc_interaction() {
+                return Some(WorldInteraction::Npc(entity, proc));
+            }
+            return Some(WorldInteraction::Procedure(proc));
+        }
+        self.interact_mechanism(layer, position).map(|result| {
+            result.map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure)
+        })
+    }
+
+    pub(crate) fn begin_npc_interaction(
+        &self,
+        leader: ComRc<IEntity>,
+        target: ComRc<IEntity>,
+        procedure: u32,
+    ) -> Option<NpcInteraction> {
+        let owner = RoleController::get_role_controller(target.clone())?;
+        let npc = owner.inner::<RoleController>();
+        let start = leader.transform().borrow().position();
+        let end = target.transform().borrow().position();
+        let delta = Vec3::sub(&start, &end);
+        let radius = npc.encounter_radius();
+        // PAL3A 414326/414445: contact is distance minus the target radius,
+        // but the walk-to point is 5 NAV cells minus that radius from the NPC.
+        let approach = if delta.norm() - radius >= 60. {
+            let distance = delta.x.hypot(delta.z);
+            if distance <= f32::EPSILON {
+                return None;
+            }
+            let stand_off = (60. - radius).max(0.);
+            let goal = Vec3::new(
+                end.x + delta.x * stand_off / distance,
+                start.y,
+                end.z + delta.z * stand_off / distance,
+            );
+            let layer = npc.nav_layer();
+            let (from, to) = self
+                .nav
+                .role_cell(layer, &start)
+                .zip(self.nav.role_cell(layer, &goal))?;
+            let nav = self.script_mutable_navigation().ok()?;
+            if nav.line_visible(layer, from, to) {
+                vec![goal]
+            } else {
+                let path = nav.find_path(layer, from, to).ok()??;
+                let mut route = path
+                    .into_iter()
+                    .skip(1)
+                    .map(|cell| self.nav.role_grid_position(layer, cell))
+                    .collect::<Option<Vec<_>>>()?;
+                *route.last_mut()? = goal;
+                route
+            }
+        } else {
+            Vec::new()
+        };
+        let saved_facing = npc.suspend_for_npc_interaction(start);
+        Some(NpcInteraction {
+            leader,
+            target,
+            procedure,
+            saved_facing,
+            approach,
+        })
+    }
+
+    pub(crate) fn step_npc_approach(
+        &self,
+        interaction: &mut NpcInteraction,
+        delta_sec: f32,
+    ) -> NpcApproach {
+        let Some(leader) = RoleController::get_role_controller(interaction.leader.clone()) else {
+            return NpcApproach::Blocked;
+        };
+        let Some(target) = RoleController::get_role_controller(interaction.target.clone()) else {
+            return NpcApproach::Blocked;
+        };
+        let leader = leader.inner::<RoleController>();
+        let target = target.inner::<RoleController>();
+        let layer = leader.nav_layer();
+        if !interaction.target.visible() || !target.is_active() || target.nav_layer() != layer {
+            return NpcApproach::Blocked;
+        }
+        let start = interaction.leader.transform().borrow().position();
+        let end = interaction.target.transform().borrow().position();
+        let in_reach =
+            |position| Vec3::sub(&position, &end).norm() - target.encounter_radius() < 60.;
+        let finish_approach = |position| {
+            leader.face_interaction_point(end);
+            leader.idle();
+            if interaction.saved_facing.is_some() {
+                target.face_npc_interaction(position);
+            }
+            NpcApproach::Ready
+        };
+        if in_reach(start) {
+            return finish_approach(start);
+        }
+        let Some(goal) = interaction.approach.first().copied() else {
+            return NpcApproach::Blocked;
+        };
+        let Ok(nav) = self.script_mutable_navigation() else {
+            return NpcApproach::Blocked;
+        };
+        let result = self.walk_interaction_to(
+            &interaction.leader,
+            layer,
+            &goal,
+            delta_sec.max(0.),
+            Some(&nav),
+        );
+        let position = interaction.leader.transform().borrow().position();
+        leader.sync_external_position(position);
+        match result {
+            PickupWalk::Arrived if in_reach(position) => finish_approach(position),
+            PickupWalk::Arrived => {
+                interaction.approach.remove(0);
+                if interaction.approach.is_empty() {
+                    NpcApproach::Blocked
+                } else {
+                    NpcApproach::Moving
+                }
+            }
+            PickupWalk::Blocked => NpcApproach::Blocked,
+            PickupWalk::Moving => NpcApproach::Moving,
+        }
     }
 
     fn climb_candidate(&self, layer: usize, position: &Vec3) -> Option<(&ScnNode, f32)> {
@@ -5216,6 +5429,7 @@ impl ScnScene {
             };
             let controller = rc.inner::<RoleController>();
             if !controller.has_patrol()
+                || controller.interaction_pauses_patrol()
                 || (self.nav.native && !controller.is_active())
                 || controller
                     .monster_ai()
