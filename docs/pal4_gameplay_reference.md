@@ -6474,6 +6474,48 @@ reseeding; the port reports two cache hits and the same unchanged CRT
 state, `1712684948`. This checks the bottom-slot lifecycle, not
 full monster registry removal or authored scene-entry eligibility.
 
+The M14/1 metadata replay runs the native file-backed MST reader
+(`0x00524550`), the record callback (`0x00437330`), and the registry
+constructor/binder (`0x004377e0` / `0x004310b0`) on the shipped
+`mstInfo.mst`. In both dumps the 16 `462`/`464` actors reach insertion
+with their actual MST record, first behavior node, authored pose and
+visibility, and idle state. Construction and effect registration are
+separate: the full loader enumerates parsed MST records in key order,
+then inserts GOBs before enumerating the live monster registry. The
+bounded replay constructs only the 16 selected monsters and uses the
+real sorted registry traversal (`0x004375c0` → `0x0051b800`) to start
+their bottoms. It does not reconstruct the full NPC or GOB registry.
+
+The ordinary `worldMap.csb::M14` branch loads `M14/1`, places the leader
+at `(-743, -195, 2184)` facing 180 degrees, sets follow mode 5, unlocks,
+and calls `giArenaReady`. `M14.csb::EarthBall` uses the same pose and
+mode but calls ready before unlocking. A native follow-accessor control
+at that pose gives `(-743, -124.35244, 2184)` in both dumps using the
+stock model's sphere bounds. The port executes the ordinary shipped
+entry headlessly, starts the same 16 bottoms in order, and reports
+`(-743, -124.35304, 2184)` in mode 5. This compares the target, not a
+fully initialized native camera's rendered view or collision probes.
+
+The closest of the 16 monsters, `m14-01-02`, is 633.69 units away in XZ
+against its 258-unit alert radius. Three native 30 Hz actor scans leave
+all 16 idle and unmoved, with or without a stock leader clump at the
+authored position. The port likewise leaves them idle and unmoved.
+Detaching `m14-04-05` and `m14-06-01` before scan 4 retires both on scan
+50 in both native controls (47 drain scans); all four native runs have
+the same CRT checkpoints. The leader clump is a position and visibility
+input, not a replay of native party selection or animation. Nothing
+enters awareness range, so this does not verify native line-of-sight
+queries, patrol timing, or render-time culling.
+
+Plot state `100200` takes a separate route: WorldMap loads the same
+block without its ordinary pose suffix. `M14_1_init` calls `func2001`,
+which stops pursuit, locks the player, and calls `giMonsterSetHide` on
+`m14-01-01` before preparing `MC001` and running shots `001` and `002`.
+The explicit `giArenaReady` comes after the second shot is requested.
+This branch was identified from the shipped CSB, not replayed through
+the full native camera and field loop. The ordinary-entry control does
+not establish plot-entry parity or justify widening the lava gate.
+
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
 clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
