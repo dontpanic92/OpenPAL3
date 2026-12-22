@@ -264,6 +264,8 @@ pub struct PersistentState {
     #[serde(default)]
     five_wheel_charges: [i32; 5],
     #[serde(default)]
+    nimbus_casts: i32,
+    #[serde(default)]
     encounter_helpers: EncounterHelpers,
     #[serde(default)]
     weather: Weather,
@@ -377,6 +379,7 @@ impl PersistentState {
             favor: [0; 5],
             favor_extra: 0,
             five_wheel_charges: [0; 5],
+            nimbus_casts: 0,
             encounter_helpers: EncounterHelpers::default(),
             weather: Weather::default(),
             water_magic: false,
@@ -1099,6 +1102,14 @@ impl PersistentState {
         for (dst, val) in self.five_wheel_charges.iter_mut().zip(charges) {
             *dst = val.clamp(0, 9);
         }
+    }
+
+    pub(crate) fn nimbus_casts(&self) -> i32 {
+        self.nimbus_casts
+    }
+
+    pub(crate) fn record_nimbus_casts(&mut self, casts: i32) {
+        self.nimbus_casts = self.nimbus_casts.wrapping_add(casts);
     }
 
     pub(crate) fn inventory_mut(&mut self) -> &mut InventoryState {

@@ -30,6 +30,7 @@ mod get_appr;
 mod get_combat;
 mod get_dlg_sel;
 mod get_money;
+mod get_nimbus_casts;
 mod get_time_sel;
 mod ghost_hunt_entry;
 mod goto;
@@ -139,6 +140,7 @@ pub use gameplay::{
 pub(crate) use gameplay::{SceCommandGetLeastFavorite, SceCommandSetRoleResource};
 pub use get_appr::{SceCommandApprEntry, SceCommandGetAppr};
 pub use get_combat::SceCommandGetCombat;
+pub(crate) use get_nimbus_casts::SceCommandGetNimbusCasts;
 pub use get_dlg_sel::SceCommandGetDlgSel;
 pub use get_money::SceCommandGetMoney;
 pub use get_time_sel::SceCommandGetTimeSel;

@@ -3810,9 +3810,10 @@ fn pal3a_imbibe_nimbus_requires_skill_1006_non_boss_hp_threshold_and_nonzero_spi
     assert!(battle.take_pending_imbibe_events().is_empty());
 
     // Casting skill 0x1006 as slot 0 absorbs and defeats ONLY slot 5.
-    battle
+    let cast = battle
         .resolve_player_skill(0, 0x1006, SpellTargets::Single(0), None, &data)
         .expect("PAL3A skill 0x1006 should resolve");
+    assert!(cast.nimbus_cast);
 
     // Slot 5: absorbed ([1, 0, 2, 1, 3] -> wheel slots [1, 0, 1, 2, 3]) and instantly defeated.
     assert_eq!(battle.five_wheel_charges(), [1, 0, 1, 2, 3]);
@@ -3826,6 +3827,13 @@ fn pal3a_imbibe_nimbus_requires_skill_1006_non_boss_hp_threshold_and_nonzero_spi
     assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 400);
     assert_eq!(battle.actor(7).unwrap().vitals.current.hp, 1);
     assert_eq!(battle.actor(8).unwrap().vitals.current.hp, 10);
+
+    let empty_cast = battle
+        .resolve_player_skill(0, 0x1006, SpellTargets::Single(0), None, &data)
+        .unwrap();
+    assert!(empty_cast.nimbus_cast);
+    assert!(battle.take_pending_imbibe_events().is_empty());
+    assert_eq!(battle.five_wheel_charges(), [1, 0, 1, 2, 3]);
 }
 
 #[test]

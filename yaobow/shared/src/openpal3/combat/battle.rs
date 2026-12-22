@@ -572,6 +572,7 @@ pub struct SkillReport {
     pub money_change: i32,
     pub stolen_items: Vec<(u32, i32)>,
     pub consumed_item_id: Option<u32>,
+    pub(super) nimbus_cast: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3185,6 +3186,7 @@ impl BattleState {
             money_change: 0,
             stolen_items: vec![],
             consumed_item_id: None,
+            nimbus_cast: false,
         };
         let mut last_hp_delta = 0;
         for target in selected {
@@ -3464,6 +3466,7 @@ impl BattleState {
         // when slot 0 (Nan Gonghuang) casts skill `0x1006` (`4102`, 摄灵法阵), absorb spirits
         // from and defeat every non-boss enemy passing `CanBeImbibeNimbus` (`0x4e0857`).
         if self.game == crate::GameType::PAL3A && source == 0 && def.id == 0x1006 {
+            report.nimbus_cast = true;
             self.execute_pal3a_imbibe_nimbus(visible, &mut publish);
         }
         report

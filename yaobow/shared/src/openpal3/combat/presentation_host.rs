@@ -61,6 +61,7 @@ pub struct PresentationHostStep {
     pub ui_command: Option<Result<ActionId, CommandError>>,
     pub escaped: bool,
     pub consumed_items: Vec<u32>,
+    pub(super) nimbus_casts: i32,
     pub stolen_items: Vec<(u32, i32)>,
     /// Item IDs whose stacks were stolen by enemy attack `914` or special item `28`.
     pub stolen_player_items: Vec<u32>,
@@ -3571,6 +3572,7 @@ impl BattlePresentationHost {
             }
             report.consumed_items.push(item_id);
         }
+        report.nimbus_casts += i32::from(skill_report.nimbus_cast);
         for &(item_id, count) in &skill_report.stolen_items {
             if let Some(inv) = self.ui.inventory_mut() {
                 inv.add_stack(item_id, count);

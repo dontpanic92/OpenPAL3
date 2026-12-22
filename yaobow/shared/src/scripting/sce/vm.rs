@@ -753,6 +753,14 @@ impl SceProcContext {
         self.local_vars.get(&var).and_then(|v| Some(*v))
     }
 
+    pub(super) fn get_typed_local(&self, var: i16, kind: u8) -> Option<i32> {
+        let local = self.sce.procs[&self.proc_id].local_vars.get(var as usize)?;
+        if local.unknown != kind {
+            return None;
+        }
+        self.get_local(var)
+    }
+
     pub(super) fn fop_state_mut(&mut self) -> &mut FopState {
         &mut self.fop_state
     }
@@ -1677,6 +1685,14 @@ impl SceProcContext {
                     }
                 },
             )))),
+            182 if pal3a => {
+                let destination = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandGetNimbusCasts(destination)))
+            }
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -4085,6 +4101,106 @@ mod gameplay_tests {
     }
 
     #[test]
+    fn pal3a_opcode_182_writes_only_integer_destinations_and_persists_casts() {
+        use crate::openpal3::{
+            loaders::sce_loader::SceLocalVar, states::persistent_state::PersistentState,
+        };
+        use ScalarOperand::{Literal, Variable};
+
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1,
+                offset: 0,
+                name: String::new(),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc {
+                    id: 1,
+                    name: String::new(),
+                    local_vars: [1, 2]
+                        .map(|unknown| SceLocalVar {
+                            unknown,
+                            unknown_vec: 7i32.to_le_bytes().to_vec(),
+                        })
+                        .into(),
+                    inst: vec![182, 0, 0, 0, 0, 0, 0, 0, 182, 0, 1, 0, 1, 128],
+                },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1);
+        for (end, destination) in [(8, Literal(0)), (14, Variable(-32767))] {
+            let cmd = context.decode_next_cmd(true).unwrap();
+            assert_eq!(cmd.debug(), SceCommandGetNimbusCasts(destination).debug());
+            assert!(!cmd.blocks_script());
+            assert_eq!(context.program_counter, end);
+        }
+
+        let mut save = serde_json::to_value(PersistentState::new("OpenPAL3A".into())).unwrap();
+        save.as_object_mut().unwrap().remove("nimbus_casts");
+        let mut persistent: PersistentState = serde_json::from_value(save).unwrap();
+        assert_eq!(persistent.nimbus_casts(), 0);
+        persistent.record_nimbus_casts(359);
+        let mut persistent: PersistentState =
+            serde_json::from_value(serde_json::to_value(persistent).unwrap()).unwrap();
+        persistent.record_nimbus_casts(1);
+        for destination in [Variable(1), Variable(2), Literal(0)] {
+            SceCommandGetNimbusCasts(destination).apply(Some(&mut context), &mut persistent);
+            assert_eq!(context.get_local(0), Some(7));
+            assert_eq!(context.get_local(1), Some(7));
+            assert_eq!(context.get_local(2), None);
+        }
+        SceCommandGetNimbusCasts(Variable(0)).apply(Some(&mut context), &mut persistent);
+        SceCommandGetNimbusCasts(Variable(-32767)).apply(None, &mut persistent);
+        assert_eq!(context.get_local(0), Some(360));
+        assert_eq!(persistent.get_global(-32767), Some(360));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_182_branches_at_360_nimbus_casts() {
+        use crate::openpal3::{
+            loaders::sce_loader::sce_load_from_file, states::persistent_state::PersistentState,
+        };
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m19.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 2002);
+        context.program_counter = 14591;
+        let command = SceCommandGetNimbusCasts(ScalarOperand::Variable(0));
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            command.debug()
+        );
+        assert_eq!(context.program_counter, 14597);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandFop::new(0).debug()
+        );
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandNativeCmp { opcode: 10, lhs: Variable(0), rhs: Literal(360) }"
+        );
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandTestGoto { addr: 14639 }"
+        );
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCall::new(2004).debug()
+        );
+        context.program_counter = 14639;
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCall::new(2005).debug()
+        );
+        let mut persistent = PersistentState::new("OpenPAL3A".into());
+        persistent.record_nimbus_casts(360);
+        command.apply(Some(&mut context), &mut persistent);
+        assert_eq!(context.get_local(0), Some(360));
+    }
+
+    #[test]
     fn pal3a_opcode_174_consumes_float_and_integer_references() {
         let mut inst = Vec::new();
         inst.extend(174u16.to_le_bytes());
@@ -5294,14 +5410,7 @@ impl SceExecutionContext {
     }
 
     pub(super) fn get_typed_local(&self, var: i16, kind: u8) -> Option<i32> {
-        let context = self.active_proc_context()?;
-        let local = context.sce.procs[&context.proc_id]
-            .local_vars
-            .get(var as usize)?;
-        if local.unknown != kind {
-            return None;
-        }
-        context.get_local(var)
+        self.active_proc_context()?.get_typed_local(var, kind)
     }
 
     pub fn current_proc_context_mut(&mut self) -> &mut SceProcContext {

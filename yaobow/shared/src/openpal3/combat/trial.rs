@@ -409,6 +409,11 @@ impl ActiveTrial {
         state: &mut GlobalState,
         step: &super::presentation_host::PresentationHostStep,
     ) -> Result<()> {
+        if step.nimbus_casts != 0 {
+            state
+                .persistent_state_mut()
+                .record_nimbus_casts(step.nimbus_casts);
+        }
         for cue in self.host.take_effect_bink_cues() {
             if state
                 .asset_mgr()
