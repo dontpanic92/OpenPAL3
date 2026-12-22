@@ -1,18 +1,16 @@
 use std::cell::Cell;
 
 use common::store_ext::StoreExt2;
-use fileformats::pal5::special_effect::{TitleComposite, indexed_title_composite};
+use fileformats::pal5::special_effect::{
+    TitleComposite, indexed_startup_composite, indexed_title_composite,
+};
 use mini_fs::MiniFs;
 use shared::GameType;
 
 pub const FRAME_INTERVAL_SEC: f32 = 0.030;
-const STARTUP_EFFECT: u32 = 37;
-// Includes the black hold after the final card fades at frame 616.
-const STARTUP_HANDOFF_SEC: f32 = 20.6;
-const PREQUEL_STARTUP_COMPOSITE: u32 = 976;
+const STARTUP_COMPOSITE: u32 = 976;
 pub(super) const TITLE_OPENING: u32 = 943;
 pub(super) const TITLE_MAIN: u32 = 944;
-const PAL5_BUTTON_FLASH: u32 = 25;
 pub const DISSOLVE_LEVELS: usize = 16;
 
 pub(super) fn title_composite(table: &[u8], id: u32) -> anyhow::Result<TitleComposite> {
@@ -71,9 +69,9 @@ struct DissolveCue {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct PrequelButtonFade(u8);
+pub(super) struct RootButtonFade(u8);
 
-impl PrequelButtonFade {
+impl RootButtonFade {
     const LIMIT: u8 = 254;
 
     pub(super) fn advance(self, delta_sec: f32) -> Self {
@@ -90,35 +88,33 @@ pub struct StartupSplash {
     pub tracks: Vec<FlashTrack>,
     elapsed: Cell<Option<f32>>,
     handoff_sec: f32,
+    flash_delay: f32,
     frame_interval: f32,
     skippable: bool,
 }
 
 impl StartupSplash {
     pub fn load(vfs: &MiniFs, game: GameType) -> anyhow::Result<Self> {
+        let table = vfs.read_to_end("/Config/SETable.tb")?;
+        let startup = indexed_startup_composite(&table, STARTUP_COMPOSITE)
+            .ok_or_else(|| anyhow::anyhow!("invalid startup composite {STARTUP_COMPOSITE}"))?;
+        let id = startup.flash_id;
         let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
-        let file = flash_file_for_id(&String::from_utf8_lossy(&ini), STARTUP_EFFECT)
-            .map(str::to_owned)
-            .ok_or_else(|| anyhow::anyhow!("startup effect {STARTUP_EFFECT} missing"))?;
+        let text = String::from_utf8_lossy(&ini);
+        let file = flash_file_for_id(&text, id)
+            .ok_or_else(|| anyhow::anyhow!("startup flash {id} is not registered"))?;
         let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
-        let tracks = parse_tracks(&String::from_utf8_lossy(&bytes), STARTUP_EFFECT)?;
-        anyhow::ensure!(!tracks.is_empty(), "startup effect has no drawable tracks");
+        let tracks = parse_tracks(&String::from_utf8_lossy(&bytes), id)?;
+        anyhow::ensure!(
+            !tracks.is_empty(),
+            "startup flash {id} has no drawable tracks"
+        );
         let prequel = game == GameType::PAL5Q;
-        let handoff_sec = if prequel {
-            let table = vfs.read_to_end("/Config/SETable.tb")?;
-            // v114's native reader skips a four-byte word before effect payloads.
-            fileformats::pal5::special_effect::indexed_record(&table, PREQUEL_STARTUP_COMPOSITE)
-                .filter(|record| record.get(4..8) == Some(&7u32.to_le_bytes()))
-                .and_then(|record| Some(f32::from_le_bytes(record.get(8..12)?.try_into().ok()?)))
-                .filter(|duration| duration.is_finite() && *duration > 0.0)
-                .ok_or_else(|| anyhow::anyhow!("invalid Prequel startup composite duration"))?
-        } else {
-            STARTUP_HANDOFF_SEC
-        };
         Ok(Self {
             tracks,
             elapsed: Cell::new(None),
-            handoff_sec,
+            handoff_sec: startup.duration,
+            flash_delay: startup.flash_delay,
             frame_interval: if prequel {
                 1.0 / 30.0
             } else {
@@ -138,8 +134,12 @@ impl StartupSplash {
     }
 
     pub fn sample(&self, elapsed: f32) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
-        let frame = (elapsed / self.frame_interval).round() + 1.0;
+        let age = elapsed - self.flash_delay;
+        let frame = (age / self.frame_interval).round() + 1.0;
         self.tracks.iter().rev().filter_map(move |track| {
+            if age < 0.0 {
+                return None;
+            }
             let sample = sample_track(track, frame)?;
             (sample.alpha > 0.0).then_some((track, sample, 0))
         })
@@ -182,9 +182,6 @@ impl FlashTimeline {
             .chain(&effects.main)
             .map(|&(_, id)| id)
             .collect();
-        if !prequel {
-            ids.push(PAL5_BUTTON_FLASH);
-        }
         ids.sort_unstable();
         ids.dedup();
         for id in ids {
@@ -334,28 +331,6 @@ impl FlashTimeline {
                 })
             })
             .filter(|(_, frame, _)| frame.alpha > 0.0)
-    }
-
-    pub fn button_reveal(&self, index: usize, has_dlc: bool, elapsed: f32) -> (f32, f32) {
-        // The shipped six-button reveal has separate plate and glyph tracks.
-        // Use the glyph timing with the live button artwork, including DLC.
-        const GLYPHS: [u32; 6] = [10449, 10450, 10451, 10452, 10453, 10454];
-        let stock_index = index.saturating_sub(usize::from(has_dlc));
-        let Some(&sprite) = GLYPHS.get(stock_index) else {
-            return (1.0, 1.0);
-        };
-        let offset = if has_dlc && index == 0 { 3.0 } else { 0.0 };
-        let frame = 85.0 + offset + ((elapsed - self.scene_reveal()) / FRAME_INTERVAL_SEC).round();
-        self.tracks
-            .iter()
-            .find(|track| track.effect_id == PAL5_BUTTON_FLASH && track.sprite_id == sprite)
-            .and_then(|track| {
-                let sample = sample_track(track, frame)?;
-                let last = track.frames.last()?;
-                let scale = (sample.x1 - sample.x0) / (last.x1 - last.x0);
-                Some((sample.alpha, scale))
-            })
-            .unwrap_or((1.0, 1.0))
     }
 }
 
@@ -583,7 +558,8 @@ mod tests {
         let splash = StartupSplash {
             tracks: Vec::new(),
             elapsed: Cell::new(None),
-            handoff_sec: STARTUP_HANDOFF_SEC,
+            handoff_sec: 21.0,
+            flash_delay: 0.0,
             frame_interval: FRAME_INTERVAL_SEC,
             skippable: true,
         };
@@ -612,7 +588,9 @@ mod tests {
         assert_eq!(splash.advance(0.0, false), Some(0.0));
         assert_eq!(splash.advance(19.0, false), Some(19.0));
         assert!(splash.sample(19.0).next().is_none());
-        assert_eq!(splash.advance(2.0, false), None);
+        assert_eq!(splash.advance(1.875, false), Some(20.875));
+        assert!(splash.sample(20.875).next().is_none());
+        assert_eq!(splash.advance(0.125, false), None);
     }
 
     #[test]
@@ -807,19 +785,13 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         assert_eq!(settled_stamp.len(), 1);
         assert!((settled_stamp[0].1.x1 - settled_stamp[0].1.x0 - 128.).abs() < 0.001);
 
-        let time = timeline.scene_reveal() + 0.45;
-        assert!(timeline.button_reveal(0, true, time).0 > timeline.button_reveal(1, true, time).0);
-        assert!(timeline.button_reveal(1, true, time).0 > timeline.button_reveal(6, true, time).0);
-        assert!(timeline.button_reveal(1, true, time).1 < 1.0);
-        assert_eq!(
-            timeline.button_reveal(6, true, timeline.menu_ready()),
-            (1.0, 1.0)
-        );
+        assert_eq!(timeline.menu_ready(), timeline.scene_reveal() + 3.55);
+        assert!(!timeline.tracks.iter().any(|track| track.effect_id == 25));
     }
 
     #[test]
-    fn prequel_button_fade_truncates_each_update_and_caps_packed_alpha() {
-        let mut fade = PrequelButtonFade::default();
+    fn root_button_fade_truncates_each_update_and_caps_packed_alpha() {
+        let mut fade = RootButtonFade::default();
         fade = fade
             .advance(1.0 / 60.0)
             .advance(1.0 / 60.0)

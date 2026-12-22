@@ -21,8 +21,21 @@ pub struct TitleLensCue {
     pub multiplier: f32,
 }
 
-/// Read v114 type-7 title records with one camera and a list of flash cues.
-pub fn indexed_title_composite(table: &[u8], id: u32) -> Option<TitleComposite> {
+pub struct StartupComposite {
+    pub duration: f32,
+    pub flash_delay: f32,
+    pub flash_id: u32,
+}
+
+struct CompositeRows<'a> {
+    duration: f32,
+    effects: &'a [u8],
+    camera: &'a [u8],
+    flashes: &'a [u8],
+    commands: &'a [u8],
+}
+
+fn indexed_composite_rows(table: &[u8], id: u32) -> Option<CompositeRows<'_>> {
     if table.get(8..12)? != b"114\0" {
         return None;
     }
@@ -35,28 +48,62 @@ pub fn indexed_title_composite(table: &[u8], id: u32) -> Option<TitleComposite> 
         return None;
     }
     let (effects, remaining) = counted_rows(record.get(16..)?, 16)?;
+    let (camera, remaining) = counted_rows(remaining, 16)?;
+    let (flashes, remaining) = counted_rows(remaining, 24)?;
+    let (commands, tail) = counted_rows(remaining, 24)?;
+    tail.is_empty().then_some(CompositeRows {
+        duration,
+        effects,
+        camera,
+        flashes,
+        commands,
+    })
+}
+
+fn flash_cue(row: &[u8], duration: f32) -> Option<(f32, u32)> {
+    let delay = f32::from_bits(word(row, 20)?);
+    (word(row, 0)? == 2 && (0.0..duration).contains(&delay)).then_some((delay, word(row, 4)?))
+}
+
+/// Read a v114 type-7 startup record with a single flash and no other children.
+pub fn indexed_startup_composite(table: &[u8], id: u32) -> Option<StartupComposite> {
+    let rows = indexed_composite_rows(table, id)?;
+    if !rows.effects.is_empty()
+        || !rows.camera.is_empty()
+        || rows.flashes.len() != 24
+        || !rows.commands.is_empty()
+    {
+        return None;
+    }
+    let (flash_delay, flash_id) = flash_cue(rows.flashes, rows.duration)?;
+    Some(StartupComposite {
+        duration: rows.duration,
+        flash_delay,
+        flash_id,
+    })
+}
+
+/// Read v114 type-7 title records with one camera and a list of flash cues.
+pub fn indexed_title_composite(table: &[u8], id: u32) -> Option<TitleComposite> {
+    let CompositeRows {
+        duration,
+        effects,
+        camera,
+        flashes,
+        commands,
+    } = indexed_composite_rows(table, id)?;
     let model_effects = effects
         .chunks_exact(16)
         .filter(|row| word(row, 4) == Some(3))
         .map(|row| word(row, 0))
         .collect::<Option<_>>()?;
-    let (camera, remaining) = counted_rows(remaining, 16)?;
     if camera.len() != 16 || word(camera, 8)? != 3 {
         return None;
     }
-    let (flashes, remaining) = counted_rows(remaining, 24)?;
     let flashes = flashes
         .chunks_exact(24)
-        .map(|row| {
-            let delay = f32::from_bits(word(row, 20)?);
-            (word(row, 0)? == 2 && (0.0..duration).contains(&delay))
-                .then_some((delay, word(row, 4)?))
-        })
+        .map(|row| flash_cue(row, duration))
         .collect::<Option<Vec<_>>>()?;
-    let (commands, tail) = counted_rows(remaining, 24)?;
-    if !tail.is_empty() {
-        return None;
-    }
     let mut button_open = None;
     let mut lens_cues = Vec::new();
     for row in commands.chunks_exact(24) {
@@ -292,6 +339,45 @@ mod tests {
         assert_eq!(indexed_record(&table[..table.len() - 1], 17), None);
         table[40..44].copy_from_slice(&5u32.to_le_bytes());
         assert_eq!(indexed_record(&table, 42), None);
+    }
+
+    #[test]
+    fn startup_composite_reads_a_flash_without_a_camera_and_rejects_out_of_range_cues() {
+        let payload = [
+            7,
+            21.0f32.to_bits(),
+            0,
+            u32::MAX,
+            0,
+            0,
+            1,
+            2,
+            123,
+            0,
+            0,
+            0,
+            0.25f32.to_bits(),
+            0,
+        ];
+        let size = (payload.len() as u32 + 1) * 4;
+        let mut table = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
+        for value in [size, u32::MAX]
+            .into_iter()
+            .chain(payload)
+            .chain([16, size, 976])
+        {
+            table.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let startup = indexed_startup_composite(&table, 976).unwrap();
+        assert_eq!(
+            (startup.duration, startup.flash_delay, startup.flash_id),
+            (21.0, 0.25, 123)
+        );
+        assert!(indexed_title_composite(&table, 976).is_none());
+        let delay = 20 + 12 * 4;
+        table[delay..delay + 4].copy_from_slice(&21.0f32.to_le_bytes());
+        assert!(indexed_startup_composite(&table, 976).is_none());
     }
 
     #[test]

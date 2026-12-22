@@ -41,7 +41,7 @@ mod scene;
 
 use audio::{MenuAudio, PREQUEL_TITLE_TRACK};
 use flash::{
-    DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelButtonFade, PrequelDissolves,
+    DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelDissolves, RootButtonFade,
     StartupSplash,
 };
 use harbor::HarborScript;
@@ -79,40 +79,16 @@ struct ButtonHitMask {
     width: u32,
     height: u32,
     opaque: Vec<bool>,
-    center: [f32; 2],
 }
 
 impl ButtonHitMask {
     fn new(image: &image::RgbaImage) -> Self {
         let (width, height) = image.dimensions();
-        let mut min = [width, height];
-        let mut max = [0, 0];
-        let opaque = image
-            .enumerate_pixels()
-            .map(|(x, y, pixel)| {
-                if pixel[3] < 128 {
-                    return false;
-                }
-                min[0] = min[0].min(x);
-                min[1] = min[1].min(y);
-                max[0] = max[0].max(x + 1);
-                max[1] = max[1].max(y + 1);
-                true
-            })
-            .collect();
-        let center = if max[0] > min[0] {
-            [
-                (min[0] + max[0]) as f32 / (2 * width) as f32,
-                (min[1] + max[1]) as f32 / (2 * height) as f32,
-            ]
-        } else {
-            [0.5; 2]
-        };
+        let opaque = image.pixels().map(|pixel| pixel[3] >= 128).collect();
         Self {
             width,
             height,
             opaque,
-            center,
         }
     }
 
@@ -124,6 +100,25 @@ impl ButtonHitMask {
         let v = ((y - rect.y) / rect.height * self.height as f32) as u32;
         let index = v.min(self.height - 1) * self.width + u.min(self.width - 1);
         self.opaque[index as usize]
+    }
+
+    #[cfg(all(test, windows))]
+    fn opaque_bounds_center(&self) -> [f32; 2] {
+        let width = self.width as usize;
+        let mut min = [width, self.height as usize];
+        let mut max = [0, 0];
+        for (index, &opaque) in self.opaque.iter().enumerate() {
+            if opaque {
+                let (x, y) = (index % width, index / width);
+                min = [min[0].min(x), min[1].min(y)];
+                max = [max[0].max(x + 1), max[1].max(y + 1)];
+            }
+        }
+        assert!(max[0] > min[0], "button has no opaque pixels");
+        [
+            (min[0] + max[0]) as f32 / (2 * self.width) as f32,
+            (min[1] + max[1]) as f32 / (2 * self.height) as f32,
+        ]
     }
 }
 
@@ -216,7 +211,7 @@ pub struct Pal5StartMenuDirector {
     sprites: HashMap<u32, SpriteSequence>,
     _textures: Vec<UploadedTexture>,
     button_runtime: RefCell<Vec<ButtonRuntime>>,
-    prequel_button_fade: Cell<PrequelButtonFade>,
+    root_button_fade: Cell<RootButtonFade>,
     prequel_dissolves: RefCell<PrequelDissolves>,
     pressed_action: Cell<Option<MenuAction>>,
     panel_state: RefCell<panels::PanelState>,
@@ -457,7 +452,7 @@ impl Pal5StartMenuDirector {
                     .map(|_| ButtonRuntime::default())
                     .collect(),
             ),
-            prequel_button_fade: Cell::default(),
+            root_button_fade: Cell::default(),
             prequel_dissolves: RefCell::default(),
             pressed_action: Cell::new(None),
             panel_state: RefCell::default(),
@@ -657,12 +652,12 @@ impl Pal5StartMenuDirector {
         self.intro_elapsed.set(Some(elapsed));
         let prequel_intro = self.game == GameType::PAL5Q && self.flash.is_some();
         let root_was_open = previous.is_some_and(|time| time >= ready);
-        if prequel_intro {
+        if self.flash.is_some() {
             if root_was_open {
-                let fade = self.prequel_button_fade.get();
-                self.prequel_button_fade.set(fade.advance(delta_sec));
+                let fade = self.root_button_fade.get();
+                self.root_button_fade.set(fade.advance(delta_sec));
             } else {
-                self.prequel_button_fade.set(PrequelButtonFade::default());
+                self.root_button_fade.set(RootButtonFade::default());
             }
         }
         let mut modal_panel = None;
@@ -759,6 +754,10 @@ impl Pal5StartMenuDirector {
             self.focused_button.set(index);
             self.keyboard_focus.set(false);
         }
+        let alpha = self
+            .flash
+            .as_ref()
+            .map_or(1.0, |_| self.root_button_fade.get().alpha());
         for (index, button) in layout.buttons.iter().enumerate() {
             let rect = button.rect.scaled(scale, offset_x, offset_y);
             let hovered = pointer_focus == Some(index);
@@ -766,13 +765,6 @@ impl Pal5StartMenuDirector {
                 menu_ready && self.keyboard_focus.get() && self.focused_button.get() == index;
             let runtime = &mut runtimes[index];
             runtime.advance(hovered || focused, delta_sec);
-            let (alpha, reveal_scale) = self.flash.as_ref().map_or((1.0, 1.0), |flash| {
-                if self.game == GameType::PAL5Q {
-                    (self.prequel_button_fade.get().alpha(), 1.0)
-                } else {
-                    flash.button_reveal(index, layout.buttons.len() == 7, elapsed)
-                }
-            });
             if button.enabled && hovered && clicked {
                 pressed_action = Some(button.action);
                 if self.game == GameType::PAL5Q && button.down_sound != 0 {
@@ -787,19 +779,13 @@ impl Pal5StartMenuDirector {
                 && let Some(frame) =
                     runtime.frame(&self.sprites, button.pictures, button.enabled, pressed)
             {
-                let center = self
-                    .button_masks
-                    .get(&button.pictures.normal)
-                    .map_or([0.5; 2], |mask| mask.center);
-                let x = rect.x + rect.width * center[0] * (1.0 - reveal_scale);
-                let y = rect.y + rect.height * center[1] * (1.0 - reveal_scale);
-                let right = x + rect.width * reveal_scale;
-                let bottom = y + rect.height * reveal_scale;
+                let right = rect.x + rect.width;
+                let bottom = rect.y + rect.height;
                 if self.game == GameType::PAL5Q {
                     // Draw above the logo glow, not in the earlier ImGui pass.
                     draw_overlay_image(
                         frame.texture_com_id,
-                        [x, y, right, bottom],
+                        [rect.x, rect.y, right, bottom],
                         [frame.u0, frame.v0, frame.u1, frame.v1],
                         [1.0, 1.0, 1.0, alpha],
                         0.0,
@@ -809,8 +795,8 @@ impl Pal5StartMenuDirector {
                 } else {
                     ui.image_rect_tinted(
                         frame.texture_com_id,
-                        x,
-                        y,
+                        rect.x,
+                        rect.y,
                         right,
                         bottom,
                         frame.u0,
@@ -1280,7 +1266,7 @@ fn load_assets(
     )
     .and_then(|frames| frames.into_iter().last());
     if let Some(flash) = flash {
-        for track in flash.tracks.iter().filter(|track| track.effect_id != 25) {
+        for track in &flash.tracks {
             let Some(id) = track.sprite_id.checked_sub(1) else {
                 continue;
             };
@@ -1932,10 +1918,10 @@ mod tests {
                 }
                 let open = title.flash.as_ref().unwrap().menu_ready();
                 let ticks = ((before_render - open).max(0.0) * 60.0).floor() as usize;
-                let fade = (0..ticks).fold(PrequelButtonFade::default(), |fade, _| {
+                let fade = (0..ticks).fold(RootButtonFade::default(), |fade, _| {
                     fade.advance(1.0 / 60.0)
                 });
-                title.prequel_button_fade.set(fade);
+                title.root_button_fade.set(fade);
             };
             if radiance::perf::enabled() {
                 let frames = std::env::var("PAL5_TITLE_PROFILE_FRAMES")
@@ -1978,9 +1964,9 @@ mod tests {
             seek_title(open - 1.0 / 120.0);
             engine.update(1.0 / 60.0);
             assert!(title.intro_elapsed.get().unwrap() >= open);
-            assert_eq!(title.prequel_button_fade.get().alpha(), 0.0);
+            assert_eq!(title.root_button_fade.get().alpha(), 0.0);
             engine.update(1.0 / 60.0);
-            assert_eq!(title.prequel_button_fade.get().alpha(), 4.0 / 255.0);
+            assert_eq!(title.root_button_fade.get().alpha(), 4.0 / 255.0);
             for time in [6.52, 7.5, 11.3, 15.9, 16.75, 18.3, 19.45, 20.2, 20.5, 21.1] {
                 seek_title(time - 1.0 / 60.0);
                 engine.update(1.0 / 60.0);
@@ -2050,7 +2036,8 @@ mod tests {
                             .iter()
                             .find(|button| button.action == MenuAction::NewGame)
                             .unwrap();
-                        let center = title.button_masks[&button.pictures.normal].center;
+                        let center =
+                            title.button_masks[&button.pictures.normal].opaque_bounds_center();
                         let rect = button.rect.scaled(
                             scale,
                             (width - layout.width * scale) * 0.5,
@@ -2104,7 +2091,7 @@ mod tests {
                                     engine.update(dt);
                                 }
                                 assert!(title.intro_elapsed.get().unwrap() >= open);
-                                assert_eq!(title.prequel_button_fade.get().alpha(), 0.0);
+                                assert_eq!(title.root_button_fade.get().alpha(), 0.0);
                                 queue_edge(false);
                                 engine.update(dt);
                                 assert!(
@@ -2118,7 +2105,7 @@ mod tests {
                                         queue_edge(true);
                                     }
                                     engine.update(dt);
-                                    assert_eq!(title.prequel_button_fade.get().alpha(), 0.0);
+                                    assert_eq!(title.root_button_fade.get().alpha(), 0.0);
                                     assert_eq!(
                                         title.pressed_action.get(),
                                         None,
@@ -2129,7 +2116,7 @@ mod tests {
                                     }
                                     engine.update(dt);
                                     assert_eq!(
-                                        title.prequel_button_fade.get().alpha(),
+                                        title.root_button_fade.get().alpha(),
                                         fade_step / 255.0
                                     );
                                     assert_eq!(
