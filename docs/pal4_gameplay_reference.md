@@ -10610,6 +10610,29 @@ unrelated callbacks, and holds the first warnings live; it does not
 replay the full arena load, projectile release, or terrain contact.
 No runtime gate changed.
 
+#### M17 compound task startup after a launcher touch
+
+Starting from the known touch after scan 2, both retail dumps dispatch
+the same `cookie01_1` task sequence at 100 ms. Task 16 publishes the
+authored reset position and Euler rotation on scan 3. Task 22 startup
+(`0x00595b10`) captures that position on scan 5 without translating or
+rolling; the update (`0x00595d60`) first translates and passes a signed
+roll step to `0x00661cd0` on scan 6. Both blocks use target-position
+mode (`direct=0`) and no task-owned sound or effect. M17/1 targets
+`(254.71594, 18.9674, 4533.609)` in 3 seconds with +80 degrees/second
+about local Z; M17/3 targets `(979.1308, 196.9, -237.62137)` in 3.5
+seconds with -85 degrees/second. Their first movement writes are
+`(336.8826, 18.9674, 4533.4067)` and `(757.18005, 196.9, -184.17477)`,
+with +8 and -8.5 degree roll arguments.
+
+The focused port test feeds the same single touch to the existing
+obstacle runner and matches the reset, startup and first movement
+scans, sampled positions and roll direction. The native fixture
+captures callback arguments; it does not execute the frame rotation
+helper in this startup trace. No Task 22 runtime change is needed for
+these inputs. The natural controller still cannot dispatch through
+the compound-target gate.
+
 The trail has a separate stop boundary. In both retail dumps a bounded
 two-Strip probe ran root detach (`0x00629b60`) and the native Strip
 stop/update virtuals (`0x00617d00`, `0x00618c80`). With task-owned clones

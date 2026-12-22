@@ -2131,6 +2131,99 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_m17_compound_startup_matches_retail_pose_publication() {
+        use common::store_ext::StoreExt2;
+        use fileformats::{binrw::BinRead, pal4::gob::GobFile};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let random = Pal4CrtRandom::new();
+        for (block, reset, first_move, fourth_move, spin) in [
+            (
+                1,
+                [339.715_94, 18.9674, 4533.4],
+                [336.8826, 18.9674, 4533.4067],
+                [328.3826, 18.9674, 4533.4277],
+                8.0_f32,
+            ),
+            (
+                3,
+                [750.6521, 196.9, -182.602_81],
+                [757.180_05, 196.9, -184.174_77],
+                [776.764, 196.9, -188.890_66],
+                -8.5,
+            ),
+        ] {
+            let gob = GobFile::read(&mut std::io::Cursor::new(
+                vfs.read_to_end(&format!("/gamedata/scenedata/M17/{block}/GameObjs.gob"))
+                    .unwrap(),
+            ))
+            .unwrap();
+            let (entry, &kind) = gob
+                .entries
+                .iter()
+                .zip(&gob.header.object_types)
+                .find(|(entry, _)| entry.name.to_string().unwrap() == "cookie01_1")
+                .unwrap();
+            let mut launcher = ObjectObstacle::from_entry(entry, kind).unwrap().into_inner();
+            let entity = CoreEntity::create("cookie01_1".into(), true);
+            let transform = entity.transform();
+            transform
+                .borrow_mut()
+                .set_position(&Vec3::from(entry.position));
+            let position = || {
+                let p = transform.borrow().position();
+                [p.x, p.y, p.z]
+            };
+            let reference = |scan| match scan {
+                1 | 2 => Some(entry.position),
+                3..=5 => Some(reset),
+                6 => Some(first_move),
+                9 => Some(fourth_move),
+                _ => None,
+            };
+
+            assert!(!launcher.linked_task_program_supported());
+            let mut reset_basis = None;
+            for scan in 1..=9 {
+                launcher.advance_tasks(&entity, 0.1, &random);
+                if scan == 2 {
+                    // The launcher has already had its turn when ctrlr touches it.
+                    assert!(launcher.start(&entity, &random));
+                }
+                if let Some(expected) = reference(scan) {
+                    assert_eq!(position(), expected, "M17/{block} scan {scan}");
+                }
+                if scan == 4 || scan == 5 {
+                    let phase = launcher.compound_scan.unwrap().tasks[1].phase;
+                    let expected = if scan == 4 {
+                        TaskPhase::Waiting
+                    } else {
+                        TaskPhase::Running
+                    };
+                    assert_eq!(phase, expected, "M17/{block} scan {scan}");
+                }
+                if scan == 3 {
+                    let pose = *transform.borrow().matrix();
+                    reset_basis = Some((
+                        Vec3::new(pose[0][0], pose[1][0], pose[2][0]),
+                        Vec3::new(pose[0][1], pose[1][1], pose[2][1]),
+                    ));
+                }
+                if scan == 5 || scan == 6 {
+                    let (right, up) = reset_basis.unwrap();
+                    let pose = *transform.borrow().matrix();
+                    let spun_right = Vec3::new(pose[0][0], pose[1][0], pose[2][0]);
+                    let roll = Vec3::dot(&up, &spun_right)
+                        .atan2(Vec3::dot(&right, &spun_right));
+                    let expected = if scan == 5 { 0.0 } else { spin.to_radians() };
+                    assert!((roll - expected).abs() < 1e-5, "M17/{block} scan {scan}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m17_cookie_rolls_through_overshoot_and_rearms_after_rollback() {
         use common::store_ext::StoreExt2;
         use fileformats::{binrw::BinRead, pal4::gob::GobFile};
