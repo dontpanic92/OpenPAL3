@@ -813,8 +813,8 @@ fn load_clump(
             entities[atomic.frame as usize].0.clone()
         };
 
-        let two_sided = is_foliage_frame(frame);
-        let billboard = is_billboard_frame(frame);
+        let prt = frame_prt(frame);
+        let billboard = is_billboard_frame(prt.as_deref());
         let foliage_shadow = config
             .billboard_lighting
             .filter(|_| billboard)
@@ -897,7 +897,7 @@ fn load_clump(
             config.texture_resolver,
             config.force_unique_materials,
             config.bsp_lightmap_tint,
-            two_sided,
+            prt.as_deref(),
             config.dynamic_lighting,
             config.normal_maps,
             config.fog_exempt,
@@ -954,7 +954,7 @@ fn geometry_has_texture(geometry: &fileformats::rwbs::geometry::Geometry) -> boo
 /// | tag(s)                         | meaning                | render? |
 /// |--------------------------------|------------------------|---------|
 /// | `[W]` / `[w]`                  | wind-animated foliage  | **yes** |
-/// | `[(]` / `[$(]` / `[($]`        | billboard plant / bush | **yes** |
+/// | `[(]` / `[$(]` / `[($]`        | fixed cutout geometry   | **yes** |
 /// | `[^]` / `[^~]`                 | collision / clip helper| no      |
 /// | `[S]` / `[ST]`                 | shadow helper          | no      |
 ///
@@ -1011,28 +1011,15 @@ fn is_prt_socket_box(frame: &Frame, geometry: &fileformats::rwbs::geometry::Geom
         })
 }
 
-/// Whether a frame is renderable PAL5 foliage: a bracketed `prt` tag
-/// that survived [`check_frame_name`] (wind foliage `[W]`/`[w]`,
-/// billboard plants `[(]`/`[$(]`/`[($]`, …). These are single-quad
-/// cards that must render two-sided so the back-facing half is not
-/// culled. Texture-animated effect tags containing `*` and socket tags
-/// starting with `[@` are not foliage.
-/// Frames with no `prt` are never treated as foliage.
-fn is_foliage_frame(frame: &Frame) -> bool {
-    frame_prt(frame)
-        .map(|p| {
-            p.split_once(']').is_some_and(|(flags, _)| {
-                flags.starts_with('[') && !flags.contains('*') && !flags.starts_with("[@")
-            }) && !check_frame_name(frame)
-        })
-        .unwrap_or(false)
+// Preserve the lighting fallback until fixed-card lighting is traced in retail.
+fn legacy_foliage_lighting(prt: Option<&str>) -> bool {
+    prt.and_then(|tag| tag.strip_prefix('[')?.split_once(']'))
+        .is_some_and(|(flags, _)| !flags.starts_with(['^', '~', 'S', '@']) && !flags.contains('*'))
 }
 
 /// Whether a frame marks a PAL5 wind-billboard leaf cluster (`[W]`/`[w]`).
-fn is_billboard_frame(frame: &Frame) -> bool {
-    frame_prt(frame)
-        .map(|p| p.starts_with("[W]") || p.starts_with("[w]"))
-        .unwrap_or(false)
+fn is_billboard_frame(prt: Option<&str>) -> bool {
+    prt.is_some_and(|p| p.starts_with("[W]") || p.starts_with("[w]"))
 }
 
 /// Parse the per-leaf scale percentage from a PAL5 wind `prt` tag of the
@@ -1150,7 +1137,7 @@ fn create_foliage_geometry(
         texture_resolver,
         force_unique_materials,
         None,
-        true, // two_sided
+        None,
         dynamic_lighting,
         false,
         fog_exempt,
@@ -1289,7 +1276,7 @@ fn create_geometry(
     texture_resolver: &dyn TextureResolver,
     force_unique_materials: bool,
     bsp_lightmap_tint: Option<[f32; 4]>,
-    two_sided: bool,
+    frame_prt: Option<&str>,
     dynamic_lighting: bool,
     normal_maps: bool,
     fog_exempt: bool,
@@ -1489,7 +1476,7 @@ fn create_geometry(
         texture_resolver,
         force_unique_materials,
         bsp_lightmap_tint,
-        two_sided,
+        frame_prt,
         dynamic_lighting,
         normal_maps,
         fog_exempt,
@@ -1533,13 +1520,14 @@ fn create_geometry(
     }
 }
 
-fn dff_prt_flags(material: &Material) -> &str {
-    material
-        .prt
-        .as_deref()
-        .and_then(|tag| tag.strip_prefix('['))
+fn prt_flags(prt: Option<&str>) -> &str {
+    prt.and_then(|tag| tag.strip_prefix('['))
         .and_then(|tag| tag.split_once(']'))
         .map_or("", |(flags, _)| flags)
+}
+
+fn dff_prt_flags(material: &Material) -> &str {
+    prt_flags(material.prt.as_deref())
 }
 
 fn pal5_rigid_gloss(
@@ -1592,20 +1580,32 @@ struct Pal5AtomicState {
 }
 
 fn pal5_atomic_state(materials: &[Material]) -> Pal5AtomicState {
-    // Retail accumulates material flags onto the atomic before drawing its groups.
     let mut state = Pal5AtomicState::default();
     for flags in materials.iter().map(dff_prt_flags) {
-        state.two_sided |= flags.contains('$');
-        state.split_plain_alpha |= flags.contains(['x', 'X']);
-        state.alpha_test |= flags.contains('(');
-        state.no_depth_write |= flags.contains('*');
-        state.additive |= flags.contains(')');
-        state.use_first_material_ambient |= flags.contains(['m', 'M']);
+        state.include_flags(flags);
     }
     state
 }
 
 impl Pal5AtomicState {
+    fn include_flags(&mut self, flags: &str) {
+        let mut flags = flags.bytes();
+        while let Some(flag) = flags.next() {
+            match flag.to_ascii_uppercase() {
+                b'@' => {
+                    flags.next();
+                }
+                b'$' => self.two_sided = true,
+                b'X' => self.split_plain_alpha = true,
+                b'(' => self.alpha_test = true,
+                b'*' => self.no_depth_write = true,
+                b')' => self.additive = true,
+                b'M' => self.use_first_material_ambient = true,
+                _ => {}
+            }
+        }
+    }
+
     fn plain_ambient(self, materials: &[Material]) -> Option<[f32; 3]> {
         if !self.use_first_material_ambient {
             return None;
@@ -1678,7 +1678,7 @@ pub(crate) fn create_geometry_internal(
     texture_resolver: &dyn TextureResolver,
     force_unique_materials: bool,
     bsp_lightmap_tint: Option<[f32; 4]>,
-    two_sided: bool,
+    frame_prt: Option<&str>,
     dynamic_lighting: bool,
     normal_maps: bool,
     fog_exempt: bool,
@@ -1723,9 +1723,22 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
-    let atomic_state = (pal5_material_rules
-        && (skin_info.is_some() || prelit.is_some() || gloss.is_some()))
-    .then(|| pal5_atomic_state(materials));
+    let atomic_state = pal5_material_rules.then(|| pal5_atomic_state(materials));
+    let mut frame_state = Pal5AtomicState::default();
+    let rigid_state = atomic_state
+        .filter(|_| skin_info.is_none())
+        .map(|mut state| {
+            // Retail combines the material and frame flags on the atomic. Only
+            // feed frame flags into the rigid cull/alpha decisions for now.
+            frame_state.include_flags(prt_flags(frame_prt));
+            state.two_sided |= frame_state.two_sided;
+            state.alpha_test |= frame_state.alpha_test;
+            state
+        });
+    let foliage_lighting = generated_foliage || legacy_foliage_lighting(frame_prt);
+    let legacy_two_sided = generated_foliage
+        || is_billboard_frame(frame_prt)
+        || (rigid_state.is_none() && foliage_lighting);
     let baked_vertex_alpha =
         prelit_gloss && prelit.is_some_and(|(colors, _)| colors.iter().any(|c| c >> 24 != 255));
     #[cfg(not(vita))]
@@ -2018,14 +2031,12 @@ pub(crate) fn create_geometry_internal(
                     }
                     md = md.with_params(p);
                 }
-                // PAL5 foliage cards are single quads; render them
-                // two-sided so the back-facing half is not culled, and mark
-                // dynamically-lit foliage materials for `tree.vsh`+`tree.psh`
-                // crown lighting (no plastic specular) via `ambient_floor`
-                // (`misc.z` in `actor_lit.frag`).
-                if two_sided && matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend) {
-                    md = md.with_cull(CullMode::None);
-                    if dynamic_lighting
+                if matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend) {
+                    if legacy_two_sided || rigid_state.is_some_and(|state| state.two_sided) {
+                        md = md.with_cull(CullMode::None);
+                    }
+                    if foliage_lighting
+                        && dynamic_lighting
                         && md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
                     {
                         let mut p = *md.params();
@@ -2036,8 +2047,8 @@ pub(crate) fn create_geometry_internal(
                 if let Some(name) = material.userdata_name.as_deref() {
                     md = md.with_debug_name(name);
                 }
-                if let Some(state) = atomic_state {
-                    if skin_info.is_some() {
+                if skin_info.is_some() {
+                    if let Some(state) = atomic_state {
                         #[cfg(not(vita))]
                         if !pal5_skin_bump
                             && md.program() == radiance::rendering::ShaderProgram::Pal5SkinLit
@@ -2050,35 +2061,60 @@ pub(crate) fn create_geometry_internal(
                         {
                             md = state.apply_single_pass(md);
                         }
-                    } else {
-                        #[cfg(not(vita))]
-                        let colored_effect = matches!(
-                            md.program(),
-                            radiance::rendering::ShaderProgram::Pal4Effect
-                                | radiance::rendering::ShaderProgram::Pal5PrelitGloss
-                                | radiance::rendering::ShaderProgram::Pal5PrelitLit
-                        );
-                        #[cfg(vita)]
-                        let colored_effect = false;
-                        if colored_effect && state.additive {
-                            md = md.with_blend(BlendMode::Additive);
-                        }
-                        if (colored_effect || gloss == Some(Pal5RigidGloss::Lit)) && state.two_sided
-                        {
-                            md = md.with_cull(CullMode::None);
-                        }
-                        if (colored_effect || gloss == Some(Pal5RigidGloss::Lit))
-                            && state.no_depth_write
-                        {
-                            md = md.with_depth(radiance::rendering::DepthMode::TestOnlyLessEqual);
-                        }
-                        #[cfg(not(vita))]
-                        if md.program() == radiance::rendering::ShaderProgram::Pal5PrelitGloss
-                            && state.alpha_test
-                        {
-                            let mut params = *md.params();
-                            params.alpha_ref = 49.5 / 255.0;
-                            md = md.with_params(params);
+                    }
+                } else if let Some(state) =
+                    rigid_state.filter(|_| prelit.is_some() || gloss.is_some())
+                {
+                    #[cfg(not(vita))]
+                    let colored_effect = matches!(
+                        md.program(),
+                        radiance::rendering::ShaderProgram::Pal4Effect
+                            | radiance::rendering::ShaderProgram::Pal5PrelitGloss
+                            | radiance::rendering::ShaderProgram::Pal5PrelitLit
+                    );
+                    #[cfg(vita)]
+                    let colored_effect = false;
+                    if colored_effect && state.additive {
+                        md = md.with_blend(BlendMode::Additive);
+                    }
+                    if (colored_effect || gloss == Some(Pal5RigidGloss::Lit)) && state.two_sided {
+                        md = md.with_cull(CullMode::None);
+                    }
+                    if (colored_effect || gloss == Some(Pal5RigidGloss::Lit))
+                        && state.no_depth_write
+                    {
+                        md = md.with_depth(radiance::rendering::DepthMode::TestOnlyLessEqual);
+                    }
+                    #[cfg(not(vita))]
+                    if state.alpha_test {
+                        use radiance::rendering::{DepthMode, ShaderProgram};
+                        match md.program() {
+                            ShaderProgram::StaticVertexGloss
+                                if !state.no_depth_write && !frame_state.no_depth_write =>
+                            {
+                                let mut params = *md.params();
+                                if params.shadow_alpha_ref == 0.0 {
+                                    params.shadow_alpha_ref = params.alpha_ref.max(0.33);
+                                }
+                                // Keep the existing cutout/reflection bucket. Retail's
+                                // immediate pass can also blend surviving fragments.
+                                let blend = if md.blend() == BlendMode::AlphaBlend {
+                                    BlendMode::AlphaBlend
+                                } else {
+                                    BlendMode::AlphaTest
+                                };
+                                params.alpha_ref = 199.5 / 255.0;
+                                md = md
+                                    .with_blend(blend)
+                                    .with_depth(DepthMode::TestWriteLessEqual)
+                                    .with_params(params);
+                            }
+                            ShaderProgram::Pal5PrelitGloss => {
+                                let mut params = *md.params();
+                                params.alpha_ref = 49.5 / 255.0;
+                                md = md.with_params(params);
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -3249,7 +3285,7 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
-    fn foliage_shadow_cutoff_does_not_change_visible_blending() {
+    fn pal5_foliage_culling_and_shadow_cutoff_are_independent() {
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let vfs = MiniFs::new(false);
@@ -3278,42 +3314,55 @@ mod lightmap_cache_key_tests {
             }),
             ..Default::default()
         };
-        let make_material = |foliage_shadow, generated| {
-            let entity = CoreEntity::create("leaf".into(), true);
-            create_geometry_internal(
-                entity.clone(),
-                &factory,
-                &vertices,
-                None,
-                None,
-                &[Triangle {
-                    index: [0, 1, 2],
-                    material: 0,
-                }],
-                &[vec![TexCoord { u: 0.0, v: 0.0 }; 3]],
-                std::slice::from_ref(&material),
-                None,
-                &vfs,
-                Path::new("leaf.dff"),
-                &resolver,
-                false,
-                None,
-                true,
-                false,
-                false,
-                false,
-                foliage_shadow,
-                generated,
-                false,
-                None,
-            );
-            let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
-            component.inner::<StaticMeshComponent>().get_geometries()[0]
-                .material
-                .clone()
-        };
-        let default = make_material(None, false);
-        let retail = make_material(Some(0.8), false);
+        let normals = vec![
+            Vec3f {
+                x: 0.,
+                y: 1.,
+                z: 0.
+            };
+            3
+        ];
+        let make_material =
+            |frame_tag, material_tag: Option<&str>, foliage_shadow, generated, lit: bool| {
+                let entity = CoreEntity::create("leaf".into(), true);
+                let material = RwMaterial {
+                    prt: material_tag.map(str::to_owned),
+                    ..material.clone()
+                };
+                create_geometry_internal(
+                    entity.clone(),
+                    &factory,
+                    &vertices,
+                    lit.then_some(&normals),
+                    None,
+                    &[Triangle {
+                        index: [0, 1, 2],
+                        material: 0,
+                    }],
+                    &[vec![TexCoord { u: 0.0, v: 0.0 }; 3]],
+                    std::slice::from_ref(&material),
+                    None,
+                    &vfs,
+                    Path::new("leaf.dff"),
+                    &resolver,
+                    false,
+                    None,
+                    frame_tag,
+                    lit,
+                    false,
+                    false,
+                    foliage_shadow,
+                    generated,
+                    !generated,
+                    None,
+                );
+                let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+                component.inner::<StaticMeshComponent>().get_geometries()[0]
+                    .material
+                    .clone()
+            };
+        let default = make_material(Some("[W]"), None, None, false, false);
+        let retail = make_material(Some("[W]"), None, Some(0.8), false, false);
         assert_eq!(retail.blend(), BlendMode::AlphaBlend);
         assert_eq!(retail.blend(), default.blend());
         assert_eq!(
@@ -3325,7 +3374,7 @@ mod lightmap_cache_key_tests {
         assert!(retail.params().casts_shadow);
         assert_eq!(retail.params().shadow_alpha_ref, 0.8);
 
-        let generated = make_material(Some(0.8), true);
+        let generated = make_material(None, None, Some(0.8), true, false);
         assert_eq!(generated.blend(), BlendMode::AlphaBlend);
         assert_eq!(
             generated.depth(),
@@ -3334,6 +3383,21 @@ mod lightmap_cache_key_tests {
         assert_eq!(generated.cull(), CullMode::None);
         assert_eq!(generated.params().alpha_ref * 255.0, 199.5);
         assert_eq!(generated.params().shadow_alpha_ref, 0.8);
+
+        let plain = make_material(None, None, None, false, true);
+        let fixed = make_material(Some("[(]plant"), None, None, false, true);
+        assert_eq!(fixed.cull(), CullMode::Back);
+        assert_eq!(fixed.params().ambient_floor, 1.0);
+        for (frame, material, ambient) in [
+            (Some("[$(]plant"), None, fixed.params().ambient_floor),
+            (Some("[(]plant"), Some("[$]"), fixed.params().ambient_floor),
+            (None, Some("[$]effect"), plain.params().ambient_floor),
+        ] {
+            let two_sided = make_material(frame, material, None, false, true);
+            assert_eq!(two_sided.cull(), CullMode::None);
+            assert_eq!(two_sided.params().alpha_ref, fixed.params().alpha_ref);
+            assert_eq!(two_sided.params().ambient_floor, ambient);
+        }
     }
 
     struct UnrenderedFactory;
@@ -3475,6 +3539,70 @@ mod lightmap_cache_key_tests {
 
     #[cfg(feature = "pal5-runtime")]
     #[test]
+    #[ignore = "requires PAL5_ASSET_PATH and PAL5Q_ASSET_PATH"]
+    fn installed_pal5_family_fixed_cards_use_authored_culling() {
+        fn check_cards(entity: &ComRc<IEntity>, prefix: &str, cull: CullMode) -> usize {
+            let mut count = 0;
+            if entity.tags().iter().any(|tag| tag.starts_with(prefix)) {
+                assert!(entity.get_component(IBillboardComponent::uuid()).is_none());
+                let mesh = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
+                let geometries = mesh.inner::<StaticMeshComponent>().get_geometries();
+                for geometry in geometries.iter() {
+                    if matches!(
+                        geometry.material.blend(),
+                        BlendMode::AlphaBlend | BlendMode::AlphaTest
+                    ) {
+                        assert_eq!(geometry.material.cull(), cull, "{:?}", entity.tags());
+                        assert_eq!(
+                            geometry.material.program(),
+                            radiance::rendering::ShaderProgram::StaticVertexGloss
+                        );
+                        assert_eq!(geometry.material.blend(), BlendMode::AlphaTest);
+                        assert_eq!(
+                            geometry.material.depth(),
+                            radiance::rendering::DepthMode::TestWriteLessEqual
+                        );
+                        let alpha_ref = geometry.material.params().alpha_ref;
+                        assert!(199.0 / 255.0 < alpha_ref && alpha_ref <= 200.0 / 255.0);
+                        assert_eq!(geometry.material.params().shadow_alpha_ref, 0.5);
+                        count += 1;
+                    }
+                }
+            }
+            count
+                + entity
+                    .children()
+                    .iter()
+                    .map(|child| check_cards(child, prefix, cull))
+                    .sum::<usize>()
+        }
+
+        for (game, path_var, dir) in [
+            (crate::GameType::PAL5, "PAL5_ASSET_PATH", "BuildingP5"),
+            (crate::GameType::PAL5Q, "PAL5Q_ASSET_PATH", "BuildingP5W"),
+        ] {
+            let root = std::env::var(path_var).unwrap();
+            let vfs = Rc::new(packfs::init_virtual_fs(&root, game.pkg_key()));
+            let loader = crate::openpal5::asset_loader::AssetLoader::new(
+                Rc::new(UnrenderedFactory),
+                vfs,
+                game,
+            );
+            let check = |name, prefix, cull| {
+                let model = loader
+                    .load_model(&format!("{dir}/zhiwu/{name}.dff"))
+                    .unwrap();
+                assert!(check_cards(&model, prefix, cull) > 0, "{dir}/{name}");
+            };
+            check("zw_bajiaoshu01", "[(]", CullMode::Back);
+            if game == crate::GameType::PAL5Q {
+                check("zw_jianyecao", "[$(]", CullMode::None);
+            }
+        }
+    }
+
+    #[cfg(feature = "pal5-runtime")]
+    #[test]
     #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
     fn installed_pal5_weapon_attachment_discards_clump_root_offset() {
         let root = std::env::var("PAL5_ASSET_PATH").unwrap();
@@ -3586,20 +3714,24 @@ mod lightmap_cache_key_tests {
         let resolver = ConstResolver(one_by_one_png());
         let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
         use ShaderProgram::*;
-        for (lit, role_enabled, tag, matfx, expected_program) in [
-            (false, false, "", None, Pal4Effect),
-            (false, true, "", None, Pal5PrelitGloss),
-            (false, true, "[*(]pine", None, Pal5PrelitGloss),
-            (false, true, "[G]", None, Pal5PrelitGloss),
-            (false, true, "[Y]", None, Pal4Effect),
-            (false, true, "", Some(5), Pal4Effect),
-            (false, true, "[C$*]wake", Some(5), Pal4Effect),
-            (true, true, "[C$*]wake", Some(5), Pal5PrelitLit),
-            (true, true, "", Some(1), Pal5RigidNormalLit),
-            (true, true, "", None, StaticVertexGloss),
-            (true, true, "[c]", None, Pal5NormalLit),
-            (false, true, "[U]", None, StaticVertexGloss),
-            (false, true, "[@1]", None, Pal4Effect),
+        for (lit, role_enabled, tag, frame_tag, matfx, expected_program) in [
+            (false, false, "", "", None, Pal4Effect),
+            (false, true, "", "", None, Pal5PrelitGloss),
+            (false, true, "[*(]pine", "", None, Pal5PrelitGloss),
+            (false, true, "", "[(]plant", None, Pal5PrelitGloss),
+            (false, true, "", "[@(]socket", None, Pal5PrelitGloss),
+            (false, true, "[G]", "", None, Pal5PrelitGloss),
+            (false, true, "[Y]", "", None, Pal4Effect),
+            (false, true, "", "", Some(5), Pal4Effect),
+            (false, true, "[C$*]wake", "", Some(5), Pal4Effect),
+            (true, true, "[C$*]wake", "", Some(5), Pal5PrelitLit),
+            (true, true, "", "", Some(1), Pal5RigidNormalLit),
+            (true, true, "", "", None, StaticVertexGloss),
+            (true, true, "[(]plant", "", None, StaticVertexGloss),
+            (true, true, "", "[*(]effect", None, StaticVertexGloss),
+            (true, true, "[c]", "", None, Pal5NormalLit),
+            (false, true, "[U]", "", None, StaticVertexGloss),
+            (false, true, "[@1]", "", None, Pal4Effect),
         ] {
             let entity = CoreEntity::create("prelit regression".into(), true);
             let rigid_bump = expected_program == ShaderProgram::Pal5RigidNormalLit;
@@ -3682,7 +3814,7 @@ mod lightmap_cache_key_tests {
                 &resolver,
                 true,
                 None,
-                false,
+                Some(frame_tag),
                 true,
                 true,
                 false,
@@ -3701,6 +3833,14 @@ mod lightmap_cache_key_tests {
                     mesh.material.params().tint,
                     [1., 128. / 255., 64. / 255., 1.]
                 );
+                if tag == "[(]plant" {
+                    assert_eq!(mesh.material.blend(), BlendMode::AlphaTest);
+                    assert_eq!(mesh.material.depth(), DepthMode::TestWriteLessEqual);
+                    assert_eq!(mesh.material.cull(), CullMode::Back);
+                    assert_eq!(mesh.material.params().alpha_ref, 199.5 / 255.);
+                } else {
+                    assert_eq!(mesh.material.params().alpha_ref, 0.);
+                }
             }
             if rigid_bump {
                 let [scale, power, shadow_scale, shadow_power] = mesh.material.params().ambient;
@@ -3728,8 +3868,13 @@ mod lightmap_cache_key_tests {
                 );
                 assert!(mesh.material.debug_name().contains("prelit-regression-uv"));
                 assert_eq!(mesh.vertices.normal(0).is_some(), lit || baked_gloss);
-                if baked_gloss && tag.contains('(') {
-                    assert_eq!(mesh.material.params().alpha_ref, 49.5 / 255.);
+                if baked_gloss {
+                    let alpha_ref = if tag.contains('(') || frame_tag.starts_with("[(]") {
+                        49.5 / 255.
+                    } else {
+                        0.
+                    };
+                    assert_eq!(mesh.material.params().alpha_ref, alpha_ref);
                 }
                 let offset = mesh
                     .vertices
@@ -3922,7 +4067,7 @@ mod lightmap_cache_key_tests {
                 &resolver,
                 false,
                 None,
-                false,
+                None,
                 true,
                 false,
                 false,
@@ -3995,7 +4140,7 @@ mod lightmap_cache_key_tests {
                 &resolver,
                 false,
                 None,
-                false,
+                None,
                 false,
                 false,
                 false,
@@ -4410,7 +4555,7 @@ mod foliage_tag_tests {
     }
 
     #[test]
-    fn effects_and_sockets_do_not_enable_foliage_culling_or_lighting() {
+    fn effects_and_sockets_do_not_enable_legacy_foliage_lighting() {
         for (tag, foliage) in [
             ("[*]Cylinder05", false),
             ("[*(]Plane08", false),
@@ -4421,11 +4566,7 @@ mod foliage_tag_tests {
             ("[$(]plant", true),
             ("[^]collision", false),
         ] {
-            assert_eq!(
-                super::is_foliage_frame(&frame_with_prt(tag)),
-                foliage,
-                "{tag}"
-            );
+            assert_eq!(super::legacy_foliage_lighting(Some(tag)), foliage, "{tag}");
         }
     }
 
