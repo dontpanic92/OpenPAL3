@@ -148,8 +148,8 @@ mod native_feedback_tests {
 
         let levels = commands::HockShopLevels::parse("HL_D\nBaseDividend $0.2&\n#");
         let mut state = PersistentState::new("PAL3".into());
-        state.add_money(6_667);
-        assert!(state.invest_hockshop(6_667));
+        state.add_money(125_000);
+        assert!(state.invest_hockshop(125_000));
         let collect = |levels: &commands::HockShopLevels, state: &mut PersistentState| {
             let mut events = Vec::new();
             dispatch_hockshop_dividend(levels.claim_payout(state, 0, 0, 0, 0), |event| events.push(event));
@@ -158,7 +158,7 @@ mod native_feedback_tests {
         assert!(collect(&levels, &mut state).is_empty());
         state.set_global(-32719, 1);
         assert!(collect(&commands::HockShopLevels::default(), &mut state).is_empty());
-        assert_eq!(collect(&levels, &mut state), [Notice(1333), Sound("wa003")]);
+        assert_eq!(collect(&levels, &mut state), [Notice(25_000), Sound("wa003")]);
         assert!(collect(&levels, &mut state).is_empty());
     }
 

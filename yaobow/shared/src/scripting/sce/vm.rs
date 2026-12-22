@@ -1156,6 +1156,14 @@ impl SceProcContext {
             }
             100 => Some(Box::new(SceCommandAssistantEntry::deal(data_read::string(self)))),
             101 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
+            101 => {
+                if access_local_var & 1 != 0 {
+                    Some(Box::new(SceCommandGetHockShopGrade(data_read::i16(self))))
+                } else {
+                    let _ = data_read::i32(self);
+                    Some(Box::new(SceCommandNop::new()))
+                }
+            }
             102 => {
                 let operand = if access_local_var & 1 != 0 {
                     ScalarOperand::Variable(data_read::i16(self))
@@ -3705,6 +3713,51 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_101_supplies_q01_hockshop_grade_branches() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q01/Q01.sce"));
+        for proc in [241, 349, 350, 369, 1297] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            let command = context.decode_next_cmd(false).unwrap();
+            assert_eq!(command.debug(), "SceCommandGetHockShopGrade(0)", "{proc}");
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, 6);
+            assert!(context.decode_next_cmd(false).is_some());
+            assert_eq!(context.program_counter, 14);
+            let grade = if proc == 369 { 4 } else { 0 };
+            assert_eq!(
+                context.decode_next_cmd(false).unwrap().debug(),
+                format!("SceCommandNativeCmp {{ opcode: 8, lhs: Variable(0), rhs: Literal({grade}) }}")
+            );
+            assert_eq!(context.program_counter, 24);
+        }
+    }
+
+    #[test]
+    fn opcode_101_decodes_literal_and_global_destination() {
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "test".into() }],
+            procs: HashMap::from([(1, SceProc {
+                id: 1,
+                name: "test".into(),
+                local_vars: vec![],
+                inst: vec![101, 0, 0, 0, 0, 0, 0, 0, 101, 0, 1, 0, 1, 128],
+            })]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1);
+        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandNop");
+        assert_eq!(context.program_counter, 8);
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandGetHockShopGrade(-32767)"
+        );
+        assert!(context.proc_completed());
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]

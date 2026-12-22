@@ -196,7 +196,7 @@ pub use stop_music::SceCommandStopMusic;
 pub(crate) use switch_menu::SceCommandSwitch2Menu;
 pub(crate) use switch_rs::{SceCommandAssistantEntry, SceCommandKillFlyer, SceCommandSwitchRs};
 pub(crate) use deal::{BargainOutcome, DealCart, DealConfig, DealOfferAfter, DealOfferDialogue, DealOfferResult, DealRng};
-pub(crate) use hockshop::{HockShopLevels, InvestmentEntry};
+pub(crate) use hockshop::{HockShopLevels, InvestmentEntry, SceCommandGetHockShopGrade};
 pub(crate) use sword_skill::SceCommandSwordSkill;
 pub use team::SceCommandTeam;
 pub use testgoto::SceCommandTestGoto;

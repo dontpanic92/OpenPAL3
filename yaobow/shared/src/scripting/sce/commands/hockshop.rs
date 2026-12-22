@@ -1,10 +1,45 @@
+use crate::openpal3::states::{
+    inventory::InventoryState,
+    persistent_state::{HOCKSHOP_MAX, PersistentState},
+};
+use crate::scripting::sce::{SceCommand, SceState, vm::SceProcContext};
 use common::store_ext::StoreExt2;
+use crosscom::ComRc;
 use fileformats::pal3::gdb::ItemDefinition;
+use imgui::Ui;
 use rand::Rng;
-use crate::openpal3::states::{inventory::InventoryState, persistent_state::PersistentState};
+use radiance::comdef::ISceneManager;
 
 // init.scs record 49; native 0x523bc1 checks it on parent activation.
 const HOCKSHOP_GUT: i16 = -32719;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceCommandGetHockShopGrade(pub(crate) i16);
+
+impl SceCommandGetHockShopGrade {
+    fn apply(&self, local: Option<&mut SceProcContext>, persistent: &mut PersistentState) {
+        let variable = self.0;
+        // The host commits principal immediately, so both live and saved queries use it.
+        let grade = HockShopLevels::investment_grade(persistent.hockshop_investment()) as i32;
+        if variable < 0 {
+            persistent.set_global(variable, grade);
+        } else if let Some(local) = local {
+            local.set_local(variable, grade);
+        } else {
+            log::warn!("GetHockShopGrade: no active procedure for local {variable}");
+        }
+    }
+}
+
+impl SceCommand for SceCommandGetHockShopGrade {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        self.apply(
+            state.context.try_current_proc_context_mut(),
+            &mut state.global_state.persistent_state_mut(),
+        );
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HockShopLevel {
@@ -113,10 +148,8 @@ fn assistant_caption(text: &str, id: &str) -> anyhow::Result<String> {
 
 impl HockShopLevels {
     pub fn investment_grade(total: i32) -> usize {
-        if total >= crate::openpal3::states::persistent_state::HOCKSHOP_MAX { return 4; }
-        if total <= 0 { return 0; }
-        let ratio = (100. - 500_000. / total as f64) * 0.01;
-        if ratio < 0.25 { 0 } else if ratio < 0.5 { 1 } else if ratio < 0.75 { 2 } else { 3 }
+        // Retail grades the invested share of the cap in quarter increments.
+        (total.clamp(0, HOCKSHOP_MAX) / (HOCKSHOP_MAX / 4)) as usize
     }
 
     pub fn investment_max(total: i32, money: i32) -> i32 {
@@ -273,6 +306,45 @@ impl HockShopLevels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opcode_101_queries_current_grade_without_mutating_investment() {
+        use crate::openpal3::loaders::sce_loader::{SceFile, SceProc, SceProcHeader};
+        use std::{collections::HashMap, rc::Rc};
+
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "test".into() }],
+            procs: HashMap::from([(1, SceProc {
+                id: 1,
+                name: "test".into(),
+                local_vars: vec![],
+                inst: vec![],
+            })]),
+        });
+        let mut local = SceProcContext::new_from_id(sce, 1);
+        let mut persistent = PersistentState::new("OpenPAL3".into());
+        let local_query = SceCommandGetHockShopGrade(0);
+        let global_query = SceCommandGetHockShopGrade(-32767);
+        persistent.add_money(500_000);
+        persistent.set_global(-32767, 93);
+
+        local_query.apply(Some(&mut local), &mut persistent);
+        assert_eq!(local.get_local(0), Some(0));
+        assert_eq!(persistent.get_global(-32767), Some(93));
+
+        assert!(persistent.invest_hockshop(375_000));
+        local_query.apply(Some(&mut local), &mut persistent);
+        assert_eq!(local.get_local(0), Some(3));
+        assert!(persistent.invest_hockshop(125_000));
+        let remaining_money = persistent.money();
+        global_query.apply(Some(&mut local), &mut persistent);
+        assert_eq!(persistent.get_global(-32767), Some(4));
+        assert_eq!(local.get_local(0), Some(3));
+        assert_eq!(persistent.hockshop_investment(), 500_000);
+        assert_eq!(persistent.money(), remaining_money);
+    }
+
     #[test]
     fn native_hockshop_level_flags_and_nested_values() {
         let levels = HockShopLevels::parse("Begin,sec1\nHL_E\nSale $1&\nInvest $1&\nBuyDiscount $1&\nCATHOLICON\nRESUME $0.88&\n&\nDIVIDEND_CATHOLICON\nhi_UnHockPlus $-0.1&\n*\n#\nHL_A\nSale $1&\nBuyDiscount $0.7&\nEnd");
@@ -287,10 +359,12 @@ mod tests {
         assert_eq!(levels.investment_entry(0, -1), InvestmentEntry::NoCash(-1));
         assert_eq!(levels.investment_entry(4, 1), InvestmentEntry::Unavailable);
         assert_eq!(HockShopLevels::investment_grade(0), 0);
-        assert_eq!(HockShopLevels::investment_grade(6_666), 0);
-        assert_eq!(HockShopLevels::investment_grade(6_667), 1);
-        assert_eq!(HockShopLevels::investment_grade(10_000), 2);
-        assert_eq!(HockShopLevels::investment_grade(20_000), 3);
+        assert_eq!(HockShopLevels::investment_grade(124_999), 0);
+        assert_eq!(HockShopLevels::investment_grade(125_000), 1);
+        assert_eq!(HockShopLevels::investment_grade(249_999), 1);
+        assert_eq!(HockShopLevels::investment_grade(250_000), 2);
+        assert_eq!(HockShopLevels::investment_grade(374_999), 2);
+        assert_eq!(HockShopLevels::investment_grade(375_000), 3);
         assert_eq!(HockShopLevels::investment_grade(499_999), 3);
         assert_eq!(HockShopLevels::investment_grade(500_000), 4);
         assert_eq!(HockShopLevels::investment_max(499_000, 10_000), 1_000);
@@ -496,12 +570,12 @@ mod tests {
     fn native_hockshop_payout_consumes_gut_once_and_keeps_principal() {
         let levels = HockShopLevels::parse("HL_D\nBaseDividend $0.2&\nDIVIDEND_CATHOLICON\nlo_PeriodPlus $0.1&\nmi_PeriodPlus $0.05&\nlo_UnHockPlus $0.1&\n*\n#");
         let mut state = PersistentState::new("test".to_owned());
-        state.add_money(10_000);
-        assert!(state.invest_hockshop(6_667));
+        state.add_money(125_000);
+        assert!(state.invest_hockshop(125_000));
         state.set_global(HOCKSHOP_GUT, 1);
-        assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), Some(1399));
-        assert_eq!(state.money(), 4_732);
-        assert_eq!(state.hockshop_investment(), 6_667);
+        assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), Some(26_249));
+        assert_eq!(state.money(), 26_249);
+        assert_eq!(state.hockshop_investment(), 125_000);
         assert_eq!(state.get_global(HOCKSHOP_GUT), Some(0));
         assert_eq!(levels.claim_payout(&mut state, 0, 1, 1, 1), None);
         let mut state = PersistentState::new("test".to_owned());
