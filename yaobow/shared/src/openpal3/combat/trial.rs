@@ -55,6 +55,7 @@ struct ActiveTrial {
     names: [String; ACTOR_SLOTS],
     result: Option<(BattleOutcome, BattleSettlement)>,
     result_ui: Option<super::trial_result::TrialResultUi>,
+    restore_scene_music: bool,
 }
 
 impl StoryBattleTrial {
@@ -100,14 +101,14 @@ impl StoryBattleTrial {
             return true;
         }
         if self.active.is_none() {
-            let Some(request) = state.story_battle().current().copied() else {
+            let Some(request) = state.story_battle().current().cloned() else {
                 return false;
             };
             if let Some(error) = &self.ui_error {
                 self.stop(state, scenes, anyhow::anyhow!(error.clone()));
                 return true;
             }
-            let result = ActiveTrial::prepare(state, scenes, ui, request).and_then(|mut trial| {
+            let result = ActiveTrial::prepare(state, scenes, ui, &request).and_then(|mut trial| {
                 if let Some(skin) = &self.ui_skin {
                     trial.result_ui = Some(skin.result_presentation());
                     trial.host.set_ui_skin(skin.clone(), &trial.names)?;
@@ -172,7 +173,7 @@ impl ActiveTrial {
         state: &mut GlobalState,
         scenes: &ComRc<ISceneManager>,
         ui: &Ui,
-        request: StoryBattleRequest,
+        request: &StoryBattleRequest,
     ) -> Result<Self> {
         if request.enemies.iter().all(Option::is_none) {
             bail!("The combat trial requires an authored enemy formation");
@@ -236,7 +237,9 @@ impl ActiveTrial {
         setup
             .battle
             .set_ground_element((selection.element + 1) as u8);
-        state.play_combat_bgm(scn.name());
+        if request.music.is_none() {
+            state.play_combat_bgm(scn.name());
+        }
         let [width, height] = ui.io().display_size;
         let (mut arena, entry) = BattleArena::load_ordinary_entry(
             &assets,
@@ -320,6 +323,11 @@ impl ActiveTrial {
         // Scripted `CombatBoss` battles (`ordinary_approach == None`) forbid fleeing
         // (including flee items via `0x4f1fdf`), whereas ordinary encounters allow it.
         host.set_no_flee(request.ordinary_approach.is_none());
+        if let Some(track) = &request.music {
+            if !state.play_temporary_bgm(track) {
+                log::warn!("Cannot play scripted combat music {track:?}");
+            }
+        }
         Ok(Self {
             id: request.id,
             host,
@@ -329,6 +337,7 @@ impl ActiveTrial {
             names,
             result: None,
             result_ui: None,
+            restore_scene_music: request.music.is_some(),
         })
     }
 
@@ -404,7 +413,12 @@ impl ActiveTrial {
         if matches!(action, BattleReturn::ContinueStory { .. }) {
             scenes.pop_scene();
             self.adventure.set_active(self.adventure_active);
-            state.restore_adventure_bgm();
+            if self.restore_scene_music {
+                // The named PAL3A battle track returns to the scene music selector.
+                state.restore_scene_bgm();
+            } else {
+                state.restore_adventure_bgm();
+            }
         }
         log::info!(
             "PAL3 combat trial settled: {:?}, {outcome:?}, return={action:?}",

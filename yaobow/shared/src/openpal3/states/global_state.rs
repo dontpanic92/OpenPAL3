@@ -181,11 +181,28 @@ impl GlobalState {
         enemies: [i32; 6],
         owner: Option<EncounterRoleOwner>,
     ) -> Result<BattleId, LifecycleError> {
+        self.submit_battle(enemies, owner, None)
+    }
+
+    pub(crate) fn request_story_battle_with_music(
+        &mut self,
+        enemies: [i32; 6],
+        music: String,
+    ) -> Result<BattleId, LifecycleError> {
+        self.submit_battle(enemies, None, Some(music))
+    }
+
+    fn submit_battle(
+        &mut self,
+        enemies: [i32; 6],
+        owner: Option<EncounterRoleOwner>,
+        music: Option<String>,
+    ) -> Result<BattleId, LifecycleError> {
         if owner.is_some() && !self.asset_mgr.game().is_pal3_family() {
             return Err(LifecycleError::UnsupportedEncounterOwner);
         }
         let restore_input = self.adv_input_enabled();
-        let id = self.story_battle.request(enemies, restore_input)?;
+        let id = self.story_battle.request_with_music(enemies, restore_input, music)?;
         self.encounter_owner = owner.map(|owner| (id, owner));
         self.adv_input.enabled = false;
         Ok(id)
@@ -408,6 +425,17 @@ impl GlobalState {
                 return;
             }
         }
+        self.play_scene_bgm_if_loaded();
+    }
+
+    pub(crate) fn restore_scene_bgm(&mut self) {
+        self.stop_justice_book_music();
+        self.bgm_source.stop();
+        self.pre_combat_bgm = None;
+        self.play_scene_bgm_if_loaded();
+    }
+
+    fn play_scene_bgm_if_loaded(&mut self) {
         self.current_bgm = None;
         let has_scene = {
             let p_state = self.persistent_state.borrow();

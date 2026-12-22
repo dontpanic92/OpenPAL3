@@ -16,9 +16,12 @@ use radiance::{
     scene::DefaultSceneManager,
 };
 use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 
 struct SilentAudio;
-struct SilentSource;
+type RecordedTracks = Arc<Mutex<Vec<Vec<u8>>>>;
+struct RecordingAudio(RecordedTracks);
+struct SilentSource(Option<RecordedTracks>);
 
 fn adventure_pose(
     entity: &ComRc<radiance::comdef::IEntity>,
@@ -42,7 +45,16 @@ fn adventure_pose(
 
 impl AudioEngine for SilentAudio {
     fn create_source(&self) -> Box<dyn AudioMemorySource> {
-        Box::new(SilentSource)
+        Box::new(SilentSource(None))
+    }
+    fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
+        unreachable!()
+    }
+}
+
+impl AudioEngine for RecordingAudio {
+    fn create_source(&self) -> Box<dyn AudioMemorySource> {
+        Box::new(SilentSource(Some(self.0.clone())))
     }
     fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
         unreachable!()
@@ -62,7 +74,11 @@ impl AudioSource for SilentSource {
 }
 
 impl AudioMemorySource for SilentSource {
-    fn set_data(&mut self, _: Vec<u8>, _: Codec) {}
+    fn set_data(&mut self, data: Vec<u8>, _: Codec) {
+        if let Some(recorded) = &self.0 {
+            recorded.lock().unwrap().push(data);
+        }
+    }
 }
 
 #[test]
@@ -325,7 +341,7 @@ fn run_trials(native_ui: bool) {
         &mut state,
         &scenes,
         context.frame(),
-        *rejected.current().unwrap(),
+        rejected.current().unwrap(),
     )
     .err()
     .expect("Unsupported special boss must not enter trial execution");
@@ -959,7 +975,12 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
     let mut persistent = PersistentState::new("OpenPAL3A".into());
     persistent.set_five_wheel_charges([2, 4, 6, 8, 9]);
     let persistent = Rc::new(RefCell::new(persistent));
-    let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+    let tracks = RecordedTracks::default();
+    let mut state = GlobalState::new(
+        assets.clone(),
+        Rc::new(RecordingAudio(tracks.clone())),
+        persistent,
+    );
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m12", "1"));
 
@@ -969,18 +990,21 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
     context.fonts().build_rgba32_texture();
 
     let mut lifecycle = StoryBattleLifecycle::default();
-    let enemies = [705, 0, 0, 0, 0, 0];
+    let enemies = [0, 0, 0, 0, 0, 705];
     let mut base_speed = None;
     for wolf in [false, true] {
         if wolf {
             lifecycle.set_wolf_form_at_battle_start();
         }
-        let id = lifecycle.request(enemies, true).unwrap();
+        let id = lifecycle
+            .request_with_music(enemies, true, wolf.then(|| "P55".to_string()))
+            .unwrap();
+        tracks.lock().unwrap().clear();
         let trial = ActiveTrial::prepare(
             &mut state,
             &scenes,
             context.frame(),
-            *lifecycle.current().unwrap(),
+            lifecycle.current().unwrap(),
         )
         .unwrap();
         context.render();
@@ -990,6 +1014,10 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
         assert_eq!(trial.names[0], if wolf { "107" } else { "101" });
         assert!(trial.host.arena().actor(0).unwrap().visible());
         if wolf {
+            let music = assets.try_load_music_data("P55").unwrap();
+            assert_eq!(tracks.lock().unwrap().as_slice(), &[music]);
+            assert!(trial.restore_scene_music);
+            assert_eq!(battle.actor(10).unwrap().role_id, Some(705));
             assert_eq!(actor.effective_speed(), base_speed.unwrap() * 2);
             assert_eq!(actor.transform_rounds_remaining, 9);
             assert!(!actor.reduced_pattern && !actor.can_reach_back);
@@ -1008,6 +1036,7 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
     }
     lifecycle.request(enemies, true).unwrap();
     assert!(!lifecycle.current().unwrap().starts_in_wolf_form);
+    assert!(lifecycle.current().unwrap().music.is_none());
 }
 
 #[test]
@@ -1063,7 +1092,7 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
         &mut state,
         &scenes,
         context.frame(),
-        *finite.current().unwrap(),
+        finite.current().unwrap(),
     )
     .expect("PAL3A finite must-fail must enter the trial");
     context.render();

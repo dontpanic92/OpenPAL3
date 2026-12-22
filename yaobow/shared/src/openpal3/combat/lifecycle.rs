@@ -123,7 +123,7 @@ impl BattleTerminal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BattleId(u64);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct StoryBattleRequest {
     pub id: BattleId,
     pub enemies: [Option<u32>; 6],
@@ -131,6 +131,7 @@ pub struct StoryBattleRequest {
     pub restore_input: bool,
     pub ordinary_approach: Option<EncounterApproach>,
     pub(super) starts_in_wolf_form: bool,
+    pub(super) music: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +247,15 @@ impl StoryBattleLifecycle {
         enemies: [i32; 6],
         restore_input: bool,
     ) -> Result<BattleId, LifecycleError> {
+        self.request_with_music(enemies, restore_input, None)
+    }
+
+    pub(crate) fn request_with_music(
+        &mut self,
+        enemies: [i32; 6],
+        restore_input: bool,
+        music: Option<String>,
+    ) -> Result<BattleId, LifecycleError> {
         if self.suspended() {
             return Err(LifecycleError::Busy);
         }
@@ -265,6 +275,7 @@ impl StoryBattleLifecycle {
             restore_input,
             ordinary_approach: None,
             starts_in_wolf_form: self.start_in_wolf_form,
+            music,
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -299,6 +310,7 @@ impl StoryBattleLifecycle {
             restore_input,
             ordinary_approach: Some(approach),
             starts_in_wolf_form: self.start_in_wolf_form,
+            music: None,
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -350,7 +362,7 @@ impl StoryBattleLifecycle {
             return Err(SettlementError::Lifecycle(LifecycleError::WrongPhase));
         };
         commit().map_err(SettlementError::Commit)?;
-        let request = self.request.unwrap();
+        let request = self.request.as_ref().unwrap();
         let action = BattleReturn::for_outcome(
             outcome,
             request.settings.game_over_enabled,
@@ -385,7 +397,7 @@ impl StoryBattleLifecycle {
     }
 
     fn check(&self, id: BattleId) -> Result<(), LifecycleError> {
-        if self.request.is_some_and(|request| request.id == id) {
+        if self.request.as_ref().is_some_and(|request| request.id == id) {
             Ok(())
         } else {
             Err(LifecycleError::UnknownBattle)

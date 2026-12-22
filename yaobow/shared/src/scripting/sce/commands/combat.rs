@@ -4,9 +4,12 @@ use radiance::comdef::ISceneManager;
 
 use crate::scripting::sce::{SceCommand, SceState};
 
+use super::ScalarOperand;
+
 #[derive(Debug, Clone)]
 pub struct SceCommandCombatBoss {
-    enemies: [i32; 6],
+    enemies: [ScalarOperand; 6],
+    music: Option<String>,
     waiting: bool,
     error: Option<String>,
 }
@@ -14,7 +17,17 @@ pub struct SceCommandCombatBoss {
 impl SceCommandCombatBoss {
     pub fn new(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> Self {
         Self {
-            enemies: [a, b, c, d, e, f],
+            enemies: [a, b, c, d, e, f].map(ScalarOperand::Literal),
+            music: None,
+            waiting: false,
+            error: None,
+        }
+    }
+
+    pub(crate) fn with_music(enemies: [ScalarOperand; 6], music: String) -> Self {
+        Self {
+            enemies,
+            music: Some(music),
             waiting: false,
             error: None,
         }
@@ -48,7 +61,30 @@ impl SceCommand for SceCommandCombatBoss {
 
     fn initialize(&mut self, _: ComRc<ISceneManager>, state: &mut SceState) {
         if enabled(state) {
-            match state.global_state_mut().request_story_battle(self.enemies) {
+            let mut enemies = [0; 6];
+            for (slot, operand) in enemies.iter_mut().zip(self.enemies) {
+                let value = match operand {
+                    ScalarOperand::Literal(value) => Some(value),
+                    ScalarOperand::Variable(var) if var < 0 => state
+                        .global_state()
+                        .persistent_state()
+                        .get_global(var),
+                    ScalarOperand::Variable(var) => state.context().get_local(var),
+                };
+                let Some(value) = value else {
+                    log::warn!("SCE 195: missing battle enemy operand {operand:?}");
+                    return;
+                };
+                *slot = value;
+            }
+            let result = if let Some(music) = &self.music {
+                state
+                    .global_state_mut()
+                    .request_story_battle_with_music(enemies, music.clone())
+            } else {
+                state.global_state_mut().request_story_battle(enemies)
+            };
+            match result {
                 Ok(_) => self.waiting = true,
                 Err(error) => {
                     state.global_state_mut().set_adv_input_enabled(false);

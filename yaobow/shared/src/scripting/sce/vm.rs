@@ -1751,6 +1751,33 @@ impl SceProcContext {
                 input_enabled: data_read::i32(self) == 1,
             })),
             192 if pal3a => Some(Box::new(SceCommandCombatStartWolfForm)),
+            195 if pal3a => {
+                let music = if access_local_var & 64 != 0 {
+                    let _ = data_read::i16(self);
+                    None
+                } else {
+                    let len = usize::from(data_read::u16(self));
+                    Some(if len == 0 {
+                        String::new()
+                    } else {
+                        self.read_string(len)
+                    })
+                };
+                let mut enemies = [32, 16, 8, 4, 2, 1].map(|flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                });
+                enemies.reverse();
+                if let Some(music) = music {
+                    Some(Box::new(SceCommandCombatBoss::with_music(enemies, music)))
+                } else {
+                    log::warn!("SCE 195: string variable operands are not supported");
+                    Some(Box::new(SceCommandNop::new()))
+                }
+            }
             201 => {
                 // RolePathOut
                 command!(
@@ -4228,6 +4255,46 @@ mod gameplay_tests {
             ]
             .concat()
         );
+        let battle = context.decode_next_cmd(true).unwrap();
+        assert_eq!(
+            battle.debug(),
+            SceCommandCombatBoss::with_music(
+                [0, 0, 0, 0, 0, 705].map(ScalarOperand::Literal),
+                "P55".into()
+            )
+            .debug()
+        );
+        assert!(battle.blocks_script());
+        assert_eq!(context.program_counter, 3356);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_195_preserves_sparse_formation_and_music() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        use mini_fs::StoreExt;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for track in ["P30", "P31", "P32", "P33", "P54", "P55", "P56", "P57"] {
+            let path = format!("/music/music/music/{track}.mp3");
+            assert!(vfs.open(&path).is_ok(), "missing {path}");
+        }
+        for (file, procedure, offset, music, enemies) in [
+            ("m16", 2001, 1282, "P57", [0, 0, 0, 717, 718, 0]),
+            ("q08", 2001, 2075, "P55", [0, 0, 0, 710, 710, 711]),
+            ("q09", 3005, 2682, "P30", [0, 0, 0, 7373, 7809, 0]),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, procedure);
+            context.program_counter = offset;
+            let battle = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                battle.debug(),
+                SceCommandCombatBoss::with_music(enemies.map(ScalarOperand::Literal), music.into())
+                    .debug()
+            );
+            assert!(battle.blocks_script());
+            assert_eq!(context.program_counter, offset + 34);
+        }
     }
 
     #[test]
@@ -5329,7 +5396,7 @@ mod gameplay_tests {
         let boss = context.get_next_cmd().unwrap();
         assert_eq!(
             boss.debug(),
-            "SceCommandCombatBoss { enemies: [0, 701, 0, 703, 0, 706], waiting: false, error: None }"
+            "SceCommandCombatBoss { enemies: [Literal(0), Literal(701), Literal(0), Literal(703), Literal(0), Literal(706)], music: None, waiting: false, error: None }"
         );
         assert!(boss.blocks_script());
         assert!(!boss.loads_scene());
