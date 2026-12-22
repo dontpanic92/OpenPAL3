@@ -1713,7 +1713,7 @@ impl SceProcContext {
                     Some(Box::new(SceCommandCaptionContinuation::new(name, rows)))
                 }
             }
-            184 if pal3a => {
+            184..=186 if pal3a => {
                 let mut scalar = |flag| {
                     if access_local_var & flag != 0 {
                         ScalarOperand::Variable(data_read::i16(self))
@@ -1721,10 +1721,19 @@ impl SceProcContext {
                         ScalarOperand::Literal(data_read::i32(self))
                     }
                 };
-                Some(Box::new(SceCommandNpcOpacity {
-                    opacity: scalar(2),
-                    role: scalar(1),
-                }))
+                match cmd {
+                    184 => Some(Box::new(SceCommandNpcOpacity {
+                        opacity: scalar(2),
+                        role: scalar(1),
+                    })),
+                    185 => {
+                        let right = scalar(2);
+                        let left = scalar(1);
+                        Some(Box::new(SceCommandPortraitChoice::new(left, right)))
+                    }
+                    186 => Some(Box::new(SceCommandGetPortraitChoice(scalar(1)))),
+                    _ => unreachable!(),
+                }
             }
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
@@ -4037,6 +4046,129 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn pal3a_portrait_choice_consumes_reference_and_literal_operands() {
+        for flags in 0..4_u16 {
+            for result_flags in [0_u16, 1] {
+                let mut inst = Vec::from(185u16.to_le_bytes());
+                inst.extend(flags.to_le_bytes());
+                let mut operand = |bit, literal: i32, reference: i16| {
+                    if bit & flags == 0 {
+                        inst.extend(literal.to_le_bytes());
+                        ScalarOperand::Literal(literal)
+                    } else {
+                        inst.extend(reference.to_le_bytes());
+                        ScalarOperand::Variable(reference)
+                    }
+                };
+                let right = operand(2, 2, 2);
+                let left = operand(1, 5, -32765);
+                let choice_end = inst.len();
+                inst.extend(186u16.to_le_bytes());
+                inst.extend(result_flags.to_le_bytes());
+                let result = if result_flags == 0 {
+                    inst.extend(9i32.to_le_bytes());
+                    ScalarOperand::Literal(9)
+                } else {
+                    inst.extend(3i16.to_le_bytes());
+                    ScalarOperand::Variable(3)
+                };
+                let result_end = inst.len();
+                inst.extend([5, 0, 0, 0, 0, 0, 0, 0]);
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 1,
+                        offset: 0,
+                        name: "choice".into(),
+                    }],
+                    procs: HashMap::from([(
+                        1,
+                        SceProc {
+                            id: 1,
+                            name: "choice".into(),
+                            local_vars: vec![],
+                            inst,
+                        },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 1);
+                let choice = context.decode_next_cmd(true).unwrap();
+                assert!(choice.blocks_script());
+                assert_eq!(
+                    choice.debug(),
+                    SceCommandPortraitChoice::new(left, right).debug()
+                );
+                assert_eq!(context.program_counter, choice_end);
+                let getter = context.decode_next_cmd(true).unwrap();
+                assert!(!getter.blocks_script());
+                assert_eq!(getter.debug(), SceCommandGetPortraitChoice(result).debug());
+                assert_eq!(context.program_counter, result_end);
+                assert!(context.decode_next_cmd(true).is_some());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_portrait_choices_read_their_result_at_all_twelve_call_sites() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        use mini_fs::StoreExt;
+        use std::io::Read;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (file, records) in [
+            ("m03", &[(3002, 551, 2, 5, 0)][..]),
+            ("m17", &[(3001, 998, 4, 6, 1)][..]),
+            ("q01", &[(3001, 3865, 2, 5, 1)][..]),
+            ("q02", &[(3006, 1025, 1, 3, 0)][..]),
+            ("q06", &[(3001, 1122, 5, 3, 0)][..]),
+            (
+                "q07",
+                &[(1015, 733, 0, 5, 0), (3001, 1261, 5, 1, 0), (3002, 1273, 5, 1, 0)][..],
+            ),
+            (
+                "q09",
+                &[(3005, 2218, 4, 0, 0), (3008, 2700, 0, 4, 1), (3013, 3349, 5, 0, 0)][..],
+            ),
+            ("q10", &[(1027, 4820, 3, 5, 0)][..]),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            for &(procedure, offset, right, left, local) in records {
+                let mut context = SceProcContext::new_from_id(sce.clone(), procedure);
+                context.program_counter = offset;
+                let choice = SceCommandPortraitChoice::new(
+                    ScalarOperand::Literal(left),
+                    ScalarOperand::Literal(right),
+                );
+                assert_eq!(
+                    context.decode_next_cmd(true).unwrap().debug(),
+                    choice.debug()
+                );
+                assert_eq!(context.program_counter, offset + 12);
+                assert_eq!(
+                    context.decode_next_cmd(true).unwrap().debug(),
+                    SceCommandGetPortraitChoice(ScalarOperand::Variable(local)).debug()
+                );
+                assert_eq!(context.program_counter, offset + 18);
+            }
+        }
+        let mut stems = vec!["XZ".to_string()];
+        for portrait in ["DE", "JING", "NAI", "WEI", "XIE", "YOU", "YUE"] {
+            stems.extend((0..3).map(|frame| format!("XZ_{portrait}{frame}")));
+        }
+        for stem in stems {
+            let path = format!("/basedata/basedata/ui/scene/{stem}.tga");
+            let mut header = [0; 18];
+            vfs.open(&path)
+                .unwrap_or_else(|_| panic!("missing {path}"))
+                .read_exact(&mut header)
+                .unwrap();
+            assert_ne!(header[12..14], [0, 0], "{path}");
+            assert_ne!(header[14..16], [0, 0], "{path}");
+        }
+    }
 
     #[test]
     fn pal3a_opcode_178_decodes_shipped_heights_and_reference_widths() {

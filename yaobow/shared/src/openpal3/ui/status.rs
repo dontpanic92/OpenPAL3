@@ -84,6 +84,11 @@ pub struct Pal3StatusRenderer {
 ComObject_Pal3StatusRenderer!(super::Pal3StatusRenderer);
 
 impl Pal3StatusRenderer {
+    pub(crate) fn load_portrait_choice_sprite(&self, stem: &str) -> Option<ComRc<ISprite>> {
+        self.sprites
+            .load_sprite(&format!("/basedata/basedata/ui/scene/{stem}.tga"))
+    }
+
     pub(crate) fn justice_book_open(&self) -> bool {
         self.menu_open.get()
             && self.menu_page.get().map_or_else(
