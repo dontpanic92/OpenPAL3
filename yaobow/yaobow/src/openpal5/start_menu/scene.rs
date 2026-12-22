@@ -5,6 +5,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal5::mapinfo::DEFAULT_VIS_LEN_SCALE;
 use fileformats::pal5::special_effect::{ModelEffectChild, TitleLensCue, indexed_model_effect};
+use fileformats::role_bin::AssetItem;
 use mini_fs::MiniFs;
 use radiance::comdef::{
     IArmatureComponent, IArmatureComponentExt, IComponent, IEntity, IEntityExt, IScene,
@@ -28,7 +29,6 @@ use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
 
 const PAL5_TITLE_ORIGIN: [f32; 3] = [100., 200., 300.];
 const PAL5_TITLE_SKY: u32 = 2023;
-const PREQUEL_GULL_FLIGHT: u32 = 13122;
 const INITIAL_EFFECT_STEP: f32 = 0.1;
 const MODEL_EFFECT_START_EPSILON: f32 = 0.0001;
 
@@ -443,12 +443,19 @@ impl TitleScene {
                 camera_effect.camera_clip,
             )?,
         )?;
-        let map = Pal5Scene::load(&loader, map_name)?;
+        let map = Pal5Scene::load_with_prop_setup(&loader, map_name, |role, prop| {
+            if loader.animation_path(role.id as i32, 0).is_some()
+                && role
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.kind == 1)
+            {
+                animate_socketed_prop(&loader, prop, role, SocketedPropSource::Map)?;
+            }
+            Ok(())
+        })?;
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
-        if let Err(error) = animate_prequel_gulls(&loader, &scene) {
-            log::warn!("PAL5Q title scene: cannot animate the harbor gulls: {error:#}");
-        }
         let skybox = scene
             .entities()
             .into_iter()
@@ -705,7 +712,7 @@ fn load_backdrop_child(
             .iter()
             .any(|attachment| attachment.kind == 1)
     {
-        animate_title_birds(loader, &entity, role)?;
+        animate_socketed_prop(loader, &entity, definition, SocketedPropSource::Effect)?;
     } else {
         let animation_path = loader
             .animation_path(role as i32, 0)
@@ -781,39 +788,31 @@ fn find_flight_locator(
         .find_map(|child| find_flight_locator(&child, matches_tag))
 }
 
-fn animate_prequel_gulls(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow::Result<()> {
-    let flight = loader
-        .index
-        .get(&PREQUEL_GULL_FLIGHT)
-        .context("missing gull flight role")?;
-    let path = format!("/Model/{}", flight.file_path.to_string().replace('\\', "/"));
-    let carrier = scene
-        .entities()
-        .into_iter()
-        .find(|entity| entity.name() == path)
-        .context("missing gull flight node")?;
-    animate_title_birds(loader, &carrier, PREQUEL_GULL_FLIGHT)
+enum SocketedPropSource {
+    Map,
+    Effect,
 }
 
-fn animate_title_birds(
+fn animate_socketed_prop(
     loader: &AssetLoader,
     carrier: &ComRc<IEntity>,
-    role: u32,
+    definition: &AssetItem,
+    source: SocketedPropSource,
 ) -> anyhow::Result<()> {
-    let (flight, _) = loader.role_model_asset(role)?;
-    let play = |entity: &ComRc<IEntity>, model: u32| -> anyhow::Result<()> {
-        let frames = role_animation(loader, model, 0)?;
-        anyhow::ensure!(!frames.is_empty(), "empty bird animation for role {model}");
+    let role = definition.id;
+    let play = |entity: &ComRc<IEntity>, model: u32, clip: i32| -> anyhow::Result<()> {
+        let frames = role_animation(loader, model, clip)?;
+        anyhow::ensure!(!frames.is_empty(), "empty clip {clip} for role {model}");
         let armature = entity
             .get_component(IArmatureComponent::uuid())
             .and_then(|component| component.query_interface::<IArmatureComponent>())
-            .with_context(|| format!("missing armature for bird role {model}"))?;
+            .with_context(|| format!("missing armature for role {model}"))?;
         armature.set_animation(frames, vec![]);
         armature.set_looping(true);
         armature.play();
         Ok(())
     };
-    let mounted = flight
+    let mounted = definition
         .attachments
         .iter()
         .filter(|attachment| attachment.kind == 1)
@@ -821,21 +820,38 @@ fn animate_title_birds(
             let slot = char::from(u8::try_from(attachment.mount)?);
             let tag = format!("[@{slot}]");
             let locator = find_flight_locator(carrier, &|name| name.starts_with(&tag))
-                .with_context(|| format!("missing bird locator {tag} on role {role}"))?;
-            let bird = loader.load_attachment_model(attachment.resource_id)?;
-            bird.transform().borrow_mut().set_position(&Vec3::new(
+                .with_context(|| format!("missing locator {tag} on role {role}"))?;
+            let child = loader.load_attachment_model(attachment.resource_id)?;
+            child.transform().borrow_mut().set_position(&Vec3::new(
                 attachment.offset[0],
                 attachment.offset[1],
                 attachment.offset[2],
             ));
-            play(&bird, attachment.resource_id)?;
-            Ok((locator, bird))
+            match source {
+                SocketedPropSource::Effect => play(&child, attachment.resource_id, 0)?,
+                SocketedPropSource::Map if attachment.animation_id >= 0 => {
+                    let (child_role, _) = loader.role_model_asset(attachment.resource_id)?;
+                    if child_role.autoplays_attached_model() {
+                        play(&child, attachment.resource_id, attachment.animation_id)?;
+                    }
+                }
+                SocketedPropSource::Map => {}
+            }
+            Ok((locator, child))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    play(carrier, role)?;
-    remove_rendering_geometry(carrier);
-    for (locator, bird) in mounted {
-        locator.attach(bird);
+    play(carrier, role, 0)?;
+    match source {
+        SocketedPropSource::Effect => remove_rendering_geometry(carrier),
+        SocketedPropSource::Map => {
+            // Hide the socket helpers, not any unrelated geometry on the prop.
+            for (locator, _) in &mounted {
+                remove_rendering_geometry(locator);
+            }
+        }
+    }
+    for (locator, child) in mounted {
+        locator.attach(child);
     }
     Ok(())
 }
@@ -1009,6 +1025,8 @@ mod tests {
     #[test]
     #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
     fn installed_prequel_title_loads_camera_gulls_and_water() {
+        use radiance::components::mesh::skinned_mesh::AnimationState;
+
         use crate::openpal5::profile::{TEST_PROFILE_DIR, retail_cycle_fixture};
 
         let _ = simple_logger::SimpleLogger::new()
@@ -1210,20 +1228,55 @@ mod tests {
             .into_iter()
             .find(|entity| entity.name().ends_with("/EXY_HJ_hoqx01.dff"))
             .unwrap();
-        let birds: Vec<_> = (1..=9)
-            .map(|slot| {
+        let nod = loader.load_map_nod(loader.map_name(9999).unwrap()).unwrap();
+        let placement = nod
+            .nodes
+            .iter()
+            .find(|node| node.asset_id == 13122)
+            .unwrap();
+        let position = carrier.transform().borrow().position();
+        assert_eq!([position.x, position.y, position.z], placement.position);
+        let birds: Vec<_> = loader.index[&placement.asset_id]
+            .attachments
+            .iter()
+            .filter(|attachment| attachment.kind == 1)
+            .map(|attachment| {
+                let slot = char::from(u8::try_from(attachment.mount).unwrap());
                 let tag = format!("[@{slot}]");
                 let locator =
                     find_flight_locator(&carrier, &|name| name.starts_with(&tag)).unwrap();
-                let birds = locator.children();
-                let bird = birds
+                let (_, path) = loader.role_model_asset(attachment.resource_id).unwrap();
+                let path = format!("/Model/{}", path.replace('\\', "/"));
+                let bird = locator
+                    .children()
                     .into_iter()
-                    .find(|child| child.name().contains("/EXY_HJ_haiou"))
+                    .find(|child| child.name() == path)
                     .unwrap();
-                assert!(bird.get_component(IArmatureComponent::uuid()).is_some());
+                let armature = bird
+                    .get_component(IArmatureComponent::uuid())
+                    .unwrap()
+                    .query_interface::<IArmatureComponent>()
+                    .unwrap();
+                assert_eq!(armature.animation_state(), AnimationState::Playing);
                 bird
             })
             .collect();
+        assert_eq!(birds.len(), 9);
+        let mut helpers = vec![carrier];
+        while let Some(entity) = helpers.pop() {
+            if birds
+                .iter()
+                .any(|bird| bird.ptr_value() == entity.ptr_value())
+            {
+                continue;
+            }
+            assert!(
+                entity.get_component(IStaticMeshComponent::uuid()).is_none(),
+                "visible carrier helper: {}",
+                entity.name()
+            );
+            helpers.extend(entity.children());
+        }
         title.scene.load();
         title.scene.update(0.01);
         for bird in &birds {

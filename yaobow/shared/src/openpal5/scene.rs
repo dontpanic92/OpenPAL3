@@ -1,5 +1,5 @@
 use crosscom::ComRc;
-use fileformats::pal5::mapinfo::DEFAULT_VIS_LEN_SCALE;
+use fileformats::{pal5::mapinfo::DEFAULT_VIS_LEN_SCALE, role_bin::AssetItem};
 use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
 
 use super::asset_loader::AssetLoader;
@@ -7,7 +7,7 @@ use super::grass::GrassPatchFade;
 use super::lens_flare::LensFlare;
 use super::particles::{ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5Sun, Pal5WeatherSystem, WeatherKind};
-use radiance::comdef::{IEntityExt, ISceneExt};
+use radiance::comdef::{IEntity, IEntityExt, ISceneExt};
 
 pub const DEFAULT_VERTICAL_HALF_TAN: f32 = 0.375;
 pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
@@ -42,6 +42,23 @@ impl Pal5Scene {
     }
 
     pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
+        Self::load_with_prop_setup(asset_loader, scene_name, |_, _| Ok(()))
+    }
+
+    /// Initialize each authored prop before adding it to the scene.
+    pub fn load_with_prop_setup(
+        asset_loader: &AssetLoader,
+        scene_name: &str,
+        mut setup_prop: impl FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        Self::load_impl(asset_loader, scene_name, &mut setup_prop)
+    }
+
+    fn load_impl(
+        asset_loader: &AssetLoader,
+        scene_name: &str,
+        setup_prop: &mut dyn FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
         let scene = CoreScene::create();
@@ -338,6 +355,13 @@ impl Pal5Scene {
                     node.position[1],
                     node.position[2],
                 ));
+            if let Err(error) = setup_prop(asset, &model) {
+                log::warn!(
+                    "Pal5Scene '{scene_name}': could not initialize prop '{:?}' (role {}): {error:#}",
+                    node.name,
+                    node.asset_id
+                );
+            }
             scene.add_entity(model.clone());
             if particle_templates.load_embedded(&model, &clumps) || !asset.attachments.is_empty() {
                 model.update_world_transform(&radiance::math::Transform::new());

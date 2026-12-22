@@ -117,7 +117,8 @@ impl RoleBinFile {
 pub struct RoleAttachment {
     pub mount: u32,
     pub resource_id: u32,
-    pub unknown: i32,
+    /// Child animation ID for model attachments; a negative value disables autoplay.
+    pub animation_id: i32,
     pub kind: u32,
     pub offset: [f32; 3],
 }
@@ -145,6 +146,10 @@ impl AssetItem {
     /// PAL5/PAL5Q's clump setup checks the words at record offsets 0x08 and 0x18.
     pub fn uses_pal5_clump_pipeline(&self) -> bool {
         self.unknown[1] == 1 || self.unknown[5] == 1
+    }
+
+    pub fn autoplays_attached_model(&self) -> bool {
+        self.uses_pal5_clump_pipeline() && self.unknown[7] == 1
     }
 }
 
@@ -203,6 +208,7 @@ mod tests {
             panic!("expected one waterfall attachment");
         };
         assert_eq!((spray.mount, spray.resource_id, spray.kind), (49, 2616, 2));
+        assert_eq!(spray.animation_id, -1);
 
         // A short directory record must not read the missing terminator
         // from the next model, even though it exists in the same file.
