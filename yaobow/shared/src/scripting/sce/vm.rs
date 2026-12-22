@@ -1713,7 +1713,7 @@ impl SceProcContext {
                     Some(Box::new(SceCommandCaptionContinuation::new(name, rows)))
                 }
             }
-            184..=186 if pal3a => {
+            184..=187 if pal3a => {
                 let mut scalar = |flag| {
                     if access_local_var & flag != 0 {
                         ScalarOperand::Variable(data_read::i16(self))
@@ -1732,6 +1732,7 @@ impl SceProcContext {
                         Some(Box::new(SceCommandPortraitChoice::new(left, right)))
                     }
                     186 => Some(Box::new(SceCommandGetPortraitChoice(scalar(1)))),
+                    187 => Some(Box::new(SceCommandResetAnimatedDoor(scalar(1)))),
                     _ => unreachable!(),
                 }
             }
@@ -4167,6 +4168,41 @@ mod gameplay_tests {
                 .unwrap();
             assert_ne!(header[12..14], [0, 0], "{path}");
             assert_ne!(header[14..16], [0, 0], "{path}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_187_resets_animated_door_without_waiting() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (file, calls) in [
+            (
+                "q01",
+                &[(2008, 2055, 3), (2016, 6059, 3), (3001, 3107, 8), (3002, 686, 8)][..],
+            ),
+            ("q02", &[(2004, 2203, 4)][..]),
+            ("q03", &[(1005, 16096, 4)][..]),
+            ("q04", &[(3005, 330, 6)][..]),
+            ("q06", &[(2008, 638, 78), (2008, 2682, 78)][..]),
+            ("q07", &[(2002, 1942, 2), (3003, 1002, 16)][..]),
+            (
+                "q09",
+                &[(3002, 331, 47), (3020, 4093, 60), (3020, 4141, 60), (3020, 4446, 60)][..],
+            ),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            for &(procedure, offset, id) in calls {
+                let mut context = SceProcContext::new_from_id(sce.clone(), procedure);
+                context.program_counter = offset;
+                let command = context.decode_next_cmd(true).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    SceCommandResetAnimatedDoor(ScalarOperand::Literal(id)).debug()
+                );
+                assert_eq!(context.program_counter, offset + 8);
+                assert!(!command.blocks_script());
+            }
         }
     }
 

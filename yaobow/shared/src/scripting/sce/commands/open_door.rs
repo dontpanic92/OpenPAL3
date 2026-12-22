@@ -1,3 +1,4 @@
+use super::ScalarOperand;
 use crate::{
     openpal3::{directors::SceneManagerExtensions, scene::ScnScene},
     scripting::sce::{SceCommand, SceState},
@@ -63,5 +64,35 @@ impl SceCommand for SceCommandOpenDoor {
             ScnScene::finish_door_animation(entity);
         }
         ScnScene::door_animation_finished(entity)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SceCommandResetAnimatedDoor(pub(crate) ScalarOperand);
+
+impl SceCommand for SceCommandResetAnimatedDoor {
+    fn initialize(&mut self, manager: ComRc<ISceneManager>, state: &mut SceState) {
+        let id = match self.0 {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => {
+                state.global_state().persistent_state().get_global(var)
+            }
+            ScalarOperand::Variable(var) => state.context().get_typed_local(var, 1),
+        };
+        let Some(id) = id else {
+            log::debug!("SCE 187: expected an integer object ID");
+            return;
+        };
+        let id = id as u16;
+        if !manager
+            .scn_scene()
+            .is_some_and(|scene| scene.inner::<ScnScene>().reset_animated_door(id))
+        {
+            log::debug!("SCE 187: object {id} is not a loaded type-14 CVD");
+        }
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+        true
     }
 }

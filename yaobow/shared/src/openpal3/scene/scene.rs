@@ -4659,6 +4659,33 @@ impl ScnScene {
         cvd_entity::animation_finished(entity)
     }
 
+    pub(crate) fn reset_animated_door(&self, id: u16) -> bool {
+        let Some((ordinal, node)) = self
+            .scn_file
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.index == id)
+        else {
+            return false;
+        };
+        if node.node_type as u8 != 14
+            || !self
+                .script_object_models
+                .borrow()
+                .get(ordinal)
+                .and_then(Option::as_ref)
+                .is_some_and(|model| model.kind == 3)
+        {
+            return false;
+        }
+        let Some(entity) = self.get_root_object(i32::from(id)) else {
+            return false;
+        };
+        cvd_entity::set_animation_time(&entity, 0.);
+        true
+    }
+
     pub(crate) fn finish_door_animation(entity: &ComRc<IEntity>) {
         cvd_entity::set_animation_time(entity, cvd_entity::animation_duration(entity));
     }

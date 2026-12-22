@@ -167,7 +167,7 @@ pub use nop::SceCommandNop;
 pub(crate) use note::{SceCommandFieldNotice, SceCommandNote};
 pub use object_active::SceCommandObjectActive;
 pub(crate) use object_not_load::SceCommandObjNotLoad;
-pub(crate) use open_door::SceCommandOpenDoor;
+pub(crate) use open_door::{SceCommandOpenDoor, SceCommandResetAnimatedDoor};
 pub use pal3_fog::SceCommandPal3Fog;
 pub use play_sound::SceCommandPlaySound;
 pub use rnd::SceCommandRnd;

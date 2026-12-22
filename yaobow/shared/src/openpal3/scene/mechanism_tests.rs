@@ -9919,6 +9919,45 @@ fn scene_with_nav(nodes: Vec<ScnNode>, cpk: &str, nav: NavFile, game: crate::Gam
 
 #[test]
 #[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_opcode_187_rewinds_q01_door_and_keeps_it_stopped() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let core = assets.load_scn("q01", "q01");
+    core.load();
+    let component = core.get_component(IScnSceneComponent::uuid()).unwrap();
+    let scene = component.inner::<ScnScene>();
+    let (door, animated, _) = scene.open_door(3).unwrap();
+    assert!(animated);
+    let position = door.transform().borrow().position();
+    let duration = super::cvd_entity::animation_duration(&door);
+    door.update(duration);
+    assert!(ScnScene::door_animation_finished(&door));
+    assert!(!scene.reset_animated_door(0xffff));
+    assert!(scene.reset_animated_door(3));
+    door.update(duration);
+    assert!(!ScnScene::door_animation_finished(&door));
+    let restored = door.transform().borrow().position();
+    assert_eq!(
+        [restored.x, restored.y, restored.z],
+        [position.x, position.y, position.z]
+    );
+    assert!(door.visible());
+    scene.open_door(3).unwrap();
+    door.update(duration);
+    assert!(ScnScene::door_animation_finished(&door));
+    core.unload();
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
 fn shipped_pal3a_opcode_164_models_follow_lei_yuange_and_clear() {
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),
