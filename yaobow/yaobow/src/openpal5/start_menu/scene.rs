@@ -512,7 +512,7 @@ fn load_title_model(
     animation_path: Option<&str>,
     position: Vec3,
 ) -> anyhow::Result<()> {
-    let entity = loader.load_world_effect_model(model_path)?;
+    let entity = loader.load_model(model_path)?;
     play_model_animation(loader, &entity, model_path, animation_path);
     model_root(&entity)?
         .transform()
@@ -761,6 +761,62 @@ mod tests {
         for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             assert!(vfs.exists(&format!("/Map/jiemian/jiemian_{x}_{z}.mp")));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
+    fn installed_prequel_bank_wall_uses_baked_gloss() {
+        use radiance::components::mesh::StaticMeshComponent;
+        use radiance::rendering::ShaderProgram;
+
+        let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
+        let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
+        let mut platform = radiance::application::Platform::new();
+        let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
+            .expect("hidden rendering engine");
+        let loader = AssetLoader::new(
+            engine.rendering_component_factory(),
+            Rc::new(vfs),
+            GameType::PAL5Q,
+        );
+        let opening = Pal5Scene::load(&loader, "sn_mingzhou").unwrap();
+        let bank = opening
+            .scene
+            .entities()
+            .into_iter()
+            .find(|entity| {
+                entity
+                    .name()
+                    .to_ascii_lowercase()
+                    .ends_with("/sn_mingzhou_qianzhuang.dff")
+            })
+            .expect("Mingzhou bank NOD prop");
+        let mut pending = vec![bank];
+        let mut matched_wall = false;
+        while let Some(entity) = pending.pop() {
+            pending.extend(entity.children());
+            if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                for geometry in mesh.inner::<StaticMeshComponent>().get_geometries().iter() {
+                    if geometry.vertices.count() == 5146
+                        && geometry
+                            .material
+                            .textures()
+                            .iter()
+                            .any(|texture| texture.name().eq_ignore_ascii_case("sn_xh_qz_qiang01"))
+                    {
+                        assert_eq!(
+                            geometry.material.program(),
+                            ShaderProgram::Pal5PrelitGloss,
+                            "{}",
+                            entity.name()
+                        );
+                        matched_wall = true;
+                    }
+                }
+            }
+        }
+        assert!(matched_wall, "Mingzhou bank wall not found");
     }
 
     #[cfg(windows)]

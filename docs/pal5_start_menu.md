@@ -439,13 +439,14 @@ embedded RenderWare light records or role effect attachments. The opening
 script does not add a light. The bank wall/prop atomic in
 `sn_mingzhou_qianzhuang.dff` has `PRELIT` set and `LIGHT` clear; its
 5,146 baked colors average RGB `(123.8, 125.5, 131.1)` on the 0–255 scale.
-The port uses those colors on its straight-RGBA prelit path, so the authored
-ambient gain does not change the baked wall. Retail initializes an
-option-scaled `PreLit` (5.6 from the installed profile) but can replace it
-with `SceneLit` (1.7 here) in mode 3 (`0x854fc2`–`0x855083`). Neither number
-is a verified brightness multiplier for this wall. The missing evidence is
-the selected retail shader and its uploaded light constants for the bank
-wall and a lit NPC at the same opening pose.
+Retail draw `90183112` (`sn_xh_qz_qiang01`) binds `gloss_sm4p.vsh` and
+`gloss_sm4p.psh`, with the main-view shadow atlas. The pixel shader multiplies
+textured, tinted baked color by the gloss term and by ambient plus visible
+direct sun; each sun channel is capped by the remaining ambient headroom.
+The port uses the same baked-gloss lighting rule with the scene's existing
+shadow atlas; the gameplay cascades are not a match for the retail atlas fit.
+Neither `PreLit` nor `SceneLit` is used as a wall brightness multiplier.
+This draw does not establish a universal alpha cutoff or NPC lighting parity.
 
 Opening dialogue wraps directly onto the next row instead of inserting a
 blank row after every wrap. The retail multiline label checks against its
@@ -478,6 +479,15 @@ scene sun, a light-aligned normal-map basis, and material specular multiplied by
 0.99), times 100, capped at 32. The landscape authors 0.03 for both fields,
 which yields the captured strength and exponent of 0.3 and 32. The existing
 shadowed response is unchanged.
+
+Both engines gate custom clump setup on role-record word `+0x08` or `+0x18`
+being exactly `1` (PAL5 `0x507b32`, PAL5Q `0x5080d2`). Within eligible rigid
+atomics, the first material's MatFX and the aggregate `prt` overrides take
+precedence over the default geometry `LIGHT` split (PAL5 `0x53b070`, PAL5Q
+`0x53b7c0`). `LIGHT` selects lit gloss; otherwise the ordinary route uses baked
+color. `U` explicitly selects lit gloss. Authored effect routes such as the
+`C`-tagged wakes and `Y`-tagged circle keep their existing pipelines. A sibling
+UVA does not select or veto gloss.
 
 The other 41 landscape groups use the shared rigid vertex-gloss pass. In the
 unshadowed callback, the sun contributes at full strength and `MapInfo.ini`

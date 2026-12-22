@@ -326,15 +326,7 @@ impl Pal5Scene {
             // model must not abort the whole scene (foliage is
             // interleaved with buildings, so an early `?` would hide
             // everything after the first bad node).
-            // Retail selects the static-gloss pipeline for the Prequel title pier.
-            let prequel_harbor_gloss = asset_loader.game == crate::GameType::PAL5Q
-                && scene_name.eq_ignore_ascii_case("jiemian")
-                && node.asset_id == 21121;
-            let (model, clumps) = match asset_loader.load_static_prop(
-                &file_path,
-                node.scale[1],
-                prequel_harbor_gloss,
-            ) {
+            let (model, clumps) = match asset_loader.load_static_prop(asset, node.scale[1]) {
                 Ok(model) => model,
                 Err(err) => {
                     failed += 1;

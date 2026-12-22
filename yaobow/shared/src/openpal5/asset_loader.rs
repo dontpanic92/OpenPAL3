@@ -21,9 +21,7 @@ use radiance::{
 
 use crate::loaders::{
     FoliageCard, FoliageResolver, Pal5RoleTextureResolver, Pal5TextureResolver, TextureResolver,
-    dff::{
-        BillboardLighting, DffGlossLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref,
-    },
+    dff::{BillboardLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -94,9 +92,7 @@ pub struct BattleTeam {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModelUsage {
-    WorldEffect,
     General,
-    StaticProp,
     StoryActor,
     SocketEffect,
 }
@@ -106,6 +102,7 @@ pub struct AssetLoader {
     pub(super) game: crate::GameType,
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
+    clump_pipeline_by_path: HashMap<String, Option<bool>>,
     npc_models: HashMap<i32, (i32, Vec3)>,
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
@@ -140,6 +137,18 @@ impl AssetLoader {
     ) -> Rc<Self> {
         let retail_pal5_scene = game == crate::GameType::PAL5;
         let (index, animation_paths) = load_role_tables(&vfs);
+        let mut clump_pipeline_by_path = HashMap::new();
+        for asset in index.values() {
+            let enabled = Some(asset.uses_pal5_clump_pipeline());
+            clump_pipeline_by_path
+                .entry(model_path_key(&asset.file_path.to_string()))
+                .and_modify(|previous| {
+                    if *previous != enabled {
+                        *previous = None;
+                    }
+                })
+                .or_insert(enabled);
+        }
         let foliage_resolver = load_foliage_resolver(&vfs);
         let prequel = game == crate::GameType::PAL5Q;
         let options = if retail_pal5_scene || prequel {
@@ -185,6 +194,7 @@ impl AssetLoader {
             vfs,
             game,
             index,
+            clump_pipeline_by_path,
             npc_models,
             npc_names,
             map_names,
@@ -512,6 +522,7 @@ impl AssetLoader {
     pub fn load_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(
             model_path,
+            None,
             false,
             ModelUsage::General,
             1.0,
@@ -520,30 +531,24 @@ impl AssetLoader {
         .map(|(model, _)| model)
     }
 
-    /// Loads a rigid world effect using the static RenderWare dispatcher,
-    /// even when the clump has a sibling UV-animation dictionary.
-    pub fn load_world_effect_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_model_ex(
-            model_path,
-            false,
-            ModelUsage::WorldEffect,
-            1.0,
-            &self.texture_resolver,
-        )
-        .map(|(model, _)| model)
+    pub fn load_story_actor(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_story_actor_with_resolver(model_path, None, &self.texture_resolver)
     }
 
-    pub fn load_story_actor(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_story_actor_with_resolver(model_path, &self.texture_resolver)
+    pub fn load_story_actor_role(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        let (asset, path) = self.role_model_asset(model_id)?;
+        self.load_story_actor_with_resolver(&path, Some(asset), &self.texture_resolver)
     }
 
     fn load_story_actor_with_resolver(
         &self,
         model_path: &str,
+        asset: Option<&AssetItem>,
         texture_resolver: &dyn TextureResolver,
     ) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(
             model_path,
+            asset,
             false,
             ModelUsage::StoryActor,
             1.0,
@@ -564,6 +569,7 @@ impl AssetLoader {
         let folder = asset.folder_folder.to_string();
         self.load_story_actor_with_resolver(
             &asset.file_path.to_string(),
+            Some(asset),
             &Pal5RoleTextureResolver(&folder),
         )
     }
@@ -585,15 +591,21 @@ impl AssetLoader {
         refs.map(|id| self.weapon_mounts.get(&id).copied())
     }
 
-    pub fn load_attachment_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        let (_, path) = self.socket_model_asset(model_id)?;
-        let (entity, _) = self.load_model_ex(
+    pub fn load_role_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        let (asset, path) = self.role_model_asset(model_id)?;
+        self.load_model_ex(
             &path,
+            Some(asset),
             false,
             ModelUsage::General,
             1.0,
             &self.texture_resolver,
-        )?;
+        )
+        .map(|(model, _)| model)
+    }
+
+    pub fn load_attachment_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        let entity = self.load_role_model(model_id)?;
         // Ordinary attachments replace the clump root, not its child frames.
         for root in entity.children() {
             root.transform()
@@ -608,37 +620,43 @@ impl AssetLoader {
         model_id: u32,
         fog_exempt: bool,
     ) -> anyhow::Result<ComRc<IEntity>> {
-        let (asset, path) = self.socket_model_asset(model_id)?;
+        let (asset, path) = self.role_model_asset(model_id)?;
         let folder = asset.folder_folder.to_string();
         let resolver = Pal5RoleTextureResolver(&folder);
-        self.load_model_ex(&path, fog_exempt, ModelUsage::SocketEffect, 1.0, &resolver)
-            .map(|(model, _)| model)
+        self.load_model_ex(
+            &path,
+            Some(asset),
+            fog_exempt,
+            ModelUsage::SocketEffect,
+            1.0,
+            &resolver,
+        )
+        .map(|(model, _)| model)
     }
 
-    fn socket_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
+    fn role_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
         let asset = self
             .index
             .get(&model_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown attachment model {model_id}"))?;
+            .ok_or_else(|| anyhow::anyhow!("unknown role model {model_id}"))?;
         let path = asset.file_path.to_string();
-        anyhow::ensure!(path.to_ascii_lowercase().ends_with(".dff"));
+        anyhow::ensure!(
+            path.to_ascii_lowercase().ends_with(".dff"),
+            "role model {model_id} is not a DFF: {path}"
+        );
         Ok((asset, path))
     }
 
     pub(super) fn load_static_prop(
         &self,
-        model_path: &str,
+        asset: &AssetItem,
         placement_height_scale: f32,
-        prequel_harbor_gloss: bool,
     ) -> anyhow::Result<(ComRc<IEntity>, Rc<Vec<Clump>>)> {
         self.load_model_ex(
-            model_path,
+            &asset.file_path.to_string(),
+            Some(asset),
             false,
-            if self.retail_pal5_scene || prequel_harbor_gloss {
-                ModelUsage::StaticProp
-            } else {
-                ModelUsage::General
-            },
+            ModelUsage::General,
             placement_height_scale,
             &self.texture_resolver,
         )
@@ -648,6 +666,7 @@ impl AssetLoader {
     pub fn load_model_fog_exempt(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
         self.load_model_ex(
             model_path,
+            None,
             true,
             ModelUsage::General,
             1.0,
@@ -732,6 +751,7 @@ impl AssetLoader {
     fn load_model_ex(
         &self,
         model_path: &str,
+        asset: Option<&AssetItem>,
         fog_exempt: bool,
         usage: ModelUsage,
         placement_height_scale: f32,
@@ -743,6 +763,17 @@ impl AssetLoader {
         // POSIX path. `packfs::pkg::pkg_archive::open` re-normalises
         // `/` → `\` internally, so the pkg lookup for the `.dff`
         // itself keeps working unchanged.
+        let use_clump_pipeline = asset.map_or_else(
+            || match self.clump_pipeline_by_path.get(&model_path_key(model_path)) {
+                Some(Some(enabled)) => *enabled,
+                Some(None) => {
+                    log::warn!("Conflicting PAL5 role pipeline flags for {model_path}");
+                    false
+                }
+                None => false,
+            },
+            AssetItem::uses_pal5_clump_pipeline,
+        );
         let model_path = format!("/Model/{}", model_path.replace('\\', "/"));
         let chunks = self.load_dff_clumps(&model_path)?;
         let uva = self.load_sibling_uva(&model_path);
@@ -763,13 +794,7 @@ impl AssetLoader {
                 bsp_lightmap_tint: None,
                 dynamic_lighting: !fog_exempt || usage == ModelUsage::SocketEffect,
                 normal_maps: !fog_exempt,
-                gloss_lighting: if usage == ModelUsage::WorldEffect
-                    || usage == ModelUsage::StaticProp && uva.is_none()
-                {
-                    DffGlossLighting::StaticVertex
-                } else {
-                    DffGlossLighting::Default
-                },
+                pal5_clump_pipeline: use_clump_pipeline,
                 billboard_lighting: (self.retail_pal5_scene && !fog_exempt).then_some(
                     BillboardLighting {
                         crown_lift: 20.0,
@@ -1240,6 +1265,10 @@ fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
 }
 
 type AnimationPaths = HashMap<(u32, i32), String>;
+
+fn model_path_key(path: &str) -> String {
+    path.replace('\\', "/").to_ascii_lowercase()
+}
 
 fn load_role_tables(vfs: &MiniFs) -> (HashMap<u32, AssetItem>, AnimationPaths) {
     let index_files = [

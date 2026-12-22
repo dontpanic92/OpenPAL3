@@ -40,7 +40,7 @@ layout(location = 4) in uint argb;
 layout(location = 0) out vec2 fragUv;
 layout(location = 1) out vec3 worldPosition;
 layout(location = 2) out vec4 diffuse;
-layout(location = 3) out vec3 specular;
+layout(location = 3) out vec4 gloss;
 
 void main() {
     mat4 clip = mat4(vec4(1, 0, 0, 0), vec4(0, -1, 0, 0),
@@ -52,7 +52,7 @@ void main() {
     fragUv = uv * material.uv_xform.xy + material.uv_xform.zw;
     vec3 n = normalize(normal * mat3(instance.model));
     vec3 lit = frame.ambient.rgb;
-    specular = vec3(0);
+    gloss = vec4(0);
     if (frame.sunDir.w > 0.5) {
         vec3 lightDir = normalize(frame.sunDir.xyz);
         float ndl = dot(n, lightDir);
@@ -63,9 +63,16 @@ void main() {
             ? pow(max(dot(reflect(-viewLight, viewNormal),
                           normalize(-viewPosition.xyz)), 0.0), 32.0)
             : 0.0;
-        float gain = frame.pal5Unshadowed.x;
-        specular = clamp((max(lit - 1.0, 0.0) + highlight)
-            * frame.sunColor.rgb * gain, 0.0, 1.0);
+        if (frame.shadowParams.x > 0.5) {
+            vec3 rawAmbient = frame.pal5PrelitAmbient.w > 0.5
+                ? frame.pal5PrelitAmbient.rgb : frame.ambient.rgb;
+            lit = rawAmbient + max(ndl, 0.0) * frame.sunColor.rgb;
+            gloss = vec4((max(lit - 1.0, 0.0) + highlight)
+                * frame.sunColor.rgb * 0.5, max(ndl, 0.0));
+        } else {
+            gloss.rgb = clamp((max(lit - 1.0, 0.0) + highlight)
+                * frame.sunColor.rgb * frame.pal5Unshadowed.x, 0.0, 1.0);
+        }
     }
     diffuse = unpackUnorm4x8(argb).zyxw * material.tint;
 }

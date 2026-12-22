@@ -264,6 +264,6 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
         None,
         false,
         false,
-        Default::default(),
+        None,
     );
 }

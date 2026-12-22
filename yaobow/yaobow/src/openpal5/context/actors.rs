@@ -263,7 +263,7 @@ impl Pal5ScriptContext {
         if !file_path.ends_with(".dff") {
             return None;
         }
-        match self.asset_loader.load_story_actor(&file_path) {
+        match self.asset_loader.load_story_actor_role(model_id as u32) {
             Ok(entity) => {
                 let y = scene.height_at(x, z).unwrap_or(0.0);
                 entity

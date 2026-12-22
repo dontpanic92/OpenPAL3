@@ -141,9 +141,28 @@ pub struct AssetItem {
     pub empty_string2: NullString,
 }
 
+impl AssetItem {
+    /// PAL5/PAL5Q's clump setup checks the words at record offsets 0x08 and 0x18.
+    pub fn uses_pal5_clump_pipeline(&self) -> bool {
+        self.unknown[1] == 1 || self.unknown[5] == 1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::RoleBinFile;
+
+    #[test]
+    fn clump_pipeline_reads_either_role_word_and_requires_exactly_one() {
+        use binrw::BinRead;
+        for (first, second, expected) in [(1u32, 0u32, true), (0, 1, true), (2, 3, false)] {
+            let mut record = [0; 88];
+            record[8..12].copy_from_slice(&first.to_le_bytes());
+            record[24..28].copy_from_slice(&second.to_le_bytes());
+            let item = super::AssetItem::read(&mut std::io::Cursor::new(record)).unwrap();
+            assert_eq!(item.uses_pal5_clump_pipeline(), expected);
+        }
+    }
 
     #[test]
     fn reads_models_with_and_without_attachments_in_directory_order() {

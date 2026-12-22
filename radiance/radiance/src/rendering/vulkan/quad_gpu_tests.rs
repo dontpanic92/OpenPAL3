@@ -450,7 +450,7 @@ fn pal3_geometry_gpu_matches_lighting_blend_modes_and_fog() {
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal5_gpu_matches_unshadowed_gloss_skin_and_light_aligned_normals() {
+fn pal5_gpu_matches_gloss_skin_and_light_aligned_normals() {
     check_quad_gpu(None, Some(ShaderProgram::Pal5PrelitGloss));
 }
 
@@ -762,6 +762,13 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 );
             }
         } else if opacity == Some(ShaderProgram::Pal5PrelitGloss) {
+            let shadow_map = super::super::shadow_map::ShadowMap::new(
+                device.clone(),
+                &instance,
+                physical,
+                &allocator,
+            )
+            .unwrap();
             check_title_lighting(
                 &device,
                 &allocator,
@@ -771,6 +778,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &shaders,
                 &mut textures,
                 &mut target,
+                &shadow_map,
             );
         } else if let Some(
             program @ (ShaderProgram::TerrainSplat
@@ -4083,6 +4091,7 @@ fn check_title_lighting(
     shaders: &VulkanShaderCache,
     textures: &mut VulkanTextureStore,
     target: &mut QuadReadback<'_>,
+    shadow_map: &super::super::shadow_map::ShadowMap,
 ) {
     use crate::{comdef::IEntityExt, math::Mat44, rendering::MaterialParams, scene::CoreEntity};
     let albedo = TextureStore::get_or_update("test::title-lighting-albedo", || {
@@ -4266,6 +4275,62 @@ fn check_title_lighting(
             assert_eq!(&clipped[..4], &pixels[..4]);
         }
         let highlight = (0.5f64 / 0.27f64.sqrt()).powi(32);
+        if case == 1 {
+            let mut projected = Mat44::new_identity();
+            projected[2][2] = 0.0;
+            projected[2][3] = 0.5;
+            per_frame.set_shadow(Some((
+                [projected; 3],
+                [1800., 2000., 1.],
+                [1., 0., 0.25, 1.],
+            )));
+            per_frame.use_projected_shadow_regions();
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            descriptors.write_shadow_map_binding(
+                &frame_sets,
+                shadow_map.image_view(),
+                shadow_map.sampler(),
+            );
+            for (clear_depth, lighting) in [(0., [0.1, 0.2, 0.3]), (1., [0.5, 0.4, 0.4])] {
+                runner
+                    .run_commands_one_shot(|dev, cb| {
+                        let (_, scissor) = super::super::shadow_map::shadow_raster(4);
+                        let clear = [vk::ClearValue {
+                            depth_stencil: vk::ClearDepthStencilValue {
+                                depth: clear_depth,
+                                stencil: 0,
+                            },
+                        }];
+                        for region in 0..super::super::shadow_map::CASCADE_COUNT {
+                            let begin = vk::RenderPassBeginInfo::default()
+                                .render_pass(shadow_map.render_pass())
+                                .framebuffer(shadow_map.framebuffer(region))
+                                .render_area(scissor)
+                                .clear_values(&clear);
+                            dev.cmd_begin_render_pass(*cb, &begin, vk::SubpassContents::INLINE);
+                            dev.cmd_end_render_pass(*cb);
+                        }
+                    })
+                    .unwrap();
+                let expected = std::array::from_fn::<_, 3, _>(|i| {
+                    [200., 120., 40.][i]
+                        * ([128., 64., 96.][i] / 255.)
+                        * (1.0 + [0.2, 0.1, 0.05][i] * highlight)
+                        * lighting[i]
+                        * 128.
+                        / 255.
+                });
+                for pixel in draw(target).chunks_exact(4) {
+                    for i in 0..3 {
+                        assert!(
+                            (f64::from(pixel[i]) - expected[i]).abs() < 2.,
+                            "shadow depth {clear_depth}: {pixel:?} != {expected:?}"
+                        );
+                    }
+                    assert_eq!(pixel[3], 128);
+                }
+            }
+        }
         let expected = match case {
             1 => std::array::from_fn(|i| {
                 [200., 120., 40.][i]

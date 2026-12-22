@@ -369,13 +369,7 @@ fn load_actor(
         .with_context(|| format!("no dock surface at {x}, {z}"))?;
     let is_ship = placement.npc == SHIPS[0].npc;
     let entity = if is_ship {
-        let path = loader
-            .index
-            .get(&(model_id as u32))
-            .with_context(|| format!("missing role model {model_id}"))?
-            .file_path
-            .to_string();
-        loader.load_model(&path)?
+        loader.load_role_model(model_id as u32)?
     } else {
         loader.load_harbor_pedestrian(model_id as u32)?
     };
