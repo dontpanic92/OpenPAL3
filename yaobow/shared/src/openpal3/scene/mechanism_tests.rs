@@ -6448,6 +6448,31 @@ fn shipped_deferred_scene_loading_matches_synchronous_entities_and_finishes_once
 
 #[test]
 #[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_completion_unlock_controls_q01_object() {
+    use crate::openpal3::comdef::IScnSceneComponent;
+
+    let path = std::env::var("PAL3A_ASSET_PATH").expect("PAL3A_ASSET_PATH");
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(std::path::Path::new(&path), None)),
+        crate::GameType::PAL3A,
+    ));
+    for unlocked in [false, true] {
+        let root = assets.load_adventure_scn("q01", "q01", false, unlocked);
+        let component = root
+            .get_component(IScnSceneComponent::uuid())
+            .unwrap()
+            .query_interface::<IScnSceneComponent>()
+            .unwrap();
+        let scene = component.inner::<ScnScene>();
+        scene.load_objects_for_test();
+        let entity = scene.get_root_object(0xa3).expect("Q01 completion object");
+        assert_eq!(entity.visible(), unlocked);
+    }
+}
+
+#[test]
+#[ignore = "requires original game assets via PAL3A_ASSET_PATH"]
 fn shipped_pal3a_deferred_scene_loading_matches_synchronous_entities_and_finishes_once() {
     check_deferred_scene_loading(
         crate::GameType::PAL3A,
@@ -12683,6 +12708,22 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         let owner = super::RoleController::get_role_controller(npc.clone()).unwrap();
         let role = owner.inner::<super::RoleController>();
         role.set_proc_id(6001);
+        if game == GameType::PAL3A && !blocked {
+            let position = leader.transform().borrow().position();
+            for kind in [1, 5] {
+                role.set_script_movement_source(kind, 0);
+                assert!(matches!(
+                    scene.select_world_interaction(0, &position, 0),
+                    Some(WorldInteraction::NpcProcedure(6001))
+                ));
+            }
+            role.set_script_movement_source(2, 0);
+            assert!(matches!(
+                scene.select_world_interaction(0, &position, 0),
+                Some(WorldInteraction::Procedure(6001))
+            ));
+            role.set_script_movement_source(0, 0);
+        }
         role.start_team_movement(Vec3::new(150., 1., 18.)).unwrap();
         assert!(role.script_task_active());
         role.set_native_yaw(30.);

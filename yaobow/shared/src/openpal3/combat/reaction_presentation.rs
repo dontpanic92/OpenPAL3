@@ -64,13 +64,54 @@ pub(super) fn idle_clip_with(
         clips.dead
     } else if actor.vitals.defending {
         clips.defence
-    } else if actor.vitals.current.hp < actor.vitals.maximum.hp / 4 {
+    } else if actor.vitals.current.hp < actor.vitals.maximum.hp / 4
+        && !(clips == CombatActionClips::PAL3A && slot == 2 && actor.transformed)
+    {
         clips.dying
     } else {
         clips.pre_attack
     }
 }
 
+pub(super) fn peach_beast_model(battle: &BattleState, slot: usize, role: &RoleController) -> bool {
+    battle.game() == crate::GameType::PAL3A && slot == 2 && role.model_name() == "106"
+}
+
+pub(super) fn missing_peach_beast_guard(
+    battle: &BattleState,
+    slot: usize,
+    role: &RoleController,
+    clip: &str,
+) -> bool {
+    let clips = battle.action_clips();
+    peach_beast_model(battle, slot, role)
+        && [clips.start_defence, clips.defence, clips.defence_be_attack].contains(&clip)
+        && !role.prepare_anim(clip)
+}
+
+pub(super) fn pause_missing_guard(role: &RoleController) {
+    // Retail selects no replacement action. Keep the rendered pose without playing a fallback.
+    role.active_animation()
+        .inner::<AnimatedMeshComponent>()
+        .set_playback_paused(true);
+}
+
+pub(super) fn play_reaction_idle(
+    battle: &BattleState,
+    slot: usize,
+    role: &RoleController,
+) -> Result<()> {
+    let actor = battle.actor(slot).context("Missing reaction idle actor")?;
+    let clip = idle_clip_with(battle.action_clips(), slot, actor);
+    if missing_peach_beast_guard(battle, slot, role, clip) {
+        pause_missing_guard(role);
+    } else if !role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
+        bail!("Missing reaction idle animation {clip}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(super) fn idle_clip(slot: usize, actor: &PhysicalActor) -> &'static str {
     idle_clip_with(CombatActionClips::PAL3, slot, actor)
 }
@@ -106,7 +147,7 @@ pub(in crate::openpal3) fn restore_status_opacity(
 }
 
 enum Phase {
-    Reaction(ActorAnimation),
+    Reaction(Option<ActorAnimation>),
     RestoreIdle,
     Done,
 }
@@ -280,13 +321,15 @@ impl HitReaction {
         let clips = battle.action_clips();
         let clip = reaction_clip_with(clips, slot, actor, &role.active_animation_name());
         let party_idles = [clips.pre_attack, clips.dying, clips.dead, clips.defence];
-        let idle = if slot < 5 {
+        let idle = if peach_beast_model(battle, slot, role) {
+            &[clips.pre_attack, clips.be_attack][..]
+        } else if slot < 5 {
             &party_idles[..]
         } else {
             &["z1"][..]
         };
         for name in std::iter::once(clip).chain(idle.iter().copied()) {
-            if !role.prepare_anim(name) {
+            if !role.prepare_anim(name) && !missing_peach_beast_guard(battle, slot, role, name) {
                 bail!("Missing reaction/idle animation {name}");
             }
         }
@@ -297,14 +340,26 @@ impl HitReaction {
         Self::preflight(battle, slot, &entity)?;
         let actor = battle.actor(slot).unwrap();
         let controller = RoleController::get_role_controller(entity.clone()).unwrap();
-        let current = controller.inner::<RoleController>().active_animation_name();
-        let clip = reaction_clip_with(battle.action_clips(), slot, actor, &current);
-        let animation = if clip == current {
-            ActorAnimation::rewind_current(controller.clone())
+        let role = controller.inner::<RoleController>();
+        let current = role.active_animation_name();
+        let clip = if peach_beast_model(battle, slot, role) && actor.vitals.defending {
+            battle.action_clips().defence_be_attack
         } else {
-            ActorAnimation::start(controller.clone(), clip)
-        }
-        .map_err(|error| anyhow::anyhow!("Cannot start hit reaction: {error:?}"))?;
+            reaction_clip_with(battle.action_clips(), slot, actor, &current)
+        };
+        let animation = if missing_peach_beast_guard(battle, slot, role, clip) {
+            pause_missing_guard(role);
+            None
+        } else {
+            Some(
+                if clip == current {
+                    ActorAnimation::rewind_current(controller.clone())
+                } else {
+                    ActorAnimation::start(controller.clone(), clip)
+                }
+                .map_err(|error| anyhow::anyhow!("Cannot start hit reaction: {error:?}"))?,
+            )
+        };
         Ok(Self {
             slot,
             role_id: actor.role_id,
@@ -322,7 +377,7 @@ impl HitReaction {
     }
 
     pub(super) fn relinquish_capture(&mut self) {
-        if let Phase::Reaction(animation) = &mut self.phase {
+        if let Phase::Reaction(Some(animation)) = &mut self.phase {
             animation.relinquish_capture();
         }
     }
@@ -389,12 +444,17 @@ impl HitReaction {
         }
         match &mut self.phase {
             Phase::Reaction(animation) => {
-                let step = animation
-                    .poll()
-                    .map_err(|error| anyhow::anyhow!("Invalidated hit animation: {error:?}"))?;
+                let over = if let Some(animation) = animation {
+                    let step = animation
+                        .poll()
+                        .map_err(|error| anyhow::anyhow!("Invalidated hit animation: {error:?}"))?;
+                    step.finished || step.events.iter().any(|event| event.name == "over")
+                } else {
+                    true
+                };
                 // gbActor::Update (0x100034a2) generates over independently of
                 // MV3 descriptors after updating the terminal pose.
-                if step.finished || step.events.iter().any(|event| event.name == "over") {
+                if over {
                     // Native 0x50ed79 clears task visibility at over. Party
                     // rendering ignores that flag (0x509e28); enemy rendering does not.
                     let hidden = self.slot >= 5 && !actor.vitals.enabled;
@@ -418,10 +478,7 @@ impl HitReaction {
                 }
             }
             Phase::RestoreIdle => {
-                let clip = idle_clip_with(battle.action_clips(), self.slot, actor);
-                if !role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
-                    bail!("Missing reaction idle animation {clip}");
-                }
+                play_reaction_idle(battle, self.slot, role)?;
                 self.playback_id = role.playback_id();
                 self.mesh_playback_id = role
                     .active_animation()

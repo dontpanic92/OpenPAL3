@@ -854,6 +854,10 @@ impl RoleController {
         !matches!(self.script_kind.get(), 1 | 2 | 5)
     }
 
+    pub(super) fn counts_as_npc_target(&self) -> bool {
+        self.script_kind.get() != 2
+    }
+
     fn allows_interaction_facing(&self) -> bool {
         self.interaction_facing.get() == 0 && self.native_movement_mode.get() != 3
     }

@@ -472,6 +472,12 @@ impl Pal3MenuState {
 }
 
 impl IPal3MenuStateImpl for Pal3MenuState {
+    fn status_opened(&self) {
+        if let Some(data) = &self.data {
+            self.state.borrow_mut().award_status_titles(data);
+        }
+    }
+
     fn native_page_preview_texture(&self, page: i32) -> i32 {
         self.preview
             .borrow()

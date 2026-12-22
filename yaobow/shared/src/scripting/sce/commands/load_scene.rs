@@ -56,13 +56,12 @@ impl SceCommand for SceCommandLoadScene {
                 .unwrap();
 
             scene_manager.pop_scene();
-            let scene = if staged {
-                state
-                    .asset_mgr()
-                    .load_scn_deferred(&self.name, &self.sub_name)
-            } else {
-                state.asset_mgr().load_scn(&self.name, &self.sub_name)
-            };
+            let scene = state.asset_mgr().load_adventure_scn(
+                &self.name,
+                &self.sub_name,
+                staged,
+                state.global_state().persistent_state().q01_unlocked(),
+            );
             scene_manager.push_scene(scene);
             self.started = true;
             if staged {

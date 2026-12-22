@@ -120,8 +120,11 @@ pub(crate) enum ScalarOperand {
 }
 
 pub(crate) use cmp::SceCommandNativeCmp;
+pub(crate) use combat::{
+    SceCommandArmM19Carryover, SceCommandBattleRequestFlag, SceCommandCombatStartPeachBeastForm,
+    SceCommandCombatStartWolfForm,
+};
 pub use combat::{SceCommandCombatBoss, SceCommandCombatSetting};
-pub(crate) use combat::{SceCommandArmM19Carryover, SceCommandCombatStartWolfForm};
 pub use dlg::SceCommandDlg;
 pub use dlg_face::SceCommandDlgFace;
 pub use dlg_sel::SceCommandDlgSel;
@@ -208,7 +211,7 @@ pub(crate) use show_chat_rest::{ChatRestEvent, ChatRestState};
 pub use skee_entry::SceCommandSkeeEntry;
 pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
-pub(crate) use switch_menu::SceCommandSwitch2Menu;
+pub(crate) use switch_menu::{SceCommandCompletionSave, SceCommandSwitch2Menu};
 pub(crate) use switch_rs::{SceCommandAssistantEntry, SceCommandKillFlyer, SceCommandSwitchRs};
 pub(crate) use deal::{BargainOutcome, DealCart, DealConfig, DealOfferAfter, DealOfferDialogue, DealOfferResult, DealRng};
 pub(crate) use hockshop::{

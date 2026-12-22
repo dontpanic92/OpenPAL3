@@ -221,6 +221,9 @@ impl DealCart {
             next.inventory_mut().add_stack(id, 1);
         }
         next.add_money(-price);
+        if next.money() < 50 {
+            next.record_low_cash_title(1, data);
+        }
         *state = next;
         Some(price)
     }
@@ -300,6 +303,9 @@ impl DealConfig {
         let price = unit.checked_mul(count)?;
         state.add_money(-price);
         state.inventory_mut().add_stack(id, count);
+        if state.money() < 50 && (price > 0 || self.prop.contains(&item)) {
+            state.record_low_cash_title(1, data);
+        }
         Some(price)
     }
 

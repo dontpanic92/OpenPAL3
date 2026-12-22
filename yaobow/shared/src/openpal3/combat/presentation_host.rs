@@ -1,4 +1,10 @@
-use crate::openpal3::scene::{RoleAnimationRepeatMode, RoleController};
+use crate::openpal3::{
+    completion::{
+        AttackTitleEvent, HEMOSTATIC_HERB_ID, NormalAttackTitleSource, SPIRIT_RESTORING_PILL_ID,
+        StealOutcome, WheelTitleEvent,
+    },
+    scene::{RoleAnimationRepeatMode, RoleController},
+};
 use anyhow::{Context, Result, bail};
 use radiance::{
     comdef::{IEntityExt, ISceneExt},
@@ -32,10 +38,11 @@ use super::{
     group_scheduler::{GroupCallback, GroupId, GroupRoot, GroupScheduler},
     guard_presentation::{GuardPresentation, GuardStep},
     lifecycle::{BattleTerminal, TerminalPhase, TerminalSignals},
-    melee_presentation::{MeleePresentation, MeleeStep, Phase},
+    melee_presentation::{MeleePresentation, MeleeStep, Phase, ProtectStage},
     movement::{StandardTravel, TravelStep, apply_heading, normalize, reflected},
     reaction_presentation::{
-        HitReaction, ReactionStep, idle_clip_with, restore_death_opacity, restore_status_opacity,
+        HitReaction, ReactionStep, idle_clip_with, peach_beast_model, play_reaction_idle,
+        restore_death_opacity, restore_status_opacity,
     },
     resource_feedback::{FeedbackKind, FloatingFeedback, ResourceFeedback, decay_offsets},
     resources::ResourceNotice,
@@ -62,6 +69,17 @@ pub struct PresentationHostStep {
     pub escaped: bool,
     pub consumed_items: Vec<u32>,
     pub(super) nimbus_casts: i32,
+    pub(super) combined_actions: Vec<u32>,
+    pub(super) wheel_title_event: Option<WheelTitleEvent>,
+    pub(super) steal_outcomes: Vec<StealOutcome>,
+    pub(super) hemostatic_herb_title_uses: usize,
+    pub(super) spirit_restoring_pill_title_uses: usize,
+    pub(super) money_heal_title_targets: usize,
+    pub(super) poison_cleanse_title_uses: usize,
+    pub(super) role_7412_zero_hp_events: usize,
+    pub(super) low_cash_transactions: usize,
+    pub(super) protect_actions: usize,
+    pub(super) attack_title_events: Vec<AttackTitleEvent>,
     pub stolen_items: Vec<(u32, i32)>,
     /// Item IDs whose stacks were stolen by enemy attack `914` or special item `28`.
     pub stolen_player_items: Vec<u32>,
@@ -792,7 +810,12 @@ impl BattlePresentationHost {
                     if actor.unsupported_turn_effects {
                         bail!("Unsupported rendered turn effects");
                     }
-                    MeleePresentation::preflight_actor(commands.battle(), slot, &entity)?;
+                    if !(commands.battle().game() == crate::GameType::PAL3A
+                        && slot == 2
+                        && actor.transformed)
+                    {
+                        MeleePresentation::preflight_actor(commands.battle(), slot, &entity)?;
+                    }
                     HitReaction::preflight(commands.battle(), slot, &entity)?;
                     if slot < 5 && actor.vitals.current.hp <= 0 {
                         let controller = RoleController::get_role_controller(entity)
@@ -1077,35 +1100,50 @@ impl BattlePresentationHost {
         slot: usize,
         entity: crosscom::ComRc<radiance::comdef::IEntity>,
     ) -> Result<()> {
-        let wolf_handoff = if slot == 0 && self.commands.battle().game() == crate::GameType::PAL3A {
-            let actor = self
-                .commands
-                .battle()
-                .actor(slot)
-                .context("Missing transforming actor")?;
-            let idle = idle_clip_with(self.commands.battle().action_clips(), slot, actor);
-            let controller = RoleController::get_role_controller(entity.clone())
-                .context("Missing transformed role controller")?;
-            if !controller.inner::<RoleController>().prepare_anim(idle) {
-                bail!("Missing transformed role idle {idle}");
-            }
-            Some((controller, idle))
-        } else {
-            None
-        };
+        let handoff =
+            if matches!(slot, 0 | 2) && self.commands.battle().game() == crate::GameType::PAL3A {
+                let actor = self
+                    .commands
+                    .battle()
+                    .actor(slot)
+                    .context("Missing transforming actor")?;
+                let clips = self.commands.battle().action_clips();
+                let fatal_revert = slot == 2 && !actor.transformed && actor.vitals.current.hp <= 0;
+                let idle = if fatal_revert || (slot == 2 && actor.transformed) {
+                    clips.pre_attack
+                } else {
+                    idle_clip_with(clips, slot, actor)
+                };
+                let controller = RoleController::get_role_controller(entity.clone())
+                    .context("Missing transformed role controller")?;
+                if !controller.inner::<RoleController>().prepare_anim(idle) {
+                    bail!("Missing transformed role idle {idle}");
+                }
+                Some((controller, idle, fatal_revert))
+            } else {
+                None
+            };
         self.arena.replace_party_actor(slot, entity)?;
         self.effect_action_starts[slot] = None;
         self.action_poses[slot] = None;
         self.reaction_playback[slot] = None;
         self.idle_reactions[slot] = None;
         self.guard_idle_playback[slot] = None;
-        if let Some((controller, idle)) = wolf_handoff {
+        if let Some((controller, idle, fatal_revert)) = handoff {
             self.preparation_idle_playback[slot] = None;
             let role = controller.inner::<RoleController>();
             role.set_auto_play_idle(false);
             role.set_native_presence(1);
             if !role.try_play_anim(idle, RoleAnimationRepeatMode::Loop) {
                 bail!("Cannot start transformed role idle {idle}");
+            }
+            if fatal_revert {
+                if let Some(cast) = &mut self.casts[slot] {
+                    let entity = self.arena.actor(slot).context("Missing reverted caster")?;
+                    cast.rebind_for_death(&self.commands, entity)?;
+                } else {
+                    self.queue_reaction(slot)?;
+                }
             }
         }
         Ok(())
@@ -1297,6 +1335,12 @@ impl BattlePresentationHost {
 
     pub fn commands(&self) -> &BattleCommands {
         &self.commands
+    }
+
+    pub(super) fn take_victory_party_reversions(&mut self) -> Vec<(usize, &'static str)> {
+        let battle = self.commands.battle_mut();
+        battle.revert_peach_beast_for_victory();
+        battle.take_pending_party_transforms()
     }
 
     #[cfg(test)]
@@ -2356,6 +2400,8 @@ impl BattlePresentationHost {
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         report.summoned_enemies = self.commands.battle_mut().take_pending_summons();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
+        report.role_7412_zero_hp_events = self.commands.battle_mut().take_role_7412_zero_hp_events();
+        report.low_cash_transactions = self.commands.battle_mut().take_low_cash_transactions();
         if self.commands.battle().game() == crate::GameType::PAL3A
             && report.party_transforms.contains(&(2, "106"))
         {
@@ -2696,6 +2742,7 @@ impl BattlePresentationHost {
                     .battle_mut()
                     .activate_five_wheel_petal(source, slot)
                 {
+                    report.wheel_title_event = Some(WheelTitleEvent::Petal);
                     let element = self.commands.battle().five_lineup_element();
                     self.show_five_lineup_forbid_banner(source, element, self.time);
                     self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
@@ -2708,6 +2755,7 @@ impl BattlePresentationHost {
                     .battle_mut()
                     .activate_five_wheel_transform(source)
                 {
+                    report.wheel_title_event = Some(WheelTitleEvent::Transform);
                     // PAL3A 0x4f367e: party-only ground array, separate from effect 164.
                     self.party_lineup_pulse = Some(FiveLineupPulse::show(2.0));
                     if let Some(effects) = &mut self.effects {
@@ -2871,7 +2919,9 @@ impl BattlePresentationHost {
             .context("Missing lineup role controller")?;
         let role = controller.inner::<RoleController>();
         let idle = idle_clip_with(battle.action_clips(), slot, actor);
-        if role.active_animation_name() != idle
+        if peach_beast_model(battle, slot, role) {
+            play_reaction_idle(battle, slot, role)?;
+        } else if role.active_animation_name() != idle
             && !role.try_play_anim(idle, RoleAnimationRepeatMode::Loop)
         {
             bail!("Cannot restore lineup idle animation at slot {slot}");
@@ -3431,6 +3481,21 @@ impl BattlePresentationHost {
                 },
             )
             .map_err(|error| anyhow::anyhow!("Item resolution failed: {error:?}"))?;
+        // PAL3A 0x4e3195 admits the single target at rest; 0x4e0b60 credits
+        // the item before resource application, even if nothing is restored.
+        let title_uses = match item_report.item_id {
+            HEMOSTATIC_HERB_ID => Some(&mut report.hemostatic_herb_title_uses),
+            SPIRIT_RESTORING_PILL_ID => Some(&mut report.spirit_restoring_pill_title_uses),
+            _ => None,
+        };
+        if self.commands.battle().game() == crate::GameType::PAL3A
+            && let Some(uses) = title_uses
+            && let [hit] = item_report.targets.as_slice()
+            && self.arena.actor(hit.target).is_some()
+            && self.arena.actor_at_rest(hit.target)?
+        {
+            *uses += 1;
+        }
         if !super::battle::is_spirit_bead(item_report.item_id) {
             report.consumed_items.push(item_report.item_id);
         }
@@ -3573,6 +3638,37 @@ impl BattlePresentationHost {
             report.consumed_items.push(item_id);
         }
         report.nimbus_casts += i32::from(skill_report.nimbus_cast);
+        report.steal_outcomes.extend(skill_report.steal_outcomes);
+        // PAL3A ally dispatch (0x4e286b..0x4e29a4) gates each target before applying HP.
+        if self.commands.battle().game() == crate::GameType::PAL3A && skill_report.skill_id == 4106 {
+            for hit in &skill_report.targets {
+                if self
+                    .commands
+                    .battle()
+                    .actor(hit.target)
+                    .is_some_and(|actor| !actor.magic_barrier)
+                    && self.arena.actor(hit.target).is_some()
+                    && self.arena.actor_at_rest(hit.target)?
+                {
+                    report.money_heal_title_targets += 1;
+                }
+            }
+        }
+        // PAL3A ally dispatch (0x4e286b..0x4e29a4) gates title 7 on rest and
+        // Magic Barrier, not on whether the subsequent poison clear has any effect.
+        if self.commands.battle().game() == crate::GameType::PAL3A
+            && skill_report.skill_id == 4105
+            && let [hit] = skill_report.targets.as_slice()
+            && self
+                .commands
+                .battle()
+                .actor(hit.target)
+                .is_some_and(|actor| !actor.magic_barrier)
+            && self.arena.actor(hit.target).is_some()
+            && self.arena.actor_at_rest(hit.target)?
+        {
+            report.poison_cleanse_title_uses += 1;
+        }
         for &(item_id, count) in &skill_report.stolen_items {
             if let Some(inv) = self.ui.inventory_mut() {
                 inv.add_stack(item_id, count);
@@ -3725,6 +3821,7 @@ impl BattlePresentationHost {
                 },
             )
             .map_err(|error| anyhow::anyhow!("Combined action resolution failed: {error:?}"))?;
+        report.combined_actions.push(combined_report.combined_id);
         let damaged: Vec<usize> = combined_report
             .targets
             .iter()
@@ -4238,7 +4335,10 @@ impl BattlePresentationHost {
         visible: [bool; ACTOR_SLOTS],
         report: &mut PresentationHostStep,
     ) -> Result<()> {
-        if self.casts[slot].is_none() {
+        if self.casts[slot]
+            .as_ref()
+            .is_none_or(|cast| cast.awaiting_peach_beast_death_swap(&self.commands))
+        {
             return Ok(());
         }
         // Earlier physical markers in this scan may have killed this
@@ -4407,6 +4507,106 @@ impl BattlePresentationHost {
         Ok(())
     }
 
+    fn advance_protect_admission(
+        &mut self,
+        source: usize,
+        id: ActionId,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
+        let battle = self.commands.battle();
+        if source < 5 || battle.game() != crate::GameType::PAL3A {
+            return Ok(());
+        }
+        let Some(melee) = self.melees[source]
+            .as_ref()
+            .filter(|melee| melee.can_schedule_protect(&self.commands))
+        else {
+            return Ok(());
+        };
+        let target = melee.target();
+        if melee.protect_stage == ProtectStage::Submitted
+            || !battle.protect_heroine_slots().contains(&target)
+        {
+            return Ok(());
+        }
+        if melee.protect_stage == ProtectStage::Unregistered {
+            if !battle.has_protect_eligibility(target)
+                || !self.actor_idle()[0]
+                || !self.arena.actor_at_rest(0)?
+                || !self.arena.actor_at_rest(target)?
+            {
+                return Ok(());
+            }
+            let attacker = self.arena.actor(source).context("Missing Protect attacker")?;
+            let heroine = self.arena.actor(target).context("Missing Protect target")?;
+            let distance = super::movement::length(Vec3::sub(
+                &attacker.transform().borrow().position(),
+                &heroine.transform().borrow().position(),
+            ));
+            if !(distance > 50. && distance < 120.) {
+                return Ok(());
+            }
+            self.melees[source].as_mut().unwrap().protect_stage = ProtectStage::Pending;
+        }
+
+        // The child action belongs to Nangong Huang, not the targeted heroine.
+        // Its packet names him as source and the heroine as target (0x4f054a).
+        if !self.actor_idle()[0]
+            || self.queued[0].is_some()
+            || !self.commands.battle().actor(0).is_some_and(|actor| {
+                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+            })
+        {
+            return Ok(());
+        }
+        let tasks = &mut self.actor_tasks[0];
+        let owner = id.task_owner();
+        if !tasks.acquire(owner, true) {
+            return Ok(());
+        }
+        if let Err(error) = tasks.push(owner, ActorTaskMode::Append, Phase::Protect(None)) {
+            let _ = tasks.release(owner);
+            bail!("Cannot submit Protect pose: {error:?}");
+        }
+        self.clear_actor_idle_state(0);
+        self.melees[source].as_mut().unwrap().protect_stage = ProtectStage::Submitted;
+        report.protect_actions += 1;
+        Ok(())
+    }
+
+    fn release_protect_pose(&mut self, slot: usize, attack: Option<ActionId>) -> Result<()> {
+        let tasks = &mut self.actor_tasks[slot];
+        let Some((owner, true)) = tasks.owner() else {
+            return Ok(());
+        };
+        let Some(Phase::Protect(playback)) = tasks.tasks().first().map(|task| &task.payload) else {
+            return Ok(());
+        };
+        if attack.is_some_and(|attack| attack.task_owner() != owner) {
+            return Ok(());
+        }
+        let playback = *playback;
+        tasks
+            .release(owner)
+            .map_err(|error| anyhow::anyhow!("Cannot release Protect pose: {error:?}"))?;
+        if playback.is_some()
+            && self.actor_playback(slot).ok() == playback
+            && self.commands.battle().actor(slot).is_some_and(|actor| {
+                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+            })
+        {
+            let entity = self.arena.actor(slot).context("Missing Protect actor")?;
+            let controller = RoleController::get_role_controller(entity)
+                .context("Missing Protect controller")?;
+            play_reaction_idle(
+                self.commands.battle(),
+                slot,
+                controller.inner::<RoleController>(),
+            )?;
+        }
+        Ok(())
+    }
+
     fn advance_melee_group(
         &mut self,
         group_id: GroupId,
@@ -4416,6 +4616,7 @@ impl BattlePresentationHost {
         visible: [bool; ACTOR_SLOTS],
         report: &mut PresentationHostStep,
     ) -> Result<()> {
+        self.advance_protect_admission(slot, id, report)?;
         let Some(current) = &mut self.melees[slot] else {
             return Ok(());
         };
@@ -4448,7 +4649,23 @@ impl BattlePresentationHost {
         {
             effects.spawn_effect_at(effect_id as i32, [-pos.x, pos.y, -pos.z])?;
         }
+        let title_source = if self.commands.battle().game() == crate::GameType::PAL3A {
+            NormalAttackTitleSource::from_slot(slot)
+        } else {
+            None
+        };
         for hit in &step.hits {
+            if let Some(source) = title_source {
+                // PAL3A credits the critical roll first, regardless of the target outcome.
+                if hit.critical {
+                    report
+                        .attack_title_events
+                        .push(AttackTitleEvent::for_critical(source));
+                }
+                report
+                    .attack_title_events
+                    .push(AttackTitleEvent::Normal(source));
+            }
             if let Some(item_id) = hit.stolen_player_item {
                 report.stolen_player_items.push(item_id);
             }
@@ -4494,6 +4711,9 @@ impl BattlePresentationHost {
         } else if step.finished {
             self.melees[slot] = None;
             self.groups.complete_group(group_id, 0);
+        }
+        if slot >= 5 && (step.cancelled || step.finished) {
+            self.release_protect_pose(0, Some(id))?;
         }
         if step.cancelled {
             self.cancel_selection();
@@ -4714,7 +4934,8 @@ impl BattlePresentationHost {
                 source,
                 self.commands.battle().actor(source).unwrap(),
             );
-            if role.active_animation_name() != idle
+            if (role.active_animation_name() != idle
+                || peach_beast_model(self.commands.battle(), source, role))
                 && !role.try_play_anim(idle, crate::openpal3::scene::RoleAnimationRepeatMode::Loop)
             {
                 bail!("Cannot restore expired guard idle");
@@ -4777,8 +4998,10 @@ impl BattlePresentationHost {
                 self.commands.battle().actor(slot).unwrap(),
             )
         };
-        if role.active_animation_name() != clip
-            && !role.try_play_anim(clip, crate::openpal3::scene::RoleAnimationRepeatMode::Loop)
+        if !preparing && peach_beast_model(self.commands.battle(), slot, role) {
+            play_reaction_idle(self.commands.battle(), slot, role)?;
+        } else if role.active_animation_name() != clip
+            && !role.try_play_anim(clip, RoleAnimationRepeatMode::Loop)
         {
             bail!("Cannot select preparation default {clip}");
         }
@@ -4805,17 +5028,30 @@ impl BattlePresentationHost {
     }
 
     fn queue_reaction(&mut self, slot: usize) -> Result<()> {
+        self.release_protect_pose(slot, None)?;
+        let entity = self.arena.actor(slot).context("Missing reaction actor")?;
+        if self
+            .commands
+            .battle()
+            .actor(slot)
+            .is_some_and(|actor| actor.vitals.current.hp <= 0)
+            && let Some(controller) = RoleController::get_role_controller(entity.clone())
+            && peach_beast_model(
+                self.commands.battle(),
+                slot,
+                controller.inner::<RoleController>(),
+            )
+        {
+            // The death reaction is admitted by the human-model handoff.
+            return Ok(());
+        }
         self.validate_reaction_playback(slot)?;
         self.validate_guard_idle(slot)?;
         self.validate_preparation_idle(slot)?;
         if let Some(reaction) = &self.idle_reactions[slot] {
             reaction.validate(self.commands.battle())?;
         }
-        HitReaction::preflight(
-            self.commands.battle(),
-            slot,
-            &self.arena.actor(slot).context("Missing reaction actor")?,
-        )?;
+        HitReaction::preflight(self.commands.battle(), slot, &entity)?;
         if self.actor_tasks[slot].owner().is_some() {
             bail!("Unexpected unowned reaction queue owner");
         }
@@ -4830,6 +5066,29 @@ impl BattlePresentationHost {
     }
 
     fn advance_unowned(&mut self, slot: usize, report: &mut PresentationHostStep) -> Result<()> {
+        if let Some(task) = self.actor_tasks[slot].tasks_mut().first_mut()
+            && let Phase::Protect(playback) = &mut task.payload
+        {
+            if !task.initialized {
+                let entity = self.arena.actor(slot).context("Missing Protect actor")?;
+                let controller = RoleController::get_role_controller(entity)
+                    .context("Missing Protect controller")?;
+                let role = controller.inner::<RoleController>();
+                let clip = self.commands.battle().action_clips().defence;
+                if role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
+                    *playback = Some((
+                        role.playback_id(),
+                        role.active_animation()
+                            .inner::<AnimatedMeshComponent>()
+                            .playback_id(),
+                    ));
+                } else {
+                    log::debug!("PAL3A Protect actor {slot} has no {clip} pose");
+                }
+                task.initialized = true;
+            }
+            return Ok(());
+        }
         if self.actor_tasks[slot].is_idle() {
             if self.advance_preparation_idle(slot, report)? {
                 return Ok(());

@@ -247,6 +247,9 @@ struct MovieCalls {
     intro: std::cell::Cell<bool>,
     bgm: std::cell::Cell<bool>,
     new_games: std::cell::Cell<usize>,
+    completion_available: std::cell::Cell<bool>,
+    completion_loaded: std::cell::Cell<bool>,
+    completion_attempts: std::cell::Cell<usize>,
     loads: std::cell::RefCell<Vec<i32>>,
     deletes: std::cell::RefCell<Vec<i32>>,
     exits: std::cell::Cell<usize>,
@@ -354,6 +357,13 @@ impl shared::openpal3::comdef::IPal3ServiceImpl for TestPal3Service {
     fn create_adventure_director(&self, _: &str) -> ComRc<radiance::comdef::IDirector> {
         self.0.new_games.set(self.0.new_games.get() + 1);
         ComRc::from_object(NextDirector)
+    }
+    fn has_completion_save(&self) -> bool {
+        self.0.completion_available.get()
+    }
+    fn create_adventure_with_completion(&self, _: &str) -> Option<ComRc<radiance::comdef::IDirector>> {
+        self.0.completion_attempts.set(self.0.completion_attempts.get() + 1);
+        self.0.completion_loaded.get().then(|| ComRc::from_object(NextDirector))
     }
     fn load_adventure_director(
         &self,
@@ -540,10 +550,13 @@ impl CoverHarness {
         let service = ComRc::<shared::openpal3::comdef::IPal3Service>::from_object(
             TestPal3Service(calls.clone()),
         );
-        let director = shared::openpal3::ui::Pal3StartMenuDirector::create(
+        let director = shared::openpal3::ui::Pal3StartMenuDirector::create_with_save_assets(
             service,
             ComRc::from_object(TestInput(escape.clone(), key.clone())),
             "test-assets",
+            None,
+            Default::default(),
+            (kind == Some(CoverKind::Pal3a)).then(|| "Inherit the completion save?".into()),
         );
         let layer = director
             .query_interface::<IUiLayer>()
@@ -586,6 +599,40 @@ fn cover_key(native: &CoverHarness, key: radiance::input::Key) {
     native.key.set(key as i32);
     native.frame(0., 0., false, 0.016);
     native.key.set(-1);
+}
+
+#[test]
+fn pal3a_new_game_requires_opt_in_and_does_not_silently_discard_a_failed_carryover() {
+    use radiance::input::Key;
+
+    for accept in [false, true] {
+        let native = CoverHarness::new(Some(CoverKind::Pal3a), false);
+        native.calls.completion_available.set(true);
+        native.recorder.set_display_size(800, 600);
+        for _ in 0..100 {
+            native.frame(0., 0., false, 0.1);
+        }
+        cover_click(&native, 200., 40.);
+        assert!(!cover_update(&native));
+        assert_eq!(native.calls.new_games.get(), 0);
+        assert_eq!(native.calls.completion_attempts.get(), 0);
+        if accept {
+            cover_key(&native, Key::Enter);
+            assert!(!cover_update(&native));
+            assert_eq!(native.calls.new_games.get(), 0);
+            assert_eq!(native.calls.completion_attempts.get(), 1);
+            native.calls.completion_loaded.set(true);
+            cover_click(&native, 310., 287.);
+            assert!(cover_update(&native));
+            assert_eq!(native.calls.new_games.get(), 0);
+            assert_eq!(native.calls.completion_attempts.get(), 2);
+        } else {
+            cover_key(&native, Key::Escape);
+            assert!(cover_update(&native));
+            assert_eq!(native.calls.new_games.get(), 1);
+            assert_eq!(native.calls.completion_attempts.get(), 0);
+        }
+    }
 }
 
 #[test]

@@ -56,6 +56,8 @@ interface IPal3Service: IUnknown {
     // script runs from the top. Returned director is what the menu
     // returns from its update() to swap itself out.
     IDirector create_adventure_director(&str asset_path);
+    bool has_completion_save();
+    IDirector? create_adventure_with_completion(&str asset_path);
 
     // Like `create_adventure_director`, but resumes from save slot
     // `slot` (1-based, matching `<save_dir>/OpenPAL3/Save/<slot>`).
@@ -247,6 +249,7 @@ class Pal3SaveSlots: IPal3SaveSlots {}
 interface IPal3MenuState: IUnknown {
     bool available();
     bool is_pal3a();
+    void status_opened();
     // PAL3A: status, inventory, equipment, magic, formation, RWTS and System.
     bool menu_page_available(int page);
     bool sword_skill_enabled();

@@ -1,4 +1,5 @@
 use crate::openpal3::{
+    completion::StealOutcome,
     loaders::stats::StatsData,
     states::{
         magic::MagicState,
@@ -53,6 +54,7 @@ pub struct PhysicalActor {
     pub turn_escape_chance: i32,
     /// Native `0x4ecd90` (`[role + 0x597]`): set when enemy escaped on its own turn (no XP/money/drops).
     pub escaped: bool,
+    pub(super) imbibed_nimbus: bool,
     /// Native `[role + 0x590]`: accepted turn count (used by `0x4ece88` enemy `7372` turn-3 Attack Up).
     pub accepted_turns: i32,
     pub death_credit: Option<DeathCredit>,
@@ -440,6 +442,7 @@ impl PhysicalActor {
             is_boss: false,
             turn_escape_chance: 0,
             escaped: false,
+            imbibed_nimbus: false,
             accepted_turns: 0,
             death_credit: None,
             dying_condition: false,
@@ -574,6 +577,7 @@ pub struct SkillReport {
     pub stolen_items: Vec<(u32, i32)>,
     pub consumed_item_id: Option<u32>,
     pub(super) nimbus_cast: bool,
+    pub(super) steal_outcomes: Vec<StealOutcome>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -635,6 +639,8 @@ pub struct BattleState {
     money: i32,
     must_fail: bool,
     pending_deaths: [bool; ACTOR_SLOTS],
+    pending_role_7412_zero_hp: usize,
+    pending_low_cash_transactions: usize,
     /// Native `0x4f2e1f -> 0x4f8fa0`: pending in-place boss transforms (e.g. `738 -> 739`).
     pending_boss_transforms: [Option<u32>; ACTOR_SLOTS],
     /// Native PAL3A `0x4f345a..0x4f35ad`: pending party model swaps (e.g. slot 2 `"106"` / `"103"`).
@@ -698,6 +704,8 @@ impl BattleState {
             money,
             must_fail: false,
             pending_deaths: [false; ACTOR_SLOTS],
+            pending_role_7412_zero_hp: 0,
+            pending_low_cash_transactions: 0,
             pending_boss_transforms: [None; ACTOR_SLOTS],
             pending_party_transforms: [None; 5],
             party_magic: None,
@@ -1068,6 +1076,20 @@ impl BattleState {
         self.pending_party_transforms[0] = None;
     }
 
+    pub(super) fn start_in_peach_beast_form(&mut self) {
+        self.apply_wang_pengxu_transform(2);
+        self.pending_party_transforms[2] = None;
+    }
+
+    pub(super) fn revert_peach_beast_for_victory(&mut self) {
+        if self.game == crate::GameType::PAL3A
+            && self.actor(2).is_some_and(|actor| actor.transformed)
+        {
+            let is_ko = self.actor(2).unwrap().vitals.current.hp <= 0;
+            self.revert_wang_pengxu_transform(2, is_ko);
+        }
+    }
+
     pub(crate) fn set_game(&mut self, game: crate::GameType) {
         self.game = game;
     }
@@ -1300,6 +1322,22 @@ impl BattleState {
         std::mem::take(&mut self.pending_deaths)
     }
 
+    pub(super) fn take_role_7412_zero_hp_events(&mut self) -> usize {
+        std::mem::take(&mut self.pending_role_7412_zero_hp)
+    }
+
+    pub(super) fn take_low_cash_transactions(&mut self) -> usize {
+        std::mem::take(&mut self.pending_low_cash_transactions)
+    }
+
+    /// PAL3A's battle wallet mutator also tests zero-delta calls.
+    fn apply_battle_wallet_delta(&mut self, delta: i32) {
+        self.money = self.money.wrapping_add(delta);
+        if self.game == crate::GameType::PAL3A && self.money < 50 {
+            self.pending_low_cash_transactions += 1;
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn mutate_hp_for_test(&mut self, slot: usize, delta: i32) {
         self.apply_hp(slot, delta, 5);
@@ -1496,6 +1534,12 @@ impl BattleState {
     /// Native 0x4eed60 (`CanProtectRole`): slot `0` is alive in formation `6` with HP >= 50%
     /// and `target` is the designated alive heroine with HP <= 10%.
     pub fn can_protect_role(&self, target: usize) -> bool {
+        self.has_protect_eligibility(target)
+            && self.actor(0).is_some_and(|hero| !hero.cannot_evade)
+    }
+
+    // The PAL3A presentation separately checks actor-task idleness and rest positions.
+    pub(super) fn has_protect_eligibility(&self, target: usize) -> bool {
         if self.protect_target != Some(target) {
             return false;
         }
@@ -1506,7 +1550,6 @@ impl BattleState {
             return false;
         };
         hero.vitals.current.hp > 0
-            && !hero.cannot_evade
             && hero.formation == 6
             && hero.vitals.current.hp >= hero.vitals.maximum.hp / 2
             && ally.vitals.current.hp > 0
@@ -1755,6 +1798,7 @@ impl BattleState {
             self.absorb_enemy_five_wheel_spirits(elements);
             self.pending_imbibe_events.push((slot, elements));
             self.apply_hp_with_notices(slot, -hp, 0, visible[slot], publish);
+            self.actors[slot].as_mut().unwrap().imbibed_nimbus = true;
             absorbed.push((slot, elements));
         }
         absorbed
@@ -2188,7 +2232,9 @@ impl BattleState {
                     .unwrap()
                     .steal_pool
                     .take(&mut self.rng, allocate_notice);
-                self.money = self.money.wrapping_add(theft.money);
+                if theft.money != 0 {
+                    self.apply_battle_wallet_delta(theft.money);
+                }
                 report.theft = Some(theft);
             }
             // Native PAL3A `0x4e24ae..0x4e24f4`: enemy `7811` (`0x1e83`) immediately escapes
@@ -3210,6 +3256,7 @@ impl BattleState {
             stolen_items: vec![],
             consumed_item_id: None,
             nimbus_cast: false,
+            steal_outcomes: vec![],
         };
         let mut last_hp_delta = 0;
         for target in selected {
@@ -3394,8 +3441,14 @@ impl BattleState {
                 let mut pool = self.actors[target].as_ref().unwrap().steal_pool;
                 let theft = pool.take(&mut self.rng, || true);
                 self.actors[target].as_mut().unwrap().steal_pool = pool;
+                let outcome = if theft.money > 0 || theft.item.is_some() {
+                    StealOutcome::Success
+                } else {
+                    StealOutcome::Empty
+                };
+                report.steal_outcomes.push(outcome);
                 if theft.money != 0 {
-                    self.money += theft.money;
+                    self.apply_battle_wallet_delta(theft.money);
                     report.money_change += theft.money;
                 }
                 if let Some((item_id, count)) = theft.item {
@@ -3470,7 +3523,7 @@ impl BattleState {
                 } else {
                     def.prerequisite_value
                 };
-                self.money -= cost;
+                self.apply_battle_wallet_delta(cost.wrapping_neg());
                 report.money_change -= cost;
             }
             16 => {
@@ -4482,21 +4535,19 @@ impl BattleState {
         visible: bool,
         publish: &mut impl FnMut(usize, ResourceNotice) -> bool,
     ) -> i32 {
-        let actor = self.actors[slot].as_mut().unwrap();
         // Native 0x4f2d2d..0x4f2d78: 5-piece money-shield set (`+0x2bc`)
         // absorbs incoming HP damage from party money before touching HP.
-        if delta < 0 && actor.money_shield_set {
+        if delta < 0 && self.actors[slot].as_ref().unwrap().money_shield_set {
             let needed = delta.saturating_neg();
             if self.money >= needed {
-                self.money = self.money.wrapping_sub(needed);
+                self.apply_battle_wallet_delta(-needed);
                 return 0;
             }
-            if self.money > 0 {
-                let absorbed = self.money;
-                self.money = 0;
-                delta = delta.wrapping_add(absorbed);
-            }
+            let absorbed = self.money.max(0);
+            self.apply_battle_wallet_delta(-absorbed);
+            delta = delta.wrapping_add(absorbed);
         }
+        let actor = self.actors[slot].as_mut().unwrap();
         let before = actor.vitals.current.hp;
         let mutation = actor.vitals.mutate_hp_with_notices(
             delta,
@@ -4511,6 +4562,10 @@ impl BattleState {
             actor.set_sleep_condition(false, 0);
         }
         if mutation.applied && after == 0 {
+            // PAL3A 0x4e419f credits even a reentry at zero HP before the actor is disabled.
+            if self.game == crate::GameType::PAL3A && actor.role_id == Some(7412) {
+                self.pending_role_7412_zero_hp += 1;
+            }
             // Native PAL3A `0x4e424a..0x4e435a`: Nangong Huang (`slot 0`) in Wolf form
             // cannot die directly from lethal HP; HP clamps to `1` and Wolf form reverts.
             if slot == 0 && actor.transformed {
@@ -4551,7 +4606,7 @@ impl BattleState {
             let revert_on_ko = slot == 2 && actor.transformed;
             self.timeline.reset_progress(slot);
             if revert_on_ko {
-                // Native PAL3A `0x4e8c54..0x4e8c68` + `0x4e4903..0x4e4922`: revert Wang Pengxu
+                // Native PAL3A `0x4e41e8..0x4e4218` + `0x4e4903..0x4e4922`: revert Wang Pengxu
                 // transform on KO (`is_ko = true` clears restored HP back to 0).
                 self.revert_wang_pengxu_transform(slot, true);
             }

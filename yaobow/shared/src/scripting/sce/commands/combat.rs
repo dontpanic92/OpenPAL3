@@ -55,6 +55,56 @@ impl SceCommand for SceCommandCombatStartWolfForm {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct SceCommandCombatStartPeachBeastForm;
+
+impl SceCommand for SceCommandCombatStartPeachBeastForm {
+    fn initialize(&mut self, _: ComRc<ISceneManager>, state: &mut SceState) {
+        state
+            .global_state_mut()
+            .story_battle_mut()
+            .set_peach_beast_form_at_battle_start();
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandBattleRequestFlag {
+    pub second: bool,
+    pub value: ScalarOperand,
+}
+
+impl SceCommand for SceCommandBattleRequestFlag {
+    fn initialize(&mut self, _: ComRc<ISceneManager>, state: &mut SceState) {
+        let value = match self.value {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => {
+                state.global_state().persistent_state().get_global(var)
+            }
+            ScalarOperand::Variable(var) => state.context().get_typed_local(var, 1),
+        };
+        let Some(value) = value else {
+            log::warn!(
+                "SCE {}: unresolved integer battle flag operand {:?}",
+                176 + u8::from(self.second),
+                self.value
+            );
+            return;
+        };
+        state
+            .global_state_mut()
+            .persistent_state_mut()
+            .set_battle_request_flag(self.second, value > 0);
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct SceCommandArmM19Carryover;
 
 impl SceCommand for SceCommandArmM19Carryover {

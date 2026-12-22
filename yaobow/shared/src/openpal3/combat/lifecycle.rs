@@ -133,6 +133,8 @@ pub struct StoryBattleRequest {
     pub restore_input: bool,
     pub ordinary_approach: Option<EncounterApproach>,
     pub(super) starts_in_wolf_form: bool,
+    pub(super) starts_in_peach_beast_form: bool,
+    pub battle_request_flags: [bool; 2],
     pub(super) music: Option<String>,
     pub(super) m19_bonus: Option<PartyResourceLosses>,
 }
@@ -191,6 +193,7 @@ pub struct StoryBattleLifecycle {
     next_id: u64,
     last_result: bool,
     start_in_wolf_form: bool,
+    start_in_peach_beast_form: bool,
     m19_carry_armed: bool,
     party_losses: PartyResourceLosses,
 }
@@ -205,6 +208,7 @@ impl Default for StoryBattleLifecycle {
             next_id: 0,
             last_result: false,
             start_in_wolf_form: false,
+            start_in_peach_beast_form: false,
             m19_carry_armed: false,
             party_losses: PartyResourceLosses::default(),
         }
@@ -249,6 +253,10 @@ impl StoryBattleLifecycle {
         self.start_in_wolf_form = true;
     }
 
+    pub(crate) fn set_peach_beast_form_at_battle_start(&mut self) {
+        self.start_in_peach_beast_form = true;
+    }
+
     pub(crate) fn arm_m19_carryover(&mut self) {
         self.m19_carry_armed = true;
     }
@@ -263,7 +271,7 @@ impl StoryBattleLifecycle {
         enemies: [i32; 6],
         restore_input: bool,
     ) -> Result<BattleId, LifecycleError> {
-        self.request_with_music(enemies, restore_input, None)
+        self.request_with_music(enemies, restore_input, None, [false; 2])
     }
 
     pub(crate) fn request_with_music(
@@ -271,6 +279,7 @@ impl StoryBattleLifecycle {
         enemies: [i32; 6],
         restore_input: bool,
         music: Option<String>,
+        battle_request_flags: [bool; 2],
     ) -> Result<BattleId, LifecycleError> {
         if self.suspended() {
             return Err(LifecycleError::Busy);
@@ -292,6 +301,8 @@ impl StoryBattleLifecycle {
             restore_input,
             ordinary_approach: None,
             starts_in_wolf_form: self.start_in_wolf_form,
+            starts_in_peach_beast_form: self.start_in_peach_beast_form,
+            battle_request_flags,
             music,
             m19_bonus: self.m19_bonus_for(&enemies),
         });
@@ -307,6 +318,7 @@ impl StoryBattleLifecycle {
         enemies: [Option<u32>; 6],
         approach: EncounterApproach,
         restore_input: bool,
+        battle_request_flags: [bool; 2],
     ) -> Result<BattleId, LifecycleError> {
         if self.suspended() {
             return Err(LifecycleError::Busy);
@@ -328,6 +340,8 @@ impl StoryBattleLifecycle {
             restore_input,
             ordinary_approach: Some(approach),
             starts_in_wolf_form: self.start_in_wolf_form,
+            starts_in_peach_beast_form: self.start_in_peach_beast_form,
+            battle_request_flags,
             music: None,
             m19_bonus: self.m19_bonus_for(&enemies),
         });
@@ -367,6 +381,7 @@ impl StoryBattleLifecycle {
         // `last_result = true` for both Victory and FleeOK (`Other`).
         self.last_result = outcome != BattleOutcome::Defeat;
         self.start_in_wolf_form = false;
+        self.start_in_peach_beast_form = false;
         self.phase = StoryPhase::AwaitingSettlement(outcome);
         Ok(())
     }
@@ -553,7 +568,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            lifecycle.request_ordinary([None; 6], EncounterApproach::PartyBehind, true),
+            lifecycle.request_ordinary([None; 6], EncounterApproach::PartyBehind, true, [false; 2]),
             Err(LifecycleError::InvalidEnemy)
         );
         let id = lifecycle
@@ -561,6 +576,7 @@ mod tests {
                 [Some(7301), None, None, None, None, None],
                 EncounterApproach::PartyBehind,
                 true,
+                [true, false],
             )
             .unwrap();
         let req = lifecycle.current().unwrap();
@@ -568,14 +584,17 @@ mod tests {
         assert_eq!(req.settings, BattleSettings::default());
         assert_eq!(req.ordinary_approach, Some(EncounterApproach::PartyBehind));
         assert!(req.restore_input);
+        assert_eq!(req.battle_request_flags, [true, false]);
         assert_eq!(
             lifecycle.request_ordinary(
                 [Some(7301), None, None, None, None, None],
                 EncounterApproach::Normal,
                 true,
+                [false, true],
             ),
             Err(LifecycleError::Busy)
         );
+        assert_eq!(lifecycle.current().unwrap().battle_request_flags, [true, false]);
     }
 
     fn signals() -> TerminalSignals {

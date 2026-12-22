@@ -7,6 +7,7 @@ use fileformats::pal3::gdb::{
 };
 use ini::Ini;
 
+use crate::openpal3::completion::StatusTitleThresholds;
 use crate::openpal3::task_journal::{TaskDefinition, read_tasks};
 
 pub struct StatsData {
@@ -20,6 +21,7 @@ pub struct StatsData {
     combined_actions: Vec<CombinedActionDefinition>,
     combat_dialogs: [HashMap<String, String>; 5],
     tasks: BTreeMap<u32, TaskDefinition>,
+    status_title_thresholds: Option<StatusTitleThresholds>,
 }
 
 impl StatsData {
@@ -91,12 +93,26 @@ impl StatsData {
             combined_actions: read_combined_actions(database, game == crate::GameType::PAL3A)?,
             combat_dialogs,
             tasks: BTreeMap::new(),
+            status_title_thresholds: None,
         })
     }
 
     pub(crate) fn load_tasks(&mut self, text: &str) -> Result<()> {
         self.tasks = read_tasks(text)?;
         Ok(())
+    }
+
+    pub(crate) fn load_status_title_thresholds(&mut self, text: &str) -> Result<()> {
+        let thresholds = StatusTitleThresholds::parse(text)?;
+        for id in StatusTitleThresholds::reward_items() {
+            anyhow::ensure!(self.item(id).is_some(), "Missing PAL3A award item {id}");
+        }
+        self.status_title_thresholds = Some(thresholds);
+        Ok(())
+    }
+
+    pub(crate) fn status_title_thresholds(&self) -> Option<StatusTitleThresholds> {
+        self.status_title_thresholds
     }
 
     pub(crate) fn task(&self, id: u32) -> Option<&TaskDefinition> {
@@ -273,6 +289,7 @@ pub(crate) fn test_data() -> StatsData {
         combat_roles: BTreeMap::new(),
         combined_actions: Vec::new(),
         tasks: BTreeMap::new(),
+        status_title_thresholds: None,
         combat_dialogs: std::array::from_fn(|_| HashMap::new()),
     }
 }
@@ -329,6 +346,23 @@ pub(crate) fn test_data_with_combat_for_game(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_status_titles_use_namesys_and_award_items() {
+        use common::store_ext::StoreExt2;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let database = vfs.read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb").unwrap();
+        let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
+        let mut data = StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
+        let names = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt").unwrap();
+        data.load_status_title_thresholds(&names).unwrap();
+        let thresholds = data.status_title_thresholds().unwrap();
+        assert_eq!((thresholds.level, thresholds.money, thresholds.hours), (99, 9_999_999, 100));
+        assert_eq!(data.item(6621).unwrap().category, 6);
+        assert_eq!(data.item(StatusTitleThresholds::EMPLOYEE_CARD).unwrap().category, 10);
+    }
 
     #[test]
     #[ignore = "requires original assets via PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]

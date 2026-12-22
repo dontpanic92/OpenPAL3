@@ -10,10 +10,15 @@ use super::{
 };
 
 pub const SAVE_SLOT_COUNT: i32 = 36;
+pub(crate) const PAL3A_COMPLETION_SLOT: i32 = 99;
+
+pub(crate) fn is_completion_slot(app_name: &str, slot: i32) -> bool {
+    app_name == crate::GameType::PAL3A.app_name() && slot == PAL3A_COMPLETION_SLOT
+}
 
 pub fn slot_count_for(app_name: &str) -> i32 {
     if app_name == crate::GameType::PAL3A.app_name() {
-        99
+        PAL3A_COMPLETION_SLOT
     } else {
         SAVE_SLOT_COUNT
     }
@@ -28,6 +33,12 @@ fn selected_slot_in(directory: &Path, count: i32) -> i32 {
 }
 
 pub fn record_loaded_slot(app_name: &str, slot: i32) -> std::io::Result<()> {
+    if is_completion_slot(app_name, slot) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "completion save is not an ordinary load slot",
+        ));
+    }
     record_loaded_slot_in(
         &crate::ydirs::save_dir().join(app_name).join("Save"),
         slot,
@@ -64,7 +75,7 @@ pub fn delete_slot(app_name: &str, slot: i32) -> std::io::Result<()> {
 }
 
 fn delete_slot_in(directory: &Path, slot: i32) -> std::io::Result<()> {
-    if !(1..99).contains(&slot) {
+    if !(1..PAL3A_COMPLETION_SLOT).contains(&slot) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid or reserved save slot",
@@ -251,6 +262,18 @@ fn decode_thumbnail(png: &[u8]) -> Option<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal3a_completion_slot_rejects_normal_save_operations_before_file_access() {
+        let app = crate::GameType::PAL3A.app_name();
+        let error = PersistentState::try_load(app, PAL3A_COMPLETION_SLOT)
+            .err()
+            .expect("reserved slot must not be loaded as a field save");
+        assert!(error.to_string().contains("completion slot"));
+        assert!(is_completion_slot(app, PAL3A_COMPLETION_SLOT));
+        assert!(!is_completion_slot(app, PAL3A_COMPLETION_SLOT - 1));
+        assert!(!is_completion_slot(crate::GameType::PAL3.app_name(), PAL3A_COMPLETION_SLOT));
+    }
 
     #[test]
     fn game_specific_slots_remember_loaded_selection_and_delete_only_normal_pal3a_slots() {

@@ -13,7 +13,7 @@ use super::{
     cover::{Batch, CLOUD_X, CoverArt, CreditsRoll, PAL3_BUTTON, TaijiMotion},
     gallery::{Gallery, Snapshot},
     save_font::SaveFont,
-    save_load::{Browser, BrowserKeys},
+    save_load::{Browser, BrowserKeys, confirmation_no, confirmation_yes, paint_confirmation_text},
 };
 use crate::openpal3::comdef::{IPal3Service, IPal3UiAtlas};
 
@@ -30,6 +30,7 @@ enum Intent {
     #[default]
     None,
     NewGame,
+    StartGame(bool),
     Exit,
     Load(i32),
     Delete(i32),
@@ -51,6 +52,9 @@ struct State {
     intro: Option<ComRc<IVideoHandle>>,
     browser: Browser,
     load_prev_down: bool,
+    carryover_prompt: bool,
+    carryover_failed: bool,
+    carryover_held: i32,
     movies: Gallery,
     minigames: Gallery,
     batch: Batch,
@@ -64,6 +68,7 @@ pub struct Pal3StartMenuDirector {
     art: Option<CoverArt>,
     bgm: Option<ComRc<IAudioSource>>,
     save_sounds: RefCell<[Option<Box<dyn AudioMemorySource>>; 4]>,
+    carryover_text: Option<String>,
     state: RefCell<State>,
 }
 
@@ -75,7 +80,7 @@ impl Pal3StartMenuDirector {
         input: ComRc<IInputService>,
         asset_path: &str,
     ) -> ComRc<IDirector> {
-        Self::create_with_save_assets(service, input, asset_path, None, Default::default())
+        Self::create_with_save_assets(service, input, asset_path, None, Default::default(), None)
     }
 
     pub fn create_with_save_assets(
@@ -84,6 +89,7 @@ impl Pal3StartMenuDirector {
         asset_path: &str,
         font: Option<Rc<SaveFont>>,
         save_sounds: [Option<Box<dyn AudioMemorySource>>; 4],
+        carryover_text: Option<String>,
     ) -> ComRc<IDirector> {
         let atlas = service.create_ui_atlas(asset_path);
         let bgm = service.load_menu_bgm(asset_path);
@@ -99,6 +105,7 @@ impl Pal3StartMenuDirector {
             art,
             bgm,
             save_sounds: RefCell::new(save_sounds),
+            carryover_text,
             state: RefCell::new(State {
                 browser,
                 clouds: CLOUD_X,
@@ -109,7 +116,12 @@ impl Pal3StartMenuDirector {
     }
 
     fn dispatch(&self, s: &mut State, wid: i32) {
-        if s.closing || s.credits.active || s.cover_input_blocked || s.mode != Mode::Main {
+        if s.closing
+            || s.credits.active
+            || s.cover_input_blocked
+            || s.carryover_prompt
+            || s.mode != Mode::Main
+        {
             return;
         }
         match wid {
@@ -175,6 +187,7 @@ impl IDirectorImpl for Pal3StartMenuDirector {
         s.activation_pending = true;
         s.intent = Intent::None;
         s.load_prev_down = true;
+        s.carryover_prompt = false;
         match s.mode {
             Mode::Load => s.browser.begin(self.service.save_slots(), false),
             Mode::Dream => {
@@ -243,7 +256,25 @@ impl IDirectorImpl for Pal3StartMenuDirector {
         drop(s);
         match intent {
             Intent::NewGame => {
+                if self.carryover_text.is_some() && self.service.has_completion_save() {
+                    let mut s = self.state.borrow_mut();
+                    s.carryover_prompt = true;
+                    s.carryover_failed = false;
+                    s.carryover_held = 0;
+                    s.load_prev_down = false;
+                    return None;
+                }
                 return Some(self.service.create_adventure_director(&self.asset_path));
+            }
+            Intent::StartGame(false) => {
+                return Some(self.service.create_adventure_director(&self.asset_path));
+            }
+            Intent::StartGame(true) => {
+                let director = self.service.create_adventure_with_completion(&self.asset_path);
+                if director.is_none() {
+                    self.state.borrow_mut().carryover_failed = true;
+                }
+                return director;
             }
             Intent::Load(slot) => {
                 let director = self.service.load_adventure_director(&self.asset_path, slot);
@@ -476,6 +507,36 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             }
             if !ui.mouse_down(0) {
                 ui.set_press_latch(-1);
+            }
+            if s.carryover_prompt
+                && let Some(canvas) = Canvas::fitted(&ui, self.atlas.as_ref())
+                && let Some(text) = &self.carryover_text
+            {
+                let down = ui.mouse_down(0);
+                let p = Pointer {
+                    x: (f64::from(ui.mouse_pos_x()) - canvas.x) / canvas.scale,
+                    y: (f64::from(ui.mouse_pos_y()) - canvas.y) / canvas.scale,
+                    press: ui.mouse_clicked(0),
+                    release: !down && s.load_prev_down,
+                    down,
+                };
+                s.load_prev_down = down;
+                let text = if s.carryover_failed {
+                    "读取通关存档失败，是否重试？"
+                } else {
+                    text
+                };
+                paint_confirmation_text(&canvas, p, text);
+                let yes = p.button(&mut s.carryover_held, 1, confirmation_yes(p))
+                    || self.input.key_pressed(Key::Enter as i32);
+                let no = p.button(&mut s.carryover_held, 2, confirmation_no(p))
+                    || self.input.key_pressed(Key::Escape as i32);
+                if p.release {
+                    s.carryover_held = 0;
+                }
+                if yes || no {
+                    s.intent = Intent::StartGame(yes && !no);
+                }
             }
         }
         ui.end_window_fullscreen();

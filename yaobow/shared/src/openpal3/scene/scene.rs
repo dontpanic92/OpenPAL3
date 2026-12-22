@@ -122,6 +122,7 @@ const NPC_INTERACTION_REACH: f32 = 12. * 5.;
 
 pub(crate) enum WorldInteraction {
     Procedure(u32),
+    NpcProcedure(u32),
     Npc(ComRc<IEntity>, u32),
     Mechanism,
 }
@@ -3795,7 +3796,9 @@ impl ScnScene {
     ) -> Option<Option<u32>> {
         self.select_world_interaction(layer, position, controlled_role)
             .map(|trigger| match trigger {
-                WorldInteraction::Procedure(proc) | WorldInteraction::Npc(_, proc) => Some(proc),
+                WorldInteraction::Procedure(proc)
+                | WorldInteraction::NpcProcedure(proc)
+                | WorldInteraction::Npc(_, proc) => Some(proc),
                 WorldInteraction::Mechanism => None,
             })
     }
@@ -3817,8 +3820,12 @@ impl ScnScene {
             self.role_interaction_trigger(position, controlled_role, pal3_family.then_some(layer))
         {
             let controller = RoleController::get_role_controller(entity.clone())?;
-            if pal3_family && controller.inner::<RoleController>().uses_npc_interaction() {
+            let controller = controller.inner::<RoleController>();
+            if pal3_family && controller.uses_npc_interaction() {
                 return Some(WorldInteraction::Npc(entity, proc));
+            }
+            if self.asset_mgr.game() == crate::GameType::PAL3A && controller.counts_as_npc_target() {
+                return Some(WorldInteraction::NpcProcedure(proc));
             }
             return Some(WorldInteraction::Procedure(proc));
         }

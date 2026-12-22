@@ -117,6 +117,13 @@ impl StoryBattleTrial {
                     .story_battle_mut()
                     .begin(request.id)
                     .map_err(|error| anyhow::anyhow!("Cannot begin battle: {error:?}"))?;
+                if request.ordinary_approach.is_some() {
+                    let data = state.asset_mgr().stats_data();
+                    state.persistent_state_mut().record_battle_opening_title(
+                        trial.host.commands().battle().opening(),
+                        &data,
+                    );
+                }
                 trial.adventure.set_active(false);
                 scenes.push_scene(trial.host.arena().scene.clone());
                 trial.host.arena().scene.set_active(false);
@@ -236,6 +243,12 @@ impl ActiveTrial {
         if assets.game() == crate::GameType::PAL3A && request.starts_in_wolf_form {
             setup.battle.start_in_wolf_form();
         }
+        let peach_beast_opening = assets.game() == crate::GameType::PAL3A
+            && request.starts_in_peach_beast_form
+            && setup.battle.actor(2).is_some();
+        if peach_beast_opening {
+            setup.battle.start_in_peach_beast_form();
+        }
         setup.battle.set_must_fail(request.settings.must_fail);
         let config = ArenaConfig::load(&assets)?;
         let terrain = scn.combat_terrain_at_role(state.role_controlled());
@@ -265,11 +278,14 @@ impl ActiveTrial {
                 continue;
             };
             let starts_as_wolf = slot == 0 && actor.transformed;
+            let starts_as_peach_beast = slot == 2 && peach_beast_opening;
             let (model, idle) = if starts_as_wolf {
                 (
                     "107".into(),
                     super::reaction_presentation::idle_clip_with(action_clips, slot, actor),
                 )
+            } else if starts_as_peach_beast {
+                ("106".to_owned(), action_clips.pre_attack)
             } else if slot < 5 {
                 (
                     party_battle_model_for_game(assets.game(), slot)
@@ -299,7 +315,7 @@ impl ActiveTrial {
                 .map_err(|error| anyhow::anyhow!("Cannot load battle actor {model}: {error:?}"))?,
                 setup.battle.opening(),
             )?;
-            if slot < 5 && !starts_as_wolf {
+            if slot < 5 && !starts_as_wolf && !starts_as_peach_beast {
                 let weapon = state
                     .persistent_state()
                     .stats()
@@ -333,6 +349,11 @@ impl ActiveTrial {
             if !state.play_temporary_bgm(track) {
                 log::warn!("Cannot play scripted combat music {track:?}");
             }
+        }
+        if peach_beast_opening {
+            state
+                .play_combat_sound("wd014")
+                .context("Peach-Beast opening sound")?;
         }
         Ok(Self {
             id: request.id,
@@ -443,6 +464,67 @@ impl ActiveTrial {
                 .persistent_state_mut()
                 .record_nimbus_casts(step.nimbus_casts);
         }
+        for &id in &step.combined_actions {
+            state.persistent_state_mut().record_combined_action_title(id);
+        }
+        if let Some(event) = step.wheel_title_event {
+            let data = state.asset_mgr().stats_data();
+            state.persistent_state_mut().record_wheel_title(event, &data);
+        }
+        if !step.steal_outcomes.is_empty() {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_steal_titles(&step.steal_outcomes, &data);
+        }
+        if step.hemostatic_herb_title_uses != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_hemostatic_herb_title(step.hemostatic_herb_title_uses, &data);
+        }
+        if step.spirit_restoring_pill_title_uses != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_spirit_restoring_pill_title(step.spirit_restoring_pill_title_uses, &data);
+        }
+        if step.money_heal_title_targets != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_money_heal_title(step.money_heal_title_targets, &data);
+        }
+        if step.poison_cleanse_title_uses != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_poison_cleanse_title(step.poison_cleanse_title_uses, &data);
+        }
+        if !step.attack_title_events.is_empty() {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_attack_titles(&step.attack_title_events, &data);
+        }
+        if step.protect_actions != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_protect_title(step.protect_actions, &data);
+        }
+        if step.low_cash_transactions != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_low_cash_title(step.low_cash_transactions, &data);
+        }
+        if step.role_7412_zero_hp_events != 0 {
+            let data = state.asset_mgr().stats_data();
+            state
+                .persistent_state_mut()
+                .record_role_7412_title(step.role_7412_zero_hp_events, &data);
+        }
         for cue in self.host.take_effect_bink_cues() {
             if state
                 .asset_mgr()
@@ -533,40 +615,7 @@ impl ActiveTrial {
             }
         }
         for &(slot, model) in &step.party_transforms {
-            let entity = create_mv3_entity(
-                state.asset_mgr(),
-                model,
-                "z1",
-                format!("trial-battle-{slot}"),
-                true,
-            )
-            .map_err(|error| {
-                anyhow::anyhow!("Cannot load transformed party role {model}: {error:?}")
-            })?;
-            self.host.apply_party_transform(slot, entity.clone())?;
-            let scene = self.host.arena().scene.clone();
-            super::weapons::detach(&scene, slot);
-            let transformed = self
-                .host
-                .commands()
-                .battle()
-                .actor(slot)
-                .map(|actor| actor.transformed)
-                .unwrap_or(false);
-            if !transformed {
-                let weapon = state
-                    .persistent_state()
-                    .stats()
-                    .character(slot as i32)
-                    .and_then(|c| c.equipment()[5]);
-                if let Some(id) = weapon {
-                    let data = state.asset_mgr().stats_data();
-                    if let Some(item) = data.item(id) {
-                        super::weapons::attach(&state.asset_mgr(), &scene, slot, entity, item)?;
-                    }
-                }
-            }
-            self.names[slot] = model.to_string();
+            self.apply_party_model(state, slot, model)?;
         }
         step.play_motion_audio(state)?;
         if let Some(Err(error)) = step.ui_command {
@@ -575,6 +624,43 @@ impl ActiveTrial {
         if let Some(reason) = self.host.blocked() {
             bail!("Battle animation stopped: {reason}");
         }
+        Ok(())
+    }
+
+    fn apply_party_model(&mut self, state: &GlobalState, slot: usize, model: &str) -> Result<()> {
+        let entity = create_mv3_entity(
+            state.asset_mgr(),
+            model,
+            self.host.commands().battle().action_clips().pre_attack,
+            format!("trial-battle-{slot}"),
+            true,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!("Cannot load transformed party role {model}: {error:?}")
+        })?;
+        self.host.apply_party_transform(slot, entity.clone())?;
+        let scene = self.host.arena().scene.clone();
+        super::weapons::detach(&scene, slot);
+        if self
+            .host
+            .commands()
+            .battle()
+            .actor(slot)
+            .is_some_and(|actor| !actor.transformed)
+        {
+            let weapon = state
+                .persistent_state()
+                .stats()
+                .character(slot as i32)
+                .and_then(|character| character.equipment()[5]);
+            if let Some(id) = weapon {
+                let data = state.asset_mgr().stats_data();
+                if let Some(item) = data.item(id) {
+                    super::weapons::attach(&state.asset_mgr(), &scene, slot, entity, item)?;
+                }
+            }
+        }
+        self.names[slot] = model.to_owned();
         Ok(())
     }
 
@@ -591,6 +677,11 @@ impl ActiveTrial {
             TerminalPhase::Other => BattleOutcome::Other,
             TerminalPhase::Fighting => unreachable!(),
         };
+        if outcome == BattleOutcome::Victory {
+            for (slot, model) in self.host.take_victory_party_reversions() {
+                self.apply_party_model(state, slot, model)?;
+            }
+        }
         let plan = BattleSettlement::prepare(
             self.host.commands().battle(),
             &state.persistent_state(),

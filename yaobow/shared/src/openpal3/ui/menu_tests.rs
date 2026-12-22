@@ -1889,6 +1889,164 @@ impl StatusHarness {
     }
 }
 
+fn status_title_fixture(extra: &[(u32, &str, u8)]) -> Rc<StatsData> {
+    let items: Vec<_> = crate::openpal3::completion::StatusTitleThresholds::reward_items()
+        .map(|id| (id, "Title", if id == 8159 { 10 } else { 6 }))
+        .chain(extra.iter().copied())
+        .collect();
+    let mut data = menu_data_with_items(&items).with_game_for_test(crate::GameType::PAL3A);
+    data.load_status_title_thresholds(
+        "SLKT_LV $99&\nDFW_MONEY $9999999&\nJHSR_TIME $100&\n\
+         FLJK_FAVOR $90&\nZYFY_FAVOR $60&\nWQJK_FAVOR $20&\n\
+         ZBZJ_LV $99&\nZBZJ_JQS $999&\nJCWG_PER $90&\nJCWG_ALL $500&\nBBXR $50&\nHFHY $100&\n\
+         SCGM $150&\nMXGZ $100&\nJXXK $5000&\nQLDS $1&\nSMC $100&\nHHSZ $100&\nWYST $100&\nMSKK $200&\nFMNBS $300&\n\
+         WLZS $1000&\nDFBB $200&\nXHJS $300&\nSHYW $200&\nXBSB $300&\nWMNZ $300&\n\
+         PMSL_NGH $3000&\nPMSL_WH $3000&\nPMSL_WPX $3000&\nPMSL_XX $3000&\nPMSL_LYG $3000&\n\
+         YMWD_NGH $300&\nYMWD_WH $300&\nYMWD_WPX $300&\nYMWD_XX $300&\nYMWD_LYG $300&",
+    )
+    .unwrap();
+    Rc::new(data)
+}
+
+#[test]
+fn pal3a_status_open_awards_verified_titles_once() {
+    let data = status_title_fixture(&[]);
+    let native = StatusHarness::new(Some(data.clone()), &[]);
+    native.recorder.set_display_size(800, 600);
+    {
+        let mut state = native.state.borrow_mut();
+        for role in 0..4 {
+            state.stats_mut().apply_battle_progress(role, 0, 99).unwrap();
+        }
+        state.stats_mut().apply_battle_progress(4, 0, 98).unwrap();
+        state.add_money(9_999_998);
+        state.advance_play_time(359_999.5);
+    }
+
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 16);
+    for item in crate::openpal3::completion::StatusTitleThresholds::reward_items() {
+        assert!(!native.state.borrow().inventory().contains(item));
+    }
+    {
+        let mut state = native.state.borrow_mut();
+        state.stats_mut().apply_battle_progress(4, 0, 99).unwrap();
+        state.add_money(1);
+        state.advance_play_time(0.5);
+        state.add_favor(1, 71);
+        state.add_favor(2, 70);
+        state.add_favor(3, 60);
+        state.add_favor(4, 59);
+    }
+    native.frame(0., 0., false, 32);
+    assert!(!native.state.borrow().inventory().contains(6613));
+    native.renderer.set_menu_open(false);
+    native.frame(0., 0., false, 48);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 64);
+    {
+        let mut state = native.state.borrow_mut();
+        for item in [6602, 6613, 6628] {
+            assert_eq!(state.inventory().quantity(item), 1);
+        }
+        for item in [6614, 6615, 6616] {
+            assert!(!state.inventory().contains(item));
+        }
+        state.add_favor(2, 1);
+        state.add_favor(4, 1);
+        state.remove_item(6613, &data);
+        let saved = serde_json::to_string(&*state).unwrap();
+        *state = serde_json::from_str(&saved).unwrap();
+    }
+    native.renderer.set_menu_open(false);
+    native.frame(0., 0., false, 80);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 96);
+    assert_eq!(native.state.borrow().inventory().quantity(6602), 1);
+    assert_eq!(native.state.borrow().inventory().quantity(6613), 0);
+    assert_eq!(native.state.borrow().inventory().quantity(6614), 1);
+    assert_eq!(native.state.borrow().inventory().quantity(6615), 1);
+    assert_eq!(native.state.borrow().inventory().quantity(6628), 1);
+    {
+        let mut state = native.state.borrow_mut();
+        state.add_favor(1, -72);
+        state.add_favor(2, -72);
+    }
+    native.renderer.set_menu_open(false);
+    native.frame(0., 0., false, 112);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 128);
+    assert_eq!(native.state.borrow().inventory().quantity(6616), 1);
+}
+
+#[test]
+fn pal3a_status_open_counts_base_resources_and_distinct_equipped_collectibles() {
+    use crate::openpal3::states::stats::Attributes;
+
+    let items: Vec<_> = (1000..1450)
+        .map(|id| (id, "Collectible", if id < 1448 { 1 } else { 11 }))
+        .chain([(1500, "Excluded", 5)])
+        .collect();
+    let data = status_title_fixture(&items);
+    let native = StatusHarness::new(
+        Some(data.clone()),
+        &(1000..1448).chain([1500]).collect::<Vec<_>>(),
+    );
+    native.recorder.set_display_size(800, 600);
+    {
+        let mut state = native.state.borrow_mut();
+        state.party_mut().set_in_team(4, false);
+        state.stats_mut().set_equipment(4, 4, Some(1000), &data);
+        state.stats_mut().set_equipment(4, 5, Some(1448), &data);
+        for role in 0..5 {
+            let stats = state.stats_mut();
+            stats.apply_battle_progress(role, 0, 99).unwrap();
+            let base = stats.character(role as i32).unwrap().base();
+            stats.add_base_attributes(
+                role as i32,
+                Attributes {
+                    hp: 999 - base.hp,
+                    qi: 999 - base.qi,
+                    mp: if role == 4 { 998 } else { 999 } - base.mp,
+                    ..Attributes::default()
+                },
+                &data,
+            );
+            stats.write_script_resource(role as i32, Resource::Mp, 999);
+        }
+    }
+
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 16);
+    for item in [6603, 6621, 8159] {
+        assert_eq!(native.state.borrow().inventory().quantity(item), 0);
+    }
+    {
+        let mut state = native.state.borrow_mut();
+        let stats = state.stats_mut();
+        stats.add_base_attributes(
+            4,
+            Attributes { mp: 1, ..Attributes::default() },
+            &data,
+        );
+        stats.write_script_resource(4, Resource::Mp, 0);
+        stats.set_equipment(4, 4, Some(1449), &data);
+    }
+
+    native.renderer.set_menu_open(false);
+    native.frame(0., 0., false, 32);
+    native.renderer.set_menu_open(true);
+    native.frame(0., 0., false, 48);
+    let state = native.state.borrow();
+    for item in [6603, 6621, 8159] {
+        assert_eq!(state.inventory().quantity(item), 1);
+    }
+    assert_eq!(state.inventory().quantity(1000), 3);
+    assert_eq!(state.inventory().quantity(1448), 0);
+    assert_eq!(state.inventory().quantity(1449), 0);
+    assert_eq!(state.stats().character(4).unwrap().equipment()[4], Some(1449));
+}
+
 #[test]
 fn panel_keyboard_lists_targeting_and_reentry_preserve_action_boundaries() {
     let rows: Vec<_> = (0..15).map(|i| (1000 + i, "Medicine", 1)).collect();

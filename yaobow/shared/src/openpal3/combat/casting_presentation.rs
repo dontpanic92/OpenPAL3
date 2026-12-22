@@ -20,7 +20,7 @@ use super::{
     group_scheduler::GroupRoot,
     melee_presentation::Phase,
     movement::apply_heading,
-    reaction_presentation::{HitReaction, ReactionStep, idle_clip_with},
+    reaction_presentation::{HitReaction, ReactionStep, idle_clip_with, peach_beast_model},
     resources::ResourceNotice,
     spell_name::{SpellName, SpellNameStep},
     timeline::ACTOR_SLOTS,
@@ -348,6 +348,9 @@ impl CastingPresentation {
 
     pub(super) fn receive_damage(&mut self, commands: &BattleCommands) -> Result<()> {
         self.validate(commands)?;
+        if self.awaiting_peach_beast_death_swap(commands) {
+            return Ok(());
+        }
         HitReaction::preflight(commands.battle(), self.source, &self.entity)?;
         if commands
             .battle()
@@ -366,6 +369,33 @@ impl CastingPresentation {
                 .map_err(|error| anyhow::anyhow!("Cannot interrupt casting pose: {error:?}"))?;
         }
         Ok(())
+    }
+
+    pub(super) fn awaiting_peach_beast_death_swap(&self, commands: &BattleCommands) -> bool {
+        let battle = commands.battle();
+        battle
+            .actor(self.source)
+            .is_some_and(|actor| actor.vitals.current.hp <= 0)
+            && RoleController::get_role_controller(self.entity.clone()).is_some_and(|controller| {
+                peach_beast_model(battle, self.source, controller.inner::<RoleController>())
+            })
+    }
+
+    pub(super) fn rebind_for_death(
+        &mut self,
+        commands: &BattleCommands,
+        entity: ComRc<IEntity>,
+    ) -> Result<()> {
+        if self.acquired && !self.released {
+            self.tasks.clear(self.owner).map_err(|error| {
+                anyhow::anyhow!("Cannot clear transforming caster's previous model tasks: {error:?}")
+            })?;
+        } else {
+            self.tasks = ActorTaskQueue::default();
+        }
+        self.playback = Self::playback(&entity)?;
+        self.entity = entity;
+        self.receive_damage(commands)
     }
 
     pub(super) fn actor_idle(&self) -> bool {

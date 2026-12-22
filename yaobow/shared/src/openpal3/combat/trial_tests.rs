@@ -997,7 +997,7 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
             lifecycle.set_wolf_form_at_battle_start();
         }
         let id = lifecycle
-            .request_with_music(enemies, true, wolf.then(|| "P55".to_string()))
+            .request_with_music(enemies, true, wolf.then(|| "P55".to_string()), [false; 2])
             .unwrap();
         tracks.lock().unwrap().clear();
         let trial = ActiveTrial::prepare(
@@ -1037,6 +1037,118 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
     lifecycle.request(enemies, true).unwrap();
     assert!(!lifecycle.current().unwrap().starts_in_wolf_form);
     assert!(lifecycle.current().unwrap().music.is_none());
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let mut persistent = PersistentState::new("OpenPAL3A".into());
+    persistent.party_mut().set_in_team(2, true);
+    persistent.set_battle_request_flag(true, true);
+    let mut snapshot = serde_json::to_value(&persistent).unwrap();
+    let mut persistent: PersistentState = serde_json::from_value(snapshot.clone()).unwrap();
+    assert_eq!(persistent.battle_request_flags(), [false, true]);
+    snapshot.as_object_mut().unwrap().remove("battle_request_flags");
+    let old: PersistentState = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(old.battle_request_flags(), [false, false]);
+    persistent.set_battle_request_flag(false, true);
+    persistent.set_battle_request_flag(true, false);
+
+    let tracks = RecordedTracks::default();
+    let mut state = GlobalState::new(
+        assets.clone(),
+        Rc::new(RecordingAudio(tracks.clone())),
+        Rc::new(RefCell::new(persistent)),
+    );
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    scenes.push_scene(assets.load_scn("m17", "1"));
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+
+    state.story_battle_mut().set_peach_beast_form_at_battle_start();
+    let id = state
+        .request_story_battle_with_music([0, 0, 0, 0, 0, 719], "P31".into())
+        .unwrap();
+    let request = state.story_battle().current().unwrap().clone();
+    assert_eq!(request.battle_request_flags, [true, false]);
+    let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
+    context.render();
+    let battle = trial.host.commands().battle();
+    let actor = battle.actor(2).unwrap();
+    assert!(actor.transformed && actor.magic_barrier && !actor.cannot_evade);
+    assert_eq!(actor.vitals.current.hp, 400);
+    assert_eq!(actor.vitals.maximum.hp, 400);
+    assert_eq!(actor.transform_rounds_remaining, 5);
+    assert_eq!(trial.names[2], "106");
+    assert!(battle.actor(10).is_some_and(|actor| actor.role_id == Some(719)));
+    let sound = assets.load_snd_data("wd014").unwrap();
+    assert_eq!(
+        tracks.lock().unwrap().iter().filter(|data| **data == sound).count(),
+        1,
+    );
+    let beast = trial.host.arena().actor(2).unwrap();
+    super::super::guard_presentation::GuardPresentation::preflight(battle, 2, &beast).unwrap();
+    let saved_hp = actor.transform_saved_hp;
+    let changes = trial.host.take_victory_party_reversions();
+    assert_eq!(changes, [(2, "103")]);
+    trial.apply_party_model(&state, 2, "103").unwrap();
+    let human = RoleController::get_role_controller(trial.host.arena().actor(2).unwrap()).unwrap();
+    let human = human.inner::<RoleController>();
+    assert_eq!(human.model_name(), "103");
+    assert!(human.prepare_anim("z15"));
+    assert_eq!(trial.host.commands().battle().actor(2).unwrap().vitals.current.hp, saved_hp);
+    trial.host.arena().scene.unload();
+
+    let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
+    context.render();
+    trial.host.arena().scene.set_active(true);
+    let beast = trial.host.arena().actor(2).unwrap();
+    let role = RoleController::get_role_controller(beast.clone()).unwrap();
+    let role = role.inner::<RoleController>();
+    let battle = trial.host.commands_mut_for_test().battle_mut_for_test();
+    battle.mutate_hp_for_test(2, -350);
+    assert_eq!(
+        super::super::reaction_presentation::idle_clip_with(
+            battle.action_clips(), 2, battle.actor(2).unwrap(),
+        ),
+        "z03",
+    );
+    battle.actor_mut_for_test(2).unwrap().vitals.defending = true;
+    let playback = role.playback_id();
+    let _reaction =
+        super::super::reaction_presentation::HitReaction::start(battle, 2, beast).unwrap();
+    assert_eq!(role.playback_id(), playback);
+    battle.mutate_hp_for_test(2, -500);
+    let step = trial.host.advance_trial(0., &mut trial.terminal).unwrap();
+    assert_eq!(step.party_transforms, [(2, "103")]);
+    trial.apply_fighting_step(&mut state, &step).unwrap();
+    let human = RoleController::get_role_controller(trial.host.arena().actor(2).unwrap()).unwrap();
+    assert_eq!(human.inner::<RoleController>().model_name(), "103");
+    assert_eq!(trial.host.commands().battle().actor(2).unwrap().vitals.current.hp, 0);
+    trial.host.advance_trial(0., &mut trial.terminal).unwrap();
+    assert!(human.inner::<RoleController>().prepare_anim("z13"));
+    trial.host.arena().scene.unload();
+
+    state.story_battle_mut().begin(id).unwrap();
+    state
+        .story_battle_mut()
+        .finish_presentation(id, BattleOutcome::Victory)
+        .unwrap();
+    state.story_battle_mut().settle::<()>(id, || Ok(())).unwrap();
+    state.take_battle_return(id).unwrap();
+    state.request_story_battle([719, 0, 0, 0, 0, 0]).unwrap();
+    assert!(!state.story_battle().current().unwrap().starts_in_peach_beast_form);
+    assert_eq!(state.story_battle().current().unwrap().battle_request_flags, [true, false]);
 }
 
 #[test]
@@ -1600,4 +1712,79 @@ fn shipped_pal3a_ordinary_world_encounter_polls_battles_and_retires_monster() {
         "m01",
         "1",
     );
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH"]
+fn shipped_pal3a_ambush_titles_award_at_battle_admission() {
+    let game = crate::GameType::PAL3A;
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        game,
+    ));
+    let data = assets.stats_data();
+    let reward_counts = |state: &PersistentState| {
+        [6619, 6620].map(|id| {
+            state
+                .inventory()
+                .stacks()
+                .iter()
+                .filter(|stack| stack.id == id)
+                .map(|stack| stack.count)
+                .sum::<i32>()
+        })
+    };
+    let mut before = PersistentState::new(game.app_name().into());
+    before.set_scene_name("m01".into(), "1".into());
+    for _ in 0..99 {
+        before.record_battle_opening_title(Opening::EnemiesReady, &data);
+    }
+    for _ in 0..149 {
+        before.record_battle_opening_title(Opening::PartyReady, &data);
+    }
+    assert_eq!(reward_counts(&before), [0, 0]);
+    let saved = serde_json::to_string(&before).unwrap();
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+
+    for (approach, opening, expected) in [
+        (EncounterApproach::Normal, Opening::Normal, [0, 0]),
+        (EncounterApproach::PartyBehind, Opening::PartyReady, [1, 0]),
+        (EncounterApproach::EnemiesBehind, Opening::EnemiesReady, [0, 1]),
+    ] {
+        let persistent = Rc::new(RefCell::new(serde_json::from_str(&saved).unwrap()));
+        let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+        state.story_battle_mut().enable_trial();
+        state
+            .story_battle_mut()
+            .request_ordinary(
+                [Some(7301), None, None, None, None, None],
+                approach,
+                true,
+                [false; 2],
+            )
+            .unwrap();
+        let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+        scenes.push_scene(assets.load_scn("m01", "1"));
+        let mut driver = StoryBattleTrial::default();
+        assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
+        context.render();
+        assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
+        assert_eq!(
+            driver.active.as_ref().unwrap().host.commands().battle().opening(),
+            opening
+        );
+        assert_eq!(reward_counts(&state.persistent_state()), expected);
+        state
+            .persistent_state_mut()
+            .record_battle_opening_title(opening, &data);
+        assert_eq!(reward_counts(&state.persistent_state()), expected);
+        scenes.unload_all_scenes();
+    }
 }

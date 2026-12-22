@@ -357,6 +357,39 @@ fn must_fail_restores_only_the_final_enemy_slot_before_lethal_cleanup() {
 }
 
 #[test]
+fn pal3a_role_7412_title_credits_hp_mutations_until_normalized_or_removed() {
+    let mut actors = std::array::from_fn(|_| None);
+    for (slot, role_id) in [(5, 7412), (6, 7412), (7, 7411), (8, 7412)] {
+        let mut enemy = actor();
+        enemy.role_id = Some(role_id);
+        enemy.vitals.current.hp = 10;
+        enemy.vitals.removed = slot == 8;
+        actors[slot] = Some(enemy);
+    }
+    let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+    battle.set_game(crate::GameType::PAL3A);
+
+    battle.apply_hp(5, -9, 0);
+    battle.apply_death_condition(6, 0);
+    battle.apply_hp(7, -10, 0);
+    battle.apply_hp(8, -10, 0);
+    assert_eq!(battle.take_role_7412_zero_hp_events(), 0);
+
+    battle.apply_hp(5, -1, 0);
+    battle.apply_hp(5, 0, 0);
+    // The setter itself did not count, but an HP mutation before normalization does.
+    battle.apply_hp(6, 0, 0);
+    assert_eq!(battle.take_role_7412_zero_hp_events(), 3);
+
+    assert!(battle.normalize_resources()[5]);
+    battle.apply_hp(5, 0, 0);
+    battle.set_game(crate::GameType::PAL3);
+    battle.actor_mut_for_test(5).unwrap().vitals.enabled = true;
+    battle.apply_hp(5, 0, 0);
+    assert_eq!(battle.take_role_7412_zero_hp_events(), 0);
+}
+
+#[test]
 fn death_credit_tracks_reflection_and_completed_hp_mutations_not_disabled_clears() {
     let mut actors = std::array::from_fn(|_| None);
     let mut party = actor();
@@ -784,6 +817,20 @@ fn special_skills_and_prerequisites_match_native_hooks() {
     assert_eq!(rep.stolen_items.len(), 1);
     assert_eq!(rep.stolen_items[0].0, 6001);
     assert!((1..=3).contains(&rep.stolen_items[0].1));
+    assert_eq!(rep.steal_outcomes, [StealOutcome::Success]);
+
+    use StealOutcome::{Empty, Success};
+    for (money, item_count, outcome) in [(1, 0, Success), (0, 1, Success), (0, 0, Empty)] {
+        battle.actor_mut_for_test(5).unwrap().steal_pool = StealPool {
+            money,
+            item_id: 6001,
+            item_count,
+        };
+        let report = battle
+            .resolve_player_skill(0, 0x1005, SpellTargets::Single(5), None, &data)
+            .unwrap();
+        assert_eq!(report.steal_outcomes, [outcome]);
+    }
 
     // 0x1006 heals by slot0.level * 2 + 40 = 60 and deducts 60 money.
     let money_before = battle.money();
@@ -792,6 +839,7 @@ fn special_skills_and_prerequisites_match_native_hooks() {
         .unwrap();
     assert_eq!(rep.targets[0].hp_change, 60);
     assert_eq!(rep.money_change, -60);
+    assert!(rep.steal_outcomes.is_empty());
     assert_eq!(battle.money(), money_before - 60);
     assert_eq!(battle.actor(0).unwrap().vitals.current.hp, 260);
 
@@ -2766,6 +2814,61 @@ fn pal3a_skills_4301_hp_drain_and_4504_mp_drain_parity() {
 }
 
 #[test]
+fn pal3a_low_cash_title_requires_a_published_gold_theft() {
+    for (cash, gold, items, allocate, credited) in [
+        (48, 1, 0, true, 1),
+        (49, 1, 0, true, 0),
+        (48, 0, 1, true, 0),
+        (48, 1, 0, false, 0),
+    ] {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.steal_chance_percent = 100;
+        actors[0] = Some(hero);
+        let mut enemy = actor();
+        enemy.steal_pool = StealPool {
+            money: gold,
+            item_id: 6001,
+            item_count: items,
+        };
+        actors[5] = Some(enemy);
+        let mut battle = BattleState::new(actors, Opening::PartyReady, 1, cash);
+        battle.set_game(crate::GameType::PAL3A);
+        let report = battle
+            .resolve_physical_with_theft_notice(0, 5, || allocate)
+            .unwrap();
+        assert_eq!(report.theft.unwrap().money, if allocate { gold } else { 0 });
+        assert_eq!(battle.take_low_cash_transactions(), credited);
+    }
+}
+
+#[test]
+fn pal3a_low_cash_title_counts_money_shield_even_at_zero() {
+    let make_battle = |game, cash| {
+        let mut actors = std::array::from_fn(|_| None);
+        let mut hero = actor();
+        hero.money_shield_set = true;
+        actors[0] = Some(hero);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, cash);
+        battle.set_game(game);
+        battle
+    };
+    for (game, cash, remaining, credits) in [
+        (crate::GameType::PAL3A, 60, 50, 0),
+        (crate::GameType::PAL3A, 59, 49, 1),
+        (crate::GameType::PAL3A, 4, 0, 1),
+        (crate::GameType::PAL3A, 0, 0, 1),
+        (crate::GameType::PAL3, 0, 0, 0),
+    ] {
+        let mut battle = make_battle(game, cash);
+        battle.mutate_hp_for_test(0, -10);
+        assert_eq!(battle.money(), remaining);
+        assert_eq!(battle.take_low_cash_transactions(), credits);
+        assert_eq!(battle.take_low_cash_transactions(), 0);
+    }
+}
+
+#[test]
 fn pal3a_money_skills_4106_and_4206_match_native_cost_and_heal() {
     let mut skill_4106 = fileformats::pal3::gdb::MagicDefinition::default();
     skill_4106.id = 0x100a;
@@ -3827,6 +3930,8 @@ fn pal3a_imbibe_nimbus_requires_skill_1006_non_boss_hp_threshold_and_nonzero_spi
     assert_eq!(battle.actor(6).unwrap().vitals.current.hp, 400);
     assert_eq!(battle.actor(7).unwrap().vitals.current.hp, 1);
     assert_eq!(battle.actor(8).unwrap().vitals.current.hp, 10);
+    assert!(battle.actor(5).unwrap().imbibed_nimbus);
+    assert!((6..=9).all(|slot| !battle.actor(slot).unwrap().imbibed_nimbus));
 
     let empty_cast = battle
         .resolve_player_skill(0, 0x1006, SpellTargets::Single(0), None, &data)

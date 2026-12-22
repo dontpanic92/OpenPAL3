@@ -184,6 +184,7 @@ impl Menu {
     }
 
     pub fn on_open(&mut self, game: &ComRc<IPal3MenuState>) {
+        game.status_opened();
         if self.is_handbook() && game.is_pal3a() {
             self.tab = 0;
         }

@@ -275,6 +275,7 @@ impl AdventureDirector {
             status_renderer,
             fades,
             None,
+            None,
         )
     }
 
@@ -289,6 +290,7 @@ impl AdventureDirector {
         dialog_renderer: ComRc<crate::openpal3::comdef::IPal3DialogRenderer>,
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
         fades: Rc<RefCell<FadeController>>,
+        completion: Option<crate::openpal3::completion::CompletionSave>,
     ) -> Self {
         Self::new_inner(
             app_name,
@@ -302,6 +304,7 @@ impl AdventureDirector {
             status_renderer,
             fades,
             Some(51),
+            completion,
         )
     }
 
@@ -317,6 +320,7 @@ impl AdventureDirector {
         status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
         fades: Rc<RefCell<FadeController>>,
         initial_proc: Option<u32>,
+        completion: Option<crate::openpal3::completion::CompletionSave>,
     ) -> Self {
         if asset_mgr.game().is_pal3_family() {
             fades.borrow_mut().clear();
@@ -326,6 +330,9 @@ impl AdventureDirector {
             p_state
                 .stats_mut()
                 .fill_all_resources(&asset_mgr.stats_data());
+        }
+        if let Some(completion) = completion {
+            p_state.apply_completion_save(completion);
         }
         let p_state = Rc::new(RefCell::new(p_state));
         let mut global_state = GlobalState::new(asset_mgr.clone(), audio_engine.clone(), p_state);
@@ -1188,7 +1195,12 @@ impl AdventureDirectorProps {
                 .update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
         }
         if exit {
-            arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
+            let data = self.sce_vm.state().asset_mgr().stats_data();
+            {
+                let mut persistent = self.sce_vm.global_state_mut().persistent_state_mut();
+                arena.acknowledge_result(&mut persistent, &data);
+                arena.refund_setup(&mut persistent);
+            }
             self.leave_ghost_hunt();
             return;
         }
@@ -1829,20 +1841,17 @@ impl AdventureDirectorProps {
     }
 
     fn create_scene(&mut self, deferred: bool) {
-        let (name, sub_name, type37_global_switch) = {
+        let (name, sub_name, type37_global_switch, q01_unlocked) = {
             let state = self.sce_vm.global_state().persistent_state();
             (
                 state.scene_name().unwrap(),
                 state.sub_scene_name().unwrap(),
                 state.type37_global_switch(),
+                state.q01_unlocked(),
             )
         };
         let assets = self.sce_vm.state().asset_mgr();
-        let scene = if deferred {
-            assets.load_scn_deferred(&name, &sub_name)
-        } else {
-            assets.load_scn(&name, &sub_name)
-        };
+        let scene = assets.load_adventure_scn(&name, &sub_name, deferred, q01_unlocked);
         if let Some(component) = scene
             .get_component(crate::openpal3::comdef::IScnSceneComponent::uuid())
             .and_then(|c| c.query_interface::<crate::openpal3::comdef::IScnSceneComponent>())
@@ -2048,6 +2057,14 @@ impl AdventureDirectorProps {
         }
     }
 
+    fn record_npc_interaction_title(&mut self) {
+        let state = self.sce_vm.global_state_mut();
+        if state.asset_mgr().game() == crate::GameType::PAL3A {
+            let data = state.asset_mgr().stats_data();
+            state.persistent_state_mut().record_npc_interaction_title(&data);
+        }
+    }
+
     fn check_npc_interaction_owner(&mut self) {
         let Some(owner) = &self.npc_interaction else {
             return;
@@ -2211,7 +2228,10 @@ impl AdventureDirectorProps {
         let adv_enabled = self.sce_vm.global_state().adv_input_enabled();
         let renderer = self.sce_vm.state().status_renderer();
         let menu_open = renderer.is_menu_open() || renderer.is_game_over();
-        let freeze = (adv_enabled && menu_open) || was_loading || self.sce_vm.is_loading();
+        let freeze = (adv_enabled && menu_open)
+            || self.sce_vm.state().completion_pending()
+            || was_loading
+            || self.sce_vm.is_loading();
         if freeze
             && self
                 .npc_interaction
@@ -2621,9 +2641,11 @@ impl AdventureDirectorProps {
             self.sce_vm.call_proc(proc_id);
         }
 
-        let input = self.input_engine.borrow_mut();
-        if input.get_key_state(Key::F).pressed() || input.get_key_state(Key::GamePadEast).pressed()
-        {
+        let interact_pressed = {
+            let input = self.input_engine.borrow();
+            input.get_key_state(Key::F).pressed() || input.get_key_state(Key::GamePadEast).pressed()
+        };
+        if interact_pressed {
             let trigger_proc_id = {
                 let scene = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
                 scene.select_world_interaction(
@@ -2638,10 +2660,20 @@ impl AdventureDirectorProps {
                     self.sce_vm.call_proc(proc_id);
                     return None;
                 }
+                Some(WorldInteraction::NpcProcedure(proc_id)) => {
+                    if !self.sce_vm.is_busy() {
+                        self.record_npc_interaction_title();
+                    }
+                    self.sce_vm.call_proc(proc_id);
+                    return None;
+                }
                 Some(WorldInteraction::Npc(target, proc)) => {
-                    if !self.sce_vm.is_busy()
-                        && let Some(interaction) = scn.begin_npc_interaction(player, target, proc)
-                    {
+                    if self.sce_vm.is_busy() {
+                        return None;
+                    }
+                    // Retail 0x414116 credits the target before computing the approach.
+                    self.record_npc_interaction_title();
+                    if let Some(interaction) = scn.begin_npc_interaction(player, target, proc) {
                         self.npc_interaction = Some(FieldNpcInteraction {
                             scene: scene_rc,
                             interaction,

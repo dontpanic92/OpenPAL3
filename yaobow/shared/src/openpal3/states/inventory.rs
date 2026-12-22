@@ -12,6 +12,10 @@ pub struct InventoryState {
 }
 
 impl InventoryState {
+    pub(super) fn from_stacks(stacks: Vec<ItemStack>) -> Self {
+        Self { stacks }
+    }
+
     pub fn stacks(&self) -> &[ItemStack] {
         &self.stacks
     }

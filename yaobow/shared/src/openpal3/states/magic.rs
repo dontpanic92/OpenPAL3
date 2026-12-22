@@ -90,6 +90,22 @@ impl MagicState {
             .and_then(|spells| spells.get(&id))
     }
 
+    pub(super) fn lead_has_mastered_title_spells(&self, data: &StatsData) -> bool {
+        // PAL3A 0x404712 counts the lead's single-element catalog spells,
+        // but the nonzero precheck skips the first (water) element flag.
+        let mut required = data
+            .magics()
+            .filter(|spell| {
+                spell.usable_by[0]
+                    && spell.kind != 0
+                    && !spell.elements[0]
+                    && spell.elements[1..].iter().filter(|&&flag| flag).count() == 1
+            })
+            .peekable();
+        required.peek().is_some()
+            && required.all(|spell| self.progress(0, spell.id).is_some_and(|p| p.level >= 3))
+    }
+
     pub(crate) fn record_spell_use(&mut self, role: usize, id: u32) {
         let progress = self.learned[role]
             .get_mut(&id)
@@ -287,6 +303,38 @@ mod tests {
         loaders::stats::test_data_with_magic, states::persistent_state::PersistentState,
     };
     use fileformats::pal3::gdb::MagicDefinition;
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_status_spell_mastery_requires_the_leads_non_water_spells() {
+        use common::store_ext::StoreExt2;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let database = vfs.read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb").unwrap();
+        let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
+        let mut data = StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
+        let names = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt").unwrap();
+        data.load_status_title_thresholds(&names).unwrap();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        let magic = state.magic_mut();
+        for id in (301..=315).chain(321..=324) {
+            assert!(magic.learn(0, id, &data), "lead cannot learn {id}");
+            magic.learned[0].get_mut(&id).unwrap().level = 3;
+        }
+        assert!(magic.learn(3, 325, &data), "Xing Xuan cannot learn 325");
+        magic.learned[3].get_mut(&325).unwrap().level = 3;
+
+        state.award_status_titles(&data);
+        assert_eq!(state.inventory().quantity(6629), 0);
+        assert!(state.magic_mut().learn(0, 325, &data));
+        state.magic_mut().learned[0].get_mut(&325).unwrap().level = 2;
+        state.award_status_titles(&data);
+        assert_eq!(state.inventory().quantity(6629), 0);
+        state.magic_mut().learned[0].get_mut(&325).unwrap().level = 3;
+        state.award_status_titles(&data);
+        state.award_status_titles(&data);
+        assert_eq!(state.inventory().quantity(6629), 1);
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3_SETTLEMENT_GAINS_ORACLE"]

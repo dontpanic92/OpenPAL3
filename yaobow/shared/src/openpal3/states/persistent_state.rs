@@ -1,16 +1,22 @@
 use radiance::math::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::openpal3::{G_STORY, comdef::IRoleController};
+use crate::openpal3::combat::{lifecycle::BattleOutcome, timeline::Opening};
+use crate::openpal3::completion::{
+    AchievementProgress, AttackTitleEvent, CompletionSave, HEMOSTATIC_HERB_ID,
+    SPIRIT_RESTORING_PILL_ID, StatusTitleThresholds, StealOutcome, WheelTitleEvent, carries_item,
+    counts_for_collection_title,
+};
 use crate::openpal3::hockshop_buy::HockShopSnapshot;
 use crate::openpal3::loaders::stats::StatsData;
 use crate::openpal3::scene::{MechanismState, RoleController, SavedSceneRole};
 use crate::openpal3::task_journal::TaskJournal;
 use crate::openpal3::ui::minimap::MapExploration;
+use crate::openpal3::{G_STORY, comdef::IRoleController};
 use crate::ydirs;
 use crosscom::ComRc;
 use fileformats::pal3::gdb::MagicDefinition;
@@ -256,6 +262,10 @@ pub struct PersistentState {
     #[serde(default)]
     handbook_records: Vec<u32>,
     #[serde(default)]
+    achievements: AchievementProgress,
+    #[serde(default)]
+    q01_unlocked: bool,
+    #[serde(default)]
     favor: [i32; 5],
     #[serde(default)]
     favor_extra: i32,
@@ -263,6 +273,8 @@ pub struct PersistentState {
     /// persisted across battles and save files.
     #[serde(default)]
     five_wheel_charges: [i32; 5],
+    #[serde(default)]
+    battle_request_flags: [bool; 2],
     #[serde(default)]
     nimbus_casts: i32,
     #[serde(default)]
@@ -376,9 +388,17 @@ impl PersistentState {
             hockshop_investment: 0,
             hockshop_snapshot: None,
             handbook_records: Vec::new(),
-            favor: [0; 5],
+            achievements: AchievementProgress::default(),
+            q01_unlocked: false,
+            // PAL3A's fresh-game initialization sets Wen Hui and Wang Pengxu to 20.
+            favor: if game == crate::GameType::PAL3A {
+                [0, 20, 20, 0, 0]
+            } else {
+                [0; 5]
+            },
             favor_extra: 0,
             five_wheel_charges: [0; 5],
+            battle_request_flags: [false; 2],
             nimbus_casts: 0,
             encounter_helpers: EncounterHelpers::default(),
             weather: Weather::default(),
@@ -525,11 +545,18 @@ impl PersistentState {
         ydirs::save_dir().join(app_name)
     }
 
-    pub fn try_load(app_name: &str, slot: i32) -> anyhow::Result<Self> {
-        let path = Self::get_data_dir(app_name)
+    fn ordinary_save_path(app_name: &str, slot: i32) -> anyhow::Result<PathBuf> {
+        anyhow::ensure!(
+            !super::super::save_slots::is_completion_slot(app_name, slot),
+            "PAL3A completion slot is reserved"
+        );
+        Ok(Self::get_data_dir(app_name)
             .join("Save")
-            .join(format!("{}.json", slot));
-        Self::load_from_path(app_name, &path)
+            .join(format!("{slot}.json")))
+    }
+
+    pub fn try_load(app_name: &str, slot: i32) -> anyhow::Result<Self> {
+        Self::load_from_path(app_name, &Self::ordinary_save_path(app_name, slot)?)
     }
 
     pub(crate) fn load_from_path(app_name: &str, path: &std::path::Path) -> anyhow::Result<Self> {
@@ -546,8 +573,7 @@ impl PersistentState {
 
     pub fn try_save(&self, slot: i32) -> anyhow::Result<()> {
         anyhow::ensure!(slot >= 0, "Invalid save slot");
-        let dir = Self::get_data_dir(&self.app_name).join("Save");
-        self.save_to_path(&dir.join(format!("{slot}.json")))
+        self.save_to_path(&Self::ordinary_save_path(&self.app_name, slot)?)
     }
 
     pub(crate) fn set_thumbnail(&mut self, png: Option<Vec<u8>>) {
@@ -559,7 +585,10 @@ impl PersistentState {
     }
 
     pub(crate) fn save_to_path(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        let content = serde_json::to_string_pretty(self)?;
+        Self::write_save_file(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub(crate) fn write_save_file(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
         std::fs::create_dir_all(path.parent().unwrap())?;
         let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
         std::fs::write(&temporary, content)?;
@@ -822,6 +851,306 @@ impl PersistentState {
     }
 
     pub fn handbook_records(&self) -> &[u32] { &self.handbook_records }
+
+    pub(crate) fn completion_save(&self, data: &StatsData) -> anyhow::Result<CompletionSave> {
+        anyhow::ensure!(
+            self.app_name == crate::GameType::PAL3A.app_name(),
+            "Completion saves are PAL3A only"
+        );
+        self.build_completion_save(|id| data.item(id).map(|item| item.category))
+    }
+
+    fn build_completion_save(
+        &self,
+        category: impl Fn(u32) -> Option<u8>,
+    ) -> anyhow::Result<CompletionSave> {
+        let mut kept = Vec::new();
+        for stack in self.inventory.stacks() {
+            let kind = category(stack.id)
+                .ok_or_else(|| anyhow::anyhow!("Unknown completion bag item {}", stack.id))?;
+            if carries_item(stack.id, kind) {
+                kept.push(stack.clone());
+            }
+        }
+        Ok(CompletionSave::new(
+            self.money,
+            self.play_seconds,
+            InventoryState::from_stacks(kept),
+            self.handbook_records.clone(),
+            self.achievements.clone(),
+            self.q01_unlocked(),
+        ))
+    }
+
+    pub(crate) fn apply_completion_save(&mut self, save: CompletionSave) {
+        self.money = save.money;
+        self.play_seconds = save.play_seconds;
+        self.inventory = save.inventory;
+        self.handbook_records = save.handbook_records;
+        self.achievements = save.achievements;
+        self.q01_unlocked = save.q01_unlocked;
+    }
+
+    pub(crate) fn q01_unlocked(&self) -> bool {
+        self.q01_unlocked || self.achievements.unlocks_q01()
+    }
+
+    pub(crate) fn record_combined_action_title(&mut self, id: u32) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && self.achievements.record_combined_action(id)
+        {
+            self.inventory.add_stack(6630, 1);
+        }
+    }
+
+    pub(crate) fn record_wheel_title(&mut self, event: WheelTitleEvent, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+            && let Some(item) = self.achievements.record_wheel_event(event, thresholds)
+        {
+            self.inventory.add_stack(item, 1);
+        }
+    }
+
+    pub(crate) fn record_battle_opening_title(&mut self, opening: Opening, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+            && let Some(item) = self.achievements.record_battle_opening(opening, thresholds)
+        {
+            self.inventory.add_stack(item, 1);
+        }
+    }
+
+    pub(crate) fn record_npc_interaction_title(&mut self, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+            && let Some(item) = self.achievements.record_npc_interaction(thresholds)
+        {
+            self.inventory.add_stack(item, 1);
+        }
+    }
+
+    pub(crate) fn record_ghost_hunt_title(&mut self, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+            && let Some(item) = self.achievements.record_ghost_hunt_completion(thresholds)
+        {
+            self.inventory.add_stack(item, 1);
+        }
+    }
+
+    pub(crate) fn record_protect_title(&mut self, actions: usize, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+        {
+            for _ in 0..actions {
+                if let Some(item) = self.achievements.record_protect_action(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_low_cash_title(&mut self, transactions: usize, data: &StatsData) {
+        if let Some(thresholds) = data.status_title_thresholds() {
+            self.record_low_cash_transactions(transactions, thresholds);
+        }
+    }
+
+    pub(crate) fn record_low_cash_transactions(
+        &mut self,
+        transactions: usize,
+        thresholds: StatusTitleThresholds,
+    ) {
+        if self.app_name == crate::GameType::PAL3A.app_name() {
+            for _ in 0..transactions {
+                if let Some(item) = self.achievements.record_low_cash_transaction(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_hemostatic_herb_title(&mut self, uses: usize, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+        {
+            for _ in 0..uses {
+                if let Some(item) = self.achievements.record_hemostatic_herb_use(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_spirit_restoring_pill_title(&mut self, uses: usize, data: &StatsData) {
+        if self.app_name == crate::GameType::PAL3A.app_name()
+            && let Some(thresholds) = data.status_title_thresholds()
+        {
+            for _ in 0..uses {
+                if let Some(item) = self
+                    .achievements
+                    .record_spirit_restoring_pill_use(thresholds)
+                {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_steal_titles(&mut self, outcomes: &[StealOutcome], data: &StatsData) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        if let Some(thresholds) = data.status_title_thresholds() {
+            for &outcome in outcomes {
+                if let Some(item) = self.achievements.record_steal(outcome, thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_money_heal_title(&mut self, targets: usize, data: &StatsData) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        if let Some(thresholds) = data.status_title_thresholds() {
+            for _ in 0..targets {
+                if let Some(item) = self.achievements.record_money_heal_target(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_poison_cleanse_title(&mut self, uses: usize, data: &StatsData) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        if let Some(thresholds) = data.status_title_thresholds() {
+            for _ in 0..uses {
+                if let Some(item) = self.achievements.record_poison_cleanse_use(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_attack_titles(&mut self, events: &[AttackTitleEvent], data: &StatsData) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        if let Some(thresholds) = data.status_title_thresholds() {
+            for &event in events {
+                if let Some(item) = self.achievements.record_attack_title(event, thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_role_7412_title(&mut self, events: usize, data: &StatsData) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        if let Some(thresholds) = data.status_title_thresholds() {
+            for _ in 0..events {
+                if let Some(item) = self.achievements.record_role_7412_zero_hp(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_imbibe_victory_title(
+        &mut self,
+        marked_enemies: usize,
+        thresholds: StatusTitleThresholds,
+    ) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        for _ in 0..marked_enemies {
+            if let Some(item) = self.achievements.record_imbibe_victory(thresholds) {
+                self.inventory.add_stack(item, 1);
+            }
+        }
+    }
+
+    pub(crate) fn record_victory_streak_title(
+        &mut self,
+        outcome: BattleOutcome,
+        thresholds: StatusTitleThresholds,
+    ) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        match outcome {
+            BattleOutcome::Victory => {
+                if let Some(item) = self.achievements.record_victory_streak(thresholds) {
+                    self.inventory.add_stack(item, 1);
+                }
+            }
+            BattleOutcome::Defeat => self.achievements.reset_victory_streak(),
+            BattleOutcome::Other => {}
+        }
+    }
+
+    pub(crate) fn award_status_titles(&mut self, data: &StatsData) {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return;
+        }
+        let Some(thresholds) = data.status_title_thresholds() else {
+            return;
+        };
+        let roles = std::array::from_fn(|role| {
+            self.stats.character(role as i32).map_or_else(
+                Default::default,
+                |character| (character.level(), character.base()),
+            )
+        });
+        for (index, item) in thresholds.awards(
+            roles,
+            self.favor,
+            self.money,
+            self.play_seconds,
+            self.collection_title_count(data),
+        ) {
+            if self.achievements.earn_title(index) {
+                self.inventory.add_stack(item, 1);
+                if index == 44 {
+                    self.inventory.add_stack(StatusTitleThresholds::EMPLOYEE_CARD, 1);
+                }
+            }
+        }
+        let (index, item) = StatusTitleThresholds::SPELL_MASTERY_TITLE;
+        if self.magic.lead_has_mastered_title_spells(data) && self.achievements.earn_title(index) {
+            self.inventory.add_stack(item, 1);
+        }
+        for item in self.achievements.earn_prerequisite_titles() {
+            self.inventory.add_stack(item, 1);
+        }
+    }
+
+    fn collection_title_count(&self, data: &StatsData) -> usize {
+        // Retail temporarily merges six equipment slots per role into the bag.
+        // Count that union without changing live quantities or stack order.
+        let equipped = (0..5)
+            .filter_map(|role| self.stats.character(role))
+            .flat_map(|character| character.equipment().iter().flatten().copied());
+        self.inventory
+            .stacks()
+            .iter()
+            .map(|stack| stack.id)
+            .chain(equipped)
+            .filter(|&id| {
+                data.item(id)
+                    .is_some_and(|item| counts_for_collection_title(item.category))
+            })
+            .collect::<HashSet<_>>()
+            .len()
+    }
 
     pub fn unlock_handbook(&mut self, id: u32) -> bool {
         if id == 0 || self.handbook_records.contains(&id) { return false; }
@@ -1094,6 +1423,14 @@ impl PersistentState {
         &self.inventory
     }
 
+    pub(crate) fn battle_request_flags(&self) -> [bool; 2] {
+        self.battle_request_flags
+    }
+
+    pub(crate) fn set_battle_request_flag(&mut self, second: bool, enabled: bool) {
+        self.battle_request_flags[usize::from(second)] = enabled;
+    }
+
     pub fn five_wheel_charges(&self) -> [i32; 5] {
         self.five_wheel_charges
     }
@@ -1320,6 +1657,11 @@ impl PersistentState {
                     .is_some_and(|character| character.field_poison() == Some(poison.mode))
                     && item.conditions[poison.mode as usize] >= 2
             });
+        match item.id {
+            HEMOSTATIC_HERB_ID => self.record_hemostatic_herb_title(1, data),
+            SPIRIT_RESTORING_PILL_ID => self.record_spirit_restoring_pill_title(1, data),
+            _ => {}
+        }
         if item.use_scope == 2 {
             for role in self.party.members() {
                 if self.stats.item_applies(role, item, data) {
@@ -1685,6 +2027,92 @@ mod gameplay_tests {
         states::stats::{Attributes, Resources},
     };
     use fileformats::pal3::gdb::{ItemDefinition, MagicDefinition};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_npc_interaction_title_awards_once_across_save_load() {
+        use crate::GameType;
+        use crate::openpal3::{asset_manager::AssetManager, scene::mechanism_tests::UnusedFactory};
+
+        let assets = AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            GameType::PAL3A,
+        );
+        let data = assets.stats_data();
+        let mut state = PersistentState::new(GameType::PAL3A.app_name().into());
+        for _ in 0..4999 {
+            state.record_npc_interaction_title(&data);
+        }
+        assert_eq!(state.inventory.quantity(6627), 0);
+        let mut state: PersistentState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        state.record_npc_interaction_title(&data);
+        assert_eq!(state.inventory.quantity(6627), 1);
+        state.record_npc_interaction_title(&data);
+        assert_eq!(state.inventory.quantity(6627), 1);
+
+        let mut pal3 = PersistentState::new(GameType::PAL3.app_name().into());
+        for _ in 0..5000 {
+            pal3.record_npc_interaction_title(&data);
+        }
+        assert_eq!(pal3.inventory.quantity(6627), 0);
+    }
+
+    #[test]
+    fn completion_save_selectively_restores_an_ordered_bag_and_progress() {
+        let app = crate::GameType::PAL3A.app_name().to_owned();
+        let mut ending = PersistentState::new(app.clone());
+        ending.set_scene_name("m19".into(), "1".into());
+        ending.set_global(G_STORY, 999);
+        ending.money = 313;
+        ending.play_seconds = 22.625;
+        ending.q01_unlocked = true;
+        ending.unlock_handbook(722);
+        for id in 501..=510 {
+            ending.record_combined_action_title(id);
+        }
+        for (id, count) in [(6119, 1), (12, 3), (8159, 1), (900, 1), (42, 2), (6699, 1)] {
+            ending.inventory.add_stack(id, count);
+        }
+        let category = |id| match id {
+            6119 | 6630 | 6699 => Some(6),
+            12 | 42 => Some(1),
+            8159 => Some(10),
+            900 => Some(7),
+            _ => None,
+        };
+        assert!(ending.build_completion_save(|_| None).is_err());
+        let payload = ending.build_completion_save(category).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "pal3a-completion-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let path = directory.join("99.completion.json");
+        assert!(CompletionSave::read(&path).unwrap().is_none());
+        payload.write_to(&path).unwrap();
+        let payload = CompletionSave::read(&path).unwrap().unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+
+        let mut fresh = PersistentState::new(app);
+        fresh.apply_completion_save(payload);
+        assert_eq!(fresh.money, 313);
+        assert_eq!(fresh.play_seconds, 22.625);
+        assert_eq!(fresh.handbook_records(), &[722]);
+        assert!(fresh.q01_unlocked());
+        assert_eq!(fresh.achievements, ending.achievements);
+        assert_eq!(fresh.scene_name(), None);
+        assert_eq!(fresh.get_global(G_STORY), None);
+        assert_eq!(
+            fresh.inventory.stacks().iter().map(|s| (s.id, s.count)).collect::<Vec<_>>(),
+            [(6630, 1), (12, 3), (8159, 1), (42, 2)]
+        );
+    }
 
     #[test]
     fn pal3_composition_bits_are_role_specific_and_roundtrip() {
@@ -2919,16 +3347,17 @@ mod mechanism_tests {
             assert_eq!(state.favorite(game), 1);
             state.add_favor(excluded, 100);
             assert_eq!(state.favorite(game), 1);
-            state.add_favor(5, 20);
-            assert_eq!(state.favor(5), 20);
+            let extra = state.favor(1) + 1;
+            state.add_favor(5, extra);
+            assert_eq!(state.favor(5), extra);
             assert_eq!(state.favorite(game), 5);
-            state.add_favor(1, 20);
+            state.add_favor(1, 1);
             assert_eq!(state.favorite(game), 1);
             state.add_favor(1, -20_000);
             assert_eq!(state.favorite(game), 5);
             let restored: PersistentState =
                 serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
-            assert_eq!(restored.favor(5), 20);
+            assert_eq!(restored.favor(5), extra);
             assert_eq!(restored.favorite(game), 5);
         }
     }

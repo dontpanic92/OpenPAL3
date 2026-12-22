@@ -38,6 +38,7 @@ pub(super) enum Phase {
     RestoreRest(ActorTravel),
     Reaction(Option<HitReaction>),
     Guard(Option<super::guard_presentation::GuardPose>),
+    Protect(Option<(u64, u64)>),
     Casting(super::casting::CastingAnimation),
     SourceDeath,
     DeathReleased,
@@ -174,6 +175,14 @@ impl MeleeStep {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum ProtectStage {
+    #[default]
+    Unregistered,
+    Pending,
+    Submitted,
+}
+
 pub struct MeleePresentation {
     id: ActionId,
     owner: u64,
@@ -185,6 +194,8 @@ pub struct MeleePresentation {
     attack_clip: &'static str,
     game: crate::GameType,
     action_clips: super::action_clips::CombatActionClips,
+    pub(super) protect_stage: ProtectStage,
+    first_marker_seen: bool,
     rest: Vec3,
     rest_yaw: f32,
     playback_id: u64,
@@ -464,6 +475,8 @@ impl MeleePresentation {
             attack_clip,
             game,
             action_clips,
+            protect_stage: ProtectStage::Unregistered,
+            first_marker_seen: false,
             rest,
             rest_yaw,
             playback_id: role.playback_id(),
@@ -931,6 +944,7 @@ impl MeleePresentation {
                     .map_err(|error| anyhow::anyhow!("Invalidated melee animation: {error:?}"))?;
                 for event in step.events {
                     if let Some(marker) = AttackMarkers::event_id(&event.name) {
+                        self.first_marker_seen = true;
                         result.attack_markers += 1;
                         let actor = commands.battle().actor(self.source).unwrap();
                         if let Some(sound) = party_attack_sound_for_game(
@@ -1059,6 +1073,7 @@ impl MeleePresentation {
             | Phase::Done
             | Phase::Cancelled
             | Phase::Guard(_)
+            | Phase::Protect(_)
             | Phase::Casting(_) => unreachable!(),
         }
         Ok(())
@@ -1186,7 +1201,26 @@ impl MeleePresentation {
         .then_some((self.source, self.target))
     }
 
-    #[cfg(not(vita))]
+    pub(super) fn can_schedule_protect(&self, commands: &BattleCommands) -> bool {
+        !self.first_marker_seen
+            && self.tasks.owner() == Some((self.owner, true))
+            && self.playback_valid()
+            && commands.melee_presentation_slots(self.id) == Ok((self.source, self.target))
+            && commands.battle().actor(self.source).is_some_and(|actor| {
+                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+            })
+            && matches!(
+                self.active_phase(),
+                Phase::PendingBlinkApproach(..)
+                    | Phase::BlinkApproach(_)
+                    | Phase::FaceTarget(_)
+                    | Phase::Approach(_)
+                    | Phase::TravelComplete
+                    | Phase::StartAttack
+                    | Phase::Attack(_)
+            )
+    }
+
     pub(super) fn target(&self) -> usize {
         self.target
     }

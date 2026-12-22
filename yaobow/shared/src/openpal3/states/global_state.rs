@@ -202,7 +202,8 @@ impl GlobalState {
             return Err(LifecycleError::UnsupportedEncounterOwner);
         }
         let restore_input = self.adv_input_enabled();
-        let id = self.story_battle.request_with_music(enemies, restore_input, music)?;
+        let flags = self.persistent_state().battle_request_flags();
+        let id = self.story_battle.request_with_music(enemies, restore_input, music, flags)?;
         self.encounter_owner = owner.map(|owner| (id, owner));
         self.adv_input.enabled = false;
         Ok(id)
@@ -245,9 +246,10 @@ impl GlobalState {
         let enemies = generate_ordinary_enemy_slots(count, palette, &mut next_seed)
             .map_err(|_| LifecycleError::InvalidEnemy)?;
         let restore_input = self.adv_input_enabled();
+        let flags = self.persistent_state().battle_request_flags();
         let id = self
             .story_battle
-            .request_ordinary(enemies, approach, restore_input)?;
+            .request_ordinary(enemies, approach, restore_input, flags)?;
         self.crt_rng_seed.set(next_seed);
         self.encounter_owner = Some((id, owner));
         self.adv_input.enabled = false;

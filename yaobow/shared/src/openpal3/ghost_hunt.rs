@@ -20,6 +20,7 @@ use rand::{Rng, seq::SliceRandom};
 use super::{
     asset_manager::AssetManager,
     combat::target_picking::PickRay,
+    loaders::stats::StatsData,
     comdef::IScnSceneComponent,
     directors::SceneManagerExtensions,
     loaders::scn_loader::ScnFile,
@@ -632,6 +633,12 @@ impl GhostHuntArena {
 
     pub(crate) fn result(&self) -> Option<GhostHuntResult> {
         self.round.as_ref().and_then(GhostHuntRound::result)
+    }
+
+    pub(crate) fn acknowledge_result(&self, state: &mut PersistentState, data: &StatsData) {
+        if self.level + 1 == ROUNDS.len() && self.result() == Some(GhostHuntResult::Won) {
+            state.record_ghost_hunt_title(data);
+        }
     }
 
     pub(crate) fn next_round_available(&self) -> bool {
@@ -2009,6 +2016,55 @@ impl GhostHuntData {
 mod tests {
     use super::*;
     use crate::{GameType, openpal3::asset_manager::AssetManager};
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_ghost_hunt_title_requires_acknowledging_the_final_win() {
+        use radiance::scene::{CoreScene, DefaultSceneManager};
+
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            GameType::PAL3A,
+        ));
+        let data = assets.stats_data();
+        let scenes = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        scenes.push_scene(CoreScene::create());
+        let mut arena = GhostHuntArena::enter(&assets, &scenes).unwrap();
+        let mut state = PersistentState::new(GameType::PAL3A.app_name().into());
+        arena.level = ROUNDS.len() - 2;
+        arena.start(assets.clone()).unwrap();
+        arena.round.as_mut().unwrap().boss_health = 0;
+        arena.acknowledge_result(&mut state, &data);
+        arena.next_round();
+        arena.acknowledge_result(&mut state, &data);
+        arena.start(assets.clone()).unwrap();
+        arena.acknowledge_result(&mut state, &data);
+        arena.round.as_mut().unwrap().seconds_left = 0;
+        arena.acknowledge_result(&mut state, &data);
+        assert_eq!(state.inventory().quantity(6617), 0);
+
+        arena.retry();
+        arena.start(assets.clone()).unwrap();
+        arena.round.as_mut().unwrap().boss_health = 0;
+        assert!(arena.finish_trap_update(&mut state));
+        assert!(arena.reward().is_some());
+        assert_eq!(state.inventory().quantity(6617), 0);
+        arena.acknowledge_result(&mut state, &data);
+        assert_eq!(state.inventory().quantity(6617), 1);
+
+        let mut restored: PersistentState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        arena.acknowledge_result(&mut restored, &data);
+        assert_eq!(restored.inventory().quantity(6617), 1);
+
+        let mut pal3 = PersistentState::new(GameType::PAL3.app_name().into());
+        arena.acknowledge_result(&mut pal3, &data);
+        assert_eq!(pal3.inventory().quantity(6617), 0);
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]

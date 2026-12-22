@@ -160,6 +160,9 @@ impl Pal3Service {
             asset_path,
             font,
             sounds,
+            (assets.game() == GameType::PAL3A).then(|| {
+                shared::openpal3::completion::prompt(&assets, "Lang444", "是否继承通关存档？")
+            }),
         )
     }
 
@@ -293,8 +296,8 @@ impl Pal3Service {
         };
         let return_to_menu = current
             .inner::<AdventureDirector>()
-            .sce_vm()
-            .state()
+            .sce_vm_mut()
+            .state_mut()
             .take_menu_exit()
             || current
                 .inner::<AdventureDirector>()
@@ -514,6 +517,56 @@ impl Pal3Service {
             proc_hooks: vec![Box::new(SceRestHooks::new())],
         }
     }
+
+    fn new_adventure(
+        &self,
+        asset_path: &str,
+        completion: Option<shared::openpal3::completion::CompletionSave>,
+    ) -> ComRc<IDirector> {
+        if self.last_game.get() == GameType::PAL3 {
+            record_movie("Pal3op");
+        }
+        let asset_mgr = self.asset_manager_for(asset_path);
+        let dialog_renderer = self.build_dialog_renderer(asset_mgr.clone());
+        let status_renderer = self.build_status_renderer(asset_mgr.clone());
+        let engine_rc = self.app.engine();
+        let engine = engine_rc.borrow();
+        let audio_engine = engine.audio_engine();
+        let scene_manager = engine.scene_manager().clone();
+        let ui = engine.ui_manager();
+        #[cfg(not(target_os = "vita"))]
+        let rendering_engine = engine.rendering_engine();
+        drop(engine);
+        let input_engine = self.input_engine_for_director();
+
+        let adv = AdventureDirector::new(
+            self.last_game.get().app_name(),
+            asset_mgr,
+            audio_engine,
+            input_engine,
+            ui,
+            scene_manager,
+            Some(Self::sce_options()),
+            dialog_renderer,
+            status_renderer,
+            self.fades.clone(),
+            completion,
+        );
+        #[cfg(not(target_os = "vita"))]
+        adv.set_rendering_engine(rendering_engine);
+        #[cfg(feature = "agent")]
+        if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
+            adv.set_agent_bridge(bridge.clone());
+        }
+        if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
+            adv.install_adventure_ui(uploader);
+        }
+        #[cfg(not(target_os = "vita"))]
+        if let Some(cache) = self.texture_cache.borrow().as_ref() {
+            adv.sce_vm().state().install_menu_preview(cache.clone());
+        }
+        ComRc::<IDirector>::from_object(adv)
+    }
 }
 
 impl IPal3ServiceImpl for Pal3Service {
@@ -546,48 +599,34 @@ impl IPal3ServiceImpl for Pal3Service {
     }
 
     fn create_adventure_director(&self, asset_path: &str) -> ComRc<IDirector> {
-        if self.last_game.get() == GameType::PAL3 {
-            record_movie("Pal3op");
-        }
-        let asset_mgr = self.asset_manager_for(asset_path);
-        let dialog_renderer = self.build_dialog_renderer(asset_mgr.clone());
-        let status_renderer = self.build_status_renderer(asset_mgr.clone());
-        let engine_rc = self.app.engine();
-        let engine = engine_rc.borrow();
-        let audio_engine = engine.audio_engine();
-        let scene_manager = engine.scene_manager().clone();
-        let ui = engine.ui_manager();
-        #[cfg(not(target_os = "vita"))]
-        let rendering_engine = engine.rendering_engine();
-        drop(engine);
-        let input_engine = self.input_engine_for_director();
+        self.new_adventure(asset_path, None)
+    }
 
-        let adv = AdventureDirector::new(
-            self.last_game.get().app_name(),
-            asset_mgr,
-            audio_engine,
-            input_engine,
-            ui,
-            scene_manager,
-            Some(Self::sce_options()),
-            dialog_renderer,
-            status_renderer,
-            self.fades.clone(),
-        );
-        #[cfg(not(target_os = "vita"))]
-        adv.set_rendering_engine(rendering_engine);
-        #[cfg(feature = "agent")]
-        if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
-            adv.set_agent_bridge(bridge.clone());
+    fn has_completion_save(&self) -> bool {
+        if self.last_game.get() != GameType::PAL3A {
+            return false;
         }
-        if let Some(uploader) = self.thumbnail_uploader.borrow().as_ref() {
-            adv.install_adventure_ui(uploader);
+        match shared::openpal3::completion::CompletionSave::load() {
+            Ok(save) => save.is_some(),
+            Err(error) => {
+                log::error!("Cannot open PAL3A completion slot: {error:#}");
+                false
+            }
         }
-        #[cfg(not(target_os = "vita"))]
-        if let Some(cache) = self.texture_cache.borrow().as_ref() {
-            adv.sce_vm().state().install_menu_preview(cache.clone());
+    }
+
+    fn create_adventure_with_completion(&self, asset_path: &str) -> Option<ComRc<IDirector>> {
+        if self.last_game.get() != GameType::PAL3A {
+            return None;
         }
-        ComRc::<IDirector>::from_object(adv)
+        match shared::openpal3::completion::CompletionSave::load() {
+            Ok(Some(save)) => Some(self.new_adventure(asset_path, Some(save))),
+            Ok(None) => None,
+            Err(error) => {
+                log::error!("Cannot load PAL3A completion slot: {error:#}");
+                None
+            }
+        }
     }
 
     fn load_adventure_director(&self, asset_path: &str, slot: i32) -> Option<ComRc<IDirector>> {

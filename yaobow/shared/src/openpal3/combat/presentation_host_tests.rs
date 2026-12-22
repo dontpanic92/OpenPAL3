@@ -10048,10 +10048,29 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
     );
     party0.role_id = Some(101);
     party0.formation = 1;
+    let mut party1 = party0.clone();
+    party1.role_id = Some(102);
+    party1.formation = 2;
+    let mut party2 = party0.clone();
+    party2.role_id = Some(103);
+    party2.formation = 3;
+    party2.weapon_subtype = 5;
+    party2.hit_divisor = 2;
+    let mut party3 = party0.clone();
+    party3.role_id = Some(104);
+    party3.formation = 4;
+    let mut party4 = party0.clone();
+    party4.role_id = Some(105);
+    party4.formation = 5;
     let mut actors: [Option<PhysicalActor>; ACTOR_SLOTS] = std::array::from_fn(|_| None);
     actors[0] = Some(party0);
+    actors[1] = Some(party1);
+    actors[2] = Some(party2);
+    actors[3] = Some(party3);
+    actors[4] = Some(party4);
     actors[5] = Some(enemy_actor);
     let mut magic = crate::openpal3::states::magic::MagicState::default();
+    magic.learn(0, 4105, &data);
     magic.learn(0, 4106, &data);
     let mut battle =
         BattleState::new(actors, Opening::PartyReady, 1, 10000).with_party_magic(magic);
@@ -10064,6 +10083,10 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
     let selection = config.select("q01", "q01", 0).unwrap();
     let mut formation = [None; ACTOR_SLOTS];
     formation[0] = Some(1);
+    formation[1] = Some(2);
+    formation[2] = Some(3);
+    formation[3] = Some(4);
+    formation[4] = Some(5);
     formation[5] = Some(1);
     let mut arena = BattleArena::load(
         &assets,
@@ -10078,6 +10101,38 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
             0,
             assets
                 .load_role("101", "z03", "pal3a_party0".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    arena
+        .add_actor(
+            1,
+            assets
+                .load_role("102", "z03", "pal3a_party1".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    arena
+        .add_actor(
+            2,
+            assets
+                .load_role("103", "z03", "pal3a_party2".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    arena
+        .add_actor(
+            3,
+            assets
+                .load_role("104", "z03", "pal3a_party3".into(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    arena
+        .add_actor(
+            4,
+            assets
+                .load_role("105", "z03", "pal3a_party4".into(), true)
                 .unwrap(),
         )
         .unwrap();
@@ -10101,12 +10156,15 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
     }
 
     let mut inventory = InventoryState::default();
-    let item_id = data
-        .items()
-        .find(|item| item.category == 1 && item.amounts[0] > 0)
-        .map(|item| item.id)
-        .expect("PAL3A healing item must exist");
+    let item_id = 6201;
+    let caster = host
+        .commands
+        .battle_mut_for_test()
+        .actor_mut_for_test(0)
+        .unwrap();
+    caster.vitals.current.hp = caster.vitals.maximum.hp;
     inventory.add_stack(item_id, 5);
+    inventory.add_stack(6206, 3);
     host.ui.set_inventory(inventory.clone());
     host.commands
         .battle_mut_for_test()
@@ -10120,8 +10178,9 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
         .unwrap();
     host.queued[0] = Some(queued_item);
     let mut saw_item_clip = false;
+    let mut hemostatic_herb_title_uses = 0;
     for _ in 0..600 {
-        let _ = host.advance(1. / 60.).unwrap();
+        hemostatic_herb_title_uses += host.advance(1. / 60.).unwrap().hemostatic_herb_title_uses;
         let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
         let clip = role.inner::<RoleController>().active_animation_name();
         if clip == "z09" || clip == "z10" {
@@ -10133,6 +10192,7 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
         }
     }
     assert!(saw_item_clip, "PAL3A item must play z09 or z10");
+    assert_eq!(hemostatic_herb_title_uses, 1);
     assert!(!host.has_pending_presentations());
 
     // PAL3A skill 4106 -> z18 (fallback z17 if model lacks z18).
@@ -10164,8 +10224,9 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
             .unwrap();
         host.queued[0] = Some(queued);
         let mut saw_clip = false;
+        let mut money_heal_title_targets = 0;
         for _ in 0..600 {
-            let _ = host.advance(1. / 60.).unwrap();
+            money_heal_title_targets += host.advance(1. / 60.).unwrap().money_heal_title_targets;
             let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
             let clip = role.inner::<RoleController>().active_animation_name();
             if clip == "z18" || clip == "z17" {
@@ -10177,8 +10238,215 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
             }
         }
         assert!(saw_clip, "PAL3A skill 4106 must play z18 (or fallback z17)");
+        assert_eq!(money_heal_title_targets, 1);
         assert!(!host.has_pending_presentations());
     }
+
+    let caster_entity = host.arena.actor(0).unwrap();
+    let rest = caster_entity.transform().borrow().position();
+    assert!(host.arena.actor_at_rest(0).unwrap());
+    for (poisoned, barrier, hermit, moving, expected) in [
+        (true, false, false, false, 1),
+        (false, false, false, false, 1),
+        (false, true, false, false, 0),
+        (false, false, false, true, 0),
+        (true, false, true, false, 1),
+    ] {
+        let battle = host.commands.battle_mut_for_test();
+        let caster = battle.actor_mut_for_test(0).unwrap();
+        caster.magic_barrier = barrier;
+        if poisoned {
+            for index in 0..5 {
+                battle.set_poison(0, index, true).unwrap();
+            }
+        }
+        battle
+            .actor_mut_for_test(0)
+            .unwrap()
+            .set_invulnerable_condition(hermit);
+        battle
+            .timeline_mut()
+            .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+        let mut position = rest;
+        if moving {
+            position.x += 30.;
+        }
+        caster_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&position);
+        let queued = host
+            .commands
+            .queue_player_skill(0, 4105, SpellTargets::Single(0), Some(&inventory), &data)
+            .unwrap();
+        let mut step = PresentationHostStep::default();
+        host.resolve_skill_impact(queued, 0, 0., &mut step).unwrap();
+        assert_eq!(step.poison_cleanse_title_uses, expected);
+    }
+
+    let mut mask = [false; ACTOR_SLOTS];
+    mask[0] = true;
+    for (barrier, hermit, distance, expected) in [
+        (false, false, 0., 1),
+        (true, false, 0., 0),
+        (false, false, 30., 0),
+        (false, true, 0., 1),
+    ] {
+        let battle = host.commands.battle_mut_for_test();
+        let caster = battle.actor_mut_for_test(0).unwrap();
+        caster.set_invulnerable_condition(hermit);
+        caster.magic_barrier = barrier;
+        caster.vitals.current.hp = caster.vitals.maximum.hp;
+        caster.vitals.current.qi = caster.vitals.maximum.qi;
+        battle
+            .timeline_mut()
+            .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+        let mut position = rest;
+        position.x += distance;
+        caster_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&position);
+        let queued = host
+            .commands
+            .queue_player_skill(0, 4106, SpellTargets::Group(mask), Some(&inventory), &data)
+            .unwrap();
+        let mut step = PresentationHostStep::default();
+        host.resolve_skill_impact(queued, 0, 0., &mut step).unwrap();
+        assert_eq!(
+            step.money_heal_title_targets, expected,
+            "Magic Barrier={barrier}, Hermit={hermit}, distance={distance}"
+        );
+    }
+
+    let mut moving = rest;
+    moving.x += 14.;
+    caster_entity.transform().borrow_mut().set_position(&moving);
+    assert!(!host.arena.actor_at_rest(0).unwrap());
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+    let queued_item = host
+        .commands
+        .queue_player_item(0, item_id, SpellTargets::Single(0), &inventory, &data)
+        .unwrap();
+    let mut step = PresentationHostStep::default();
+    host.resolve_item_ready(queued_item, 0, 0., &mut step)
+        .unwrap();
+    assert_eq!(step.hemostatic_herb_title_uses, 0);
+    assert_eq!(step.consumed_items, [item_id]);
+
+    for (distance, hermit, expected) in [(0., false, 1), (0., true, 1), (14., false, 0)] {
+        let battle = host.commands.battle_mut_for_test();
+        let caster = battle.actor_mut_for_test(0).unwrap();
+        caster.set_invulnerable_condition(hermit);
+        caster.vitals.current.mp = caster.vitals.maximum.mp - i32::from(hermit);
+        let mp = caster.vitals.current.mp;
+        battle
+            .timeline_mut()
+            .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
+        let mut position = rest;
+        position.x += distance;
+        caster_entity
+            .transform()
+            .borrow_mut()
+            .set_position(&position);
+        let queued = host
+            .commands
+            .queue_player_item(0, 6206, SpellTargets::Single(0), &inventory, &data)
+            .unwrap();
+        let mut step = PresentationHostStep::default();
+        host.resolve_item_ready(queued, 0, 0., &mut step).unwrap();
+        assert_eq!(step.spirit_restoring_pill_title_uses, expected);
+        assert_eq!(step.hemostatic_herb_title_uses, 0);
+        assert_eq!(step.consumed_items, [6206]);
+        assert_eq!(
+            host.commands.battle().actor(0).unwrap().vitals.current.mp,
+            mp
+        );
+    }
+
+    // The direct item-resolution cases above leave an unpolled action pose.
+    host.action_poses[0] = None;
+    caster_entity.transform().borrow_mut().set_position(&rest);
+    let target = host.arena.actor(5).unwrap();
+    let target_rest = host.arena.rest_positions[5].unwrap();
+    for source in [0, 1, 2, 3, 4] {
+        let battle = host.commands.battle_mut_for_test();
+        battle.actor_mut_for_test(source).unwrap().attributes.luck = 200;
+        battle
+            .timeline_mut()
+            .set_progress(source, super::super::timeline::READY_THRESHOLD, 0, false);
+        host.queue_attack_command(source, 5).unwrap();
+    }
+    host.turns_allowed = false;
+    let bow = RoleController::get_role_controller(host.arena.actor(2).unwrap()).unwrap();
+    let bow = bow.inner::<RoleController>();
+    let mut supplied_bow_markers = false;
+    let mut resolved = [0; 5];
+    let mut saw_bow_primary = false;
+    for frame in 0..600 {
+        if frame == 5 {
+            target.transform().borrow_mut().set_position(&Vec3::new(
+                target_rest.x,
+                target_rest.y + 14.,
+                target_rest.z,
+            ));
+        }
+        let report = host.advance(1. / 60.).unwrap();
+        let mut expected = Vec::new();
+        for (source, step) in report.melees {
+            if source == 2 && step.attack_markers == 1 && step.hits.is_empty() {
+                saw_bow_primary = true;
+            }
+            for hit in step.hits {
+                assert!(frame >= 5);
+                assert_eq!(hit.outcome, super::super::battle::AttackOutcome::Miss);
+                assert!(hit.critical);
+                match source {
+                    0 => expected.push(AttackTitleEvent::NangongHuangCritical),
+                    1 => expected.push(AttackTitleEvent::WenHuiCritical),
+                    2 => expected.push(AttackTitleEvent::WangPengxuCritical),
+                    3 => expected.push(AttackTitleEvent::XingXuanCritical),
+                    4 => expected.push(AttackTitleEvent::LeiYuangeCritical),
+                    _ => {}
+                }
+                expected.push(AttackTitleEvent::Normal(match source {
+                    0 => NormalAttackTitleSource::NangongHuang,
+                    1 => NormalAttackTitleSource::WenHui,
+                    2 => NormalAttackTitleSource::WangPengxu,
+                    3 => NormalAttackTitleSource::XingXuan,
+                    4 => NormalAttackTitleSource::LeiYuange,
+                    _ => panic!("unexpected attack source {source}"),
+                }));
+                resolved[source] += 1;
+            }
+        }
+        assert_eq!(report.attack_title_events, expected);
+        if !supplied_bow_markers && bow.active_animation_name() == "z01" {
+            use radiance::components::mesh::event::AnimationEvent;
+
+            // Exercise both callback branches on the shipped model with controlled timing.
+            bow.active_animation()
+                .inner::<AnimatedMeshComponent>()
+                .set_animation_events(vec![
+                    AnimationEvent::new("work".into(), 0.15),
+                    AnimationEvent::new("work1".into(), 0.25),
+                ]);
+            supplied_bow_markers = true;
+        }
+        if resolved.iter().all(|&count| count > 0) {
+            break;
+        }
+        host.arena.scene.update(1. / 60.);
+    }
+    assert!(resolved.iter().all(|&count| count > 0), "{resolved:?}");
+    assert!(
+        saw_bow_primary,
+        "missing bow marker without a physical packet"
+    );
+    assert_eq!(resolved[2], 2, "the bow should dispatch two packets");
 
     assert!(host.blocked().is_none());
     host.arena.scene.unload();
@@ -12117,6 +12385,163 @@ fn shipped_pal3a_enemy_attack_marker_draws_ground_cue_at_target_rest() {
     }
 }
 
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_protect_title_credits_pre_hit_pose_even_if_attack_misses() {
+    use super::super::{arena::ArenaConfig, battle::PhysicalActor, timeline::READY_THRESHOLD};
+    use crate::openpal3::states::{
+        persistent_state::PersistentState,
+        stats::{Attributes, Resources},
+    };
+
+    let game = crate::GameType::PAL3A;
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        game,
+    ));
+    let data = assets.stats_data();
+    let enemy = data.combat_role(7312).unwrap();
+    let mut actors = std::array::from_fn(|_| None);
+    let mut formation = [None; ACTOR_SLOTS];
+    let models = [(0, "101", 6u8), (1, "102", 2), (5, enemy.model.as_str(), 1)];
+    for (slot, _, rank) in models {
+        let mut actor = PhysicalActor::new(
+            20,
+            Attributes {
+                hp: 1000,
+                speed: 20,
+                ..Default::default()
+            },
+            Resources {
+                hp: if slot == 1 { 100 } else { 1000 },
+                ..Default::default()
+            },
+        );
+        actor.formation = i32::from(rank);
+        if slot == 5 {
+            actor.role_id = Some(enemy.id);
+        }
+        actors[slot] = Some(actor);
+        formation[slot] = Some(rank);
+    }
+    let config = ArenaConfig::load(&assets).unwrap();
+    let (mut arena, entry) = BattleArena::load_ordinary_entry(
+        &assets,
+        &config,
+        config.select("q01", "q01", 0).unwrap(),
+        &formation,
+        4. / 3.,
+    )
+    .unwrap();
+    for (slot, model, _) in models {
+        arena
+            .add_actor(
+                slot,
+                assets.load_role(model, "z1", model.into(), true).unwrap(),
+            )
+            .unwrap();
+    }
+    let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
+    battle.set_game(game);
+    assert!(battle.set_protect_target(Some(1)));
+    let mut host = Box::new(
+        BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap(),
+    );
+    host.arena.scene.load();
+    host.arena.scene.set_active(true);
+    for _ in 0..180 {
+        host.advance(1. / 60.).unwrap();
+        host.arena.scene.update(1. / 60.);
+        if host.entry_finished() {
+            break;
+        }
+    }
+    assert!(host.entry_finished());
+    host.commands
+        .battle_mut_for_test()
+        .timeline_mut()
+        .set_progress(5, READY_THRESHOLD, 0, false);
+    let attack = host.queue_attack(5, 1).unwrap();
+    let heroine = host.arena.actor(1).unwrap();
+    let rest = heroine.transform().borrow().position();
+    let attacker = host.arena.actor(5).unwrap();
+    let place_attacker = |offset| {
+        attacker
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(rest.x + offset, rest.y, rest.z));
+    };
+    place_attacker(120.);
+    for _ in 0..15 {
+        let frame = host.advance(0.).unwrap();
+        assert_eq!(frame.protect_actions, 0);
+        if host.melees[5].is_some() {
+            break;
+        }
+    }
+    assert!(host.melees[5].is_some());
+    let mut probe = PresentationHostStep::default();
+    for boundary in [50., 120.] {
+        place_attacker(boundary);
+        host.advance_protect_admission(5, attack, &mut probe).unwrap();
+        assert_eq!(probe.protect_actions, 0);
+    }
+    place_attacker(80.);
+    assert!(host.actor_tasks[0].acquire(777, true));
+    host.advance_protect_admission(5, attack, &mut probe).unwrap();
+    assert_eq!(probe.protect_actions, 0);
+    host.actor_tasks[0].release(777).unwrap();
+    let step = host.advance(0.).unwrap();
+    assert_eq!(step.protect_actions, 1);
+    assert!(step.melees.iter().all(|(_, action)| action.hits.is_empty()));
+    assert_eq!(host.actor_tasks[0].owner(), Some((attack.task_owner(), true)));
+
+    let mut state = PersistentState::new(game.app_name().into());
+    state.record_protect_title(99, &data);
+    assert_eq!(state.inventory().quantity(6626), 0);
+    let mut state: PersistentState =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    state.record_protect_title(step.protect_actions, &data);
+    assert_eq!(state.inventory().quantity(6626), 1);
+    let mut earned: PersistentState =
+        serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    earned.record_protect_title(100, &data);
+    assert_eq!(earned.inventory().quantity(6626), 1);
+    let mut pal3 = PersistentState::new(crate::GameType::PAL3.app_name().into());
+    pal3.record_protect_title(100, &data);
+    assert_eq!(pal3.inventory().quantity(6626), 0);
+
+    let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+    let mut saw_pose = false;
+    let mut saw_miss = false;
+    for _ in 0..600 {
+        // Keep the later hit ineligible without changing the already submitted task.
+        heroine
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(rest.x + 30., rest.y, rest.z));
+        host.arena.scene.update(1. / 60.);
+        let step = host.advance(1. / 60.).unwrap();
+        assert_eq!(step.protect_actions, 0);
+        saw_pose |= role.inner::<RoleController>().active_animation_name() == "z062";
+        for hit in step.melees.iter().flat_map(|(_, action)| &action.hits) {
+            assert!(!hit.protected);
+            assert!(hit.recipient.is_none());
+            saw_miss = true;
+        }
+        if host.melees[5].is_none() {
+            break;
+        }
+    }
+    assert!(saw_pose && saw_miss);
+    assert!(host.actor_tasks[0].owner().is_none());
+    host.arena.scene.unload();
+}
+
 #[cfg(not(vita))]
 #[test]
 #[ignore = "requires local shipped PAL3A assets"]
@@ -12600,8 +13025,9 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     host.commands
         .battle_mut_for_test()
         .set_five_wheel_charges([0; 5]);
-    host.dispatch_pending_ui_command(&mut PresentationHostStep::default())
-        .unwrap();
+    let mut report = PresentationHostStep::default();
+    host.dispatch_pending_ui_command(&mut report).unwrap();
+    assert_eq!(report.wheel_title_event, None);
     assert_eq!(host.party_lineup_pulse, None);
     assert!(!host.commands.battle().actor(0).unwrap().transformed);
 
@@ -12610,8 +13036,9 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         .set_five_wheel_charges([9; 5]);
     assert!(host.ui.select_source(&host.commands, 0));
     assert!(host.ui.choose_five_wheel_transform(&host.commands));
-    host.dispatch_pending_ui_command(&mut PresentationHostStep::default())
-        .unwrap();
+    let mut report = PresentationHostStep::default();
+    host.dispatch_pending_ui_command(&mut report).unwrap();
+    assert_eq!(report.wheel_title_event, Some(WheelTitleEvent::Transform));
     let before = host.arena.actor(0).unwrap();
     let pose = *before.transform().borrow().matrix();
     let swap = host.advance(0.).unwrap().party_transforms;
@@ -12672,6 +13099,18 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
     assert!(human.visible());
     assert!(host.actor_playback(0).is_ok(), "human must be battle-owned");
     assert_eq!(human.transform().borrow().matrix().floats(), pose.floats());
+
+    for (charge_at_dispatch, expected) in [(0, None), (9, Some(WheelTitleEvent::Petal))] {
+        host.commands.battle_mut().set_five_wheel_charges([9; 5]);
+        assert!(host.ui.select_source(&host.commands, 0));
+        assert!(host.ui.choose_five_wheel_petal(&host.commands, 0));
+        host.commands
+            .battle_mut()
+            .set_five_wheel_charges([charge_at_dispatch, 9, 9, 9, 9]);
+        let mut report = PresentationHostStep::default();
+        host.dispatch_pending_ui_command(&mut report).unwrap();
+        assert_eq!(report.wheel_title_event, expected);
+    }
 
     // Test the live summon-install callback, not just direct group playback.
     let make_effects = || {

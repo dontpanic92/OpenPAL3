@@ -204,6 +204,14 @@ impl AssetManager {
                     if let Err(error) = result {
                         log::warn!("Cannot load PAL3A task journal: {error:#}");
                     }
+                    let result = self
+                        .vfs
+                        .read_to_end_from_gbk(self.basedata_path.join("datascript/NameSys.txt"))
+                        .map_err(|error| anyhow::anyhow!("{error}"))
+                        .and_then(|text| stats.load_status_title_thresholds(&text));
+                    if let Err(error) = result {
+                        log::warn!("Cannot load PAL3A title thresholds: {error:#}");
+                    }
                 }
                 Rc::new(stats)
             })
@@ -304,11 +312,36 @@ impl AssetManager {
     }
 
     pub fn load_scn(self: &Rc<Self>, cpk_name: &str, scn_name: &str) -> ComRc<IScene> {
-        let scene_path = self.scn_path(cpk_name, scn_name);
+        self.load_adventure_scn(cpk_name, scn_name, false, false)
+    }
 
-        let scn_file = scn_load_from_file(&self.vfs, scene_path, self.game);
+    pub(crate) fn load_adventure_scn(
+        self: &Rc<Self>,
+        cpk_name: &str,
+        scn_name: &str,
+        deferred: bool,
+        q01_unlocked: bool,
+    ) -> ComRc<IScene> {
+        let scene_path = self.scn_path(cpk_name, scn_name);
+        let mut scn_file = scn_load_from_file(&self.vfs, scene_path, self.game);
+        if self.game == crate::GameType::PAL3A
+            && cpk_name.eq_ignore_ascii_case("q01")
+            && let Some(node) = scn_file.nodes.iter_mut().find(|node| node.index == 0xa3)
+        {
+            node.active = u8::from(q01_unlocked);
+        }
         let nav_file = self.load_nav(&scn_file.cpk_name, &scn_file.scn_base_name);
-        self.build_scn(cpk_name, scn_name, scn_file, nav_file)
+        let scene = self.build_scn(cpk_name, scn_name, scn_file, nav_file);
+        if deferred {
+            scene
+                .get_component(IScnSceneComponent::uuid())
+                .unwrap()
+                .query_interface::<IScnSceneComponent>()
+                .unwrap()
+                .inner::<ScnScene>()
+                .defer_loading();
+        }
+        scene
     }
 
     fn build_scn(
@@ -325,20 +358,13 @@ impl AssetManager {
         scene
     }
 
+    #[cfg(test)]
     pub(crate) fn load_scn_deferred(
         self: &Rc<Self>,
         cpk_name: &str,
         scn_name: &str,
     ) -> ComRc<IScene> {
-        let scene = self.load_scn(cpk_name, scn_name);
-        scene
-            .get_component(IScnSceneComponent::uuid())
-            .unwrap()
-            .query_interface::<IScnSceneComponent>()
-            .unwrap()
-            .inner::<ScnScene>()
-            .defer_loading();
-        scene
+        self.load_adventure_scn(cpk_name, scn_name, true, false)
     }
 
     /// Load the scene's dynamic light table into a [`SceneLighting`] consumed

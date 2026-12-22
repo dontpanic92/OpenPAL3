@@ -309,6 +309,7 @@ pub struct SceState {
     // dialog renderer.
     status_renderer: ComRc<crate::openpal3::comdef::IPal3StatusRenderer>,
     menu_state: ComRc<crate::openpal3::comdef::IPal3MenuState>,
+    ending_prompt: Option<crate::openpal3::completion::EndingPrompt>,
     mechanism_notice: Option<(String, f32)>,
     reward_notices: Vec<RewardNotice>,
     hazard_damage_feedback: Vec<HazardDamageFeedback>,
@@ -480,6 +481,7 @@ impl SceState {
             dialog_renderer,
             status_renderer,
             menu_state,
+            ending_prompt: None,
             mechanism_notice: None,
             reward_notices: vec![],
             hazard_damage_feedback: vec![],
@@ -2479,10 +2481,91 @@ impl SceState {
             .capture_save_thumbnail(engine);
     }
 
-    pub fn take_menu_exit(&self) -> bool {
+    pub fn take_menu_exit(&mut self) -> bool {
+        if matches!(self.ending_prompt, Some(crate::openpal3::completion::EndingPrompt::ReturnToTitle)) {
+            self.ending_prompt = None;
+            return true;
+        }
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
             .take_requested_return_to_menu()
+    }
+
+    pub(crate) fn begin_completion(&mut self) {
+        use crate::openpal3::completion::{EndingPrompt, prompt};
+
+        self.ending_prompt = Some(EndingPrompt::Ask {
+            text: prompt(&self.asset_mgr, "Lang436", "是否保存通关存档？"),
+            elapsed: 0.,
+            armed: false,
+        });
+    }
+
+    pub(crate) fn completion_pending(&self) -> bool {
+        self.ending_prompt.is_some()
+    }
+
+    pub(crate) fn update_completion(&mut self, ui: &Ui, delta: f32) {
+        use crate::openpal3::completion::EndingPrompt;
+
+        let keys = {
+            let input = self.input();
+            (
+                input.get_key_state(Key::Enter).pressed()
+                    || input.get_key_state(Key::Space).pressed(),
+                input.get_key_state(Key::Escape).pressed(),
+            )
+        };
+        let Some(prompt) = &mut self.ending_prompt else {
+            return;
+        };
+        if matches!(prompt, EndingPrompt::ReturnToTitle) {
+            return;
+        }
+        if matches!(prompt, EndingPrompt::Ask { elapsed, .. } if *elapsed == 0.) {
+            ui.open_popup("通关存档");
+        }
+        let armed = prompt.advance(delta);
+        let mut next = None;
+        ui.modal_popup("通关存档", || {
+            let (message, yes, no) = match prompt {
+                EndingPrompt::Ask { text, .. } => (text.as_str(), "是", "否"),
+                EndingPrompt::Save { failed } => (
+                    if *failed {
+                        "保存失败。请重试保存第 99 档。"
+                    } else {
+                        "将通关进度保存到第 99 档？"
+                    },
+                    "保存",
+                    "退出",
+                ),
+                EndingPrompt::ConfirmExit => ("不保存，返回标题画面？", "是", "否"),
+                EndingPrompt::ReturnToTitle => return,
+            };
+            ui.text_wrapped(message);
+            let accept = ui.button(yes) || keys.0;
+            ui.same_line();
+            let decline = ui.button(no) || keys.1;
+            if !armed || !(accept || decline) {
+                return;
+            }
+            next = Some(prompt.choose(accept && !decline, || {
+                self.global_state.persistent_state()
+                    .completion_save(&self.asset_mgr.stats_data())?
+                    .write()
+            }));
+            if matches!(next, Some(EndingPrompt::ReturnToTitle)) {
+                ui.close_current_popup();
+            }
+        });
+        if let Some(next) = next {
+            if matches!(prompt, EndingPrompt::Ask { .. }) {
+                if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
+                    log::warn!("Cannot play PAL3A completion prompt sound: {error}");
+                }
+            }
+            self.ending_prompt = Some(next);
+        }
     }
 
     pub fn report_menu_load_failed(&self) {

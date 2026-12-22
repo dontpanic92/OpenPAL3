@@ -1,6 +1,7 @@
 use fileformats::pal3::gdb::RoleDefinition;
 
 use crate::openpal3::{
+    completion::StatusTitleThresholds,
     loaders::stats::StatsData,
     states::{
         inventory::InventoryState,
@@ -61,6 +62,13 @@ pub struct BattleSettlement {
     report: SettlementReport,
     handbook: Vec<u32>,
     party_losses: PartyResourceLosses,
+    title_credit: Option<BattleTitleCredit>,
+}
+
+struct BattleTitleCredit {
+    outcome: BattleOutcome,
+    thresholds: StatusTitleThresholds,
+    imbibed_enemies: usize,
 }
 
 impl BattleSettlement {
@@ -97,6 +105,20 @@ impl BattleSettlement {
             gains: Vec::new(),
             result_cards: [None; 5],
         };
+        let title_credit = data.status_title_thresholds().map(|thresholds| {
+            let imbibed_enemies = match outcome {
+                BattleOutcome::Victory => (5..11)
+                    .filter_map(|slot| battle.actor(slot))
+                    .filter(|actor| actor.imbibed_nimbus)
+                    .count(),
+                BattleOutcome::Defeat | BattleOutcome::Other => 0,
+            };
+            BattleTitleCredit {
+                outcome,
+                thresholds,
+                imbibed_enemies,
+            }
+        });
         if outcome == BattleOutcome::Defeat {
             // Native defeat copies exploration flags, not battle HP/Qi/MP/EXP
             // or its currency. Already-used/granted inventory is in state.
@@ -106,16 +128,31 @@ impl BattleSettlement {
                 report,
                 handbook,
                 party_losses,
+                title_credit,
             });
         }
         if outcome == BattleOutcome::Other {
-            apply_flee_copyback(battle, &before, &mut staged);
+            if data.game() == crate::GameType::PAL3A && reward_group_available {
+                // Successful retreat pays defeated-enemy gold, but no EXP or drops.
+                let base_money = (5..11)
+                    .filter_map(|slot| battle.actor(slot))
+                    .filter(|actor| !actor.vitals.enabled && !actor.escaped)
+                    .try_fold(0i32, |total, actor| {
+                        let role = data
+                            .combat_role(actor.role_id.ok_or(SettlementFailure::UnknownRole)?)
+                            .ok_or(SettlementFailure::UnknownRole)?;
+                        Ok(total.wrapping_add(i32::from(role.money)))
+                    })?;
+                report.money_gained = battle_gold_reward(battle, base_money);
+            }
+            apply_flee_copyback(battle, &before, &mut staged, report.money_gained);
             return Ok(Self {
                 before,
                 after: staged.battle_fields(),
                 report,
                 handbook,
                 party_losses,
+                title_credit,
             });
         }
         if let Some(magic) = battle.party_magic() {
@@ -154,6 +191,7 @@ impl BattleSettlement {
             report,
             handbook,
             party_losses,
+            title_credit,
         })
     }
 
@@ -169,7 +207,15 @@ impl BattleSettlement {
         self,
         state: &mut PersistentState,
     ) -> Result<SettlementReport, SettlementFailure> {
+        let low_cash_payout = self.report.money_gained > 0 && self.after.money < 50;
         state.commit_battle_fields(&self.before, self.after)?;
+        if let Some(credit) = self.title_credit {
+            if low_cash_payout {
+                state.record_low_cash_transactions(1, credit.thresholds);
+            }
+            state.record_victory_streak_title(credit.outcome, credit.thresholds);
+            state.record_imbibe_victory_title(credit.imbibed_enemies, credit.thresholds);
+        }
         for id in self.handbook { state.unlock_handbook(id); }
         Ok(self.report)
     }
@@ -252,7 +298,12 @@ fn ko_favor_eligible(battle: &BattleState, role: usize) -> bool {
 /// Native 0x4f7f97 -> 0x4ed870: flee writes back party HP (reviving KO members to 1 with
 /// the native -2 favor penalty via 0x4f34e0 / PAL3A 0x4e4254) plus in-battle magic/money/favor
 /// mutations, without 0x4ed680 Qi/MP/poison copyback or victory EXP/money/item rewards.
-fn apply_flee_copyback(battle: &BattleState, before: &BattleFields, staged: &mut PersistentState) {
+fn apply_flee_copyback(
+    battle: &BattleState,
+    before: &BattleFields,
+    staged: &mut PersistentState,
+    money_gained: i32,
+) {
     if let Some(magic) = battle.party_magic() {
         *staged.magic_mut() = magic.clone();
     }
@@ -279,7 +330,7 @@ fn apply_flee_copyback(battle: &BattleState, before: &BattleFields, staged: &mut
         }
         staged.stats_mut().set_battle_resources(role, resources);
     }
-    staged.set_battle_money(battle.money());
+    staged.set_battle_money(battle.money().wrapping_add(money_gained));
 }
 
 fn collect_defeated_enemy_rewards<'a>(
@@ -443,18 +494,7 @@ fn apply_victory_rewards(
             });
         }
     }
-    if base_money > 0 {
-        let bonus: f64 = (0..5)
-            .filter_map(|role| battle.actor(role))
-            .map(|actor| f64::from(actor.money_bonus_percent))
-            .sum();
-        let money = base_money.wrapping_add(native_truncate(
-            f64::from(base_money) * bonus * f64::from(0.01f32),
-        ));
-        if money > 0 {
-            report.money_gained = money;
-        }
-    }
+    report.money_gained = battle_gold_reward(battle, base_money);
     for (index, definition) in definitions.iter().enumerate() {
         let Some(definition) = definition else {
             continue;
@@ -519,6 +559,21 @@ fn apply_victory_rewards(
         });
     }
     Ok(())
+}
+
+fn battle_gold_reward(battle: &BattleState, base_money: i32) -> i32 {
+    if base_money <= 0 {
+        return 0;
+    }
+    let bonus: f64 = (0..5)
+        .filter_map(|role| battle.actor(role))
+        .map(|actor| f64::from(actor.money_bonus_percent))
+        .sum();
+    base_money
+        .wrapping_add(native_truncate(
+            f64::from(base_money) * bonus * f64::from(0.01f32),
+        ))
+        .max(0)
 }
 
 fn write_back_victory_resources(
@@ -635,6 +690,432 @@ mod tests {
             BattleState::new(actors, Opening::PartyReady, 1, 123),
             data,
         )
+    }
+
+    fn shipped_pal3a_title_data() -> StatsData {
+        use common::store_ext::StoreExt2;
+
+        let game = crate::GameType::PAL3A;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let names = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt")
+            .unwrap();
+        let mut data = StatsData::load_for_game(&database, &combat, game).unwrap();
+        data.load_status_title_thresholds(&names).unwrap();
+        data
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_low_cash_title_combines_deal_and_battle_payouts() {
+        use crate::scripting::sce::commands::{DealCart, DealConfig};
+
+        let game = crate::GameType::PAL3A;
+        let data = shipped_pal3a_title_data();
+        let prop = data
+            .item(crate::openpal3::completion::HEMOSTATIC_HERB_ID)
+            .unwrap();
+        let gear = data
+            .items_in_database_order()
+            .find(|item| item.category == 11 && item.price > 0)
+            .unwrap();
+        let mut config = DealConfig::parse("");
+        config.prop.push(prop.id as i32);
+        config.equip.push(gear.id as i32);
+        let mut initial = PersistentState::new(game.app_name().into());
+        for _ in 0..98 {
+            initial.set_battle_money(prop.price + 49);
+            assert_eq!(
+                config.buy(&mut initial, &data, prop.id as i32, -1, 1),
+                Some(prop.price)
+            );
+        }
+        initial.set_battle_money(prop.price + 50);
+        assert_eq!(
+            config.buy(&mut initial, &data, prop.id as i32, -1, 1),
+            Some(prop.price)
+        );
+        let mut cart = DealCart::default();
+        cart.add(gear.id, 1);
+        initial.set_battle_money(gear.price - 1);
+        assert_eq!(cart.settle(&config, &mut initial, &data, -1), None);
+        initial.set_battle_money(gear.price + 49);
+        assert_eq!(
+            cart.settle(&config, &mut initial, &data, -1),
+            Some(gear.price)
+        );
+        assert_eq!(initial.inventory().quantity(6601), 0);
+        let saved = serde_json::to_string(&initial).unwrap();
+        assert_eq!(data.combat_role(7801).unwrap().money, 5);
+        for (outcome, available, cash, escaped, money, awards) in [
+            (BattleOutcome::Other, true, 44, false, 49, 1),
+            (BattleOutcome::Other, true, 45, false, 50, 0),
+            (BattleOutcome::Other, false, 44, false, 44, 0),
+            (BattleOutcome::Other, true, 44, true, 44, 0),
+            (BattleOutcome::Victory, true, 44, false, 49, 1),
+            (BattleOutcome::Defeat, true, 44, false, 44, 0),
+        ] {
+            let mut state: PersistentState = serde_json::from_str(&saved).unwrap();
+            state.set_battle_money(cash);
+            let mut actors = std::array::from_fn(|slot| {
+                if slot >= 5 || !state.party().contains(slot as i32) {
+                    return None;
+                }
+                let ch = state.stats().character(slot as i32).unwrap();
+                Some(PhysicalActor::new(
+                    ch.level(),
+                    state.stats().attributes(slot as i32, &data).unwrap(),
+                    ch.current(),
+                ))
+            });
+            let mut enemy = PhysicalActor::new(1, Attributes::default(), Resources::default());
+            enemy.role_id = Some(7801);
+            enemy.vitals.enabled = false;
+            enemy.escaped = escaped;
+            actors[5] = Some(enemy);
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, cash);
+            battle.set_game(game);
+            let plan =
+                BattleSettlement::prepare(&battle, &state, &data, outcome, available).unwrap();
+            let report = plan.commit(&mut state).unwrap();
+            assert_eq!(state.money(), money, "{outcome:?}");
+            assert_eq!(state.inventory().quantity(6601), awards, "{outcome:?}");
+            if outcome == BattleOutcome::Other {
+                assert_eq!(report.applied_experience, [0; 5]);
+                assert!(report.items.is_empty());
+            }
+            if awards == 1 {
+                let earned = serde_json::to_string(&state).unwrap();
+                let mut reloaded: PersistentState = serde_json::from_str(&earned).unwrap();
+                reloaded.record_low_cash_title(1, &data);
+                assert_eq!(reloaded.inventory().quantity(6601), 1);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_normal_attacks_share_one_inventory_reward() {
+        use crate::openpal3::completion::{
+            AttackTitleEvent::Normal,
+            NormalAttackTitleSource::{LeiYuange, NangongHuang, WangPengxu, WenHui, XingXuan},
+        };
+
+        let data = shipped_pal3a_title_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        for source in [NangongHuang, WenHui, WangPengxu, XingXuan, LeiYuange] {
+            state.record_attack_titles(&[Normal(source); 2999], &data);
+        }
+        assert!(!state.inventory().contains(6610));
+
+        let saved = serde_json::to_string(&state).unwrap();
+        for sources in [
+            [WenHui, NangongHuang, WangPengxu, XingXuan, LeiYuange],
+            [NangongHuang, WenHui, WangPengxu, XingXuan, LeiYuange],
+            [WangPengxu, WangPengxu, WenHui, XingXuan, LeiYuange],
+            [XingXuan, WangPengxu, WenHui, NangongHuang, LeiYuange],
+            [LeiYuange, XingXuan, WangPengxu, WenHui, NangongHuang],
+        ] {
+            let mut restored: PersistentState = serde_json::from_str(&saved).unwrap();
+            restored.record_attack_titles(&sources.map(Normal), &data);
+            assert_eq!(restored.inventory().quantity(6610), 1);
+        }
+
+        let mut pal3 = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        pal3.record_attack_titles(&[Normal(LeiYuange); 3000], &data);
+        assert!(!pal3.inventory().contains(6610));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_critical_and_normal_rewards_stack_in_retail_order_after_reload() {
+        use crate::openpal3::completion::{
+            AttackTitleEvent::{
+                LeiYuangeCritical, NangongHuangCritical, Normal, WangPengxuCritical, WenHuiCritical,
+                XingXuanCritical,
+            },
+            NormalAttackTitleSource::{LeiYuange, NangongHuang, WangPengxu, WenHui, XingXuan},
+        };
+
+        let data = shipped_pal3a_title_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        let nangong_huang = [NangongHuangCritical, Normal(NangongHuang)];
+        let wen_hui = [WenHuiCritical, Normal(WenHui)];
+        let wang_pengxu = [WangPengxuCritical, Normal(WangPengxu)];
+        let xing_xuan = [XingXuanCritical, Normal(XingXuan)];
+        let lei_yuange = [LeiYuangeCritical, Normal(LeiYuange)];
+        let packets = [nangong_huang, wen_hui, wang_pengxu, xing_xuan, lei_yuange];
+        for packet in packets {
+            state.record_attack_titles(&packet.repeat(299), &data);
+            state.record_attack_titles(&[packet[1]; 2700], &data);
+        }
+        assert!(state.inventory().stacks().is_empty());
+
+        let saved = serde_json::to_string(&state).unwrap();
+        for first in packets {
+            let mut restored: PersistentState = serde_json::from_str(&saved).unwrap();
+            restored.record_attack_titles(&first, &data);
+            assert_eq!(
+                restored
+                    .inventory()
+                    .stacks()
+                    .iter()
+                    .map(|stack| (stack.id, stack.count))
+                    .collect::<Vec<_>>(),
+                [(6611, 1), (6610, 1)]
+            );
+            let mut restored: PersistentState =
+                serde_json::from_str(&serde_json::to_string(&restored).unwrap()).unwrap();
+            for packet in packets {
+                restored.record_attack_titles(&packet, &data);
+            }
+            assert_eq!(restored.inventory().quantity(6611), 1);
+            assert_eq!(restored.inventory().quantity(6610), 1);
+        }
+
+        let mut pal3 = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        pal3.record_attack_titles(&lei_yuange.repeat(300), &data);
+        assert!(!pal3.inventory().contains(6611));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_hemostatic_herb_title_counts_accepted_field_use_and_resumes() {
+        use crate::openpal3::states::stats::Resource;
+
+        let data = shipped_pal3a_title_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        state.stats_mut().fill_all_resources(&data);
+        state.inventory_mut().add_stack(6201, 3);
+        state.record_hemostatic_herb_title(298, &data);
+        assert!(!state.use_item(0, 6201, &data));
+        assert_eq!(state.inventory().quantity(6201), 3);
+
+        assert!(state.stats_mut().set_resource(0, Resource::Hp, 1, &data));
+        assert!(state.use_item(0, 6201, &data));
+        assert_eq!(state.inventory().quantity(6201), 2);
+        assert!(!state.inventory().contains(6604));
+
+        let mut restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        restored.record_hemostatic_herb_title(1, &data);
+        assert_eq!(restored.inventory().quantity(6604), 1);
+        assert!(restored.stats_mut().set_resource(0, Resource::Hp, 1, &data));
+        assert!(restored.use_item(0, 6201, &data));
+        assert_eq!(restored.inventory().quantity(6604), 1);
+
+        let mut pal3 = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        pal3.record_hemostatic_herb_title(300, &data);
+        assert!(!pal3.inventory().contains(6604));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_spirit_restoring_pill_title_shares_field_and_battle_progress() {
+        use crate::openpal3::states::stats::Resource;
+
+        let data = shipped_pal3a_title_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        state.stats_mut().fill_all_resources(&data);
+        state.inventory_mut().add_stack(6206, 3);
+        state.record_spirit_restoring_pill_title(298, &data);
+        assert!(state.stats_mut().set_resource(0, Resource::Hp, 1, &data));
+        assert!(!state.use_item(0, 6206, &data));
+        assert_eq!(state.inventory().quantity(6206), 3);
+
+        assert!(state.stats_mut().set_resource(0, Resource::Mp, 0, &data));
+        assert!(state.use_item(0, 6206, &data));
+        assert_eq!(state.inventory().quantity(6206), 2);
+        assert!(!state.inventory().contains(6605));
+
+        let round_trip = |state: &PersistentState| -> PersistentState {
+            serde_json::from_str(&serde_json::to_string(state).unwrap()).unwrap()
+        };
+        let mut restored = round_trip(&state);
+        restored.record_spirit_restoring_pill_title(1, &data);
+        assert_eq!(restored.inventory().quantity(6605), 1);
+        restored.inventory_mut().remove_one(6605);
+        let mut restored = round_trip(&restored);
+        restored.record_spirit_restoring_pill_title(1, &data);
+        assert!(!restored.inventory().contains(6605));
+        assert!(!restored.inventory().contains(6604));
+
+        let mut pal3 = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        pal3.record_spirit_restoring_pill_title(300, &data);
+        assert!(!pal3.inventory().contains(6605));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_money_heal_title_resumes_and_awards_once() {
+        let data = shipped_pal3a_title_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        state.record_money_heal_title(299, &data);
+        assert!(!state.inventory().contains(6608));
+        let mut restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        restored.record_money_heal_title(1, &data);
+        assert!(restored.inventory().contains(6608));
+        restored.inventory_mut().remove_one(6608);
+        restored.record_money_heal_title(2, &data);
+        assert!(!restored.inventory().contains(6608));
+
+        let mut pal3 = PersistentState::new(crate::GameType::PAL3.app_name().into());
+        pal3.record_money_heal_title(300, &data);
+        assert!(!pal3.inventory().contains(6608));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_poison_cleanse_title_resumes_and_awards_once() {
+        let data = shipped_pal3a_title_data();
+        let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
+        let skill = data.magic(4105).unwrap();
+        assert_eq!(skill.target_mode, 1);
+        for _ in 0..10 {
+            assert!(state.advance_level(0, &data));
+        }
+        state.magic_mut().learn(0, 4105, &data);
+        state.stats_mut().fill_all_resources(&data);
+        state.stats_mut().set_poison(0, 0, 1);
+        state.record_poison_cleanse_title(199, &data);
+        assert!(state.cast_field_magic(0, 0, skill, &data, || panic!("cure drew RNG")));
+        assert!(!state.inventory().contains(6609));
+
+        let mut restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        restored.record_poison_cleanse_title(1, &data);
+        assert!(restored.inventory().contains(6609));
+        restored.inventory_mut().remove_one(6609);
+        restored.record_poison_cleanse_title(1, &data);
+        assert!(!restored.inventory().contains(6609));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_victory_streak_title_resets_only_on_defeat() {
+        let game = crate::GameType::PAL3A;
+        let data = shipped_pal3a_title_data();
+        let thresholds = data.status_title_thresholds().unwrap();
+        let mut initial = PersistentState::new(game.app_name().into());
+        for _ in 0..199 {
+            initial.record_victory_streak_title(BattleOutcome::Victory, thresholds);
+        }
+        assert!(!initial.inventory().contains(6612));
+        let saved = serde_json::to_string(&initial).unwrap();
+        let settle = |state: &mut PersistentState, outcome| {
+            let actors = std::array::from_fn(|slot| {
+                if slot >= 5 || !state.party().contains(slot as i32) {
+                    return None;
+                }
+                let ch = state.stats().character(slot as i32).unwrap();
+                Some(PhysicalActor::new(
+                    ch.level(),
+                    state.stats().attributes(slot as i32, &data).unwrap(),
+                    ch.current(),
+                ))
+            });
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            battle.set_game(game);
+            BattleSettlement::prepare(&battle, state, &data, outcome, false)
+                .unwrap()
+                .commit(state)
+                .unwrap();
+        };
+        let mut after_flee: PersistentState = serde_json::from_str(&saved).unwrap();
+        settle(&mut after_flee, BattleOutcome::Other);
+        assert!(!after_flee.inventory().contains(6612));
+        settle(&mut after_flee, BattleOutcome::Victory);
+        settle(&mut after_flee, BattleOutcome::Defeat);
+        settle(&mut after_flee, BattleOutcome::Victory);
+        assert_eq!(
+            after_flee
+                .inventory()
+                .stacks()
+                .iter()
+                .filter(|stack| stack.id == 6612)
+                .map(|stack| stack.count)
+                .sum::<i32>(),
+            1
+        );
+
+        let mut after_defeat: PersistentState = serde_json::from_str(&saved).unwrap();
+        settle(&mut after_defeat, BattleOutcome::Defeat);
+        settle(&mut after_defeat, BattleOutcome::Victory);
+        assert!(!after_defeat.inventory().contains(6612));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_imbibe_title_counts_marked_slots_only_on_victory() {
+        let game = crate::GameType::PAL3A;
+        let data = shipped_pal3a_title_data();
+        let thresholds = data.status_title_thresholds().unwrap();
+        let mut initial = PersistentState::new(game.app_name().into());
+        initial.record_imbibe_victory_title(998, thresholds);
+        let saved = serde_json::to_string(&initial).unwrap();
+        let reward_count = |state: &PersistentState| -> i32 {
+            state
+                .inventory()
+                .stacks()
+                .iter()
+                .filter(|stack| stack.id == 6623)
+                .map(|stack| stack.count)
+                .sum()
+        };
+        assert_eq!(reward_count(&initial), 0);
+
+        for (outcome, marked, expected) in [
+            (BattleOutcome::Defeat, 2, 0),
+            (BattleOutcome::Other, 2, 0),
+            (BattleOutcome::Victory, 0, 0),
+            (BattleOutcome::Victory, 1, 0),
+            (BattleOutcome::Victory, 2, 1),
+        ] {
+            let mut state: PersistentState = serde_json::from_str(&saved).unwrap();
+            let actors = std::array::from_fn(|slot| {
+                if slot < 5 && state.party().contains(slot as i32) {
+                    let ch = state.stats().character(slot as i32).unwrap();
+                    let mut attrs = state.stats().attributes(slot as i32, &data).unwrap();
+                    attrs.attack = 500;
+                    Some(PhysicalActor::new(ch.level(), attrs, ch.current()))
+                } else if (5..8).contains(&slot) {
+                    let mut actor = PhysicalActor::new(
+                        1,
+                        Attributes {
+                            hp: 100,
+                            ..Default::default()
+                        },
+                        Resources {
+                            hp: i32::from(slot < 5 + marked),
+                            ..Default::default()
+                        },
+                    );
+                    actor.role_id = Some(7301);
+                    actor.element_table = [1; 5];
+                    Some(actor)
+                } else {
+                    None
+                }
+            });
+            let mut battle = BattleState::new(actors, Opening::Normal, 1, 0);
+            battle.set_game(game);
+            assert_eq!(battle.resolve_pal3a_imbibe_nimbus().len(), marked);
+            let plan = BattleSettlement::prepare(&battle, &state, &data, outcome, false).unwrap();
+            assert_eq!(reward_count(&state), 0);
+            plan.commit(&mut state).unwrap();
+            assert_eq!(reward_count(&state), expected);
+            if expected == 1 {
+                state.record_imbibe_victory_title(1, thresholds);
+                assert_eq!(reward_count(&state), 1);
+            }
+        }
     }
 
     #[test]

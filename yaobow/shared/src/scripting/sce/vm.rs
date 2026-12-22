@@ -62,7 +62,9 @@ pub struct SceVm {
 
 impl SceVm {
     pub fn has_active_script(&self) -> bool {
-        self.state.context().is_running() || !self.active_commands.is_empty()
+        self.state.completion_pending()
+            || self.state.context().is_running()
+            || !self.active_commands.is_empty()
     }
 
     pub fn has_tracked_script(&self) -> bool {
@@ -126,6 +128,11 @@ impl SceVm {
     pub fn update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
         self.state.stop_closed_justice_book_music();
         self.state.global_state_mut().update(delta_sec);
+        if self.state.completion_pending() {
+            self.state.global_state_mut().set_adv_input_enabled(false);
+            self.state.update_completion(self.ui.ui(), delta_sec);
+            return None;
+        }
         if self.state.global_state().story_battle().suspended() {
             return None;
         }
@@ -220,7 +227,9 @@ impl SceVm {
         }
 
         self.render_family_effects(delta_sec);
-        if !self.state.context().is_running() && self.active_commands.is_empty() {
+        if self.state.completion_pending() {
+            self.state.global_state_mut().set_adv_input_enabled(false);
+        } else if !self.state.context().is_running() && self.active_commands.is_empty() {
             self.state.global_state_mut().set_adv_input_enabled(true);
             self.state
                 .render_status(delta_sec, self.scene_manager.clone());
@@ -1656,6 +1665,17 @@ impl SceProcContext {
                     role: scalar(1),
                 }))
             }
+            176 | 177 if pal3a => {
+                let value = if access_local_var & 1 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                Some(Box::new(SceCommandBattleRequestFlag {
+                    second: cmd == 177,
+                    value,
+                }))
+            }
             179 if pal3a => {
                 let clip = if access_local_var & 8 != 0 {
                     let _ = data_read::i16(self);
@@ -1767,6 +1787,7 @@ impl SceProcContext {
                 });
                 Some(Box::new(SceCommandInTeamSilent::new(role, enabled)))
             }
+            194 if pal3a => Some(Box::new(SceCommandCompletionSave)),
             195 if pal3a => {
                 let music = if access_local_var & 64 != 0 {
                     let _ = data_read::i16(self);
@@ -1794,6 +1815,7 @@ impl SceProcContext {
                     Some(Box::new(SceCommandNop::new()))
                 }
             }
+            196 if pal3a => Some(Box::new(SceCommandCombatStartPeachBeastForm)),
             197 if pal3a => {
                 let [value, role] = [2, 1].map(|flag| {
                     if access_local_var & flag != 0 {
@@ -3042,6 +3064,24 @@ mod assignment_tests {
                 context.decode_next_cmd(pal3a).unwrap().debug(),
                 format!("SceCommandOpenDoor {{ id: {id}, attached: false }}")
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_completion_save_decodes_before_switch_to_menu() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m19.sce"));
+        for (proc, offset) in [(2003, 20074), (2004, 3851), (2005, 5346)] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            context.program_counter = offset;
+            let completion = context.decode_next_cmd(true).unwrap();
+            assert_eq!(completion.debug(), SceCommandCompletionSave.debug());
+            assert!(!completion.blocks_script());
+            assert_eq!(context.program_counter, offset + 4);
+            assert_eq!(context.decode_next_cmd(true).unwrap().debug(), SceCommandSwitch2Menu.debug());
+            assert_eq!(context.program_counter, offset + 8);
         }
     }
 
@@ -4296,6 +4336,81 @@ mod gameplay_tests {
         );
         assert!(battle.blocks_script());
         assert_eq!(context.program_counter, 3356);
+    }
+
+    #[test]
+    fn pal3a_battle_opening_flags_consume_literal_and_reference_widths() {
+        for opcode in [176_u16, 177] {
+            for value in [ScalarOperand::Literal(-7), ScalarOperand::Variable(-32767)] {
+                let mut inst = Vec::from(opcode.to_le_bytes());
+                match value {
+                    ScalarOperand::Literal(value) => {
+                        inst.extend(0_u16.to_le_bytes());
+                        inst.extend(value.to_le_bytes());
+                    }
+                    ScalarOperand::Variable(var) => {
+                        inst.extend(1_u16.to_le_bytes());
+                        inst.extend(var.to_le_bytes());
+                    }
+                }
+                let end = inst.len();
+                inst.extend([196, 0, 0, 0]);
+                let sce = Rc::new(SceFile {
+                    proc_num: 1,
+                    proc_headers: vec![SceProcHeader {
+                        id: 1,
+                        offset: 0,
+                        name: "test".into(),
+                    }],
+                    procs: HashMap::from([(
+                        1,
+                        SceProc { id: 1, name: "test".into(), local_vars: vec![], inst },
+                    )]),
+                });
+                let mut context = SceProcContext::new_from_id(sce, 1);
+                let command = context.decode_next_cmd(true).unwrap();
+                let expected = SceCommandBattleRequestFlag { second: opcode == 177, value };
+                assert_eq!(command.debug(), expected.debug());
+                assert_eq!(context.program_counter, end);
+                let command = context.decode_next_cmd(true).unwrap();
+                assert_eq!(command.debug(), SceCommandCombatStartPeachBeastForm.debug());
+                assert_eq!(context.program_counter, end + 4);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_battle_opening_flags_and_peach_beast_decode() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (file, offset, second) in [("m05", 7327, false), ("m17", 2021, true)] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, 2001);
+            context.program_counter = offset;
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                command.debug(),
+                SceCommandBattleRequestFlag { second, value: ScalarOperand::Literal(1) }.debug(),
+            );
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, offset + 8);
+        }
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m17.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 2001);
+        context.program_counter = 2386;
+        let command = context.decode_next_cmd(true).unwrap();
+        assert_eq!(command.debug(), SceCommandCombatStartPeachBeastForm.debug());
+        assert!(!command.blocks_script());
+        assert_eq!(context.program_counter, 2390);
+        let battle = context.decode_next_cmd(true).unwrap();
+        assert_eq!(
+            battle.debug(),
+            SceCommandCombatBoss::with_music(
+                [0, 0, 0, 0, 0, 719].map(ScalarOperand::Literal),
+                "P31".into(),
+            ).debug(),
+        );
     }
 
     #[test]

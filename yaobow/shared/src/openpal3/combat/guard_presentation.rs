@@ -5,7 +5,7 @@ use radiance::{
     components::mesh::AnimatedMeshComponent,
 };
 
-use crate::openpal3::scene::{RoleAnimationRepeatMode, RoleController};
+use crate::openpal3::scene::RoleController;
 
 use super::{
     actor_animation::ActorAnimation,
@@ -15,11 +15,14 @@ use super::{
     commands::{ActionId, BattleCommands},
     melee_presentation::Phase,
     movement::apply_heading,
-    reaction_presentation::{HitReaction, ReactionStep, idle_clip_with},
+    reaction_presentation::{
+        HitReaction, ReactionStep, missing_peach_beast_guard, pause_missing_guard,
+        play_reaction_idle,
+    },
 };
 
 pub(super) struct GuardPose {
-    animation: ActorAnimation,
+    animation: Option<ActorAnimation>,
 }
 
 #[derive(Default)]
@@ -64,7 +67,7 @@ impl GuardPresentation {
         let role = controller.inner::<RoleController>();
         let clips = battle.action_clips();
         for name in [clips.start_defence, clips.defence, clips.defence_be_attack] {
-            if !role.prepare_anim(name) {
+            if !role.prepare_anim(name) && !missing_peach_beast_guard(battle, source, role, name) {
                 bail!("Missing guard animation {name}");
             }
         }
@@ -126,7 +129,11 @@ impl GuardPresentation {
         // Clearing its tasks must not flush the model's retained reaction queue.
         for task in self.tasks.tasks_mut() {
             match &mut task.payload {
-                Phase::Guard(Some(pose)) => pose.animation.relinquish_capture(),
+                Phase::Guard(Some(GuardPose {
+                    animation: Some(animation),
+                })) => {
+                    animation.relinquish_capture();
+                }
                 Phase::Reaction(Some(reaction)) => reaction.relinquish_capture(),
                 _ => {}
             }
@@ -180,12 +187,11 @@ impl GuardPresentation {
         if self.cancelled || (self.started && self.tasks.is_idle()) {
             let actor = commands.battle().actor(self.source).unwrap();
             let controller = RoleController::get_role_controller(self.entity.clone()).unwrap();
-            if !controller.inner::<RoleController>().try_play_anim(
-                idle_clip_with(commands.battle().action_clips(), self.source, actor),
-                RoleAnimationRepeatMode::Loop,
-            ) {
-                bail!("Cannot restore guard idle animation");
-            }
+            play_reaction_idle(
+                commands.battle(),
+                self.source,
+                controller.inner::<RoleController>(),
+            )?;
             let footstep_volume =
                 (actor.vitals.current.hp > 0 && actor.vitals.defending).then_some(0.25);
             commands
@@ -218,13 +224,21 @@ impl GuardPresentation {
                             *pose = None;
                             let controller =
                                 RoleController::get_role_controller(self.entity.clone()).unwrap();
-                            let animation = ActorAnimation::start(
-                                controller,
-                                commands.battle().action_clips().start_defence,
-                            )
-                            .map_err(|error| {
-                                anyhow::anyhow!("Cannot start guard animation: {error:?}")
-                            })?;
+                            let role = controller.inner::<RoleController>();
+                            let clip = commands.battle().action_clips().start_defence;
+                            let animation = if missing_peach_beast_guard(
+                                commands.battle(),
+                                self.source,
+                                role,
+                                clip,
+                            ) {
+                                pause_missing_guard(role);
+                                None
+                            } else {
+                                Some(ActorAnimation::start(controller, clip).map_err(|error| {
+                                    anyhow::anyhow!("Cannot start guard animation: {error:?}")
+                                })?)
+                            };
                             apply_heading(
                                 &mut self.entity.transform().borrow_mut(),
                                 rest_yaw(self.source),
@@ -236,18 +250,22 @@ impl GuardPresentation {
                             false
                         } else {
                             let finished =
-                                !commands.battle().actor(self.source).unwrap().vitals.enabled
-                                    || pose
-                                        .as_mut()
-                                        .context("Missing guard pose")?
-                                        .animation
+                                if !commands.battle().actor(self.source).unwrap().vitals.enabled {
+                                    true
+                                } else if let Some(animation) =
+                                    &mut pose.as_mut().context("Missing guard pose")?.animation
+                                {
+                                    animation
                                         .poll()
                                         .map_err(|error| {
                                             anyhow::anyhow!(
                                                 "Invalidated guard animation: {error:?}"
                                             )
                                         })?
-                                        .finished;
+                                        .finished
+                                } else {
+                                    true
+                                };
                             if finished {
                                 commands
                                     .activate_defend_callback(self.id, self.source)
