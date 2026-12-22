@@ -928,8 +928,8 @@ impl VulkanRenderingEngine {
             .2
             .filter(|_| camera.is_some() && lighting.4)
             .map(|(dir, _)| {
-                projected
-                    .and_then(|profile| profile.direction)
+                scene
+                    .and_then(|scene| scene.lighting().sun_shadow_direction)
                     .unwrap_or(Vec3::new(dir[0], dir[1], dir[2]))
             });
 

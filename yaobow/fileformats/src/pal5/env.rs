@@ -160,6 +160,8 @@ pub struct EnvFile {
     pub sun_azimuth_deg: f32,
     /// Body `0x1c` — sun elevation in degrees above the horizon.
     pub sun_elevation_deg: f32,
+    /// From v13, the second signed word after the water records.
+    pub shadow_elevation_deg: Option<i32>,
     /// Fog color (RGBA, 0..1). The shipped alpha byte is always `0xff`,
     /// so `fog_color[3]` is `1.0` on every map.
     pub fog_color: [f32; 4],
@@ -190,11 +192,23 @@ impl EnvFile {
     /// Unit vector toward the sun in the LH Y-up world. Azimuth zero
     /// points toward -Z; the retail shader constant points the opposite way.
     pub fn sun_direction(&self) -> Option<[f32; 3]> {
-        if !self.sun_azimuth_deg.is_finite() || !self.sun_elevation_deg.is_finite() {
+        self.direction_at_elevation(self.sun_elevation_deg)
+    }
+
+    /// Unit vector toward the directional shadow camera, using the authored sun azimuth.
+    pub fn shadow_direction(&self) -> Option<[f32; 3]> {
+        self.direction_at_elevation(
+            self.shadow_elevation_deg
+                .map_or(self.sun_elevation_deg, |degrees| degrees as f32),
+        )
+    }
+
+    fn direction_at_elevation(&self, elevation_deg: f32) -> Option<[f32; 3]> {
+        if !self.sun_azimuth_deg.is_finite() || !elevation_deg.is_finite() {
             return None;
         }
         let (sin_azimuth, cos_azimuth) = self.sun_azimuth_deg.to_radians().sin_cos();
-        let (sin_elevation, cos_elevation) = self.sun_elevation_deg.to_radians().sin_cos();
+        let (sin_elevation, cos_elevation) = elevation_deg.to_radians().sin_cos();
         Some([
             -sin_azimuth * cos_elevation,
             sin_elevation,
@@ -271,6 +285,7 @@ impl EnvFile {
         let mut waters = Vec::new();
         let mut grass_color = [1.0; 3];
         let mut skybox_height = None;
+        let mut shadow_elevation_deg = None;
         let parse_tail = |body: &[u8],
                           mut off: usize|
          -> Option<(
@@ -386,6 +401,9 @@ impl EnvFile {
             sun = parsed_sun;
             lens_flares = parsed_flares;
             waters = parsed_waters;
+            if let Some(end) = water_end.filter(|&end| version >= 13 && body.len() - end >= 8) {
+                shadow_elevation_deg = Some(u(end + 4) as i32);
+            }
             if let Some(end) = water_end.filter(|&end| version == 21 && body.len() == end + 36) {
                 skybox_height = Some(u(end + 32) as i32);
             }
@@ -407,6 +425,7 @@ impl EnvFile {
             sun_color: [f(0x0c), f(0x10), f(0x14)],
             sun_azimuth_deg: f(0x18),
             sun_elevation_deg: f(0x1c),
+            shadow_elevation_deg,
             fog_color,
             fog_param_a: f(0x38),
             fog_param_b: f(0x3c),
@@ -490,6 +509,39 @@ mod tests {
         assert!((env.fog_param_b - 0.45).abs() < 1e-6);
         assert_eq!(env.skybox_id, 2020);
         assert_eq!(env.skybox_asset_id(), Some(2020));
+    }
+
+    #[test]
+    fn reads_shadow_elevation_after_versioned_water_records() {
+        for (version, water_stride, shadow_elevation) in [(20u32, 116, 76i32), (21, 140, -45)] {
+            let mut raw = make_env([0.2; 3], [1.0; 3], 90., 30., [0; 4], 0., 0., 2003);
+            raw[4..8].copy_from_slice(&version.to_le_bytes());
+            raw.extend([0, 0, 1]); // No bloom or sun model; one lens flare.
+            raw.extend(1u32.to_le_bytes());
+            raw.extend([0; 28]);
+            raw.extend(2u32.to_le_bytes());
+            raw.resize(raw.len() + 2 * water_stride, 0);
+            raw.extend(45i32.to_le_bytes()); // Not the shadow elevation.
+            raw.extend(shadow_elevation.to_le_bytes());
+            let env = EnvFile::read(&raw).unwrap();
+            assert_eq!(env.shadow_elevation_deg, Some(shadow_elevation));
+            let [x, y, z] = env.shadow_direction().unwrap();
+            let (sin, cos) = (shadow_elevation as f32).to_radians().sin_cos();
+            assert!((x + cos).abs() < 1e-6 && (y - sin).abs() < 1e-6 && z.abs() < 1e-6);
+            assert!((env.sun_direction().unwrap()[1] - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn shadow_direction_uses_sun_angles_before_v13() {
+        let mut raw = make_env([0.2; 3], [1.0; 3], 33., 30., [0; 4], 0., 0., 2003);
+        raw[4..8].copy_from_slice(&12u32.to_le_bytes());
+        raw.extend([0; 7]);
+        raw.extend(45i32.to_le_bytes());
+        raw.extend(76i32.to_le_bytes());
+        let env = EnvFile::read(&raw).unwrap();
+        assert_eq!(env.shadow_elevation_deg, None);
+        assert_eq!(env.shadow_direction(), env.sun_direction());
     }
 
     #[test]

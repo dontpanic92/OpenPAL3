@@ -766,7 +766,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "requires PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
-    fn installed_prequel_bank_wall_uses_baked_gloss() {
+    fn installed_prequel_bank_wall_uses_baked_gloss_and_authored_shadow_direction() {
         use radiance::components::mesh::StaticMeshComponent;
         use radiance::rendering::ShaderProgram;
 
@@ -781,6 +781,20 @@ mod tests {
             GameType::PAL5Q,
         );
         let opening = Pal5Scene::load(&loader, "sn_mingzhou").unwrap();
+        {
+            let lighting = opening.scene.lighting();
+            let shadow = lighting
+                .sun_shadow_direction
+                .expect("authored bank shadow direction");
+            let sun = lighting.sun.unwrap().direction;
+            for (actual, expected) in [shadow.x, shadow.y, shadow.z]
+                .into_iter()
+                .zip([0.1932074, 0.9702957, -0.1455922])
+            {
+                assert!((actual - expected).abs() < 0.00001);
+            }
+            assert!((sun.y - 0.7660444).abs() < 0.00001);
+        }
         let bank = opening
             .scene
             .entities()
@@ -889,8 +903,7 @@ mod tests {
             let lighting = title.scene.lighting();
             let sun = lighting.sun.unwrap();
             let shadow = lighting
-                .projected_sun_shadows
-                .and_then(|profile| profile.direction)
+                .sun_shadow_direction
                 .expect("separate retail harbor shadow direction");
             for (actual, expected) in [shadow.x, shadow.y, shadow.z].into_iter().zip([
                 0.4731468,

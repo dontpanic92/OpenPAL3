@@ -139,26 +139,9 @@ impl Pal5Scene {
                     env.ambient
                         .map(|channel| channel * (1.0 - map.ambient_scale))
                 });
-                lighting.projected_sun_shadows = asset_loader
-                    .projected_sun_shadows(scene_name)
-                    .map(|mut profile| {
-                        // Retail shadow cameras preserve the sun's azimuth,
-                        // but can use a separate elevation for the atlas.
-                        let elevation = if harbor_lighting.is_some() {
-                            Some(45.0_f32)
-                        } else if scene_name.eq_ignore_ascii_case("kuangfengzhai") {
-                            Some(76.0)
-                        } else {
-                            None
-                        };
-                        if let Some(elevation) = elevation {
-                            let (y, horizontal) = elevation.to_radians().sin_cos();
-                            let azimuth = Vec3::normalized(&Vec3::new(dir[0], 0.0, dir[2]));
-                            profile.direction =
-                                Some(Vec3::new(azimuth.x * horizontal, y, azimuth.z * horizontal));
-                        }
-                        profile
-                    });
+                lighting.sun_shadow_direction =
+                    env.shadow_direction().map(|[x, y, z]| Vec3::new(x, y, z));
+                lighting.projected_sun_shadows = asset_loader.projected_sun_shadows(scene_name);
                 lighting.fog = fog;
                 if harbor_lighting.is_some() && !use_fog {
                     // The title's shadowed terrain and static gloss still use the

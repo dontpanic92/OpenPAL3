@@ -1231,7 +1231,6 @@ impl VideoOptions {
         radiance::scene::ProjectedSunShadows {
             fit_depths,
             tile_size,
-            direction: None,
         }
     }
 }
@@ -1741,6 +1740,8 @@ mod tests {
         let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5.pkg_key());
         let env =
             EnvFile::read(&vfs.read_to_end("/Map/kuangfengzhai/envinfo.env").unwrap()).unwrap();
+        assert_eq!(env.sun_elevation_deg, 22.0);
+        assert_eq!(env.shadow_elevation_deg, Some(76));
         let (index, _) = load_role_tables(&vfs);
         let asset = &index[&env.sun.unwrap().asset_id];
         let path = format!("/Model/{}", asset.file_path.to_string().replace('\\', "/"));

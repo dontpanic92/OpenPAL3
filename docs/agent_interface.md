@@ -8016,13 +8016,19 @@ for an A/B capture at the same camera pose.
 In the retail Kuangfengzhai opening, the terrain sun vector matches
 `envinfo.env`'s azimuth/elevation (221°/22°), not a near-overhead default.
 The shadow camera uses the same azimuth but a separate 76° elevation.
+Both retail engines read that elevation from the second signed word after
+the water records in `envinfo.env` v13 and later; older versions use the
+sun elevation. Yaobow applies the authored shadow direction independently
+of direct lighting and of the choice of atlas fitting mode. The same rule
+gives 76° in the Prequel bank (`sn_mingzhou`) and 45° at the Prequel title
+harbor and outdoor Mingzhou.
 Retail medium directional shadows use three 1024×1024 tiles in a 3072×1024
 atlas. Yaobow uses the same tile resolution, the full-frame horizontal
 optics for projection fitting, and the same projected XY selection and
 weighted nine-/four-tap filtering. The opening's eye-depth 1800–2000
 occlusion fade is separate from projection selection. Yaobow does not yet
-replicate retail's region refresh cadence or establish the shadow-camera
-elevation rule for other maps.
+replicate retail's region refresh cadence or separate static and moving
+casters into their retail passes.
 
 > **Why SWD5 has no role endpoints.** The SWD5-family game layer never
 > creates actor entities: `chang_role_map`, `set_motion`, `set_walks`

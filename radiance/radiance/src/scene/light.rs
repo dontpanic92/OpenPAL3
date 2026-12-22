@@ -91,8 +91,6 @@ pub struct ProjectedSunShadows {
     /// Camera depths used to fit each region; zero marks an unused final slot.
     pub fit_depths: [f32; 3],
     pub tile_size: u32,
-    /// Optional shadow-camera direction if it differs from the lighting sun.
-    pub direction: Option<Vec3>,
 }
 
 impl DirectionalLight {
@@ -194,6 +192,8 @@ pub struct SceneLighting {
     /// sun but the original scene pass relies on its authored shadow
     /// geometry, while other games may opt into renderer-generated CSM.
     pub sun_casts_shadows: bool,
+    /// Optional direction toward the sun for shadow fitting and culling only.
+    pub sun_shadow_direction: Option<Vec3>,
     pub projected_sun_shadows: Option<ProjectedSunShadows>,
     /// Optional linear distance fog. When present, world geometry shaders
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
@@ -228,6 +228,7 @@ impl SceneLighting {
             pal3_emissive_factor: 0.0,
             sun: None,
             sun_casts_shadows: true,
+            sun_shadow_direction: None,
             projected_sun_shadows: None,
             fog: None,
             pal3_fog: None,
@@ -252,6 +253,7 @@ impl SceneLighting {
             pal3_emissive_factor: 0.0,
             sun: Some(sun),
             sun_casts_shadows: true,
+            sun_shadow_direction: None,
             projected_sun_shadows: None,
             fog: None,
             pal3_fog: None,
