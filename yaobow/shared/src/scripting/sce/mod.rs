@@ -2293,6 +2293,23 @@ impl SceState {
         self.caption.is_some()
     }
 
+    fn continue_caption(&mut self, name: &str, rows: i32) -> bool {
+        let Some(caption) = &mut self.caption else {
+            log::warn!("SCE 183: no active caption for continuation {name:?}");
+            return false;
+        };
+        if rows <= 0 {
+            log::warn!("SCE 183: rejected nonpositive caption column count {rows}");
+            return false;
+        }
+        let Some(sprite) = self.status_renderer.caption_sprite(name) else {
+            log::warn!("SCE 183: caption texture {name:?} unavailable");
+            return false;
+        };
+        caption.continue_with(sprite, rows);
+        true
+    }
+
     pub(crate) fn start_xj_pic(&mut self) {
         let sprite = self.status_renderer.xj_pic_sprite();
         if sprite.is_none() {

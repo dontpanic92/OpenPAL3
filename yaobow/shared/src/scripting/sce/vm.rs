@@ -1693,6 +1693,26 @@ impl SceProcContext {
                 };
                 Some(Box::new(SceCommandGetNimbusCasts(destination)))
             }
+            183 if pal3a => {
+                let rows = if access_local_var & 2 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                if access_local_var & 1 != 0 {
+                    let _ = data_read::i16(self);
+                    log::warn!("SCE 183: string variable operands are not supported");
+                    Some(Box::new(SceCommandNop::new()))
+                } else {
+                    let len = data_read::u16(self) as usize;
+                    let name = if len == 0 {
+                        String::new()
+                    } else {
+                        self.read_string(len)
+                    };
+                    Some(Box::new(SceCommandCaptionContinuation::new(name, rows)))
+                }
+            }
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -2638,6 +2658,96 @@ mod assignment_tests {
                     "SceCommandCaption {{ name: \"{name}\", rows: {rows}, wait: true, started: false }}"
                 )
             );
+        }
+    }
+
+    #[test]
+    fn pal3a_opcode_183_consumes_all_operand_widths() {
+        use ScalarOperand::{Literal, Variable};
+        for flags in 0u16..4 {
+            let mut inst = Vec::from(183u16.to_le_bytes());
+            inst.extend(flags.to_le_bytes());
+            if flags & 2 != 0 {
+                inst.extend(3i16.to_le_bytes());
+            } else {
+                inst.extend(14i32.to_le_bytes());
+            }
+            if flags & 1 != 0 {
+                inst.extend(5i16.to_le_bytes());
+            } else {
+                inst.extend([4, 0]);
+                inst.extend(b"s82\0");
+            }
+            let end = inst.len();
+            inst.extend([25, 0, 0, 0]);
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: String::new(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: String::new(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            let result = context.decode_next_cmd(true).unwrap();
+            if flags & 1 != 0 {
+                assert_eq!(result.debug(), "SceCommandNop");
+            } else {
+                let rows = if flags & 2 != 0 {
+                    Variable(3)
+                } else {
+                    Literal(14)
+                };
+                assert_eq!(
+                    result.debug(),
+                    SceCommandCaptionContinuation::new("s82".into(), rows).debug()
+                );
+                assert!(result.blocks_script());
+            }
+            assert_eq!(context.program_counter, end);
+            assert!(context.decode_next_cmd(true).is_some());
+            assert!(context.proc_completed());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_183_composes_the_two_q08_caption_textures() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        use mini_fs::StoreExt;
+        use std::io::Read;
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/q08.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 2002);
+        context.program_counter = 4572;
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCaption::new("s81".into(), 13, false).debug()
+        );
+        assert_eq!(context.program_counter, 4590);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCaptionContinuation::new("s82".into(), ScalarOperand::Literal(14)).debug()
+        );
+        assert_eq!(context.program_counter, 4604);
+        for name in ["s81", "s82"] {
+            let mut header = [0; 18];
+            vfs.open(format!("/basedata/basedata/caption/{name}.tga"))
+                .unwrap()
+                .read_exact(&mut header)
+                .unwrap();
+            assert_eq!(u16::from_le_bytes([header[12], header[13]]), 1024);
+            assert_eq!(u16::from_le_bytes([header[14], header[15]]), 256);
         }
     }
 
