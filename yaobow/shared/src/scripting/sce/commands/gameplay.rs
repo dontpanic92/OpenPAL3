@@ -296,6 +296,104 @@ impl SceCommand for SceCommandGetFavorite {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandGetLeastFavorite {
+    variable: i16,
+}
+
+impl SceCommandGetLeastFavorite {
+    pub(crate) fn new(variable: i16) -> Self {
+        Self { variable }
+    }
+
+    fn apply(&self, local: Option<&mut SceProcContext>, persistent: &mut PersistentState) {
+        let mut selected = 0;
+        let mut lowest = 10_000;
+        for role in [1, 2, 3, 5] {
+            let favor = persistent.favor(role);
+            if favor < lowest {
+                selected = role;
+                lowest = favor;
+            }
+        }
+
+        if self.variable < 0 {
+            persistent.set_global(self.variable, selected);
+        } else if let Some(local) = local {
+            local.set_local(self.variable, selected);
+        } else {
+            log::warn!(
+                "GetLeastFavorite: no active procedure for local {}",
+                self.variable
+            );
+        }
+    }
+}
+
+impl SceCommand for SceCommandGetLeastFavorite {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        self.apply(
+            state.context.try_current_proc_context_mut(),
+            &mut state.global_state.persistent_state_mut(),
+        );
+        true
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn least_favorite_uses_pal3_candidates_and_writes_only_the_destination() {
+    use crate::openpal3::loaders::sce_loader::{SceFile, SceProc, SceProcHeader};
+    use std::{collections::HashMap, rc::Rc};
+
+    let sce = Rc::new(SceFile {
+        proc_num: 1,
+        proc_headers: vec![SceProcHeader {
+            id: 1,
+            offset: 0,
+            name: "test".into(),
+        }],
+        procs: HashMap::from([(
+            1,
+            SceProc {
+                id: 1,
+                name: "test".into(),
+                local_vars: vec![],
+                inst: vec![],
+            },
+        )]),
+    });
+    let mut local = SceProcContext::new_from_id(sce, 1);
+    let mut persistent = PersistentState::new("OpenPAL3".into());
+    let local_query = SceCommandGetLeastFavorite::new(0);
+    let global_query = SceCommandGetLeastFavorite::new(-32767);
+    local.set_local(1, 123);
+    persistent.set_global(-32767, 456);
+
+    persistent.add_favor(4, i32::MIN);
+    local_query.apply(Some(&mut local), &mut persistent);
+    assert_eq!(local.get_local(0), Some(1));
+    assert_eq!(persistent.get_global(-32767), Some(456));
+
+    for role in [1, 2, 3, 5] {
+        persistent.add_favor(role, 10_000);
+    }
+    local_query.apply(Some(&mut local), &mut persistent);
+    assert_eq!(local.get_local(0), Some(0));
+    persistent.add_favor(5, -1);
+    global_query.apply(Some(&mut local), &mut persistent);
+    assert_eq!(persistent.get_global(-32767), Some(5));
+    assert_eq!(local.get_local(0), Some(0));
+    assert_eq!(local.get_local(1), Some(123));
+    assert_eq!(persistent.favor(5), 9_999);
+}
+
 impl SceCommandAddMoney {
     pub fn new(amount: i32) -> Self {
         Self { amount }

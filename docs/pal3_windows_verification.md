@@ -351,9 +351,9 @@ The inspected retail executables initialize 163 PAL3 and 205 PAL3A handler slots
 
 | Backlog | Decimal opcodes |
 |---|---|
-| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `213` |
+| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `44`, `45`, `60`, `61`, `64`, `73`, `84`, `114`, `213` |
 | Non-bare-return handler in PAL3, missing from its decoder | `101`, `120`–`123` |
-| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `157`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
+| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `53`, `157`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
 | PAL3A decoding only: match retail no-op and consume the registered operands | `120`–`123` (all point to bare return `0x4b7d29`) |
 
 PAL3A `101`, `103`–`108`, `111`, `127`, `129` and `146` also point to `0x4b7d29` and are already intentional host no-ops; they are not missing gameplay. PAL3 `162` has a host arm but no entry in this retail table, so it is not a missing native opcode. This measures registered-opcode coverage, not full behavioral parity for every existing handler.
@@ -385,6 +385,10 @@ The `/scene` and `/basedata/basedata` walk found no opcode 44 boundary among 39 
 **Opcode 45 (add to a role attribute; unwired in both titles):** The PAL3 handler (`0x4357e0`) and PAL3A handler (`0x43e60a`) register three kind-1 scalars. Wire order is delta, attribute index, role ID (reference flag bits 2, 1, 0). Each flagged operand is an `i16` reference instead of an `i32` literal, yielding 10-, 12-, 14-, or 16-byte instructions. Both handlers read and write through the same raw role table as opcodes 40 and 41: the role ID is truncated to 16 bits, the attribute index is used in full, and a single word is replaced by its old value plus delta with 32-bit wrapping. There is no resource clamping. Isolated retail dispatch in each title verified all eight flag combinations, wrapping in both directions, and write isolation. A separate direct-handler probe verified that a null pointer in any operand skips both the read and the write.
 
 The `/scene` and `/basedata/basedata` walk found no opcode 45 boundary among 199 PAL3 candidate procedures (47 parsed files, 2,906 procedures) or 124 PAL3A candidates (34 files, 1,960 procedures). The two PAL3 walk exceptions and `InvestHS.sce` had no opcode 45 byte pair; the known four PAL3 Add calls still decoded as a positive control. Both host decoders remain unchanged pending a verified shipped caller.
+
+**Opcode 53 (least-favored role):** Both retail handlers (`0x4376f0` / `0x43f8ed`) register one kind-1 destination: flag bit 0 selects an `i16` reference instead of an `i32` literal. Isolated retail dispatch in both titles verified signed favor comparison, ascending role order with strict comparison (the first tied role wins), and a result of `0` if no eligible favor is below 10,000. PAL3 scans roles `1, 2, 3, 5`; PAL3A scans `1, 3, 4, 5`. It writes only the selected destination; a literal changes only the native argument temporary.
+
+The sole PAL3 call in 469 candidates is `/scene/Q16/Q16.sce`, procedure `124`, bytes `352→358` (`35 00 01 00 00 00`). It is bound to the active type-0 navigation trigger in `n08b.scn`. The instruction writes local `0`, which is compared with role `5` before the conditional jump at byte `376`. The host now decodes and runs this query in PAL3 without blocking or changing favor values. None of the 245 PAL3A candidates had an opcode 53 boundary, so PAL3A remains unwired. The two PAL3 walk exceptions and `InvestHS.sce` lacked the opcode byte pair. The full Q16 scene was not played live.
 
 **Opcode 157 (field notice):** Both retail handlers (`0x438f10` / `0x4411c4`) register one kind-3 string. The six shipped PAL3 calls in Q12 procedure `1302` have zero flags and length-prefixed, NUL-terminated GBK text: `景天精减少到1`, `景天神减少到1`, `景天气回复满值`. The instruction boundaries are `7180→7200→7220→7241` and `7465→7485→7505→7526`. Isolated PAL3 dispatch with the exact bytes verified immediate completion, style-1 insertion at y=40/64/88, dismissal of the Note panel on admission, and rejection without dismissal when the fade queue is nonempty. The host uses its existing centered field-notice renderer and advances the stack during active PAL3 scripts as well as during ordinary field control. The opcode itself does not change stats.
 

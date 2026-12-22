@@ -135,7 +135,7 @@ pub use gameplay::{
     SceCommandFavorAdd, SceCommandFullRoleAtt, SceCommandFullTeamAtt, SceCommandGetFavor,
     SceCommandGetFavorite, SceCommandGiveCloth, SceCommandInTeam, SceCommandRemoveItem,
 };
-pub(crate) use gameplay::SceCommandSetRoleResource;
+pub(crate) use gameplay::{SceCommandGetLeastFavorite, SceCommandSetRoleResource};
 pub use get_appr::{SceCommandApprEntry, SceCommandGetAppr};
 pub use get_combat::SceCommandGetCombat;
 pub use get_dlg_sel::SceCommandGetDlgSel;

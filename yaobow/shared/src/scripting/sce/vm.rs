@@ -1019,6 +1019,15 @@ impl SceProcContext {
                 };
                 Some(Box::new(SceCommandGetFavorite::new(variable)))
             }
+            53 if !pal3a => {
+                if access_local_var & 1 != 0 {
+                    Some(Box::new(SceCommandGetLeastFavorite::new(data_read::i16(self))))
+                } else {
+                    // A literal destination only changes the native argument temporary.
+                    let _ = data_read::i32(self);
+                    Some(Box::new(SceCommandNop::new()))
+                }
+            }
             54 => {
                 // FullRoleAtt
                 command!(self, SceCommandFullRoleAtt, role_id: i32, attribute: i32)
@@ -3696,6 +3705,72 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_53_supplies_q16_favor_branch() {
+        use crate::openpal3::loaders::{
+            sce_loader::sce_load_from_file, scn_loader::scn_load_from_file,
+        };
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let scene = scn_load_from_file(&vfs, "/scene/Q16/n08b.scn", crate::GameType::PAL3);
+        assert!(scene.nodes.iter().any(|node| {
+            node.sce_proc_id == 124
+                && node.active != 0
+                && node.node_type == 0
+                && node.nav_trigger_coord_min == (24, 11)
+                && node.nav_trigger_coord_max == (26, 14)
+        }));
+
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q16/Q16.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 124);
+        context.program_counter = 352;
+        let command = context.decode_next_cmd(false).unwrap();
+        assert_eq!(command.debug(), "SceCommandGetLeastFavorite { variable: 0 }");
+        assert!(!command.blocks_script());
+        assert_eq!(context.program_counter, 358);
+        assert!(context.decode_next_cmd(false).is_some());
+        assert_eq!(context.program_counter, 366);
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandNativeCmp { opcode: 8, lhs: Variable(0), rhs: Literal(5) }"
+        );
+        assert_eq!(context.program_counter, 376);
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandTestGoto { addr: 693 }"
+        );
+        assert_eq!(context.program_counter, 384);
+    }
+
+    #[test]
+    fn opcode_53_literal_does_not_create_a_variable_destination() {
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1,
+                offset: 0,
+                name: "test".into(),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc {
+                    id: 1,
+                    name: "test".into(),
+                    local_vars: vec![],
+                    inst: vec![53, 0, 0, 0, 255, 255, 255, 255, 53, 0, 1, 0, 1, 128],
+                },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1);
+        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandNop");
+        assert_eq!(context.program_counter, 8);
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandGetLeastFavorite { variable: -32767 }"
+        );
+        assert!(context.proc_completed());
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
