@@ -6414,6 +6414,30 @@ frame leaf and a fixed wobble clock, with no audio device. This does not
 establish the scene script's controller selection or the full GOB/EFT
 frame order.
 
+For the M14/3 entry prefix, arena reset (`0x00518654` → `0x005ea800`
+→ `0x005eaa60`) selects `MainCamera` by name. `M14_3_init` does not
+request a camera preset or shot; it arms `func9001` for 180 seconds and
+performs visibility and ready/restore calls. Neither inherited `H_102`
+camera replaces the selected wrapper. In a separate 45-scan, 30 Hz
+control, both retail builds first start and publish the inherited
+cameras on scans 15 and 44. The first wobble starts on 17, writes on
+18–29 and stops on 29; the second starts on 30 and first writes on 31.
+Stage Z gains one unit on scans 15–17, 30 and 44–45, with the first
+translation `(0, 1, 1)`. OpenPAL4 publishes the same Z sequence.
+
+On each scan that control runs the eight authored `WB013` callbacks in
+GOB name order before EFT publication. The retail retry routine reads
+`MainCamera`'s controller target for all eight, even directly after
+the preceding scan's inherited translation. With the held main
+target `(406, -279, -763)`, a different inactive `ScriptCamera` target
+near `sound003`, and a distant render eye, only `sound002` admits a
+retry. The port's authored GOB pass likewise consumes exactly one
+retry draw per scan and retains the main target. This checks retry
+admission with the loops treated as stopped and the base render view
+republished for each EFT pass; it does not reconstruct the natural
+leader target trajectory, execute the entire initializer or play audio
+through a device.
+
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
 rendering gates, busy/restart/cancellation, reset wiring and existing ring

@@ -4043,6 +4043,135 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_inherited_effect_camera_keeps_ambient_retry_on_main_target() {
+        use super::super::{
+            object_blend::tests::Factory, scripting::create_script_vm, vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(Factory::default());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let random = loader.crt_random();
+        random.set_seed_override(Some(12345));
+        random.set_ticks_override(31);
+        let mut scene = Pal4Scene::load(&loader, input.clone(), "M14", "3", "3", None).unwrap();
+        random.set_ticks_override(0);
+        let (effect_index, _) = loader
+            .load_gob("M14", "3")
+            .unwrap()
+            .entries
+            .into_iter()
+            .enumerate()
+            .find(|(_, entry)| gob_name_key(&entry.name) == b"Jeffect004")
+            .unwrap();
+        let effect_tag = format!("gob:{effect_index}");
+        {
+            let effects = scene.field_effects.borrow();
+            let mut player = effects.as_ref().unwrap().player.borrow_mut();
+            assert_eq!(player.tag_root_frames(&effect_tag).len(), 1);
+            let others: Vec<_> = player
+                .test_root_frames()
+                .filter_map(|(tag, _)| tag.filter(|tag| *tag != effect_tag))
+                .map(str::to_owned)
+                .collect();
+            for tag in others {
+                player.stop_tag(&tag);
+            }
+        }
+        scene.world_gobs.retain(|(name, _), _| {
+            (b"sound001".as_slice()..=b"sound008".as_slice()).contains(&name.as_slice())
+        });
+        let sounds: Vec<_> = scene
+            .world_gobs
+            .values()
+            .map(|gob| match gob {
+                WorldGob::Sound(_, sound) => sound.clone(),
+                _ => panic!("expected an authored WB013 emitter"),
+            })
+            .collect();
+        assert_eq!(sounds.len(), 8);
+
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        scene
+            .game_context
+            .as_ref()
+            .unwrap()
+            .inner::<Pal4GameContext>()
+            .set_session(Rc::downgrade(&session));
+        let target = Vec3::new(406., -279., -763.);
+        scene
+            .get_player(0)
+            .set_position(target.x, target.y, target.z);
+        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        manager.push_scene(scene.scene.clone());
+        let scene = Rc::new(RefCell::new(scene));
+        let mut vm = create_script_vm(Pal4VmContext::new(
+            factory,
+            loader.clone(),
+            manager,
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            session.clone(),
+            scene.clone(),
+            Rc::default(),
+            Rc::default(),
+        ));
+        vm.vm_context.set_camera_mode(0, true);
+
+        let eye = Vec3::new(9999., 8888., 7777.);
+        let mut view = Transform::new();
+        view.set_position(&eye);
+        *scene.borrow().scene.camera_mut().transform_mut() = view.clone();
+        let mut translated_z = Vec::new();
+        for scan in 1..=45 {
+            for sound in &sounds {
+                sound.stop();
+            }
+            let seed = *random.state();
+            *random.state() = 0x1234;
+            vm.tick_world_gobs(0., 1. / 30., 0., false);
+            assert_eq!(
+                *random.state(),
+                0x1234_u32.wrapping_mul(214013).wrapping_add(2531011),
+                "WB013 retry on scan {scan}"
+            );
+            *random.state() = seed;
+            let scene = scene.borrow();
+            *scene.scene.camera_mut().transform_mut() = view.clone();
+            scene.advance_field_effects(1. / 30., &session.borrow());
+            let actual_target = session.borrow().state().camera_target().unwrap();
+            assert_eq!(
+                [actual_target.x, actual_target.y, actual_target.z],
+                [target.x, target.y, target.z]
+            );
+            let position = scene.scene.camera().transform().position();
+            if position.z != eye.z {
+                assert_eq!(position.z - eye.z, 1., "scan {scan}");
+                translated_z.push(scan);
+            }
+            if scan == 15 {
+                assert_eq!(position.y - eye.y, 1.);
+            }
+        }
+        assert_eq!(translated_z, [15, 16, 17, 30, 44, 45]);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_m14_airborne_fall_runs_stock_danger_recovery() {
         use super::super::{
             leap::{LeapInput, LeapStep},
