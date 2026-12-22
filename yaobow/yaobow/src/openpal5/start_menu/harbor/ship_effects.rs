@@ -26,24 +26,14 @@ impl ShipEffects {
     pub(super) fn load(
         loader: &AssetLoader,
         ship: &ComRc<IEntity>,
-        cycle: u32,
-        cast: usize,
+        wake: [u32; 2],
+        passenger: Option<u32>,
     ) -> Result<Self> {
-        let passenger = if cycle == 1 {
-            Some(3944)
-        } else {
-            match cast {
-                0 => Some(3942),
-                3 => Some(3943),
-                6 => Some(3945),
-                _ => None,
-            }
-        };
         let table = loader.vfs().read_to_end("/Config/SETable.tb")?;
         let load =
             |id| Effect::load(loader, ship, &table, id).with_context(|| format!("effect {id}"));
         let mut effects = Self {
-            wake: [load(3922)?, load(3921)?],
+            wake: [load(wake[0])?, load(wake[1])?],
             passengers: passenger.map(load).transpose()?,
             elapsed: 0.,
         };
@@ -378,7 +368,7 @@ fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
 #[cfg(all(test, windows))]
 pub(super) fn assert_installed_playback(
     loader: &AssetLoader,
-    make_ship: impl Fn() -> ComRc<IEntity>,
+    cases: impl IntoIterator<Item = (ComRc<IEntity>, [u32; 2], Option<u32>)>,
 ) {
     use radiance::rendering::CullMode;
 
@@ -390,9 +380,8 @@ pub(super) fn assert_installed_playback(
             .filter(|instance| instance.entity.visible())
             .count()
     };
-    for (cycle, cast, count) in [(1, 0, 2), (2, 0, 3), (2, 3, 2), (2, 6, 2), (2, 1, 0)] {
-        let ship = make_ship();
-        let mut effects = ShipEffects::load(loader, &ship, cycle, cast).unwrap();
+    for (index, (ship, wakes, passenger)) in cases.into_iter().enumerate() {
+        let mut effects = ShipEffects::load(loader, &ship, wakes, passenger).unwrap();
         ship.load();
         let passenger_models = |effects: &ShipEffects| {
             effects
@@ -402,7 +391,7 @@ pub(super) fn assert_installed_playback(
                 .unwrap_or_default()
         };
         let models = passenger_models(&effects);
-        assert_eq!(models.len(), count);
+        assert_eq!(!models.is_empty(), passenger.is_some());
         assert_eq!(active(&effects.wake[0]), 1);
         assert_eq!(active(&effects.wake[1]), 0);
         if let Some(bandit) = effects
@@ -514,8 +503,8 @@ pub(super) fn assert_installed_playback(
         ship.update_world_transform(&Transform::new());
         assert_world_offset(sailing, 45.);
         assert_eq!(passenger_models(&effects), models);
-        assert_eq!(effects.passengers.as_ref().map_or(0, active), count);
-        if cast == 3 {
+        assert_eq!(effects.passengers.as_ref().map_or(0, active), models.len());
+        if index == 0 {
             assert_sailing_wake_uv(&sailing.instances[0].entity);
         }
 

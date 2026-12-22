@@ -24,6 +24,12 @@ The harbor setup loads map 9999 (`jiemian`) with fog disabled. Effect 944 refere
 
 The harbor's node 13122 (`EXY_HJ_hoqx01`) carries nine gulls. Yaobow now plays its authored flight clip, attaches the three gull variants to the nine role-table sockets, and loops each wing animation. The carrier's helper geometry is not drawn.
 
+PAL5 assembles its backdrop from type-3 effect 746 in `Config/SETable.tb`, not from the `jiemian` NOD. The native startup creates composite 943 (`0x7b3347`), which hands off to 944 (`0x7b349b`); both reference 746 and use the native origin `(100, 200, 300)`. Effect 746 supplies the landscape, clouds, secondary model, and four crane carriers, including their initial transforms. Meshes and clips resolve through `role_01.bin`; the cloud clip remains explicit because its role has no animation group. Carrier 7003 lists seven attachments, including two entries on socket 7. Both titles share the bird-attachment playback and hide carrier geometry. PAL5 still uses its existing reveal-relative crane delays: the authored start fields (`13`, `0.5`, `11`, `4.5` seconds in record order) have not been mapped to visible playback across the 943-to-944 handoff.
+
+Both titles read their camera role and animation clip from composite 944, and their flash cues and opening duration from composites 943 and 944. PAL5 opens the main phase after 14.3 seconds and unlocks the root at the type-9 argument-0 cue, 3.55 seconds into 944. The PAL5 auxiliary button-art track still comes from flash 25. Camera placement and projection remain separate from the animated asset and its DFF lens.
+
+Both title skies read `SkyRot` from `MapInfo.ini` in tenths of a degree per second. PAL5's v20 `envinfo.env` names sky role 2023 and ends in a signed Y offset of −1600; the Prequel v21 environment names role 28001 and supplies −500. The shared map loader places the Prequel sky without a second title override. The clock start and draw policy remain unchanged in both titles.
+
 Both retail games aggregate material `prt` flags on skinned atomics before setting draw state. At full opacity the Prequel harbor gulls' `[G($]xianhe` disables culling (`$`) and enables normal alpha blending with an inclusive 200 cutoff and depth writes (`(`). The `LHuiling` gulls in both games instead carry `[C$*]haiou`: they blend two-sided without the cutoff or depth writes. The shared model loader applies these draw-state rules independently of skin lighting.
 
 Both games require a skin binding on the first atomic, and a material `C/c` on any bound atomic vetoes the specialized path for the clump (PAL5 `0x509aee`–`0x509b44`, Prequel `0x50a1de`–`0x50a234`). The hierarchy binder visits all atomics, including rigid ones (PAL5 `0x54d475` and `0x54d545`, Prequel `0x54dbc5` and `0x54dc95`); the subsequent draw setup buckets rigid and skinned geometry separately. Yaobow evaluates the clump rule after constructing the HAnim armature, before filtering hidden atomics. A Prequel main-view trace confirmed that all nine harbor gulls joined the skin bucket once bound and used the plain `sm.psh` draw (`0x6c0416`), despite authored `PRELIT` and no `LIGHT`. First-material MatFX `1` selects the authored bump path; a texture sidecar alone does not. This rule does not depend on the title, attachment status, or model name. The trace did not establish the gull reflection path or exact lighting coefficients.
@@ -173,6 +179,8 @@ The installed cast-4 effect 3943 names passengers 13591 and 13592 on socket `3`;
 Two verified cast-4 runs sampled model 13570's material UV plugin at entry to the deferred regular draw (`0x6be7b0`). The first observed update in the startup run had child age and delta `0.04194304` s, but the UVA phase was zero. The next update advanced UVA by its full `0.01048576` s delta. Near title clock 52 s the two runs had the same UVA phase (`7.65454` s) but different child ages (`7.67551` and `7.69648` s), so the offset is not a fixed delay. Yaobow now starts only the Prequel sailing wake at key zero on its spawn frame and advances it on subsequent frames. The `EXW_BTHM_chuan_shui01` material has an `11.333334` s period, unit scale, and a six-repeat negative U scroll. At title clock `52.000877` s its cached matrix at draw entry had U offset `-4.0468516`, corresponding to the phase before that frame's delta; the Vulkan wake's material parameters reproduce this offset at the corresponding phase. The probe did not measure the final D3D9 binding, so no additional draw-time lag is assumed.
 
 The harbor selects from two first-cycle casts or seven later-cycle casts with equal probability within each group. Only the first cycle stages the permanent pair of dockside actors and the dock patrol. `jiemian.lua` branches on `global.GetGameCycle()` and also changes the ship passengers: first-cycle effect 3944 becomes 3942, 3943, or 3945 in later casts 1, 4, or 7, with no passenger effect in the other later casts. The later casts use the authored placements, facing, and animation IDs. Cast six's sword uses the settled 115% scale (the retail transition takes 1 ms, `0x8b3854–0x8b387d`). Casts four and seven apply the three authored head turns to HAnim bone 115, after sampling the animation and before propagating the skeleton. At the authored speed the angle pair advances at 180 degrees per second, snapping if the remaining distance is under 5 degrees or a step would overshoot (`0x7b40e0–0x7b44cf`). The head offset composes with the sampled rotation about +X, then about +Y transformed by that X rotation (`0x50991d–0x509ac3`).
+
+Yaobow resolves the harbor entry through map 9999's `scriptID` and runs it in a title-only Lua context. The script supplies actor staging, patrol points, passenger effects, and initial timer order. The ship callbacks supply the recurring phase delays and wake effects. Yaobow continues to play back the resulting two-phase loop and wave-audio gate with the existing title runtime; it does not start the story director or run arbitrary gameplay timer callbacks during the menu.
 
 Retail `GetGameCycle` reads a campaign-wide value (`0x8bb500`); `m045_1.lua` advances it before restarting the title. The retail writer stores the signed cycle as the final word in the version-4 profile, after the CG block, option word, counted eight-byte records, and four music flag arrays (`0x911030`–`0x911249`). The retail loader tries `Save\global.sav` before `Save\global_backup.sav` (`0x9112d0`–`0x911358`) and reads the cycle at `0x911667`–`0x911685`. When Yaobow has no Prequel `game_cycle.json`, its title and story both read just that counter from the configured retail installation, trying the backup if the primary cannot supply a valid cycle. Yaobow progress takes precedence once saved. No retail files are written, no slot or gallery data is imported, and PAL5 is unchanged.
 
@@ -469,6 +477,30 @@ height is −1500; adding the DFF's original −5188.18 root translation put
 the top of the skydome below the eye. Yaobow now keeps the authored child
 frames but replaces the root translation, retaining the non-depth-writing
 sky pass across the opening's scripted view ranges.
+
+**Sky lighting (deferred `dynamic_lighting` follow-up).** Both title sky DFFs,
+PAL5 `_skybox_jiemian` and Prequel `_skybox_mingzhouhh`, set `LIGHT`, `NORMALS`,
+and `PRELIT`, with white prelight at every vertex. The archived Prequel D3D9
+trace matches the three strips to the DFF's vertex and index ranges (draw
+calls `9001433`, `9001435`, `9001437`). Both shaders are null, fixed-function
+lighting and the directional light are enabled, and vertex color (`COLOR1`)
+feeds emissive. White emissive saturates the vertex RGB before texture
+modulation, so scene lights do not change the sky color. The matching sky
+wrappers (PAL5 `0x7618d0`, Prequel `0x7637f0`) handle fog and depth writes
+separately; neither switches lighting off. PAL5's final device state was
+not captured. The authored `[C]` tag is not an unlit flag.
+
+Yaobow currently disables dynamic lighting on the fog-exempt sky path.
+When revisiting `dynamic_lighting` more broadly, consider routing the PAL5
+title sky and role-ID map skies through a shared `ModelUsage::Skybox`.
+For plain textured geometry with `LIGHT`, `PRELIT`, and valid normals,
+reuse `Pal5PrelitLit` for the clamped per-vertex prelight and lighting sum
+instead of routing it through rigid gloss. Keep fog exclusion, sky depth,
+and shadow exclusion independent of lighting, and leave sun, socket effects,
+and ordinary scenery unchanged by the sky-specific route. Check that the
+two shipped title skies retain their color as scene lights change and that
+a non-white prelit control responds to those changes. No behavior changes
+are made by this note.
 
 At native resolution with Glow and the PAL3 screen effect off, Vulkan renders sunlight scatter onto the existing swapchain color rather than copying the full scene through a fullscreen pass. It still uses the stored scene depth for sky/sun occlusion and runs the same radial filter before UI. Devices that cannot use the swapchain as the harbor refraction blit source retain the offscreen path. The `vulkan.harbor_scatter_native_in_place` counter identifies frames that skip the copy; it does not measure GPU time.
 

@@ -1,33 +1,24 @@
 use std::cell::Cell;
 
 use common::store_ext::StoreExt2;
+use fileformats::pal5::special_effect::{TitleComposite, indexed_title_composite};
 use mini_fs::MiniFs;
 use shared::GameType;
 
-pub const SCENE_REVEAL_SEC: f32 = 14.1;
-pub const MENU_READY_SEC: f32 = SCENE_REVEAL_SEC + 45.0 * FRAME_INTERVAL_SEC;
 pub const FRAME_INTERVAL_SEC: f32 = 0.030;
 const STARTUP_EFFECT: u32 = 37;
 // Includes the black hold after the final card fades at frame 616.
 const STARTUP_HANDOFF_SEC: f32 = 20.6;
 const PREQUEL_STARTUP_COMPOSITE: u32 = 976;
-const TITLE_EFFECTS: &[u32] = &[20, 21, 22, 23, 25, 27, 28, 29, 30, 31, 32];
+pub(super) const TITLE_OPENING: u32 = 943;
+pub(super) const TITLE_MAIN: u32 = 944;
+const PAL5_BUTTON_FLASH: u32 = 25;
 pub const DISSOLVE_LEVELS: usize = 16;
 
-// Relative title-event times observed in the original, rounded to its update ticks.
-const INTRO_EVENTS: &[(f32, u32)] = &[
-    (0.0, 27),
-    (0.0, 20),
-    (1.9, 21),
-    (4.5, 22),
-    (8.9, 23),
-    (12.3, 30),
-    (12.8, 28),
-    (SCENE_REVEAL_SEC, 29),
-    (SCENE_REVEAL_SEC, 31),
-    (SCENE_REVEAL_SEC, 32),
-    (14.25, 28),
-];
+pub(super) fn title_composite(table: &[u8], id: u32) -> anyhow::Result<TitleComposite> {
+    indexed_title_composite(table, id)
+        .ok_or_else(|| anyhow::anyhow!("invalid title composite {id}"))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct FlashFrame {
@@ -55,14 +46,15 @@ pub struct FlashTrack {
 #[derive(Debug, Clone)]
 pub struct FlashTimeline {
     pub tracks: Vec<FlashTrack>,
-    prequel: Option<PrequelEffects>,
+    effects: TitleEffects,
+    prequel: bool,
 }
 
 #[derive(Debug, Clone)]
-struct PrequelEffects {
+struct TitleEffects {
     reveal: f32,
     opening: Vec<(f32, u32)>,
-    harbor: Vec<(f32, u32)>,
+    main: Vec<(f32, u32)>,
     button_open: f32,
 }
 
@@ -76,12 +68,6 @@ struct DissolveCue {
     age_ms: u32,
     thresholds: Vec<f32>,
     active: bool,
-}
-
-struct PrequelComposite {
-    duration: f32,
-    flashes: Vec<(f32, u32)>,
-    button_open: Option<f32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -173,89 +159,72 @@ impl FlashTimeline {
         let ini = vfs.read_to_end("/Config/Data/flash.ini")?;
         let text = String::from_utf8_lossy(&ini);
         let mut tracks = Vec::new();
-        let prequel = if game == GameType::PAL5Q {
-            let table = vfs.read_to_end("/Config/SETable.tb")?;
-            let (reveal, opening) = if harbor_return {
-                (0.0, Vec::new())
-            } else {
-                let effect = Self::prequel_effect(&table, 943)?;
-                (effect.duration, effect.flashes)
-            };
-            let harbor = Self::prequel_effect(&table, 944)?;
-            let button_open = harbor.button_open.ok_or_else(|| {
-                anyhow::anyhow!("Prequel harbor effect 944 has no title-open cue")
-            })?;
-            log::debug!(
-                "PAL5Q title effects: 943 has {} flash cues, harbor 944 starts at {reveal:.2}s with {} flash cues and opens the title row after {button_open:.2}s",
-                opening.len(),
-                harbor.flashes.len(),
-            );
-            Some(PrequelEffects {
-                reveal,
-                opening,
-                harbor: harbor.flashes,
-                button_open,
-            })
+        let prequel = game == GameType::PAL5Q;
+        let table = vfs.read_to_end("/Config/SETable.tb")?;
+        let (reveal, opening) = if harbor_return {
+            (0.0, Vec::new())
         } else {
-            None
+            let effect = title_composite(&table, TITLE_OPENING)?;
+            (effect.duration, effect.flashes)
         };
-        let mut effects = prequel.as_ref().map_or_else(
-            || TITLE_EFFECTS.to_vec(),
-            |prequel| {
-                prequel
-                    .opening
-                    .iter()
-                    .chain(&prequel.harbor)
-                    .map(|&(_, id)| id)
-                    .collect()
-            },
-        );
-        effects.sort_unstable();
-        effects.dedup();
-        for id in effects {
-            let Some(file) = flash_file_for_id(&text, id) else {
-                anyhow::ensure!(
-                    prequel.is_none(),
-                    "Prequel title flash {id} is not registered"
-                );
-                continue;
-            };
+        let main = title_composite(&table, TITLE_MAIN)?;
+        let effects = TitleEffects {
+            reveal,
+            opening,
+            main: main.flashes,
+            button_open: main.button_open.ok_or_else(|| {
+                anyhow::anyhow!("title composite {TITLE_MAIN} has no title-open cue")
+            })?,
+        };
+        let mut ids: Vec<_> = effects
+            .opening
+            .iter()
+            .chain(&effects.main)
+            .map(|&(_, id)| id)
+            .collect();
+        if !prequel {
+            ids.push(PAL5_BUTTON_FLASH);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let file = flash_file_for_id(&text, id)
+                .ok_or_else(|| anyhow::anyhow!("title flash {id} is not registered"))?;
             let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
-            let effect =
-                parse_tracks_with_bounds(&String::from_utf8_lossy(&bytes), id, prequel.is_some())?;
-            anyhow::ensure!(
-                prequel.is_none() || !effect.is_empty(),
-                "Prequel title flash {id} has no tracks"
-            );
+            let effect = parse_tracks_with_bounds(&String::from_utf8_lossy(&bytes), id, prequel)?;
+            anyhow::ensure!(!effect.is_empty(), "title flash {id} has no tracks");
             tracks.extend(effect);
         }
         anyhow::ensure!(!tracks.is_empty(), "title effects have no drawable tracks");
-        Ok(Self { tracks, prequel })
+        Ok(Self {
+            tracks,
+            effects,
+            prequel,
+        })
     }
 
     pub fn scene_reveal(&self) -> f32 {
-        self.prequel
-            .as_ref()
-            .map_or(SCENE_REVEAL_SEC, |prequel| prequel.reveal)
+        self.effects.reveal
     }
 
     pub fn is_prequel(&self) -> bool {
-        self.prequel.is_some()
+        self.prequel
     }
 
     pub fn menu_ready(&self) -> f32 {
-        self.prequel.as_ref().map_or(MENU_READY_SEC, |prequel| {
-            prequel.reveal + prequel.button_open
-        })
+        self.effects.reveal + self.effects.button_open
     }
 
     fn prequel_cues(&self, elapsed: f32) -> Option<(bool, &[(f32, u32)], f32)> {
-        let prequel = self.prequel.as_ref()?;
-        Some(if elapsed < prequel.reveal {
-            (false, &prequel.opening, elapsed)
+        self.prequel.then(|| self.cues(elapsed))
+    }
+
+    fn cues(&self, elapsed: f32) -> (bool, &[(f32, u32)], f32) {
+        if elapsed < self.effects.reveal {
+            (false, &self.effects.opening, elapsed)
         } else {
-            (true, &prequel.harbor, elapsed - prequel.reveal)
-        })
+            (true, &self.effects.main, elapsed - self.effects.reveal)
+        }
     }
 
     fn effect_tracks(&self, id: u32) -> impl Iterator<Item = &FlashTrack> {
@@ -349,93 +318,20 @@ impl FlashTimeline {
         layers
     }
 
-    fn prequel_effect(table: &[u8], id: u32) -> anyhow::Result<PrequelComposite> {
-        fn word(bytes: &[u8], offset: usize) -> Option<u32> {
-            Some(u32::from_le_bytes(
-                bytes.get(offset..offset + 4)?.try_into().ok()?,
-            ))
-        }
-        let parse = || {
-            // These two type-7 records have no sound entries and one camera
-            // model entry before the count of fixed-size flash children.
-            if !table.starts_with(b"SED\0") {
-                return None;
-            }
-            let index = word(table, 12)? as usize;
-            let entry = table
-                .get(index..)?
-                .chunks_exact(12)
-                .find(|entry| word(entry, 0) == Some(id - 1))?;
-            let (offset, length) = (word(entry, 4)? as usize, word(entry, 8)? as usize);
-            let record = table.get(offset..offset.checked_add(length)?)?;
-            if word(record, 4)? != 7 || word(record, 20)? != 0 || word(record, 24)? != 1 {
-                return None;
-            }
-            let duration = f32::from_bits(word(record, 8)?);
-            let length = (word(record, 44)? as usize).checked_mul(24)?;
-            let flash_end = 48usize.checked_add(length)?;
-            let children = record.get(48..flash_end)?;
-            let flashes = children
-                .chunks_exact(24)
-                .map(|child| {
-                    let delay = f32::from_bits(word(child, 20)?);
-                    (word(child, 0)? == 2 && delay.is_finite() && delay >= 0.0)
-                        .then_some((delay, word(child, 4)?))
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let button_open = if id == 944 {
-                // Type 9 with argument 0 opens the root; argument 1 takes a different path.
-                let command_start = flash_end.checked_add(4)?;
-                let length = (word(record, flash_end)? as usize).checked_mul(24)?;
-                let commands = record.get(command_start..command_start.checked_add(length)?)?;
-                let mut opens = commands
-                    .chunks_exact(24)
-                    .filter(|command| word(command, 0) == Some(9) && word(command, 4) == Some(0));
-                let delay = opens
-                    .next()
-                    .and_then(|command| word(command, 20))
-                    .map(f32::from_bits);
-                if delay.is_some_and(|delay| !(0.0..duration).contains(&delay))
-                    || opens.next().is_some()
-                {
-                    return None;
-                }
-                delay
-            } else {
-                None
-            };
-            (duration.is_finite() && duration > 0.0 && !flashes.is_empty()).then_some(
-                PrequelComposite {
-                    duration,
-                    flashes,
-                    button_open,
-                },
-            )
-        };
-        parse().ok_or_else(|| anyhow::anyhow!("invalid Prequel title composite {id}"))
-    }
-
     pub fn sample(
         &self,
         elapsed_sec: f32,
     ) -> impl Iterator<Item = (&FlashTrack, FlashFrame, usize)> {
-        INTRO_EVENTS
-            .iter()
-            .filter(move |&&(start, _)| {
-                elapsed_sec >= start
-                    && (start >= SCENE_REVEAL_SEC || elapsed_sec < SCENE_REVEAL_SEC)
-            })
+        let (_, cues, phase_elapsed) = self.cues(elapsed_sec);
+        cues.iter()
+            .filter(move |&&(start, _)| phase_elapsed >= start)
             .flat_map(move |&(start, effect_id)| {
-                let age = elapsed_sec - start;
+                let age = phase_elapsed - start;
                 let frame = (age / FRAME_INTERVAL_SEC).round();
-                self.tracks
-                    .iter()
-                    .rev()
-                    .filter(move |track| track.effect_id == effect_id)
-                    .filter_map(move |track| {
-                        sample_track(track, frame)
-                            .map(|sample| (track, sample, dissolve_level(effect_id, age)))
-                    })
+                self.effect_tracks(effect_id).filter_map(move |track| {
+                    sample_track(track, frame)
+                        .map(|sample| (track, sample, dissolve_level(effect_id, age)))
+                })
             })
             .filter(|(_, frame, _)| frame.alpha > 0.0)
     }
@@ -449,10 +345,10 @@ impl FlashTimeline {
             return (1.0, 1.0);
         };
         let offset = if has_dlc && index == 0 { 3.0 } else { 0.0 };
-        let frame = 85.0 + offset + ((elapsed - SCENE_REVEAL_SEC) / FRAME_INTERVAL_SEC).round();
+        let frame = 85.0 + offset + ((elapsed - self.scene_reveal()) / FRAME_INTERVAL_SEC).round();
         self.tracks
             .iter()
-            .find(|track| track.effect_id == 25 && track.sprite_id == sprite)
+            .find(|track| track.effect_id == PAL5_BUTTON_FLASH && track.sprite_id == sprite)
             .and_then(|track| {
                 let sample = sample_track(track, frame)?;
                 let last = track.frames.last()?;
@@ -829,7 +725,13 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
                     frames: frames.clone(),
                 })
                 .to_vec(),
-            prequel: None,
+            effects: TitleEffects {
+                reveal: 14.3,
+                opening: vec![(0., 27), (0.010752, 20), (2.1, 21)],
+                main: vec![(0., 31)],
+                button_open: 3.55,
+            },
+            prequel: false,
         };
         let sample = timeline.sample(0.9);
         let sample: Vec<_> = sample.collect();
@@ -845,7 +747,7 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
                 .abs()
                 < 1e-5
         );
-        let settled: Vec<_> = timeline.sample(SCENE_REVEAL_SEC + 10.0).collect();
+        let settled: Vec<_> = timeline.sample(timeline.scene_reveal() + 10.0).collect();
         assert_eq!(settled.len(), 1);
         assert_eq!(settled[0].0.sprite_id, 31);
     }
@@ -856,6 +758,8 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
         let vfs = MiniFs::new(false).mount("/", mini_fs::LocalFs::new(root));
         let timeline = FlashTimeline::load(&vfs, GameType::PAL5).unwrap();
+        assert_eq!(timeline.scene_reveal(), 14.3);
+        assert!((timeline.menu_ready() - 17.85).abs() < 0.00001);
         assert!(timeline.tracks.iter().any(|track| track.effect_id == 20
             && track.sprite_id == 10441
             && track.mask_id == Some(10442)));
@@ -877,11 +781,11 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
                 .find(|(track, _, _)| track.effect_id == 22)
                 .unwrap()
         };
-        let (track, _, initial) = name(4.5);
+        let (track, _, initial) = name(4.7);
         assert_eq!((track.sprite_id, track.mask_id), (10443, Some(10444)));
         assert_eq!(initial, DISSOLVE_LEVELS - 1);
-        assert_eq!(name(4.812).2, 11);
-        assert_eq!(name(5.1).2, 0);
+        assert_eq!(name(5.012).2, 11);
+        assert_eq!(name(5.3).2, 0);
 
         let five = |age| {
             timeline
@@ -889,7 +793,7 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
                 .filter(|(track, _, _)| track.effect_id == 23)
                 .collect::<Vec<_>>()
         };
-        let stamp = five(9.2);
+        let stamp = five(9.4);
         assert_eq!(
             stamp
                 .iter()
@@ -899,15 +803,18 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         );
         assert!(!stamp[0].0.additive && stamp[1].0.additive);
         assert!(stamp[0].1.x1 - stamp[0].1.x0 > 128.);
-        let settled_stamp = five(11.5);
+        let settled_stamp = five(11.7);
         assert_eq!(settled_stamp.len(), 1);
         assert!((settled_stamp[0].1.x1 - settled_stamp[0].1.x0 - 128.).abs() < 0.001);
 
-        let time = SCENE_REVEAL_SEC + 0.45;
+        let time = timeline.scene_reveal() + 0.45;
         assert!(timeline.button_reveal(0, true, time).0 > timeline.button_reveal(1, true, time).0);
         assert!(timeline.button_reveal(1, true, time).0 > timeline.button_reveal(6, true, time).0);
         assert!(timeline.button_reveal(1, true, time).1 < 1.0);
-        assert_eq!(timeline.button_reveal(6, true, MENU_READY_SEC), (1.0, 1.0));
+        assert_eq!(
+            timeline.button_reveal(6, true, timeline.menu_ready()),
+            (1.0, 1.0)
+        );
     }
 
     #[test]

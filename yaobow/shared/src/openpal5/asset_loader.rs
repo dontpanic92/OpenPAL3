@@ -629,7 +629,7 @@ impl AssetLoader {
         .map(|(model, _)| model)
     }
 
-    fn role_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
+    pub fn role_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
         let asset = self
             .index
             .get(&model_id)

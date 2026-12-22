@@ -404,7 +404,9 @@ impl EnvFile {
             if let Some(end) = water_end.filter(|&end| version >= 13 && body.len() - end >= 8) {
                 shadow_elevation_deg = Some(u(end + 4) as i32);
             }
-            if let Some(end) = water_end.filter(|&end| version == 21 && body.len() == end + 36) {
+            if let Some(end) =
+                water_end.filter(|&end| matches!(version, 20 | 21) && body.len() == end + 36)
+            {
                 skybox_height = Some(u(end + 32) as i32);
             }
             // After the water and two preceding words, v14 adds grass RGBA
@@ -545,18 +547,20 @@ mod tests {
     }
 
     #[test]
-    fn reads_prequel_sky_height_after_optional_environment_records() {
-        let mut raw = make_env([0.2; 3], [1.0; 3], 0., 0., [0; 4], 0., 0., 2016);
-        raw[4..8].copy_from_slice(&21u32.to_le_bytes());
-        raw.extend([0, 0, 0]); // No bloom, sun, or flares.
-        raw.extend(1u32.to_le_bytes());
-        raw.extend([0; 140 + 32]); // One Prequel water plane and the other footer fields.
-        raw.extend((-1500i32).to_le_bytes());
-        let env = EnvFile::read(&raw).unwrap();
-        assert_eq!(env.waters.len(), 1);
-        assert_eq!(env.skybox_height, Some(-1500));
-        raw.pop();
-        assert_eq!(EnvFile::read(&raw).unwrap().skybox_height, None);
+    fn reads_title_sky_height_after_versioned_water_records() {
+        for (version, water_size, height) in [(20u32, 116, -1600i32), (21, 140, -500)] {
+            let mut raw = make_env([0.2; 3], [1.0; 3], 0., 0., [0; 4], 0., 0., 2016);
+            raw[4..8].copy_from_slice(&version.to_le_bytes());
+            raw.extend([0, 0, 0]); // No bloom, sun, or flares.
+            raw.extend(1u32.to_le_bytes());
+            raw.resize(raw.len() + water_size + 32, 0);
+            raw.extend(height.to_le_bytes());
+            let env = EnvFile::read(&raw).unwrap();
+            assert_eq!(env.waters.len(), 1);
+            assert_eq!(env.skybox_height, Some(height));
+            raw.pop();
+            assert_eq!(EnvFile::read(&raw).unwrap().skybox_height, None);
+        }
     }
 
     #[test]

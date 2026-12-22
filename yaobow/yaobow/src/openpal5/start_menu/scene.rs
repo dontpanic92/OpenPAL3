@@ -3,6 +3,7 @@ use std::rc::Rc;
 use anyhow::Context;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use fileformats::pal5::special_effect::{ModelEffectChild, indexed_model_effect};
 use mini_fs::MiniFs;
 use radiance::comdef::{
     IArmatureComponent, IArmatureComponentExt, IComponent, IEntity, IEntityExt, IScene,
@@ -21,7 +22,11 @@ use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::scene::Pal5Scene;
 
-const PREQUEL_CAMERA: &str = "/Model/Effect/Camera/CAMW_BTHM_matou";
+use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
+
+const PAL5_TITLE_ORIGIN: [f32; 3] = [100., 200., 300.];
+const PAL5_FLIGHT: u32 = 7003;
+const PAL5_TITLE_SKY: u32 = 2023;
 const PREQUEL_HARBOR_VERTICAL_HALF_TAN: f32 = 0.80625;
 const PREQUEL_GULL_FLIGHT: u32 = 13122;
 
@@ -30,6 +35,7 @@ pub struct TitleScene {
     camera_parent: Mat44,
     camera: Vec<AnimKeyFrame>,
     skybox: Option<ComRc<IEntity>>,
+    sky_rotation: i32,
     pending_flights: Vec<(f32, ComRc<IEntity>)>,
     elapsed: f32,
     prequel: Option<PrequelBackdrop>,
@@ -38,7 +44,7 @@ pub struct TitleScene {
 struct PrequelBackdrop {
     map: Pal5Scene,
     camera_tracks: Vec<Vec<AnimKeyFrame>>,
-    actors: super::harbor::HarborActors,
+    actors: Option<super::harbor::HarborActors>,
 }
 
 struct CameraDff {
@@ -58,59 +64,70 @@ impl TitleScene {
                 .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
                 .ok();
         }
-        let loader = AssetLoader::new(component_factory, vfs.clone(), game);
+        Self::load_pal5(vfs, component_factory)
+            .map_err(|error| log::warn!("PAL5 title scene unavailable: {error:#}"))
+            .ok()
+    }
+
+    fn load_pal5(
+        vfs: Rc<MiniFs>,
+        component_factory: Rc<dyn ComponentFactory>,
+    ) -> anyhow::Result<Self> {
+        let table = vfs.read_to_end("/Config/SETable.tb")?;
+        let opening = title_composite(&table, TITLE_OPENING)?;
+        let main = title_composite(&table, TITLE_MAIN)?;
+        let &[backdrop_id] = opening.model_effects.as_slice() else {
+            anyhow::bail!("PAL5 title opening must reference one model effect");
+        };
+        anyhow::ensure!(
+            main.model_effects.contains(&backdrop_id),
+            "PAL5 main title does not reference backdrop {backdrop_id}"
+        );
+        let backdrop = indexed_model_effect(&table, backdrop_id)
+            .with_context(|| format!("invalid PAL5 title backdrop {backdrop_id}"))?;
+        let loader = AssetLoader::new(component_factory, vfs, GameType::PAL5);
         let scene = CoreScene::create();
-        if let Err(error) = load_title_model(
-            &loader,
-            &scene,
-            "load/jiemian.dff",
-            Some("load/jiemian.anm"),
-            Vec3::new(100.0, 200.0, 300.0),
-        ) {
-            log::warn!("PAL5 title scene: base model unavailable: {error}");
-            return None;
-        }
-        if let Err(error) = load_title_model(
-            &loader,
-            &scene,
-            "load/jiemianyun.dff",
-            Some("load/jiemianyun.anm"),
-            Vec3::new(100.0, 210.0, 320.0),
-        ) {
-            log::warn!("PAL5 title scene: animated clouds unavailable: {error}");
-        }
-        if let Err(error) = load_title_model(
-            &loader,
-            &scene,
-            "load/jiemiantexiao.dff",
-            None,
-            Vec3::new(410.0, 2090.0, -250.0),
-        ) {
-            log::warn!("PAL5 title scene: secondary effect unavailable: {error}");
-        }
+        // Retain reveal-relative crane timing until the native effect restart is understood.
+        // These delays follow the four crane children in backdrop-record order.
+        let mut flight_delays = [5.0_f32, 0., 4.2, 1.6].into_iter();
         let mut pending_flights = vec![];
-        // Native title instances share the flight clip but have staggered starts and placements.
-        for (position, yaw, scale, delay) in [
-            (Vec3::new(-100., 1820., 1300.), -30f32, 1.2, 0.),
-            (Vec3::new(620., 1540., 1600.), -60., 1., 1.6),
-            (Vec3::new(550., 1550., 1600.), -60., 1., 4.2),
-            (Vec3::new(-100., 1800., 1280.), -40., 1.2, 5.),
-        ] {
-            match load_title_flight(&loader, position, yaw, scale) {
-                Ok(flight) if delay == 0. => scene.add_entity(flight),
-                Ok(flight) => pending_flights.push((delay, flight)),
-                Err(error) => log::warn!("PAL5 title flight unavailable: {error}"),
+        for child in &backdrop {
+            let role = u32::from(child.model_id);
+            let delay = if role == PAL5_FLIGHT {
+                flight_delays
+                    .next()
+                    .context("unexpected extra PAL5 title crane")?
+            } else {
+                0.
+            };
+            match load_backdrop_child(&loader, child) {
+                Ok(entity) if delay == 0. => scene.add_entity(entity),
+                Ok(entity) => pending_flights.push((delay, entity)),
+                Err(error) if role == 7001 => return Err(error.context("PAL5 title landscape")),
+                Err(error) => log::warn!("PAL5 title backdrop role {role} unavailable: {error:#}"),
             }
         }
-        let skybox = load_skybox(&loader, &scene)
-            .map_err(|error| {
-                log::warn!("PAL5 title scene: skybox unavailable: {error}");
-            })
-            .ok();
-        let environment = vfs
-            .exists(&"/Map/jiemian/envinfo.env")
-            .then(|| loader.load_map_env("jiemian"))
-            .flatten();
+        anyhow::ensure!(
+            flight_delays.next().is_none() && backdrop.iter().any(|child| child.model_id == 7001),
+            "PAL5 title backdrop {backdrop_id} is missing the landscape or crane children"
+        );
+        pending_flights.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        let map_name = loader.map_name(9999).unwrap_or("jiemian");
+        let environment = loader.load_map_env(map_name);
+        let map_lighting = loader.load_map_lighting(map_name);
+        let sky_rotation = map_lighting
+            .as_ref()
+            .and_then(|map| map.sky_rotation)
+            .unwrap_or(2);
+        let sky_role = environment
+            .as_ref()
+            .map_or(Some(PAL5_TITLE_SKY), |env| env.skybox_asset_id());
+        let skybox = sky_role.and_then(|role| {
+            let height = environment.as_ref().and_then(|env| env.skybox_height);
+            load_skybox(&loader, &scene, role, height)
+                .map_err(|error| log::warn!("PAL5 title scene: skybox unavailable: {error}"))
+                .ok()
+        });
         let ambient = environment
             .as_ref()
             .map(|env| env.ambient)
@@ -136,9 +153,7 @@ impl TitleScene {
         )
         .with_sun_shadows(false);
         lighting.pal5_unshadowed = Some(Pal5UnshadowedLighting {
-            gloss_specular: loader
-                .load_map_lighting("jiemian")
-                .map_or(0.0, |map| map.gloss_specular),
+            gloss_specular: map_lighting.map_or(0.0, |map| map.gloss_specular),
             skin_ambient_scale: 0.8,
         });
         lighting.fog = environment.as_ref().and_then(|env| {
@@ -163,24 +178,17 @@ impl TitleScene {
             });
         scene.set_lighting(lighting);
 
-        let camera_dff = vfs
-            .read_to_end("/Model/load/jiemianxiangji.dff")
-            .ok()
-            .and_then(|raw| {
-                parse_camera_dff(&raw)
-                    .map_err(|error| {
-                        log::warn!("PAL5 title scene: camera DFF parse unavailable: {error}");
-                    })
-                    .ok()
-            });
+        let camera_dff = role_camera(&loader, main.camera_role)
+            .map_err(|error| log::warn!("PAL5 title scene: camera DFF unavailable: {error:#}"))
+            .ok();
         let mut camera_parent = camera_dff
             .as_ref()
             .map(|camera| camera.parent.clone())
             .unwrap_or_else(Mat44::new_identity);
-        camera_parent[0][3] += 100.0;
-        camera_parent[1][3] += 200.0;
-        camera_parent[2][3] += 300.0;
-        let camera = load_anm(&vfs, "/Model/load/jiemianxiangji.anm")
+        for (row, origin) in PAL5_TITLE_ORIGIN.into_iter().enumerate() {
+            camera_parent[row][3] += origin;
+        }
+        let camera = role_animation(&loader, main.camera_role, main.camera_clip)
             .map_err(|error| {
                 log::warn!("PAL5 title scene: camera animation unavailable: {error}");
             })
@@ -244,11 +252,12 @@ impl TitleScene {
                 world[2][3],
             );
         }
-        Some(Self {
+        Ok(Self {
             scene,
             camera_parent,
             camera,
             skybox,
+            sky_rotation,
             pending_flights,
             elapsed: 0.0,
             prequel: None,
@@ -264,10 +273,23 @@ impl TitleScene {
         let map_name = loader
             .map_name(9999)
             .ok_or_else(|| anyhow::anyhow!("map 9999 is missing from MapInfo.ini"))?;
-        let (camera_parent, camera_tracks) = load_prequel_camera(&vfs)?;
+        let table = vfs.read_to_end("/Config/SETable.tb")?;
+        let camera_effect = title_composite(&table, TITLE_MAIN)?;
+        let (camera_parent, camera_tracks) = prequel_camera_rig(
+            role_camera(&loader, camera_effect.camera_role)?,
+            role_animation(
+                &loader,
+                camera_effect.camera_role,
+                camera_effect.camera_clip,
+            )?,
+        )?;
         let map = Pal5Scene::load(&loader, map_name)?;
         let cycle = super::super::profile::game_cycle(GameType::PAL5Q, asset_path);
-        let actors = super::harbor::stage(&loader, &map, cycle);
+        let actors = super::harbor::stage(&loader, &map, 9999, cycle)
+            .map_err(|error| {
+                log::warn!("PAL5Q title harbor: cannot stage authored script: {error:#}")
+            })
+            .ok();
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
         // The title entry starts at 0.375; retail widens the main projection
@@ -282,24 +304,16 @@ impl TitleScene {
             .entities()
             .into_iter()
             .find(|entity| entity.get_component(ISkyboxComponent::uuid()).is_some());
-        if let Some(skybox) = &skybox {
-            // This dome's authored clump offset places the eye at its cap.
-            // Replace the authored clump translation with the retail harbor's
-            // offset from the eye tracked by the skybox component.
-            match model_root(skybox) {
-                Ok(root) => {
-                    root.transform()
-                        .borrow_mut()
-                        .set_position(&Vec3::new(0.0, -500.0, 0.0));
-                }
-                Err(error) => log::warn!("PAL5Q title scene: cannot center skybox: {error}"),
-            }
-        }
+        let sky_rotation = loader
+            .load_map_lighting(map_name)
+            .and_then(|map| map.sky_rotation)
+            .unwrap_or(2);
         let mut title = Self {
             scene,
             camera_parent,
             camera: Vec::new(),
             skybox,
+            sky_rotation,
             pending_flights: Vec::new(),
             elapsed: 0.0,
             prequel: Some(PrequelBackdrop {
@@ -369,7 +383,7 @@ impl TitleScene {
             skybox
                 .transform()
                 .borrow_mut()
-                .rotate_axis_angle(&Vec3::UP, title_sky_yaw_delta(delta_sec));
+                .rotate_axis_angle(&Vec3::UP, title_sky_yaw_delta(self.sky_rotation, delta_sec));
         }
     }
 
@@ -378,9 +392,17 @@ impl TitleScene {
         delta_sec: f32,
         ship_phase: Option<super::harbor::ShipPhase>,
     ) {
-        if let Some(prequel) = &mut self.prequel {
-            prequel.actors.update(delta_sec, ship_phase);
+        if let Some(actors) = self
+            .prequel
+            .as_mut()
+            .and_then(|prequel| prequel.actors.as_mut())
+        {
+            actors.update(delta_sec, ship_phase);
         }
+    }
+
+    pub(super) fn harbor_timers(&self) -> Option<super::harbor::HarborTimers> {
+        Some(self.prequel.as_ref()?.actors.as_ref()?.timers())
     }
 
     pub fn advance_water_time(&self, delta_sec: f32) {
@@ -398,12 +420,30 @@ impl TitleScene {
     }
 }
 
-fn load_prequel_camera(vfs: &MiniFs) -> anyhow::Result<(Mat44, Vec<Vec<AnimKeyFrame>>)> {
-    // Both Prequel title composites (943/944) reference role asset 13528.
-    // Its camera is on frame 3 under the three animated HAnim frames.
-    let dff = vfs.read_to_end(format!("{PREQUEL_CAMERA}.dff"))?;
-    let camera = parse_camera_dff(&dff)?;
-    let tracks = load_anm(vfs, format!("{PREQUEL_CAMERA}.anm"))?;
+fn role_camera(loader: &AssetLoader, role: u32) -> anyhow::Result<CameraDff> {
+    let (_, path) = loader.role_model_asset(role)?;
+    let raw = loader
+        .vfs()
+        .read_to_end(format!("/Model/{}", path.replace('\\', "/")))?;
+    parse_camera_dff(&raw)
+}
+
+fn role_animation(
+    loader: &AssetLoader,
+    role: u32,
+    clip: i32,
+) -> anyhow::Result<Vec<Vec<AnimKeyFrame>>> {
+    let clip = loader
+        .animation_path(role as i32, clip)
+        .with_context(|| format!("role {role} has no clip {clip}"))?;
+    load_anm(loader.vfs(), format!("/Model/{clip}"))
+}
+
+fn prequel_camera_rig(
+    camera: CameraDff,
+    tracks: Vec<Vec<AnimKeyFrame>>,
+) -> anyhow::Result<(Mat44, Vec<Vec<AnimKeyFrame>>)> {
+    // The effect copies the pose of the camera under the three animated HAnim frames.
     anyhow::ensure!(
         tracks.len() == 3 && tracks.iter().all(|track| !track.is_empty()),
         "unexpected Prequel title camera rig"
@@ -450,8 +490,8 @@ fn sample_camera(track: &[AnimKeyFrame], timestamp: f32) -> (Vec3, Quaternion) {
     )
 }
 
-fn title_sky_yaw_delta(delta_sec: f32) -> f32 {
-    2.0_f32 * 0.1 * delta_sec * std::f32::consts::PI / 180.0
+fn title_sky_yaw_delta(rotation: i32, delta_sec: f32) -> f32 {
+    (rotation as f32 * 0.1).to_radians() * delta_sec
 }
 
 fn title_sun_direction(azimuth: f32, elevation: f32) -> Vec3 {
@@ -505,21 +545,33 @@ fn camera_track_distance(track: &[AnimKeyFrame], expected: Vec3) -> f32 {
         .unwrap_or(f32::MAX)
 }
 
-fn load_title_model(
+fn load_backdrop_child(
     loader: &AssetLoader,
-    scene: &ComRc<IScene>,
-    model_path: &str,
-    animation_path: Option<&str>,
-    position: Vec3,
-) -> anyhow::Result<()> {
-    let entity = loader.load_model(model_path)?;
-    play_model_animation(loader, &entity, model_path, animation_path);
+    child: &ModelEffectChild,
+) -> anyhow::Result<ComRc<IEntity>> {
+    let role = u32::from(child.model_id);
+    let (_, model_path) = loader.role_model_asset(role)?;
+    let entity = loader.load_model(&model_path)?;
+    let [x, y, z] = child.offset;
+    let [dx, dy, dz] = child.start.translation;
+    let [sx, sy, sz] = child.start.scale;
+    let [ox, oy, oz] = PAL5_TITLE_ORIGIN;
+    let position = Vec3::new(ox + x + dx, oy + y + dy, oz + z + dz);
     model_root(&entity)?
         .transform()
         .borrow_mut()
+        .rotate_axis_angle_local(&Vec3::UP, child.start.rotation[2].to_radians())
+        .scale_local(&Vec3::new(sx, sy, sz))
         .set_position(&position);
-    scene.add_entity(entity);
-    Ok(())
+    if role == PAL5_FLIGHT {
+        animate_title_birds(loader, &entity, role)?;
+    } else {
+        let animation_path = loader
+            .animation_path(role as i32, 0)
+            .or((role == 8000).then_some("load/jiemianyun.anm"));
+        play_model_animation(loader, &entity, &model_path, animation_path);
+    }
+    Ok(entity)
 }
 
 fn model_root(entity: &ComRc<IEntity>) -> anyhow::Result<ComRc<IEntity>> {
@@ -528,16 +580,6 @@ fn model_root(entity: &ComRc<IEntity>) -> anyhow::Result<ComRc<IEntity>> {
         .into_iter()
         .next()
         .ok_or_else(|| anyhow::anyhow!("title model has no clump root"))
-}
-
-fn load_model_raw(
-    loader: &AssetLoader,
-    model_path: &str,
-    animation_path: Option<&str>,
-) -> anyhow::Result<ComRc<IEntity>> {
-    let entity = loader.load_model(model_path)?;
-    play_model_animation(loader, &entity, model_path, animation_path);
-    Ok(entity)
 }
 
 fn play_model_animation(
@@ -574,46 +616,6 @@ fn play_model_animation(
     }
 }
 
-fn load_title_crane(loader: &AssetLoader) -> anyhow::Result<ComRc<IEntity>> {
-    let bird = load_model_raw(loader, "load/xianhe.dff", Some("load/xianhe.anm"))?;
-    // Native attachment copies the locator, replacing the clump pivot.
-    model_root(&bird)?
-        .transform()
-        .borrow_mut()
-        .set_matrix(Mat44::new_identity());
-    Ok(bird)
-}
-
-fn load_title_flight(
-    loader: &AssetLoader,
-    position: Vec3,
-    yaw: f32,
-    scale: f32,
-) -> anyhow::Result<ComRc<IEntity>> {
-    let flight = load_model_raw(loader, "load/feixing.dff", Some("load/feixing.anm"))?;
-    model_root(&flight)?
-        .transform()
-        .borrow_mut()
-        .rotate_axis_angle_local(&Vec3::UP, yaw.to_radians())
-        .scale_local(&Vec3::new(scale, scale, scale))
-        .set_position(&position);
-    remove_rendering_geometry(&flight);
-    for tag in [
-        "[@1]cankao01",
-        "[@2]cankao02",
-        "[@3]cankao03",
-        "[@4]cankao04",
-        "[@6]cankao06",
-        "[@7]cankao07",
-        "[@7]cankao07",
-    ] {
-        let locator = find_flight_locator(&flight, &|name| name == tag)
-            .ok_or_else(|| anyhow::anyhow!("missing title crane locator {tag}"))?;
-        locator.attach(load_title_crane(loader)?);
-    }
-    Ok(flight)
-}
-
 fn find_flight_locator(
     entity: &ComRc<IEntity>,
     matches_tag: &impl Fn(&str) -> bool,
@@ -638,17 +640,22 @@ fn animate_prequel_gulls(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow:
         .into_iter()
         .find(|entity| entity.name() == path)
         .context("missing gull flight node")?;
+    animate_title_birds(loader, &carrier, PREQUEL_GULL_FLIGHT)
+}
+
+fn animate_title_birds(
+    loader: &AssetLoader,
+    carrier: &ComRc<IEntity>,
+    role: u32,
+) -> anyhow::Result<()> {
+    let (flight, _) = loader.role_model_asset(role)?;
     let play = |entity: &ComRc<IEntity>, model: u32| -> anyhow::Result<()> {
-        let path = loader
-            .animation_path(model as i32, 0)
-            .context("missing clip 0")?;
-        let frames = load_anm(loader.vfs(), format!("/Model/{path}"))
-            .with_context(|| format!("loading gull animation {path}"))?;
-        anyhow::ensure!(!frames.is_empty(), "empty gull animation {path}");
+        let frames = role_animation(loader, model, 0)?;
+        anyhow::ensure!(!frames.is_empty(), "empty bird animation for role {model}");
         let armature = entity
             .get_component(IArmatureComponent::uuid())
             .and_then(|component| component.query_interface::<IArmatureComponent>())
-            .with_context(|| format!("missing armature for {path}"))?;
+            .with_context(|| format!("missing armature for bird role {model}"))?;
         armature.set_animation(frames, vec![]);
         armature.set_looping(true);
         armature.play();
@@ -661,8 +668,8 @@ fn animate_prequel_gulls(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow:
         .map(|attachment| {
             let slot = char::from(u8::try_from(attachment.mount)?);
             let tag = format!("[@{slot}]");
-            let locator = find_flight_locator(&carrier, &|name| name.starts_with(&tag))
-                .with_context(|| format!("missing gull locator {tag}"))?;
+            let locator = find_flight_locator(carrier, &|name| name.starts_with(&tag))
+                .with_context(|| format!("missing bird locator {tag} on role {role}"))?;
             let bird = loader.load_attachment_model(attachment.resource_id)?;
             bird.transform().borrow_mut().set_position(&Vec3::new(
                 attachment.offset[0],
@@ -673,8 +680,8 @@ fn animate_prequel_gulls(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow:
             Ok((locator, bird))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    play(&carrier, PREQUEL_GULL_FLIGHT)?;
-    remove_rendering_geometry(&carrier);
+    play(carrier, role)?;
+    remove_rendering_geometry(carrier);
     for (locator, bird) in mounted {
         locator.attach(bird);
     }
@@ -688,13 +695,18 @@ fn remove_rendering_geometry(entity: &ComRc<IEntity>) {
     }
 }
 
-fn load_skybox(loader: &AssetLoader, scene: &ComRc<IScene>) -> anyhow::Result<ComRc<IEntity>> {
-    let skybox = loader.load_model_fog_exempt("BuildingP5/yingdi/_skybox_jiemian.dff")?;
+fn load_skybox(
+    loader: &AssetLoader,
+    scene: &ComRc<IScene>,
+    role: u32,
+    height: Option<i32>,
+) -> anyhow::Result<ComRc<IEntity>> {
+    let (_, path) = loader.role_model_asset(role)?;
+    let skybox = loader.load_model_fog_exempt(&path)?;
     model_root(&skybox)?
         .transform()
         .borrow_mut()
-        // Native title sky pass re-centers the dome 1600 units below the eye.
-        .set_position(&Vec3::new(0.0, -1600.0, 0.0));
+        .set_position(&Vec3::new(0.0, height.unwrap_or(-1600) as f32, 0.0));
     let component = SkyboxComponent::create(skybox.clone());
     skybox.add_component(
         ISkyboxComponent::uuid(),
@@ -732,7 +744,15 @@ mod tests {
     fn installed_prequel_title_camera_tracks_the_harbor() {
         let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
         let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
-        let (parent, tracks) = load_prequel_camera(&vfs).unwrap();
+        let table = vfs.read_to_end("/Config/SETable.tb").unwrap();
+        let effect = title_composite(&table, TITLE_MAIN).unwrap();
+        assert_eq!((effect.camera_role, effect.camera_clip), (13528, 0));
+        let camera = "/Model/Effect/Camera/CAMW_BTHM_matou";
+        let (parent, tracks) = prequel_camera_rig(
+            parse_camera_dff(&vfs.read_to_end(format!("{camera}.dff")).unwrap()).unwrap(),
+            load_anm(&vfs, format!("{camera}.anm")).unwrap(),
+        )
+        .unwrap();
         let initial = prequel_camera_matrix(&parent, &tracks, 0.0);
         for (row, expected) in [7754.71, 258.50, 2848.58].into_iter().enumerate() {
             assert!((initial[row][3] - expected).abs() < 0.1);
@@ -844,8 +864,10 @@ mod tests {
         let mut platform = radiance::application::Platform::new();
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
             .expect("hidden title rendering engine");
-        let profile_root = std::env::temp_dir()
-            .join(format!("yaobow-pal5q-harbor-profile-{}", std::process::id()));
+        let profile_root = std::env::temp_dir().join(format!(
+            "yaobow-pal5q-harbor-profile-{}",
+            std::process::id()
+        ));
         std::fs::create_dir(&profile_root).unwrap();
         let save_dir = profile_root.join("Save");
         std::fs::create_dir(&save_dir).unwrap();
@@ -1081,6 +1103,9 @@ mod tests {
         )
         .unwrap();
         let fog = title.scene.lighting().fog.expect("native title fog");
+        let sky = model_root(title.skybox.as_ref().expect("map-authored title sky")).unwrap();
+        assert_eq!(sky.transform().borrow().position().y, -1600.);
+        assert_eq!(title.sky_rotation, 2);
         assert!((fog.start - 150.).abs() < 0.001);
         assert!((fog.end - 3600.).abs() < 0.001);
         for (actual, native) in fog.color.into_iter().zip([0.32928, 0.392, 0.59584]) {
@@ -1325,7 +1350,9 @@ mod tests {
     }
     #[test]
     fn title_sky_rot_is_two_tenths_degree_per_second() {
-        let delta = title_sky_yaw_delta(1.0);
+        let delta = title_sky_yaw_delta(2, 1.0);
+        assert_eq!(title_sky_yaw_delta(0, 3.0), 0.0);
+        assert!((title_sky_yaw_delta(-3, 2.0).to_degrees() + 0.6).abs() < 1e-6);
         assert!((delta.to_degrees() - 0.2).abs() < 1e-6);
     }
 
@@ -1417,6 +1444,8 @@ mod tests {
         let vfs = crate::openpal5::start_menu::create_menu_vfs(&root, shared::GameType::PAL5);
         let environment =
             EnvFile::read(&vfs.read_to_end("/Map/jiemian/envinfo.env").unwrap()).unwrap();
+        assert_eq!(environment.skybox_asset_id(), Some(2023));
+        assert_eq!(environment.skybox_height, Some(-1600));
         assert!((environment.ambient[0] - 0.470588).abs() < 0.001);
         assert!((environment.sun_color[0] - 0.729412).abs() < 0.001);
         let sun = title_sun_direction(environment.sun_azimuth_deg, environment.sun_elevation_deg);

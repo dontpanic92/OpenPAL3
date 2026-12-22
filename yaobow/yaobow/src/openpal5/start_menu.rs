@@ -202,7 +202,7 @@ pub struct Pal5StartMenuDirector {
     standard_layout: MenuLayout,
     widescreen_layout: MenuLayout,
     title_scene: RefCell<Option<TitleScene>>,
-    harbor_timers: RefCell<HarborTimers>,
+    harbor_timers: RefCell<Option<HarborTimers>>,
     harbor_return: bool,
     texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
@@ -426,8 +426,8 @@ impl Pal5StartMenuDirector {
             game,
             standard_layout,
             widescreen_layout,
+            harbor_timers: RefCell::new(title_scene.as_ref().and_then(TitleScene::harbor_timers)),
             title_scene: RefCell::new(title_scene),
-            harbor_timers: RefCell::new(HarborTimers::new()),
             harbor_return,
             texture_cache,
             scene_pushed: Cell::new(false),
@@ -1576,7 +1576,12 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         if self.game == GameType::PAL5Q && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0) {
             let harbor_running = self.new_game_fade.get().is_none();
             let ship_phase = if harbor_running {
-                match self.harbor_timers.borrow_mut().update(delta_sec) {
+                match self
+                    .harbor_timers
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|timers| timers.update(delta_sec))
+                {
                     Some(HarborTimerEvent::Wave) => {
                         self.audio.tick_harbor_wave();
                         None

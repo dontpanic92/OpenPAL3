@@ -45,6 +45,8 @@ pub struct MapSun {
     pub vis_len_scale: u32,
     /// Explicit override of the environment's distance fog.
     pub use_fog: Option<bool>,
+    /// Sky rotation in tenths of a degree per second (`SkyRot`).
+    pub sky_rotation: Option<i32>,
     /// PAL5Q radial light scattering exposure, separate from distance fog and HDR.
     /// A nonpositive exposure disables the pass.
     pub scatter_exposure: f32,
@@ -72,6 +74,7 @@ impl MapInfoFile {
         let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
         let mut use_fog = None;
         let mut scatter_exp = 0;
+        let mut sky_rotation = None;
 
         let mut flush = |name: &mut Option<String>,
                          display: &mut (Option<i32>, Option<&str>),
@@ -83,6 +86,7 @@ impl MapInfoFile {
                          underwater,
                          vis_len_scale,
                          use_fog,
+                         sky_rotation,
                          scatter_exp: i32| {
             if let (Some(id), Some(label)) = std::mem::take(display) {
                 display_names.insert(id, label.to_owned());
@@ -119,6 +123,7 @@ impl MapInfoFile {
                         grass_shadow_ambient: if underwater { 1.0 } else { ambient_scale },
                         vis_len_scale,
                         use_fog,
+                        sky_rotation,
                         scatter_exposure: if scatter_exp == 0 {
                             0.03
                         } else {
@@ -144,6 +149,7 @@ impl MapInfoFile {
                     underwater,
                     vis_len_scale,
                     use_fog,
+                    sky_rotation,
                     scatter_exp,
                 );
                 center = (2560.0, 2560.0);
@@ -154,6 +160,7 @@ impl MapInfoFile {
                 vis_len_scale = DEFAULT_VIS_LEN_SCALE;
                 use_fog = None;
                 scatter_exp = 0;
+                sky_rotation = None;
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
@@ -190,6 +197,7 @@ impl MapInfoFile {
                 }
                 "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
                 "UseFog" => use_fog = v.parse::<i32>().ok().map(|value| value != 0),
+                "SkyRot" => sky_rotation = v.parse().ok(),
                 _ if k.eq_ignore_ascii_case("ScatterExp") => {
                     scatter_exp = v.parse().unwrap_or_default();
                 }
@@ -220,6 +228,7 @@ impl MapInfoFile {
             underwater,
             vis_len_scale,
             use_fog,
+            sky_rotation,
             scatter_exp,
         );
         Self {
@@ -240,6 +249,15 @@ impl MapInfoFile {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sky_rotation_preserves_signed_values_zero_and_missing_sections() {
+        let maps = super::MapInfoFile::parse(
+            "[1]\nName=backward\nSkyRot=-7\n[2]\nName=still\nSkyRot=0\n[3]\nName=unset\n",
+        );
+        assert_eq!(maps.sun("backward").unwrap().sky_rotation, Some(-7));
+        assert_eq!(maps.sun("still").unwrap().sky_rotation, Some(0));
+        assert_eq!(maps.sun("unset").unwrap().sky_rotation, None);
+    }
     use super::*;
 
     #[test]

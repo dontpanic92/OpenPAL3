@@ -5,6 +5,76 @@ pub fn indexed_record(table: &[u8], id: u32) -> Option<&[u8]> {
     indexed_record_at(table, id, 0)
 }
 
+pub struct TitleComposite {
+    pub duration: f32,
+    pub model_effects: Vec<u32>,
+    pub camera_role: u32,
+    pub camera_clip: i32,
+    pub flashes: Vec<(f32, u32)>,
+    pub button_open: Option<f32>,
+}
+
+/// Read v114 type-7 title records with one camera and a list of flash cues.
+pub fn indexed_title_composite(table: &[u8], id: u32) -> Option<TitleComposite> {
+    if table.get(8..12)? != b"114\0" {
+        return None;
+    }
+    let record = indexed_record(table, id)?.get(4..)?;
+    if word(record, 0)? != 7 {
+        return None;
+    }
+    let duration = f32::from_bits(word(record, 4)?);
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let (effects, remaining) = counted_rows(record.get(16..)?, 16)?;
+    let model_effects = effects
+        .chunks_exact(16)
+        .filter(|row| word(row, 4) == Some(3))
+        .map(|row| word(row, 0))
+        .collect::<Option<_>>()?;
+    let (camera, remaining) = counted_rows(remaining, 16)?;
+    if camera.len() != 16 || word(camera, 8)? != 3 {
+        return None;
+    }
+    let (flashes, remaining) = counted_rows(remaining, 24)?;
+    let flashes = flashes
+        .chunks_exact(24)
+        .map(|row| {
+            let delay = f32::from_bits(word(row, 20)?);
+            (word(row, 0)? == 2 && (0.0..duration).contains(&delay))
+                .then_some((delay, word(row, 4)?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let (commands, tail) = counted_rows(remaining, 24)?;
+    if !tail.is_empty() {
+        return None;
+    }
+    let mut button_open = None;
+    for row in commands.chunks_exact(24) {
+        // Type 9 with argument 0 opens the root; argument 1 takes a different path.
+        if word(row, 0)? == 9 && word(row, 4)? == 0 {
+            let delay = f32::from_bits(word(row, 20)?);
+            if !(0.0..duration).contains(&delay) || button_open.replace(delay).is_some() {
+                return None;
+            }
+        }
+    }
+    (!flashes.is_empty()).then_some(TitleComposite {
+        duration,
+        model_effects,
+        camera_role: word(camera, 0)?,
+        camera_clip: i32::try_from(word(camera, 4)?).ok()?,
+        flashes,
+        button_open,
+    })
+}
+
+fn counted_rows(bytes: &[u8], row_size: usize) -> Option<(&[u8], &[u8])> {
+    let size = (word(bytes, 0)? as usize).checked_mul(row_size)?;
+    bytes.get(4..)?.split_at_checked(size)
+}
+
 fn indexed_record_at(table: &[u8], id: u32, bias: usize) -> Option<&[u8]> {
     if !table.starts_with(b"SED\0") {
         return None;
@@ -148,6 +218,70 @@ mod tests {
         assert_eq!(indexed_record(&table[..table.len() - 1], 17), None);
         table[40..44].copy_from_slice(&5u32.to_le_bytes());
         assert_eq!(indexed_record(&table, 42), None);
+    }
+
+    #[test]
+    fn title_composite_reads_model_children_before_camera_and_selects_root_open() {
+        let payload = [
+            7,
+            14.3f32.to_bits(),
+            0,
+            u32::MAX,
+            2,
+            746,
+            3,
+            0,
+            u32::MAX,
+            970,
+            3,
+            0,
+            u32::MAX,
+            1,
+            7006,
+            2,
+            3,
+            0,
+            1,
+            2,
+            28,
+            0,
+            0,
+            0,
+            0.25f32.to_bits(),
+            2,
+            9,
+            1,
+            0,
+            0,
+            0,
+            0.5f32.to_bits(),
+            9,
+            0,
+            0,
+            0,
+            0,
+            3.55f32.to_bits(),
+        ];
+        let size = (payload.len() * 4) as u32;
+        let mut table = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
+        for value in [size + 4, u32::MAX]
+            .into_iter()
+            .chain(payload)
+            .chain([16, size + 4, 944])
+        {
+            table.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let title = indexed_title_composite(&table, 944).unwrap();
+        assert_eq!(title.duration, 14.3);
+        assert_eq!(title.model_effects, [746, 970]);
+        assert_eq!((title.camera_role, title.camera_clip), (7006, 2));
+        assert_eq!(title.flashes, [(0.25, 28)]);
+        assert_eq!(title.button_open, Some(3.55));
+
+        let command_count = 20 + 4 * (payload.len() - 13);
+        table[command_count..command_count + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert!(indexed_title_composite(&table, 944).is_none());
     }
 
     #[test]
