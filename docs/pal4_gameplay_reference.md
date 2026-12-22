@@ -6579,6 +6579,44 @@ the lava target predicates: `autoLava` remains unsupported before and
 after the control. Full terrain/camera collision and CRT interleaving
 with live lava and unrelated GOB callbacks remain unverified.
 
+#### M14/1 story GOB pass at plot `100200`
+
+A separate 156-scan control runs the normal adventure ready branch
+into the native ordered GOB traversal (`0x005a6480`) with the sampled
+`MC001` camera poses and a parked leader. The two retail traces are
+identical. No tracked callback or CRT draw occurs in the seven closed
+scans. On scan 8 (shot `002`, sample 5), traversal visits `autoLava`,
+`lava01`–`lava10` and `lava12`–`lava14`, then `sound001`–`sound013`
+among the tracked keys. `sound010` is the only emitter to start: the
+SOUND callback (`0x005a5280`) admits it using the selected camera target,
+passes loop count zero to the mixer (authored `-1`), and advances CRT
+from `12345` to `24360337` at the pinned clock. It makes no further
+draw while that loop remains uninterrupted. The production GOB pass
+matches those SOUND results with the same camera samples and clock.
+
+The loader prepares `autoLava` before ready. Its task-17 calls
+(`0x00598ac6`–`0x00598af0`) look up and touch the 13 targets in authored
+order on scans 9, 11, …, 33. Native requests and binds two move effects
+per target (`H_187`, duration `-1`); `lava01` starts them on scans 28
+and 90. No detach, leader overlap, or positive-thrust damage occurs
+in this window. These are requests at an adapted EFT boundary, not
+proof of live effect ownership, drain, or cache reuse.
+
+The port prepares the controller at load but rejects every target's
+linked program because both opcode-0 move legs carry `H_187`. The
+stock production probe left that check intact: all 13 targets stayed
+idle, with no lava effect roots. Although the port can visit non-SOUND
+object handlers before ready, the probe showed no registered object
+moving or changing enabled or visible state with the story lock set.
+Through the first `giTalk` (`0x0636`), `func2001` hides the monster and
+the separate `save1` effect (`0x02b4`); it does not explicitly start or
+retarget the tracked SOUND or lava GOBs. No runtime gate was widened.
+
+This comparison does not execute the full native story script or
+unrelated GOB callbacks. It stops at the EFT entry, so it establishes
+neither live lava/GOB/EFT CRT interleaving nor wall-clock, terrain,
+or rendering parity.
+
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
 clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
