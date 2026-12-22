@@ -10578,6 +10578,38 @@ poses and contact bounds for the selected projectile. It does not show
 natural compound-target admission or collisions against the full
 damaging sibling set during authored locomotion. No gate changed.
 
+#### Natural M17 controller admission and initial countdown
+
+The loader-admission replay inserts all 41 M17/1 and 40 M17/3 names
+in asset order through the retail registry insert (`0x005a6eb0`).
+Each launcher/projectile pair precedes `ctrlr`; the obstacle reader
+tail samples the decoded ranges just before insertion. The native
+loader's active-state call (`0x005998cf`) builds `ctrlr` before its
+key becomes visible to lookup. With the post-load arena admitted,
+the native controller visits after the cookie pairs and touches the
+launchers in authored order on even scans 2–22 or 2–18. `cookie01_1`
+publishes its first task pose on scan 3 in both blocks.
+
+The stock port, with no injected touches, matches every preload CRT
+transition: 22 draws in M17/1 and 18 in M17/3. With initial state `31`
+and the sampler clock pinned to zero, they end at `3476583541` and
+`500913505`, respectively. Neither implementation draws again during
+the initial countdown. At 100 ms, all first `H_167` registrations
+match in scan and owner order. M17/1 first warns on scan 20 for
+`cookie09_1` and `cookie10_1`; M17/3 first warns on scan 15 for
+`cookie08_1`, before `ctrlr` touches it on scan 16. The countdowns
+therefore start independently of the link touches.
+
+The port registers `ctrlr`, but `ObjectLinks::targets_supported`
+rejects the compound task-22 launcher targets. Their task programs
+stay idle and their positions stay fixed even though their warning
+clocks run. Matching warning times do not establish matching moving
+warning positions or controller admission. The native fixture uses
+decoded obstacle fields and adapted task construction, substitutes
+unrelated callbacks, and holds the first warnings live; it does not
+replay the full arena load, projectile release, or terrain contact.
+No runtime gate changed.
+
 The trail has a separate stop boundary. In both retail dumps a bounded
 two-Strip probe ran root detach (`0x00629b60`) and the native Strip
 stop/update virtuals (`0x00617d00`, `0x00618c80`). With task-owned clones
