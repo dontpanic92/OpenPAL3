@@ -947,6 +947,71 @@ fn shipped_pal3a_party_setup_and_models_load() {
 
 #[test]
 #[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
+fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3A,
+    ));
+    let mut persistent = PersistentState::new("OpenPAL3A".into());
+    persistent.set_five_wheel_charges([2, 4, 6, 8, 9]);
+    let persistent = Rc::new(RefCell::new(persistent));
+    let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
+    let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
+    scenes.push_scene(assets.load_scn("m12", "1"));
+
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+
+    let mut lifecycle = StoryBattleLifecycle::default();
+    let enemies = [705, 0, 0, 0, 0, 0];
+    let mut base_speed = None;
+    for wolf in [false, true] {
+        if wolf {
+            lifecycle.set_wolf_form_at_battle_start();
+        }
+        let id = lifecycle.request(enemies, true).unwrap();
+        let trial = ActiveTrial::prepare(
+            &mut state,
+            &scenes,
+            context.frame(),
+            *lifecycle.current().unwrap(),
+        )
+        .unwrap();
+        context.render();
+        let battle = trial.host.commands().battle();
+        let actor = battle.actor(0).unwrap();
+        assert_eq!(actor.transformed, wolf);
+        assert_eq!(trial.names[0], if wolf { "107" } else { "101" });
+        assert!(trial.host.arena().actor(0).unwrap().visible());
+        if wolf {
+            assert_eq!(actor.effective_speed(), base_speed.unwrap() * 2);
+            assert_eq!(actor.transform_rounds_remaining, 9);
+            assert!(!actor.reduced_pattern && !actor.can_reach_back);
+            assert_eq!(battle.five_wheel_charges(), [0; 5]);
+        } else {
+            base_speed = Some(actor.effective_speed());
+            assert_eq!(battle.five_wheel_charges(), [2, 4, 6, 8, 9]);
+        }
+        trial.host.arena().scene.unload();
+        lifecycle.begin(id).unwrap();
+        lifecycle
+            .finish_presentation(id, BattleOutcome::Victory)
+            .unwrap();
+        lifecycle.settle::<()>(id, || Ok(())).unwrap();
+        lifecycle.take_return(id).unwrap();
+    }
+    lifecycle.request(enemies, true).unwrap();
+    assert!(!lifecycle.current().unwrap().starts_in_wolf_form);
+}
+
+#[test]
+#[ignore = "requires original assets via PAL3A_ASSET_PATH; CPU scenes, not GPU rendering"]
 fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),

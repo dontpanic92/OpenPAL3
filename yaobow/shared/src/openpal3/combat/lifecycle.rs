@@ -130,6 +130,7 @@ pub struct StoryBattleRequest {
     pub settings: BattleSettings,
     pub restore_input: bool,
     pub ordinary_approach: Option<EncounterApproach>,
+    pub(super) starts_in_wolf_form: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +186,7 @@ pub struct StoryBattleLifecycle {
     phase: StoryPhase,
     next_id: u64,
     last_result: bool,
+    start_in_wolf_form: bool,
 }
 
 impl Default for StoryBattleLifecycle {
@@ -196,6 +198,7 @@ impl Default for StoryBattleLifecycle {
             phase: StoryPhase::Idle,
             next_id: 0,
             last_result: false,
+            start_in_wolf_form: false,
         }
     }
 }
@@ -234,6 +237,10 @@ impl StoryBattleLifecycle {
         Ok(())
     }
 
+    pub(crate) fn set_wolf_form_at_battle_start(&mut self) {
+        self.start_in_wolf_form = true;
+    }
+
     pub fn request(
         &mut self,
         enemies: [i32; 6],
@@ -257,6 +264,7 @@ impl StoryBattleLifecycle {
             settings: self.settings,
             restore_input,
             ordinary_approach: None,
+            starts_in_wolf_form: self.start_in_wolf_form,
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -290,6 +298,7 @@ impl StoryBattleLifecycle {
             settings: self.settings,
             restore_input,
             ordinary_approach: Some(approach),
+            starts_in_wolf_form: self.start_in_wolf_form,
         });
         self.phase = StoryPhase::Requested;
         Ok(id)
@@ -316,6 +325,7 @@ impl StoryBattleLifecycle {
         // Native PAL3 (0x4f7f58->0x405a28) and PAL3A (0x407537..0x40754c) set
         // `last_result = true` for both Victory and FleeOK (`Other`).
         self.last_result = outcome != BattleOutcome::Defeat;
+        self.start_in_wolf_form = false;
         self.phase = StoryPhase::AwaitingSettlement(outcome);
         Ok(())
     }

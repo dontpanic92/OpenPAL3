@@ -226,6 +226,9 @@ impl ActiveTrial {
         };
         let action_clips = super::action_clips::CombatActionClips::for_game(assets.game());
         setup.battle.set_game(assets.game());
+        if assets.game() == crate::GameType::PAL3A && request.starts_in_wolf_form {
+            setup.battle.start_in_wolf_form();
+        }
         setup.battle.set_must_fail(request.settings.must_fail);
         let config = ArenaConfig::load(&assets)?;
         let terrain = scn.combat_terrain_at_role(state.role_controlled());
@@ -252,7 +255,13 @@ impl ActiveTrial {
             let Some(actor) = setup.battle.actor(slot) else {
                 continue;
             };
-            let (model, idle) = if slot < 5 {
+            let starts_as_wolf = slot == 0 && actor.transformed;
+            let (model, idle) = if starts_as_wolf {
+                (
+                    "107".into(),
+                    super::reaction_presentation::idle_clip_with(action_clips, slot, actor),
+                )
+            } else if slot < 5 {
                 (
                     party_battle_model_for_game(assets.game(), slot)
                         .context("Missing party battle model")?
@@ -281,7 +290,7 @@ impl ActiveTrial {
                 .map_err(|error| anyhow::anyhow!("Cannot load battle actor {model}: {error:?}"))?,
                 setup.battle.opening(),
             )?;
-            if slot < 5 {
+            if slot < 5 && !starts_as_wolf {
                 let weapon = state
                     .persistent_state()
                     .stats()

@@ -25,6 +25,22 @@ fn enabled(state: &SceState) -> bool {
     state.asset_mgr().game().is_pal3_family() && state.global_state().story_battle().trial_enabled()
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandCombatStartWolfForm;
+
+impl SceCommand for SceCommandCombatStartWolfForm {
+    fn initialize(&mut self, _: ComRc<ISceneManager>, state: &mut SceState) {
+        state
+            .global_state_mut()
+            .story_battle_mut()
+            .set_wolf_form_at_battle_start();
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+        true
+    }
+}
+
 impl SceCommand for SceCommandCombatBoss {
     fn blocks_script(&self) -> bool {
         true

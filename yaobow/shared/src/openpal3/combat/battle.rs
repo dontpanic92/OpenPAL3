@@ -1060,6 +1060,13 @@ impl BattleState {
         true
     }
 
+    pub(super) fn start_in_wolf_form(&mut self) {
+        self.apply_wolf_transform(0, 9);
+        self.clear_five_wheel_all();
+        // The arena loads model 107 directly; there is no mid-battle swap.
+        self.pending_party_transforms[0] = None;
+    }
+
     pub(crate) fn set_game(&mut self, game: crate::GameType) {
         self.game = game;
     }

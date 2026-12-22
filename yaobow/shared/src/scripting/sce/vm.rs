@@ -1750,6 +1750,7 @@ impl SceProcContext {
                 point: None,
                 input_enabled: data_read::i32(self) == 1,
             })),
+            192 if pal3a => Some(Box::new(SceCommandCombatStartWolfForm)),
             201 => {
                 // RolePathOut
                 command!(
@@ -4204,6 +4205,29 @@ mod gameplay_tests {
                 assert!(!command.blocks_script());
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_192_arms_wolf_form_before_p55_battle() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m05.sce"));
+        let mut context = SceProcContext::new_from_id(sce.clone(), 2001);
+        context.program_counter = 3318;
+        let command = context.decode_next_cmd(true).unwrap();
+        assert_eq!(command.debug(), SceCommandCombatStartWolfForm.debug());
+        assert!(!command.blocks_script());
+        assert_eq!(context.program_counter, 3322);
+        let battle = &sce.procs[&2001].inst[3322..3356];
+        assert_eq!(
+            battle,
+            [
+                b"\xc3\0\0\0\x04\0P55\0".as_slice(),
+                &[705_i32, 0, 0, 0, 0, 0].map(i32::to_le_bytes).as_flattened(),
+            ]
+            .concat()
+        );
     }
 
     #[test]
