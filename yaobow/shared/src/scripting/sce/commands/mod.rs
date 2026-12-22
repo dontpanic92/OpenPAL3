@@ -94,6 +94,7 @@ mod weather;
 mod world_rotation;
 mod xj_pic;
 
+pub(crate) use _let::SceCommandAdd;
 pub use _let::SceCommandLet;
 pub use between::SceCommandBetween;
 pub use call::SceCommandCall;

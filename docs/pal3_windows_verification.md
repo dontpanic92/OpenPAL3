@@ -351,12 +351,16 @@ The inspected retail executables initialize 163 PAL3 and 205 PAL3A handler slots
 
 | Backlog | Decimal opcodes |
 |---|---|
-| Non-bare-return handler in both titles, missing from both decoders | `14`, `15`, `40`, `41`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `157`, `213` |
+| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `41`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `157`, `213` |
 | Non-bare-return handler in PAL3, missing from its decoder | `101`, `120`–`123` |
-| Non-bare-return handler in PAL3A, missing from its decoder | `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
+| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
 | PAL3A decoding only: match retail no-op and consume the registered operands | `120`–`123` (all point to bare return `0x4b7d29`) |
 
 PAL3A `101`, `103`–`108`, `111`, `127`, `129` and `146` also point to `0x4b7d29` and are already intentional host no-ops; they are not missing gameplay. PAL3 `162` has a host arm but no entry in this retail table, so it is not a missing native opcode. This measures registered-opcode coverage, not full behavioral parity for every existing handler.
+
+**Opcode 14 (Add):** PAL3's `m11.sce` (in M11, M16 and M23) and `m23.sce` (in M23) use it in procedure `500` at byte offset `26`. All four have flags `0x0001`: the `i32` source `1` precedes the `i16` global reference (`-32722` for `m11.sce`, `-32720` for `m23.sce`). The add is reached while the respective puzzle counter is below three; the fourth activation takes the door or teleport-enable branch instead. Isolated execution through the retail PAL3 parser (`0x433f90`) and handler (`0x436380`) verified the ten-byte boundary, wrapping raw 32-bit addition, variable sources and nonpersistent literal destinations. The host now handles the command in PAL3; the shipped regression checks the four instruction boundaries, not live puzzle input or presentation.
+
+PAL3A registers the same two scalar operands and raw add (`0x43ec33`), but none of the 109 byte-match candidates decoded as opcode 14 in the 34 PAL3A `.sce` files surveyed under `/scene` and `/basedata/basedata`. The PAL3 survey decoded all 209 byte-match candidates from its 47 parsed files; the separate HockShop `InvestHS.sce` was not parsed by the scene procedure reader and is outside this count. PAL3A opcode 14 remains unwired pending a verified caller.
 
 ### SwitchRS factory audit
 

@@ -6,6 +6,8 @@ use radiance::comdef::ISceneManager;
 use crate::openpal3::states::persistent_state::PersistentState;
 use crate::scripting::sce::vm::SceProcContext;
 
+use super::ScalarOperand;
+
 #[derive(Debug, Clone, Copy)]
 enum AssignmentValue {
     Literal(i32),
@@ -69,6 +71,58 @@ impl SceCommandLet {
         } else {
             persistent.set_global(self.var, value);
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandAdd {
+    var: i16,
+    source: ScalarOperand,
+}
+
+impl SceCommandAdd {
+    pub(crate) fn new(var: i16, source: ScalarOperand) -> Self {
+        Self { var, source }
+    }
+
+    fn apply(&self, local: Option<&mut SceProcContext>, persistent: &mut PersistentState) {
+        let read_var = |var| {
+            if var < 0 {
+                Some(persistent.get_global(var).unwrap_or(0))
+            } else {
+                local.as_ref().and_then(|local| local.get_local(var))
+            }
+        };
+        let source = match self.source {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) => read_var(var),
+        };
+        let (Some(destination), Some(source)) = (read_var(self.var), source) else {
+            log::warn!("SCE Add could not resolve a scalar operand: {self:?}");
+            return;
+        };
+        let value = destination.wrapping_add(source);
+        if self.var < 0 {
+            persistent.set_global(self.var, value);
+        } else if let Some(local) = local {
+            local.set_local(self.var, value);
+        }
+    }
+}
+
+impl SceCommand for SceCommandAdd {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        self.apply(
+            state.context.try_current_proc_context_mut(),
+            &mut state.global_state.persistent_state_mut(),
+        );
+        true
     }
 }
 
@@ -144,6 +198,28 @@ mod tests {
         assert_eq!(local.get_local(0), Some(-7));
         SceCommandLet::new(-32768, 31100).apply(None, &mut persistent);
         assert_eq!(persistent.get_global(-32768), Some(31100));
+    }
+
+    #[test]
+    fn opcode_14_adds_raw_words_to_local_and_global_destinations() {
+        let mut local = SceProcContext::new_from_id(file(&[i32::MAX, -7], &[1, 1]), 1701);
+        let mut persistent = PersistentState::new("test".into());
+        let increment = SceCommandAdd::new(-32722, ScalarOperand::Literal(1));
+        for expected in 1..=3 {
+            increment.apply(None, &mut persistent);
+            assert_eq!(persistent.get_global(-32722), Some(expected));
+        }
+        SceCommandAdd::new(-32722, ScalarOperand::Variable(1))
+            .apply(Some(&mut local), &mut persistent);
+        assert_eq!(persistent.get_global(-32722), Some(-4));
+        assert_eq!(local.get_local(1), Some(-7));
+
+        SceCommandAdd::new(0, ScalarOperand::Literal(1)).apply(Some(&mut local), &mut persistent);
+        assert_eq!(local.get_local(0), Some(i32::MIN));
+
+        SceCommandAdd::new(-32722, ScalarOperand::Variable(2))
+            .apply(Some(&mut local), &mut persistent);
+        assert_eq!(persistent.get_global(-32722), Some(-4));
     }
 
     #[test]

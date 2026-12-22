@@ -802,24 +802,24 @@ impl SceProcContext {
                 // TestGoto
                 command!(self, SceCommandTestGoto, offset: u32)
             }
-            13 => {
-                let flags = access_local_var as u16;
-                let source = if flags & 2 != 0 {
-                    Some(data_read::i16(self))
+            13 | 14 if cmd == 13 || !pal3a => {
+                let source = if access_local_var & 2 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
                 } else {
-                    None
+                    ScalarOperand::Literal(data_read::i32(self))
                 };
-                let value = if source.is_none() {
-                    data_read::i32(self)
-                } else {
-                    0
-                };
-                if flags & 1 != 0 {
+                if access_local_var & 1 != 0 {
                     let var = data_read::i16(self);
-                    Some(Box::new(match source {
-                        Some(source) => SceCommandLet::from_variable(var, source),
-                        None => SceCommandLet::new(var, value),
-                    }))
+                    if cmd == 14 {
+                        Some(Box::new(SceCommandAdd::new(var, source)))
+                    } else {
+                        Some(Box::new(match source {
+                            ScalarOperand::Variable(source) => {
+                                SceCommandLet::from_variable(var, source)
+                            }
+                            ScalarOperand::Literal(value) => SceCommandLet::new(var, value),
+                        }))
+                    }
                 } else {
                     // A literal destination writes only the native argument temporary.
                     let _ = data_read::i32(self);
@@ -3683,6 +3683,42 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_14_increments_island_puzzle_counters() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        for (path, var) in [
+            ("/scene/m11/m11.sce", -32722),
+            ("/scene/M16/m11.sce", -32722),
+            ("/scene/M23/m11.sce", -32722),
+            ("/scene/M23/m23.sce", -32720),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, path));
+            let mut context = SceProcContext::new_from_id(sce, 500);
+            for next_pc in [8, 18, 26] {
+                assert!(context.decode_next_cmd(false).is_some(), "{path}");
+                assert_eq!(context.program_counter, next_pc, "{path}");
+            }
+            let command = context.decode_next_cmd(false).unwrap();
+            assert_eq!(
+                command.debug(),
+                format!("SceCommandAdd {{ var: {var}, source: Literal(1) }}"),
+                "{path}",
+            );
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, 36, "{path}");
+            assert!(
+                context
+                    .decode_next_cmd(false)
+                    .unwrap()
+                    .debug()
+                    .starts_with("SceCommandGoto")
+            );
+            assert_eq!(context.program_counter, 44, "{path}");
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
