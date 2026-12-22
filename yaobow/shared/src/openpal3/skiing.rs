@@ -1,12 +1,16 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use radiance::{
-    comdef::{IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
+    comdef::{
+        IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IEntity, IEntityExt, IScene,
+        ISceneExt, ISceneManager,
+    },
+    components::mesh::{AnimatedMeshComponent, MorphAnimationState},
     math::Vec3,
-    scene::CoreScene,
+    scene::{CoreEntity, CoreScene},
 };
 
 use super::{
@@ -110,10 +114,96 @@ impl Track {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RiderPose {
+    Glide,
+    Jump,
+    Recover,
+}
+
+impl RiderPose {
+    fn next(self, airborne: bool, clip_finished: bool) -> Self {
+        match self {
+            Self::Jump if !airborne && clip_finished => Self::Recover,
+            Self::Jump => Self::Jump,
+            _ if airborne => Self::Jump,
+            Self::Recover if clip_finished => Self::Glide,
+            _ => self,
+        }
+    }
+}
+
+struct Rider {
+    entity: ComRc<IEntity>,
+    glide: ComRc<IAnimatedMeshComponent>,
+    jump: ComRc<IAnimatedMeshComponent>,
+    recovery: ComRc<IAnimatedMeshComponent>,
+    pose: Cell<RiderPose>,
+}
+
+impl Rider {
+    fn load(assets: &AssetManager) -> Result<Self> {
+        let entity = CoreEntity::create("Skiing rider".into(), true);
+        let load = |clip| {
+            assets
+                .load_role_anim(entity.clone(), "101", clip)
+                .with_context(|| format!("cannot load PAL3 Skiing rider action {clip}"))
+        };
+        // 0x530ac4 starts h02; 0x53170e selects h05 on jump, then
+        // 0x531738–0x531768 advances from h04 back to h02 after landing.
+        let glide = load("h02")?;
+        let jump = load("h05")?;
+        let recovery = load("h04")?;
+        let rider = Self {
+            entity,
+            glide,
+            jump,
+            recovery,
+            pose: Cell::new(RiderPose::Glide),
+        };
+        rider.play(RiderPose::Glide);
+        Ok(rider)
+    }
+
+    fn clip(&self, pose: RiderPose) -> &ComRc<IAnimatedMeshComponent> {
+        match pose {
+            RiderPose::Glide => &self.glide,
+            RiderPose::Jump => &self.jump,
+            RiderPose::Recover => &self.recovery,
+        }
+    }
+
+    fn play(&self, pose: RiderPose) {
+        let clip = self.clip(pose);
+        clip.set_hold_enabled(false);
+        clip.set_loop_playback(pose == RiderPose::Glide);
+        self.entity.add_component(
+            IAnimatedMeshComponent::uuid(),
+            clip.query_interface::<IComponent>().unwrap(),
+        );
+        clip.play(true);
+        self.pose.set(pose);
+    }
+
+    fn update(&self, airborne: bool) {
+        let current = self.pose.get();
+        let finished = self
+            .clip(current)
+            .inner::<AnimatedMeshComponent>()
+            .morph_animation_state()
+            == MorphAnimationState::Finished;
+        let next = current.next(airborne, finished);
+        if next != current {
+            self.play(next);
+        }
+    }
+}
+
 pub(crate) struct SkiingCourse {
     scene: ComRc<IScene>,
     track: Track,
     skier: ComRc<IEntity>,
+    rider: Rider,
     snowball: ComRc<IEntity>,
     obstacles: Vec<ComRc<IEntity>>,
     treasures: Vec<ComRc<IEntity>>,
@@ -129,14 +219,13 @@ impl SkiingCourse {
         let scene = CoreScene::create();
         scene.add_entity(assets.load_minigame_model(TERRAIN)?);
         let skier = assets.load_minigame_model("SubGame/Skee/Weapon/J13.POL")?;
-        let rider = assets
-            .load_role("101", "stand", "Skiing rider".into(), true)
-            .context("cannot load PAL3 Skiing rider")?;
+        let rider = Rider::load(assets)?;
         rider
+            .entity
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(0., 3., 0.));
-        skier.attach(rider);
+        skier.attach(rider.entity.clone());
         scene.add_entity(skier.clone());
         let snowball = assets.load_minigame_model(&format!("{ROOT}/Ball/Ball.POL"))?;
         scene.add_entity(snowball.clone());
@@ -157,6 +246,7 @@ impl SkiingCourse {
             scene,
             track,
             skier,
+            rider,
             snowball,
             obstacles,
             treasures,
@@ -209,6 +299,17 @@ mod tests {
         assert_eq!(left.y, 10.);
         assert!(Track::parse("*MESH_NUMVERTEX 2\n*MESH_VERTEX 0 0 0 0").is_err());
         assert!(Track::parse("*MESH_NUMVERTEX 2\n*MESH_VERTEX 1 1 2 3").is_err());
+    }
+
+    #[test]
+    fn skiing_jump_pose_recovery_waits_for_touchdown_and_clip_completion() {
+        assert_eq!(RiderPose::Glide.next(true, false), RiderPose::Jump);
+        assert_eq!(RiderPose::Jump.next(true, true), RiderPose::Jump);
+        assert_eq!(RiderPose::Jump.next(false, false), RiderPose::Jump);
+        assert_eq!(RiderPose::Jump.next(false, true), RiderPose::Recover);
+        assert_eq!(RiderPose::Recover.next(false, false), RiderPose::Recover);
+        assert_eq!(RiderPose::Recover.next(false, true), RiderPose::Glide);
+        assert_eq!(RiderPose::Recover.next(true, false), RiderPose::Jump);
     }
 
     #[test]
@@ -276,6 +377,43 @@ mod tests {
         course.update(&session);
         let eye = course.scene.camera().transform().position();
         assert!(Vec3::sub(&eye, &old_eye).norm() > 5.);
+
+        use super::super::minigames::SkiingInput;
+        let glide = course.rider.glide.inner::<AnimatedMeshComponent>();
+        let jump = course.rider.jump.inner::<AnimatedMeshComponent>();
+        let recovery = course.rider.recovery.inner::<AnimatedMeshComponent>();
+        let initial_glide = glide.playback_id();
+        assert_eq!(course.rider.pose.get(), RiderPose::Glide);
+        session.tick(
+            0.05,
+            SkiingInput {
+                jump: true,
+                ..Default::default()
+            },
+        );
+        course.update(&session);
+        assert_eq!(course.rider.pose.get(), RiderPose::Jump);
+        let jump_playback = jump.playback_id();
+        let frame_time = 1. / 60.;
+        let clip_time =
+            jump.morph_animation_length().unwrap() + recovery.morph_animation_length().unwrap();
+        assert!(clip_time.is_finite() && clip_time > 0.);
+        let frames = ((clip_time + 2.) / frame_time).ceil() as usize;
+        for _ in 0..frames {
+            session.tick(frame_time, SkiingInput::default());
+            course.update(&session);
+            if course.rider.pose.get() == RiderPose::Glide {
+                break;
+            }
+            course.scene.update(frame_time);
+        }
+        assert!(recovery.playback_id() > 0);
+        assert_eq!(course.rider.pose.get(), RiderPose::Glide);
+        assert_eq!(jump.playback_id(), jump_playback);
+        assert_eq!(glide.playback_id(), initial_glide + 1);
+        course.update(&session);
+        assert_eq!(glide.playback_id(), initial_glide + 1);
+
         course.leave(&scenes);
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));
     }
@@ -283,6 +421,7 @@ mod tests {
 
 impl SkiingCourse {
     pub(crate) fn update(&self, session: &SkiingSession) {
+        self.rider.update(session.jump_height() > 0.);
         self.place(
             &self.skier,
             session.player_distance(),
