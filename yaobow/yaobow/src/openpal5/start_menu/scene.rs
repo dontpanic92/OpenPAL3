@@ -6,6 +6,7 @@ use crosscom::ComRc;
 use fileformats::pal5::mapinfo::DEFAULT_VIS_LEN_SCALE;
 use fileformats::pal5::special_effect::{ModelEffectChild, TitleLensCue, indexed_model_effect};
 use fileformats::role_bin::AssetItem;
+use fileformats::rwbs::{clump::Clump, read_anm, read_dff};
 use mini_fs::MiniFs;
 use radiance::comdef::{
     IArmatureComponent, IArmatureComponentExt, IComponent, IEntity, IEntityExt, IScene,
@@ -20,7 +21,7 @@ use radiance::scene::{
     Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, Pal5UnshadowedLighting, SceneLighting,
 };
 use shared::GameType;
-use shared::loaders::anm::load_anm;
+use shared::loaders::anm::{load_anm, load_anm_action};
 use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
 use shared::openpal5::ground::GroundCollision;
@@ -29,31 +30,32 @@ use shared::openpal5::scene::{DEFAULT_NEAR_CLIP, DEFAULT_VERTICAL_HALF_TAN, Pal5
 use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
 
 const PAL5_TITLE_ORIGIN: [f32; 3] = [100., 200., 300.];
+const PREQUEL_TITLE_ORIGIN: [f32; 3] = [7316., -27., 4275.];
 const PAL5_TITLE_SKY: u32 = 2023;
 const INITIAL_EFFECT_STEP: f32 = 0.1;
 const MODEL_EFFECT_START_EPSILON: f32 = 0.0001;
 
 pub struct TitleScene {
     pub scene: ComRc<IScene>,
-    camera_parent: Mat44,
-    camera: Vec<AnimKeyFrame>,
+    camera: Option<TitleCamera>,
     skybox: Option<ComRc<IEntity>>,
     sky_rotation: i32,
     model_effects: Vec<TimedBackdropModel>,
     lens_cues: [Vec<TitleLensCue>; 2],
     effect_clock: Option<(bool, f32)>,
     elapsed: f32,
-    prequel: Option<PrequelBackdrop>,
+    prequel: Option<Pal5Scene>,
 }
 
-struct PrequelBackdrop {
-    map: Pal5Scene,
-    camera_tracks: Vec<Vec<AnimKeyFrame>>,
+struct TitleCamera {
+    origin: [f32; 3],
+    duration: f32,
+    frames: Vec<CameraFrame>,
 }
 
-struct CameraDff {
-    parent: Mat44,
-    local_position: Vec3,
+enum CameraFrame {
+    Static(Mat44),
+    Animated(Vec<AnimKeyFrame>),
 }
 
 #[derive(Clone, Copy)]
@@ -196,7 +198,7 @@ fn restart_model_animation(entity: &ComRc<IEntity>) {
 
 impl TitleScene {
     pub(super) fn harbor_ground(&self) -> Option<Rc<GroundCollision>> {
-        self.prequel.as_ref()?.map.ground_collision.clone()
+        self.prequel.as_ref()?.ground_collision.clone()
     }
 
     pub fn load(
@@ -341,83 +343,25 @@ impl TitleScene {
             });
         scene.set_lighting(lighting);
 
-        let camera_dff = role_camera(&loader, main.camera_role)
-            .map_err(|error| log::warn!("PAL5 title scene: camera DFF unavailable: {error:#}"))
+        let camera = TitleCamera::load(&loader, GameType::PAL5, main.camera_role, main.camera_clip)
+            .map_err(|error| log::warn!("PAL5 title scene: camera rig unavailable: {error:#}"))
             .ok();
-        let mut camera_parent = camera_dff
-            .as_ref()
-            .map(|camera| camera.parent.clone())
-            .unwrap_or_else(Mat44::new_identity);
-        for (row, origin) in PAL5_TITLE_ORIGIN.into_iter().enumerate() {
-            camera_parent[row][3] += origin;
-        }
-        let camera = role_animation(&loader, main.camera_role, main.camera_clip)
-            .map_err(|error| {
-                log::warn!("PAL5 title scene: camera animation unavailable: {error}");
-            })
-            .ok()
-            // The native RwCamera is attached to the clump root, not Camera01's child.
-            .and_then(|tracks| tracks.into_iter().next())
-            .unwrap_or_default();
         {
-            let mut camera = scene.camera_mut();
-            camera.set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN);
-            camera.set_clip_planes(DEFAULT_NEAR_CLIP, DEFAULT_VIS_LEN_SCALE as f32);
-            let first = camera_parent.clone();
-            camera.transform_mut().set_matrix(Self::camera_matrix(
-                first,
-                Vec3::new_zeros(),
-                Quaternion::new(0.0, 0.0, 0.0, 1.0),
-            ));
-        }
-        log::info!(
-            "PAL5 title scene loaded (camera keyframes: {})",
-            camera.len()
-        );
-        if let (Some(first), Some(last)) = (camera.first(), camera.last()) {
-            let matrix = Self::camera_matrix(camera_parent.clone(), first.position, first.rotation);
-            log::info!(
-                "PAL5 title camera: first {:?} rot {:?} forward [{:.4}, {:.4}, {:.4}] @ {}, last {:?} @ {}",
-                first.position,
-                first.rotation,
-                -matrix[0][2],
-                -matrix[1][2],
-                -matrix[2][2],
-                first.timestamp,
-                last.position,
-                last.timestamp,
-            );
-            let settled = sample_track(&camera, 10.012);
-            let settled_rotation =
-                Quaternion::slerp(&settled.0.rotation, &settled.1.rotation, settled.2);
-            let settled_world =
-                Self::camera_matrix(camera_parent.clone(), settled.0.position, settled_rotation);
-            log::info!(
-                "PAL5 title camera settled eye [{:.3}, {:.3}, {:.3}] at10s forward [{:.4}, {:.4}, {:.4}]",
-                settled_world[0][3],
-                settled_world[1][3],
-                settled_world[2][3],
-                -settled_world[0][2],
-                -settled_world[1][2],
-                -settled_world[2][2],
-            );
-        }
-
-        if let Some(first) = camera.first() {
-            let world = Self::camera_matrix(camera_parent.clone(), first.position, first.rotation);
-            log::info!(
-                "PAL5 title camera parent [{:.3}, {:.3}, {:.3}], initial world [{:.3}, {:.3}, {:.3}]",
-                camera_parent[0][3],
-                camera_parent[1][3],
-                camera_parent[2][3],
-                world[0][3],
-                world[1][3],
-                world[2][3],
+            let mut view = scene.camera_mut();
+            view.set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN);
+            view.set_clip_planes(DEFAULT_NEAR_CLIP, DEFAULT_VIS_LEN_SCALE as f32);
+            let mut fallback = Mat44::new_identity();
+            for (row, value) in PAL5_TITLE_ORIGIN.into_iter().enumerate() {
+                fallback[row][3] = value;
+            }
+            view.transform_mut().set_matrix(
+                camera
+                    .as_ref()
+                    .map_or_else(|| renderware_camera_basis(fallback), |rig| rig.matrix(0.0)),
             );
         }
         Ok(Self {
             scene,
-            camera_parent,
             camera,
             skybox,
             sky_rotation,
@@ -440,13 +384,11 @@ impl TitleScene {
         let table = vfs.read_to_end("/Config/SETable.tb")?;
         let opening = title_composite(&table, TITLE_OPENING)?;
         let camera_effect = title_composite(&table, TITLE_MAIN)?;
-        let (camera_parent, camera_tracks) = prequel_camera_rig(
-            role_camera(&loader, camera_effect.camera_role)?,
-            role_animation(
-                &loader,
-                camera_effect.camera_role,
-                camera_effect.camera_clip,
-            )?,
+        let camera = TitleCamera::load(
+            &loader,
+            GameType::PAL5Q,
+            camera_effect.camera_role,
+            camera_effect.camera_clip,
         )?;
         let map = Pal5Scene::load_with_ground_and_prop_setup(&loader, map_name, |role, prop| {
             if loader.animation_path(role.id as i32, 0).is_some()
@@ -471,15 +413,14 @@ impl TitleScene {
             .unwrap_or(2);
         let mut title = Self {
             scene,
-            camera_parent,
-            camera: Vec::new(),
+            camera: Some(camera),
             skybox,
             sky_rotation,
             model_effects: Vec::new(),
             lens_cues: [opening.lens_cues, camera_effect.lens_cues],
             effect_clock: None,
             elapsed: 0.0,
-            prequel: Some(PrequelBackdrop { map, camera_tracks }),
+            prequel: Some(map),
         };
         title.update(0.0);
         let camera = title.scene.camera();
@@ -496,29 +437,21 @@ impl TitleScene {
 
     pub fn update(&mut self, delta_sec: f32) {
         self.elapsed += delta_sec;
-        if let Some(prequel) = &mut self.prequel {
-            let transform =
-                prequel_camera_matrix(&self.camera_parent, &prequel.camera_tracks, self.elapsed);
-            let eye = Vec3::new(transform[0][3], transform[1][3], transform[2][3]);
-            prequel.map.update_grass(delta_sec, eye);
-            self.scene
-                .camera_mut()
-                .transform_mut()
-                .set_matrix(transform);
-            return;
+        if self.prequel.is_none() {
+            self.advance_sky(delta_sec);
         }
-        self.advance_sky(delta_sec);
-        let Some(last) = self.camera.last() else {
+        let Some(camera) = &self.camera else {
             return;
         };
-        let duration = last.timestamp.max(0.001);
-        let (position, rotation) = sample_camera(&self.camera, self.elapsed % duration);
-        let mut camera = self.scene.camera_mut();
-        camera.transform_mut().set_matrix(Self::camera_matrix(
-            self.camera_parent.clone(),
-            position,
-            rotation,
-        ));
+        let transform = camera.matrix(self.elapsed);
+        if let Some(prequel) = &mut self.prequel {
+            let eye = Vec3::new(transform[0][3], transform[1][3], transform[2][3]);
+            prequel.update_grass(delta_sec, eye);
+        }
+        self.scene
+            .camera_mut()
+            .transform_mut()
+            .set_matrix(transform);
     }
 
     pub(super) fn update_effects(&mut self, main: bool, delta_sec: f32) {
@@ -537,7 +470,7 @@ impl TitleScene {
 
     pub fn update_camera_effects(&mut self, delta_sec: f32, engine: &mut dyn RenderingEngine) {
         if let Some(prequel) = &mut self.prequel {
-            prequel.map.update_camera_effects(delta_sec, engine);
+            prequel.update_camera_effects(delta_sec, engine);
         }
     }
 
@@ -555,22 +488,147 @@ impl TitleScene {
         // The retail water manager ticks even while the harbor is hidden.
         scene.set_water_time(scene.water_time().map_or(0.0, |time| time + delta_sec));
     }
-
-    fn camera_matrix(parent: Mat44, position: Vec3, rotation: Quaternion) -> Mat44 {
-        let mut local = rotation.to_rotate_matrix();
-        local[0][3] = position.x;
-        local[1][3] = position.y;
-        local[2][3] = position.z;
-        renderware_camera_basis(Mat44::multiplied(&parent, &local))
-    }
 }
 
-fn role_camera(loader: &AssetLoader, role: u32) -> anyhow::Result<CameraDff> {
-    let (_, path) = loader.role_model_asset(role)?;
-    let raw = loader
-        .vfs()
-        .read_to_end(format!("/Model/{}", path.replace('\\', "/")))?;
-    parse_camera_dff(&raw)
+impl TitleCamera {
+    fn load(loader: &AssetLoader, game: GameType, role: u32, clip: i32) -> anyhow::Result<Self> {
+        let (_, path) = loader.role_model_asset(role)?;
+        let raw = loader
+            .vfs()
+            .read_to_end(format!("/Model/{}", path.replace('\\', "/")))?;
+        let clumps = read_dff(&raw)?;
+        let (clump, frame) = Self::find_atomic_frame(&clumps)?;
+        let rig = (|| {
+            let path = loader
+                .animation_path(role as i32, clip)
+                .with_context(|| format!("camera role {role} has no clip {clip}"))?;
+            let raw_animation = loader.vfs().read_to_end(format!("/Model/{path}"))?;
+            let actions = read_anm(&raw_animation)?;
+            let action = actions.first().context("title camera ANM has no action")?;
+            anyhow::ensure!(
+                action
+                    .keyframes
+                    .first()
+                    .is_some_and(|frame| frame.ts == 0.0),
+                "title camera action has no initial keyframe"
+            );
+            Self::bind(clump, frame, game, action.duration, load_anm_action(action))
+        })();
+        match rig {
+            Err(error) if game == GameType::PAL5 => {
+                log::warn!("PAL5 title camera role {role} clip {clip}: {error:#}; using rest pose");
+                let root = clump
+                    .frames
+                    .first()
+                    .context("title DFF has no clump root")?;
+                Ok(Self {
+                    origin: PAL5_TITLE_ORIGIN,
+                    duration: 1.0,
+                    frames: vec![CameraFrame::Static(frame_transform(root))],
+                })
+            }
+            other => other,
+        }
+    }
+
+    fn find_atomic_frame(clumps: &[Clump]) -> anyhow::Result<(&Clump, usize)> {
+        // Streaming and role cloning both prepend atomics, restoring file order.
+        clumps
+            .iter()
+            .find_map(|clump| Some((clump, clump.atomics.first()?.frame as usize)))
+            .context("title camera DFF has no atomic")
+    }
+
+    fn bind(
+        clump: &Clump,
+        camera_frame: usize,
+        game: GameType,
+        duration: f32,
+        mut tracks: Vec<Vec<AnimKeyFrame>>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            duration.is_finite() && duration > 0.0,
+            "invalid title camera duration {duration}"
+        );
+        let mut path = Vec::new();
+        let mut index = camera_frame;
+        loop {
+            anyhow::ensure!(path.len() < clump.frames.len(), "cyclic title camera rig");
+            let frame = clump
+                .frames
+                .get(index)
+                .context("invalid title camera frame")?;
+            path.push(frame);
+            if frame.parent < 0 {
+                break;
+            }
+            index = frame.parent as usize;
+        }
+        path.reverse();
+        let hierarchy = path
+            .iter()
+            .find_map(|frame| {
+                let plugin = frame.hanim_plugin()?;
+                (!plugin.bones.is_empty()).then_some(plugin)
+            })
+            .context("title camera path has no HAnim hierarchy")?;
+        anyhow::ensure!(
+            tracks.len() == hierarchy.bones.len() && tracks.iter().all(|track| !track.is_empty()),
+            "title camera animation does not match its HAnim hierarchy"
+        );
+        let origin = if game == GameType::PAL5Q {
+            PREQUEL_TITLE_ORIGIN
+        } else {
+            PAL5_TITLE_ORIGIN
+        };
+        let frames = path
+            .into_iter()
+            .map(|frame| {
+                if let Some(slot) = frame.hanim_plugin().and_then(|node| {
+                    hierarchy
+                        .bones
+                        .iter()
+                        .position(|bone| bone.id == node.header.id)
+                }) {
+                    let track = std::mem::take(&mut tracks[slot]);
+                    anyhow::ensure!(!track.is_empty(), "duplicate HAnim ID in title camera path");
+                    Ok(CameraFrame::Animated(track))
+                } else {
+                    Ok(CameraFrame::Static(frame_transform(frame)))
+                }
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Self {
+            origin,
+            duration,
+            frames,
+        })
+    }
+
+    fn matrix(&self, elapsed: f32) -> Mat44 {
+        let time = elapsed % self.duration;
+        let mut world = self
+            .frames
+            .iter()
+            .fold(Mat44::new_identity(), |parent, frame| {
+                let local = match frame {
+                    CameraFrame::Static(local) => local.clone(),
+                    CameraFrame::Animated(track) => {
+                        let (position, rotation) = sample_camera(track, time);
+                        let mut local = rotation.to_rotate_matrix();
+                        local[0][3] = position.x;
+                        local[1][3] = position.y;
+                        local[2][3] = position.z;
+                        local
+                    }
+                };
+                Mat44::multiplied(&parent, &local)
+            });
+        for (row, value) in self.origin.into_iter().enumerate() {
+            world[row][3] += value;
+        }
+        renderware_camera_basis(world)
+    }
 }
 
 fn role_animation(
@@ -582,36 +640,6 @@ fn role_animation(
         .animation_path(role as i32, clip)
         .with_context(|| format!("role {role} has no clip {clip}"))?;
     load_anm(loader.vfs(), format!("/Model/{clip}"))
-}
-
-fn prequel_camera_rig(
-    camera: CameraDff,
-    tracks: Vec<Vec<AnimKeyFrame>>,
-) -> anyhow::Result<(Mat44, Vec<Vec<AnimKeyFrame>>)> {
-    // The effect copies the pose of the camera under the three animated HAnim frames.
-    anyhow::ensure!(
-        tracks.len() == 3 && tracks.iter().all(|track| !track.is_empty()),
-        "unexpected Prequel title camera rig"
-    );
-    let mut parent = camera.parent;
-    parent[0][3] += 7316.0;
-    parent[1][3] -= 27.0;
-    parent[2][3] += 4275.0;
-    Ok((parent, tracks))
-}
-
-fn prequel_camera_matrix(parent: &Mat44, tracks: &[Vec<AnimKeyFrame>], elapsed: f32) -> Mat44 {
-    let duration = tracks[1].last().unwrap().timestamp.max(0.001);
-    let time = elapsed % duration;
-    let world = tracks.iter().fold(parent.clone(), |parent, track| {
-        let (position, rotation) = sample_camera(track, time);
-        let mut local = rotation.to_rotate_matrix();
-        local[0][3] = position.x;
-        local[1][3] = position.y;
-        local[2][3] = position.z;
-        Mat44::multiplied(&parent, &local)
-    });
-    renderware_camera_basis(world)
 }
 
 fn renderware_camera_basis(mut world: Mat44) -> Mat44 {
@@ -652,26 +680,6 @@ fn lens_multiplier(cues: &[TitleLensCue], age: f32) -> f32 {
     cues.iter()
         .rfind(|cue| cue.time <= age)
         .map_or(1.0, |cue| cue.multiplier)
-}
-
-fn parse_camera_dff(raw: &[u8]) -> anyhow::Result<CameraDff> {
-    let clumps = fileformats::rwbs::read_dff(raw)?;
-    let (clump, frame) = clumps
-        .iter()
-        .find_map(|clump| Some((clump, *clump.camera_frames.first()?)))
-        .ok_or_else(|| anyhow::anyhow!("camera DFF has no camera"))?;
-    let root = clump
-        .frames
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("camera DFF has no rig root"))?;
-    let frame = clump
-        .frames
-        .get(frame as usize)
-        .ok_or_else(|| anyhow::anyhow!("camera DFF has an invalid camera frame index"))?;
-    Ok(CameraDff {
-        parent: frame_transform(root),
-        local_position: Vec3::new(frame.pos.x, frame.pos.y, frame.pos.z),
-    })
 }
 
 fn load_backdrop_child(
@@ -898,11 +906,16 @@ mod tests {
 
     #[test]
     fn camera_matrix_converts_renderware_axes_without_moving_eye() {
-        let matrix = TitleScene::camera_matrix(
-            Mat44::new_identity(),
-            Vec3::new(1.0, 2.0, 3.0),
-            Quaternion::new(0.0, 0.0, 0.0, 1.0),
-        );
+        let camera = TitleCamera {
+            origin: [0.0; 3],
+            duration: 1.0,
+            frames: vec![CameraFrame::Animated(camera_track(
+                [1.0, 2.0, 3.0],
+                2.0,
+                1.0,
+            ))],
+        };
+        let matrix = camera.matrix(0.0);
         assert_eq!(matrix[0][0], -1.0);
         assert_eq!(matrix[1][1], 1.0);
         assert_eq!(matrix[2][2], -1.0);
@@ -969,8 +982,19 @@ mod tests {
         assert!((delta.to_degrees() - 0.2).abs() < 1e-6);
     }
 
-    #[test]
-    fn parses_camera_dff_root_frame() {
+    fn camera_track(position: [f32; 3], end_y: f32, end: f32) -> Vec<AnimKeyFrame> {
+        let [x, y, z] = position;
+        [(0.0, y), (end, end_y)]
+            .into_iter()
+            .map(|(timestamp, y)| AnimKeyFrame {
+                timestamp,
+                position: Vec3::new(x, y, z),
+                rotation: Quaternion::new(0.0, 0.0, 0.0, 1.0),
+            })
+            .collect()
+    }
+
+    fn camera_dff(atomic_parent: i32, atomic_frames: &[u32]) -> Vec<u8> {
         use fileformats::rwbs::ChunkType;
 
         fn chunk(ty: ChunkType, payload: &[u8]) -> Vec<u8> {
@@ -982,15 +1006,15 @@ mod tests {
         }
 
         let mut struct_payload = Vec::new();
-        struct_payload.extend_from_slice(&3u32.to_le_bytes());
-        for value in [
-            1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1102.0, 1335.0, 685.0,
+        struct_payload.extend_from_slice(&6u32.to_le_bytes());
+        for (parent, position) in [
+            (-1i32, [10.0, 0.0, 0.0]),
+            (atomic_parent, [0.0, 50.0, 0.0]),
+            (1, [0.0, 0.0, 0.0]),
+            (0, [100.0, 0.0, 0.0]),
+            (3, [0.0, 0.0, 7.0]),
+            (3, [0.0, 0.0, 0.0]),
         ] {
-            struct_payload.extend_from_slice(&(value as f32).to_le_bytes());
-        }
-        struct_payload.extend_from_slice(&u32::MAX.to_le_bytes());
-        struct_payload.extend_from_slice(&0u32.to_le_bytes());
-        for (parent, position) in [(0i32, [0.0, 0.0, 0.0]), (1, [0.696, 8.115, -0.260])] {
             for value in [
                 1.0,
                 0.0,
@@ -1012,28 +1036,84 @@ mod tests {
         }
 
         let mut frames = chunk(ChunkType::STRUCT, &struct_payload);
-        for _ in 0..3 {
-            frames.extend(chunk(ChunkType::EXTENSION, &[]));
+        for words in [
+            &[][..],
+            &[256u32, 12, 0],
+            &[256, 40, 0],
+            &[256, 90, 4, 0, 36, 90, 0, 0, 40, 1, 3, 51, 2, 3, 12, 3, 1],
+            &[],
+            &[256, 51, 0],
+        ] {
+            let payload = if words.is_empty() {
+                Vec::new()
+            } else {
+                let words: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                chunk(ChunkType(0x11e), &words)
+            };
+            frames.extend(chunk(ChunkType::EXTENSION, &payload));
         }
-        let mut clump = chunk(ChunkType::STRUCT, &[0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        let counts: Vec<_> = [atomic_frames.len() as u32, 0, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let mut clump = chunk(ChunkType::STRUCT, &counts);
         clump.extend(chunk(ChunkType::FRAME_LIST, &frames));
         clump.extend(chunk(
             ChunkType::GEOMETRY_LIST,
             &chunk(ChunkType::STRUCT, &0u32.to_le_bytes()),
         ));
+        for &frame in atomic_frames {
+            let mut fields = [0; 16];
+            fields[..4].copy_from_slice(&frame.to_le_bytes());
+            let mut atomic = chunk(ChunkType::STRUCT, &fields);
+            atomic.extend(chunk(ChunkType::EXTENSION, &[]));
+            clump.extend(chunk(ChunkType::ATOMIC, &atomic));
+        }
         clump.extend(chunk(ChunkType::STRUCT, &2u32.to_le_bytes()));
         clump.extend(chunk(ChunkType::CAMERA, &[]));
         clump.extend(chunk(ChunkType::EXTENSION, &[]));
-        let raw = chunk(ChunkType::CLUMP, &clump);
+        chunk(ChunkType::CLUMP, &clump)
+    }
 
-        let camera = parse_camera_dff(&raw).unwrap();
-        let matrix = camera.parent;
-        assert_eq!(
-            [matrix[0][3], matrix[1][3], matrix[2][3]],
-            [1102.0, 1335.0, 685.0]
-        );
-        assert_eq!(matrix[2][2], 1.0);
-        let pos = camera.local_position;
-        assert_eq!([pos.x, pos.y, pos.z], [0.696, 8.115, -0.260]);
+    fn camera_tracks() -> Vec<Vec<AnimKeyFrame>> {
+        vec![
+            camera_track([2.0, 0.0, 0.0], 0.0, 2.0),
+            camera_track([90.0, 0.0, 0.0], 0.0, 1.0),
+            camera_track([50.0, 0.0, 0.0], 0.0, 2.0),
+            camera_track([0.0, 0.0, 0.0], 6.0, 3.0),
+        ]
+    }
+
+    fn bind_test_camera(game: GameType, atomic_parent: i32) -> anyhow::Result<TitleCamera> {
+        let clumps = read_dff(&camera_dff(atomic_parent, &[1, 5]))?;
+        let (clump, frame) = TitleCamera::find_atomic_frame(&clumps)?;
+        TitleCamera::bind(clump, frame, game, 5.0, camera_tracks())
+    }
+
+    #[test]
+    fn camera_follows_first_atomic_not_camera_leaf_and_loops_at_action_duration() {
+        for game in [GameType::PAL5, GameType::PAL5Q] {
+            let rig = bind_test_camera(game, 4).unwrap();
+            let eye = |time| {
+                let matrix = rig.matrix(time);
+                std::array::from_fn::<_, 3, _>(|axis| matrix[axis][3] - rig.origin[axis])
+            };
+            assert_eq!(eye(2.0), [12.0, 4.0, 7.0]);
+            assert_eq!(eye(4.0), [12.0, 6.0, 7.0]);
+            assert_eq!(eye(6.0), [12.0, 2.0, 7.0]);
+        }
+    }
+
+    #[test]
+    fn camera_rejects_a_clump_with_only_a_dff_camera() {
+        let clumps = read_dff(&camera_dff(4, &[])).unwrap();
+        let error = TitleCamera::find_atomic_frame(&clumps).err().unwrap();
+        assert_eq!(error.to_string(), "title camera DFF has no atomic");
+    }
+
+    #[test]
+    fn camera_rejects_a_cyclic_frame_path() {
+        let error = bind_test_camera(GameType::PAL5Q, 1).err().unwrap();
+        assert_eq!(error.to_string(), "cyclic title camera rig");
     }
 }
