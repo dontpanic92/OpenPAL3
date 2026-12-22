@@ -5,8 +5,9 @@ use crosscom::ComRc;
 use fileformats::rwbs::{
     Matrix44f, TexCoord, Triangle, Vec3f,
     clump::Clump,
-    extension::{Extension, UserData},
+    extension::{Extension, SkinPlugin, UserData},
     frame::Frame,
+    geometry::Geometry,
     material::Material,
     read_dff,
 };
@@ -116,9 +117,6 @@ pub struct FoliageCards<'a> {
 pub enum DffGlossLighting {
     #[default]
     Default,
-    /// PAL5 title's unshadowed gloss and normal lighting.
-    /// Shared PAL5/PAL5Q skin lighting and MatFX.
-    Pal5Skin,
     /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
     StaticVertex,
 }
@@ -430,6 +428,7 @@ fn deferred_atomic_ordinals(chunk: &Clump) -> Option<Vec<u32>> {
 pub(crate) struct SkinnedMeshInfo {
     armature: ComRc<IArmatureComponent>,
     keep_atomic: bool,
+    pal5_lighting: bool,
     v_weights: Vec<[f32; 4]>,
     v_bone_indices: Vec<[u8; 4]>,
     /// Inverse bind matrices are geometry-local: PAL5 models such as JYF
@@ -580,11 +579,7 @@ fn load_clump(
     // install a `frame_driven` armature that only owns the shared
     // timeline (loop reset / hold). Skinned actors keep the original
     // detached-skeleton path.
-    let has_skinned_geometry = chunk.geometries.iter().any(|g| {
-        g.extensions
-            .iter()
-            .any(|e| matches!(e, fileformats::rwbs::extension::Extension::SkinPlugin(_)))
-    });
+    let has_skinned_geometry = chunk.geometries.iter().any(|g| geometry_skin(g).is_some());
 
     let armature: Option<ComRc<IArmatureComponent>> = match (&hanim_bone, has_skinned_geometry) {
         (Some(hanim_bone), true) => {
@@ -651,6 +646,14 @@ fn load_clump(
         }
         (None, _) => None,
     };
+    let pal5_skin_lighting = config.pal5_material_rules
+        && has_skinned_geometry
+        && pal5_clump_uses_skin_lighting(
+            chunk,
+            hanim_bone
+                .as_ref()
+                .is_some_and(|skeleton| !skeleton.bones.is_empty()),
+        );
 
     // `ArmatureComponent` evaluates `root_bone.update_world_transform(&Transform::new())`,
     // so skinned vertex output (`bone.world_transform * bond_pose * v`) is
@@ -796,10 +799,7 @@ fn load_clump(
             );
         }
 
-        let is_skinned = geometry
-            .extensions
-            .iter()
-            .any(|e| matches!(e, Extension::SkinPlugin(_)));
+        let is_skinned = geometry_skin(geometry).is_some();
         if !is_skinned
             && !atomic.contains_right_to_render()
             && geometry.texcoord_sets.is_empty()
@@ -892,6 +892,7 @@ fn load_clump(
             ordinal,
             hanim_bone.as_ref(),
             armature.clone(),
+            pal5_skin_lighting,
             vfs,
             &path,
             config.texture_resolver,
@@ -1257,6 +1258,29 @@ fn eft_bin_mesh_triangles(
     Ok(Some(triangles))
 }
 
+fn geometry_skin(geometry: &Geometry) -> Option<&SkinPlugin> {
+    geometry
+        .extensions
+        .iter()
+        .find_map(|extension| match extension {
+            Extension::SkinPlugin(skin) => Some(skin),
+            _ => None,
+        })
+}
+
+fn pal5_clump_uses_skin_lighting(chunk: &Clump, has_bound_hierarchy: bool) -> bool {
+    // Both games bind the clump hierarchy to every atomic, even rigid
+    // ones. The first atomic must be bound; any bound atomic can veto.
+    has_bound_hierarchy
+        && !chunk.atomics.is_empty()
+        && !chunk.atomics.iter().any(|atomic| {
+            chunk.geometries[atomic.geometry as usize]
+                .materials
+                .iter()
+                .any(|material| dff_prt_flags(material).contains(['C', 'c']))
+        })
+}
+
 fn create_geometry(
     entity: ComRc<IEntity>,
     component_factory: &Rc<dyn ComponentFactory>,
@@ -1266,6 +1290,7 @@ fn create_geometry(
     atomic_ordinal: Option<u32>,
     hanim_bone: Option<&HAnimBone>,
     armature: Option<ComRc<IArmatureComponent>>,
+    pal5_skin_lighting: bool,
     vfs: &MiniFs,
     path: &Path,
     texture_resolver: &dyn TextureResolver,
@@ -1315,16 +1340,13 @@ fn create_geometry(
     };
     let materials = &geometry.materials;
 
-    let mut skin_plugin = None;
-    for p in &geometry.extensions {
-        if let Extension::SkinPlugin(plugin) = p {
-            skin_plugin = Some(plugin);
-            break;
-        }
+    let skin_plugin = geometry_skin(geometry);
+    let binding = hanim_bone.zip(armature);
+    if skin_plugin.is_some() && binding.is_none() {
+        log::warn!("DFF skin has no HAnim hierarchy; keeping the regular draw for {path:?}");
     }
 
-    let skin_info = skin_plugin.and_then(|skin| {
-        let hanim_bone = hanim_bone.unwrap();
+    let skin_info = skin_plugin.zip(binding).map(|(skin, (hanim_bone, armature))| {
         let mut bond_poses = vec![Mat44::new_identity(); hanim_bone.bones.len()];
 
         // Bind-pose assignment.
@@ -1419,20 +1441,21 @@ fn create_geometry(
             remapped_weights.push(new_w);
         }
 
-        Some(SkinnedMeshInfo {
-            armature: armature.unwrap(),
+        SkinnedMeshInfo {
+            armature,
             keep_atomic: use_eft_bin_mesh,
+            pal5_lighting: pal5_skin_lighting,
             v_weights: remapped_weights,
             v_bone_indices: remapped_indices,
             bond_poses,
-        })
+        }
     });
 
     let light = geometry
         .flags
         .contains(fileformats::rwbs::FormatFlag::LIGHT);
     let static_gloss = gloss_lighting == DffGlossLighting::StaticVertex;
-    let regular_prelight = pal5_material_rules && skin_plugin.is_none();
+    let regular_prelight = pal5_material_rules && skin_info.is_none();
     let prelit_gloss = static_gloss
         && cfg!(not(vita))
         && regular_prelight
@@ -1637,15 +1660,14 @@ pub(crate) fn create_geometry_internal(
     let prelit = prelit.filter(|(colors, _)| colors.len() == vertices.len());
     let lit_prelight =
         prelit.is_some_and(|(_, flags)| flags.contains(fileformats::rwbs::FormatFlag::LIGHT));
-    let pal5_skin = gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some();
+    let pal5_skin = skin_info.as_ref().is_some_and(|skin| skin.pal5_lighting);
     let prelit_gloss =
         gloss_lighting == DffGlossLighting::StaticVertex && prelit.is_some() && !lit_prelight;
     let has_normals = (prelit.is_none() || lit_prelight || pal5_skin || prelit_gloss)
-        && dynamic_lighting
+        && (dynamic_lighting || pal5_skin)
         && normals.map_or(false, |n| n.len() == vertices.len());
     // Both retail skin dispatchers select the atomic's bump path from material zero.
-    let pal5_skin_bump =
-        normal_maps && pal5_skin && materials.first().is_some_and(|m| m.matfx_type == Some(1));
+    let pal5_skin_bump = pal5_skin && materials.first().is_some_and(|m| m.matfx_type == Some(1));
     let pal5_rigid_bump = cfg!(not(vita))
         && normal_maps
         && pal5_material_rules
@@ -3449,6 +3471,72 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
+    fn pal5_skin_selector_uses_the_bound_hierarchy_and_honors_the_clump_veto() {
+        use fileformats::rwbs::{ChunkHeader, ChunkType, FormatFlag, atomic::Atomic};
+
+        let header = |ty, length| ChunkHeader {
+            ty,
+            length,
+            build_number: 0,
+            version: 0,
+        };
+        let geometry = |skinned, tag: &str| Geometry {
+            flags: FormatFlag(0),
+            vertices_count: 0,
+            prelit: None,
+            texcoord_sets: vec![],
+            triangles: vec![],
+            materials: vec![
+                Material::default(),
+                Material {
+                    prt: Some(tag.into()),
+                    ..Default::default()
+                },
+            ],
+            morph_targets: vec![],
+            extensions: if skinned {
+                vec![Extension::SkinPlugin(
+                    SkinPlugin::read(&mut &[0; 4][..], header(ChunkType::PLUGIN_SKIN, 4), 0)
+                        .unwrap(),
+                )]
+            } else {
+                vec![]
+            },
+        };
+        let atomic = |geometry| Atomic {
+            frame: 0,
+            geometry,
+            unknown: 0,
+            unknown2: 0,
+            extensions: vec![],
+        };
+        let mut clump = Clump {
+            header: header(ChunkType::CLUMP, 0),
+            light_count: 0,
+            camera_count: 0,
+            camera_frames: vec![],
+            frames: vec![],
+            geometries: vec![
+                geometry(true, "[G($]gull"),
+                geometry(false, "rigid"),
+                geometry(true, "[C]skin"),
+                geometry(false, "[c]rigid"),
+            ],
+            atomics: vec![atomic(0), atomic(1)],
+            extensions: vec![],
+        };
+        assert!(pal5_clump_uses_skin_lighting(&clump, true));
+        assert!(!pal5_clump_uses_skin_lighting(&clump, false));
+        clump.atomics.swap(0, 1);
+        assert!(pal5_clump_uses_skin_lighting(&clump, true));
+        clump.atomics.swap(0, 1);
+        for veto in [2, 3] {
+            clump.atomics[1].geometry = veto;
+            assert!(!pal5_clump_uses_skin_lighting(&clump, true));
+        }
+    }
+
+    #[test]
     fn pal5_dff_lighting_keeps_prelit_fades_and_only_upgrades_plain_lit_props() {
         use fileformats::rwbs::{FormatFlag, geometry::GeometryMorphTarget};
         use radiance::rendering::{DepthMode, ShaderProgram, VertexComponents};
@@ -3456,7 +3544,7 @@ mod lightmap_cache_key_tests {
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
-        use DffGlossLighting::{Default as DefaultGloss, Pal5Skin, StaticVertex};
+        use DffGlossLighting::{Default as DefaultGloss, StaticVertex};
         for (normal_maps, lit, profile, alpha, pal5_rules, expected_program) in [
             (
                 true,
@@ -3545,22 +3633,6 @@ mod lightmap_cache_key_tests {
                 255,
                 false,
                 ShaderProgram::Pal5NormalLit,
-            ),
-            (
-                true,
-                true,
-                Pal5Skin,
-                255,
-                false,
-                ShaderProgram::Pal5NormalLit,
-            ),
-            (
-                false,
-                true,
-                Pal5Skin,
-                255,
-                false,
-                ShaderProgram::TexturedDynamicLit,
             ),
             (
                 false,
@@ -3658,6 +3730,7 @@ mod lightmap_cache_key_tests {
                 None,
                 None,
                 None,
+                false,
                 &vfs,
                 Path::new("/Model/load/jiemianyun.dff"),
                 &resolver,
@@ -3962,6 +4035,7 @@ mod lightmap_cache_key_tests {
                     vec![],
                 )),
                 keep_atomic,
+                pal5_lighting: false,
                 v_weights: vec![],
                 v_bone_indices: vec![],
                 bond_poses: vec![],

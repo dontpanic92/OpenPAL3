@@ -975,7 +975,7 @@ mod tests {
                         assert_eq!(material.key().blend, BlendMode::AlphaBlend);
                         assert_eq!(material.key().depth, DepthMode::TestWriteLessEqual);
                         assert_eq!(material.params().alpha_ref, 199.5 / 255.0);
-                        assert_eq!(material.key().program, ShaderProgram::Pal4Effect);
+                        assert_eq!(material.key().program, ShaderProgram::Pal5SkinLit);
                         assert_eq!(material.params().pal5_skin_alpha_split, None);
                         draws += 1;
                     }

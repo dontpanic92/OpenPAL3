@@ -767,11 +767,6 @@ impl AssetLoader {
                     || usage == ModelUsage::StaticProp && uva.is_none()
                 {
                     DffGlossLighting::StaticVertex
-                } else if !fog_exempt
-                    && (usage == ModelUsage::StoryActor
-                        || self.retail_pal5_scene && usage != ModelUsage::StaticProp)
-                {
-                    DffGlossLighting::Pal5Skin
                 } else {
                     DffGlossLighting::Default
                 },
@@ -1492,7 +1487,7 @@ mod tests {
     #[test]
     #[ignore = "requires PAL5_ASSET_PATH, PAL5Q_ASSET_PATH, Vulkan and OpenAL"]
     fn installed_lhuiling_gulls_use_two_sided_blend_without_depth_writes() {
-        use radiance::rendering::{BlendMode, CullMode, DepthMode};
+        use radiance::rendering::{BlendMode, CullMode, DepthMode, ShaderProgram};
 
         let mut platform = radiance::application::Platform::new();
         let engine = radiance::radiance::create_radiance_engine(&mut platform, Default::default())
@@ -1515,6 +1510,10 @@ mod tests {
                     if let Some(component) = entity.get_rendering_component() {
                         for object in component.render_objects() {
                             let material = object.as_vulkan().unwrap().material();
+                            assert!(!matches!(
+                                material.key().program,
+                                ShaderProgram::Pal5SkinLit | ShaderProgram::Pal5SkinNormalLit
+                            ));
                             assert_eq!(material.key().cull, CullMode::None, "{path_var}: {path}");
                             assert_eq!(material.key().blend, BlendMode::AlphaBlend);
                             assert_eq!(material.key().depth, DepthMode::TestOnlyLessEqual);
