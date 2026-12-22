@@ -117,6 +117,62 @@ impl SceCommand for SceCommandInTeam {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandInTeamSilent {
+    role: ScalarOperand,
+    enabled: ScalarOperand,
+}
+
+impl SceCommandInTeamSilent {
+    pub(crate) fn new(role: ScalarOperand, enabled: ScalarOperand) -> Self {
+        Self { role, enabled }
+    }
+
+    fn apply(&self, local: impl Fn(i16) -> Option<i32>, persistent: &mut PersistentState) {
+        let resolve = |operand| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+            ScalarOperand::Variable(var) => local(var),
+        };
+        let (Some(role), Some(enabled)) = (resolve(self.role), resolve(self.enabled)) else {
+            log::warn!("SCE 193: unresolved party operand: {self:?}");
+            return;
+        };
+        if !persistent.party_mut().set_in_team(role, enabled != 0) {
+            log::warn!("SCE 193: invalid party role {role}");
+        }
+    }
+}
+
+impl SceCommand for SceCommandInTeamSilent {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        self.apply(
+            |var| state.context.get_local(var),
+            &mut state.global_state.persistent_state_mut(),
+        );
+        true
+    }
+}
+
+#[test]
+fn pal3a_opcode_193_retains_removed_slot_and_rejoins_first_free_slot() {
+    let mut persistent = PersistentState::new("OpenPAL3A".into());
+    persistent.party_mut().set_in_team(1, true);
+    persistent.party_mut().set_formation_slot(1, 5);
+    SceCommandInTeamSilent::new(ScalarOperand::Literal(1), ScalarOperand::Literal(0))
+        .apply(|_| None, &mut persistent);
+    assert!(!persistent.party().contains(1));
+    assert_eq!(persistent.party().formation_slot(1), Some(5));
+
+    persistent.party_mut().set_in_team(2, true);
+    persistent.set_global(-32767, -7);
+    SceCommandInTeamSilent::new(ScalarOperand::Variable(2), ScalarOperand::Variable(-32767))
+        .apply(|var| (var == 2).then_some(1), &mut persistent);
+    assert!(persistent.party().contains(1));
+    assert_eq!(persistent.party().formation_slot(1), Some(2));
+    assert_eq!(persistent.party().formation_slot(2), Some(1));
+}
+
 #[cfg(test)]
 fn check_shipped_in_team_notices(game: crate::GameType, asset_env: &str, names: [&str; 5]) {
     let vfs = packfs::init_virtual_fs(std::env::var(asset_env).unwrap(), None);

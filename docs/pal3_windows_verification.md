@@ -352,7 +352,7 @@ The inspected retail executables initialize 163 PAL3 and 205 PAL3A handler slots
 | Backlog | Decimal opcodes |
 |---|---|
 | Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `44`, `45`, `60`, `64`, `73`, `84`, `114`, `213` |
-| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `53`, `157`, `161`, `165`, `168`, `171`, `172`, `176`, `177`, `180`, `190`–`191`, `193`–`194`, `196`–`200`, `216` |
+| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `53`, `157`, `161`, `165`, `168`, `171`, `172`, `176`, `177`, `180`, `190`–`191`, `194`, `196`–`200`, `216` |
 | Both titles, decoding only: consume the registered operand and match the retail no-op | `61` (dispatches to a helper that only returns) |
 | PAL3A decoding only: match retail no-op and consume the registered operands | `120`–`123` (all point to bare return `0x4b7d29`) |
 
@@ -553,6 +553,10 @@ Isolated execution through the retail parser and real camera refresh verified th
 Isolated retail execution verified the shipped record, ignored flag bits, and the startup consumer at `0x4ed3c7`. The branch immediately installs model `107` for Nan Gonghuang (slot 0), marks him transformed for nine turns, clears Five-Spirit Wheel charges and weapon attack-pattern flags, and adds effective speed to base speed. It does not queue the mid-battle transformation presentation. Battle teardown (`0x506d72`) clears the flag. The probe used synthetic battle objects, intercepted resource loading and widget calls, and ran the real model-pointer setter, actor state updates, Wheel duration and reset, and speed calculation.
 
 The host carries the flag in the battle lifecycle and loads the Wolf model directly at startup. The macOS regressions check the two adjacent M05 opcode boundaries and exercise the Wolf opening with enemy 705 and music `P55` in an installed-assets battle fixture. The fixture uses an M12 adventure scene, not live playback of the M05 cutscene.
+
+**Opcode 193 (silent party membership change; PAL3A only):** The PAL3A handler (`0x43deb3`) takes two integer operands in wire order enabled, role. Flag bits 1 and 0 substitute `i16` references, making the instruction 8–12 bytes. Zero removes the role without clearing its formation slot. Any nonzero value adds it, allocating the first free slot only when it was absent. Unlike opcode 202, the handler queues neither a field notice nor a script wait. It does not set the battle flag adjacent to opcode 192's byte.
+
+The shipped PAL3A scan found one boundary among 114 raw-byte candidate procedures (34 files, 1,960 procedures, no incomplete streams): Q04/1017 bytes 1493–1504, a literal removal of role 1 (Wen Hui). All 15 known opcode 187 calls remained detectable as a control. PAL3 has no opcode 193 registration. Isolated execution ran the retail parser, handler, and battle-roster builder (`0x4d8c5c`), which omitted Wen Hui's model ID `102` after removal. It also checked all four operand layouts, local/global references, negative enable values, repeat requests, and first-free-slot assignment. The host uses the saved party state, not the opcode 202 notice path. Live Q04 cutscene playback was not verified.
 
 **Opcode 195 (scripted battle with a named music track; PAL3A only):** The PAL3A handler (`0x43f62c`) reads a music stem followed by six enemy IDs, in reverse formation order. The `/scene` and `/basedata/basedata` scan found 26 literal, 34-byte calls across 19 files and 21 procedures (108 candidate procedures, no incomplete streams). The eight tracks are `P30`–`P33` and `P54`–`P57`. M05/2001 bytes 3322–3355 put enemy 705 in the last request slot and play `P55`; the string is not an arena identifier. PAL3 has no registration.
 

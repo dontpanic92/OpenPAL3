@@ -1751,6 +1751,16 @@ impl SceProcContext {
                 input_enabled: data_read::i32(self) == 1,
             })),
             192 if pal3a => Some(Box::new(SceCommandCombatStartWolfForm)),
+            193 if pal3a => {
+                let [enabled, role] = [2, 1].map(|flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                });
+                Some(Box::new(SceCommandInTeamSilent::new(role, enabled)))
+            }
             195 if pal3a => {
                 let music = if access_local_var & 64 != 0 {
                     let _ = data_read::i16(self);
@@ -4266,6 +4276,24 @@ mod gameplay_tests {
         );
         assert!(battle.blocks_script());
         assert_eq!(context.program_counter, 3356);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_193_silently_removes_wen_hui() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/q04.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 1017);
+        context.program_counter = 1493;
+        let cmd = context.decode_next_cmd(true).unwrap();
+        assert_eq!(
+            cmd.debug(),
+            SceCommandInTeamSilent::new(ScalarOperand::Literal(1), ScalarOperand::Literal(0))
+                .debug()
+        );
+        assert!(!cmd.blocks_script());
+        assert_eq!(context.program_counter, 1505);
     }
 
     #[test]
