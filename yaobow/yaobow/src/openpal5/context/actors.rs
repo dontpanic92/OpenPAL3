@@ -298,11 +298,6 @@ impl Pal5ScriptContext {
 
     fn spawn_model(&self, model_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
         let scene = self.scene.as_ref()?;
-        let item = self.asset_loader.index.get(&(model_id as u32))?;
-        let file_path = item.file_path.to_string();
-        if !file_path.ends_with(".dff") {
-            return None;
-        }
         match self.asset_loader.load_story_actor_role(model_id as u32) {
             Ok(entity) => {
                 entity.transform().borrow_mut().set_position(&position);
@@ -310,7 +305,7 @@ impl Pal5ScriptContext {
                 Some(entity)
             }
             Err(e) => {
-                log::warn!("PAL5: load model {} ({}): {}", model_id, file_path, e);
+                log::warn!("PAL5: cannot load actor role {model_id}: {e:#}");
                 None
             }
         }
@@ -549,18 +544,13 @@ impl Pal5ScriptContext {
             .unwrap_or((npc_id, Vec3::new(1.0, 1.0, 1.0)));
         let (x, z) = (x as f32, z as f32);
         let entity = self.scene.as_ref().and_then(|scene| {
-            let y = match (&self.title_script, placement) {
-                (_, NpcPlacement::Explicit(y)) => y,
+            let y = match (&self.title_script, &placement) {
+                (_, NpcPlacement::Explicit(y)) => *y,
                 (Some(title), _) => title.ground.npc_placement_height(x, z),
                 (None, NpcPlacement::Ground) => scene.npc_placement_height(x, z),
                 (None, NpcPlacement::Heightfield) => scene.height_at(x, z).unwrap_or(0.0),
             };
-            let position = Vec3::new(x, y, z);
-            if self.title_script.is_some() {
-                self.spawn_title_actor(model_id, position)
-            } else {
-                self.spawn_model(model_id, position)
-            }
+            self.spawn_model(model_id, Vec3::new(x, y, z))
         });
         if let Some(e) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
@@ -585,13 +575,17 @@ impl Pal5ScriptContext {
                     patrol: None,
                 },
             );
-            let title_default = self
-                .title_script
-                .as_ref()
-                .and_then(|_| self.asset_loader.npc_default_animation(npc_id))
-                .filter(|&clip| self.asset_loader.role_animation(model_id, clip).is_some());
-            if let Some(clip) = title_default {
-                self.play_npc_anim_with_repeat(handle as i32, clip, None);
+            let default = if matches!(placement, NpcPlacement::Heightfield) {
+                None
+            } else {
+                self.asset_loader.npc_default_animation(npc_id)
+            };
+            if let Some(default) = default {
+                for clip in npc_startup_clips(self.game, default).into_iter().flatten() {
+                    if self.asset_loader.role_animation(model_id, clip).is_some() {
+                        self.play_npc_anim_with_repeat(handle as i32, clip, None);
+                    }
+                }
             } else if self.asset_loader.animation_path(model_id, IDLE).is_some() {
                 self.play_npc_anim(handle as i32, IDLE, true);
             }
@@ -605,21 +599,6 @@ impl Pal5ScriptContext {
 
     pub fn npc_create_float(&mut self, npc_id: f64, handle: f64, x: f64, y: f64, z: f64) {
         self.create_npc(npc_id, handle, x, z, NpcPlacement::Explicit(y as f32));
-    }
-
-    fn spawn_title_actor(&self, model_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
-        let scene = self.scene.as_ref()?;
-        match self.asset_loader.load_title_actor(model_id as u32) {
-            Ok(entity) => {
-                entity.transform().borrow_mut().set_position(&position);
-                scene.scene.add_entity(entity.clone());
-                Some(entity)
-            }
-            Err(error) => {
-                log::warn!("PAL5: cannot load title actor {model_id}: {error:#}");
-                None
-            }
-        }
     }
 
     pub fn npc_scale_to(&mut self, handle: f64, percent: f64, _seconds: f64) {
@@ -855,12 +834,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_set_anim(&mut self, handle: f64, animation_id: f64) {
-        let animation_id = animation_id as i32;
-        if self.title_script.is_some() {
-            self.play_npc_anim_with_repeat(handle as i32, animation_id, None);
-        } else {
-            self.play_npc_anim(handle as i32, animation_id, animation_id == IDLE);
-        }
+        self.play_npc_anim_with_repeat(handle as i32, animation_id as i32, None);
     }
 
     fn play_npc_anim(&mut self, handle: i32, animation_id: i32, looping: bool) {
@@ -1146,10 +1120,31 @@ fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
         .and_then(|component| component.query_interface::<IArmatureComponent>())
 }
 
+fn npc_startup_clips(game: shared::GameType, default: i32) -> [Option<i32>; 2] {
+    // PAL5 issues a separate zero request after its optional default.
+    [
+        Some(default),
+        (game == shared::GameType::PAL5 && default != 0).then_some(0),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use radiance::scene::CoreEntity;
+
+    #[test]
+    fn npc_startup_keeps_the_retail_factory_request_order() {
+        assert_eq!(
+            npc_startup_clips(shared::GameType::PAL5, 219),
+            [Some(219), Some(0)]
+        );
+        assert_eq!(
+            npc_startup_clips(shared::GameType::PAL5Q, 219),
+            [Some(219), None]
+        );
+        assert_eq!(npc_startup_clips(shared::GameType::PAL5Q, 0), [Some(0), None]);
+    }
 
     #[test]
     fn prequel_npc_wait_uses_a_strict_five_unit_radius() {

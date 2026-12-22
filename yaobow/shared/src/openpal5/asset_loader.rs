@@ -547,7 +547,8 @@ impl AssetLoader {
 
     pub fn load_story_actor_role(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
         let (asset, path) = self.role_model_asset(model_id)?;
-        self.load_story_actor_with_resolver(&path, Some(asset), &self.texture_resolver)
+        let folder = asset.folder_folder.to_string();
+        self.load_story_actor_with_resolver(&path, Some(asset), &Pal5RoleTextureResolver(&folder))
     }
 
     fn load_story_actor_with_resolver(
@@ -569,12 +570,6 @@ impl AssetLoader {
 
     pub(super) fn prequel_title_skin_ambient_mix(&self) -> f32 {
         self.video_options.prequel_title_skin_ambient_mix()
-    }
-
-    pub fn load_title_actor(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        let (asset, path) = self.role_model_asset(model_id)?;
-        let folder = asset.folder_folder.to_string();
-        self.load_story_actor_with_resolver(&path, Some(asset), &Pal5RoleTextureResolver(&folder))
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
