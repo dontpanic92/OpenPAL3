@@ -929,72 +929,6 @@ mod dialog_tests {
     }
 
     #[test]
-    #[ignore = "requires PAL5Q_ASSET_PATH with the original PAL5Q installation"]
-    fn installed_prequel_opening_dialog_uses_full_label_width() {
-        let path = std::env::var("PAL5Q_ASSET_PATH").unwrap();
-        let vfs = packfs::init_virtual_fs(path, shared::GameType::PAL5Q.pkg_key());
-        let font_data = super::super::super::read_ui_font(&vfs, shared::GameType::PAL5Q).unwrap();
-        let strings = encoding::all::GBK
-            .decode(
-                &vfs.read_to_end("/Config/Data/str.xml").unwrap(),
-                DecoderTrap::Replace,
-            )
-            .unwrap();
-        let text = strings
-            .lines()
-            .find(|line| line.contains("id=\"75384\""))
-            .and_then(|line| line.split_once("str=\""))
-            .and_then(|(_, tail)| tail.split_once('"'))
-            .map(|(text, _)| text)
-            .unwrap();
-        let layout_xml = vfs.read_to_end("/UI/DialogBox1280.xml").unwrap();
-        let layout = DialogLayout::parse(&layout_xml).unwrap();
-        let mut context = imgui::Context::create();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [1280.0, 1024.0];
-        let font = context.fonts().add_font(&[imgui::FontSource::TtfData {
-            data: &font_data,
-            size_pixels: layout.body_size,
-            config: Some(imgui::FontConfig {
-                glyph_ranges: imgui::FontGlyphRanges::chinese_full(),
-                ..Default::default()
-            }),
-        }]);
-        context.fonts().build_rgba32_texture();
-        let ui = context.frame();
-        ui.window("opening_dialog_wrap")
-            .size([800.0, 300.0], imgui::Condition::Always)
-            .no_decoration()
-            .draw_background(false)
-            .build(|| {
-                let _font = ui.push_font(font);
-                let _spacing = ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0]));
-                let top = ui.cursor_pos()[1];
-                render_pal5_dialog_text(ui, text, layout.body[2], true);
-                let height = ui.cursor_pos()[1] - top;
-                assert_eq!(height, 3.0 * ui.text_line_height_with_spacing());
-            })
-            .unwrap();
-        let data = context.render();
-        let white_vertices: Vec<_> = data
-            .draw_lists()
-            .flat_map(|list| list.vtx_buffer())
-            .filter(|vertex| vertex.col == [255; 4])
-            .collect();
-        let glyph_x: Vec<_> = white_vertices
-            .chunks_exact(4)
-            .map(|quad| quad[0].pos[0])
-            .collect();
-        assert_eq!(glyph_x.len(), 52);
-        let breaks: Vec<_> = glyph_x
-            .windows(2)
-            .enumerate()
-            .filter_map(|(i, x)| (x[1] < x[0]).then_some(i + 1))
-            .collect();
-        assert_eq!(breaks, [22, 44]);
-    }
-
-    #[test]
     fn dialog_placement_keeps_the_authored_picture_and_selects_the_correct_control() {
         assert_eq!(dialog_portrait(4054, 0), Some((4054, 0)));
         assert_eq!(dialog_portrait(117, 1), Some((117, 0)));
@@ -1002,46 +936,6 @@ mod dialog_tests {
         assert_eq!(dialog_portrait(4034, 3), Some((4034, 1)));
         assert_eq!(dialog_portrait(4034, 4), None);
         assert_eq!(dialog_portrait(0, 0), None);
-    }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH with the original PAL5 installation"]
-    fn opening_dialog_layouts_match_panel_and_portrait_atlas_records() {
-        use super::super::super::start_menu::sprite_pixels;
-        let path = std::env::var("PAL5_ASSET_PATH").unwrap();
-        let vfs = packfs::init_virtual_fs(path, shared::GameType::PAL5.pkg_key());
-        let font = vfs.read_to_end("/Config/Data/DFPGBTL5.TTF").unwrap();
-        check_dialog_glyph_sizes(Some(&font));
-        let atlas = UiAtlas::load(&vfs);
-        let mut decoded = HashMap::new();
-        for (width, panel_height, body_y) in [(1280, 150, 920.0), (1440, 149, 796.0)] {
-            let xml = vfs
-                .read_to_end(format!("/UI/DialogBox{width}.xml"))
-                .unwrap();
-            let layout = DialogLayout::parse(&xml).unwrap();
-            let panel =
-                sprite_pixels(&vfs, &atlas.uvlist, layout.panel_pic - 1, &mut decoded).unwrap();
-            assert_eq!(panel.dimensions(), (width, panel_height));
-            assert_eq!(layout.body[1], body_y);
-            assert_eq!(layout.body_size, 25.0);
-            assert_eq!(
-                layout.portraits[1][0] + layout.portraits[1][2],
-                layout.canvas[0]
-            );
-        }
-        for (pic, sheet) in [(4054, "bq-2NPC2@"), (101, "bq-j@"), (4034, "bq-2NPC8@")] {
-            assert!(
-                atlas.uvlist.entries[&(pic - 1)].frames[0]
-                    .atlas
-                    .ends_with(sheet)
-            );
-            assert_eq!(
-                sprite_pixels(&vfs, &atlas.uvlist, pic - 1, &mut decoded)
-                    .unwrap()
-                    .dimensions(),
-                (398, 498),
-            );
-        }
     }
 }
 

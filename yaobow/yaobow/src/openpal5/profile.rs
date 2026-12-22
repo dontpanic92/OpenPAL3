@@ -13,17 +13,7 @@ use super::context::Pal5ScriptContext;
 
 const FIRST_CYCLE: u32 = 1;
 
-#[cfg(all(test, windows))]
-thread_local! {
-    pub(super) static TEST_PROFILE_DIR: std::cell::RefCell<Option<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 fn profile_path(file: &str) -> std::path::PathBuf {
-    #[cfg(all(test, windows))]
-    if let Some(path) = TEST_PROFILE_DIR.with_borrow(|dir| dir.as_ref().map(|dir| dir.join(file))) {
-        return path;
-    }
     Pal5ScriptContext::save_slot_path(GameType::PAL5Q, 0).with_file_name(file)
 }
 
@@ -207,19 +197,18 @@ impl Pal5ScriptContext {
 }
 
 #[cfg(test)]
-pub(super) fn retail_cycle_fixture(cycle: i32) -> Vec<u8> {
-    // Two records put the cycle at 0xf4 instead of the empty-list offset 0xe4.
-    let mut bytes = vec![0; 0xf8];
-    bytes[..4].copy_from_slice(&4u32.to_le_bytes());
-    bytes[0x34..0x38].copy_from_slice(&2u32.to_le_bytes());
-    bytes[0x38..0x48].fill(0xa5);
-    bytes[0xf4..].copy_from_slice(&cycle.to_le_bytes());
-    bytes
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn retail_cycle_fixture(cycle: i32) -> Vec<u8> {
+        // Two records put the cycle at 0xf4 instead of the empty-list offset 0xe4.
+        let mut bytes = vec![0; 0xf8];
+        bytes[..4].copy_from_slice(&4u32.to_le_bytes());
+        bytes[0x34..0x38].copy_from_slice(&2u32.to_le_bytes());
+        bytes[0x38..0x48].fill(0xa5);
+        bytes[0xf4..].copy_from_slice(&cycle.to_le_bytes());
+        bytes
+    }
 
     #[test]
     fn game_cycle_defaults_to_one_and_survives_profile_reopen() {

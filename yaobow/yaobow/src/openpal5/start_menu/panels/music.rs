@@ -116,21 +116,6 @@ impl MusicGallery {
         };
     }
 
-    #[cfg(all(test, windows))]
-    pub(in crate::openpal5::start_menu) fn unlocked(&self) -> BTreeSet<u32> {
-        self.state.borrow().unlocked.clone()
-    }
-
-    #[cfg(all(test, windows))]
-    pub(in crate::openpal5::start_menu) fn selected_tab(&self) -> usize {
-        self.state.borrow().tab
-    }
-
-    #[cfg(all(test, windows))]
-    pub(in crate::openpal5::start_menu) fn selected_track(&self) -> Option<u32> {
-        self.state.borrow().selected
-    }
-
     pub(in crate::openpal5::start_menu) fn render(
         &self,
         menu: &Pal5StartMenuDirector,

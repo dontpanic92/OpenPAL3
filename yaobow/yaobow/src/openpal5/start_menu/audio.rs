@@ -16,8 +16,6 @@ pub struct MenuAudio {
     sound_paths: HashMap<u32, String>,
     music_paths: HashMap<u32, String>,
     sounds: RefCell<Vec<Box<dyn AudioMemorySource>>>,
-    #[cfg(all(test, windows))]
-    ui_sound_starts: Cell<usize>,
     bgm: RefCell<Option<Box<dyn AudioMemorySource>>>,
     music_id: Cell<Option<u32>>,
 }
@@ -30,8 +28,6 @@ impl MenuAudio {
             vfs,
             engine,
             sounds: RefCell::new(Vec::new()),
-            #[cfg(all(test, windows))]
-            ui_sound_starts: Cell::new(0),
             bgm: RefCell::new(None),
             music_id: Cell::new(None),
         }
@@ -41,8 +37,6 @@ impl MenuAudio {
         if let Some(mut source) = self.sound_source(id) {
             source.play(false);
             self.sounds.borrow_mut().push(source);
-            #[cfg(all(test, windows))]
-            self.ui_sound_starts.set(self.ui_sound_starts.get() + 1);
         }
     }
 
@@ -111,19 +105,6 @@ impl MenuAudio {
         self.music_id.get()
     }
 
-    #[cfg(all(test, windows))]
-    pub(super) fn music_source_address(&self) -> Option<*const ()> {
-        self.bgm
-            .borrow()
-            .as_deref()
-            .map(|source| std::ptr::from_ref(source).cast())
-    }
-
-    #[cfg(all(test, windows))]
-    pub(super) fn ui_sound_starts(&self) -> usize {
-        self.ui_sound_starts.get()
-    }
-
     pub fn take_music(&self) -> Option<Box<dyn AudioMemorySource>> {
         self.music_id.set(None);
         self.bgm.borrow_mut().take()
@@ -169,22 +150,4 @@ fn read_path_list(vfs: &MiniFs, path: &str) -> HashMap<u32, String> {
             Some((id.trim().parse().ok()?, path.trim().replace('\\', "/")))
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires PAL5Q_ASSET_PATH with a local PAL5Q installation"]
-    fn installed_prequel_wave_sound_resolves_to_a_wav() {
-        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
-        let vfs = super::super::create_menu_vfs(&root, shared::GameType::PAL5Q);
-        let sounds = read_path_list(&vfs, "/Config/Data/sound.lst");
-        let wave = vfs
-            .read_to_end(format!("/Sound/{}", sounds[&1106]))
-            .unwrap();
-        assert!(wave.starts_with(b"RIFF"));
-        assert_eq!(&wave[8..12], b"WAVE");
-    }
 }

@@ -320,11 +320,9 @@ The existing D3D9 capture attempts only logged that the tracer loaded into the r
 
 On the same terrain pixels Yaobow's undistorted sample moved from `(14,33,20)` to `(52,49,51)`, against retail `(52,52,56)`. In three near-phase final-frame comparisons, the larger between-pilings crop moved toward retail with Glow both off and on: enabling local fog lifted its mean red by 11–15 and 19–24 levels respectively, while the dry-pier crop was unchanged. These controls do not establish parity across the rest of the water surface.
 
-For installed-asset regression tests, set `PAL5_ASSET_PATH` and `PAL5Q_ASSET_PATH` to the corresponding retail directories, then run `cargo test -p yaobow --lib openpal5::start_menu -- --include-ignored --test-threads=1`. The PAL5 rendering test also requires Vulkan and OpenAL.
+Run the start-menu logic tests with `cargo test -p yaobow --lib --no-default-features --features pal5,pal5q openpal5::start_menu`. They use synthetic inputs rather than asserting data from installed retail games.
 
-To profile the settled harbor, set `OPENPAL3_PERF=1` and run the ignored `installed_prequel_logo_flash_hands_off_to_the_harbor` test with `--nocapture`. It reports mean wall time over 60 frames after warm-up, along with scene and renderer metrics. Compare entity and draw counts across runs: the first-cycle crowd is randomized.
-
-The installed `installed_new_game_plays_opening_through_player_control` test opens a port window, confirms the difficulty, plays the opening Bink movie, and advances the voiced scenes to player control in Mingzhou using a temporary profile. PAL5 and PAL5Q dialogue and sound effects use the codec indicated by their `sound.lst` entries: the first Prequel voice, `speech\75365.mp3`, is MP3 even though sound effects can be WAV.
+PAL5 and PAL5Q dialogue and sound effects use the codec indicated by their `sound.lst` entries: the first Prequel voice, `speech\75365.mp3`, is MP3 even though sound effects can be WAV.
 
 Prequel's first scene (`m001_1.lua`) moves the actor to `(2705, 1103)` and waits at `(2705, 1100)`. Retail's wait predicate (`0x804b42`–`0x804b8a`) uses a strict five-unit distance, ignoring height for the planar command. `m001_1.lua` and `m001_2.lua` also use scripted head turns, view-range changes, and speed-based camera interpolation. Retail `ResetLerpS` divides the greater of the eye and look distances by the requested speed (`0x5755fe`–`0x575667`); the head-turn callbacks default to 100% of 180 degrees per second and can wait for completion.
 

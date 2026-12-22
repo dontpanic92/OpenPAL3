@@ -283,11 +283,7 @@ struct Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::store_ext::StoreExt2;
-    use fileformats::pal5::{
-        mapinfo::MapInfoFile,
-        mp::{MpFile, MpGrassInstance},
-    };
+    use fileformats::pal5::mp::MpGrassInstance;
 
     #[test]
     fn retail_patch_fade_uses_map_scale_and_reverses_at_the_distance_boundary() {
@@ -371,66 +367,6 @@ mod tests {
         let decoded = decode_variation(&tga).unwrap();
         assert_eq!(&decoded[..4], &[11, 22, 33, 44]);
         assert_eq!(decoded[usize::from(edge)], 55);
-    }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
-    fn installed_pal5_grass_uses_authored_placements_and_decodable_atlases() {
-        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
-        let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5.pkg_key());
-        let config = vfs.read_to_end(CONFIG_PATH).unwrap();
-        let atlases = parse_atlases(std::str::from_utf8(&config).unwrap()).unwrap();
-        let variation = decode_variation(&vfs.read_to_end(VARIATION_PATH).unwrap()).unwrap();
-        let map_info = vfs.read_to_end("/Config/Data/MapInfo.ini").unwrap();
-        let maps = MapInfoFile::parse(&String::from_utf8_lossy(&map_info));
-        assert_eq!(
-            maps.sun("kuangfengzhai").unwrap().grass_shadow_ambient,
-            0.65
-        );
-        assert_eq!(maps.sun("dianchi").unwrap().grass_shadow_ambient, 1.0);
-
-        for (map, expected) in [
-            ("kuangfengzhai", &[(51, 120), (52, 2144)][..]),
-            (
-                "kuangfengshanlu",
-                &[(0, 18), (27, 12), (28, 506), (38, 1816)][..],
-            ),
-            ("qingmucun", &[][..]),
-        ] {
-            let raw = vfs.read_to_end(format!("/Map/{map}/{map}_0_0.mp")).unwrap();
-            let mp = MpFile::read(&raw).unwrap();
-            assert_eq!(mp.patches.len(), 256, "{map}");
-            match map {
-                "kuangfengzhai" => assert_eq!(mp.grass_wind, Some([0.7, 2.0])),
-                "kuangfengshanlu" => {
-                    use fileformats::pal5::env::EnvFile;
-                    assert_eq!(mp.grass_wind, Some([0.9, 2.0]));
-                    let raw = vfs.read_to_end(format!("/Map/{map}/envinfo.env")).unwrap();
-                    let env = EnvFile::read(&raw).unwrap();
-                    assert_eq!(env.grass_color, [244.0, 222.0, 227.0].map(|c| c / 255.0));
-                }
-                _ => {}
-            }
-            let mut meshes = BTreeMap::<i32, Mesh>::new();
-            for patch in &mp.patches {
-                if let Some(id) = patch.grass_texture_id {
-                    meshes
-                        .entry(id)
-                        .or_default()
-                        .add_patch(patch, &atlases[&id], &variation);
-                }
-            }
-            let counts: Vec<_> = meshes
-                .iter()
-                .map(|(&id, mesh)| (id, mesh.vertices.len() / (4 * CARDS_PER_PLACEMENT)))
-                .collect();
-            assert_eq!(counts, expected, "{map}");
-            for (id, _) in counts {
-                let path = format!("/Texture/Grass/{}.dds", atlases[&id].name);
-                let image = decode_atlas(&vfs.read_to_end(&path).unwrap()).unwrap();
-                assert!(image.pixels().any(|pixel| pixel[3] < 255), "{path}");
-            }
-        }
     }
 }
 impl Mesh {

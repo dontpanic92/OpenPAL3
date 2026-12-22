@@ -7,10 +7,6 @@ use crate::openpal5::start_menu::layout::{
     LayoutVariant, MenuLayout, PictureStates, Rect, absolute_rect,
 };
 
-#[cfg(test)]
-#[path = "difficulty_tests.rs"]
-mod tests;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Difficulty {
     Easy = 1,

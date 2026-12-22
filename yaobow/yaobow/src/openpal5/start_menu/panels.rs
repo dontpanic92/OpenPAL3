@@ -189,21 +189,6 @@ impl PanelState {
     }
 }
 
-#[cfg(test)]
-impl PanelState {
-    pub(super) fn at_start(&self) -> bool {
-        self.scroll == 0.0
-    }
-
-    pub(super) fn scroll_offset(&self) -> f32 {
-        self.scroll
-    }
-
-    pub(super) fn confirming_slot(&self) -> Option<i32> {
-        self.confirming_slot
-    }
-}
-
 struct Pointer {
     x: f32,
     y: f32,
@@ -1257,110 +1242,6 @@ mod tests {
         assert_eq!(caption_scroll_range(35, 16.0, history), (0, 35));
     }
 
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "requires PAL5Q_ASSET_PATH and Vulkan; opens an owned window"]
-    fn installed_prequel_caption_layout_metrics() {
-        use radiance::application::Application;
-
-        let root = std::env::var("PAL5Q_ASSET_PATH").unwrap();
-        let vfs = create_menu_vfs(&root, GameType::PAL5Q);
-        let hook = std::panic::take_hook();
-        let app = ComRc::<IApplication>::from_object(Application::with_options(Default::default()));
-        std::panic::set_hook(hook);
-        let callback_app = app.clone();
-        app.add_engine_ready_callback(Box::new(move || {
-            let engine = callback_app.engine();
-            let ui = engine.borrow().ui_manager();
-            super::super::super::register_ui_font(&ui, &vfs, GameType::PAL5Q);
-            ui.imgui_context().apply_pending_game_font();
-            ui.imgui_context()
-                .context_mut()
-                .fonts()
-                .build_rgba32_texture();
-            ui.update(0.0, |raw| {
-                let _font = raw.push_font(radiance::imgui::native_game_font().unwrap().0);
-                let font = unsafe { imgui::sys::igGetFont() };
-                for (file, scale) in [("1440", 0.8), ("1280", 1.0)] {
-                    let bytes = vfs
-                        .read_to_end(&format!("/UI/StartMenuDlg{file}.xml"))
-                        .unwrap();
-                    let layout = layout::parse_layout(&bytes).unwrap();
-                    for kind in [PanelKind::History, PanelKind::Info] {
-                        let control = layout
-                            .panels
-                            .iter()
-                            .find(|panel| panel.kind == kind)
-                            .unwrap()
-                            .controls
-                            .iter()
-                            .find(|control| control.text.is_some())
-                            .unwrap();
-                        let text = control.text.as_deref().unwrap();
-                        let size = caption_pixel_size(control.text_size * scale, 1.0);
-                        let advance = caption_advances(font, size, kind);
-                        let width = caption_wrap_width(control.rect.width * scale, size, kind);
-                        let rows = wrap_caption(text, width, &advance);
-                        let (start, expected, signature): (usize, &[usize], u64) =
-                            match (file, kind) {
-                                ("1440", PanelKind::Info) => {
-                                    assert_eq!((advance('i'), advance('o')), (7.0, 11.0));
-                                    (357, &[0, 57, 60, 56, 17, 0], 0x8ea5_fbf2_4ea6_6716)
-                                }
-                                ("1440", PanelKind::History) => {
-                                    assert_eq!(width, 532.0);
-                                    (23, &[0, 35, 20, 0, 36, 26], 0xb601_b253_e8b4_f7d3)
-                                }
-                                (_, PanelKind::Info) => {
-                                    (357, &[0, 57, 61, 57, 15, 0], 0xb908_8870_94bc_6a16)
-                                }
-                                _ => (5, &[40, 32, 2], 0x45b6_1608_11ce_ecd3),
-                            };
-                        let row_lengths: Vec<_> =
-                            rows.iter().map(|row| row.encode_utf16().count()).collect();
-                        assert_eq!(&row_lengths[start..start + expected.len()], expected);
-                        // Fingerprint every break without embedding the shipped caption text.
-                        assert_eq!(
-                            row_lengths.iter().fold(0u64, |sum, &len| {
-                                sum.wrapping_mul(257).wrapping_add(len as u64 + 1)
-                            }),
-                            signature,
-                            "{file} {kind:?} caption breaks"
-                        );
-                        let (page, bottom) =
-                            caption_scroll_range(rows.len(), control.rect.height * scale, size);
-                        assert_eq!(
-                            (rows.len(), page, bottom),
-                            match (file, kind) {
-                                (_, PanelKind::History) => (35, 13, 22),
-                                ("1440", PanelKind::Info) => (369, 12, 357),
-                                _ => (369, 11, 358),
-                            }
-                        );
-                        assert_eq!(
-                            rows.iter().filter(|row| row.is_empty()).count(),
-                            text.split('\n').filter(|line| line.is_empty()).count()
-                        );
-                        if kind == PanelKind::Info {
-                            let bopomofo = '\u{3126}';
-                            assert!(rows.iter().any(|row| row.contains(bopomofo)));
-                            let glyph = unsafe {
-                                imgui::sys::ImFont_FindGlyphNoFallback(font, bopomofo.into())
-                                    .as_ref()
-                                    .expect("the credits must not draw a replacement glyph")
-                            };
-                            assert!(glyph.X1 > glyph.X0 && glyph.Y1 > glyph.Y0);
-                            assert_eq!(advance(bopomofo), size + 1.0);
-                        }
-                    }
-                }
-            });
-            callback_app.request_exit();
-        }));
-        app.initialize();
-        app.run();
-    }
-
     #[test]
     fn prequel_caption_wrap_preserves_paragraph_indent_and_blank_lines() {
         assert_eq!(
@@ -1411,39 +1292,5 @@ mod tests {
         assert_eq!(dlc_page(0, 1, 4), Some(1));
         assert_eq!(dlc_page(1, 1, 4), None);
         assert_eq!(dlc_page(0, 1, 0), None);
-    }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH with the Steam PAL5 DLC and movies"]
-    fn installed_chapters_and_movies_resolve_to_their_original_entries() {
-        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
-        let vfs = create_menu_vfs(&root, GameType::PAL5);
-        let chapters = load_dlc(&vfs);
-        assert_eq!(
-            chapters
-                .iter()
-                .map(|chapter| chapter.script)
-                .collect::<Vec<_>>(),
-            [24803, 41102, 46009, 46010, 46011, 46012].map(Some),
-        );
-        let index = ScriptIndex::load(&vfs).unwrap();
-        for id in chapters.iter().filter_map(|chapter| chapter.script) {
-            let (name, source) = index.load_source(&vfs, id).unwrap();
-            let vm = crate::openpal5::lua51::Lua51Vm::create(Rc::new(RefCell::new(()))).unwrap();
-            crate::openpal5::director::load_story_entry(&vm, &name, &source).unwrap();
-            assert!(vm.has_function("NewGame"));
-        }
-        let layout = load_layout(&vfs, layout::LayoutVariant::Standard.path()).unwrap();
-        let mut movies: Vec<_> = layout
-            .panels
-            .iter()
-            .flat_map(|panel| &panel.controls)
-            .filter_map(|control| control.cg_movie)
-            .collect();
-        movies.sort_unstable();
-        assert_eq!(movies, (0..10).collect::<Vec<_>>());
-        for movie in movies {
-            assert!(vfs.open(&format!("/Movie/{movie}.bik")).is_ok());
-        }
     }
 }

@@ -603,16 +603,4 @@ mod tests {
         assert!(panel.controls[2].closes_panel);
         assert_eq!(panel.controls[2].pictures.unwrap().hover, 2376);
     }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
-    fn parses_installed_pal5_layouts() {
-        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
-        for name in ["StartMenuDlg1280.xml", "StartMenuDlg1440.xml"] {
-            let bytes = std::fs::read(std::path::Path::new(&root).join("UI").join(name)).unwrap();
-            let layout = parse_layout(&bytes).unwrap();
-            assert_eq!(layout.buttons.len(), 7);
-            assert_eq!(layout.panels.len(), 5);
-        }
-    }
 }

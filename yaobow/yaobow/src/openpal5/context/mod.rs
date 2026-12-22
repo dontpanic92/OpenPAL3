@@ -472,20 +472,6 @@ impl Pal5ScriptContext {
         self.update_audio(dt);
     }
 
-    #[cfg(all(test, windows))]
-    pub(super) fn npc_playback(&self, handle: i32) -> Option<(Option<i32>, Vec<u32>)> {
-        let npc = self.npcs.get(&handle)?;
-        Some((
-            npc.animation,
-            npc.effects.iter().map(|effect| effect.id).collect(),
-        ))
-    }
-
-    #[cfg(all(test, windows))]
-    pub(super) fn script_sound_count(&self) -> usize {
-        self.sounds.len()
-    }
-
     fn advance_script_timers(&mut self, dt: f32) {
         if let Some(script) = self.script_timers.advance(dt) {
             self.expired_timer_scripts.push_back(script);
@@ -538,13 +524,6 @@ impl Pal5ScriptContext {
     }
 
     pub fn save_slot_path(game: shared::GameType, slot: i32) -> std::path::PathBuf {
-        #[cfg(test)]
-        if game == shared::GameType::PAL5Q
-            && let Some(path) = super::profile::TEST_PROFILE_DIR
-                .with_borrow(|dir| dir.as_ref().map(|dir| dir.join(format!("{slot}.json"))))
-        {
-            return path;
-        }
         shared::ydirs::save_dir()
             .join(game.app_name())
             .join("Save")

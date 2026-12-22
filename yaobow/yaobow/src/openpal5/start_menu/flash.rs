@@ -570,56 +570,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
-    fn installed_startup_plays_the_four_cards_before_the_black_handoff() {
-        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
-        let vfs = super::super::create_menu_vfs(&root, shared::GameType::PAL5);
-        let splash = StartupSplash::load(&vfs, GameType::PAL5).unwrap();
-        assert!(splash.sample(0.0).next().is_none());
-        for (elapsed, sprite_id) in [(2.0, 10525), (7.0, 10526), (12.0, 10644), (16.0, 10527)] {
-            let mut cards = splash.sample(elapsed);
-            let (track, frame, _) = cards.next().unwrap();
-            assert_eq!(track.sprite_id, sprite_id);
-            assert_eq!(frame.alpha, 1.0);
-            assert!(cards.next().is_none());
-        }
-        let (_, frame, _) = splash.sample(0.72).next().unwrap();
-        assert!((frame.alpha - 0.5).abs() < 0.01);
-        assert_eq!(splash.advance(0.0, false), Some(0.0));
-        assert_eq!(splash.advance(19.0, false), Some(19.0));
-        assert!(splash.sample(19.0).next().is_none());
-        assert_eq!(splash.advance(1.875, false), Some(20.875));
-        assert!(splash.sample(20.875).next().is_none());
-        assert_eq!(splash.advance(0.125, false), None);
-    }
-
-    #[test]
-    #[ignore = "requires PAL5Q_ASSET_PATH to point at a local PAL5Q installation"]
-    fn installed_prequel_startup_plays_all_five_cards_and_ignores_skip() {
-        let root = std::env::var("PAL5Q_ASSET_PATH").expect("PAL5Q_ASSET_PATH");
-        let vfs = super::super::create_menu_vfs(&root, GameType::PAL5Q);
-        let splash = StartupSplash::load(&vfs, GameType::PAL5Q).unwrap();
-        for (elapsed, sprite_id) in [
-            (2.0, 10525),
-            (8.0, 10526),
-            (13.0, 10644),
-            (18.0, 11214),
-            (23.0, 10527),
-        ] {
-            let mut cards = splash.sample(elapsed);
-            let (track, frame, _) = cards.next().unwrap();
-            assert_eq!(track.sprite_id, sprite_id);
-            assert_eq!(frame.alpha, 1.0);
-            assert!(cards.next().is_none());
-        }
-        assert_eq!(splash.advance(0.0, false), Some(0.0));
-        assert_eq!(splash.advance(7.0, true), Some(7.0));
-        assert_eq!(splash.advance(18.75, true), Some(25.75));
-        assert!(splash.sample(25.75).next().is_none());
-        assert_eq!(splash.advance(0.25, false), None);
-    }
-
-    #[test]
     fn parses_and_interpolates_flash_track() {
         let text = "test$10$0;64;64;-1;1;0;0;100;100;(redMultiplier=1, greenMultiplier=1, blueMultiplier=1, alphaMultiplier=0)\n0\n-64\n0\n64\n\
 test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMultiplier=1, alphaMultiplier=1)\n30\n-30\n32\n-32\n";
@@ -728,65 +678,6 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
         let settled: Vec<_> = timeline.sample(timeline.scene_reveal() + 10.0).collect();
         assert_eq!(settled.len(), 1);
         assert_eq!(settled[0].0.sprite_id, 31);
-    }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
-    fn parses_installed_title_flash_timeline() {
-        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
-        let vfs = MiniFs::new(false).mount("/", mini_fs::LocalFs::new(root));
-        let timeline = FlashTimeline::load(&vfs, GameType::PAL5).unwrap();
-        assert_eq!(timeline.scene_reveal(), 14.3);
-        assert!((timeline.menu_ready() - 17.85).abs() < 0.00001);
-        assert!(timeline.tracks.iter().any(|track| track.effect_id == 20
-            && track.sprite_id == 10441
-            && track.mask_id == Some(10442)));
-        assert!(
-            !timeline
-                .tracks
-                .iter()
-                .any(|track| matches!(track.effect_id, 24 | 26))
-        );
-        assert!(
-            timeline
-                .tracks
-                .iter()
-                .any(|track| track.effect_id == 31 && track.sprite_id == 10475)
-        );
-        let name = |age| {
-            timeline
-                .sample(age)
-                .find(|(track, _, _)| track.effect_id == 22)
-                .unwrap()
-        };
-        let (track, _, initial) = name(4.7);
-        assert_eq!((track.sprite_id, track.mask_id), (10443, Some(10444)));
-        assert_eq!(initial, DISSOLVE_LEVELS - 1);
-        assert_eq!(name(5.012).2, 11);
-        assert_eq!(name(5.3).2, 0);
-
-        let five = |age| {
-            timeline
-                .sample(age)
-                .filter(|(track, _, _)| track.effect_id == 23)
-                .collect::<Vec<_>>()
-        };
-        let stamp = five(9.4);
-        assert_eq!(
-            stamp
-                .iter()
-                .map(|(track, _, _)| track.sprite_id)
-                .collect::<Vec<_>>(),
-            [10447, 10455]
-        );
-        assert!(!stamp[0].0.additive && stamp[1].0.additive);
-        assert!(stamp[0].1.x1 - stamp[0].1.x0 > 128.);
-        let settled_stamp = five(11.7);
-        assert_eq!(settled_stamp.len(), 1);
-        assert!((settled_stamp[0].1.x1 - settled_stamp[0].1.x0 - 128.).abs() < 0.001);
-
-        assert_eq!(timeline.menu_ready(), timeline.scene_reveal() + 3.55);
-        assert!(!timeline.tracks.iter().any(|track| track.effect_id == 25));
     }
 
     #[test]

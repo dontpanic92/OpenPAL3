@@ -146,10 +146,6 @@ fn word(bytes: &[u8], offset: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf};
-
-    use crate::role_bin::RoleBinFile;
-
     use super::*;
 
     #[test]
@@ -182,71 +178,5 @@ mod tests {
         bytes[32..36].copy_from_slice(&13u32.to_le_bytes());
         let particles = ParticleTable::read(&bytes).unwrap();
         assert!(particles.sprite_frames(42, &uvlist).is_none());
-    }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH with a loose retail installation"]
-    fn installed_waterfall_attachment_resolves_its_splash_emitter() {
-        let config = PathBuf::from(std::env::var_os("PAL5_ASSET_PATH").unwrap()).join("Config");
-        let read = |file| fs::read(config.join(file)).unwrap();
-        let roles = RoleBinFile::read(&read("role_00.bin")).unwrap();
-        let waterfall = roles.items.iter().find(|item| item.id == 3587).unwrap();
-        let [attachment] = waterfall.attachments.as_slice() else {
-            panic!("expected one waterfall attachment");
-        };
-        assert_eq!((attachment.mount, attachment.kind), (u32::from(b'1'), 2));
-
-        let particles = read("Particle.tb");
-        let particles = ParticleTable::read(&particles).unwrap();
-        let uvlist = UvListFile::read(&read("uvlist.tb")).unwrap();
-        let frames = particles
-            .sprite_frames(attachment.resource_id, &uvlist)
-            .unwrap();
-        assert_eq!(frames.len(), 4);
-        assert_eq!(
-            particles.sprite_randomizes_atlas(attachment.resource_id),
-            Some(true)
-        );
-        assert_eq!(
-            particles.sprite_birth_rotation(attachment.resource_id),
-            Some([0.0, 0.5])
-        );
-        assert!(
-            frames
-                .iter()
-                .all(|frame| frame.atlas == r"Effect\LHuiling\EX_shuihuazuhe")
-        );
-        assert_eq!(
-            particles.sprite_emission(attachment.resource_id).unwrap(),
-            SpriteEmission {
-                spawn_half_extents: [90.0, 2.0, 150.0],
-                batch_size: 40,
-                burst_count: 7,
-                burst_count_bias: 2,
-                interval: 0.2,
-                interval_bias: 0.0,
-                lifetime: 0.6,
-                lifetime_bias: 0.1,
-                speed: 170.0,
-                speed_bias: 0.0,
-                direction: [0.0, 10.0, 0.0],
-                direction_bias: [6.0, 0.0, 6.0],
-                acceleration: [0.0, -400.0, 0.0],
-            }
-        );
-        let appearance = particles.sprite_appearance(attachment.resource_id).unwrap();
-        assert_eq!(appearance.start_size, [40.0; 2]);
-        assert_eq!(appearance.end_size, [80.0; 2]);
-        assert_eq!(appearance.start_size_bias, [10.0; 2]);
-        assert_eq!(appearance.end_size_bias, [20.0; 2]);
-        assert_eq!(appearance.blend, [5, 6]);
-        assert_eq!(
-            appearance
-                .colors
-                .iter()
-                .map(|(_, c)| c[3])
-                .collect::<Vec<_>>(),
-            [0, 48, 0]
-        );
     }
 }

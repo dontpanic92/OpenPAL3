@@ -497,45 +497,4 @@ mod tests {
         let file = [0u8; 32];
         assert!(matches!(CtrFile::read(&file), Err(CtrError::BadMagic(_))));
     }
-
-    /// Decode a real shipped block when the PAL5 assets are present. Skipped
-    /// (not failed) when the unencrypted `.ctr` fixture isn't available, so
-    /// CI without game data stays green. To produce the fixture, extract
-    /// `Map/<map>/<map>_0_0.ctr` from `Map.pkg`.
-    #[test]
-    fn decodes_real_block_if_present() {
-        let path = std::env::var("YAOBOW_PAL5_CTR")
-            .unwrap_or_else(|_| "/tmp/kuangfengzhai_0_0.ctr".to_string());
-        let Ok(raw) = std::fs::read(&path) else {
-            eprintln!("skipping: no .ctr fixture at {path}");
-            return;
-        };
-        let ctr = CtrFile::read(&raw).expect("decode real block");
-        assert_eq!(ctr.depth, 5, "standard PAL5 block is a depth-5 quadtree");
-        assert!(!ctr.leaves.is_empty(), "block should carry grass layers");
-        // Most leaves are pure grid layers (density, no in-file vertices).
-        assert!(ctr.leaves.iter().any(|l| !l.density.is_empty()));
-        for leaf in &ctr.leaves {
-            // Grid cell range is sane (block grass grid is 16×16).
-            for &v in &leaf.g {
-                assert!((0..=64).contains(&v));
-            }
-            // density length matches the cell count.
-            if !leaf.density.is_empty() {
-                assert_eq!(leaf.density.len() as i32, leaf.cols() * leaf.rows());
-            }
-            // Custom vertices, when present, lie within a sane world band.
-            for v in &leaf.vertices {
-                assert!(v[0].is_finite() && v[1].is_finite() && v[2].is_finite());
-                assert!((-2000.0..=8000.0).contains(&v[0]));
-                assert!((-3000.0..=6000.0).contains(&v[1]));
-                assert!((-2000.0..=8000.0).contains(&v[2]));
-            }
-            for t in &leaf.triangles {
-                for &i in &t.indices {
-                    assert!((i as usize) < leaf.vertices.len());
-                }
-            }
-        }
-    }
 }

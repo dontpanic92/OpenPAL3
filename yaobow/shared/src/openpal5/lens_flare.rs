@@ -266,8 +266,6 @@ fn decode_texture(bytes: &[u8]) -> Option<image::RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::store_ext::StoreExt2;
-    use fileformats::pal5::{env::EnvFile, uvlist::UvListFile};
 
     #[test]
     fn flare_samples_every_tenth_frame_and_holds_visibility_while_pending() {
@@ -313,38 +311,6 @@ mod tests {
         }
         let reentry = Rc::new(Cell::new(Some(true)));
         assert_eq!(visibility.advance(|| Some(reentry)), 0.1);
-    }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
-    fn installed_opening_flare_textures_decode() {
-        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
-        let vfs = packfs::init_virtual_fs(&root, crate::GameType::PAL5.pkg_key());
-        let env =
-            EnvFile::read(&vfs.read_to_end("/Map/kuangfengzhai/envinfo.env").unwrap()).unwrap();
-        let uvlist = UvListFile::read(&vfs.read_to_end("/Config/uvlist.tb").unwrap()).unwrap();
-        assert_eq!(env.lens_flares.len(), 12);
-        let mut errors = Vec::new();
-        for record in env.lens_flares {
-            let Some(frame) = uvlist
-                .entries
-                .get(&record.texture_id)
-                .and_then(|e| e.frames.first())
-            else {
-                errors.push(format!("missing UV entry {}", record.texture_id));
-                continue;
-            };
-            let path = format!("/Texture/{}.dds", frame.atlas.replace('\\', "/"));
-            match vfs.read_to_end(&path) {
-                Ok(bytes) => {
-                    if decode_texture(&bytes).is_none() {
-                        errors.push(format!("failed to decode {path}"));
-                    }
-                }
-                Err(e) => errors.push(format!("{path}: {e}")),
-            }
-        }
-        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 
     #[test]

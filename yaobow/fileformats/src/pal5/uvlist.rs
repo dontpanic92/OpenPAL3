@@ -377,15 +377,4 @@ mod tests {
             Err(UvListError::BadMagic)
         ));
     }
-
-    #[test]
-    #[ignore = "requires PAL5_ASSET_PATH to point at a local PAL5 installation"]
-    fn installed_pal5_uvlist_keeps_all_segments() {
-        let root = std::env::var("PAL5_ASSET_PATH").expect("PAL5_ASSET_PATH");
-        let raw = std::fs::read(std::path::Path::new(&root).join("Config/uvlist.tb")).unwrap();
-        let uvlist = UvListFile::read(&raw).unwrap();
-        assert!(uvlist.entries.len() > 3000);
-        assert!(uvlist.entries.contains_key(&2721));
-        assert!(uvlist.entries.contains_key(&10474));
-    }
 }

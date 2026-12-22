@@ -151,18 +151,6 @@ impl Pal5StoryDirector {
         self.title_water_time.set(seconds);
     }
 
-    #[cfg(all(test, windows))]
-    pub(super) fn title_water_time(&self) -> f32 {
-        self.title_water_time.get()
-    }
-
-    #[cfg(all(test, windows))]
-    pub(super) fn set_test_entry(&self, source: &[u8], entry: &str) -> anyhow::Result<()> {
-        let mut vm = self.vm.borrow_mut();
-        vm.load_chunk(source, "test entry")?;
-        vm.start_function(entry)
-    }
-
     /// Clone the shared script-context handle. Used by the loader's
     /// PAL5 agent pump to build the per-command dispatch context.
     pub fn context(&self) -> Rc<RefCell<Pal5ScriptContext>> {
