@@ -546,7 +546,7 @@ impl Pal5ScriptContext {
         let entity = self.scene.as_ref().and_then(|scene| {
             let y = match &placement {
                 NpcPlacement::Explicit(y) => *y,
-                NpcPlacement::Heightfield if self.title_script.is_none() => {
+                NpcPlacement::Heightfield if !self.title_scene => {
                     scene.height_at(x, z).unwrap_or(0.0)
                 }
                 _ => scene.npc_placement_height(x, z),
@@ -555,7 +555,7 @@ impl Pal5ScriptContext {
         });
         if let Some(e) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
-            if self.title_script.is_some() {
+            if self.title_scene {
                 self.npc_destroy(handle);
             }
             self.npcs.insert(
@@ -642,7 +642,7 @@ impl Pal5ScriptContext {
 
     fn update_patrols(&mut self, dt: f32) {
         let mut steps = Vec::new();
-        let title = self.title_script.is_some();
+        let title = self.title_scene;
         for (&handle, npc) in &mut self.npcs {
             let Some(patrol) = &mut npc.patrol else {
                 continue;

@@ -296,11 +296,10 @@ impl IDirectorImpl for Pal5StoryDirector {
         let should_resume = {
             let c = self.context.borrow();
             advance
-                && !c.is_sleeping()
+                && c.script_ready()
                 && !c.is_battle_active()
                 && !c.is_choice_active()
                 && !c.is_difficulty_picker_active()
-                && (c.is_script_active() || c.has_pending_script())
         };
         if should_resume {
             match self.vm.borrow().execute() {

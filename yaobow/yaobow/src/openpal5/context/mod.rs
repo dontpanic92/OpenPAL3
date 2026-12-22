@@ -80,10 +80,52 @@ struct Npc {
 enum DeferredScriptCommand {
     Call(u32),
     Flag(i32, i32),
+    AddTimer(f32, u32),
+    ClearTimer,
 }
 
-struct TitleScript {
+#[derive(Default)]
+struct WorldScriptSchedule {
     commands: VecDeque<DeferredScriptCommand>,
+    timers: super::script_timers::ScriptTimers<u32>,
+    expired_timers: VecDeque<u32>,
+}
+
+impl WorldScriptSchedule {
+    fn advance(&mut self, dt: f32) {
+        if let Some(script) = self.timers.advance(dt) {
+            self.expired_timers.push_back(script);
+        }
+    }
+
+    fn apply_state_commands(&mut self, flags: &mut HashMap<i32, i32>) {
+        while let Some(command) = self
+            .commands
+            .pop_front_if(|command| !matches!(command, DeferredScriptCommand::Call(_)))
+        {
+            match command {
+                DeferredScriptCommand::Flag(id, value) => {
+                    flags.insert(id, value);
+                }
+                DeferredScriptCommand::AddTimer(delay, script) => self.timers.add(delay, script),
+                DeferredScriptCommand::ClearTimer => self.timers.clear(),
+                DeferredScriptCommand::Call(_) => unreachable!(),
+            }
+        }
+    }
+
+    fn next_script(
+        &mut self,
+        flags: &mut HashMap<i32, i32>,
+        pending: &mut Option<u32>,
+    ) -> Option<u32> {
+        self.apply_state_commands(flags);
+        match self.commands.pop_front() {
+            Some(DeferredScriptCommand::Call(id)) => Some(id),
+            None => pending.take().or_else(|| self.expired_timers.pop_front()),
+            Some(_) => unreachable!(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -238,10 +280,9 @@ pub struct Pal5ScriptContext {
     opening_title_fade_complete: bool,
     script_active: bool,
     pending_script: Option<u32>,
-    title_script: Option<TitleScript>,
+    title_scene: bool,
     npc_effect_table: Option<Vec<u8>>,
-    script_timers: super::script_timers::ScriptTimers<u32>,
-    expired_timer_scripts: VecDeque<u32>,
+    script_schedule: WorldScriptSchedule,
     needs_vm_reset: bool,
     finished: bool,
     return_to_harbor: bool,
@@ -333,10 +374,9 @@ impl Pal5ScriptContext {
             opening_title_fade_complete: false,
             script_active: true,
             pending_script: None,
-            title_script: None,
+            title_scene: false,
             npc_effect_table: None,
-            script_timers: Default::default(),
-            expired_timer_scripts: VecDeque::new(),
+            script_schedule: WorldScriptSchedule::default(),
             needs_vm_reset: false,
             finished: false,
             return_to_harbor: false,
@@ -372,6 +412,8 @@ impl Pal5ScriptContext {
     }
 
     pub fn set_sleep(&mut self, sec: f32) {
+        // State commands before a Wait are committed even if the coroutine cannot resume yet.
+        self.script_schedule.apply_state_commands(&mut self.flags);
         let credit = if std::mem::take(&mut self.opening_title_fade_complete) {
             super::PREQUEL_TITLE_FADE_WAIT
         } else {
@@ -412,37 +454,25 @@ impl Pal5ScriptContext {
 
     pub fn has_pending_script(&self) -> bool {
         self.pending_script.is_some()
-            || !self.expired_timer_scripts.is_empty()
-            || self
-                .title_script
-                .as_ref()
-                .is_some_and(|title| !title.commands.is_empty())
+            || !self.script_schedule.expired_timers.is_empty()
+            || !self.script_schedule.commands.is_empty()
+    }
+
+    pub(super) fn script_ready(&self) -> bool {
+        !self.is_sleeping() && (self.is_script_active() || self.has_pending_script())
     }
 
     pub fn take_pending_script(&mut self) -> Option<u32> {
-        if let Some(title) = &mut self.title_script {
-            while let Some(command) = title.commands.pop_front() {
-                match command {
-                    DeferredScriptCommand::Call(id) => return Some(id),
-                    DeferredScriptCommand::Flag(id, value) => {
-                        self.flags.insert(id, value);
-                    }
-                }
-            }
-        }
-        self.pending_script
-            .take()
-            .or_else(|| self.expired_timer_scripts.pop_front())
+        self.script_schedule
+            .next_script(&mut self.flags, &mut self.pending_script)
     }
 
-    pub(super) fn defer_script_call(&mut self, id: u32) -> bool {
-        let Some(title) = &mut self.title_script else {
-            return false;
-        };
+    pub(super) fn defer_script_call(&mut self, id: u32) {
         if id != 0 {
-            title.commands.push_back(DeferredScriptCommand::Call(id));
+            self.script_schedule
+                .commands
+                .push_back(DeferredScriptCommand::Call(id));
         }
-        true
     }
 
     pub(super) fn use_title_scene(&mut self, scene: Pal5Scene, map_id: i32) {
@@ -450,9 +480,7 @@ impl Pal5ScriptContext {
         self.current_map_id = Some(map_id);
         self.play_time_seconds = None;
         self.script_active = false;
-        self.title_script = Some(TitleScript {
-            commands: VecDeque::new(),
-        });
+        self.title_scene = true;
     }
 
     pub(super) fn update_title_view(&mut self, dt: f32) {
@@ -464,15 +492,9 @@ impl Pal5ScriptContext {
     pub(super) fn update_title_script(&mut self, dt: f32, music: Option<u32>) {
         self.scripted_music_id = music.map(|id| id as i32);
         self.sleep_sec = (self.sleep_sec - dt).max(0.);
-        self.advance_script_timers(dt);
+        self.script_schedule.advance(dt);
         self.update_npcs(dt);
         self.update_audio(dt);
-    }
-
-    fn advance_script_timers(&mut self, dt: f32) {
-        if let Some(script) = self.script_timers.advance(dt) {
-            self.expired_timer_scripts.push_back(script);
-        }
     }
 
     pub fn take_needs_vm_reset(&mut self) -> bool {
@@ -603,7 +625,7 @@ impl Pal5ScriptContext {
         self.video_player.stop();
         self.movie_texture = None;
         self.pending_script = None;
-        self.global_clear_timer();
+        self.script_schedule = WorldScriptSchedule::default();
         self.script_active = false;
         self.needs_vm_reset = true;
         self.finished = false;
@@ -749,7 +771,7 @@ impl Pal5ScriptContext {
             }
         }
         if !self.pause_menu_open {
-            self.advance_script_timers(delta_sec);
+            self.script_schedule.advance(delta_sec);
         }
         let free_roam = can_free_roam && !self.pause_menu_open;
         if free_roam {
@@ -1064,14 +1086,9 @@ impl Pal5ScriptContext {
     // ---- command handlers: flag ----------------------------------
 
     pub fn flag_set_value(&mut self, flag: f64, value: f64) {
-        let (flag, value) = (flag as i32, value as i32);
-        if let Some(title) = &mut self.title_script {
-            title
-                .commands
-                .push_back(DeferredScriptCommand::Flag(flag, value));
-        } else {
-            self.flags.insert(flag, value);
-        }
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::Flag(flag as i32, value as i32));
     }
 
     pub fn flag_get_value(&mut self, flag: f64) -> f64 {
@@ -1123,12 +1140,15 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: invalid AddTimer({delay}, {script})");
             return;
         }
-        self.script_timers.add(seconds, script as u32);
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::AddTimer(seconds, script as u32));
     }
 
     pub fn global_clear_timer(&mut self) {
-        self.script_timers.clear();
-        self.expired_timer_scripts.clear();
+        self.script_schedule
+            .commands
+            .push_back(DeferredScriptCommand::ClearTimer);
     }
 
     pub fn map_change(&mut self, _variant: f64, map_id: f64) -> f64 {
@@ -1185,6 +1205,45 @@ mod tests {
     use super::actors::actor_look_target;
     use super::ui::{clean_dialog_markup, dialog_canvas};
     use super::*;
+
+    #[test]
+    fn world_script_state_commands_do_not_overtake_a_queued_call() {
+        use DeferredScriptCommand::{AddTimer, Call, Flag};
+
+        let mut schedule = WorldScriptSchedule {
+            commands: VecDeque::from([Flag(1, 7), Call(33), Flag(1, 8), AddTimer(1.0, 44)]),
+            ..Default::default()
+        };
+        let mut flags = HashMap::from([(1, 6)]);
+        let mut pending = None;
+        schedule.apply_state_commands(&mut flags);
+        assert_eq!(flags[&1], 7);
+        schedule.advance(2.0);
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(33));
+        assert_eq!(flags[&1], 7);
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), None);
+        assert_eq!(flags[&1], 8);
+        schedule.advance(1.0);
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(44));
+    }
+
+    #[test]
+    fn clearing_timers_preserves_a_callback_already_dispatched_by_the_scan() {
+        use DeferredScriptCommand::{AddTimer, ClearTimer};
+
+        let mut schedule = WorldScriptSchedule {
+            commands: VecDeque::from([AddTimer(1.0, 33), AddTimer(1.0, 44)]),
+            ..Default::default()
+        };
+        let mut flags = HashMap::new();
+        let mut pending = None;
+        schedule.apply_state_commands(&mut flags);
+        schedule.advance(1.0);
+        schedule.commands.push_back(ClearTimer);
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(33));
+        schedule.advance(2.0);
+        assert_eq!(schedule.next_script(&mut flags, &mut pending), None);
+    }
 
     #[test]
     fn actor_look_target_reverses_transform_target_for_forward_axis() {

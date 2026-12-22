@@ -69,10 +69,7 @@ impl HarborScript {
             return;
         }
         self.context.borrow_mut().update_title_script(dt, music);
-        let runnable = {
-            let context = self.context.borrow();
-            !context.is_sleeping() && (context.is_script_active() || context.has_pending_script())
-        };
+        let runnable = self.context.borrow().script_ready();
         if runnable {
             self.run_script();
         }

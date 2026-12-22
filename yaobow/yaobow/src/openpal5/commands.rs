@@ -17,8 +17,8 @@ use super::lua51::{Lua51Vm, ffi, ffi::lua_State};
 /// Lua dispatch harness. Loaded first, before `NewGame`. `global` (and
 /// the other namespace tables) already exist here because the C command
 /// registration created them. `__pal5_load` returns the loaded script's
-/// entry function (or nil), so `CallScript` invokes it as a Lua→Lua call
-/// — keeping the inner `Wait` yield legal.
+/// entry function (or nil). The dispatcher runs queued calls in Lua
+/// so the inner `Wait` can yield.
 const HARNESS: &str = r#"
 function global.Include(id)
   __pal5_load(id)
@@ -30,7 +30,7 @@ local function call_script(id)
 end
 
 function global.CallScript(id)
-  if __pal5_defer_call(id) == 0 then return call_script(id) end
+  __pal5_defer_call(id)
 end
 
 local raw_pal5_dialog = ui.Dialog
@@ -102,7 +102,7 @@ local raw_map_change = map.Change
 function map.Change(variant, map_id)
   local script_id = raw_map_change(variant, map_id)
   if script_id and script_id > 0 then
-    global.CallScript(script_id)
+    call_script(script_id)
   end
 end
 
@@ -197,10 +197,9 @@ extern "C-unwind" fn pal5_npc_stop_se(state: *mut lua_State) -> i32 {
 extern "C-unwind" fn pal5_defer_call(state: *mut lua_State) -> i32 {
     unsafe {
         let id = ffi::lua_tonumber(state, 1) as u32;
-        let deferred = borrow_ctx!(state).borrow_mut().defer_script_call(id);
-        ffi::lua_pushnumber(state, f64::from(u8::from(deferred)));
+        borrow_ctx!(state).borrow_mut().defer_script_call(id);
     }
-    1
+    0
 }
 
 /// `global.Wait(sec)` — yields `sec` to the driver as the sleep time.
