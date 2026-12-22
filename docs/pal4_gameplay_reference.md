@@ -10651,16 +10651,21 @@ only in the probe.
 Both routes lose 6 HP on scan 47 and clear the status on scan 56, with
 no other hits through scan 140. The overlapping projectiles are
 `cookie11_2` (M17/1) and `cookie09_2` (M17/3). M17/1's actor positions
-agree within 0.001 units through scan 140. In M17/3 they agree within
-0.006 through scan 91 but diverge on the next wall-grazing thrust.
-Feeding the native scan-92 pose `(-228.61937, 444.72430, 1029.09521)`
-and force `(-0.90791214, -0.15589552, 2.470097)` to the port directly
-matches retail's resolved displacement within 0.001 units and resolves
-the same floor height. With independently accumulated inputs the
-port instead stops that thrust. The exact unresolved input is the
-wall follow-up ray after the small pre-wall drift: it remains unclear
-whether that drift alone explains the different hit or whether
-triangle selection at the enumeration boundary also contributes.
+agree within 0.001 units through scan 140. The focused M17/3 replay
+agrees within 0.006 units through scan 92 (0.0013 on scan 92 itself),
+with neither side submitting an obstacle force on that scan.
+
+The apparent scan-92 wall graze was a fixture artifact. `cookie09_1`
+relaunches `cookie09_2` before its proximity update. The original
+fixture had decoded properties but no serialized property map, so
+`ReadProperties` returned early at `0x005a4962`, leaving thrust latched
+from the previous shot. Both retail dumps clear the latch and reload
+authored thrust at `0x005a4c56`–`0x005a4c5c`. Replaying that tail
+with the decoded properties restores `(strength=25, latched=0)` on
+relaunch and eliminates the spurious thrust. The old follow-up ray
+misses in the actual retail wall DFF tree in both dumps, but it is
+never issued for thrust in the corrected replay. The port already
+clears the latch on relaunch.
 
 This covers concurrent updates of every pair, not actor overlap with
 every projectile or routes through the class-0 movement EVFs. It does
