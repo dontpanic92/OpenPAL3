@@ -825,12 +825,11 @@ request `wa004` at the approached limit, even if the quantity was already
 there, and `wa005` between limits. With no selected row they are silent.
 Left/Right select among all six categories without wrapping. Even at an
 endpoint, the press resets the scroll and selection, requests `wa001`, and
-preserves staged counts. PageUp takes priority over PageDown; either takes
-priority over category changes. Left wins over Right. Retail Space silently
-clears Sale's transient message text and hides its page indicator without
-changing the cart or selection. OpenPAL3 Sale has neither widget, so Space
-only suppresses a simultaneous category press; it does not block mouse input
-or substitute for No.
+preserves staged counts. Fresh keys are handled in this order: Enter,
+PageUp, PageDown, Space, Left, Right, then Escape. In standard retail Sale,
+Space clears the transient message and page indicator. HockShop opens a
+different Sale variant that does not show either widget, so Space is silent,
+does not change the draft, and does not block pointer input.
 The projection uses `truncate(base price / 2)`
 per unit; adding or removing units from the draft never touches saved stock
 or money. No clears the draft and row selection without leaving Sale.

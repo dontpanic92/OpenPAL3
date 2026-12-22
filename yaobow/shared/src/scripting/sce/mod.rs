@@ -23,7 +23,7 @@ use crate::openpal3::{
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
     hockshop_buy::{Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer, Transition as BuyTransition},
-    hockshop_sale::{Action as SaleAction, SaleDraft, SaleKeys, SaleShortcut, Transition as SaleTransition, TRANSITION_SOUND as SALE_TRANSITION_SOUND},
+    hockshop_sale::{SaleDraft, SaleKeys, SaleShortcut, Transition as SaleTransition, TRANSITION_SOUND as SALE_TRANSITION_SOUND},
     loaders::sce_loader::SceFile,
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
     states::global_state::{FopState, GlobalState},
@@ -703,7 +703,7 @@ impl SceState {
         let Some(draft) = self.hockshop_sale.as_mut() else { return false; };
         let data = self.asset_mgr.stats_data();
         let mut shortcut_sound = None;
-        let action = SaleAction::for_frame(escape, keys.enter, || {
+        let action = keys.action_for_frame(escape, || {
             let state = self.global_state.persistent_state();
             let renderer = self.status_renderer.inner::<Pal3StatusRenderer>();
             shortcut_sound = match keys.shortcut() {
@@ -736,7 +736,7 @@ impl SceState {
             if transition == SaleTransition::ReturnToShop {
                 self.hockshop_sale = None;
             }
-            if !escape && let Some(sound) = sound {
+            if !keys.escape_requested(escape) && let Some(sound) = sound {
                 self.play_hockshop_sale_sound(sound);
             }
         }

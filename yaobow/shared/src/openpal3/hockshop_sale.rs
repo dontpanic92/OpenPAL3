@@ -55,7 +55,7 @@ impl SaleKeys {
         } else if self.page_down {
             Some(SaleShortcut::Quantity(Action::Subtract))
         } else if self.space {
-            // Retail dismisses the notice before checking arrows. Sale has no host notice to dismiss.
+            // HockShop Sale never shows the standard Sale notice.
             None
         } else if self.left {
             Some(SaleShortcut::CategoryStep(-1))
@@ -63,23 +63,27 @@ impl SaleKeys {
             self.right.then_some(SaleShortcut::CategoryStep(1))
         }
     }
-}
 
-impl Action {
-    pub(crate) fn for_frame(
+    pub(crate) fn escape_requested(&self, escape: bool) -> bool {
+        escape && !self.enter && !self.space && self.shortcut().is_none()
+    }
+
+    pub(crate) fn action_for_frame(
+        &self,
         escape: bool,
-        enter: bool,
-        pointer_action: impl FnOnce() -> Option<Self>,
-    ) -> Option<Self> {
-        if escape {
-            Some(Self::Exit)
-        } else if enter {
-            Some(Self::Checkout)
+        pointer_action: impl FnOnce() -> Option<Action>,
+    ) -> Option<Action> {
+        if self.enter {
+            Some(Action::Checkout)
+        } else if self.escape_requested(escape) {
+            Some(Action::Exit)
         } else {
             pointer_action()
         }
     }
+}
 
+impl Action {
     fn button_sound(self) -> Option<&'static str> {
         match self {
             Self::Checkout | Self::Clear | Self::Exit | Self::SelectCategory(_) => {
@@ -320,9 +324,12 @@ mod tests {
         let money = state.money();
         let mut draft = SaleDraft::new(state.inventory(), &data);
 
-        assert_eq!(Action::for_frame(false, false, || Some(Action::Clear)), Some(Action::Clear));
-        assert_eq!(Action::for_frame(true, true, || unreachable!()), Some(Action::Exit));
-        let checkout = Action::for_frame(false, true, || unreachable!()).unwrap();
+        let keys = SaleKeys::default();
+        assert_eq!(keys.action_for_frame(false, || Some(Action::Clear)), Some(Action::Clear));
+        assert_eq!(keys.action_for_frame(true, || unreachable!()), Some(Action::Exit));
+        let keys = SaleKeys { enter: true, space: true, ..Default::default() };
+        assert!(!keys.escape_requested(true));
+        let checkout = keys.action_for_frame(true, || unreachable!()).unwrap();
         assert_eq!(
             draft.apply(checkout, &mut state, &data).unwrap(),
             (Transition::ReturnToShop, Some("wa001"))
@@ -342,12 +349,14 @@ mod tests {
             ..SaleKeys::default()
         };
         assert_eq!(keys.shortcut(), Some(SaleShortcut::Quantity(Action::Add)));
+        assert!(!keys.escape_requested(true));
         keys.page_up = false;
         assert_eq!(keys.shortcut(), Some(SaleShortcut::Quantity(Action::Subtract)));
         keys.page_down = false;
         assert_eq!(keys.shortcut(), None);
         keys.space = false;
         assert_eq!(keys.shortcut(), Some(SaleShortcut::CategoryStep(-1)));
+        assert!(!keys.escape_requested(true));
         keys.left = false;
         assert_eq!(keys.shortcut(), Some(SaleShortcut::CategoryStep(1)));
     }
@@ -365,12 +374,14 @@ mod tests {
         };
 
         assert_eq!(keys.shortcut(), None);
+        assert_eq!(keys.action_for_frame(true, || None), None);
         assert_eq!(draft.selected(), Some(1));
         assert_eq!(draft.quantity(1), 1);
         assert_eq!(state.money(), money);
         assert_eq!(state.inventory().quantity(1), 3);
 
-        let action = Action::for_frame(false, keys.enter, || Some(Action::Clear)).unwrap();
+        assert!(!keys.escape_requested(true));
+        let action = keys.action_for_frame(true, || Some(Action::Clear)).unwrap();
         assert_eq!(draft.apply(action, &mut state, &data).unwrap().0, Transition::Stay);
         assert_eq!(draft.selected(), None);
         assert_eq!(draft.quantity(1), 0);
