@@ -12617,10 +12617,10 @@ fn authored_role_interaction_precedes_walk_to_switch_mechanism() {
     );
     controller.inner::<super::RoleController>().set_proc_id(901);
 
-    assert_eq!(
-        scene.interact_world(0, &Vec3::new(0., 10., 0.), -1),
-        Some(Some(901))
-    );
+    assert!(matches!(
+        scene.select_world_interaction(0, &Vec3::new(0., 10., 0.), -1),
+        Some(super::WorldInteraction::Npc(_, 901))
+    ));
 }
 
 #[test]
@@ -12638,10 +12638,15 @@ fn pickup_cancels_cleanly_when_player_disappears() {
 }
 
 #[test]
-fn pal3a_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_back() {
+fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_back() {
     use super::{NpcApproach, WorldInteraction};
-    let make_scene = |core, blocked: bool| {
-        let mut map = vec![vec![NavMapPoint { height: 0., distance_to_border: 3 }; 16]; 3];
+    use crate::GameType;
+    let make_scene = |core, game, blocked: bool| {
+        let open = NavMapPoint {
+            height: 0.,
+            distance_to_border: 3,
+        };
+        let mut map = vec![vec![open; 16]; 3];
         if blocked {
             for row in &mut map {
                 row[2] = NavMapPoint { height: 0., distance_to_border: 0 };
@@ -12658,18 +12663,21 @@ fn pal3a_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_b
                 map,
             }],
             unknown2: vec![],
-        }, crate::GameType::PAL3A)
+        }, game)
     };
-    for blocked in [false, true] {
+    let cases = [GameType::PAL3, GameType::PAL3A]
+        .into_iter()
+        .flat_map(|game| [(game, false), (game, true)]);
+    for (game, blocked) in cases {
         let core = CoreScene::create();
-        let scene = make_scene(core.clone(), blocked);
+        let scene = make_scene(core.clone(), game, blocked);
         scene.finish_script_initial_navigation_for_test();
         let leader = scene.get_role_entity(0).unwrap();
         let npc = CoreEntity::create("ROLE_4".into(), true);
         core.add_entity(npc.clone());
         for (actor, x) in [(&leader, 18.), (&npc, 114.)] {
             actor.transform().borrow_mut().set_position(&Vec3::new(x, 1., 18.));
-            let (role, _) = super::role_action_fixture_for_game(actor.clone(), crate::GameType::PAL3A);
+            let (role, _) = super::role_action_fixture_for_game(actor.clone(), game);
             actor.add_component(crate::openpal3::comdef::IRoleController::uuid(), role.query_interface::<IComponent>().unwrap());
         }
         let owner = super::RoleController::get_role_controller(npc.clone()).unwrap();
@@ -12680,6 +12688,7 @@ fn pal3a_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_b
         role.set_native_yaw(30.);
         let original_yaw = role.native_yaw();
         let start = leader.transform().borrow().position();
+        let radius = role.encounter_radius();
         let Some(WorldInteraction::Npc(target, proc)) = scene.select_world_interaction(0, &start, 0) else {
             panic!("expected an NPC interaction");
         };
@@ -12699,6 +12708,11 @@ fn pal3a_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_b
         assert!(matches!(scene.step_npc_approach(&mut interaction, 0.1), NpcApproach::Moving));
         assert!(leader.transform().borrow().position().x > start.x);
         assert!(matches!(scene.step_npc_approach(&mut interaction, 0.4), NpcApproach::Ready));
+        let expected_x = match game {
+            GameType::PAL3 => 114. - 96. * 50. / (96. - radius),
+            _ => 114. - (60. - radius),
+        };
+        assert!((leader.transform().borrow().position().x - expected_x).abs() < 0.01);
         let leader_owner = super::RoleController::get_role_controller(leader.clone()).unwrap();
         assert!(leader_owner.inner::<super::RoleController>().forward_vector()[0] > 0.99);
         let scripted_position = Vec3::new(127., 1., 18.);
@@ -12709,6 +12723,14 @@ fn pal3a_npc_interaction_approaches_and_restores_facing_without_moving_the_npc_b
         assert!((role.native_yaw() - original_yaw).abs() < 0.001);
         assert!(Vec3::sub(&npc.transform().borrow().position(), &scripted_position).norm2() < 0.001);
         role.stop_script_work();
+
+        if game == GameType::PAL3 {
+            let mut close = scene.begin_npc_interaction(leader.clone(), npc.clone(), proc).unwrap();
+            assert!(matches!(scene.step_npc_approach(&mut close, 0.), NpcApproach::Ready));
+            close.finish(true);
+            assert!((role.native_yaw() - original_yaw).abs() < 0.001);
+            continue;
+        }
 
         for suppression in [-17, 0] {
             leader.transform().borrow_mut().set_position(&Vec3::new(100., 1., 18.));

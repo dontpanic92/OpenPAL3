@@ -2113,7 +2113,7 @@ impl AdventureDirectorProps {
                 let proc = owner.interaction.procedure;
                 owner.script = self.sce_vm.start_interaction_proc(proc);
                 if owner.script.is_none() {
-                    log::debug!("PAL3A NPC procedure {proc} is not loaded");
+                    log::debug!("NPC procedure {proc} is not loaded");
                     self.finish_npc_interaction();
                 }
             }

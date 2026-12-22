@@ -118,6 +118,8 @@ enum PickupWalk {
     Blocked,
 }
 
+const NPC_INTERACTION_REACH: f32 = 12. * 5.;
+
 pub(crate) enum WorldInteraction {
     Procedure(u32),
     Npc(ComRc<IEntity>, u32),
@@ -3810,12 +3812,12 @@ impl ScnScene {
         {
             return Some(WorldInteraction::Procedure(proc));
         }
-        let pal3a = self.asset_mgr.game() == crate::GameType::PAL3A;
+        let pal3_family = self.asset_mgr.game().is_pal3_family();
         if let Some((entity, proc)) =
-            self.role_interaction_trigger(position, controlled_role, pal3a.then_some(layer))
+            self.role_interaction_trigger(position, controlled_role, pal3_family.then_some(layer))
         {
             let controller = RoleController::get_role_controller(entity.clone())?;
-            if pal3a && controller.inner::<RoleController>().uses_npc_interaction() {
+            if pal3_family && controller.inner::<RoleController>().uses_npc_interaction() {
                 return Some(WorldInteraction::Npc(entity, proc));
             }
             return Some(WorldInteraction::Procedure(proc));
@@ -3837,18 +3839,23 @@ impl ScnScene {
         let end = target.transform().borrow().position();
         let delta = Vec3::sub(&start, &end);
         let radius = npc.encounter_radius();
-        // PAL3A 414326/414445: contact is distance minus the target radius,
-        // but the walk-to point is 5 NAV cells minus that radius from the NPC.
-        let approach = if delta.norm() - radius >= 60. {
-            let distance = delta.x.hypot(delta.z);
-            if distance <= f32::EPSILON {
+        let contact_distance = (delta.norm() - radius).max(0.);
+        let approach = if contact_distance >= NPC_INTERACTION_REACH {
+            let horizontal_distance = delta.x.hypot(delta.z);
+            if horizontal_distance <= f32::EPSILON {
                 return None;
             }
-            let stand_off = (60. - radius).max(0.);
+            let scale = if self.asset_mgr.game() == crate::GameType::PAL3 {
+                // PAL3 416b19 divides the offset by the radius-adjusted distance.
+                (NPC_INTERACTION_REACH - 10.) / contact_distance
+            } else {
+                // PAL3A 414445 subtracts the target radius from the stand-off instead.
+                (NPC_INTERACTION_REACH - radius).max(0.) / horizontal_distance
+            };
             let goal = Vec3::new(
-                end.x + delta.x * stand_off / distance,
+                end.x + delta.x * scale,
                 start.y,
-                end.z + delta.z * stand_off / distance,
+                end.z + delta.z * scale,
             );
             let layer = npc.nav_layer();
             let (from, to) = self
@@ -3900,8 +3907,9 @@ impl ScnScene {
         }
         let start = interaction.leader.transform().borrow().position();
         let end = interaction.target.transform().borrow().position();
-        let in_reach =
-            |position| Vec3::sub(&position, &end).norm() - target.encounter_radius() < 60.;
+        let in_reach = |position| {
+            Vec3::sub(&position, &end).norm() - target.encounter_radius() < NPC_INTERACTION_REACH
+        };
         let finish_approach = |position| {
             leader.face_interaction_point(end);
             leader.idle();
