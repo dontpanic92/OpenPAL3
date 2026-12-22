@@ -3225,7 +3225,7 @@ pub(super) mod tests {
 
         let factory = Rc::new(Factory::default());
         let random = Rc::new(super::super::random::Pal4CrtRandom::new());
-        random.set_seed_override(Some(1));
+        random.set_seed_override(Some(12345));
         let mut effect = ObjectEffect {
             playback_order: 0,
             released_roots: Default::default(),
@@ -3304,6 +3304,7 @@ pub(super) mod tests {
                 far_view
             },
         );
+        assert_eq!(rng_after_birth.get(), 0xc8d0f32f, "retail first H_187 update");
         assert_eq!(*random.state(), rng_after_birth.get());
         let mut effect = effect_cell.into_inner();
         assert!(

@@ -6143,16 +6143,141 @@ return constructors copy distinct injected waits in reverse order, and the
 rebuilt primary uses fresh samples. `lava04` is touched once per outbound
 cycle, not by the return.
 
-Both controllers and their movement targets still fail closed. In the
-return replay the controller touch is injected, sibling touches are
-recorded without running their programs, the property builder supplies
-decoded task fields and controlled wait samples, and the scene effect
-manager is a handle recorder at the native create/bind/drain boundaries.
-This does not establish the scene-init trigger, shared CRT draw order across
-sibling programs, a moving leader, or real EFT task/object and drain ticks
-in the same native field loop. The OpenPAL4 fixture exercises the real
-shipped effect separately. Static obstacle contact and the separate
-`H_187` wall host are unchanged.
+The composed offline replay starts each controller through the native
+active setter with the authored auto-touch flag. It then runs the arena
+tick (`0x005198f0`) and registry traversal (`0x005a6480`) with all siblings
+present through every main target's second task-6 barrier. In both retail
+dumps, the return copies the original waits without resampling. Cleanup
+draws two fresh waits through the shared CRT sampler (`0x00667630`) on
+the rebuild scan; the next scan publishes the rebuilt primary's reset
+pose. Both return `H_187` handles remain bound during re-arm and alongside
+the next outbound pair; the second task 6 detaches just the old return
+pair. Both nested M14/3 links run again on the next outbound cycle.
+
+At 10 ms per scan with seed 1 and zero sampler clocks, M14/3 `lava03`
+enters its first barrier, rebuild, and second barrier on scans
+723/1441/2084. M14/1 `lava01` does so on 539/1080/1644. With a fixed
+positive clock per scan those checkpoints are 618/1231/1890 and
+511/1024/1536, respectively. In the zero-clock M14/1 replay, `lava01`
+rebuilds again on scan 2211 and draws its next two waits before `lava05`
+reaches its second barrier on scan 2317. There is no shared round barrier
+between siblings. These are replay checkpoints, not retail wall-clock
+predictions.
+
+A separate first-arena replay restores the native obstacle contact
+wrapper (`0x005a3fd0`) and takes leader heights from the shipped collision
+floor DFFs. The fixture supplies a horizontal path and enumerates its
+real triangles at the RenderWare boundary; the original clump ray
+wrapper (`0x00660d00`) and triangle callback (`0x00660e20`) compute and
+publish the hit. With 10 ms scans, seed 1 and zero sampler clocks, both
+dumps find the first overlap with M14/3 `lava07` on scan 408 (floor
+Y −279.043, lava Y −314.941, controlled diameter 36) and with M14/1
+`lava03` on scan 343 (floor Y −203.266, lava Y −282.744, controlled
+diameter 80). In both cases the arena publishes the lava pose before
+testing contact. Neither target dispatches damage with its authored
+zero thrust.
+
+The integrated replay now runs the walk tail (`0x00427553`) before
+each arena scan, including the native wall response and static-floor
+selection. Shipped wall and floor triangles are supplied at the atomic
+enumeration boundary. The actor callback publishes only the position
+accepted by the walk tail. Feeding model `101`'s clump-local atomic
+spheres to the retail merge with its own RenderWare lookup tables gives
+a diameter of `78.49729` in both builds. With that diameter, M14/3
+`lava07` first overlaps on scan **80**, when the moving leader reaches
+the inclusive 60-unit horizontal radius while the lava is still at
+its initial pose. M14/1 `lava03` first overlaps on scan **345**, after
+the lava publishes its pose on that scan. The M14/1 wall stage changes
+the leader's Z at that overlap from `1087.0024` in the floor-only
+control to `1104.2524`; it does not change the first overlap scan.
+Neither replay dispatches damage. These are fixture results for a
+controlled walk and model, not claims about retail input timing.
+Adding the nearby authored class-2 EVF to each static registry leaves
+both lava timestamps unchanged. In M14/1, the native body-sphere
+probe contacts the volume from the first scan and keeps the leap latch
+set through all 550 scans. In M14/3, neither the body spheres nor the
+downward ray contacts the volume on that path, even though the same
+leader overlaps `lava07`. The overlap and leap-admission latch are
+independent. The fixture runs the class-2 contact handler and latch
+write but substitutes the jump-hint UI.
+
+Both controllers and their movement targets still fail closed. The
+arena fixture seeds the registry, supplies decoded task fields, and
+records effect create/bind/detach requests. The integrated contact replay
+starts after input and stride reduction; it does not load the actor
+through the full retail loader or register the full scene EVF set.
+
+A separate replay seeds a continuous root from shipped `H_187`, binding
+its three Show tasks in ObjectList order (`lz2`, `lz2.1`, `lz`). The
+`mx` template in OxnList is not an ObjectList child. In both retail dumps,
+native registration appends the three particle objects in that order.
+The first manager update runs the Show tasks before the particle pass.
+Smooth stop cancels the group, invalidates the handle and preserves the
+frame and class entries. The particle adapters report `1.2 + 0.5` for
+the longer two emitters and `0.35 + 0.15` for `lz`; the root takes the
+maximum, about 1.7 seconds. Detached updates reach aging and publication
+without calling emission. At 250, 100 and 10 ms, respectively, the
+emitters get 7, 17 and 171 detached updates; the next poll unregisters
+all three before the object pass. The 10 ms fixture gets the extra
+update because repeated float subtraction leaves a positive countdown
+after 170 polls.
+
+The arena fixture's ordered create, bind, pose, detach and update events
+now drive a single native EFT manager per block, keyed by the recorded
+GOB handle. Native handle lookup and binding attach each seeded root to
+its owner, and detach preserves the last published root translation even
+as the owner moves. Native equal-key cache insertion, lookup and removal
+(`0x0062ca90`, `0x0062d100`, `0x0062ccf0`) return the earliest retired
+`H_187` root first. Reacquisition registers its particles at the end of
+the class list, without moving still-draining entries. At 10 ms through
+the second task-6 barrier of every main target, both dumps give 47 starts
+with 16 cache hits in M14/3 and 90 starts with 39 hits in M14/1. Both
+reach 24 concurrent tails, including up to four from a single owner.
+The isolated cache peaks at 11 and 19 idle roots respectively, below
+the native eviction threshold of 32. The fixture uses an unbounded
+same-key tree and seeds preparation fields; it does not exercise
+eviction with other effect names, resource loading, or the real owner
+frame transform. Those counts are the controls with particle work
+intercepted.
+
+The particle-enabled replay runs the retail emitter constructor and
+property reader (`0x00611c70`), standard burst and aging routines, and
+reset on reuse with the retail x87 control word. It supplies shipped
+properties at lookup and substitutes texture acquisition and PTank
+creation/publication. With construction time pinned to `12345`, a fresh
+root's first update has 63 births and consumes 1,414 CRT draws (three
+gap draws, two burst-size draws, and the per-birth draws). It ends at
+`0xc8d0f32f` at both 10 and 50 ms; its detached updates consume no CRT
+draws. Both the bounded wall host and the lava movement-effect path
+match that first-frame state in asset-backed OpenPAL4 tests.
+
+The lockstep variant exchanges the CRT state between the GOB and EFT
+fixtures. A cold root reseeds it once per emitter during the GOB
+callback; a cache hit keeps the incoming state and resets the existing
+particle slots. The field EFT pass returns its advanced state before
+the next GOB scan. With map wait reseeding disabled and constructor
+time pinned, M14/3 `lava03` still reaches its first task-6 barrier on
+scan 723, but reaches its second on 2217 instead of the no-particle
+control's 2084. M14/1 `lava01` still reaches its first barrier on 539
+but reaches its second on 1600 instead of 1644. Through all main
+targets' second barriers, both dumps produce 46 starts (17 cache hits),
+846,102 EFT CRT draws and final state `0xcd08b91e` in M14/3; M14/1
+produces 89 starts (38 hits), 1,688,036 draws and state `0xb3940661`.
+With a positive sampler clock (`32 + 10 * (scan - 1)` ms), the same
+comparison preserves the entire GOB pose/start/bind/detach event
+sequence through every second barrier. M14/3 `lava03` reaches its second
+barrier on scan 1890 with or without particle work. M14/1 `lava01`
+reaches it on 1536 in both cases. Each wait draw reseeds, so prior EFT
+draws no longer shift the sampled wait. They still change the shared
+state seen between reseeds: at the last scan the M14/3 control and
+particle variants end at `0x9e7afd4f` and `0xeba1cef4`, respectively;
+M14/1 ends at `0xa0c6cb33` and `0x1a8f32ef`.
+
+These are controlled replay counts, not fixed retail timings. The
+fixtures do not compose full scene loading, other effects' CRT use or
+pre-entry RNG history. In particular, M14/3's six authored `H_187`
+walls are not in the lava root replay. Static obstacle contact and the
+separate wall host are unchanged.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and

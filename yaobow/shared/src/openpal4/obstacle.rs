@@ -2663,9 +2663,16 @@ mod tests {
         transform
             .borrow_mut()
             .set_position(&Vec3::lerp(&start, top, 0.5));
+        loader.crt_random().set_seed_override(Some(12345));
         obstacle.sync_lava_move_effects(&entity, &mut effects, &scene, &loader);
         assert_frames(&effects, &[Some(&rise_tag)], *transform.borrow().matrix());
-        for _ in 0..6 {
+        effects.update(0.05);
+        assert_eq!(
+            *loader.crt_random().state(),
+            0xc8d0f32f,
+            "retail first H_187 update"
+        );
+        for _ in 1..6 {
             effects.update(0.05);
         }
         assert!(!entity.visible());
