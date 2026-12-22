@@ -163,12 +163,7 @@ impl AssetLoader {
                 .is_some_and(|text| read_light_scatter_option(text));
         let video_options = match options.as_ref().map(|text| VideoOptions::read(text)) {
             Some(options) if retail_pal5_scene => options,
-            Some(options) => VideoOptions {
-                glow: options.glow,
-                shadow_quality: options.shadow_quality,
-                prelight_percent: options.prelight_percent,
-                ..VideoOptions::default()
-            },
+            Some(options) => options.for_prequel(),
             None => VideoOptions::default(),
         };
         let npc_models = load_npc_models(&vfs);
@@ -221,7 +216,7 @@ impl AssetLoader {
     }
 
     pub(super) fn grass_static_without_shadows(&self) -> bool {
-        matches!(self.video_options.terrain_quality, 1 | 2)
+        self.retail_pal5_scene && matches!(self.video_options.terrain_quality, 1 | 2)
     }
 
     pub(super) fn sun_effects_enabled(&self) -> bool {
@@ -795,7 +790,9 @@ impl AssetLoader {
                 dynamic_lighting: !fog_exempt || usage == ModelUsage::SocketEffect,
                 normal_maps: !fog_exempt,
                 pal5_clump_pipeline: use_clump_pipeline,
-                billboard_lighting: (self.retail_pal5_scene && !fog_exempt).then_some(
+                billboard_lighting: (!fog_exempt
+                    && matches!(self.game, crate::GameType::PAL5 | crate::GameType::PAL5Q))
+                .then_some(
                     BillboardLighting {
                         crown_lift: 20.0,
                         shadow_alpha_ref: 0.8,
@@ -1171,6 +1168,16 @@ impl Default for VideoOptions {
 }
 
 impl VideoOptions {
+    fn for_prequel(self) -> Self {
+        Self {
+            terrain_quality: self.terrain_quality,
+            glow: self.glow,
+            shadow_quality: self.shadow_quality,
+            prelight_percent: self.prelight_percent,
+            ..Self::default()
+        }
+    }
+
     fn read(options: &str) -> Self {
         let mut result = Self::default();
         let mut video = false;
@@ -1821,6 +1828,15 @@ mod tests {
         assert_eq!(defaults.terrain_quality, 3);
         assert_eq!(defaults.grass_dist, 10);
         assert_eq!(defaults.visible_range, 100);
+    }
+
+    #[test]
+    fn prequel_retains_terrain_quality_without_importing_pal5_grass_options() {
+        let authored = VideoOptions::read("[video]\nTerrainQuality=2\nGrassDist=6\nVisibleRange=75");
+        let prequel = authored.for_prequel();
+        assert_eq!(prequel.terrain_quality, 2);
+        assert_eq!(prequel.grass_dist, VideoOptions::default().grass_dist);
+        assert_eq!(prequel.visible_range, VideoOptions::default().visible_range);
     }
 
     #[test]

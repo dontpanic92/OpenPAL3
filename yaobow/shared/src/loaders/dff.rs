@@ -3503,8 +3503,8 @@ mod lightmap_cache_key_tests {
 
     #[cfg(feature = "pal5-runtime")]
     #[test]
-    #[ignore = "requires PAL5_ASSET_PATH with a local PAL5 installation"]
-    fn installed_pal5_wind_tags_expand_textured_and_untextured_markers() {
+    #[ignore = "requires PAL5_ASSET_PATH and PAL5Q_ASSET_PATH"]
+    fn installed_pal5_family_wind_cards_expand_and_use_retail_shadow_cutoff() {
         fn count_cards(entity: &ComRc<IEntity>) -> usize {
             let mut count = 0;
             if entity.get_component(IBillboardComponent::uuid()).is_some() {
@@ -3515,25 +3515,36 @@ mod lightmap_cache_key_tests {
                 assert_eq!(card.vertices.count(), 5);
                 assert_eq!(card.indices.len(), 12);
                 assert!(card.vertices.position(4).unwrap().norm() < 1e-5);
+                assert_eq!(card.material.params().shadow_alpha_ref, 0.8);
                 count += 1;
             }
             count + entity.children().iter().map(count_cards).sum::<usize>()
         }
 
-        let root = std::env::var("PAL5_ASSET_PATH").unwrap();
-        let loader = crate::openpal5::asset_loader::AssetLoader::new(
-            Rc::new(UnrenderedFactory),
-            Rc::new(packfs::init_virtual_fs(
-                &root,
-                crate::GameType::PAL5.pkg_key(),
-            )),
-            crate::GameType::PAL5,
-        );
-        for (name, cards) in [("zw_gushu", 123), ("zw_shulin_07", 13)] {
-            let tree = loader
-                .load_model(&format!("BuildingP5/zhiwu/{name}.dff"))
-                .unwrap();
-            assert_eq!(count_cards(&tree), cards, "{name}");
+        for (game, path_var, dir, models) in [
+            (
+                crate::GameType::PAL5,
+                "PAL5_ASSET_PATH",
+                "BuildingP5",
+                &[("zw_gushu", 123), ("zw_shulin_07", 13)][..],
+            ),
+            (
+                crate::GameType::PAL5Q,
+                "PAL5Q_ASSET_PATH",
+                "BuildingP5W",
+                &[("zw_gushu", 123)][..],
+            ),
+        ] {
+            let root = std::env::var(path_var).unwrap();
+            let loader = crate::openpal5::asset_loader::AssetLoader::new(
+                Rc::new(UnrenderedFactory),
+                Rc::new(packfs::init_virtual_fs(&root, game.pkg_key())),
+                game,
+            );
+            for &(name, cards) in models {
+                let tree = loader.load_model(&format!("{dir}/zhiwu/{name}.dff")).unwrap();
+                assert_eq!(count_cards(&tree), cards, "{dir}/{name}");
+            }
         }
     }
 
