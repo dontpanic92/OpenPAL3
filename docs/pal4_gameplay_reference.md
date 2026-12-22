@@ -6379,6 +6379,18 @@ matches the terminal CRT state `2434049687`. This checks the aggregate
 effect update with a supplied stage frame and no audio device, not the
 intervening world callbacks or individual draw states.
 
+Both retail builds also match in a bridged M14/3 replay that starts all
+28 entry roots and carries CRT state between the native GOB and EFT
+passes. Over 1,898 scans it records eight `WB013` loop draws, first
+`lava07` overlap at scan 80, 16 moving effect retirements 171 scans after
+detach, and terminal CRT `0x8c494274`. The port control reproduces the
+terminal state and moving-root lifecycle when field roots of all
+lifetimes draw their poll order from the same sequence.
+Previously moving roots used a separate counter from authored EFFECT
+roots, causing duplicate and out-of-order poll keys in the shared list.
+The controls still supply the camera target and audio/render boundaries;
+they do not execute all authored GOB callbacks together.
+
 For M14/1, the 24 authored EFFECT roots consume 141,913 CRT draws in
 the same 90-scan retail replay, ending at `193207984` in both builds.
 The stock OpenPAL4 entry also starts 16 actor-bottom roots (eight each

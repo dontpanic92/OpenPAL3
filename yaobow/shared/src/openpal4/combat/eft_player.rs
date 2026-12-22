@@ -1134,6 +1134,7 @@ pub struct EftCombatPlayer {
     transient_quads: Option<(ComRc<IScene>, u64)>,
     deferred_queue_owner: Rc<()>,
     next_particle_order: Rc<Cell<u64>>,
+    shared_field_order: bool,
     clip_distance: f32,
     active: Vec<ActiveEftInstance>,
     next_poll_order: u64,
@@ -1168,6 +1169,7 @@ impl Default for EftCombatPlayer {
             transient_quads: None,
             deferred_queue_owner: Rc::new(()),
             next_particle_order: Rc::new(Cell::new(0)),
+            shared_field_order: false,
             clip_distance: 1200.0,
             active: Vec::new(),
             next_poll_order: 0,
@@ -2372,7 +2374,7 @@ impl EftCombatPlayer {
             instance.root_orientation =
                 Some(EftRootOrientation::Camera(self.camera_parent.clone()));
         }
-        if matches!(lifetime, EftLifetime::Script(_)) {
+        if self.shared_field_order || matches!(lifetime, EftLifetime::Script(_)) {
             // Root and particle visitors use separate scans of the same registration sequence.
             instance.poll_order = self.next_particle_order.get();
             self.next_particle_order.set(instance.poll_order + 1);
@@ -3043,6 +3045,7 @@ impl EftCombatPlayer {
     pub(in crate::openpal4) fn use_field_registration_sequence(&mut self, sequence: Rc<Cell<u64>>) {
         self.next_draw_order = sequence.clone();
         self.next_particle_order = sequence;
+        self.shared_field_order = true;
     }
 
     pub(super) fn update_with_camera_notifier(

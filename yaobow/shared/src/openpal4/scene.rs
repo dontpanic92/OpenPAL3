@@ -5151,34 +5151,51 @@ mod tests {
         let factory = Rc::new(Factory::default());
         let mut loop_schedule = Vec::new();
         // The six persistent /3 walls are additional to the moving starts.
-        for (block, controller, scans, force_stops, expected) in [
+        for (block, controller, scans, force_stops, mixed_entry, expected, expected_draws) in [
             (
                 "1",
                 "autoLava",
                 1918,
                 false,
-                (81, 34, 28, 1_493_291, 0xdf7baf1b),
+                false,
+                (81, 34, 28, 0xdf7baf1b),
+                Some(1_493_291),
             ),
             (
                 "1",
                 "autoLava",
                 1918,
                 true,
-                (81, 34, 28, 1_489_732, 0x61df7171),
+                false,
+                (81, 34, 28, 0x61df7171),
+                Some(1_489_732),
             ),
             (
                 "3",
                 "antoLava",
                 1898,
                 false,
-                (44, 16, 16, 1_095_780, 0x8edc8719),
+                false,
+                (44, 16, 16, 0x8edc8719),
+                Some(1_095_780),
             ),
             (
                 "3",
                 "antoLava",
                 1898,
                 true,
-                (44, 16, 16, 1_093_403, 0xfb7226fc),
+                false,
+                (44, 16, 16, 0xfb7226fc),
+                Some(1_093_403),
+            ),
+            (
+                "3",
+                "antoLava",
+                1898,
+                false,
+                true,
+                (44, 16, 16, 0x8c494274),
+                None,
             ),
         ] {
             if !force_stops {
@@ -5286,7 +5303,9 @@ mod tests {
                 }
             }
             assert!(links.borrow().targets_supported(&scene.scene));
-            if block == "3" {
+            if mixed_entry {
+                scene.start_initial_field_effects();
+            } else if block == "3" {
                 for name in ["wallA", "wallB", "wallC", "wallD", "wallE", "wallF"] {
                     let owner = scene.get_object(name).unwrap();
                     object_component(&owner)
@@ -5388,7 +5407,13 @@ mod tests {
                 reuses += cached - loader.released_effect_roots.borrow().available("H_187");
                 let scene = scene.borrow();
                 if let Some(group) = scene.field_effects.borrow().as_ref() {
+                    let mut previous_root = None;
                     for (id, tag) in group.player.borrow().test_root_registrations() {
+                        assert!(
+                            previous_root.is_none_or(|previous| previous < id),
+                            "M14/{block} scan {scan}: roots out of registration order",
+                        );
+                        previous_root = Some(id);
                         if let Some(detached_at) = roots.get_mut(&id) {
                             if detached_at.is_none() && tag.is_none() {
                                 *detached_at = Some(scan);
@@ -5403,7 +5428,7 @@ mod tests {
                 let before_effects = *random.state();
                 scene.advance_field_effects(0.01, &session.borrow());
                 let after_effects = *random.state();
-                if block == "3" && !force_stops {
+                if block == "3" && !force_stops && !mixed_entry {
                     let boundary = match scan {
                         1 => Some((0x00003039, 0x6df49228)),
                         42 => Some((0x05ca0195, 0xbfeda7c1)),
@@ -5478,10 +5503,13 @@ mod tests {
                 "M14/{block} first touches",
             );
             assert_eq!(
-                (starts, retired, reuses, draws, *random.state()),
+                (starts, retired, reuses, *random.state()),
                 expected,
-                "M14/{block}, forced stops: {force_stops}",
+                "M14/{block}, forced stops: {force_stops}, mixed entry: {mixed_entry}",
             );
+            if let Some(expected_draws) = expected_draws {
+                assert_eq!(draws, expected_draws);
+            }
         }
     }
 
