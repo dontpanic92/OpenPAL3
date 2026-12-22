@@ -8,6 +8,21 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 lightColor[16];
     vec4 sunDir;
     vec4 sunColor;
+    mat4 lightViewProj[3];
+    vec4 cascadeSplits;
+    vec4 shadowParams;
+    vec4 fogColor;
+    vec4 fogParams;
+    vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
+    vec4 waterTime;
+    vec4 pal5StaticGlossLift;
+    vec4 pal5SkinLighting;
+    vec4 pal5PrelitAmbient;
+    vec4 pal5PrelitSun;
+    vec4 pal5Unshadowed;
 } frame;
 layout(set = 1, binding = 0) uniform PerInstanceUbo {
     mat4 model;
@@ -16,15 +31,15 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;
     vec4 uv_xform;
-    vec4 reflectance;
 } material;
 
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec2 uv;
+layout(location = 4) in uint argb;
 layout(location = 0) out vec2 fragUv;
 layout(location = 1) out vec3 worldPosition;
-layout(location = 2) out vec3 diffuse;
+layout(location = 2) out vec4 diffuse;
 layout(location = 3) out vec3 specular;
 
 void main() {
@@ -36,22 +51,21 @@ void main() {
     worldPosition = world.xyz;
     fragUv = uv * material.uv_xform.xy + material.uv_xform.zw;
     vec3 n = normalize(normal * mat3(instance.model));
-    vec3 lit = frame.ambient.rgb * material.reflectance.x;
+    vec3 lit = frame.ambient.rgb;
     specular = vec3(0);
     if (frame.sunDir.w > 0.5) {
         vec3 lightDir = normalize(frame.sunDir.xyz);
         float ndl = dot(n, lightDir);
-        lit += max(ndl, 0.0) * frame.sunColor.rgb * material.reflectance.y;
-        if (material.reflectance.z > 0.0) {
-            vec3 viewNormal = (vec4(n, 0) * frame.view).xyz;
-            vec3 viewLight = (vec4(lightDir, 0) * frame.view).xyz;
-            float highlight = ndl >= 0.0
-                ? pow(max(dot(reflect(-viewLight, viewNormal),
-                              normalize(-viewPosition.xyz)), 0.0), material.reflectance.w)
-                : 0.0;
-            specular = clamp((max(lit - 1.0, 0.0) + highlight)
-                * frame.sunColor.rgb * material.reflectance.z, 0.0, 1.0);
-        }
+        lit += max(ndl, 0.0) * frame.sunColor.rgb;
+        vec3 viewNormal = (vec4(n, 0) * frame.view).xyz;
+        vec3 viewLight = (vec4(lightDir, 0) * frame.view).xyz;
+        float highlight = ndl > 0.0
+            ? pow(max(dot(reflect(-viewLight, viewNormal),
+                          normalize(-viewPosition.xyz)), 0.0), 32.0)
+            : 0.0;
+        float gain = frame.pal5Unshadowed.x;
+        specular = clamp((max(lit - 1.0, 0.0) + highlight)
+            * frame.sunColor.rgb * gain, 0.0, 1.0);
     }
-    diffuse = clamp(lit * material.tint.rgb, 0.0, 1.0);
+    diffuse = unpackUnorm4x8(argb).zyxw * material.tint;
 }

@@ -466,3 +466,27 @@ At native resolution with Glow and the PAL3 screen effect off, Vulkan renders su
 **Matched retail performance preflight:** The installed retail Prequel's windowed quality-3 profile requests `MultiSample=8`. A read-only D3D9 `GetPresentParameters` call on the game's presentation thread confirmed a 1280×720 swap chain with 8× multisampling (quality index 0) and `D3DPRESENT_INTERVAL_IMMEDIATE`. The port's Vulkan scene attachments and pipelines use one sample, and its presentation policy selects `MAILBOX` when available or `FIFO` otherwise. Matching the title cast and camera alone would not match this render workload or pacing policy. The existing port profiler also reports `engine.update` wall time and visibility-list gauges, not present-to-present timing or whole-frame API draw counts. No matched timings or draw-count ratios were collected, and no renderer changes were made for this comparison.
 
 Logical-resolution world draws use a scissor sized to the offscreen target, including when refraction is disabled or falls back to replay. Resampling and UI composition still use the window extent. The installed harbor check compares the sky pixel-for-pixel before and after switching water paths, so it also catches a clipped strip if the logical target is wider than the window.
+
+The PAL5 title landscape's 90 normal-mapped draws use the shared rigid bump
+path. Both retail engines select it from the first material's MatFX type 1
+(PAL5 `0x53b290`, PAL5Q `0x53b9e0`); the shader samples the authored bump map.
+Without a shadow atlas, the captured PAL5 `normalmap_fog` pair uses the full
+scene sun, a light-aligned normal-map basis, and material specular multiplied by
+10 with a floor of 0.1. The exponent is one minus material ambient (capped at
+0.99), times 100, capped at 32. The landscape authors 0.03 for both fields,
+which yields the captured strength and exponent of 0.3 and 32. The existing
+shadowed response is unchanged.
+
+The other 41 landscape groups use the shared rigid vertex-gloss pass. In the
+unshadowed callback, the sun contributes at full strength and `MapInfo.ini`
+`Reflection` scales sun-colored gloss (`0.5` for PAL5 `jiemian`, zero if absent).
+Six light-disabled pine-card groups use the separate baked-RGBA gloss pass:
+authored vertex color supplies diffuse and alpha, while the sun contributes a
+texture-modulated highlight. The pine alpha test accepts values that round to
+50 or higher; the clouds and waterfall keep their MatFX prelight and UV
+animation, and the circle keeps its two-layer additive pass.
+
+The cranes use the shared attached-skin pass with full sun, ambient multiplied
+by `0.8`, and no specular. Their authored render flags retain two-sided depth
+writes and the skin alpha threshold of 200. Neither the PAL5 title nor the
+Prequel harbor needs a title-only lighting shader.

@@ -3,7 +3,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "tree_wind.glsl"
 #include "pal5_point_light.glsl"
-layout(constant_id = 2) const bool TITLE_LIGHTING = false;
+layout(constant_id = 2) const bool PAL5_RIGID_BUMP = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -56,9 +56,12 @@ void main() {
     fragTangent = normalize(tangent * mat3(perInstanceUbo.model));
     fragBitangent = vec3(0);
     fragViewDirection = vec3(0);
-    if (TITLE_LIGHTING) {
-        fragTangent = normalize(cross(-perFrameUbo.sunDir.xyz, fragNormal));
-        fragBitangent = normalize(cross(fragNormal, fragTangent));
+    if (PAL5_RIGID_BUMP && perFrameUbo.shadowParams.x < 0.5) {
+        vec3 lightTangent = cross(-perFrameUbo.sunDir.xyz, fragNormal);
+        if (dot(lightTangent, lightTangent) > 1e-8) {
+            fragTangent = normalize(lightTangent);
+            fragBitangent = normalize(cross(fragNormal, fragTangent));
+        }
         fragViewDirection = normalize(-(world * perFrameUbo.view).xyz);
     }
     if (PAL5_SKIN) {

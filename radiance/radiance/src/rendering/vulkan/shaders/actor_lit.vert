@@ -32,6 +32,9 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 waterTime;
     vec4 pal5StaticGlossLift;
     vec4 pal5SkinLighting;
+    vec4 pal5PrelitAmbient;
+    vec4 pal5PrelitSun;
+    vec4 pal5Unshadowed;
 } perFrameUbo;
 
 layout(set = 3, binding = 0) uniform MaterialParams {
@@ -71,12 +74,16 @@ void main() {
 
     if (VERTEX_GLOSS || PAL5_SKIN) {
         bool shadowed = perFrameUbo.shadowParams.x > 0.5 && perFrameUbo.sunDir.w > 0.5;
+        bool nativeUnshadowed = !shadowed && perFrameUbo.pal5Unshadowed.w > 0.5;
         bool authoredHarborGloss = VERTEX_GLOSS && perFrameUbo.pal5StaticGlossLift.w > 0.5;
         bool skinAmbientOverride = PAL5_SKIN && mat.skinAmbient.w < 0.0 && perFrameUbo.pal5SkinLighting.y > 0.5;
         float ambientMix = perFrameUbo.pal5SkinLighting.x;
         vec3 base = skinAmbientOverride
             ? ambientMix * mat.skinAmbient.rgb + max(1.0 - ambientMix, 0.0) * perFrameUbo.ambient.rgb
             : perFrameUbo.ambient.rgb;
+        if (nativeUnshadowed && PAL5_SKIN && !skinAmbientOverride) {
+            base *= perFrameUbo.pal5Unshadowed.y;
+        }
         if (authoredHarborGloss) {
             // The harbor vertex programs use raw ambient whether or not an atlas is bound.
             base += perFrameUbo.pal5StaticGlossLift.rgb;
@@ -86,7 +93,7 @@ void main() {
         if (perFrameUbo.sunDir.w > 0.5) {
             vec3 sun = normalize(perFrameUbo.sunDir.xyz);
             ndl = dot(fragNormal, sun);
-            base += perFrameUbo.sunColor.rgb * ((authoredHarborGloss ? 1.0 : 0.6) * max(ndl, 0.0));
+            base += perFrameUbo.sunColor.rgb * ((nativeUnshadowed || authoredHarborGloss ? 1.0 : 0.6) * max(ndl, 0.0));
             if (VERTEX_GLOSS && ndl > 0.0) {
                 vec3 viewPos = (world * perFrameUbo.view).xyz;
                 vec3 reflected = reflect(-sun, fragNormal) * mat3(perFrameUbo.view);
@@ -110,7 +117,8 @@ void main() {
         // The unshadowed point-light variant takes overbright from the
         // point sum; the no-point and CSM variants use ambient plus sun.
         vec3 excess = max((count > 0 && !shadowed ? points : base) - vec3(1.0), vec3(0.0));
-        vec3 gloss = (excess + phong) * perFrameUbo.sunColor.rgb * (authoredHarborGloss ? 0.5 : 0.3);
+        float gain = nativeUnshadowed ? perFrameUbo.pal5Unshadowed.x : (authoredHarborGloss ? 0.5 : 0.3);
+        vec3 gloss = (excess + phong) * perFrameUbo.sunColor.rgb * gain;
         fragGloss = shadowed ? gloss : clamp(gloss, 0.0, 1.0);
         fragDiffuse = clamp(base * mat.tint.rgb, 0.0, 1.0);
     } else if (mat.misc.z > 0.5) {

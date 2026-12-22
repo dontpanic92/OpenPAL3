@@ -90,6 +90,7 @@ pub struct MaterialParams {
     pub tint: [f32; 4],
     /// Material ambient reflectance, consumed by PAL3 CVD lighting.
     /// PAL5 lit shaders use ambient/diffuse gains, specular scale, and exponent.
+    /// PAL5 rigid bump stores unshadowed scale/exponent in x/y, shadowed in z/w.
     /// PAL5 lit prelight uses z for the RenderWare material modulation flag.
     pub ambient: [f32; 4],
     /// Authored ambient override for plain PAL5 skin, before the scene blend.

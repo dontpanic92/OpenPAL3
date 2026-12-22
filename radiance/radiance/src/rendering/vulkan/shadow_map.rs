@@ -293,7 +293,7 @@ impl ShadowMap {
                 | ShaderProgram::Pal5SkinLit
                 | ShaderProgram::Pal5NormalLit
                 | ShaderProgram::Pal5SkinNormalLit
-                | ShaderProgram::Pal5TitleLit
+                | ShaderProgram::Pal5PrelitGloss
                 | ShaderProgram::Pal3Actor
                 | ShaderProgram::Pal3Lightmap
                 | ShaderProgram::Pal3Prop
@@ -505,21 +505,20 @@ fn program_components(program: ShaderProgram) -> VertexComponents {
         | ShaderProgram::Pal5SkinLit
         | ShaderProgram::Pal5NormalLit
         | ShaderProgram::Pal5SkinNormalLit
-        | ShaderProgram::Pal5TitleLit
-        | ShaderProgram::Pal5TitleNormalLit => {
+        | ShaderProgram::Pal5RigidNormalLit => {
             let mut components =
                 VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
             if matches!(
                 program,
                 ShaderProgram::Pal5NormalLit
                     | ShaderProgram::Pal5SkinNormalLit
-                    | ShaderProgram::Pal5TitleNormalLit
+                    | ShaderProgram::Pal5RigidNormalLit
             ) {
                 components |= VertexComponents::TANGENT;
             }
             components
         }
-        ShaderProgram::TerrainSplat => {
+        ShaderProgram::TerrainSplat | ShaderProgram::Pal5PrelitGloss => {
             VertexComponents::POSITION
                 | VertexComponents::NORMAL
                 | VertexComponents::TEXCOORD

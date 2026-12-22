@@ -37,6 +37,8 @@ pub struct MapSun {
     pub ambient_scale: f32,
     /// Scale of the environment directional light color (`DLit`).
     pub sun_scale: f32,
+    /// Scale of sun RGB used for rigid gloss (`Reflection`).
+    pub gloss_specular: f32,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
     pub grass_shadow_ambient: f32,
     /// Base visibility distance before applying the user's `VisibleRange` percentage.
@@ -65,6 +67,7 @@ impl MapInfoFile {
         let mut center = (2560.0f32, 2560.0f32);
         let mut ambient_scale = 1.0;
         let mut sun_scale = 1.0;
+        let mut gloss_specular = 0.0;
         let mut underwater = false;
         let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
         let mut use_fog = None;
@@ -76,6 +79,7 @@ impl MapInfoFile {
                          center: (f32, f32),
                          ambient_scale,
                          sun_scale,
+                         gloss_specular,
                          underwater,
                          vis_len_scale,
                          use_fog,
@@ -111,6 +115,7 @@ impl MapInfoFile {
                         position,
                         ambient_scale,
                         sun_scale,
+                        gloss_specular,
                         grass_shadow_ambient: if underwater { 1.0 } else { ambient_scale },
                         vis_len_scale,
                         use_fog,
@@ -135,6 +140,7 @@ impl MapInfoFile {
                     center,
                     ambient_scale,
                     sun_scale,
+                    gloss_specular,
                     underwater,
                     vis_len_scale,
                     use_fog,
@@ -143,6 +149,7 @@ impl MapInfoFile {
                 center = (2560.0, 2560.0);
                 ambient_scale = 1.0;
                 sun_scale = 1.0;
+                gloss_specular = 0.0;
                 underwater = false;
                 vis_len_scale = DEFAULT_VIS_LEN_SCALE;
                 use_fog = None;
@@ -174,6 +181,13 @@ impl MapInfoFile {
                         sun_scale = value;
                     }
                 }
+                "Reflection" => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        gloss_specular = value;
+                    }
+                }
                 "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
                 "UseFog" => use_fog = v.parse::<i32>().ok().map(|value| value != 0),
                 _ if k.eq_ignore_ascii_case("ScatterExp") => {
@@ -202,6 +216,7 @@ impl MapInfoFile {
             center,
             ambient_scale,
             sun_scale,
+            gloss_specular,
             underwater,
             vis_len_scale,
             use_fog,
@@ -243,14 +258,16 @@ mod tests {
     #[test]
     fn map_light_scales_reset_and_underwater_only_overrides_grass() {
         let maps = MapInfoFile::parse(
-            "[9998]\nName=jiemian\nAmbient=0.8\nDLit=1.3\n\
+            "[9998]\nName=jiemian\nAmbient=0.8\nDLit=1.3\nReflection=0.5\n\
              [1]\nName=underwater\nAmbient=0.4\nDLit=NaN\nUnderWater=1\n",
         );
         let harbor = maps.sun("jiemian").unwrap();
         assert_eq!((harbor.ambient_scale, harbor.sun_scale), (0.8, 1.3));
+        assert_eq!(harbor.gloss_specular, 0.5);
         let underwater = maps.sun("underwater").unwrap();
         assert_eq!((underwater.ambient_scale, underwater.sun_scale), (0.4, 1.0));
         assert_eq!(underwater.grass_shadow_ambient, 1.0);
+        assert_eq!(underwater.gloss_specular, 0.0);
     }
 
     #[test]

@@ -88,7 +88,7 @@ impl Pipeline {
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(shader.vk_vert_shader_module());
 
-        // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> TITLE_LIGHTING,
+        // Specialization: 0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 2 -> PAL5_RIGID_BUMP,
         // 3 -> PAL3A_SHADOW, 4 -> PAL3_SCENE_SPRITE, 5 -> VERTEX_GLOSS, 6 -> PAL5_SKIN.
         let alpha_blend = key.blend == BlendMode::AlphaBlend;
         let depth_writing_blend = alpha_blend && key.depth == DepthMode::TestWriteLessEqual;
@@ -102,7 +102,7 @@ impl Pipeline {
         let alpha_test_bytes = [
             alpha_test_value.to_ne_bytes(),
             alpha_blend_value.to_ne_bytes(),
-            u32::from(key.program == ShaderProgram::Pal5TitleNormalLit).to_ne_bytes(),
+            u32::from(key.program == ShaderProgram::Pal5RigidNormalLit).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::Pal3aShadow).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::Pal3SceneSprite).to_ne_bytes(),
             u32::from(key.program == ShaderProgram::StaticVertexGloss).to_ne_bytes(),

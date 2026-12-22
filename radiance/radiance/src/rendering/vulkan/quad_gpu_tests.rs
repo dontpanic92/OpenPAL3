@@ -450,8 +450,8 @@ fn pal3_geometry_gpu_matches_lighting_blend_modes_and_fog() {
 
 #[test]
 #[ignore = "requires a working Vulkan loader and ICD"]
-fn pal5_title_gpu_matches_vertex_gloss_skin_ambient_and_light_aligned_normals() {
-    check_quad_gpu(None, Some(ShaderProgram::Pal5TitleLit));
+fn pal5_gpu_matches_unshadowed_gloss_skin_and_light_aligned_normals() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal5PrelitGloss));
 }
 
 #[test]
@@ -761,7 +761,7 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                     static_unshadowed,
                 );
             }
-        } else if opacity == Some(ShaderProgram::Pal5TitleLit) {
+        } else if opacity == Some(ShaderProgram::Pal5PrelitGloss) {
             check_title_lighting(
                 &device,
                 &allocator,
@@ -4100,22 +4100,28 @@ fn check_title_lighting(
         ))
     });
     for (case, program, normal_z, fog) in [
-        (0, ShaderProgram::Pal5TitleLit, 1., false),
-        (1, ShaderProgram::Pal5TitleLit, 1., false),
-        (2, ShaderProgram::Pal5TitleLit, -1., false),
-        (3, ShaderProgram::Pal5TitleNormalLit, 1., false),
+        (0, ShaderProgram::StaticVertexGloss, 1., false),
+        (1, ShaderProgram::Pal5PrelitGloss, 1., false),
+        (2, ShaderProgram::StaticVertexGloss, -1., false),
+        (3, ShaderProgram::Pal5RigidNormalLit, 1., false),
         (4, ShaderProgram::Pal5NormalLit, 1., false),
-        (5, ShaderProgram::Pal5TitleLit, 1., true),
+        (5, ShaderProgram::StaticVertexGloss, 1., true),
+        (6, ShaderProgram::Pal5PrelitGloss, 1., false),
+        (7, ShaderProgram::Pal5SkinLit, 1., false),
     ] {
         let mapped = matches!(
             program,
-            ShaderProgram::Pal5TitleNormalLit | ShaderProgram::Pal5NormalLit
+            ShaderProgram::Pal5RigidNormalLit | ShaderProgram::Pal5NormalLit
         );
         let mut projection = Mat44::new_identity();
         projection[0][0] = 10.;
         projection[1][1] = 10.;
         let mut per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &projection);
         per_frame.set_lighting([0.1, 0.2, 0.3], &[]);
+        per_frame.set_pal5_unshadowed(Some(crate::scene::Pal5UnshadowedLighting {
+            gloss_specular: 0.5,
+            skin_ambient_scale: 0.8,
+        }));
         per_frame.set_sun(Some((
             if mapped { [0.6, 0., 0.8] } else { [0., 0., 1.] },
             [0.4, 0.2, 0.1],
@@ -4139,13 +4145,14 @@ fn check_title_lighting(
             .blend(BlendMode::Opaque)
             .cull(CullMode::None)
             .params(MaterialParams {
-                ambient: if mapped {
+                ambient: if program == ShaderProgram::Pal5RigidNormalLit {
+                    [0.3, 32., 0.15, 32.]
+                } else if mapped {
                     [1., 1., 0.3, 32.]
-                } else if case == 1 {
-                    [0.8, 1., 0., 32.]
                 } else {
-                    [1., 1., 0.5, 32.]
+                    MaterialParams::default().ambient
                 },
+                alpha_ref: if case == 6 { 49.5 / 255. } else { 0. },
                 ..Default::default()
             })
             .build();
@@ -4167,7 +4174,18 @@ fn check_title_lighting(
             (0.1, -0.1),
             (0.1, 0.1),
         ] {
-            let mut vertex = vec![x, y, -0.5, 0., 0., normal_z];
+            for value in [x, y, -0.5] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            if program == ShaderProgram::Pal5PrelitGloss {
+                let argb = if case == 6 {
+                    0x3180_4060u32
+                } else {
+                    0x8080_4060u32
+                };
+                bytes.extend_from_slice(&argb.to_le_bytes());
+            }
+            let mut vertex = vec![0.0f32, 0., normal_z];
             if mapped {
                 vertex.extend_from_slice(&[1., 0., 0.]);
             }
@@ -4180,6 +4198,9 @@ fn check_title_lighting(
             VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD;
         if mapped {
             components |= VertexComponents::TANGENT;
+        }
+        if program == ShaderProgram::Pal5PrelitGloss {
+            components |= VertexComponents::DIFFUSE_ARGB;
         }
         let object = Rc::new(
             VulkanRenderObject::new(
@@ -4226,6 +4247,15 @@ fn check_title_lighting(
             })
         };
         let pixels = draw(target);
+        if case == 6 {
+            assert!(
+                pixels
+                    .chunks_exact(4)
+                    .all(|pixel| pixel == [20, 40, 60, 80])
+            );
+            descriptors.free_per_frame_descriptor_sets(&frame_sets);
+            continue;
+        }
         if program == ShaderProgram::Pal5NormalLit {
             per_frame.set_harbor_reflection_world_clip(0.0);
             ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
@@ -4237,10 +4267,16 @@ fn check_title_lighting(
         }
         let highlight = (0.5f64 / 0.27f64.sqrt()).powi(32);
         let expected = match case {
-            1 => [96., 43.2, 13.6],
+            1 => std::array::from_fn(|i| {
+                [200., 120., 40.][i]
+                    * ([128., 64., 96.][i] / 255. + [0.2, 0.1, 0.05][i] * highlight)
+                    * 128.
+                    / 255.
+            }),
             2 => [20., 24., 12.],
             3 => [99.2, 47.76, 15.96],
             4 => [47.23, 32.17, 13.36],
+            7 => [96., 43.2, 13.6],
             _ => [
                 200. * (0.5 + 0.2 * highlight),
                 120. * (0.4 + 0.1 * highlight),
@@ -4261,7 +4297,7 @@ fn check_title_lighting(
                     "case {case}: {pixel:?} != {expected:?}"
                 );
             }
-            assert_eq!(pixel[3], 255);
+            assert_eq!(pixel[3], if case == 1 { 128 } else { 255 });
         }
         descriptors.free_per_frame_descriptor_sets(&frame_sets);
     }

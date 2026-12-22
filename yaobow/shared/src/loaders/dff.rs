@@ -117,7 +117,6 @@ pub enum DffGlossLighting {
     #[default]
     Default,
     /// PAL5 title's unshadowed gloss and normal lighting.
-    Pal5Title,
     /// Shared PAL5/PAL5Q skin lighting and MatFX.
     Pal5Skin,
     /// Vertex gloss for ordinary opaque, dynamically-lit map geometry.
@@ -888,6 +887,7 @@ fn load_clump(
             entity.clone(),
             component_factory,
             geometry,
+            atomic.matfx_enabled(),
             hooks.uses_eft_bin_mesh(),
             ordinal,
             hanim_bone.as_ref(),
@@ -1261,6 +1261,7 @@ fn create_geometry(
     entity: ComRc<IEntity>,
     component_factory: &Rc<dyn ComponentFactory>,
     geometry: &fileformats::rwbs::geometry::Geometry,
+    atomic_matfx: bool,
     use_eft_bin_mesh: bool,
     atomic_ordinal: Option<u32>,
     hanim_bone: Option<&HAnimBone>,
@@ -1430,6 +1431,19 @@ fn create_geometry(
     let light = geometry
         .flags
         .contains(fileformats::rwbs::FormatFlag::LIGHT);
+    let static_gloss = gloss_lighting == DffGlossLighting::StaticVertex;
+    let regular_prelight = pal5_material_rules && skin_plugin.is_none();
+    let prelit_gloss = static_gloss
+        && cfg!(not(vita))
+        && regular_prelight
+        && !light
+        && !atomic_matfx
+        && materials.iter().all(|m| m.matfx_type.unwrap_or(0) == 0)
+        && geometry
+            .prelit
+            .as_ref()
+            .is_some_and(|colors| colors.len() == vertices.len())
+        && normals.is_some_and(|normals| normals.len() == vertices.len());
     let children_before = entity.children().len();
     let is_rigid = skin_info.is_none();
     let replaces_atomic =
@@ -1440,18 +1454,11 @@ fn create_geometry(
         vertices,
         normals,
         geometry.prelit.as_deref().and_then(|colors| {
-            let regular_prelight = pal5_material_rules
-                && skin_plugin.is_none()
-                && gloss_lighting != DffGlossLighting::Pal5Title;
             let regular_matfx = regular_prelight
                 && materials
                     .iter()
                     .any(|material| material.matfx_type == Some(5));
-            let unlit_prelight = !light
-                && (normal_maps || regular_prelight)
-                // Title tree cards use gloss; only their UV-animated cloud/water peers are prelit.
-                && !(gloss_lighting == DffGlossLighting::Pal5Title
-                    && materials.iter().all(|m| m.userdata_name.is_none()));
+            let unlit_prelight = !light && (normal_maps || regular_prelight);
             (unlit_prelight || (light && regular_matfx)).then_some((colors, geometry.flags))
         }),
         triangles,
@@ -1470,7 +1477,7 @@ fn create_geometry(
         foliage_shadow,
         false,
         pal5_material_rules,
-        if gloss_lighting == DffGlossLighting::StaticVertex && !light {
+        if static_gloss && !light && !prelit_gloss {
             DffGlossLighting::Default
         } else {
             gloss_lighting
@@ -1631,12 +1638,18 @@ pub(crate) fn create_geometry_internal(
     let lit_prelight =
         prelit.is_some_and(|(_, flags)| flags.contains(fileformats::rwbs::FormatFlag::LIGHT));
     let pal5_skin = gloss_lighting == DffGlossLighting::Pal5Skin && skin_info.is_some();
-    let has_normals = (prelit.is_none() || lit_prelight || pal5_skin)
+    let prelit_gloss =
+        gloss_lighting == DffGlossLighting::StaticVertex && prelit.is_some() && !lit_prelight;
+    let has_normals = (prelit.is_none() || lit_prelight || pal5_skin || prelit_gloss)
         && dynamic_lighting
         && normals.map_or(false, |n| n.len() == vertices.len());
     // Both retail skin dispatchers select the atomic's bump path from material zero.
-    let pal5_skin_bump = normal_maps
-        && pal5_skin
+    let pal5_skin_bump =
+        normal_maps && pal5_skin && materials.first().is_some_and(|m| m.matfx_type == Some(1));
+    let pal5_rigid_bump = cfg!(not(vita))
+        && normal_maps
+        && pal5_material_rules
+        && skin_info.is_none()
         && materials.first().is_some_and(|m| m.matfx_type == Some(1));
     let mut r_normals: Vec<Vec3> = vec![];
     for i in 0..vertices.len() {
@@ -1658,9 +1671,7 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut material_to_indices: Vec<(u16, MaterialGroupedIndices)> = Vec::new();
-    let atomic_state = (pal5_material_rules
-        && (skin_info.is_some()
-            || prelit.is_some() && gloss_lighting != DffGlossLighting::Pal5Title))
+    let atomic_state = (pal5_material_rules && (skin_info.is_some() || prelit.is_some()))
         .then(|| pal5_atomic_state(materials));
     #[cfg(not(vita))]
     let skin_ambient = atomic_state
@@ -1728,7 +1739,7 @@ pub(crate) fn create_geometry_internal(
                             path.as_ref(),
                             texture_resolver,
                             has_normals,
-                            normal_maps && !pal5_skin,
+                            normal_maps && !pal5_skin && !pal5_rigid_bump,
                         )
                     }
                 } else if let (Some(tint), Some(_)) =
@@ -1776,7 +1787,9 @@ pub(crate) fn create_geometry_internal(
                             TextureStore::get_or_update_straight(&texture.name, || {
                                 decode_texture(vfs, path, &texture.name, texture_resolver)
                             });
-                        let program = if lit_prelight && has_normals {
+                        let program = if prelit_gloss && has_normals {
+                            ShaderProgram::Pal5PrelitGloss
+                        } else if lit_prelight && has_normals {
                             ShaderProgram::Pal5PrelitLit
                         } else {
                             ShaderProgram::Pal4Effect
@@ -1798,6 +1811,12 @@ pub(crate) fn create_geometry_internal(
                                 f32::from(u8::from(modulate)),
                                 0.,
                             ];
+                        }
+                        if program == ShaderProgram::Pal5PrelitGloss {
+                            params.tint = material
+                                .color
+                                .to_le_bytes()
+                                .map(|value| f32::from(value) / 255.);
                         }
                         MaterialDef::builder(program)
                             .textures_with_samplers(
@@ -1846,6 +1865,7 @@ pub(crate) fn create_geometry_internal(
                         blend = BlendMode::Additive
                     }
                     radiance::rendering::ShaderProgram::Pal4Effect
+                    | radiance::rendering::ShaderProgram::Pal5PrelitGloss
                     | radiance::rendering::ShaderProgram::Pal5PrelitLit => {
                         blend = BlendMode::AlphaBlend
                     }
@@ -1885,11 +1905,18 @@ pub(crate) fn create_geometry_internal(
                         (0.7, 32.0)
                     };
                     p.ambient = [1.0, 1.0, spec_scale, shininess];
-                    md = md.with_params(p);
                     #[cfg(not(vita))]
                     if pal5_skin {
                         md = md.with_program(radiance::rendering::ShaderProgram::Pal5SkinNormalLit);
+                    } else if pal5_rigid_bump && material.bump_map.is_some() {
+                        // Keep the existing shadowed response in z/w. The unshadowed
+                        // MatFX callback uploads a different pair from the same material.
+                        p.ambient[0] = (material.specular * 10.0).max(0.1);
+                        p.ambient[1] = ((1.0 - material.ambient.min(0.99)) * 100.0).min(32.0);
+                        md =
+                            md.with_program(radiance::rendering::ShaderProgram::Pal5RigidNormalLit);
                     }
+                    md = md.with_params(p);
                 }
                 #[cfg(not(vita))]
                 if md.program() == radiance::rendering::ShaderProgram::TexturedDynamicLit
@@ -1911,42 +1938,15 @@ pub(crate) fn create_geometry_internal(
                         });
                         if program == ShaderProgram::Pal5SkinLit {
                             params.pal5_skin_ambient = skin_ambient;
+                        } else if pal5_material_rules {
+                            md = md.with_depth(radiance::rendering::DepthMode::TestWriteLessEqual);
                         }
                         md = md.with_program(program).with_params(params);
                     }
                 }
                 #[cfg(not(vita))]
-                if gloss_lighting == DffGlossLighting::Pal5Title && has_normals {
-                    use radiance::rendering::{DepthMode, ShaderProgram};
-                    let mut params = *md.params();
-                    match md.program() {
-                        ShaderProgram::TexturedDynamicLit => {
-                            let skinned = skin_info.is_some();
-                            params.ambient = [
-                                if skinned { 0.8 } else { 1.0 },
-                                1.,
-                                if skinned { 0. } else { 0.5 },
-                                32.,
-                            ];
-                            md = md
-                                .with_program(ShaderProgram::Pal5TitleLit)
-                                .with_params(params);
-                            if skinned {
-                                md = md
-                                    .with_cull(CullMode::None)
-                                    .with_depth(DepthMode::TestWrite);
-                            }
-                        }
-                        ShaderProgram::Pal5NormalLit => {
-                            params.ambient = [1., 1., 0.3, 32.];
-                            md = md
-                                .with_program(ShaderProgram::Pal5TitleNormalLit)
-                                .with_params(params);
-                        }
-                        _ => {}
-                    }
-                }
-                let blended_caster = blend == BlendMode::AlphaBlend
+                let blended_caster = !prelit_gloss
+                    && blend == BlendMode::AlphaBlend
                     && (foliage_shadow.is_some() || dynamic_lighting);
                 let shadow_alpha_ref = foliage_shadow
                     .filter(|_| matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend));
@@ -1995,6 +1995,7 @@ pub(crate) fn create_geometry_internal(
                         let colored_effect = matches!(
                             md.program(),
                             radiance::rendering::ShaderProgram::Pal4Effect
+                                | radiance::rendering::ShaderProgram::Pal5PrelitGloss
                                 | radiance::rendering::ShaderProgram::Pal5PrelitLit
                         );
                         #[cfg(vita)]
@@ -2007,6 +2008,14 @@ pub(crate) fn create_geometry_internal(
                         }
                         if colored_effect && state.no_depth_write {
                             md = md.with_depth(radiance::rendering::DepthMode::TestOnlyLessEqual);
+                        }
+                        #[cfg(not(vita))]
+                        if md.program() == radiance::rendering::ShaderProgram::Pal5PrelitGloss
+                            && state.alpha_test
+                        {
+                            let mut params = *md.params();
+                            params.alpha_ref = 49.5 / 255.0;
+                            md = md.with_params(params);
                         }
                     }
                 }
@@ -2091,12 +2100,13 @@ pub(crate) fn create_geometry_internal(
             let normal_mapped = normal_mapped || matches!(
                 v.material.program(),
                 radiance::rendering::ShaderProgram::Pal5SkinNormalLit
-                    | radiance::rendering::ShaderProgram::Pal5TitleNormalLit
+                    | radiance::rendering::ShaderProgram::Pal5RigidNormalLit
             );
             let colored = v.material.program() == radiance::rendering::ShaderProgram::Pal4Effect;
             #[cfg(not(vita))]
             let colored = colored
-                || v.material.program() == radiance::rendering::ShaderProgram::Pal5PrelitLit;
+                || matches!(v.material.program(), radiance::rendering::ShaderProgram::Pal5PrelitLit
+                    | radiance::rendering::ShaderProgram::Pal5PrelitGloss);
             if colored {
                 let colors: Vec<_> = prelit
                     .unwrap()
@@ -2109,7 +2119,7 @@ pub(crate) fn create_geometry_internal(
                     .collect();
                 radiance::components::mesh::Geometry::new_with_colors(
                     &r_vertices,
-                    if lit_prelight { r_normals } else { None },
+                    if lit_prelight || prelit_gloss { r_normals } else { None },
                     &colors,
                     geom_texcoords,
                     v.indices,
@@ -3446,7 +3456,7 @@ mod lightmap_cache_key_tests {
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let source_colors = [0x00fffef6, 0x19c6c6c6, 0x98fffef6];
-        use DffGlossLighting::{Default as DefaultGloss, Pal5Skin, Pal5Title, StaticVertex};
+        use DffGlossLighting::{Default as DefaultGloss, Pal5Skin, StaticVertex};
         for (normal_maps, lit, profile, alpha, pal5_rules, expected_program) in [
             (
                 true,
@@ -3491,7 +3501,7 @@ mod lightmap_cache_key_tests {
             (
                 true,
                 false,
-                Pal5Title,
+                StaticVertex,
                 255,
                 true,
                 ShaderProgram::Pal4Effect,
@@ -3499,10 +3509,26 @@ mod lightmap_cache_key_tests {
             (
                 true,
                 true,
-                Pal5Title,
+                StaticVertex,
                 255,
                 false,
-                ShaderProgram::Pal5TitleNormalLit,
+                ShaderProgram::Pal5NormalLit,
+            ),
+            (
+                true,
+                true,
+                DefaultGloss,
+                255,
+                true,
+                ShaderProgram::Pal5RigidNormalLit,
+            ),
+            (
+                false,
+                false,
+                StaticVertex,
+                255,
+                true,
+                ShaderProgram::Pal5PrelitGloss,
             ),
             (
                 true,
@@ -3554,6 +3580,8 @@ mod lightmap_cache_key_tests {
             ),
         ] {
             let entity = CoreEntity::create("prelit regression".into(), true);
+            let rigid_bump = expected_program == ShaderProgram::Pal5RigidNormalLit;
+            let baked_gloss = expected_program == ShaderProgram::Pal5PrelitGloss;
             let geometry = fileformats::rwbs::geometry::Geometry {
                 flags: FormatFlag(0x1001f | if lit { FormatFlag::LIGHT.0 } else { 0 }),
                 vertices_count: 3,
@@ -3574,8 +3602,18 @@ mod lightmap_cache_key_tests {
                         ..Default::default()
                     }),
                     userdata_name: Some("prelit-regression-uv".into()),
-                    prt: Some("[C$*]wake".into()),
-                    matfx_type: pal5_rules.then_some(5),
+                    prt: Some(if baked_gloss { "[*(]pine" } else { "[C$*]wake" }.into()),
+                    matfx_type: (pal5_rules && !baked_gloss).then_some(if rigid_bump {
+                        1
+                    } else {
+                        5
+                    }),
+                    bump_map: rigid_bump.then(|| RwTexture {
+                        name: "rigid-matfx-explicit-normal".into(),
+                        ..Default::default()
+                    }),
+                    ambient: if rigid_bump { 0.8 } else { 0. },
+                    specular: if rigid_bump { 0.005 } else { 0. },
                     ..Default::default()
                 }],
                 morph_targets: vec![GeometryMorphTarget {
@@ -3615,6 +3653,7 @@ mod lightmap_cache_key_tests {
                 entity.clone(),
                 &factory,
                 &geometry,
+                pal5_rules && !baked_gloss,
                 false,
                 None,
                 None,
@@ -3644,14 +3683,19 @@ mod lightmap_cache_key_tests {
                     [1., 128. / 255., 64. / 255., 1.]
                 );
             }
-            if profile == Pal5Title && lit {
-                assert_eq!(mesh.material.params().ambient, [1., 1., 0.3, 32.]);
+            if rigid_bump {
+                let [scale, power, shadow_scale, shadow_power] = mesh.material.params().ambient;
+                assert_eq!(scale, 0.1);
+                assert!((power - 20.).abs() < 0.001);
+                assert_eq!([shadow_scale, shadow_power], [0.15, 32.]);
             }
             if matches!(
                 expected_program,
-                ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit
+                ShaderProgram::Pal4Effect
+                    | ShaderProgram::Pal5PrelitLit
+                    | ShaderProgram::Pal5PrelitGloss
             ) {
-                let regular_prelight = pal5_rules && profile != Pal5Title;
+                let regular_prelight = pal5_rules;
                 assert_eq!(mesh.material.blend(), BlendMode::AlphaBlend);
                 assert_eq!(
                     mesh.material.depth(),
@@ -3663,14 +3707,17 @@ mod lightmap_cache_key_tests {
                 );
                 assert_eq!(
                     mesh.material.cull(),
-                    if regular_prelight {
+                    if regular_prelight && !baked_gloss {
                         CullMode::None
                     } else {
                         CullMode::Back
                     }
                 );
                 assert!(mesh.material.debug_name().contains("prelit-regression-uv"));
-                assert_eq!(mesh.vertices.normal(0).is_some(), lit);
+                assert_eq!(mesh.vertices.normal(0).is_some(), lit || baked_gloss);
+                if baked_gloss {
+                    assert_eq!(mesh.material.params().alpha_ref, 49.5 / 255.);
+                }
                 let offset = mesh
                     .vertices
                     .layout()

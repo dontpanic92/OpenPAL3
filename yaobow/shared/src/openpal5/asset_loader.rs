@@ -94,6 +94,7 @@ pub struct BattleTeam {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModelUsage {
+    WorldEffect,
     General,
     StaticProp,
     StoryActor,
@@ -117,7 +118,6 @@ pub struct AssetLoader {
     sound_paths: HashMap<i32, String>,
     animation_paths: AnimationPaths,
     texture_resolver: Pal5TextureResolver,
-    title_lighting: bool,
     retail_pal5_scene: bool,
     video_options: VideoOptions,
     light_scatter: bool,
@@ -138,20 +138,7 @@ impl AssetLoader {
         vfs: Rc<MiniFs>,
         game: crate::GameType,
     ) -> Rc<Self> {
-        Self::new_with_options(component_factory, vfs, game, false)
-    }
-
-    pub fn new_for_title(component_factory: Rc<dyn ComponentFactory>, vfs: Rc<MiniFs>) -> Rc<Self> {
-        Self::new_with_options(component_factory, vfs, crate::GameType::PAL5, true)
-    }
-
-    fn new_with_options(
-        component_factory: Rc<dyn ComponentFactory>,
-        vfs: Rc<MiniFs>,
-        game: crate::GameType,
-        title_lighting: bool,
-    ) -> Rc<Self> {
-        let retail_pal5_scene = game == crate::GameType::PAL5 && !title_lighting;
+        let retail_pal5_scene = game == crate::GameType::PAL5;
         let (index, animation_paths) = load_role_tables(&vfs);
         let foliage_resolver = load_foliage_resolver(&vfs);
         let prequel = game == crate::GameType::PAL5Q;
@@ -210,7 +197,6 @@ impl AssetLoader {
             sound_paths,
             animation_paths,
             texture_resolver: Pal5TextureResolver {},
-            title_lighting,
             retail_pal5_scene,
             video_options,
             light_scatter,
@@ -514,12 +500,9 @@ impl AssetLoader {
         }
     }
 
-    /// Read the optional sun direction and grass shadow ambient from `MapInfo.ini`.
+    /// Read the optional sun direction and lighting coefficients from `MapInfo.ini`.
     /// Maps without an explicit position use the angles from `envinfo.env`.
-    pub(super) fn load_map_lighting(
-        &self,
-        map_name: &str,
-    ) -> Option<fileformats::pal5::mapinfo::MapSun> {
+    pub fn load_map_lighting(&self, map_name: &str) -> Option<fileformats::pal5::mapinfo::MapSun> {
         use fileformats::pal5::mapinfo::MapInfoFile;
         let raw = self.vfs.read_to_end("/Config/Data/MapInfo.ini").ok()?;
         let text = String::from_utf8_lossy(&raw);
@@ -532,7 +515,19 @@ impl AssetLoader {
             false,
             ModelUsage::General,
             1.0,
-            None,
+            &self.texture_resolver,
+        )
+        .map(|(model, _)| model)
+    }
+
+    /// Loads a rigid world effect using the static RenderWare dispatcher,
+    /// even when the clump has a sibling UV-animation dictionary.
+    pub fn load_world_effect_model(&self, model_path: &str) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_model_ex(
+            model_path,
+            false,
+            ModelUsage::WorldEffect,
+            1.0,
             &self.texture_resolver,
         )
         .map(|(model, _)| model)
@@ -552,7 +547,6 @@ impl AssetLoader {
             false,
             ModelUsage::StoryActor,
             1.0,
-            None,
             texture_resolver,
         )
         .map(|(model, _)| model)
@@ -598,7 +592,6 @@ impl AssetLoader {
             false,
             ModelUsage::General,
             1.0,
-            None,
             &self.texture_resolver,
         )?;
         // Ordinary attachments replace the clump root, not its child frames.
@@ -618,15 +611,8 @@ impl AssetLoader {
         let (asset, path) = self.socket_model_asset(model_id)?;
         let folder = asset.folder_folder.to_string();
         let resolver = Pal5RoleTextureResolver(&folder);
-        self.load_model_ex(
-            &path,
-            fog_exempt,
-            ModelUsage::SocketEffect,
-            1.0,
-            None,
-            &resolver,
-        )
-        .map(|(model, _)| model)
+        self.load_model_ex(&path, fog_exempt, ModelUsage::SocketEffect, 1.0, &resolver)
+            .map(|(model, _)| model)
     }
 
     fn socket_model_asset(&self, model_id: u32) -> anyhow::Result<(&AssetItem, String)> {
@@ -654,7 +640,6 @@ impl AssetLoader {
                 ModelUsage::General
             },
             placement_height_scale,
-            None,
             &self.texture_resolver,
         )
     }
@@ -666,7 +651,6 @@ impl AssetLoader {
             true,
             ModelUsage::General,
             1.0,
-            None,
             &self.texture_resolver,
         )
         .map(|(model, _)| model)
@@ -751,7 +735,6 @@ impl AssetLoader {
         fog_exempt: bool,
         usage: ModelUsage,
         placement_height_scale: f32,
-        gloss_override: Option<DffGlossLighting>,
         texture_resolver: &dyn TextureResolver,
     ) -> anyhow::Result<(ComRc<IEntity>, Rc<Vec<Clump>>)> {
         // PAL5's `role_*.bin` stores Windows backslash separators in
@@ -780,11 +763,9 @@ impl AssetLoader {
                 bsp_lightmap_tint: None,
                 dynamic_lighting: !fog_exempt || usage == ModelUsage::SocketEffect,
                 normal_maps: !fog_exempt,
-                gloss_lighting: if let Some(gloss) = gloss_override {
-                    gloss
-                } else if self.title_lighting && !fog_exempt {
-                    DffGlossLighting::Pal5Title
-                } else if usage == ModelUsage::StaticProp && uva.is_none() {
+                gloss_lighting: if usage == ModelUsage::WorldEffect
+                    || usage == ModelUsage::StaticProp && uva.is_none()
+                {
                     DffGlossLighting::StaticVertex
                 } else if !fog_exempt
                     && (usage == ModelUsage::StoryActor

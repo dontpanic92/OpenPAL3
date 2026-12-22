@@ -168,6 +168,13 @@ impl Bloom {
     }
 }
 
+/// Lighting inputs for PAL5's unshadowed rigid gloss and attached-skin callbacks.
+#[derive(Debug, Clone, Copy)]
+pub struct Pal5UnshadowedLighting {
+    pub gloss_specular: f32,
+    pub skin_ambient_scale: f32,
+}
+
 /// Per-scene lighting environment consumed by the renderer when shading
 /// dynamically-lit objects (e.g. PAL3 actors and scenery).
 #[derive(Debug, Clone, Default)]
@@ -207,6 +214,7 @@ pub struct SceneLighting {
     pub pal5_static_gloss_lift: Option<[f32; 3]>,
     /// Blend weight for a PAL5 skin atomic's authored ambient override.
     pub pal5_skin_ambient_mix: Option<f32>,
+    pub pal5_unshadowed: Option<Pal5UnshadowedLighting>,
     /// Unscaled (ambient, sun) RGB for PAL5 fixed-function prelight, when
     /// the scene's programmable lighting has separate map gains.
     pub pal5_prelit_colors: Option<([f32; 3], [f32; 3])>,
@@ -229,6 +237,7 @@ impl SceneLighting {
             grass_shadow_ambient: None,
             pal5_static_gloss_lift: None,
             pal5_skin_ambient_mix: None,
+            pal5_unshadowed: None,
             pal5_prelit_colors: None,
             pal5_shadowed_world_fog: None,
         }
@@ -252,6 +261,7 @@ impl SceneLighting {
             grass_shadow_ambient: None,
             pal5_static_gloss_lift: None,
             pal5_skin_ambient_mix: None,
+            pal5_unshadowed: None,
             pal5_prelit_colors: None,
             pal5_shadowed_world_fog: None,
         }

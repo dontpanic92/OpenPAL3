@@ -12,7 +12,9 @@ use radiance::components::mesh::skinned_mesh::AnimKeyFrame;
 use radiance::components::skybox::SkyboxComponent;
 use radiance::math::{Mat44, Quaternion, Vec3};
 use radiance::rendering::{ComponentFactory, RenderingEngine};
-use radiance::scene::{Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, SceneLighting};
+use radiance::scene::{
+    Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, Pal5UnshadowedLighting, SceneLighting,
+};
 use shared::GameType;
 use shared::loaders::anm::load_anm;
 use shared::loaders::dff::frame_transform;
@@ -56,7 +58,7 @@ impl TitleScene {
                 .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
                 .ok();
         }
-        let loader = AssetLoader::new_for_title(component_factory, vfs.clone());
+        let loader = AssetLoader::new(component_factory, vfs.clone(), game);
         let scene = CoreScene::create();
         if let Err(error) = load_title_model(
             &loader,
@@ -133,6 +135,12 @@ impl TitleScene {
             ),
         )
         .with_sun_shadows(false);
+        lighting.pal5_unshadowed = Some(Pal5UnshadowedLighting {
+            gloss_specular: loader
+                .load_map_lighting("jiemian")
+                .map_or(0.0, |map| map.gloss_specular),
+            skin_ambient_scale: 0.8,
+        });
         lighting.fog = environment.as_ref().and_then(|env| {
             // Use the native scene's 5000-unit range, not the renderer's sky-dome far plane.
             let start = env.fog_param_a * 5000.;
@@ -504,11 +512,13 @@ fn load_title_model(
     animation_path: Option<&str>,
     position: Vec3,
 ) -> anyhow::Result<()> {
-    let entity = load_model(loader, scene, model_path, animation_path)?;
+    let entity = loader.load_world_effect_model(model_path)?;
+    play_model_animation(loader, &entity, model_path, animation_path);
     model_root(&entity)?
         .transform()
         .borrow_mut()
         .set_position(&position);
+    scene.add_entity(entity);
     Ok(())
 }
 
@@ -520,23 +530,22 @@ fn model_root(entity: &ComRc<IEntity>) -> anyhow::Result<ComRc<IEntity>> {
         .ok_or_else(|| anyhow::anyhow!("title model has no clump root"))
 }
 
-fn load_model(
-    loader: &AssetLoader,
-    scene: &ComRc<IScene>,
-    model_path: &str,
-    animation_path: Option<&str>,
-) -> anyhow::Result<ComRc<IEntity>> {
-    let entity = load_model_raw(loader, model_path, animation_path)?;
-    scene.add_entity(entity.clone());
-    Ok(entity)
-}
-
 fn load_model_raw(
     loader: &AssetLoader,
     model_path: &str,
     animation_path: Option<&str>,
 ) -> anyhow::Result<ComRc<IEntity>> {
     let entity = loader.load_model(model_path)?;
+    play_model_animation(loader, &entity, model_path, animation_path);
+    Ok(entity)
+}
+
+fn play_model_animation(
+    loader: &AssetLoader,
+    entity: &ComRc<IEntity>,
+    model_path: &str,
+    animation_path: Option<&str>,
+) {
     if let Some(animation_path) = animation_path {
         let path = format!("/Model/{animation_path}");
         if let Ok(keyframes) = load_anm(loader.vfs(), &path) {
@@ -563,7 +572,6 @@ fn load_model_raw(
             log::warn!("PAL5 title model animation unavailable: {path}");
         }
     }
-    Ok(entity)
 }
 
 fn load_title_crane(loader: &AssetLoader) -> anyhow::Result<ComRc<IEntity>> {
@@ -1012,7 +1020,17 @@ mod tests {
         let mut circle_materials = 0;
         let mut cloud_materials = 0;
         let mut gloss_materials = 0;
+        let mut prelit_gloss_materials = 0;
         let mut normal_materials = 0;
+        assert_eq!(
+            title
+                .scene
+                .lighting()
+                .pal5_unshadowed
+                .unwrap()
+                .gloss_specular,
+            0.5
+        );
         for entity in title.scene.entities() {
             let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) else {
                 continue;
@@ -1032,14 +1050,23 @@ mod tests {
                         cloud_materials += 1;
                         CullMode::Back
                     }
-                    ShaderProgram::Pal5TitleLit => {
+                    ShaderProgram::StaticVertexGloss => {
                         gloss_materials += 1;
-                        assert_eq!(geometry.material.params().ambient, [1., 1., 0.5, 32.]);
+                        assert_eq!(geometry.material.depth(), DepthMode::TestWriteLessEqual);
                         continue;
                     }
-                    ShaderProgram::Pal5TitleNormalLit => {
+                    ShaderProgram::Pal5PrelitGloss => {
+                        prelit_gloss_materials += 1;
+                        assert_eq!(geometry.material.depth(), DepthMode::TestOnlyLessEqual);
+                        assert_eq!(geometry.material.cull(), CullMode::Back);
+                        assert_eq!(geometry.material.params().alpha_ref, 49.5 / 255.);
+                        continue;
+                    }
+                    ShaderProgram::Pal5RigidNormalLit => {
                         normal_materials += 1;
-                        assert_eq!(geometry.material.params().ambient, [1., 1., 0.3, 32.]);
+                        let [specular, exponent, ..] = geometry.material.params().ambient;
+                        assert!((specular - 0.3).abs() < 0.00001);
+                        assert_eq!(exponent, 32.);
                         continue;
                     }
                     ShaderProgram::TexturedDynamicLit | ShaderProgram::Pal5NormalLit => {
@@ -1047,13 +1074,17 @@ mod tests {
                     }
                     _ => continue,
                 };
-                assert_eq!(geometry.material.depth(), DepthMode::TestOnly);
+                assert!(matches!(
+                    geometry.material.depth(),
+                    DepthMode::TestOnly | DepthMode::TestOnlyLessEqual
+                ));
                 assert_eq!(geometry.material.cull(), expected_cull);
             }
         }
-        assert!(circle_materials > 0 && cloud_materials > 0);
-        // 41 landscape gloss materials plus six cloud-layer tree cards.
-        assert_eq!(gloss_materials, 47);
+        assert!(circle_materials > 0);
+        assert_eq!(cloud_materials, 13);
+        assert_eq!(gloss_materials, 41);
+        assert_eq!(prelit_gloss_materials, 6);
         assert_eq!(normal_materials, 90);
         assert_eq!(title.pending_flights.len(), 3);
         for ((delay, flight), (expected_delay, position, basis_x)) in
@@ -1110,6 +1141,23 @@ mod tests {
         ] {
             let locator = title.scene.find_entity_by_tag(tag).unwrap();
             let bird = locator.children().into_iter().next().unwrap();
+            let mut entities = vec![bird.clone()];
+            let mut draws = 0;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(rendering) = entity.get_rendering_component() {
+                    for object in rendering.render_objects() {
+                        use radiance::rendering::{CullMode, DepthMode, ShaderProgram};
+                        let material = object.as_vulkan().unwrap().material();
+                        assert_eq!(material.key().program, ShaderProgram::Pal5SkinLit);
+                        assert_eq!(material.key().cull, CullMode::None);
+                        assert_eq!(material.key().depth, DepthMode::TestWriteLessEqual);
+                        assert_eq!(material.params().alpha_ref, 199.5 / 255.);
+                        draws += 1;
+                    }
+                }
+            }
+            assert_eq!(draws, 1, "{tag} crane");
             let world = model_root(&bird).unwrap().world_transform();
             for axis in 0..3 {
                 assert!(

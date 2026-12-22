@@ -50,12 +50,12 @@ pub enum ShaderProgram {
     /// PAL5 gameplay normal-mapped skin, with vertex local lighting.
     #[cfg(not(vita))]
     Pal5SkinNormalLit,
-    /// PAL5 title's unshadowed per-vertex gloss / skinned Lambert lighting.
+    /// PAL5 rigid gloss with authored vertex RGBA for diffuse.
     #[cfg(not(vita))]
-    Pal5TitleLit,
-    /// PAL5 title's light-aligned normal-map basis and unscaled directional sun.
+    Pal5PrelitGloss,
+    /// PAL5 rigid MatFX bump, with a light-aligned basis when shadows are disabled.
     #[cfg(not(vita))]
-    Pal5TitleNormalLit,
+    Pal5RigidNormalLit,
 
     /// PAL5 animated water plane shader (`Shader/waterX2.vsh` / `waterX2.psh`),
     /// sampling `Shader/wavesbump.tga` across four scrolling world-XZ octaves.

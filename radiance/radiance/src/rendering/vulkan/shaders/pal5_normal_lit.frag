@@ -2,7 +2,7 @@
 #extension GL_ARB_separate_shader_objects : enable
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
-layout(constant_id = 2) const bool TITLE_LIGHTING = false;
+layout(constant_id = 2) const bool PAL5_RIGID_BUMP = false;
 layout(constant_id = 6) const bool PAL5_SKIN = false;
 
 layout(set = 0, binding = 0) uniform PerFrameUbo {
@@ -95,8 +95,9 @@ float sunVisibility(vec3 worldPos) {
     return vis;
 }
 
-vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInput) {
-    if (TITLE_LIGHTING || PAL5_SKIN) {
+vec3 tangentSpaceNormal(vec3 normalSample, vec3 geometricNormal, vec3 tangentInput,
+                        bool rigidBump) {
+    if ((rigidBump && dot(fragBitangent, fragBitangent) > 1e-8) || PAL5_SKIN) {
         // The native shader interpolates the vertex basis, not a per-pixel orthonormalization.
         vec3 mapped = normalize(normalSample - 0.5);
         return tangentInput * mapped.x + fragBitangent * mapped.y + fragNormal * mapped.z;
@@ -124,11 +125,13 @@ void main() {
         discard;
     }
 
+    bool rigidBump = PAL5_RIGID_BUMP && perFrameUbo.shadowParams.x < 0.5;
     vec3 geomNormal = normalize(fragNormal);
     vec3 normal = tangentSpaceNormal(
         texture(texSampler[1], fragTexCoord).rgb,
         geomNormal,
-        fragTangent
+        fragTangent,
+        rigidBump
     );
 
     // PAL5 `normalmap.psh` / `normalmap_sm4p.psh` (verified against RenderDoc):
@@ -136,43 +139,48 @@ void main() {
     //   c4 = (specScale = 0.7, specPow = 32), c12 = sunlit ambient lift.
     //   Specular is gated on BOTH `dot(geomNormal, L) > 0` AND
     //   `dot(mappedNormal, L) > 0` so back-facing silhouettes never glint.
-    vec3 baseAmbient = perFrameUbo.ambient.rgb * mat.reflectance.x;
+    vec3 baseAmbient = perFrameUbo.ambient.rgb * (PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.x);
+    float sunGain = PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.y;
     vec3 lit = baseAmbient;
     vec3 specular = vec3(0.0);
     if (perFrameUbo.sunDir.w > 0.5) {
         vec3 lightDir = normalize(perFrameUbo.sunDir.xyz);
-        float geomNdl = dot(PAL5_SKIN ? fragNormal : geomNormal, lightDir);
+        float geomNdl = dot((rigidBump || PAL5_SKIN) ? fragNormal : geomNormal, lightDir);
         float mapNdl = dot(normal, lightDir);
-        vec3 sunDiff = perFrameUbo.sunColor.rgb * (TITLE_LIGHTING ? 1.0 : 0.6);
+        vec3 sunDiff = perFrameUbo.sunColor.rgb * (rigidBump ? 1.0 : 0.6);
         if (geomNdl > 0.0) {
             float visS = sunVisibility(fragWorldPos);
             float posMapNdl = max(mapNdl, 0.0);
             if (perFrameUbo.shadowParams.x > 0.5) {
                 vec3 shadowAmbient = baseAmbient * 0.62;
                 vec3 litLift = baseAmbient * 0.38 * clamp(posMapNdl * 4.0, 0.0, 1.0);
-                lit = shadowAmbient + visS * (litLift + sunDiff * mat.reflectance.y * posMapNdl);
+                lit = shadowAmbient + visS * (litLift + sunDiff * sunGain * posMapNdl);
             } else {
-                lit += sunDiff * mat.reflectance.y * posMapNdl * visS;
+                lit += sunDiff * sunGain * posMapNdl * visS;
             }
 
             if (mapNdl > 0.0 && visS > 0.0) {
                 vec3 viewPosition = (vec4(fragWorldPos, 1.0) * perFrameUbo.view).xyz;
-                vec3 viewDir = TITLE_LIGHTING ? fragViewDirection : normalize(-viewPosition);
+                vec3 viewDir = rigidBump ? fragViewDirection : normalize(-viewPosition);
                 if (PAL5_SKIN) {
                     viewDir = perFrameUbo.shadowParams.x > 0.5
                         ? normalize(fragViewDirection) : fragViewDirection;
                 }
                 vec3 viewLightDir = normalize((vec4(lightDir, 0.0) * perFrameUbo.view).xyz);
                 vec3 viewNormal = (vec4(normal, 0.0) * perFrameUbo.view).xyz;
-                if (!TITLE_LIGHTING && !PAL5_SKIN) {
+                if (!rigidBump && !PAL5_SKIN) {
                     viewNormal = normalize(viewNormal);
                 }
                 vec3 reflected = reflect(-viewLightDir, viewNormal);
-                if (TITLE_LIGHTING || PAL5_SKIN) {
+                if (rigidBump || PAL5_SKIN) {
                     reflected = normalize(reflected);
                 }
                 float specScale = mat.reflectance.z > 0.0 ? mat.reflectance.z : 0.7;
                 float shininess = mat.reflectance.w > 0.0 ? mat.reflectance.w : 32.0;
+                if (rigidBump) {
+                    specScale = mat.reflectance.x;
+                    shininess = mat.reflectance.y;
+                }
                 float spec = pow(max(dot(reflected, viewDir), 0.0), shininess) * specScale;
                 specular = sunDiff * spec * visS;
             }
@@ -181,7 +189,7 @@ void main() {
             // shadowed ambient base + normal-mapped micro-relief without shadow
             // lookup or specular glint.
             vec3 backAmbient = perFrameUbo.shadowParams.x > 0.5 ? baseAmbient * 0.62 : baseAmbient;
-            lit = backAmbient + sunDiff * mat.reflectance.y * max(mapNdl, 0.0);
+            lit = backAmbient + sunDiff * sunGain * max(mapNdl, 0.0);
         }
     }
 

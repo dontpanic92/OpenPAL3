@@ -196,10 +196,10 @@ static PAL5_NORMAL_LIT_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal5_normal_lit.vert.spv"));
 static PAL5_NORMAL_LIT_FRAG: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal5_normal_lit.frag.spv"));
-static PAL5_TITLE_LIT_VERT: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_title_lit.vert.spv"));
-static PAL5_TITLE_LIT_FRAG: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_title_lit.frag.spv"));
+static PAL5_PRELIT_GLOSS_VERT: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_gloss.vert.spv"));
+static PAL5_PRELIT_GLOSS_FRAG: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pal5_prelit_gloss.frag.spv"));
 static PAL5_WATER_VERT: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal5_water.vert.spv"));
 static PAL5_WATER_FRAG: &'static [u8] =
@@ -323,15 +323,18 @@ fn get_shader_proram_data(shader: ShaderProgram) -> ShaderProgramData {
             ACTOR_LIT_FRAG,
             VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
         ),
-        ShaderProgram::Pal5TitleLit => ShaderProgramData::new(
-            "pal5_title_lit",
-            PAL5_TITLE_LIT_VERT,
-            PAL5_TITLE_LIT_FRAG,
-            VertexComponents::POSITION | VertexComponents::NORMAL | VertexComponents::TEXCOORD,
+        ShaderProgram::Pal5PrelitGloss => ShaderProgramData::new(
+            "pal5_prelit_gloss",
+            PAL5_PRELIT_GLOSS_VERT,
+            PAL5_PRELIT_GLOSS_FRAG,
+            VertexComponents::POSITION
+                | VertexComponents::NORMAL
+                | VertexComponents::TEXCOORD
+                | VertexComponents::DIFFUSE_ARGB,
         ),
         ShaderProgram::Pal5NormalLit
         | ShaderProgram::Pal5SkinNormalLit
-        | ShaderProgram::Pal5TitleNormalLit => ShaderProgramData::new(
+        | ShaderProgram::Pal5RigidNormalLit => ShaderProgramData::new(
             "pal5_normal_lit",
             PAL5_NORMAL_LIT_VERT,
             PAL5_NORMAL_LIT_FRAG,

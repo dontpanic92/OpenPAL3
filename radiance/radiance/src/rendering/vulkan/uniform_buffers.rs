@@ -236,6 +236,7 @@ pub struct PerFrameUniformBuffer {
     pal5_skin_lighting: [f32; 4],
     pal5_prelit_ambient: [f32; 4],
     pal5_prelit_sun: [f32; 4],
+    pal5_unshadowed: [f32; 4],
 }
 
 /// Maximum point lights exposed through the generic per-frame array. PAL3's
@@ -289,6 +290,7 @@ impl PerFrameUniformBuffer {
             pal5_skin_lighting: [0.0; 4],
             pal5_prelit_ambient: [0.0; 4],
             pal5_prelit_sun: [0.0; 4],
+            pal5_unshadowed: [0.0; 4],
         }
     }
 
@@ -306,6 +308,20 @@ impl PerFrameUniformBuffer {
         });
         self.pal5_prelit_ambient = ambient;
         self.pal5_prelit_sun = sun;
+    }
+
+    pub(super) fn set_pal5_unshadowed(
+        &mut self,
+        lighting: Option<crate::scene::Pal5UnshadowedLighting>,
+    ) {
+        self.pal5_unshadowed = lighting.map_or([0.0; 4], |lighting| {
+            [
+                lighting.gloss_specular,
+                lighting.skin_ambient_scale,
+                0.0,
+                1.0,
+            ]
+        });
     }
 
     /// Stamp the ambient term and up to [`MAX_SCENE_LIGHTS`] point lights

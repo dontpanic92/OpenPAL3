@@ -1,6 +1,5 @@
 #version 450
 
-layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(set = 2, binding = 0) uniform sampler2D texSampler;
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
@@ -15,6 +14,7 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 shadowParams;
     vec4 fogColor;
     vec4 fogParams;
+    vec4 timeParams;
 } frame;
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
@@ -22,17 +22,20 @@ layout(set = 3, binding = 0) uniform MaterialParams {
 } material;
 layout(location = 0) in vec2 fragUv;
 layout(location = 1) in vec3 worldPosition;
-layout(location = 2) in vec3 diffuse;
+layout(location = 2) in vec4 diffuse;
 layout(location = 3) in vec3 specular;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec4 sampled = texture(texSampler, fragUv);
-    if (ALPHA_TEST && sampled.a < material.misc.x) {
+    if (frame.timeParams.z == 2.0 && worldPosition.y < frame.timeParams.w) {
         discard;
     }
-    float alpha = sampled.a * material.tint.a;
-    vec3 rgb = min(sampled.rgb * (diffuse + specular) * material.tint.a, vec3(alpha));
+    vec4 sampled = texture(texSampler, fragUv);
+    float alpha = sampled.a * diffuse.a;
+    if (alpha < material.misc.x) {
+        discard;
+    }
+    vec3 rgb = clamp(sampled.rgb * (diffuse.rgb + specular), 0.0, 1.0) * alpha;
     if (frame.fogParams.x > 0.5 && material.misc.w < 0.5) {
         float depth = -(vec4(worldPosition, 1) * frame.view).z;
         float visibility = clamp((frame.fogParams.z - depth) /

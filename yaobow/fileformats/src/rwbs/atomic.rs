@@ -40,4 +40,11 @@ impl Atomic {
             .iter()
             .any(|e| matches!(e, Extension::RightToRender(_)))
     }
+
+    pub fn matfx_enabled(&self) -> bool {
+        self.extensions.iter().any(|extension| {
+            matches!(extension, Extension::LightMapPlugin(plugin)
+                if plugin.matfx_type().is_some_and(|enabled| enabled != 0))
+        })
+    }
 }

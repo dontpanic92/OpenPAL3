@@ -13,8 +13,8 @@ pub use bsp_visibility::BspVisibility;
 pub use camera::{Camera, Frustum, Viewport};
 pub use entity::{CoreEntity, IEntityExt};
 pub use light::{
-    Bloom, DirectionalLight, Fog, Pal3Fog, ProjectedSunShadows, SceneLight, SceneLightShading,
-    SceneLighting,
+    Bloom, DirectionalLight, Fog, Pal3Fog, Pal5UnshadowedLighting, ProjectedSunShadows, SceneLight,
+    SceneLightShading, SceneLighting,
 };
 pub use scene::{CoreScene, ISceneExt};
 pub use scene_camera_control::{SceneCameraControl, wrap_scene_camera};
