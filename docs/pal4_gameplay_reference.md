@@ -6151,9 +6151,12 @@ return constructors copy distinct injected waits in reverse order, and the
 rebuilt primary uses fresh samples. `lava04` is touched once per outbound
 cycle, not by the return.
 
-The composed offline replay starts each controller through the native
-active setter with the authored auto-touch flag. It then runs the arena
-tick (`0x005198f0`) and registry traversal (`0x005a6480`) with all siblings
+The composed offline replay starts each controller through the loader's
+virtual active-setter call (`0x005998d6`) with the authored auto-touch
+flag. Both dumps construct the controller's task group before the replay
+publishes its adapted registry. This runs the actual activation call,
+not the full loader or the native insertion at `0x005a6b12`. It then runs
+the arena tick (`0x005198f0`) and registry traversal (`0x005a6480`) with all siblings
 present through every main target's second task-6 barrier. In both retail
 dumps, the return copies the original waits without resampling. Cleanup
 draws two fresh waits through the shared CRT sampler (`0x00667630`) on
