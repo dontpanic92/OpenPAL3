@@ -1,5 +1,11 @@
-use crate::openpal3::states::{persistent_state::PersistentState, stats::Resource};
+use crate::openpal3::{
+    asset_manager::AssetManager,
+    encampment::language_entry,
+    states::{party::PartyState, persistent_state::PersistentState, stats::Resource},
+};
 use crate::scripting::sce::{SceCommand, SceState, vm::SceProcContext};
+use anyhow::{Context, Result, anyhow, ensure};
+use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -55,6 +61,37 @@ impl SceCommandInTeam {
     pub fn new(role_id: i32, enabled: i32) -> Self {
         Self { role_id, enabled }
     }
+
+    fn apply(&self, party: &mut PartyState, assets: &AssetManager) -> Result<String> {
+        const ROLE_KEYS: [&str; 5] = ["Jingtian", "Xuejian", "Longkui", "Zixuan", "Changqing"];
+        const LANGUAGE_PATH: &str = "/basedata/basedata/datascript/lang.txt";
+        let joined = self.enabled != 0;
+        ensure!(
+            party.set_in_team(self.role_id, joined),
+            "invalid role {}",
+            self.role_id
+        );
+        let role_key = ROLE_KEYS
+            .get(self.role_id as usize)
+            .context("missing role lookup key")?;
+        let language = assets
+            .vfs()
+            .read_to_end_from_gbk(LANGUAGE_PATH)
+            .map_err(|error| anyhow!("cannot read {LANGUAGE_PATH}: {error}"))?;
+        let entry = |key| {
+            language_entry(&language, key)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| anyhow!("missing language entry {key}"))
+        };
+        // PAL3A retains PAL3's lookup keys but localizes them to its own cast.
+        let name = entry(role_key)?;
+        let format_key = if joined { "AddTeam" } else { "RemoveTeam" };
+        let (prefix, suffix) = entry(format_key)?
+            .split_once("%s")
+            .filter(|(prefix, suffix)| !prefix.contains('%') && !suffix.contains('%'))
+            .with_context(|| format!("unsupported language format for {format_key}"))?;
+        Ok(format!("{prefix}{name}{suffix}"))
+    }
 }
 
 impl SceCommand for SceCommandInTeam {
@@ -66,17 +103,82 @@ impl SceCommand for SceCommandInTeam {
         _delta_sec: f32,
     ) -> bool {
         if state.asset_mgr().game().is_pal3_family() {
-            let valid = state
-                .global_state_mut()
-                .persistent_state_mut()
-                .party_mut()
-                .set_in_team(self.role_id, self.enabled != 0);
-            if !valid {
-                log::warn!("InTeam: invalid PAL3 party role {}", self.role_id);
+            let assets = state.asset_mgr().clone();
+            let result = {
+                let mut persistent = state.global_state_mut().persistent_state_mut();
+                self.apply(persistent.party_mut(), &assets)
+            };
+            match result {
+                Ok(text) => state.show_script_field_notice(text),
+                Err(error) => log::warn!("InTeam role {}: {error:#}", self.role_id),
             }
         }
         true
     }
+}
+
+#[cfg(test)]
+fn check_shipped_in_team_notices(game: crate::GameType, asset_env: &str, names: [&str; 5]) {
+    let vfs = packfs::init_virtual_fs(std::env::var(asset_env).unwrap(), None);
+    let assets = AssetManager::new_for_game(
+        std::rc::Rc::new(crate::openpal3::scene::mechanism_tests::UnusedFactory),
+        std::rc::Rc::new(vfs),
+        game,
+    );
+    for (role, name) in names.into_iter().enumerate() {
+        let role = role as i32;
+        let mut party = PartyState::default();
+        if role == 0 {
+            assert!(party.set_in_team(role, false));
+        }
+        assert_eq!(
+            SceCommandInTeam::new(role, 1)
+                .apply(&mut party, &assets)
+                .unwrap(),
+            format!("{name}加入队伍")
+        );
+        assert!(party.contains(role));
+        assert_eq!(party.formation_slot(role), Some(1));
+        assert!(party.set_formation_slot(role, 6));
+        assert_eq!(
+            SceCommandInTeam::new(role, -7)
+                .apply(&mut party, &assets)
+                .unwrap(),
+            format!("{name}加入队伍")
+        );
+        assert!(party.contains(role));
+        assert_eq!(party.formation_slot(role), Some(6));
+        for _ in 0..2 {
+            assert_eq!(
+                SceCommandInTeam::new(role, 0)
+                    .apply(&mut party, &assets)
+                    .unwrap(),
+                format!("{name}离开队伍")
+            );
+            assert!(!party.contains(role));
+            assert_eq!(party.formation_slot(role), Some(6));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH"]
+fn shipped_pal3_in_team_notices_use_retail_role_names() {
+    check_shipped_in_team_notices(
+        crate::GameType::PAL3,
+        "PAL3_ASSET_PATH",
+        ["景天", "雪见", "龙葵", "紫萱", "长卿"],
+    );
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn shipped_pal3a_in_team_notices_use_retail_role_names() {
+    check_shipped_in_team_notices(
+        crate::GameType::PAL3A,
+        "PAL3A_ASSET_PATH",
+        ["南宫煌", "温慧", "王蓬絮", "星璇", "雷元戈"],
+    );
 }
 
 #[derive(Debug, Clone)]

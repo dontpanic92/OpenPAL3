@@ -87,7 +87,7 @@ mod native_feedback_tests {
     fn field_notices_keep_their_rows_until_each_notice_expires() {
         let mut stack = Vec::new();
         for text in ["HP reduced", "MP reduced", "Qi restored"] {
-            append_reward_notices(&mut stack, [text.to_owned()]);
+            append_reward_notices(&mut stack, [text.to_owned()], true);
         }
         assert_eq!(
             stack
@@ -96,15 +96,30 @@ mod native_feedback_tests {
                 .collect::<Vec<_>>(),
             [("HP reduced", 0), ("MP reduced", 1), ("Qi restored", 2)]
         );
-        advance_reward_notices(&mut stack, 2.75);
-        append_reward_notices(&mut stack, ["Later notice".to_owned()]);
-        advance_reward_notices(&mut stack, 1.25);
+        advance_reward_notices(&mut stack, 2.75, false);
+        append_reward_notices(&mut stack, ["Later notice".to_owned()], true);
+        advance_reward_notices(&mut stack, 1.25, false);
         assert_eq!(stack.len(), 1);
         assert_eq!((stack[0].row, stack[0].elapsed), (3, 1.25));
-        advance_reward_notices(&mut stack, 2.75);
-        append_reward_notices(&mut stack, ["Fresh stack".to_owned()]);
+        advance_reward_notices(&mut stack, 2.75, false);
+        append_reward_notices(&mut stack, ["Fresh stack".to_owned()], true);
         assert_eq!(stack.len(), 1);
         assert_eq!((stack[0].row, stack[0].elapsed), (0, 0.));
+    }
+
+    #[test]
+    fn script_frames_age_party_notices_without_advancing_pal3a_pickup_notices() {
+        let mut stack = Vec::new();
+        append_reward_notices(&mut stack, ["Pickup".to_owned()], false);
+        append_reward_notices(&mut stack, ["Party change".to_owned()], true);
+        advance_reward_notices(&mut stack, 2.75, true);
+        assert_eq!(stack[0].elapsed, 0.);
+        assert_eq!(stack[1].elapsed, 2.75);
+        advance_reward_notices(&mut stack, 1.25, true);
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack[0].text, "Pickup");
+        advance_reward_notices(&mut stack, 4., false);
+        assert!(stack.is_empty());
     }
 
     #[test]
@@ -348,9 +363,14 @@ struct RewardNotice {
     text: String,
     elapsed: f32,
     row: i32,
+    during_script: bool,
 }
 
-fn append_reward_notices(stack: &mut Vec<RewardNotice>, texts: impl IntoIterator<Item = String>) {
+fn append_reward_notices(
+    stack: &mut Vec<RewardNotice>,
+    texts: impl IntoIterator<Item = String>,
+    during_script: bool,
+) {
     let first_row = stack.last().map_or(0, |notice| notice.row + 1);
     stack.extend(
         texts
@@ -360,12 +380,16 @@ fn append_reward_notices(stack: &mut Vec<RewardNotice>, texts: impl IntoIterator
                 text,
                 elapsed: 0.,
                 row: first_row + index as i32,
+                during_script,
             }),
     );
 }
 
-fn advance_reward_notices(stack: &mut Vec<RewardNotice>, delta: f32) {
-    for notice in stack.iter_mut() {
+fn advance_reward_notices(stack: &mut Vec<RewardNotice>, delta: f32, script_only: bool) {
+    for notice in stack
+        .iter_mut()
+        .filter(|notice| !script_only || notice.during_script)
+    {
         notice.elapsed += delta.max(0.);
     }
     stack.retain(|notice| notice.elapsed < 4.);
@@ -2130,7 +2154,7 @@ impl SceState {
             if let Some((text, _)) = &self.mechanism_notice {
                 renderer.render_notice(ui_host.clone(), text);
             }
-            Self::draw_reward_notices(&self.reward_notices, &renderer, ui_host);
+            Self::draw_reward_notices(&self.reward_notices, &renderer, ui_host, false);
             if let (Some(position), Some(view_projection)) = (role_position, view_projection) {
                 let width = ui_host.display_size_x() as f32;
                 let height = ui_host.display_size_y() as f32;
@@ -2217,7 +2241,7 @@ impl SceState {
         }
         self.hazard_damage_feedback
             .retain(|feedback| feedback.elapsed < 2.5);
-        advance_reward_notices(&mut self.reward_notices, elapsed);
+        advance_reward_notices(&mut self.reward_notices, elapsed, false);
     }
 
     pub(super) fn render_script_overlays(&mut self, delta: f32) {
@@ -2231,11 +2255,11 @@ impl SceState {
             self.ui
                 .with_ui_host(|ui| renderer.render_notice(ui.clone(), text));
         }
-        if self.asset_mgr.game() == crate::GameType::PAL3 && !self.reward_notices.is_empty() {
+        if self.reward_notices.iter().any(|notice| notice.during_script) {
             self.ui.with_ui_host(|ui| {
-                Self::draw_reward_notices(&self.reward_notices, &self.status_renderer, ui);
+                Self::draw_reward_notices(&self.reward_notices, &self.status_renderer, ui, true);
             });
-            advance_reward_notices(&mut self.reward_notices, delta);
+            advance_reward_notices(&mut self.reward_notices, delta, true);
         }
         if let Some(caption) = &self.caption {
             self.ui.with_ui_host(|ui| caption.render(ui));
@@ -2337,7 +2361,7 @@ impl SceState {
         // Retail suppresses the notice even during a completed, sticky fade-out.
         if !self.fades.borrow().has_pending_effects() {
             self.mechanism_notice = None;
-            append_reward_notices(&mut self.reward_notices, [text]);
+            append_reward_notices(&mut self.reward_notices, [text], true);
         }
     }
 
@@ -2345,14 +2369,19 @@ impl SceState {
         notices: &[RewardNotice],
         renderer: &IPal3StatusRenderer,
         ui: &ComRc<IUiHost>,
+        script_only: bool,
     ) {
-        for notice in notices {
+        for notice in notices
+            .iter()
+            .filter(|notice| !script_only || notice.during_script)
+        {
             renderer.render_reward_notice(ui.clone(), &notice.text, notice.elapsed, notice.row);
         }
     }
 
     pub fn show_reward_notices(&mut self, notices: Vec<String>) {
-        append_reward_notices(&mut self.reward_notices, notices);
+        let during_script = self.asset_mgr.game() == crate::GameType::PAL3;
+        append_reward_notices(&mut self.reward_notices, notices, during_script);
     }
 
     pub fn show_hazard_damage(&mut self, delta: i32) {
