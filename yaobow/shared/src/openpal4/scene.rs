@@ -8267,7 +8267,7 @@ mod tests {
                 let initial_view = scene.scene.camera().transform().clone();
                 let initial_eye = initial_view.position();
                 let mut first_translation = None;
-                for scan in 1..=30 {
+                for scan in 1..=90 {
                     *scene.scene.camera_mut().transform_mut() = initial_view.clone();
                     scene.advance_field_effects(1. / 30., &session);
                     let eye = scene.scene.camera().transform().position();
@@ -8282,6 +8282,7 @@ mod tests {
                     );
                 }
                 assert_eq!(first_translation, Some((15, [0., 1., 1.])));
+                assert_eq!(*loader.crt_random().state(), 2_434_049_687);
             }
         }
     }

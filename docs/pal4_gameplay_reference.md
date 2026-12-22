@@ -6372,6 +6372,13 @@ OpenPAL4 field effects pass also changes the render view during
 At 30 Hz, both retail builds first publish the inherited translation
 `(0, 1, 1)` on scan 15. The stock port field-effect regression matches
 that scan and offset with a freshly published base view each frame.
+
+With all 28 authored M14/3 roots present, both retail EFT replays
+consume 187,598 CRT draws in 90 scans at 30 Hz. The stock port field pass
+matches the terminal CRT state `2434049687`. This checks the aggregate
+effect update with a supplied stage frame and no audio device, not the
+intervening world callbacks or individual draw states.
+
 The bounded native `H_102`/`wallA` control keeps both roots live through
 90 scans and emits 79 stage translations. That replay supplies the stage
 frame leaf and a fixed wobble clock, with no audio device. This does not
