@@ -26,7 +26,7 @@ use super::{
     loaders::scn_loader::ScnFile,
     scene::{RoleAnimationRepeatMode, RoleController, ScnScene, cvd_entity},
     states::{inventory::InventoryState, persistent_state::PersistentState},
-    ui::minimap::MapView,
+    ui::{ghost_hunt_result::ResultText, minimap::MapView},
 };
 
 pub const ARENA: (&str, &str) = ("y01", "1");
@@ -373,8 +373,38 @@ pub(crate) enum GhostHuntWinPage {
     #[default]
     Victory,
     Earnings,
+    NextRound,
     Complete,
     Dismissed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GhostHuntEarnings {
+    pub seconds_left: u32,
+    pub combo_links: u32,
+    pub costs: i32,
+    pub subtotal: i32,
+    pub payout: i32,
+}
+
+impl GhostHuntEarnings {
+    pub(crate) const BASE: i32 = 36_000;
+    pub(crate) const TIME_RATE: i32 = 40;
+    pub(crate) const COMBO_RATE: i32 = 700;
+
+    fn new(seconds_left: u32, combo_links: u32, costs: i32, ghost_count: usize) -> Self {
+        let subtotal = Self::BASE - costs
+            + Self::TIME_RATE * seconds_left as i32
+            + Self::COMBO_RATE * combo_links as i32;
+        let payout = (subtotal + 5_000 * ghost_count as i32).max(0);
+        Self {
+            seconds_left,
+            combo_links,
+            costs,
+            subtotal,
+            payout,
+        }
+    }
 }
 
 struct GhostHuntRound {
@@ -396,7 +426,7 @@ struct GhostHuntRound {
     last_boss_hit: Option<f32>,
     combo: u32,
     combo_links: u32,
-    reward: Option<i32>,
+    earnings: Option<GhostHuntEarnings>,
     win_page: GhostHuntWinPage,
     hit_recovery: f32,
     contact_radius: f32,
@@ -472,6 +502,7 @@ impl GhostHuntRound {
 }
 
 pub(crate) struct GhostHuntArena {
+    pub(crate) result_text: ResultText,
     scene: ComRc<IScene>,
     component: ComRc<IScnSceneComponent>,
     adventure: ComRc<IScene>,
@@ -508,6 +539,7 @@ impl GhostHuntArena {
 
         let component = scenes.scn_scene().unwrap();
         let arena = Self {
+            result_text: ResultText::load(assets),
             scene,
             component,
             adventure,
@@ -633,8 +665,8 @@ impl GhostHuntArena {
         self.round.as_ref().map(|round| round.boss_health)
     }
 
-    pub(crate) fn reward(&self) -> Option<i32> {
-        self.round.as_ref().and_then(|round| round.reward)
+    pub(crate) fn earnings(&self) -> Option<GhostHuntEarnings> {
+        self.round.as_ref().and_then(|round| round.earnings)
     }
 
     pub(crate) fn level(&self) -> usize {
@@ -658,30 +690,35 @@ impl GhostHuntArena {
         match round.win_page {
             GhostHuntWinPage::Victory => {
                 // Native 0x51cc68 opens the earnings card and 0x51cbd0 credits the wallet.
-                let reward = (36_000 - self.preparation_cost - self.shop_cost
-                    + 40 * round.seconds_left as i32
-                    + 700 * round.combo_links as i32
-                    + 5_000 * ROUNDS[self.level].0 as i32)
-                    .max(0);
-                state.add_money(reward);
-                round.reward = Some(reward);
+                let earnings = GhostHuntEarnings::new(
+                    round.seconds_left,
+                    round.combo_links,
+                    self.preparation_cost + self.shop_cost,
+                    ROUNDS[self.level].0,
+                );
+                state.add_money(earnings.payout);
+                round.earnings = Some(earnings);
                 round.win_page = GhostHuntWinPage::Earnings;
             }
-            GhostHuntWinPage::Earnings if self.level + 1 == ROUNDS.len() => {
-                round.win_page = GhostHuntWinPage::Complete;
+            GhostHuntWinPage::Earnings => {
+                round.win_page = if self.level + 1 == ROUNDS.len() {
+                    GhostHuntWinPage::Complete
+                } else {
+                    GhostHuntWinPage::NextRound
+                };
             }
             GhostHuntWinPage::Complete => {
                 state.record_ghost_hunt_title(data);
                 round.win_page = GhostHuntWinPage::Dismissed;
                 return true;
             }
-            GhostHuntWinPage::Earnings | GhostHuntWinPage::Dismissed => (),
+            GhostHuntWinPage::NextRound | GhostHuntWinPage::Dismissed => (),
         }
         false
     }
 
     pub(crate) fn next_round_available(&self) -> bool {
-        self.win_page() == Some(GhostHuntWinPage::Earnings) && self.level + 1 < ROUNDS.len()
+        self.win_page() == Some(GhostHuntWinPage::NextRound)
     }
 
     pub(crate) fn next_round(&mut self) {
@@ -834,7 +871,7 @@ impl GhostHuntArena {
             last_boss_hit: None,
             combo: 1,
             combo_links: 0,
-            reward: None,
+            earnings: None,
             win_page: GhostHuntWinPage::Victory,
             hit_recovery: 0.,
             contact_radius,
@@ -2070,7 +2107,14 @@ mod tests {
         arena.round.as_mut().unwrap().boss_health = 0;
         assert!(!arena.next_round_available());
         assert!(!arena.acknowledge_result(&mut state, &data));
+        assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Earnings));
+        assert!(!arena.next_round_available());
         arena.next_round();
+        assert_eq!(arena.level(), 4);
+        assert!(!arena.acknowledge_result(&mut state, &data));
+        assert_eq!(arena.win_page(), Some(GhostHuntWinPage::NextRound));
+        arena.next_round();
+        assert_eq!(arena.level(), 5);
         assert!(!arena.acknowledge_result(&mut state, &data));
         arena.start(assets.clone()).unwrap();
         assert!(!arena.acknowledge_result(&mut state, &data));
@@ -2085,10 +2129,10 @@ mod tests {
         assert!(arena.finish_trap_update());
         assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Victory));
         assert_eq!(state.money(), money);
-        assert_eq!(arena.reward(), None);
+        assert_eq!(arena.earnings(), None);
         assert!(!arena.acknowledge_result(&mut state, &data));
         assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Earnings));
-        let reward = arena.reward().unwrap();
+        let reward = arena.earnings().unwrap().payout;
         assert_eq!(state.money(), money + reward);
         assert_eq!(state.inventory().quantity(6617), 0);
         assert!(!arena.acknowledge_result(&mut state, &data));
@@ -2330,7 +2374,13 @@ mod tests {
         let reward = 36_000 - prep_cost - price + time * 40 + 700 + 6 * 5_000;
         assert_eq!(state.money(), budget - prep_cost - price);
         assert!(!arena.acknowledge_result(&mut state, &assets.stats_data()));
-        assert_eq!(arena.reward(), Some(reward));
+        assert_eq!(arena.earnings(), Some(GhostHuntEarnings {
+            seconds_left: time as u32,
+            combo_links: 1,
+            costs: prep_cost + price,
+            subtotal: reward - 6 * 5_000,
+            payout: reward,
+        }));
         assert_eq!(state.money(), budget - prep_cost - price + reward);
         arena.leave(&scenes);
         scenes.unload_all_scenes();
@@ -2744,8 +2794,9 @@ mod tests {
         }
         assert!(arena.result() == Some(GhostHuntResult::Won));
         assert!(!arena.acknowledge_result(&mut persistent, &assets.stats_data()));
-        assert_eq!(arena.reward(), Some(58_800));
+        assert_eq!(arena.earnings().unwrap().payout, 58_800);
         assert_eq!(persistent.money(), 58_800);
+        assert!(!arena.acknowledge_result(&mut persistent, &assets.stats_data()));
         arena.next_round();
         assert_eq!(arena.level(), 2);
         assert!(arena.traps.is_empty());
@@ -2967,7 +3018,10 @@ mod tests {
             assert!(!arena.update_traps(0.01));
             let reward = 36_000 - 800 + seconds as i32 * 40 + ordinary as i32 * 5_000;
             assert!(!arena.acknowledge_result(&mut persistent, &assets.stats_data()));
-            assert_eq!(arena.reward(), Some(reward));
+            assert_eq!(arena.earnings().unwrap().payout, reward);
+            assert_eq!(persistent.money(), before - 800 + reward);
+            assert!(!arena.next_round_available());
+            assert!(!arena.acknowledge_result(&mut persistent, &assets.stats_data()));
             assert_eq!(persistent.money(), before - 800 + reward);
             assert_eq!(arena.next_round_available(), index + 1 < ROUNDS.len());
             arena.next_round();

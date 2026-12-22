@@ -27,7 +27,7 @@ use crate::{
         },
         skiing::SkiingCourse,
         states::{global_state::GlobalState, persistent_state::PersistentState},
-        ui::{Pal3StatusRenderer, minimap::MinimapStyle},
+        ui::{Pal3StatusRenderer, ghost_hunt_result::{self, ResultAction}, minimap::MinimapStyle},
     },
     scripting::sce::{
         fade::FadeController,
@@ -372,6 +372,8 @@ impl AdventureDirector {
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
+                #[cfg(vulkan)]
+                appraisal_preview: Default::default(),
                 appraisal_return_to_cover: false,
                 skiing: None,
                 skiing_return_to_cover: false,
@@ -505,6 +507,8 @@ impl AdventureDirector {
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
+                #[cfg(vulkan)]
+                appraisal_preview: Default::default(),
                 appraisal_return_to_cover: false,
                 skiing: None,
                 skiing_return_to_cover: false,
@@ -861,6 +865,10 @@ impl IDirectorImpl for AdventureDirector {
         props.leave_encampment();
         props.leave_row();
         props.leave_skiing();
+        #[cfg(vulkan)]
+        {
+            props.appraisal_preview = Default::default();
+        }
         props.sce_vm.global_state_mut().stop_combat_travel_sounds();
     }
 }
@@ -886,6 +894,8 @@ struct AdventureDirectorProps {
     hide_and_seek: Option<HideAndSeekSession>,
     hide_and_seek_return_to_cover: bool,
     appraisal: Option<AppraisalSession>,
+    #[cfg(vulkan)]
+    appraisal_preview: crate::openpal3::appraisal_preview::AppraisalPreview,
     appraisal_return_to_cover: bool,
     skiing: Option<(SkiingSession, Option<SkiingCourse>)>,
     skiing_return_to_cover: bool,
@@ -1044,7 +1054,36 @@ impl AdventureDirectorProps {
         let scene = arena.scene();
         scene.set_active(advance && !arena.shop_open);
         let counters = arena.round_counters();
-        let result = arena.result();
+        let ui = self.ui.ui();
+        let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
+        if let Some(result) = arena.result() {
+            let banner = if arena.win_page() == Some(GhostHuntWinPage::Victory) {
+                let status = self.sce_vm.state().status_renderer();
+                let atlas = status.inner::<Pal3StatusRenderer>().atlas();
+                self.ui.with_ui_host(|host| ghost_hunt_result::draw_victory_banner(host, atlas))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let action = ghost_hunt_result::draw(ui, arena, result, banner, escape);
+            if advance {
+                let stats = self.sce_vm.state().asset_mgr().stats_data();
+                let state = self.sce_vm.global_state_mut();
+                state.update(delta_sec);
+                match action {
+                    ResultAction::Acknowledge => {
+                        if arena.acknowledge_result(&mut state.persistent_state_mut(), &stats) {
+                            self.leave_ghost_hunt();
+                        }
+                    }
+                    ResultAction::Next => arena.next_round(),
+                    ResultAction::Retry => arena.retry(),
+                    ResultAction::Exit => self.leave_ghost_hunt(),
+                    ResultAction::Idle => (),
+                }
+            }
+            return;
+        }
         let (held, money) = {
             let state = self.sce_vm.global_state().persistent_state();
             (
@@ -1052,8 +1091,6 @@ impl AdventureDirectorProps {
                 state.money(),
             )
         };
-        let ui = self.ui.ui();
-        let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
         if arena.shop_open {
             let assets = self.sce_vm.state().asset_mgr().clone();
             let stats = assets.stats_data();
@@ -1089,9 +1126,6 @@ impl AdventureDirectorProps {
             return;
         }
         let mut start = false;
-        let mut retry = false;
-        let mut next = false;
-        let mut acknowledge = false;
         let mut undo = false;
         let mut shop = false;
         let mut use_tool = None;
@@ -1102,8 +1136,8 @@ impl AdventureDirectorProps {
             .always_auto_resize(true)
             .build(|| {
                 ui.text(format!("第 {} 关", arena.level()));
-                match (&result, counters) {
-                    (None, None) => {
+                match counters {
+                    None => {
                         ui.text(format!("金钱 {money}  左键布置机关"));
                         if let Some(trap) = arena.traps().get(selected_trap) {
                             if let Some(_combo) = ui.begin_combo("机关", &trap.name) {
@@ -1126,34 +1160,7 @@ impl AdventureDirectorProps {
                         ui.same_line();
                         undo = ui.button("撤销上一个机关");
                     }
-                    (Some(GhostHuntResult::Won), _) => {
-                        let confirm = ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-                            || ui.is_key_pressed_no_repeat(imgui::Key::Space);
-                        match arena.win_page() {
-                            Some(GhostHuntWinPage::Victory) => ui.text("捉鬼成功"),
-                            Some(GhostHuntWinPage::Earnings) => {
-                                ui.text(format!("获得金钱 {}", arena.reward().expect("earnings page requires a reward")));
-                                if arena.next_round_available() {
-                                    next = ui.button("下一关") || confirm;
-                                    ui.same_line();
-                                    return ui.button("返回") || escape;
-                                }
-                            }
-                            Some(GhostHuntWinPage::Complete) => ui.text("五关全部完成"),
-                            Some(GhostHuntWinPage::Dismissed) | None => return true,
-                        }
-                        acknowledge = ui.button("确定") || confirm || escape;
-                        return false;
-                    }
-                    (Some(result), _) => {
-                        ui.text(if *result == GhostHuntResult::Timeout {
-                            "时间到"
-                        } else {
-                            "体力耗尽"
-                        });
-                        retry = ui.button("重试");
-                    }
-                    (None, Some((seconds, health))) => {
+                    Some((seconds, health)) => {
                         ui.text(format!(
                             "剩余时间 {:02}:{:02}  体力 {health}",
                             seconds / 60,
@@ -1189,7 +1196,7 @@ impl AdventureDirectorProps {
                 ui.button("返回")
             })
             .unwrap_or(false)
-            || (escape && result != Some(GhostHuntResult::Won));
+            || escape;
         let pointer_blocked = ui.io().want_capture_mouse;
         let status = self.sce_vm.state().status_renderer();
         let status = status.inner::<Pal3StatusRenderer>();
@@ -1219,23 +1226,12 @@ impl AdventureDirectorProps {
             self.leave_ghost_hunt();
             return;
         }
-        if acknowledge {
-            let data = self.sce_vm.state().asset_mgr().stats_data();
-            if arena.acknowledge_result(&mut self.sce_vm.global_state_mut().persistent_state_mut(), &data) {
-                self.leave_ghost_hunt();
-            }
-            return;
-        }
         if shop && !arena.switch_running() {
             arena.shop_open = true;
             scene.set_active(false);
             return;
         }
-        if retry {
-            arena.retry();
-        } else if next {
-            arena.next_round();
-        } else if start {
+        if start {
             if let Err(error) = arena.start(self.sce_vm.state().asset_mgr().clone()) {
                 log::warn!("Cannot start PAL3A Ghost Hunt: {error:#}");
                 arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
@@ -1253,7 +1249,7 @@ impl AdventureDirectorProps {
             }
             let direction = get_moving_direction(self.input_engine.clone(), scene);
             arena.pan_setup(direction, delta_sec);
-        } else if result.is_none() {
+        } else {
             let direction = get_moving_direction(self.input_engine.clone(), scene);
             arena.update_player(direction, delta_sec);
             let clamp_triggered = arena.update_ghosts(delta_sec);
@@ -1518,6 +1514,21 @@ impl AdventureDirectorProps {
 
         let mut close_won: Option<bool> = None;
         let mut accepted_story_intro = false;
+        #[cfg(vulkan)]
+        let mut draw_exhibits = |ui: &imgui::Ui, ids: &[u32], zoom| {
+            let Some(renderer) = self.sce_vm.global_state().rendering_engine() else {
+                return false;
+            };
+            self.appraisal_preview.draw(
+                ui,
+                self.sce_vm.state().asset_mgr(),
+                &mut *renderer.borrow_mut(),
+                ids,
+                zoom,
+            )
+        };
+        #[cfg(not(vulkan))]
+        let mut draw_exhibits = |_: &imgui::Ui, _: &[u32], _: Option<bool>| false;
         let ui = self.ui.ui();
         ui.window("鉴宝小游戏")
             .collapsible(false)
@@ -1552,6 +1563,7 @@ impl AdventureDirectorProps {
                     let sel = session.selected_exhibit();
                     let (name, g_desc, _) = session.antique_info(sel);
                     ui.text(format!("真品：{name}"));
+                    draw_exhibits(ui, &[APPRAISAL_PAIRS[sel].0], None);
                     if !g_desc.is_empty() {
                         ui.text_wrapped(g_desc);
                     }
@@ -1580,18 +1592,31 @@ impl AdventureDirectorProps {
                     }
                     ui.separator();
                     let right_is_genuine = session.genuine_on_right(round);
-                    let (left_desc, right_desc) = if right_is_genuine {
-                        (f_desc, g_desc)
+                    let (genuine, fake) = APPRAISAL_PAIRS[round];
+                    let (ids, left_desc, right_desc) = if right_is_genuine {
+                        ([fake, genuine], f_desc, g_desc)
                     } else {
-                        (g_desc, f_desc)
+                        ([genuine, fake], g_desc, f_desc)
                     };
-                    if session.is_magnifier_revealed_for_current() {
+                    let magnified = session.magnified_side();
+                    let has_models = draw_exhibits(ui, &ids, magnified);
+                    if magnified.is_some() && !has_models {
                         let note = session.exhibit_note(round);
                         ui.text_wrapped(format!("【放大镜提示】{}", if note.is_empty() { g_desc } else { note }));
                         ui.text_wrapped(format!("左侧：{left_desc}"));
                         ui.text_wrapped(format!("右侧：{right_desc}"));
-                    } else if session.magnifiers_left() > 0 && ui.button("使用放大镜") {
-                        session.use_magnifier();
+                    } else if magnified.is_none() && session.magnifiers_left() > 0 {
+                        if has_models {
+                            if ui.button("放大左侧") {
+                                session.use_magnifier(false);
+                            }
+                            ui.same_line();
+                            if ui.button("放大右侧") {
+                                session.use_magnifier(true);
+                            }
+                        } else if ui.button("使用放大镜") {
+                            session.use_magnifier(false);
+                        }
                     }
                     ui.separator();
                     let sel = session.selected_right();
@@ -1652,6 +1677,10 @@ impl AdventureDirectorProps {
                 }
             }
             self.sce_vm.state_mut().set_appraisal_active(false);
+            #[cfg(vulkan)]
+            {
+                self.appraisal_preview = Default::default();
+            }
             if session.is_cover_mode() {
                 self.appraisal_return_to_cover = true;
             }

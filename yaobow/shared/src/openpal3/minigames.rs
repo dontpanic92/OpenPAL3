@@ -334,8 +334,8 @@ pub struct AppraisalSession {
     passed: [bool; 5],
     /// Remaining magnifier uses (`esi + 0x3aac`, starts at 3).
     magnifiers_left: u32,
-    /// Whether magnifier clue is currently revealed for the active round.
-    magnifier_revealed_round: Option<usize>,
+    /// Round and side inspected with the magnifier.
+    magnified_exhibit: Option<(usize, bool)>,
     /// Remaining time in seconds (`esi + 0x1834`/`0x1838`, starts at 60.0s).
     remaining_sec: f32,
     /// Selected side in the current round (`None`, `Some(false)` = Left, `Some(true)` = Right).
@@ -371,7 +371,7 @@ impl AppraisalSession {
             completed: [false; 5],
             passed: [false; 5],
             magnifiers_left: APPRAISAL_MAX_MAGNIFIERS,
-            magnifier_revealed_round: None,
+            magnified_exhibit: None,
             remaining_sec: APPRAISAL_TIME_LIMIT_SEC,
             selected_right: None,
             last_feedback: None,
@@ -433,8 +433,10 @@ impl AppraisalSession {
         self.magnifiers_left
     }
 
-    pub fn is_magnifier_revealed_for_current(&self) -> bool {
-        self.magnifier_revealed_round == Some(self.current_round)
+    pub fn magnified_side(&self) -> Option<bool> {
+        self.magnified_exhibit
+            .filter(|&(round, _)| round == self.current_round)
+            .map(|(_, right)| right)
     }
 
     pub fn remaining_sec(&self) -> f32 {
@@ -490,22 +492,22 @@ impl AppraisalSession {
             self.current_round = 0;
             self.remaining_sec = APPRAISAL_TIME_LIMIT_SEC;
             self.magnifiers_left = APPRAISAL_MAX_MAGNIFIERS;
-            self.magnifier_revealed_round = None;
+            self.magnified_exhibit = None;
             self.selected_right = None;
             self.last_feedback = None;
         }
     }
 
-    /// Consume one of the 3 magnifiers (`0x5272eb`) to inspect the current antique's clue.
-    pub fn use_magnifier(&mut self) -> bool {
+    /// Consume one of the 3 magnifiers (`0x527230`) to inspect the chosen side.
+    pub fn use_magnifier(&mut self, right: bool) -> bool {
         if self.phase != AppraisalPhase::Doing || self.magnifiers_left == 0 {
             return false;
         }
-        if self.magnifier_revealed_round == Some(self.current_round) {
+        if self.magnified_side().is_some() {
             return false;
         }
         self.magnifiers_left -= 1;
-        self.magnifier_revealed_round = Some(self.current_round);
+        self.magnified_exhibit = Some((self.current_round, right));
         true
     }
 
@@ -552,7 +554,7 @@ impl AppraisalSession {
             let next = (round + step) % APPRAISAL_PAIRS.len();
             if !self.completed[next] {
                 self.current_round = next;
-                self.magnifier_revealed_round = None;
+                self.magnified_exhibit = None;
                 self.last_feedback = Some("鉴定正确！请继续鉴定下一件古董。".to_string());
                 return Some(AppraisalChoiceOutcome::CorrectNextRound(next));
             }
@@ -1215,8 +1217,9 @@ Lang258 $outside&\n";
         win.start_doing();
         assert_eq!(win.phase(), AppraisalPhase::Doing);
         assert_eq!(win.magnifiers_left(), 3);
-        assert!(win.use_magnifier());
-        assert!(!win.use_magnifier()); // already revealed for current round
+        assert!(win.use_magnifier(true));
+        assert_eq!(win.magnified_side(), Some(true));
+        assert!(!win.use_magnifier(false)); // already revealed for current round
         assert_eq!(win.magnifiers_left(), 2);
 
         for round in 0..4 {
@@ -1224,6 +1227,7 @@ Lang258 $outside&\n";
                 win.submit_choice(placement[round]),
                 Some(AppraisalChoiceOutcome::CorrectNextRound(round + 1))
             );
+            assert_eq!(win.magnified_side(), None);
         }
         assert_eq!(win.submit_choice(placement[4]), Some(AppraisalChoiceOutcome::WonAll));
         assert_eq!(win.phase(), AppraisalPhase::Finished { won: true });

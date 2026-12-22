@@ -497,15 +497,32 @@ pub(in crate::openpal3) fn create_menu_preview(
         }
     }
     let entity = CoreEntity::create(model.to_owned(), true);
+    let mesh = StaticMeshComponent::new(entity.clone(), geometries, factory.clone());
+    if let Some(bounds) = model_bounds(&pol) {
+        mesh.set_model_bounds(bounds);
+    }
     entity.add_component(
         IStaticMeshComponent::uuid(),
-        ComRc::from_object(StaticMeshComponent::new(
-            entity.clone(),
-            geometries,
-            factory.clone(),
-        )),
+        ComRc::from_object(mesh),
     );
     Ok(entity)
+}
+
+fn model_bounds(pol: &fileformats::pol::PolFile) -> Option<(Vec3, Vec3)> {
+    pol.meshes
+        .iter()
+        .map(|mesh| {
+            (
+                Vec3::new(mesh.aabb_min.x, mesh.aabb_min.y, mesh.aabb_min.z),
+                Vec3::new(mesh.aabb_max.x, mesh.aabb_max.y, mesh.aabb_max.z),
+            )
+        })
+        .reduce(|(a, b), (c, d)| {
+            (
+                Vec3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
+                Vec3::new(b.x.max(d.x), b.y.max(d.y), b.z.max(d.z)),
+            )
+        })
 }
 
 fn load_pol_model(
@@ -522,21 +539,7 @@ fn load_pol_model(
     let pol = read_pol(&mut reader)?;
     let script_box = native_model_box(&pol);
     // Original 0x10015ed9 loads these bounds; 0x429c5d caches GetTotalOBBox.
-    let bounds = pol
-        .meshes
-        .iter()
-        .map(|mesh| {
-            (
-                Vec3::new(mesh.aabb_min.x, mesh.aabb_min.y, mesh.aabb_min.z),
-                Vec3::new(mesh.aabb_max.x, mesh.aabb_max.y, mesh.aabb_max.z),
-            )
-        })
-        .reduce(|(a, b), (c, d)| {
-            (
-                Vec3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
-                Vec3::new(b.x.max(d.x), b.y.max(d.y), b.z.max(d.z)),
-            )
-        });
+    let bounds = model_bounds(&pol);
     let mut geometries = vec![];
     for mesh in &pol.meshes {
         for material in &mesh.material_info {

@@ -2,6 +2,7 @@ mod canvas;
 mod cover;
 pub(crate) mod deal;
 mod gallery;
+pub(crate) mod ghost_hunt_result;
 mod hockshop_buy;
 pub(crate) mod hockshop_notice;
 pub(crate) mod hockshop_invest;
