@@ -1593,10 +1593,10 @@ impl Pal4SceneLoader {
                                     .borrow()
                                     .position()
                             });
-                            let x = f64::from(target.x - position.x);
-                            let y = f64::from(target.y - position.y);
-                            let z = f64::from(target.z - position.z);
-                            let distance = ((x * x + y * y + z * z) as f32).sqrt();
+                            let distance = gob_interaction_distance(
+                                target.x - position.x,
+                                target.z - position.z,
+                            );
                             replay
                                 .advance(
                                     delta,
@@ -4913,6 +4913,30 @@ mod tests {
         assert_eq!(*random.state(), 0x0029_e2c0);
     }
 
+    #[cfg(target_os = "windows")]
+    fn m14_ambient_sweep(
+        scan: usize,
+        targets: &[Vec3],
+        far: Vec3,
+        force_stops: bool,
+        sounds: &[ComRc<IAudioSourceComponent>],
+    ) -> Vec3 {
+        if scan == 1 {
+            return far;
+        }
+        let index = ((scan - 2) / 40) % targets.len();
+        let phase = (scan - 2) % 40;
+        // In the native stress control, each of the three starts lasts seven scans.
+        if force_stops && matches!(phase, 7 | 14 | 21) {
+            sounds[index].stop();
+        }
+        if phase < 20 {
+            Vec3::add(&targets[index], &Vec3::new(0., 10_000., 0.))
+        } else {
+            far
+        }
+    }
+
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
@@ -4974,11 +4998,10 @@ mod tests {
             ));
 
             let position = Vec3::from(entry.position);
-            let far = Vec3::new(
-                position.x,
-                position.y + entry.trigger_distance + 1.,
-                position.z,
-            );
+            let radius = entry.trigger_distance;
+            let on_radius = Vec3::new(position.x + radius, position.y + 10_000., position.z);
+            assert_eq!(on_radius.x - position.x, radius);
+            let far = Vec3::new(on_radius.x + 0.25, on_radius.y, on_radius.z);
             let leader = scene.get_player(0);
             leader.set_position(position.x, position.y, position.z);
             let session = Rc::new(RefCell::new(Pal4Session::new()));
@@ -5018,7 +5041,7 @@ mod tests {
             assert_eq!(
                 *random.state(),
                 0x1234,
-                "M14/{block}: target outside vertical radius"
+                "M14/{block}: target just outside horizontal radius"
             );
 
             leader.set_position(far.x, far.y, far.z);
@@ -5026,50 +5049,68 @@ mod tests {
             session
                 .borrow_mut()
                 .state_mut()
-                .set_camera_target(Some(position));
+                .set_camera_target(Some(on_radius));
             vm.tick_world_gobs(0., 1. / 60., 0., false);
             assert_eq!(
                 *random.state(),
                 12345_u32.wrapping_mul(214013).wrapping_add(2531011),
-                "M14/{block}: target in range while both eye and leader are out of range"
+                "M14/{block}: elevated target on radius while eye and leader are out of range"
             );
 
-            for gob in all_sounds.values() {
-                if let WorldGob::Sound(_, sound) = gob {
-                    sound.stop();
-                }
-            }
+            let sounds: Vec<_> = all_sounds
+                .values()
+                .filter_map(|gob| match gob {
+                    WorldGob::Sound(_, sound) => Some(sound.clone()),
+                    _ => None,
+                })
+                .collect();
             scene.borrow_mut().world_gobs = all_sounds;
-            random.set_seed_override(Some(0));
-            let mut expected = *random.state();
             let mut output = [0.; 882];
             let targets: Vec<_> = emitters
                 .values()
                 .map(|entry| Vec3::from(entry.position))
                 .collect();
             let scans = if block == "1" { 1918_usize } else { 1898 };
-            for scan in 1..=scans {
-                let phase = scan.saturating_sub(2) / 20;
-                let target = if scan == 1 || phase % 2 == 1 {
-                    Vec3::new(100000., 100000., 100000.)
-                } else {
-                    targets[(phase / 2) % targets.len()]
-                };
-                session
-                    .borrow_mut()
-                    .state_mut()
-                    .set_camera_target(Some(target));
-                if scan >= 2 && scan < 40 * targets.len() && (scan - 2) % 40 == 0 {
-                    expected = expected.wrapping_mul(214013).wrapping_add(2531011);
+            assert_eq!(sounds.len(), targets.len());
+            for force_stops in [false, true] {
+                for sound in &sounds {
+                    sound.stop();
                 }
-                vm.tick_world_gobs(0.01, 0.01, 0.01, false);
-                audio.mixer().update();
-                audio.mixer().render_stereo_f32(&mut output);
-                assert_eq!(
-                    *random.state(),
-                    expected,
-                    "M14/{block}: SOUND CRT at scan {scan}"
-                );
+                random.set_seed_override(Some(0));
+                let mut expected = *random.state();
+                let mut draws = 0;
+                for scan in 1..=scans {
+                    let target = m14_ambient_sweep(
+                        scan,
+                        &targets,
+                        Vec3::new(100000., 100000., 100000.),
+                        force_stops,
+                        &sounds,
+                    );
+                    session
+                        .borrow_mut()
+                        .state_mut()
+                        .set_camera_target(Some(target));
+                    if let Some(elapsed) = scan.checked_sub(2)
+                        && if force_stops {
+                            matches!(elapsed % 40, 0 | 7 | 14)
+                        } else {
+                            elapsed < 40 * targets.len() && elapsed % 40 == 0
+                        }
+                    {
+                        expected = expected.wrapping_mul(214013).wrapping_add(2531011);
+                        draws += 1;
+                    }
+                    vm.tick_world_gobs(0.01, 0.01, 0.01, false);
+                    audio.mixer().update();
+                    audio.mixer().render_stereo_f32(&mut output);
+                    assert_eq!(
+                        *random.state(),
+                        expected,
+                        "M14/{block}: SOUND CRT at scan {scan}, forced stops: {force_stops}"
+                    );
+                }
+                assert_eq!(draws, if force_stops { 144 } else { targets.len() });
             }
             random.set_seed_override(Some(12345));
         }
@@ -5078,9 +5119,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original M14 blocks and H_187; set PAL4_ASSET_ROOT"]
-    fn stock_m14_joined_lava_and_looping_ambient_replay() {
-        use std::collections::BTreeSet;
-
+    fn stock_m14_joined_lava_and_ambient_replay() {
         use super::super::{
             object_blend::tests::Factory, random::next_effect_rand, scripting::create_script_vm,
             vm_context::Pal4VmContext,
@@ -5095,12 +5134,41 @@ mod tests {
         let input = CoreInputEngine::new(&mut platform);
         let ui = Rc::new(UiManager::new(&mut platform));
         let factory = Rc::new(Factory::default());
-        // Moving starts, retirements, reuses, EFT draws and outgoing CRT state.
-        // The six persistent /3 walls are additional to the 44 moving starts.
-        for (block, controller, scans, expected) in [
-            ("1", "autoLava", 1918_usize, (81, 34, 28, 1_493_291, 0xdf7baf1b)),
-            ("3", "antoLava", 1898_usize, (44, 16, 16, 1_095_780, 0x8edc8719)),
+        let mut loop_schedule = Vec::new();
+        // The six persistent /3 walls are additional to the moving starts.
+        for (block, controller, scans, force_stops, expected) in [
+            (
+                "1",
+                "autoLava",
+                1918,
+                false,
+                (81, 34, 28, 1_493_291, 0xdf7baf1b),
+            ),
+            (
+                "1",
+                "autoLava",
+                1918,
+                true,
+                (81, 34, 28, 1_489_732, 0x61df7171),
+            ),
+            (
+                "3",
+                "antoLava",
+                1898,
+                false,
+                (44, 16, 16, 1_095_780, 0x8edc8719),
+            ),
+            (
+                "3",
+                "antoLava",
+                1898,
+                true,
+                (44, 16, 16, 1_093_403, 0xfb7226fc),
+            ),
         ] {
+            if !force_stops {
+                loop_schedule.clear();
+            }
             let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
             let loader = AssetLoader::new(
                 factory.clone(),
@@ -5112,7 +5180,13 @@ mod tests {
             random.set_seed_override(Some(12345));
             random.set_ticks_override(31);
             let mut scene = Pal4Scene::load_staged(
-                &loader, input.clone(), "M14", block, block, None, [false; 3],
+                &loader,
+                input.clone(),
+                "M14",
+                block,
+                block,
+                None,
+                [false; 3],
             )
             .unwrap();
             let gob = loader.load_gob("M14", block).unwrap();
@@ -5140,6 +5214,14 @@ mod tests {
                 WorldGob::Object(_) => name.starts_with(b"lava") || name == controller.as_bytes(),
                 WorldGob::Sound(..) => emitters.contains_key(&(name.clone(), *index)),
             });
+            let sounds: Vec<_> = scene
+                .world_gobs
+                .values()
+                .filter_map(|gob| match gob {
+                    WorldGob::Sound(_, sound) => Some(sound.clone()),
+                    _ => None,
+                })
+                .collect();
             for gob in scene.world_gobs.values() {
                 if let WorldGob::Object(entity) = gob
                     && entity.name().starts_with("lava")
@@ -5202,16 +5284,12 @@ mod tests {
             assert_eq!(*random.state(), preload_seed, "M14/{block} preload");
 
             let targets: Vec<_> = emitters.into_values().collect();
+            assert_eq!(sounds.len(), targets.len());
             let mut output = [0.; 882];
-            let mut roots = BTreeSet::new();
-            let (mut starts, mut retired, mut reuses, mut draws) = (0, 0, 0, 0);
+            let mut roots: BTreeMap<_, Option<usize>> = BTreeMap::new();
+            let (mut starts, mut detached, mut retired, mut reuses, mut draws) = (0, 0, 0, 0, 0);
             for scan in 1..=scans {
-                let phase = scan.saturating_sub(2) / 20;
-                let target = if scan == 1 || phase % 2 == 1 {
-                    far
-                } else {
-                    targets[(phase / 2) % targets.len()]
-                };
+                let target = m14_ambient_sweep(scan, &targets, far, force_stops, &sounds);
                 random.set_ticks_override(32 + (scan as u32 - 1) * 10);
                 session
                     .borrow_mut()
@@ -5223,9 +5301,13 @@ mod tests {
                 let scene = scene.borrow();
                 if let Some(group) = scene.field_effects.borrow().as_ref() {
                     for (id, tag) in group.player.borrow().test_root_registrations() {
-                        if tag.is_some_and(|tag| tag.starts_with("obstacle-move:"))
-                            && roots.insert(id)
-                        {
+                        if let Some(detached_at) = roots.get_mut(&id) {
+                            if detached_at.is_none() && tag.is_none() {
+                                *detached_at = Some(scan);
+                                detached += 1;
+                            }
+                        } else if tag.is_some_and(|tag| tag.starts_with("obstacle-move:")) {
+                            roots.insert(id, None);
                             starts += 1;
                         }
                     }
@@ -5233,7 +5315,7 @@ mod tests {
                 let before_effects = *random.state();
                 scene.advance_field_effects(0.01, &session.borrow());
                 let after_effects = *random.state();
-                if block == "3" {
+                if block == "3" && !force_stops {
                     let boundary = match scan {
                         1 => Some((0x00003039, 0x6df49228)),
                         42 => Some((0x05ca0195, 0xbfeda7c1)),
@@ -5241,24 +5323,50 @@ mod tests {
                         _ => None,
                     };
                     if let Some(expected) = boundary {
-                        assert_eq!((before_effects, after_effects), expected, "M14/3 scan {scan}");
+                        assert_eq!(
+                            (before_effects, after_effects),
+                            expected,
+                            "M14/3 scan {scan}"
+                        );
                     }
                 }
                 let mut crt = before_effects;
                 let mut frame_draws = 0;
                 while crt != after_effects {
-                    assert!(frame_draws < 100_000, "unexpected CRT reseed in EFT scan {scan}");
+                    assert!(
+                        frame_draws < 100_000,
+                        "unexpected CRT reseed in EFT scan {scan}"
+                    );
                     next_effect_rand(&mut crt);
                     frame_draws += 1;
                 }
                 draws += frame_draws;
                 if let Some(group) = scene.field_effects.borrow().as_ref() {
                     let effects = group.player.borrow();
-                    roots.retain(|id| {
-                        let alive = effects.test_root_registrations().any(|(root, _)| root == *id);
-                        retired += usize::from(!alive);
+                    roots.retain(|id, detached_at| {
+                        let alive = effects
+                            .test_root_registrations()
+                            .any(|(root, _)| root == *id);
+                        if !alive {
+                            assert_eq!(
+                                detached_at.map(|scan| scan + 171),
+                                Some(scan),
+                                "M14/{block} root {id}"
+                            );
+                            retired += 1;
+                        }
                         alive
                     });
+                }
+                let lifecycle = (starts, detached, retired, reuses);
+                if force_stops {
+                    assert_eq!(
+                        lifecycle,
+                        loop_schedule[scan - 1],
+                        "M14/{block} scan {scan}"
+                    );
+                } else {
+                    loop_schedule.push(lifecycle);
                 }
                 audio.mixer().update();
                 audio.mixer().render_stereo_f32(&mut output);
@@ -5266,7 +5374,7 @@ mod tests {
             assert_eq!(
                 (starts, retired, reuses, draws, *random.state()),
                 expected,
-                "M14/{block}",
+                "M14/{block}, forced stops: {force_stops}",
             );
         }
     }
