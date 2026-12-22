@@ -675,6 +675,20 @@ impl StatsState {
         true
     }
 
+    pub(crate) fn write_script_resource(
+        &mut self,
+        role_id: i32,
+        resource: Resource,
+        value: i32,
+    ) -> bool {
+        let Some(character) = self.characters.get_mut(role_id as usize) else {
+            return false;
+        };
+        // The native setter writes one raw current-resource word without clamping.
+        *character.current.get_mut(resource) = value;
+        true
+    }
+
     pub(crate) fn encampment_reward(&mut self, role: i32, reward: i32, data: &StatsData) {
         if let Some(character) = self.characters.get_mut(role as usize) {
             let max = character.attributes(data, &self.magic_sword).resources();

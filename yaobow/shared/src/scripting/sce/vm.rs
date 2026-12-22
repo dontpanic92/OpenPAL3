@@ -958,6 +958,16 @@ impl SceProcContext {
                 // CameraPopState
                 Some(Box::new(SceCommandCameraControl::Pop))
             }
+            41 if !pal3a => {
+                let [value, attribute, role] = [4, 2, 1].map(|mask| {
+                    if access_local_var & mask != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                });
+                Some(Box::new(SceCommandSetRoleResource::new(role, attribute, value)))
+            }
             42 => {
                 // LK_Ghost
                 command!(self, SceCommandLkGhost, ghost: i32)
@@ -3683,6 +3693,68 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_41_sets_q12_role_zero_hp_and_mp() {
+        use crate::openpal3::loaders::{
+            sce_loader::sce_load_from_file, scn_loader::scn_load_from_file,
+        };
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q12/Q12.sce"));
+        let scn = scn_load_from_file(&vfs, "/scene/Q12/Q12.scn", crate::GameType::PAL3);
+        assert!(scn.nodes.iter().any(|node| {
+            node.sce_proc_id == 1302
+                && node.active != 0
+                && node.node_type == 0
+                && (node.nav_trigger_coord_min != (0, 0) || node.nav_trigger_coord_max != (0, 0))
+        }));
+
+        for start in [7096, 7421] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), 1302);
+            context.program_counter = start;
+            for (index, attribute) in [0, 2].into_iter().enumerate() {
+                let command = context.decode_next_cmd(false).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    format!("SceCommandSetRoleResource {{ role: Literal(0), attribute: Literal({attribute}), value: Literal(1) }}")
+                );
+                assert!(!command.blocks_script());
+                assert_eq!(context.program_counter, start + (index + 1) * 16);
+            }
+            assert_eq!(
+                context.decode_next_cmd(false).unwrap().debug(),
+                "SceCommandFullRoleAtt { role_id: 0, attribute: 1 }"
+            );
+        }
+    }
+
+    #[test]
+    fn opcode_41_decodes_mixed_operands_in_retail_wire_order() {
+        let sce = Rc::new(SceFile {
+            proc_num: 1,
+            proc_headers: vec![SceProcHeader {
+                id: 1,
+                offset: 0,
+                name: "test".into(),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc {
+                    id: 1,
+                    name: "test".into(),
+                    local_vars: vec![],
+                    inst: vec![41, 0, 5, 0, 3, 128, 2, 0, 0, 0, 7, 0],
+                },
+            )]),
+        });
+        let mut context = SceProcContext::new_from_id(sce, 1);
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandSetRoleResource { role: Variable(7), attribute: Literal(2), value: Variable(-32765) }"
+        );
+        assert!(context.proc_completed());
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]

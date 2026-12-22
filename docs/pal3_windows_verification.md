@@ -351,9 +351,9 @@ The inspected retail executables initialize 163 PAL3 and 205 PAL3A handler slots
 
 | Backlog | Decimal opcodes |
 |---|---|
-| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `41`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `157`, `213` |
+| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `157`, `213` |
 | Non-bare-return handler in PAL3, missing from its decoder | `101`, `120`–`123` |
-| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
+| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
 | PAL3A decoding only: match retail no-op and consume the registered operands | `120`–`123` (all point to bare return `0x4b7d29`) |
 
 PAL3A `101`, `103`–`108`, `111`, `127`, `129` and `146` also point to `0x4b7d29` and are already intentional host no-ops; they are not missing gameplay. PAL3 `162` has a host arm but no entry in this retail table, so it is not a missing native opcode. This measures registered-opcode coverage, not full behavioral parity for every existing handler.
@@ -369,6 +369,12 @@ The instruction walk under `/scene` and `/basedata/basedata` found **no opcode 1
 **Opcode 40 (read role attribute; unwired in both titles):** The native handlers (`0x435730` / `0x43e577`) register three kind-1 scalars. Wire order is attribute index, role ID, destination (flag bits 2, 1, 0 respectively). Each flag selects an `i16` reference instead of an `i32` literal, giving 10–16 bytes including the header. The getter (`0x40cbb0` / `0x40c6b0`) uses the low 16 bits of the role operand and the full attribute index to read a raw 32-bit word from the role table. The row stride is `0x160` words in PAL3 and `0x17d` in PAL3A. The handler writes that word to the destination without changing the table, or skips the write if any popped operand pointer is null. Isolated retail dispatch in both titles verified all four instruction widths, selector resolution, local/global writeback, and temporary-only writeback for a literal destination.
 
 The same shipped-file survey found **no opcode 40 callers**: all 126 PAL3 and 47 PAL3A raw-byte candidate procedures decoded to their ends without an opcode 40 boundary. The two PAL3 walk exceptions and `InvestHS.sce` also lacked the opcode 40 byte pair. The host decoder remains unchanged pending a verified shipped caller; this audit does not establish a host mapping for every native role attribute.
+
+**Opcode 41 (write role attribute):** Both retail handlers (`0x435770` / `0x43e5ad`) use three scalars in wire order value, attribute index, role ID (reference flag bits 2, 1, 0). The native setters (`0x40cbd0` / `0x40c6c7`) write one raw word to the same table used by opcode 40, truncating only the role ID to 16 bits. Isolated retail dispatch in both titles verified the literal and reference widths, selector resolution and write isolation.
+
+PAL3's `Q12.scn` nodes reference procedure `1302`. Its two story branches contain four verified 16-byte instructions at offsets `7096`, `7112`, `7421` and `7437`. Each pair sets role `0`'s current HP (attribute `0`) and MP (attribute `2`) to `1`, then the separate opcode `54` restores that role's Qi (attribute `1`). The host now performs raw writes for the mapped current resources (HP, Qi, MP), without clamping or inventing mappings for other attributes. Opcode `157` later in both branches is still a separate decoder gap, and the complete cutscene was not verified live.
+
+Those are the only four matches among 215 PAL3 raw-byte candidate procedures. None of the 145 PAL3A candidates decoded as opcode 41, so PAL3A remains unwired pending a shipped caller. The two PAL3 walk exceptions and `InvestHS.sce` had no opcode 41 byte pair.
 
 ### SwitchRS factory audit
 

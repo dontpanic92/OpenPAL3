@@ -1,4 +1,5 @@
-use crate::scripting::sce::{SceCommand, SceState};
+use crate::openpal3::states::{persistent_state::PersistentState, stats::Resource};
+use crate::scripting::sce::{SceCommand, SceState, vm::SceProcContext};
 use crosscom::ComRc;
 use imgui::Ui;
 use radiance::comdef::ISceneManager;
@@ -215,6 +216,93 @@ impl SceCommand for SceCommandAddMoney {
         }
         true
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandSetRoleResource {
+    role: ScalarOperand,
+    attribute: ScalarOperand,
+    value: ScalarOperand,
+}
+
+impl SceCommandSetRoleResource {
+    pub(crate) fn new(role: ScalarOperand, attribute: ScalarOperand, value: ScalarOperand) -> Self {
+        Self {
+            role,
+            attribute,
+            value,
+        }
+    }
+
+    fn apply(&self, local: Option<&SceProcContext>, persistent: &mut PersistentState) {
+        let resolve = |operand| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => Some(persistent.get_global(var).unwrap_or(0)),
+            ScalarOperand::Variable(var) => local.and_then(|local| local.get_local(var)),
+        };
+        let (Some(role), Some(attribute), Some(value)) =
+            (resolve(self.role), resolve(self.attribute), resolve(self.value))
+        else {
+            log::warn!("SCE SetRoleResource could not resolve a scalar operand: {self:?}");
+            return;
+        };
+        let role = i32::from(role as u16);
+        if !Resource::try_from(attribute)
+            .is_ok_and(|resource| persistent.stats_mut().write_script_resource(role, resource, value))
+        {
+            log::warn!("SCE SetRoleResource: unsupported role/attribute {role}/{attribute}");
+        }
+    }
+}
+
+impl SceCommand for SceCommandSetRoleResource {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta_sec: f32,
+    ) -> bool {
+        self.apply(
+            state.context.try_current_proc_context_mut().as_deref(),
+            &mut state.global_state.persistent_state_mut(),
+        );
+        true
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn opcode_41_changes_only_the_selected_current_resource() {
+    use crate::openpal3::states::stats::Resources;
+    use ScalarOperand::{Literal, Variable};
+
+    let mut persistent = PersistentState::new("OpenPAL3".into());
+    let before = Resources {
+        hp: 80,
+        qi: 40,
+        mp: 60,
+    };
+    persistent.stats_mut().set_battle_resources(0, before);
+    persistent.stats_mut().set_battle_resources(1, before);
+    SceCommandSetRoleResource::new(Literal(0), Literal(0), Literal(1)).apply(None, &mut persistent);
+    assert_eq!(
+        persistent.stats().character(0).unwrap().current(),
+        Resources { hp: 1, ..before }
+    );
+    persistent.set_global(-32765, 1);
+    SceCommandSetRoleResource::new(Literal(0x10000), Literal(2), Variable(-32765))
+        .apply(None, &mut persistent);
+    assert_eq!(
+        persistent.stats().character(0).unwrap().current(),
+        Resources {
+            hp: 1,
+            qi: 40,
+            mp: 1,
+        }
+    );
+    assert_eq!(persistent.stats().character(1).unwrap().current(), before);
+    assert_eq!(persistent.get_global(-32765), Some(1));
 }
 
 #[derive(Debug, Clone)]
