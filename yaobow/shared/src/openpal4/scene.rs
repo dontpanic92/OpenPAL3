@@ -8655,9 +8655,31 @@ mod tests {
             }
             let session = Pal4Session::new();
             let view = scene.scene.camera().transform().clone();
-            for _ in 0..90 {
+            let actors: Vec<_> = actor_names
+                .iter()
+                .map(|name| {
+                    let entity = scene.get_monster(name).unwrap();
+                    let armature = object_armature(&entity).unwrap();
+                    (entity, armature.query_interface::<IComponent>().unwrap())
+                })
+                .collect();
+            for scan in 1..=90 {
+                for (entity, armature) in &actors {
+                    armature.on_updating(1. / 30.);
+                    entity.update_world_transform(&Transform::new());
+                }
                 *scene.scene.camera_mut().transform_mut() = view.clone();
                 scene.advance_field_effects(1. / 30., &session);
+                let expected = match scan {
+                    1 => Some(2_663_410_921),
+                    2 => Some(3_157_501_315),
+                    3 => Some(4_215_143_639),
+                    90 => Some(2_252_093_992),
+                    _ => None,
+                };
+                if let Some(expected) = expected {
+                    assert_eq!(*loader.crt_random().state(), expected, "M14/1 scan {scan}");
+                }
             }
             let group = scene.field_effects.borrow();
             let player = group.as_ref().unwrap().player.borrow();

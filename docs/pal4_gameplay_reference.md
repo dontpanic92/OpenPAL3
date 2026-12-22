@@ -6337,19 +6337,28 @@ placement contributes a root. The mixed startup lists therefore have
 active FLOAT objects whose callbacks were not executed in the bounded
 lava replay.
 
-With the M14/1 bottom hooks supplied from stock bind frames and both
-root types in one manager, the first three native passes draw 33,392,
-9,338 and 2,852 CRT values; the port draws 33,249, 9,063 and 2,814.
-The authored-only replay agrees on those passes, so the mixed stream
-must not be treated as matched merely because it now has the right
-root order. By scan 90 the native and port totals are 232,337 and
-234,110 draws, respectively, from startup state 12345. Both retain all
-16 looping actor-bottom roots. A separate controlled removal of one
-root of each model after scan 90 releases them on drain scan 47 and
-reuses them without new CRT draws or a reseed in both implementations.
-The offline native pose and rendering boundary is supplied; this does
-not yet isolate the emitter divergence or verify the animated hook
-pose during ordinary actor creation.
+Particle update order is separate from root poll order. In both retail
+builds, `Attr_Render_BeforeClump` sets object byte `+9` (`0x0061306d`).
+Registration puts these objects in the list at manager `+0x9c`
+(`0x0062f6a9`); `0x00631350` walks that list before the normal atomic
+particle list at `+0xb4`, preserving registration order within each.
+All 16 stock `462`/`464` emitters use the early list. On scan 1,
+after identical preceding draws, retail dispatches `m14-01-01:lz2`
+from state `3558137389`; OpenPAL4 previously dispatched `effect001:lz`
+from that state. `Attr_prt_Inherit_Frame` also keeps these actor
+particles in local coordinates at birth (`0x00646ce6`), so the render
+transform does not determine the CRT discrepancy.
+
+Both retail dumps produce the same emitter trace with stock bind
+frames and with the `Z01` HAnim hook poses sampled at 30 Hz. The
+offline fixture supplies the owner frame and does not replay the full
+RenderWare render path or actor creation. With the two-list order,
+the headless port's animated-armature probe matches each emitter's
+incoming and outgoing CRT state and live particle count for the first
+three scans (33,392, 9,338 and 2,852 draws). At scan 90 both have
+CRT state `2252093992` and all 16 looping actor-bottom roots. A controlled
+removal of one root of each model after scan 90 releases them on
+drain scan 47 and reuses them without new CRT draws or a reseed.
 
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`

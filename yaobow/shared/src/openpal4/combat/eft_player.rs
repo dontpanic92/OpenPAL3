@@ -3327,7 +3327,8 @@ impl EftCombatPlayer {
         drop(shared_state);
         let active = &mut self.active;
 
-        // Standard particles tick in manager registration order, even without draw resources.
+        // Native object updates visit the before-clump list before the normal
+        // particle list, preserving registration order within each list.
         let mut particles = Vec::new();
         let mut ticks = object_ticks.iter().peekable();
         for (idx, inst) in active.iter_mut().enumerate() {
@@ -3336,10 +3337,14 @@ impl EftCombatPlayer {
                 collect_particle_updates(inst, &frame, &mut particles);
             }
         }
-        particles.sort_by_key(|(object, ..)| object.particle_order);
+        particles
+            .sort_by_key(|(object, spec, ..)| (!spec.render_before_clump, object.particle_order));
         if let Some(run) = bounded_pass {
             for (object, spec, frame, draining) in particles {
-                run(FieldEffectPass::ObjectsBefore(object.particle_order));
+                // Bounded hosts only admit normal-list particles.
+                if !spec.render_before_clump {
+                    run(FieldEffectPass::ObjectsBefore(object.particle_order));
+                }
                 // Bounded emitters borrow the same CRT stream independently.
                 let mut seed = shared_random.as_ref().map(|rng| rng.state());
                 let seed = seed.as_deref_mut().unwrap_or(&mut self.task_random_seed);
@@ -21534,30 +21539,34 @@ mod tests {
 
     #[test]
     fn eft_particles_and_task_timing_share_the_native_crt_stream() {
-        let mut player = particle_color_task_player(false);
-        let mut second = particle_color_task_player(false);
-        player.active.push(second.active.pop().unwrap());
-        for instance in &mut player.active {
-            let effect = Rc::make_mut(&mut instance.effect);
-            effect.tasks[0].wait_time = 10.;
-            let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
-                unreachable!()
-            };
-            spec.prt_life_bias = 1.;
-            restart_instance(instance);
-            instance.objects[0].visible = true;
+        for (second_before_clump, draws) in [(false, [18467, 4827]), (true, [4827, 18467])] {
+            let mut player = particle_color_task_player(false);
+            let mut second = particle_color_task_player(false);
+            player.active.push(second.active.pop().unwrap());
+            for (index, instance) in player.active.iter_mut().enumerate() {
+                let effect = Rc::make_mut(&mut instance.effect);
+                effect.tasks[0].wait_time = 10.;
+                let EftObjectKind::Particle(spec) = &mut effect.objects[0].kind else {
+                    unreachable!()
+                };
+                spec.prt_life_bias = 1.;
+                spec.render_before_clump = index == 1 && second_before_clump;
+                restart_instance(instance);
+                instance.objects[0].visible = true;
+                instance.objects[0].particle_order = index as u64;
+            }
+            player.update(0.);
+            for (instance, draw) in player.active.iter().zip(draws) {
+                assert_eq!(
+                    instance.objects[0].particles[0].life,
+                    sample_particle_scalar(2., 1., draw)
+                );
+            }
+            // Original rand from seed 1 after two (gap + 16 birth draws) updates.
+            assert_eq!(player.task_random_seed, 0x2d128b23);
+            assert_eq!(task_leg_duration(1., 0., &mut player.task_random_seed), 1.);
+            assert_eq!(player.task_random_seed, 0x074d495a);
         }
-        player.update(0.);
-        for (instance, draw) in player.active.iter().zip([18467, 4827]) {
-            assert_eq!(
-                instance.objects[0].particles[0].life,
-                sample_particle_scalar(2., 1., draw)
-            );
-        }
-        // Original rand from seed 1 after two (gap + 16 birth draws) updates.
-        assert_eq!(player.task_random_seed, 0x2d128b23);
-        assert_eq!(task_leg_duration(1., 0., &mut player.task_random_seed), 1.);
-        assert_eq!(player.task_random_seed, 0x074d495a);
     }
 
     #[test]
