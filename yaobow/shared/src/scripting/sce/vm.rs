@@ -1788,6 +1788,7 @@ impl SceProcContext {
                     Some(Box::new(SceCommandNop::new()))
                 }
             }
+            198 if pal3a => Some(Box::new(SceCommandCameraControl::ClearHorizontalDirection)),
             201 => {
                 // RolePathOut
                 command!(
@@ -4323,6 +4324,28 @@ mod gameplay_tests {
             assert!(battle.blocks_script());
             assert_eq!(context.program_counter, offset + 34);
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_198_clears_direction_before_disabling_follow() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m14.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 2007);
+        context.program_counter = 34;
+        let command = context.decode_next_cmd(true).unwrap();
+        assert_eq!(
+            command.debug(),
+            SceCommandCameraControl::ClearHorizontalDirection.debug()
+        );
+        assert!(!command.blocks_script());
+        assert_eq!(context.program_counter, 38);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCameraControl::Follow(false).debug()
+        );
+        assert_eq!(context.program_counter, 46);
     }
 
     #[test]

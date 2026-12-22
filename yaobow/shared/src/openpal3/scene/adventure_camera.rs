@@ -106,6 +106,10 @@ impl AdventureCamera {
         self.pose.horizontal_direction = Some((direction.x, direction.z));
     }
 
+    pub(super) fn clear_horizontal_direction(&mut self) {
+        self.pose.horizontal_direction = None;
+    }
+
     pub(super) fn set_world_rotation(&mut self, rotation: Vec3) {
         self.world_rotation = Vec3::new(
             rotation.x.to_radians(),
@@ -453,6 +457,26 @@ mod tests {
         let eye = pose.eye();
         assert_eq!((eye.x, eye.z), (pose.target.x, pose.target.z));
         assert!((eye.y - pose.target.y - pose.distance).abs() < 0.001);
+    }
+
+    #[test]
+    fn pal3a_opcode_198_restores_normal_orbit_and_releases_pending_yaw() {
+        let player = Vec3::new(500., 200., -100.);
+        let mut camera = AdventureCamera::new(player, false);
+        camera.set_preset(player, 1);
+        let normal = camera.pose();
+        camera.yaw_remaining = 0.08;
+        camera.set_horizontal_direction(193.07, 0.22);
+        let overridden_eye = camera.pose().eye();
+
+        camera.clear_horizontal_direction();
+        camera.clear_horizontal_direction();
+        let restored = camera.pose();
+        assert!(Vec3::sub(&overridden_eye, &restored.eye()).norm() > 100.);
+        assert!(Vec3::sub(&restored.eye(), &normal.eye()).norm() < 0.001);
+        assert!(Vec3::sub(&restored.target, &normal.target).norm() < 0.001);
+        assert!(camera.advance(player, None, 0.05, 0., |_| None));
+        assert_eq!(camera.pose().yaw, normal.yaw + 0.08);
     }
 
     #[test]

@@ -3232,6 +3232,12 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn clear_camera_horizontal_direction(&self) {
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.clear_horizontal_direction();
+        }
+    }
+
     pub(crate) fn set_world_rotation(&self, player: Vec3, rotation: Vec3) {
         self.initialize_player_camera(player);
         if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {

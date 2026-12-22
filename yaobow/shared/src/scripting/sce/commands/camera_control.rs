@@ -79,6 +79,7 @@ pub enum SceCommandCameraControl {
     FocusRole(i32),
     FocusPoint(Vec3),
     FocusObject(i32),
+    ClearHorizontalDirection,
     Pal3aFocus {
         point: Option<Vec3>,
         input_enabled: bool,
@@ -100,6 +101,9 @@ impl SceCommand for SceCommandCameraControl {
         _delta_sec: f32,
     ) -> bool {
         let Some((scene, position)) = camera_scene(&scene_manager, state) else {
+            if matches!(self, Self::ClearHorizontalDirection) {
+                log::warn!("SCE 198: no field camera to clear direction on");
+            }
             return true;
         };
         let scene = scene.inner::<ScnScene>();
@@ -118,6 +122,7 @@ impl SceCommand for SceCommandCameraControl {
             }
             Self::FocusPoint(point) => scene.focus_camera_point(position, point),
             Self::FocusObject(id) => scene.focus_camera_object(position, id as u16),
+            Self::ClearHorizontalDirection => scene.clear_camera_horizontal_direction(),
             Self::Pal3aFocus {
                 point,
                 input_enabled,
