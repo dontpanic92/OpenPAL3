@@ -6382,10 +6382,10 @@ the attachment transform, not full actor creation or rendered output.
 
 A follow-up headless replay reconstructs the stock DFF frame hierarchy
 and streams the `Z01` keys instead of supplying animated owner matrices.
-Native monster insertion (`0x0051c5a0`) reaches the bottom-slot function
-through the stock vtable; the stationary monster tick (`0x0043d820`)
-runs the actor clock and HAnim publication before the EFT update. In
-the mixed M14/1 scene, the first updates for `m14-01-01:lz2` and
+The generic insertion helper (`0x0051c5a0`) reaches the shared bottom-slot
+function. This adapter used the pet-class tick (`0x0043d820`) to drive
+the shared actor clock and HAnim publication, not the field-monster
+tick. In the mixed M14/1 replay, the first updates for `m14-01-01:lz2` and
 `m14-01-07:lz2` come through the native before-clump return site
 `0x00631479`, with 52 and 63 live particles, respectively. Both
 retail dumps agree across all 90 simulated scans and keep all 16
@@ -6403,21 +6403,38 @@ from the supplied-matrix replay. Actor-resource construction and
 geometry/render registration are still adapted, so it does not
 establish that a fully loaded retail scene draws a stale attachment.
 
-A separate offline probe runs the stock monster factory (`0x0043d690`),
-model-resource loader (`0x00664f70`), and animation setup (`0x00668430`)
-against both retail dumps. The native loader builds the clump from the
-unmodified DFF, resolves the authored `hook_ef_bottom`, and reads the
-animation table and streams from disk through the fixture's file adapter.
-The native geometry callback (`0x005fe430` -> `0x005feda0`) registers all
-31 atomics for `462` and all seven for `464` in a natively constructed
-renderer registry. No bind matrices, actor vtables, or geometry records
-are supplied. RenderWare plugin initialization runs natively from reset
-registry state with host allocation and headless device operations adapted.
-The model loader calls `0x00693610` on the clump frame at `0x006652f4`
-during construction; the probe does not inject a later frame invalidation.
-This does not yet connect the stock resources to scene monster insertion
-(`0x0051b800`) or render the attached EFT, so the render-side cache result
-above remains provisional.
+A two-monster M14/1 replay in both retail dumps uses the field-monster
+constructor (`0x00430ab0`, called with a `0x73c`-byte allocation by the
+registry at `0x004378a1`), not the separate pet factory `0x0043d690`.
+The native resource loader (`0x00664f70`) constructs the stock DFFs,
+animation setup (`0x00668430`) reads the stock animation data, and
+insertion (`0x0051b800`) registers 31 distinct clump atomics for `462`
+and seven for `464` through `0x005fe430` -> `0x005feda0`. Both bottom
+handles validate and their EFT root frames parent to their respective
+stock `hook_ef_bottom` frames. The fixture uses the stock M14/1 BSP
+and MST placements; it adapts archive and file transport, host allocation,
+and headless device operations. No bind matrices, vtables, or geometry
+records are supplied.
+
+The actual field-monster tick (`0x00431000`) advances both animations in
+a no-leader field context. After the native dirty-list flush
+(`0x006aa000`), the EFT scheduler dispatches both emitters through
+`0x00631479`. With the two roots alone, CRT seed `12345`, and three
+1/30-second scans, both dumps give live counts `47/39`, `70/70`, and
+`70/70`; the scan-end CRT states are `3595606087`, `1206340613`, and
+`3189195431`. OpenPAL4 matches each emitter's input and output CRT
+states and live counts with the same two roots and seed. These are
+pair-only controls, not mixed-scene checkpoints.
+
+In the stock-constructor fixture, both dumps again keep the attached
+root and clipping LTM at their scan-one positions while the native
+hooks move. For `464`, the hook moves about 1.76 units vertically by scan
+three; the port's root follows that movement, whereas the retail
+fixture's cached root does not. No per-tick invalidation is injected.
+This confirms the cache observation without the earlier actor-resource
+and geometry adapters, but the normal monster registry metadata,
+authored camera/leader and full field render loop are not replayed.
+It does not establish a stale effect in live retail gameplay.
 
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
