@@ -10554,6 +10554,30 @@ launcher warning countdown, real `H_167` retirement, and projectile
 activation/contact in the same scan loop as rollback. Both `ctrlr`
 controllers remain gated.
 
+#### Shared launcher and trail RNG in the M17 sibling replay
+
+The controlled 100 ms sibling replay joins the GOB and original EFT
+manager CRT state at each effect start and manager tick. Both retail
+dumps and the port agree at the GOB/EFT boundary and after EFT on all
+137 scans in M17/1 and 104 in M17/3, through the last second trail
+retirement. With the runtime sampler clock held at zero to expose
+individual draws, each release uses two GOB draws: the projectile's
+property reread samples its authored zero-width range first
+(`0x005a4c24`–`0x005a4c50`), then the launcher samples its next
+countdown (`0x005a4525`–`0x005a453c`). The admitted EFT pass advances
+the same CRT state by another two draws per release on those scans.
+The observed windows include 24 releases in M17/1 and 18 in M17/3; faster siblings
+can already be on a third release while the last second trail drains.
+
+The native fixture supplies decoded bounds to the reread tail because
+its synthetic projectile has no serialized-property map. Leaving that
+adapter out bypasses the projectile's sample and falsely makes the
+port appear to draw once too often per release. This comparison still
+injects controller touches in the port and publishes controlled leader
+poses and contact bounds for the selected projectile. It does not show
+natural compound-target admission or collisions against the full
+damaging sibling set during authored locomotion. No gate changed.
+
 The trail has a separate stop boundary. In both retail dumps a bounded
 two-Strip probe ran root detach (`0x00629b60`) and the native Strip
 stop/update virtuals (`0x00617d00`, `0x00618c80`). With task-owned clones
