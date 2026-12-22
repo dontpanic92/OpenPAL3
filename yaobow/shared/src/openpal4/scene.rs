@@ -8264,19 +8264,24 @@ mod tests {
                 let mut session = Pal4Session::new();
                 let target = Vec3::new(100., 200., 300.);
                 session.state_mut().set_camera_target(Some(target));
-                let initial_view = *scene.scene.camera().transform().matrix().floats();
-                let mut view_changed = false;
-                for _ in 0..30 {
+                let initial_view = scene.scene.camera().transform().clone();
+                let initial_eye = initial_view.position();
+                let mut first_translation = None;
+                for scan in 1..=30 {
+                    *scene.scene.camera_mut().transform_mut() = initial_view.clone();
                     scene.advance_field_effects(1. / 30., &session);
-                    view_changed |=
-                        *scene.scene.camera().transform().matrix().floats() != initial_view;
+                    let eye = scene.scene.camera().transform().position();
+                    let offset = Vec3::sub(&eye, &initial_eye);
+                    if offset.norm2() > 0. {
+                        first_translation.get_or_insert((scan, [offset.x, offset.y, offset.z]));
+                    }
                     let current = session.state().camera_target().unwrap();
                     assert_eq!(
                         [current.x, current.y, current.z],
                         [target.x, target.y, target.z]
                     );
                 }
-                assert!(view_changed, "H_102 never changed the render view");
+                assert_eq!(first_translation, Some((15, [0., 1., 1.])));
             }
         }
     }

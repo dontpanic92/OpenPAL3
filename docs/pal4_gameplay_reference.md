@@ -6345,7 +6345,11 @@ reader. Missing PNG files alone do not show that an EFT texture is absent.
 The gameplay-mode EFFECT activation replay starts all 24 M14/1 roots and
 all 28 M14/3 roots in authored order in each retail build. With constructor
 time fixed at 12345 seconds, the setters consume 250,462 and 214,596 CRT
-draws respectively and both finish at state 12345. Each `H_059` start
+draws respectively and both finish at state 12345. Interleaving the 13
+M14/1 and eight M14/3 obstacle preload calls in authored order preserves
+those EFFECT draw totals and the terminal state. Each preload consumes
+one draw after reseeding from ticks; the sampled interval stays at its
+authored value because the interval bounds are equal. Each `H_059` start
 registers five slots and consumes 11,922 draws, including the authored
 one-shot; each `H_071` starts four slots and consumes 11,972 draws.
 The bounded replay reads and decodes `WT19.dff` through the native
@@ -6363,9 +6367,16 @@ controller's target read by SOUND. Executing that visitor against
 separate frame and controller storage changes the frame translation
 and leaves the controller target intact in both builds. The stock
 OpenPAL4 field effects pass also changes the render view during
-`H_102` playback without changing the saved target. This checks the
-publication boundary, not the native `H_102` task clocks or scene
-script's selection of the controller.
+`H_102` playback without changing the saved target.
+
+At 30 Hz, both retail builds first publish the inherited translation
+`(0, 1, 1)` on scan 15. The stock port field-effect regression matches
+that scan and offset with a freshly published base view each frame.
+The bounded native `H_102`/`wallA` control keeps both roots live through
+90 scans and emits 79 stage translations. That replay supplies the stage
+frame leaf and a fixed wobble clock, with no audio device. This does not
+establish the scene script's controller selection or the full GOB/EFT
+frame order.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
