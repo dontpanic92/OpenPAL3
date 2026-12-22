@@ -6438,6 +6438,42 @@ and geometry adapters, but the normal monster registry metadata,
 authored camera/leader and full field render loop are not replayed.
 It does not establish a stale effect in live retail gameplay.
 
+The bounded stock mixed M14/1 replay joins all 24 authored EFFECT roots
+with all 16 stock field-monster bottom roots in both retail dumps.
+The authored active setter runs first, interleaved with obstacle preload,
+then the field-monster constructor and arena insertion run in registry
+order. The 16 stock clumps register 304 distinct atomics in total, and
+the native particle manager dispatches all 16 bottom emitters through
+the before-clump return site on each of the 90 movement scans. This
+fixture still supplies authored EFFECT anchor records, adapts archive,
+device and mixer I/O, and has no authored leader, camera, or monster AI.
+
+OpenPAL4 matches the startup root order, all 90 scan-end CRT states,
+and the start and end CRT states and live particle counts of all 4,780
+RNG-consuming emitter visits, including nested EFFECT slots. Both
+retail dumps retire the authored `Jeffect002` root on scan 35, leaving
+39 roots through scan 90, which ends at CRT `2252093992`. The first
+dispatch-list difference is on scan 1: the native normal list visits
+`Jeffect002:lz3.2` with zero particles and no CRT advance; OpenPAL4 does
+not step it until scan 3, when both report 80 live particles and the
+same CRT transition. A list callback alone is not evidence of a
+particle simulation difference: tracing the retail wrapper's call to
+`0x006447c0` at `0x00613546` excludes registered but inactive callbacks.
+All 9,274 actual emitter steps across the movement and drain scans
+then match the port in order, owner/slot, CRT input/output and live count.
+
+For the drain control, the shared native bottom-slot stop callback
+(`0x004432d0`) detaches `m14-04-05` (`462`) and `m14-06-01` (`464`)
+after scan 90. Both released roots retire after exactly 47 more scans
+while the remaining effects continue updating. The port admits both
+entries to the released cache on the same scan, and the scan-end CRT
+states match throughout the drain. The native bottom-slot start
+callback (`0x00443200`) reacquires the same two root pointers and
+reparents them to the stock hook frames without consuming CRT draws or
+reseeding; the port reports two cache hits and the same unchanged CRT
+state, `1712684948`. This checks the bottom-slot lifecycle, not
+full monster registry removal or authored scene-entry eligibility.
+
 In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
 clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
 clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
