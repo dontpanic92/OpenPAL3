@@ -8158,6 +8158,68 @@ mod tests {
 
     #[test]
     #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_scene_entry_particle_preroll_matches_retail() {
+        use super::super::object_blend::tests::Factory;
+        use fileformats::pal4::gob::GobEffectProperty as Effect;
+        use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let input = CoreInputEngine::new(&mut Platform::new());
+        let loader = AssetLoader::new(
+            Rc::new(Factory::default()),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            input,
+            packfs::init_virtual_fs(&root, None),
+        );
+        let gob = loader.load_gob("M14", "1").unwrap();
+        for (name, expected) in [
+            ("effect001", 2_531_704_651),
+            ("effect017", 2_531_704_651),
+            ("effect020", 0xd25d_1a8d),
+        ] {
+            let entry = gob
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry
+                        .name
+                        .to_string()
+                        .is_ok_and(|entry_name| entry_name == name)
+                })
+                .unwrap();
+            let owner = CoreEntity::create(name.to_owned(), true);
+            owner
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::from(entry.position));
+            let scene = CoreScene::create();
+            let mut player = EftCombatPlayer::new();
+            let int = |key| {
+                entry
+                    .get_parameter(key)
+                    .and_then(GobProperty::value_i32)
+                    .unwrap()
+            };
+            let effect = entry
+                .get_parameter(Effect::NAME)
+                .and_then(GobProperty::value_string)
+                .unwrap();
+            loader.crt_random().set_seed_override(Some(12345));
+            assert!(player.play_gob_effect(
+                name,
+                effect,
+                int(Effect::TIMES),
+                int(Effect::DISTANCE_CLIP) != 0,
+                &owner,
+                &scene,
+                &loader,
+            ));
+            assert_eq!(*loader.crt_random().state(), expected, "M14/1 {name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
     fn stock_m14_scene_entry_starts_authored_general_effect_roots() {
         use super::super::object_blend::tests::Factory;
         use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
@@ -8172,7 +8234,9 @@ mod tests {
                 packfs::init_virtual_fs(&root, None),
             );
             loader.crt_random().set_seed_override(Some(12345));
+            loader.crt_random().set_ticks_override(31);
             let scene = Pal4Scene::load(&loader, input.clone(), "M14", block, block, None).unwrap();
+            assert_eq!(*loader.crt_random().state(), 12345, "M14/{block} entry CRT");
             let gob = loader.load_gob("M14", block).unwrap();
             let group = scene.field_effects.borrow();
             let player = group.as_ref().unwrap().player.borrow();

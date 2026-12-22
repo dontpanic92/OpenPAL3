@@ -6333,6 +6333,28 @@ The stock OpenPAL4 entry test starts all 24 general roots in M14/1 and
 M14/3 roots are bounded `H_187` walls. M14/3 also has 14 active FLOAT
 objects whose callbacks were not executed in the bounded lava replay.
 
+In both retail builds, gameplay EFT boot (`0x005b5388` -> `0x00635900`)
+clears the manager's preview byte `+1` and sets `+2` to one. With `+1`
+clear, a positive `Attr_Dumy` takes the dummy path at `0x00608e77` and does
+not open the named clump. Enabling the preview byte in an offline fixture
+can instead attempt the unshipped dummy clumps and falsely reject roots.
+The installed texture reader at `0x0066bd30` strips the authored extension
+and first probes `.dds` at `0x006a8a2e`, before falling back to the original
+reader. Missing PNG files alone do not show that an EFT texture is absent.
+
+The gameplay-mode EFFECT activation replay starts all 24 M14/1 roots and
+all 28 M14/3 roots in authored order in each retail build. With constructor
+time fixed at 12345 seconds, the setters consume 250,462 and 214,596 CRT
+draws respectively and both finish at state 12345. Each `H_059` start
+registers five slots and consumes 11,922 draws, including the authored
+one-shot; each `H_071` starts four slots and consumes 11,972 draws.
+The bounded replay reads and decodes `WT19.dff` through the native
+RenderWare core, with material texture and graphics-device leaves supplied
+offline. The normal OpenPAL4 entry regression matches the terminal CRT
+state, and a separate cold-start control matches the retail CRT states
+for looping and one-shot `H_059` and looping `H_071`. These match points
+do not establish the order or lifecycle of the later mixed world scans.
+
 `H_102` binds two inherited cameras in its nested effects. In both
 retail dumps the arena calls GOB traversal at `0x00519930`, then the
 EFT manager wrapper at `0x005199a8`. The inherited camera visitor
