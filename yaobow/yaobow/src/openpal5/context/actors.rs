@@ -15,6 +15,12 @@ const RUN: i32 = 202;
 const NPC_TURN_RATE: f32 = 270.0 * std::f32::consts::PI / 180.0;
 const HEAD_BONE_ID: u32 = 115;
 
+enum NpcPlacement {
+    Ground,
+    Explicit(f32),
+    Heightfield,
+}
+
 pub(super) struct HeadTurn {
     bone: ComRc<IHAnimBoneComponent>,
     angles: [f32; 2],
@@ -290,7 +296,7 @@ impl Pal5ScriptContext {
         self.set_leader_anim(if walk_mod { WALK } else { RUN }, true);
     }
 
-    fn spawn_model(&self, model_id: i32, x: f32, z: f32) -> Option<ComRc<IEntity>> {
+    fn spawn_model(&self, model_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
         let scene = self.scene.as_ref()?;
         let item = self.asset_loader.index.get(&(model_id as u32))?;
         let file_path = item.file_path.to_string();
@@ -299,11 +305,7 @@ impl Pal5ScriptContext {
         }
         match self.asset_loader.load_story_actor_role(model_id as u32) {
             Ok(entity) => {
-                let y = scene.height_at(x, z).unwrap_or(0.0);
-                entity
-                    .transform()
-                    .borrow_mut()
-                    .set_position(&Vec3::new(x, y, z));
+                entity.transform().borrow_mut().set_position(&position);
                 if entity.get_component(IArmatureComponent::uuid()).is_some() {
                     if let Some(shadow) =
                         shared::openpal5::shadow::build_actor_shadow(&self.asset_loader)
@@ -322,7 +324,8 @@ impl Pal5ScriptContext {
     }
 
     fn spawn_player_model(&self, role_id: i32, x: f32, z: f32) -> Option<ComRc<IEntity>> {
-        let player = self.spawn_model(role_id, x, z)?;
+        let y = self.scene.as_ref()?.height_at(x, z).unwrap_or(0.0);
+        let player = self.spawn_model(role_id, Vec3::new(x, y, z))?;
         self.refresh_field_weapons(role_id, &player);
         Some(player)
     }
@@ -542,10 +545,10 @@ impl Pal5ScriptContext {
     // ---- command handlers: npc -----------------------------------
 
     pub fn npc_create(&mut self, npc_id: f64, handle: f64, x: f64, z: f64) {
-        self.create_npc(npc_id, handle, x, None, z);
+        self.create_npc(npc_id, handle, x, z, NpcPlacement::Ground);
     }
 
-    fn create_npc(&mut self, npc_id: f64, handle: f64, x: f64, y: Option<f32>, z: f64) {
+    fn create_npc(&mut self, npc_id: f64, handle: f64, x: f64, z: f64, placement: NpcPlacement) {
         let npc_id = npc_id as i32;
         let (model_id, model_scale) = self
             .asset_loader
@@ -553,11 +556,20 @@ impl Pal5ScriptContext {
             .unwrap_or((npc_id, Vec3::new(1.0, 1.0, 1.0)));
         let is_title_ship = self.title_script.is_some() && model_id == 13581;
         let (x, z) = (x as f32, z as f32);
-        let entity = if self.title_script.is_some() {
-            self.spawn_title_actor(model_id, is_title_ship, x, y, z)
-        } else {
-            self.spawn_model(model_id, x, z)
-        };
+        let entity = self.scene.as_ref().and_then(|scene| {
+            let y = match (&self.title_script, placement) {
+                (_, NpcPlacement::Explicit(y)) => y,
+                (Some(title), _) => title.ground.npc_placement_height(x, z),
+                (None, NpcPlacement::Ground) => scene.npc_placement_height(x, z),
+                (None, NpcPlacement::Heightfield) => scene.height_at(x, z).unwrap_or(0.0),
+            };
+            let position = Vec3::new(x, y, z);
+            if self.title_script.is_some() {
+                self.spawn_title_actor(model_id, is_title_ship, position)
+            } else {
+                self.spawn_model(model_id, position)
+            }
+        });
         if let Some(e) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
             if self.title_script.is_some() {
@@ -585,11 +597,6 @@ impl Pal5ScriptContext {
             if self.asset_loader.animation_path(model_id, idle).is_some() {
                 self.play_npc_anim(handle as i32, idle, true);
             }
-            if let Some(y) = y
-                && self.title_script.is_none()
-            {
-                self.npc_set_pos_3d(handle, f64::from(x), f64::from(y), f64::from(z));
-            }
         } else {
             log::warn!(
                 "PAL5: npc.Create({npc_id}, {}) could not load model {model_id}",
@@ -599,20 +606,16 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_create_float(&mut self, npc_id: f64, handle: f64, x: f64, y: f64, z: f64) {
-        self.create_npc(npc_id, handle, x, Some(y as f32), z);
+        self.create_npc(npc_id, handle, x, z, NpcPlacement::Explicit(y as f32));
     }
 
     fn spawn_title_actor(
         &self,
         model_id: i32,
         ship: bool,
-        x: f32,
-        y: Option<f32>,
-        z: f32,
+        position: Vec3,
     ) -> Option<ComRc<IEntity>> {
         let scene = self.scene.as_ref()?;
-        let title = self.title_script.as_ref()?;
-        let y = y.unwrap_or_else(|| title.ground.height_at(x, z, 10_000.).unwrap_or(0.));
         let loaded = if ship {
             self.asset_loader.load_role_model(model_id as u32)
         } else {
@@ -620,10 +623,7 @@ impl Pal5ScriptContext {
         };
         match loaded {
             Ok(entity) => {
-                entity
-                    .transform()
-                    .borrow_mut()
-                    .set_position(&Vec3::new(x, y, z));
+                entity.transform().borrow_mut().set_position(&position);
                 if !ship
                     && npc_armature(&entity).is_some()
                     && let Some(shadow) =
@@ -746,7 +746,8 @@ impl Pal5ScriptContext {
     }
 
     pub fn npc_create_monster(&mut self, monster_id: f64, handle: f64, x: f64, z: f64) {
-        self.npc_create(monster_id, handle, x, z);
+        // Native monster placement has a separate ray and server-map precheck.
+        self.create_npc(monster_id, handle, x, z, NpcPlacement::Heightfield);
     }
 
     pub fn npc_create_object(&mut self, obj_id: f64, handle: f64, x: f64, z: f64, script_id: f64) {
@@ -786,15 +787,8 @@ impl Pal5ScriptContext {
         let y = self
             .scene
             .as_ref()
-            .and_then(|scene| scene.height_at(x as f32, z as f32))
-            .unwrap_or(0.0);
-        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
-            npc.move_target = None;
-            npc.entity
-                .transform()
-                .borrow_mut()
-                .set_position(&Vec3::new(x as f32, y, z as f32));
-        }
+            .map_or(0.0, |scene| scene.npc_placement_height(x as f32, z as f32));
+        self.npc_set_pos_3d(handle, x, f64::from(y), z);
     }
 
     pub fn npc_set_pos_3d(&mut self, handle: f64, x: f64, y: f64, z: f64) {

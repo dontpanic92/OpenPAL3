@@ -367,12 +367,14 @@ impl AssetLoader {
     /// boundaries (each block carries its own patch palettes + weight
     /// rasters). Blocks with an unreadable/undecodable `.mp` are skipped;
     /// a missing `.alp` yields `alp = None` (that block renders base-only).
-    pub fn load_map_blocks(&self, map_name: &str) -> Vec<MapBlock> {
+    /// The second result reports whether every expected `.mp` was decoded.
+    pub(super) fn load_map_blocks(&self, map_name: &str) -> (Vec<MapBlock>, bool) {
         use fileformats::pal5::alp::AlpFile;
         use fileformats::pal5::mp::MpFile;
 
         let mut out = Vec::new();
-        for (r, c) in self.map_blocks(map_name, "mp") {
+        let coordinates = self.map_blocks(map_name, "mp");
+        for &(r, c) in &coordinates {
             let mp_path = format!("/Map/{}/{}_{}_{}.mp", map_name, map_name, r, c);
             let mp = match self
                 .vfs
@@ -406,7 +408,8 @@ impl AssetLoader {
                 alp,
             });
         }
-        out
+        let complete = out.len() == coordinates.len();
+        (out, complete)
     }
 
     /// Read a raw asset file (e.g. a terrain `.dds`) from the vfs.

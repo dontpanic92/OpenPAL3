@@ -47,7 +47,7 @@ impl Pal5Scene {
     }
 
     pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, false, &mut |_, _| Ok(()))
+        Self::load_impl(asset_loader, scene_name, &mut |_, _| Ok(()))
     }
 
     /// Load authored collision alongside the map and initialize each placed prop.
@@ -56,13 +56,12 @@ impl Pal5Scene {
         scene_name: &str,
         mut setup_prop: impl FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
     ) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, true, &mut setup_prop)
+        Self::load_impl(asset_loader, scene_name, &mut setup_prop)
     }
 
     fn load_impl(
         asset_loader: &AssetLoader,
         scene_name: &str,
-        load_ground: bool,
         setup_prop: &mut dyn FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
     ) -> anyhow::Result<Self> {
         let _upload_batch =
@@ -280,8 +279,8 @@ impl Pal5Scene {
         // Terrain heightfield + splat textures, loaded per block. A
         // decode/build failure is non-fatal — the scene's objects still
         // load.
-        let blocks = asset_loader.load_map_blocks(scene_name);
-        let ground_collision = if load_ground {
+        let (blocks, complete_terrain) = asset_loader.load_map_blocks(scene_name);
+        let ground_collision = if complete_terrain {
             match GroundCollision::load(asset_loader, scene_name, &blocks) {
                 Ok(ground) => Some(Rc::new(ground)),
                 Err(error) => {
@@ -290,6 +289,7 @@ impl Pal5Scene {
                 }
             }
         } else {
+            log::warn!("Pal5Scene '{scene_name}': incomplete terrain, skipping ground collision");
             None
         };
         let patch_count: usize = blocks.iter().map(|b| b.mp.patches.len()).sum();
@@ -521,6 +521,13 @@ impl Pal5Scene {
         let (right, up) = (axis(0), axis(1));
         for emitter in &mut self.sprite_emitters {
             emitter.update(dt, right, up);
+        }
+    }
+
+    pub fn npc_placement_height(&self, x: f32, z: f32) -> f32 {
+        match &self.ground_collision {
+            Some(ground) => ground.npc_placement_height(x, z),
+            None => self.height_at(x, z).unwrap_or(0.0),
         }
     }
 

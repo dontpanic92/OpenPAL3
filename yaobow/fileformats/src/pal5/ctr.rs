@@ -7,13 +7,13 @@
 //! ## Container
 //! ```text
 //! 0x00  u32  magic  "ctr\0"  (0x00727463 LE)
-//! 0x04  u32  version          = 8   (loader requires >= 7)
+//! 0x04  u32  version (7 or newer)
 //! 0x08  u32  compressed_size
 //! 0x0c  u32  uncompressed_size
-//! 0x10  ..   zlib stream  (78 9c ...)  -> inflate to `uncompressed_size`
+//! 0x10  ..   compressed payload
 //! ```
-//! The `version > 7` loader path (`Pal5.exe 0x6fbe30`) plain-zlib-inflates the
-//! body (the codec at `0x4b8180` is zlib; embedded version string `"1.2.3"`).
+//! Version 7 uses LZO1X; later versions use zlib. Both feed the same tree
+//! reader (PAL5Q `0x6fd8d0`).
 //!
 //! ## Inflated payload = a complete quadtree (`Pal5.exe 0x6fbfc0`)
 //! A **complete quadtree of fixed depth** (depth 5 on the standard block). The
@@ -66,8 +66,10 @@ pub enum CtrError {
     BadMagic(u32),
     #[error("unsupported version {0} (< 7)")]
     UnsupportedVersion(u32),
-    #[error("zlib stream not found")]
-    NoZlib,
+    #[error("compressed payload size does not match the CTR header")]
+    CompressedSize,
+    #[error("uncompressed payload size does not match the CTR header")]
+    UncompressedSize,
     #[error("decompression failed: {0}")]
     Inflate(String),
     #[error("could not determine quadtree depth (corrupt grass payload)")]
@@ -144,7 +146,7 @@ pub struct CtrFile {
 }
 
 impl CtrFile {
-    /// Decode a raw `.ctr` file (container header + zlib body + quadtree).
+    /// Decode a raw `.ctr` file (container header + compressed quadtree).
     pub fn read(raw: &[u8]) -> Result<CtrFile, CtrError> {
         if raw.len() < 0x10 {
             return Err(CtrError::TooSmall);
@@ -158,14 +160,22 @@ impl CtrFile {
             return Err(CtrError::UnsupportedVersion(version));
         }
 
-        // Inflate the zlib body. Locate by signature so small header
-        // variations are tolerated; the canonical offset is 0x10.
-        let zpos = raw
-            .windows(2)
-            .position(|w| w == [0x78, 0x9c])
-            .ok_or(CtrError::NoZlib)?;
-        let body = miniz_oxide::inflate::decompress_to_vec_zlib(&raw[zpos..])
-            .map_err(|e| CtrError::Inflate(format!("{:?}", e)))?;
+        let packed = &raw[0x10..];
+        if packed.len() != read_u32(raw, 8) as usize {
+            return Err(CtrError::CompressedSize);
+        }
+        let size = read_u32(raw, 12) as usize;
+        let body = if version == 7 {
+            minilzo_rs::LZO::init()
+                .and_then(|lzo| lzo.decompress_safe(packed, size))
+                .map_err(|e| CtrError::Inflate(format!("{e:?}")))?
+        } else {
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, size)
+                .map_err(|e| CtrError::Inflate(format!("{e:?}")))?
+        };
+        if body.len() != size {
+            return Err(CtrError::UncompressedSize);
+        }
 
         let (depth, leaves) = parse_tree(&body).ok_or(CtrError::BadTree)?;
         Ok(CtrFile {
@@ -419,15 +429,18 @@ mod tests {
         }
     }
 
-    /// Wrap an inflated body as a `.ctr` container (header + zlib).
-    fn wrap(body: &[u8]) -> Vec<u8> {
-        let zlib = miniz_oxide::deflate::compress_to_vec_zlib(body, 6);
+    fn wrap(body: &[u8], version: u32) -> Vec<u8> {
+        let packed = if version == 7 {
+            minilzo_rs::LZO::init().unwrap().compress(body).unwrap()
+        } else {
+            miniz_oxide::deflate::compress_to_vec_zlib(body, 6)
+        };
         let mut file = Vec::new();
         file.extend_from_slice(&MAGIC.to_le_bytes());
-        file.extend_from_slice(&8u32.to_le_bytes()); // version
-        file.extend_from_slice(&(zlib.len() as u32).to_le_bytes());
+        file.extend_from_slice(&version.to_le_bytes());
+        file.extend_from_slice(&(packed.len() as u32).to_le_bytes());
         file.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        file.extend_from_slice(&zlib);
+        file.extend_from_slice(&packed);
         file
     }
 
@@ -455,8 +468,11 @@ mod tests {
         // Trailing memory-fill padding (as the real dumps carry).
         body.extend(std::iter::repeat(PAD).take(64));
 
-        let file = wrap(&body);
-        let ctr = CtrFile::read(&file).expect("decode");
+        let lzo = CtrFile::read(&wrap(&body, 7)).expect("decode LZO tree");
+        assert_eq!((lzo.version, lzo.depth, lzo.leaves.len()), (7, 1, 2));
+        assert_eq!(lzo.leaves[1].triangles[0].indices, [0, 1, 2]);
+
+        let ctr = CtrFile::read(&wrap(&body, 8)).expect("decode zlib tree");
         assert_eq!(ctr.version, 8);
         assert_eq!(ctr.depth, 1);
         // The two non-empty leaves are kept (the two empty ones dropped).

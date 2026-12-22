@@ -7978,6 +7978,20 @@ adapters (`shared::openswd5::agent`, `yaobow_lib::openpal5::agent`) add
 snapshot construction, the game-specific endpoints, and the
 `not_implemented` routing.
 
+### PAL5 / PAL5Q gameplay NPC placement
+
+The shared Lua handlers for `npc.Create`, `npc.CreateChest`, `npc.CreateObject`,
+and `npc.SetPos` use the map's authored `.ctr` collision paired with its `.mp`
+terrain. Both retail games cast down from Y=10,000 without the server-map
+precheck and use Y=0 on a miss. If the scene cannot load its collision set,
+Yaobow logs the failure and keeps the previous heightfield placement instead.
+CTR v7 uses LZO1X and v8 uses zlib; both decode into the same collision tree.
+
+`npc.CreateFloat` and `npc.SetPos3D` use the supplied Y directly. Party and
+movement height sampling are unchanged. `npc.CreateMonster` also keeps its
+previous heightfield placement for now: retail uses a separate prechecked
+query from Y=30,000 in PAL5 and Y=20,000 in PAL5Q.
+
 ### Supported endpoints (PAL5 and SWD5)
 
 The SWD5 column applies identically to `--swd5`, `--swdhc` and
