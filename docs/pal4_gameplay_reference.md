@@ -6217,11 +6217,18 @@ M14/3; its latch is not a lava-contact gate. The fixture runs the
 class-2 handler but substitutes the jump-hint UI. These results are
 not claims about full retail entry or input timing.
 
-Both controllers and their movement targets still fail closed. The
-arena fixture seeds the registry, supplies decoded task fields, and
-records effect create/bind/detach requests. The integrated contact replay
-starts after input and stride reduction; it does not load the actor
-through the full retail loader or register the full scene EVF set.
+OpenPAL4 now prepares the two M14 controller groups during GOB loading,
+before registration. The normal obstacle eligibility gate still prevents
+dispatch. The test-eligible scene must also admit both indirect M14/3
+targets, `lava04` and `lava07`, before it can dispatch any controller
+task. This makes its first touches match both dumps without a manual
+controller touch: the first direct target starts on scan 2 in each
+block, and the M14/3 children start on scans 313 and 318.
+
+The arena fixture supplies decoded task fields and records effect
+create/bind/detach requests. The integrated contact replay starts after
+input and stride reduction; it does not load the actor through the full
+retail loader or register the full scene EVF set.
 
 A separate replay seeds a continuous root from shipped `H_187`, binding
 its three Show tasks in ObjectList order (`lz2`, `lz2.1`, `lz`). The

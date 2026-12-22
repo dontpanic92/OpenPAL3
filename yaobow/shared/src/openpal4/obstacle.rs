@@ -720,6 +720,13 @@ impl ObjectObstacle {
         self.task_program_supported && self.compound_scan.is_none()
     }
 
+    pub(super) fn lava_link_targets(&self) -> impl Iterator<Item = &str> {
+        self.tasks.iter().filter_map(|task| match task {
+            ObstacleTask::TouchOther { target } if self.lava_scan.is_some() => Some(target.as_str()),
+            _ => None,
+        })
+    }
+
     #[cfg(all(test, target_os = "windows"))]
     pub(super) fn admit_lava_replay(&mut self) {
         assert!(self.lava_scan.is_some());

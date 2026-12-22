@@ -920,6 +920,10 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
         }
         if name != "autoexe" {
             links.render_ready = true;
+            if scene == "M14" {
+                links.prepare_loader_start();
+            }
+            let prepared = serde_json::to_value(&links.clocks).unwrap();
             for _ in 0..40 {
                 assert!(
                     links
@@ -927,7 +931,7 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
                         .is_empty()
                 );
             }
-            assert!(links.clocks.is_none());
+            assert_eq!(serde_json::to_value(&links.clocks).unwrap(), prepared);
             continue;
         }
         assert_eq!(links.targets.len(), 3);

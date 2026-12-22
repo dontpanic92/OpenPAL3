@@ -1742,6 +1742,21 @@ impl Pal4SceneLoader {
                         // The native obstacle property reader draws even without a launch target.
                         obstacle.sample_launch_interval(&self.asset_loader.crt_random());
                     }
+                    if object_type == GobObjectType::MACHINE
+                        && entry.active != 0
+                        && matches!(
+                            (
+                                self.scene_name.as_str(),
+                                self.block_name.as_str(),
+                                entity_name.as_str()
+                            ),
+                            ("M14", "1", "autoLava") | ("M14", "3", "antoLava")
+                        )
+                        && let Some(links) = &object.links
+                    {
+                        // Retail prepares the group here; target eligibility gates dispatch, not activation.
+                        links.borrow_mut().prepare_loader_start();
+                    }
                     if object.obstacle.is_some()
                         || object.links.is_some()
                         || object.timer.is_some()
@@ -5222,12 +5237,46 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            let controller_entity = scene.get_object(controller).unwrap();
+            let controller_component = object_component(&controller_entity).unwrap();
+            let links = controller_component
+                .inner::<Pal4ObjectComponent>()
+                .links
+                .as_ref()
+                .unwrap();
+            assert!(!links.borrow().targets_supported(&scene.scene));
+
+            let mut lava = BTreeMap::new();
             for gob in scene.world_gobs.values() {
                 if let WorldGob::Object(entity) = gob
                     && entity.name().starts_with("lava")
                 {
-                    object_component(entity)
-                        .unwrap()
+                    let component = object_component(entity).unwrap();
+                    if block == "1" || !matches!(entity.name().as_str(), "lava04" | "lava07") {
+                        component
+                            .inner::<Pal4ObjectComponent>()
+                            .obstacle
+                            .as_ref()
+                            .unwrap()
+                            .borrow_mut()
+                            .admit_lava_replay();
+                    }
+                    lava.insert(entity.name(), (entity.clone(), component));
+                }
+            }
+            if block == "3" {
+                let children = if force_stops {
+                    ["lava07", "lava04"]
+                } else {
+                    ["lava04", "lava07"]
+                };
+                for child in children {
+                    assert!(
+                        !links.borrow().targets_supported(&scene.scene),
+                        "M14/{block} should not start with {child} still ineligible"
+                    );
+                    lava[child]
+                        .1
                         .inner::<Pal4ObjectComponent>()
                         .obstacle
                         .as_ref()
@@ -5236,6 +5285,7 @@ mod tests {
                         .admit_lava_replay();
                 }
             }
+            assert!(links.borrow().targets_supported(&scene.scene));
             if block == "3" {
                 for name in ["wallA", "wallB", "wallC", "wallD", "wallE", "wallF"] {
                     let owner = scene.get_object(name).unwrap();
@@ -5275,7 +5325,6 @@ mod tests {
                 Rc::default(),
             ));
             vm.vm_context_mut().lock_player(false);
-            assert!(vm.vm_context_mut().touch_object_motion(controller));
             let preload_seed = if block == "1" {
                 31_u32.wrapping_mul(214013).wrapping_add(2531011)
             } else {
@@ -5288,6 +5337,7 @@ mod tests {
             let mut output = [0.; 882];
             let mut roots: BTreeMap<_, Option<usize>> = BTreeMap::new();
             let (mut starts, mut detached, mut retired, mut reuses, mut draws) = (0, 0, 0, 0, 0);
+            let mut first_touches = BTreeMap::new();
             for scan in 1..=scans {
                 let target = m14_ambient_sweep(scan, &targets, far, force_stops, &sounds);
                 random.set_ticks_override(32 + (scan as u32 - 1) * 10);
@@ -5297,6 +5347,44 @@ mod tests {
                     .set_camera_target(Some(target));
                 let cached = loader.released_effect_roots.borrow().available("H_187");
                 vm.tick_world_gobs(0.01, 0.01, 0.01, false);
+                if scan <= 550 {
+                    for (name, (_, component)) in &lava {
+                        let obstacle = component
+                            .inner::<Pal4ObjectComponent>()
+                            .obstacle
+                            .as_ref()
+                            .unwrap();
+                        if obstacle.borrow().running() {
+                            first_touches.entry(name.as_str()).or_insert(scan);
+                        }
+                    }
+                    let pose = match (block, scan) {
+                        ("1", 110) => Some(("lava03", -391.2437)),
+                        ("1", 111) => Some(("lava03", -390.62372)),
+                        ("1", 312) => Some(("lava03", -267.2437)),
+                        ("1", 313) => Some(("lava03", -267.8637)),
+                        ("3", 320) => Some(("lava07", -319.6659)),
+                        ("3", 321) => Some(("lava07", -318.9909)),
+                        ("3", 522) => Some(("lava07", -184.6659)),
+                        ("3", 550) => Some(("lava07", -203.56589)),
+                        _ => None,
+                    };
+                    if let Some((owner, expected_y)) = pose {
+                        let (entity, _) = &lava[owner];
+                        let position = entity.transform().borrow().position();
+                        let expected = if block == "1" {
+                            Vec3::new(-1184.9412, expected_y, 1057.0024)
+                        } else {
+                            Vec3::new(386.08145, expected_y, -322.78204)
+                        };
+                        assert!(
+                            (position.x - expected.x).abs() < 0.0001
+                                && (position.y - expected.y).abs() < 0.0001
+                                && (position.z - expected.z).abs() < 0.0001,
+                            "M14/{block} {owner} scan {scan}: {position:?}"
+                        );
+                    }
+                }
                 reuses += cached - loader.released_effect_roots.borrow().available("H_187");
                 let scene = scene.borrow();
                 if let Some(group) = scene.field_effects.borrow().as_ref() {
@@ -5371,6 +5459,24 @@ mod tests {
                 audio.mixer().update();
                 audio.mixer().render_stereo_f32(&mut output);
             }
+            let expected_touches: &[(&str, usize)] = if block == "1" {
+                &[
+                    ("lava01", 2), ("lava02", 4), ("lava03", 6), ("lava04", 8),
+                    ("lava05", 10), ("lava06", 12), ("lava07", 14), ("lava08", 16),
+                    ("lava09", 18), ("lava10", 20), ("lava12", 22), ("lava13", 24),
+                    ("lava14", 26),
+                ]
+            } else {
+                &[
+                    ("lava01", 2), ("lava02", 4), ("lava03", 6), ("lava04", 313),
+                    ("lava05", 8), ("lava06", 10), ("lava07", 318), ("lava08", 12),
+                ]
+            };
+            assert_eq!(
+                first_touches,
+                expected_touches.iter().copied().collect(),
+                "M14/{block} first touches",
+            );
             assert_eq!(
                 (starts, retired, reuses, draws, *random.state()),
                 expected,

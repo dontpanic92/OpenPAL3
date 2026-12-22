@@ -1402,9 +1402,13 @@ impl ObjectLinks {
         if !self.render_ready || self.clocks.is_some() {
             return false;
         }
+        self.prepare_loader_start();
+        true
+    }
+
+    pub(super) fn prepare_loader_start(&mut self) {
         self.automatic_pending = false;
         self.clocks = Some(vec![MotionTaskClock::new(); self.targets.len()]);
-        true
     }
 
     fn advance(&mut self, delta: f32) -> Vec<String> {
@@ -1450,22 +1454,38 @@ impl ObjectLinks {
     }
 
     pub(crate) fn targets_supported(&self, scene: &ComRc<radiance::comdef::IScene>) -> bool {
-        use radiance::scene::ISceneExt;
-        let entities = scene.find_entities_by_tag(TAG_OBJECT);
-        self.targets.iter().all(|(name, _)| {
+        fn target_supported(
+            name: &str,
+            entities: &[ComRc<IEntity>],
+            parents: &mut Vec<*const std::ffi::c_void>,
+        ) -> bool {
             entities
                 .iter()
-                .find(|entity| entity.name() == *name)
+                .find(|entity| entity.name() == name)
                 .is_some_and(|entity| {
                     object_component(entity).is_some_and(|component| {
                         let component = component.inner::<Pal4ObjectComponent>();
                         component.continuous_rotation.is_some()
-                            || component
-                                .obstacle
-                                .as_ref()
-                                .is_some_and(|obstacle| {
-                                    obstacle.borrow().linked_task_program_supported()
-                                })
+                            || component.obstacle.as_ref().is_some_and(|obstacle| {
+                                let id = entity.ptr_value();
+                                if parents.contains(&id) {
+                                    return false;
+                                }
+                                let obstacle = obstacle.borrow();
+                                if !obstacle.linked_task_program_supported() {
+                                    return false;
+                                }
+                                let mut children = obstacle.lava_link_targets().peekable();
+                                if children.peek().is_none() {
+                                    return true;
+                                }
+                                parents.push(id);
+                                let supported = children.all(|child| {
+                                    target_supported(child, entities, parents)
+                                });
+                                parents.pop();
+                                supported
+                            })
                             || (component
                                 .motion
                                 .as_ref()
@@ -1474,7 +1494,13 @@ impl ObjectLinks {
                                     || component.platform.get()))
                     })
                 })
-        })
+        }
+
+        let entities = scene.find_entities_by_tag(TAG_OBJECT);
+        let mut parents = Vec::new();
+        self.targets
+            .iter()
+            .all(|(name, _)| target_supported(name, &entities, &mut parents))
     }
 
     pub(crate) fn cancel(&mut self) {
