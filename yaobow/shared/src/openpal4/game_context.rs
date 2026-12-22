@@ -28,7 +28,7 @@ const MOVEMENT_PROBE_RADIUS: f32 = 18.;
 
 pub struct Pal4GameContext {
     current_leader: Rc<Cell<usize>>,
-    session: RefCell<Weak<RefCell<super::session::Pal4Session>>>,
+    session: Rc<RefCell<Weak<RefCell<super::session::Pal4Session>>>>,
     scene: ComRc<IScene>,
     player_diameters: Cell<[f32; 4]>,
     player_local_centers: Cell<[Option<Vec3>; 4]>,
@@ -76,7 +76,7 @@ impl Pal4GameContext {
     pub fn create(scene: ComRc<IScene>) -> ComRc<IPal4GameContext> {
         ComRc::from_object(Self {
             current_leader: Rc::new(Cell::new(0)),
-            session: RefCell::new(Weak::new()),
+            session: Rc::default(),
             scene,
             player_diameters: Cell::new([0.; 4]),
             player_local_centers: Cell::new([None; 4]),
@@ -605,6 +605,11 @@ impl Pal4GameContext {
 
     pub fn set_session(&self, session: Weak<RefCell<super::session::Pal4Session>>) {
         *self.session.borrow_mut() = session;
+    }
+
+    pub(super) fn camera_target_reader(&self) -> impl Fn() -> Option<Vec3> + use<> {
+        let session = self.session.clone();
+        move || session.borrow().upgrade()?.borrow().state().camera_target()
     }
 
     fn camera_orbit(&self) -> [f32; 3] {

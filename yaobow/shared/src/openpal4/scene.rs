@@ -1552,12 +1552,13 @@ impl Pal4SceneLoader {
                         .set_position(&Vec3::from(entry.position));
                     entity.update_world_transform(&Transform::new());
                     let players = self.players.as_ref().unwrap().clone();
-                    let leader = self
+                    let context = self
                         .game_context
                         .as_ref()
                         .unwrap()
-                        .inner::<Pal4GameContext>()
-                        .leader_index();
+                        .inner::<Pal4GameContext>();
+                    let leader = context.leader_index();
+                    let camera_target = context.camera_target_reader();
                     let random = self.asset_loader.crt_random();
                     let mut replay = SoundReplay::default();
                     let component = AudioSourceComponent::create_scheduled(
@@ -1567,10 +1568,12 @@ impl Pal4SceneLoader {
                         Codec::Wav,
                         config,
                         move |delta, position, state| {
-                            let target = players.borrow()[leader.get()]
-                                .transform()
-                                .borrow()
-                                .position();
+                            let target = camera_target().unwrap_or_else(|| {
+                                players.borrow()[leader.get()]
+                                    .transform()
+                                    .borrow()
+                                    .position()
+                            });
                             let x = f64::from(target.x - position.x);
                             let y = f64::from(target.y - position.y);
                             let z = f64::from(target.z - position.z);
@@ -4880,6 +4883,120 @@ mod tests {
         *random.state() = 0x1234_5678;
         assert!(!replay.advance(1.0, true, true, bounds, &random));
         assert_eq!(*random.state(), 0x0029_e2c0);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn m14_ambient_retry_uses_the_camera_target_instead_of_the_leader_or_eye() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let random = loader.crt_random();
+        random.set_seed_override(Some(12345));
+
+        for block in ["1", "3"] {
+            let mut scene =
+                Pal4Scene::load(&loader, input.clone(), "M14", block, block, None).unwrap();
+            let gob = loader.load_gob("M14", block).unwrap();
+            let (index, entry) = gob
+                .entries
+                .iter()
+                .enumerate()
+                .find(|(i, entry)| {
+                    gob.header.object_types[*i] == GobObjectType::SOUND
+                        && entry.active != 0
+                        && entry
+                            .sound_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("WB013"))
+                        && entry.trigger_distance > 0.
+                })
+                .expect("active WB013 emitter");
+            let key = (gob_name_key(&entry.name).to_vec(), index);
+            scene.world_gobs.retain(|candidate, _| *candidate == key);
+            assert!(matches!(
+                scene.world_gobs.get(&key),
+                Some(WorldGob::Sound(..))
+            ));
+
+            let position = Vec3::from(entry.position);
+            let far = Vec3::new(
+                position.x,
+                position.y + entry.trigger_distance + 1.,
+                position.z,
+            );
+            let leader = scene.get_player(0);
+            leader.set_position(position.x, position.y, position.z);
+            let session = Rc::new(RefCell::new(Pal4Session::new()));
+            scene
+                .game_context
+                .as_ref()
+                .unwrap()
+                .inner::<Pal4GameContext>()
+                .set_session(Rc::downgrade(&session));
+            let camera_scene = CoreScene::create();
+            camera_scene
+                .camera_mut()
+                .transform_mut()
+                .set_position(&position);
+            let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+            manager.push_scene(camera_scene.clone());
+            let mut vm = create_script_vm(Pal4VmContext::new(
+                factory.clone(),
+                loader.clone(),
+                manager,
+                ui.clone(),
+                input.clone(),
+                audio.clone(),
+                session.clone(),
+                Rc::new(RefCell::new(scene)),
+                Rc::default(),
+                Rc::default(),
+            ));
+
+            *random.state() = 0x1234;
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_camera_target(Some(far));
+            vm.tick_world_gobs(0., 1. / 60., 0., false);
+            assert_eq!(
+                *random.state(),
+                0x1234,
+                "M14/{block}: target outside vertical radius"
+            );
+
+            leader.set_position(far.x, far.y, far.z);
+            camera_scene.camera_mut().transform_mut().set_position(&far);
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_camera_target(Some(position));
+            vm.tick_world_gobs(0., 1. / 60., 0., false);
+            assert_eq!(
+                *random.state(),
+                12345_u32.wrapping_mul(214013).wrapping_add(2531011),
+                "M14/{block}: target in range while both eye and leader are out of range"
+            );
+        }
     }
 
     #[test]

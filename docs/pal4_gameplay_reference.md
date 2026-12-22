@@ -18348,7 +18348,16 @@ Smithery uses the same CRT stream but reseeds from `time(NULL)` instead
 
 The sound object (`0x0084a258`) starts with interval zero. Its update
 (`0x005a5280`) arms once the voice is inactive and accumulates elapsed time
-only within the trigger radius of the controlled actor, measured in 3D.
+only when the selected camera's **target** is within the emitter's trigger
+radius, measured in 3D. The wrapper comes from `0x005eabe0`; the controller
+comes from `0x00562290`, and the SOUND update subtracts the emitter position
+from controller `+0x74`, not the eye at `+0x68`. A two-dump replay placed
+the selected target exactly on the radius and then outside it, independently
+of the eye and unselected target. Only the in-range trials consumed a CRT
+draw, including with `0..0` bounds. OpenPAL4 reads the camera target
+at the sound object's ordered update, independently of mixer
+spatialization. The stock M14/1 and /3 regression moves the target
+across the trigger radius independently of the leader and eye.
 On reaching the interval (inclusive), it clears elapsed time, draws a new
 interval from the shared CRT (`0x005a53c1`), then clears its armed flag and
 tries to play if the voice is inactive. The draw precedes the clip lookup;
