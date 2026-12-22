@@ -7933,6 +7933,64 @@ integration is a single post-world-update claim using the effective
 scene, leader, input records and climb/leap state before either action
 side effects or ordinary movement. No gate was changed.
 
+**Ctrl-peek: field claim between the GOB and NPC passes.**
+The Q03/SN03 stride replay enters the retail adventure callback
+`0x0058e0d0` at 16 ms. The main arena path (`0x005198f0`) calls
+the GOB scan at `0x00519930`; the authored `item001` executes
+its ordinary GOB update. The party pass at `0x00519941` then
+calls the field controller (`0x00440d47` -> `0x00424340`),
+before the NPC pass at `0x00519952` and the EFT manager at
+`0x005199a8`. The boundary is after **GOB** update, not after
+the entire arena update. The walk virtual at `0x004245c1`
+runs only if the special route leaves the frame unclaimed.
+
+Both retail dumps give the same result at the near and far floor
+points. With forward held, the first raw primary-down frame
+admits walk, returns movement result 1 and publishes a
+`+1.08736` Z stride. The fresh reduced primary edge at the next
+frame caches actor `4058` (near) or `item001` (far); there is
+no walk virtual call or displacement. The existing cache also
+preempts the fresh reduced examine edge while primary is held.
+The reduced examine release removes the owner but that frame
+still does not call walk or move. The following held-primary
+frame admits walk and publishes another `+1.08736` Z stride.
+Primary, examine and forward records are unchanged by dispatch;
+consumption is control flow, not deletion of an input edge.
+
+This replays the native walking virtual and its floor validation
+with the authored floor triangles behind an adapter and empty
+wall/EVF lists. The position setter is observed and publishes
+into the fixture actor record. It does not replay the native
+talk (`0x004256a0`) or pickup (`0x0059da60`) bodies, the script
+tick, or the complete NPC/EFT managers and camera tail. Those
+callbacks may change the next frame's eligibility independently
+of the input cache.
+
+The headless port runs `advance_world_mechanisms` and `update_world`,
+the typed interaction selector, then the engine scene update with the
+real party component. That order matches `OpenPAL4Director` and
+`DefaultSceneManager`, excluding action execution. World update
+alone leaves the leader in place. The selector leaves the primary
+button record untouched, creates no cursor cache and selects
+`item001` only on the fresh keyboard examine while primary is held.
+The leader moves on every tick, including that examine and its
+release: after the initial tick both paths advance `+1.08736` Z
+per tick. The port's first step uses loaded scene collision and
+publishes `(0, 0, +17.57993)` near and `(+4.64279, 0, +9.20476)`
+far (Y rounded). Because the retail replay used empty wall/EVF
+lists, these initial displacements and the later selection poses
+are not a matched collision comparison.
+
+The sequencing gap is real without assuming anything about those
+contact corrections: the native cache prevents the walk call while
+the port's party component receives the frame independently.
+A narrow movement-only or keyboard-only suppression cannot reproduce
+the native owner; the input still missing from the port is the
+projected primary/examine claim and its retained actor/GOB state
+at the GOB-to-party boundary. The unattended replay also does not
+establish which script/reward lock the real action bodies will leave
+for the next scan. No runtime gate was changed.
+
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
 retail produced 250 for the positive action or both actions, and 200 for the
