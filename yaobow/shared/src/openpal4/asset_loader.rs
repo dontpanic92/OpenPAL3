@@ -1712,18 +1712,8 @@ impl AssetLoader {
 
     fn aux_dff_config(&self, fog_exempt: bool) -> DffLoaderConfig<'_> {
         DffLoaderConfig {
-            texture_resolver: &self.texture_resolver,
-            keep_right_to_render_only: false,
-            hide_tagged_part_meshes: false,
-            force_unique_materials: false,
-            ignore_root_frame_translation: false,
-            bsp_lightmap_tint: None,
-            dynamic_lighting: false,
-            normal_maps: false,
-            gloss_lighting: Default::default(),
-            billboard_lighting: None,
             fog_exempt,
-            foliage_resolver: None,
+            ..DffLoaderConfig::new(&self.texture_resolver)
         }
     }
 
