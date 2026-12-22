@@ -4677,6 +4677,15 @@ impl ScnScene {
         }
     }
 
+    pub(crate) fn get_scene_npc(&self, id: u8) -> Option<ComRc<IEntity>> {
+        let ordinal = self
+            .scn_file
+            .roles
+            .iter()
+            .position(|role| role.index == id)?;
+        self.source_role_entities.borrow().get(ordinal)?.clone()
+    }
+
     pub(crate) fn set_paper_spirit(&self, mode: i32, slot: i32) {
         let high = match mode {
             0 => false,

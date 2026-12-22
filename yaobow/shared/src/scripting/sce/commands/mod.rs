@@ -174,6 +174,7 @@ pub use role_active::SceCommandRoleActive;
 pub use role_ctrl::SceCommandRoleCtrl;
 pub use role_end_action::SceCommandRoleEndAction;
 pub use role_face_role::SceCommandRoleFaceRole;
+pub(crate) use role_fade::SceCommandNpcOpacity;
 pub use role_fade::SceCommandRoleFade;
 pub use role_input::SceCommandRoleInput;
 pub use role_move_back::SceCommandRoleMoveBack;

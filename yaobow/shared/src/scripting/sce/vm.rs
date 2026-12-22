@@ -1713,6 +1713,19 @@ impl SceProcContext {
                     Some(Box::new(SceCommandCaptionContinuation::new(name, rows)))
                 }
             }
+            184 if pal3a => {
+                let mut scalar = |flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                };
+                Some(Box::new(SceCommandNpcOpacity {
+                    opacity: scalar(2),
+                    role: scalar(1),
+                }))
+            }
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -4108,6 +4121,80 @@ mod gameplay_tests {
                 assert_eq!(context.program_counter, offset + 12);
             }
         }
+    }
+
+    #[test]
+    fn pal3a_opcode_184_consumes_all_operand_widths() {
+        for flags in 0..4_u16 {
+            let mut inst = Vec::from(184u16.to_le_bytes());
+            inst.extend(flags.to_le_bytes());
+            let [opacity, role] = [(2, 0.5_f32.to_bits() as i32, 2_i16), (1, 28, -32765)].map(
+                |(bit, value, reference)| {
+                    if flags & bit != 0 {
+                        inst.extend(reference.to_le_bytes());
+                        ScalarOperand::Variable(reference)
+                    } else {
+                        inst.extend(value.to_le_bytes());
+                        ScalarOperand::Literal(value)
+                    }
+                },
+            );
+            let end = inst.len();
+            inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "opacity".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "opacity".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                command.debug(),
+                SceCommandNpcOpacity { opacity, role }.debug()
+            );
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, end);
+            assert!(context.decode_next_cmd(true).is_some());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_184_sets_m13_npc_opacity_before_height() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/m13.sce"));
+        let mut context = SceProcContext::new_from_id(sce, 2002);
+        context.program_counter = 412;
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandNpcOpacity {
+                opacity: ScalarOperand::Literal(0.5_f32.to_bits() as i32),
+                role: ScalarOperand::Literal(28),
+            }
+            .debug()
+        );
+        assert_eq!(context.program_counter, 424);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandRoleSetHeight {
+                height: ScalarOperand::Literal(192.5_f32.to_bits() as i32),
+                role: ScalarOperand::Literal(28),
+            }
+            .debug()
+        );
     }
 
     #[test]
