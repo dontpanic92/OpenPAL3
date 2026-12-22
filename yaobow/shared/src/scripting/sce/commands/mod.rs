@@ -100,6 +100,7 @@ pub use between::SceCommandBetween;
 pub use call::SceCommandCall;
 pub(crate) use caption::SceCommandCaption;
 pub use camera_control::SceCommandCameraControl;
+pub(crate) use camera_control::SceCommandCameraDirection;
 pub use camera_default::SceCommandCameraDefault;
 pub use camera_set::SceCommandCameraSet;
 pub(crate) use camera_tween::{SceCommandCameraTween, SceCommandCameraWagAndZoom};

@@ -485,6 +485,34 @@ mod camera_tests {
     }
 
     #[test]
+    fn pal3a_opcode_181_consumes_each_float_reference_layout() {
+        for flags in 0..16_u16 {
+            let mut inst = Vec::new();
+            inst.extend(181_u16.to_le_bytes());
+            inst.extend(flags.to_le_bytes());
+            let args = [(8, 702.7_f32, 2_i16), (4, -588.62, -3), (2, 806.15, 4), (1, -586.85, -5)]
+                .map(|(bit, value, reference)| {
+                    if flags & bit != 0 {
+                        inst.extend(reference.to_le_bytes());
+                        ScalarOperand::Variable(reference)
+                    } else {
+                        inst.extend(value.to_le_bytes());
+                        ScalarOperand::Literal(value.to_bits() as i32)
+                    }
+                });
+            let end = inst.len();
+            inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
+            let mut context = pal3_context(inst);
+            assert_eq!(
+                context.decode_next_cmd(true).unwrap().debug(),
+                SceCommandCameraDirection(args).debug()
+            );
+            assert_eq!(context.program_counter, end);
+            assert!(context.decode_next_cmd(true).is_some());
+        }
+    }
+
+    #[test]
     fn object_focus_consumes_one_operand_before_the_next_shipped_command() {
         // Q05 procedure 1602: CameraFocusObject(60), then the sound opcode.
         let mut context = pal3_context(vec![251, 0, 0, 0, 60, 0, 0, 0, 79, 0, 0, 0]);
@@ -1640,6 +1668,15 @@ impl SceProcContext {
                     Some(Box::new(SceCommandNop::new()))
                 }
             }
+            181 if pal3a => Some(Box::new(SceCommandCameraDirection([8, 4, 2, 1].map(
+                |flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                },
+            )))),
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -4022,6 +4059,28 @@ mod gameplay_tests {
                     .debug()
             );
             assert_eq!(context.program_counter, offset + 22);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_181_decodes_all_camera_directions() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (file, procedure, offset, points) in [
+            ("m01", 1404, 32, [702.7_f32, -588.62, 806.15, -586.85]),
+            ("m14", 1006, 7461, [27.63, 96.32, 27.41, -96.75]),
+            ("m14", 6002, 186, [27.63, 96.32, 27.41, -96.75]),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, procedure);
+            context.program_counter = offset;
+            assert_eq!(
+                context.decode_next_cmd(true).unwrap().debug(),
+                SceCommandCameraDirection(points.map(|v| ScalarOperand::Literal(v.to_bits() as i32)))
+                    .debug()
+            );
+            assert_eq!(context.program_counter, offset + 20);
         }
     }
 

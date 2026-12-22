@@ -12,6 +12,7 @@ pub(crate) struct AdventureCameraPose {
     pitch: f32,
     distance: f32,
     fov: f32,
+    horizontal_direction: Option<(f32, f32)>,
 }
 
 pub(super) struct AdventureCamera {
@@ -100,6 +101,11 @@ impl AdventureCamera {
         self.yaw_remaining = 0.;
     }
 
+    pub(super) fn set_horizontal_direction(&mut self, x: f32, z: f32) {
+        let direction = normalize_camera_direction(Vec3::new(x, 0., z));
+        self.pose.horizontal_direction = Some((direction.x, direction.z));
+    }
+
     pub(super) fn set_world_rotation(&mut self, rotation: Vec3) {
         self.world_rotation = Vec3::new(
             rotation.x.to_radians(),
@@ -129,7 +135,8 @@ impl AdventureCamera {
     pub(super) fn set_preset(&mut self, position: Vec3, preset: i32) {
         self.anchor = CameraAnchor::Player;
         self.anchor_position = Self::raise_anchor(position, self.town);
-        if let Some(pose) = AdventureCameraPose::preset(self.anchor_position, preset) {
+        if let Some(mut pose) = AdventureCameraPose::preset(self.anchor_position, preset) {
+            pose.horizontal_direction = self.pose.horizontal_direction;
             self.pose = pose;
         } else {
             self.pose.target = self.anchor_position;
@@ -229,8 +236,9 @@ impl AdventureCamera {
         self.pose
     }
 
-    pub(super) fn restore_pose(&mut self, pose: AdventureCameraPose) {
+    pub(super) fn restore_pose(&mut self, mut pose: AdventureCameraPose) {
         // 41d410 does not change the follow flag or pending yaw.
+        pose.horizontal_direction = self.pose.horizontal_direction;
         self.pose = pose;
     }
 
@@ -305,16 +313,18 @@ impl AdventureCamera {
             self.pose.target.z = self.pose.target.z.min(max.z - 120.).max(min.z + 120.);
         }
 
-        if !self.town {
-            self.pose.yaw += yaw_input * delta * 1.5;
-        }
-        let turn_step = self.yaw_remaining * delta * 32.;
-        if turn_step.abs() >= self.yaw_remaining.abs() {
-            self.pose.yaw += self.yaw_remaining;
-            self.yaw_remaining = 0.;
-        } else {
-            self.pose.yaw += turn_step;
-            self.yaw_remaining -= turn_step;
+        if self.pose.horizontal_direction.is_none() {
+            if !self.town {
+                self.pose.yaw += yaw_input * delta * 1.5;
+            }
+            let turn_step = self.yaw_remaining * delta * 32.;
+            if turn_step.abs() >= self.yaw_remaining.abs() {
+                self.pose.yaw += self.yaw_remaining;
+                self.yaw_remaining = 0.;
+            } else {
+                self.pose.yaw += turn_step;
+                self.yaw_remaining -= turn_step;
+            }
         }
         true
     }
@@ -348,11 +358,17 @@ impl AdventureCameraPose {
             pitch,
             distance,
             fov,
+            horizontal_direction: None,
         })
     }
 
     fn offset(&self, distance: f32) -> Vec3 {
         let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        if let Some((x, z)) = self.horizontal_direction {
+            // PAL3A replaces X/Z after computing the pitched forward vector, then normalizes again.
+            let forward = normalize_camera_direction(Vec3::new(x, sin_pitch, z));
+            return Vec3::scalar_mul(-distance, &forward);
+        }
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         Vec3::new(
             -sin_yaw * cos_pitch * distance,
@@ -390,9 +406,54 @@ impl AdventureCameraPose {
     }
 }
 
+fn normalize_camera_direction(direction: Vec3) -> Vec3 {
+    let length = direction.norm();
+    if length < 0.005 {
+        Vec3::UP
+    } else {
+        Vec3::scalar_mul(1. / (length + f32::EPSILON), &direction)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal3a_opcode_181_overrides_the_horizontal_view_without_turning_yaw() {
+        let target = Vec3::new(500., 200., -100.);
+        let mut camera = AdventureCamera::new(target, false);
+        camera.set_preset(target, 1);
+        let before = camera.pose();
+        camera.yaw_remaining = 0.08;
+        // M01/1404 and M14/1006: retail refresh with pitch -0.34 and distance 688.
+        for (x, z, expected) in [
+            (
+                -588.62_f32 - -586.85,
+                702.7_f32 - 806.15,
+                Vec3::new(-11.16538, -217.655, -652.5684),
+            ),
+            (
+                96.32_f32 - -96.75,
+                27.63_f32 - 27.41,
+                Vec3::new(652.6635, -217.655, 0.743697),
+            ),
+        ] {
+            camera.set_horizontal_direction(x, z);
+            camera.restore_pose(before);
+            let pose = camera.pose();
+            let observed = Vec3::sub(&pose.target, &pose.eye());
+            assert!(Vec3::sub(&observed, &expected).norm() < 0.001);
+            assert!(camera.advance(target, None, 0.05, 1., |_| None));
+            assert_eq!(camera.pose().yaw, before.yaw);
+            assert_eq!(camera.yaw_remaining, 0.08);
+        }
+        camera.set_horizontal_direction(0., 0.);
+        let pose = camera.pose();
+        let eye = pose.eye();
+        assert_eq!((eye.x, eye.z), (pose.target.x, pose.target.z));
+        assert!((eye.y - pose.target.y - pose.distance).abs() < 0.001);
+    }
 
     #[test]
     fn team_camera_distance_changes_without_replacing_the_pose() {

@@ -9,6 +9,8 @@ use radiance::{
     math::Vec3,
 };
 
+use super::ScalarOperand;
+
 pub(super) fn camera_scene(
     manager: &ComRc<ISceneManager>,
     state: &SceState,
@@ -23,6 +25,49 @@ pub(super) fn camera_scene(
             role.transform().borrow().position()
         });
     Some((scene, position))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandCameraDirection(pub [ScalarOperand; 4]);
+
+impl SceCommand for SceCommandCameraDirection {
+    fn update(
+        &mut self,
+        scene_manager: ComRc<ISceneManager>,
+        _: &Ui,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
+        let Some((scene, position)) = camera_scene(&scene_manager, state) else {
+            log::warn!("SCE 181: no field camera to set direction on");
+            return true;
+        };
+        let persistent = state.global_state().persistent_state();
+        let args = self.0.map(|operand| {
+            let bits = match operand {
+                ScalarOperand::Literal(value) => Some(value),
+                ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+                ScalarOperand::Variable(var) => state.context().get_typed_local(var, 2),
+            }?;
+            Some(f32::from_bits(bits as u32))
+        });
+        let [Some(z1), Some(x1), Some(z2), Some(x2)] = args else {
+            log::warn!(
+                "SCE 181: unresolved or mistyped camera direction operands: {:?}",
+                self.0
+            );
+            return true;
+        };
+        let (x, z) = (x1 - x2, z1 - z2);
+        if x.is_finite() && z.is_finite() {
+            scene
+                .inner::<ScnScene>()
+                .set_camera_horizontal_direction(position, x, z);
+        } else {
+            log::warn!("SCE 181: non-finite camera direction");
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone)]
