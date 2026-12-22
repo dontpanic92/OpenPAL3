@@ -141,6 +141,10 @@ impl SceVm {
             return None;
         }
         self.state.update_chat_rest(delta_sec);
+        if self.state.draw_pal3a_inn_transition() {
+            self.state.global_state_mut().set_adv_input_enabled(false);
+            return None;
+        }
         self.state.update_world_map(delta_sec);
         if !self.state.asset_mgr().game().is_pal3_family() {
             self.draw_curtain();

@@ -148,7 +148,12 @@ enum Phase {
     ConfirmRest,
     Waiting,
     Resting,
+    BlackHold,
+    Revealing,
 }
+
+const PAL3A_REST_FADE: f32 = 2.5;
+const PAL3A_REST_BLACK_HOLD: f32 = 1.;
 
 pub(crate) enum ChatRestEvent {
     BeginRestDialogue,
@@ -160,6 +165,8 @@ pub(crate) enum ChatRestEvent {
     Enough(u32),
     NotEnough(u32),
     ComposeDonate,
+    Settle(i32),
+    AfterReveal(u32),
     Finish(u32, i32),
 }
 
@@ -278,6 +285,15 @@ impl ChatRestState {
         }
     }
 
+    pub(crate) fn pal3a_curtain(&self) -> Option<f32> {
+        match self.phase {
+            Phase::Resting => Some((self.elapsed / PAL3A_REST_FADE).min(1.)),
+            Phase::BlackHold => Some(1.),
+            Phase::Revealing => Some((1. - self.elapsed / PAL3A_REST_FADE).max(0.)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn advance(
         &mut self,
         ui: &Ui,
@@ -287,6 +303,7 @@ impl ChatRestState {
         state: &PersistentState,
         mut alive: impl FnMut(ScriptInstanceId) -> bool,
     ) -> Option<ChatRestEvent> {
+        let delta = if delta.is_finite() { delta.max(0.) } else { 0. };
         match self.phase {
             Phase::Choice | Phase::PriceDelay | Phase::ConfirmRest => {
                 let mut event = None;
@@ -344,17 +361,42 @@ impl ChatRestState {
                 }
                 None
             }
-            Phase::Resting => {
-                let finish = self.finish_rest(delta, fast_forward);
-                // Retail opens the companion screen on or after the fade midpoint.
-                if (fast_forward || self.elapsed >= 0.5)
-                    && !std::mem::replace(&mut self.compose_checked, true)
-                    && game == GameType::PAL3A
-                    && crate::openpal3::compose_donate::Session::eligible(state)
-                {
-                    return Some(ChatRestEvent::ComposeDonate);
+            Phase::Resting if game == GameType::PAL3A => {
+                self.elapsed += delta;
+                if (fast_forward || self.elapsed >= PAL3A_REST_FADE * 0.5) && !self.compose_checked {
+                    self.compose_checked = true;
+                    if crate::openpal3::compose_donate::Session::eligible(state) {
+                        self.elapsed = PAL3A_REST_FADE * 0.5;
+                        return Some(ChatRestEvent::ComposeDonate);
+                    }
                 }
-                finish
+                if fast_forward {
+                    self.phase = Phase::Revealing;
+                    self.elapsed = 0.;
+                    Some(ChatRestEvent::Settle(self.config.price))
+                } else {
+                    if self.elapsed >= PAL3A_REST_FADE {
+                        self.phase = Phase::BlackHold;
+                        self.elapsed = 0.;
+                    }
+                    None
+                }
+            }
+            Phase::Resting => self.finish_rest(delta, fast_forward),
+            Phase::BlackHold => {
+                self.elapsed += delta;
+                if fast_forward || self.elapsed > PAL3A_REST_BLACK_HOLD {
+                    self.phase = Phase::Revealing;
+                    self.elapsed = 0.;
+                    Some(ChatRestEvent::Settle(self.config.price))
+                } else {
+                    None
+                }
+            }
+            Phase::Revealing => {
+                self.elapsed += delta;
+                (fast_forward || self.elapsed >= PAL3A_REST_FADE)
+                    .then_some(ChatRestEvent::AfterReveal(self.after))
             }
         }
     }
@@ -382,14 +424,30 @@ mod tests {
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
         let ui = imgui.frame();
-        assert!(rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false).is_none());
+        assert!(rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false).is_none());
+        assert_eq!(rest.pal3a_curtain(), Some(0.4));
         assert!(matches!(rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false),
             Some(ChatRestEvent::ComposeDonate)));
-        assert!(matches!(rest.advance(ui, 0.6, false, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::Finish(12, 0))));
+        assert_eq!(rest.pal3a_curtain(), Some(0.5));
+        assert!(rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false).is_none());
+        assert_eq!(rest.pal3a_curtain(), Some(1.));
+        assert!(rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false).is_none());
+        assert!(matches!(rest.advance(ui, 0.01, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::Settle(0))));
+        assert_eq!(rest.pal3a_curtain(), Some(1.));
+        assert!(rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false).is_none());
+        assert_eq!(rest.pal3a_curtain(), Some(0.5));
+        assert!(matches!(rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::AfterReveal(12))));
 
         state.party_mut().set_in_team(1, false);
         assert!(!Session::eligible(&state));
+        let mut rest = ChatRestState::new(ChatRestConfig::default(), 0, 0, 12, String::new());
+        rest.set_wait(None);
+        assert!(matches!(rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::Settle(0))));
+        assert!(matches!(rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::AfterReveal(12))));
 
         let mut pal3 = PersistentState::new(GameType::PAL3.app_name().into());
         pal3.party_mut().set_in_team(1, true);

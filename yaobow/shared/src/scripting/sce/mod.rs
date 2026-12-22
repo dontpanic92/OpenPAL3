@@ -280,7 +280,7 @@ pub struct SceState {
     chat_rest: Option<commands::ChatRestState>,
     compose_donate: Option<crate::openpal3::compose_donate::Session>,
     world_map: Option<world_map::WorldMapState>,
-    world_map_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
+    field_ui_uploader: Option<radiance_scripting::services::sprite::SpriteUploader>,
     fades: Rc<RefCell<fade::FadeController>>,
     /// Agent-server fast-forward flag, refreshed once per frame from
     /// [`AgentBridge::fast_forward`](crate::agent_common::AgentBridge)
@@ -438,6 +438,13 @@ fn damage_number_alpha(elapsed: f32) -> f32 {
     (1. - elapsed * 0.4).clamp(0., 1.)
 }
 
+fn draw_inn_curtain(ui: &Ui, alpha: f32) {
+    ui.get_background_draw_list()
+        .add_rect([0., 0.], ui.io().display_size, [0., 0., 0., alpha])
+        .filled(true)
+        .build();
+}
+
 impl SceState {
     fn apply_pal3_fog(&self, manager: &ISceneManager) {
         if let Some(scene) = manager.scene() {
@@ -499,7 +506,7 @@ impl SceState {
             chat_rest: None,
             compose_donate: None,
             world_map: None,
-            world_map_uploader: None,
+            field_ui_uploader: None,
             pending_hide_and_seek_entry: false,
             pending_ghost_hunt_entry: false,
             pending_appraisal_entry: false,
@@ -1565,7 +1572,7 @@ impl SceState {
                 );
                 let mut map = world_map::WorldMapState::new(sce, game);
                 map.set_current_scene(self.global_state.persistent_state().scene_name().as_deref());
-                if let Some(uploader) = &self.world_map_uploader {
+                if let Some(uploader) = &self.field_ui_uploader {
                     map.set_uploader(uploader.clone());
                 }
                 self.world_map = Some(map);
@@ -1582,14 +1589,14 @@ impl SceState {
         self.world_map.is_some()
     }
 
-    pub(crate) fn set_world_map_uploader(
+    pub(crate) fn set_field_ui_uploader(
         &mut self,
         uploader: radiance_scripting::services::sprite::SpriteUploader,
     ) {
         if let Some(map) = &mut self.world_map {
             map.set_uploader(uploader.clone());
         }
-        self.world_map_uploader = Some(uploader);
+        self.field_ui_uploader = Some(uploader);
     }
 
     pub(crate) fn close_world_map(&mut self) {
@@ -1652,11 +1659,47 @@ impl SceState {
     pub(crate) fn update_compose_donate(&mut self) -> bool {
         let Some(session) = &mut self.compose_donate else { return false };
         let data = self.asset_mgr.stats_data();
-        let mut state = self.global_state.persistent_state_mut();
-        if session.update(self.ui.ui(), &data, &mut state) {
+        let ui = self.ui.ui();
+        draw_inn_curtain(ui, 129. / 255.);
+        if self.ui.texture_resolver().is_some_and(|textures| {
+            session.draw_art(
+                ui,
+                &data,
+                &self.global_state.persistent_state(),
+                &mut *textures.borrow_mut(),
+            )
+        }) {
+            self.compose_donate = None;
+            return true;
+        }
+        let frame = session.update(
+            ui,
+            &data,
+            &mut self.global_state.persistent_state_mut(),
+        );
+        if let Some(cue) = frame.cue {
+            self.play_compose_donate_cue(cue);
+        }
+        if frame.close {
             self.compose_donate = None;
         }
         true
+    }
+
+    fn play_compose_donate_cue(&mut self, cue: &str) {
+        if let Err(error) = self.global_state.play_sound_with_count(cue, 1) {
+            log::warn!("Cannot play PAL3A Compose/Donate sound {cue}: {error}");
+        }
+    }
+
+    pub(crate) fn draw_pal3a_inn_transition(&self) -> bool {
+        if self.asset_mgr.game() == crate::GameType::PAL3A
+            && let Some(alpha) = self.chat_rest.as_ref().and_then(commands::ChatRestState::pal3a_curtain)
+        {
+            draw_inn_curtain(self.ui.ui(), alpha);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {
@@ -1715,14 +1758,35 @@ impl SceState {
                 self.chat_rest.as_mut().unwrap().set_wait(id);
             }
             ChatRestEvent::ComposeDonate => {
-                match crate::openpal3::compose_donate::Session::open(
+                use crate::openpal3::compose_donate::{GREETING_CUE, Session};
+                let result = Session::open(
                     self.asset_mgr.vfs(),
                     &self.asset_mgr.stats_data(),
                     &mut self.global_state.persistent_state_mut(),
-                ) {
-                    Ok(session) => self.compose_donate = Some(session),
+                );
+                match result {
+                    Ok(mut session) => {
+                        let status = self.status_renderer.inner::<crate::openpal3::ui::Pal3StatusRenderer>();
+                        session.load_art(
+                            self.asset_mgr.vfs(),
+                            status.atlas(),
+                            self.field_ui_uploader.as_ref(),
+                        );
+                        self.compose_donate = Some(session);
+                        self.play_compose_donate_cue(GREETING_CUE);
+                    }
                     Err(error) => log::warn!("Cannot open PAL3A Compose/Donate: {error:#}"),
                 }
+            }
+            ChatRestEvent::Settle(price) => {
+                let data = self.asset_mgr.stats_data();
+                self.global_state.persistent_state_mut().settle_inn_rest(&data, price);
+            }
+            ChatRestEvent::AfterReveal(proc) => {
+                if proc != 0 {
+                    self.context.spawn_instance(proc, false, &mut self.global_state);
+                }
+                self.chat_rest = None;
             }
             ChatRestEvent::Finish(proc, price) => {
                 let data = self.asset_mgr.stats_data();

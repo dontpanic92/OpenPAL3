@@ -573,7 +573,7 @@ impl AdventureDirector {
         props
             .sce_vm
             .state_mut()
-            .set_world_map_uploader(uploader.clone());
+            .set_field_ui_uploader(uploader.clone());
         props.encampment_uploader = Some(uploader.clone());
         if !props.sce_vm.global_state().story_battle().trial_enabled() {
             return;
