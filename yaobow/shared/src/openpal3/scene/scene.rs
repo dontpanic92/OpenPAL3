@@ -458,7 +458,13 @@ impl ScnScene {
             self.mechanisms
                 .borrow()
                 .iter()
-                .map(|m| (m.id, m.saved_state()))
+                .map(|m| {
+                    let mut saved = m.saved_state();
+                    if self.asset_mgr.game() == crate::GameType::PAL3A {
+                        saved.pal3a_saved_object_status = m.saved_pal3a_object_status();
+                    }
+                    (m.id, saved)
+                })
                 .collect(),
         );
         state.set_object_visibility(

@@ -42,6 +42,8 @@ pub struct MechanismState {
     #[serde(default)]
     pub chest: Option<ChestState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pal3a_saved_object_status: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_floor: Option<MovingFloorState>,
     #[serde(skip)]
     pub switch_camera: Option<SwitchCamera>,
@@ -473,6 +475,7 @@ impl Mechanism {
             layer,
             position: node.position,
             state: MechanismState {
+                pal3a_saved_object_status: None,
                 remaining: node.remaining_triggers,
                 switched: node.switch_state,
                 height: node.position.y,
@@ -1317,6 +1320,23 @@ impl Mechanism {
         self.state.clone()
     }
 
+    pub(super) fn saved_pal3a_object_status(&self) -> Option<u8> {
+        match self.kind {
+            26 => {
+                let chest = self.state.chest.as_ref()?;
+                Some(match chest.phase {
+                    ChestPhase::Approach(_) => 2,
+                    ChestPhase::Action { .. } => 3,
+                    ChestPhase::Opening { .. } if chest.attempts < 3 => 4,
+                    ChestPhase::Opened if chest.attempts < 3 => 1,
+                    _ => 0,
+                })
+            }
+            41 => Some(if self.pickup_claimed() { 2 } else { 0 }),
+            _ => None,
+        }
+    }
+
     pub fn path(&self) -> Option<&Polyline> {
         self.path.as_ref()
     }
@@ -1490,6 +1510,7 @@ mod tests {
             layer: 0,
             position: radiance::math::Vec3::new(0., 10., 0.),
             state: MechanismState {
+                pal3a_saved_object_status: None,
                 remaining: 1,
                 switched: 0,
                 height: 10.,

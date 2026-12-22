@@ -153,6 +153,7 @@ pub(crate) use init_flower::SceCommandInitFlower;
 pub use lk_ghost::SceCommandLkGhost;
 pub(crate) use load_act::SceCommandLoadAct;
 pub use load_scene::SceCommandLoadScene;
+pub(crate) use mechanism::SceCommandGetSavedObjectStatus;
 pub use mechanism::{SceCommandGetSwitch, SceCommandTrigger};
 pub(crate) use menu_feature::SceCommandMenuFeature;
 pub use movie::SceCommandMovie;

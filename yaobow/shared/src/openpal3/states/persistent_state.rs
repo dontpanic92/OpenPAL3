@@ -2845,6 +2845,7 @@ mod mechanism_tests {
             HashMap::from([(
                 8,
                 MechanismState {
+                    pal3a_saved_object_status: None,
                     remaining: 254,
                     switched: 1,
                     height: 25.,

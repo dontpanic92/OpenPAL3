@@ -1506,6 +1506,40 @@ impl SceProcContext {
                     start, end, strength, red, green, blue, alpha,
                 )))
             }
+            163 if pal3a => {
+                let destination = if access_local_var & 4 != 0 {
+                    Some(data_read::i16(self))
+                } else {
+                    let _ = data_read::i32(self);
+                    None
+                };
+                let object = if access_local_var & 2 != 0 {
+                    ScalarOperand::Variable(data_read::i16(self))
+                } else {
+                    ScalarOperand::Literal(data_read::i32(self))
+                };
+                if access_local_var & 1 != 0 {
+                    let _ = data_read::i16(self);
+                    log::warn!("SCE 163: string variable operands are not supported");
+                    return Some(Box::new(SceCommandNop::new()));
+                }
+                let len = usize::from(data_read::u16(self));
+                let sub_scene = if len == 0 {
+                    String::new()
+                } else {
+                    self.read_string(len)
+                };
+                match destination {
+                    Some(destination) if !sub_scene.is_empty() => {
+                        Some(Box::new(SceCommandGetSavedObjectStatus {
+                            destination,
+                            object,
+                            sub_scene,
+                        }))
+                    }
+                    _ => Some(Box::new(SceCommandNop::new())),
+                }
+            }
             169 | 170 if pal3a => Some(Box::new(SceCommandPal3aTask {
                 id: data_read::string(self),
                 finish: cmd == 170,
@@ -3707,8 +3741,12 @@ mod data_read {
         context.read(4).read_f32::<LittleEndian>().unwrap()
     }
 
+    pub(super) fn u16(context: &mut super::SceProcContext) -> u16 {
+        context.read(2).read_u16::<LittleEndian>().unwrap()
+    }
+
     pub(super) fn string(context: &mut super::SceProcContext) -> String {
-        let len = context.read(2).read_u16::<LittleEndian>().unwrap();
+        let len = u16(context);
         context.read_string(len as usize)
     }
 
@@ -3727,6 +3765,122 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn pal3a_opcode_163_only_writes_a_matching_saved_status() {
+        use crate::openpal3::{scene::MechanismState, states::persistent_state::PersistentState};
+
+        let mut local = SceProcContext::new_from_id(
+            Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "other_module".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "other_module".into(),
+                        local_vars: vec![],
+                        inst: vec![],
+                    },
+                )]),
+            }),
+            1,
+        );
+        let mut persistent = PersistentState::new("OpenPAL3A".into());
+        let mut missing_status: MechanismState = serde_json::from_value(serde_json::json!({
+            "remaining": 1, "switched": 7, "height": 0.0, "raised": false
+        }))
+        .unwrap();
+        let old_or_wrong_type = missing_status.clone();
+        missing_status.pal3a_saved_object_status = Some(0xfe);
+        persistent.set_mechanism_states(
+            "Q02",
+            "qn08",
+            HashMap::from([(4, missing_status), (5, old_or_wrong_type)]),
+        );
+        local.set_local(0, -7);
+        for (map, id) in [("other_module", 4), ("q02", 5), ("q02", 6), ("q02", 260)] {
+            SceCommandGetSavedObjectStatus {
+                destination: 0,
+                object: ScalarOperand::Literal(id),
+                sub_scene: "QN08".into(),
+            }
+            .apply(map, &mut local, &mut persistent);
+            assert_eq!(local.get_local(0), Some(-7));
+        }
+        let mut command = SceCommandGetSavedObjectStatus {
+            destination: 0,
+            object: ScalarOperand::Variable(-2),
+            sub_scene: "QN08".into(),
+        };
+        persistent.set_global(-2, 4);
+        command.apply("q02", &mut local, &mut persistent);
+        assert_eq!(local.get_local(0), Some(254));
+        command.destination = -3;
+        command.object = ScalarOperand::Variable(1);
+        local.set_local(1, 4);
+        command.apply("q02", &mut local, &mut persistent);
+        assert_eq!(persistent.get_global(-3), Some(254));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_163_reads_named_pickups() {
+        use crate::openpal3::loaders::{
+            sce_loader::sce_load_from_file, scn_loader::scn_load_from_file,
+        };
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (scene, proc, calls) in [
+            ("m02", 6001, &[(0, 14, 0, 23, "1")][..]),
+            (
+                "q02",
+                6032,
+                &[(0, 18, 0, 3, "qn08y"), (18, 35, 1, 4, "qn08")][..],
+            ),
+            (
+                "q02",
+                6033,
+                &[(0, 18, 0, 3, "qn08y"), (18, 35, 1, 4, "qn08")][..],
+            ),
+        ] {
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                format!("/scene/sce/Sce/{scene}.sce"),
+            ));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            for &(start, end, destination, id, sub_scene) in calls {
+                assert_eq!(context.program_counter, start);
+                let command = context.decode_next_cmd(true).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    format!(
+                        "SceCommandGetSavedObjectStatus {{ destination: {destination}, object: Literal({id}), sub_scene: {sub_scene:?} }}"
+                    ),
+                );
+                assert!(!command.blocks_script());
+                assert_eq!(context.program_counter, end);
+
+                let scn = scn_load_from_file(
+                    &vfs,
+                    format!("/scene/scn/Scn/{scene}/{scene}_{sub_scene}.scn"),
+                    crate::GameType::PAL3A,
+                );
+                assert!(
+                    scn.nodes
+                        .iter()
+                        .any(|node| node.index == id && node.node_type == 41)
+                );
+            }
+            assert_eq!(
+                context.decode_next_cmd(true).unwrap().debug(),
+                "SceCommandFop { action: SetOperator(0) }"
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]

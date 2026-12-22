@@ -8472,6 +8472,13 @@ fn update_mechanisms_syncs_live_mutable_navigation_when_mechanism_deactivates() 
         let start = Vec3::new(30., 0., 18.);
         let goal = Vec3::new(30., 0., 90.);
 
+        let mut saved = PersistentState::new(game.app_name().into());
+        scene.snapshot_mechanisms(&mut saved);
+        assert_eq!(
+            saved.mechanism_states("M09", "1").unwrap()[&41].pal3a_saved_object_status,
+            (game == crate::GameType::PAL3A).then_some(0),
+        );
+
         assert!(
             !scene.script_live_line_visible(0, (2, 1), (2, 7)).unwrap(),
             "active kind-41 pickup must block live visibility ({})",
@@ -8496,6 +8503,18 @@ fn update_mechanisms_syncs_live_mutable_navigation_when_mechanism_deactivates() 
             Some(None)
         );
         scene.update_mechanisms(0.);
+
+        assert_eq!(
+            saved.mechanism_states("m09", "1").unwrap()[&41].pal3a_saved_object_status,
+            (game == crate::GameType::PAL3A).then_some(0),
+        );
+        scene.snapshot_mechanisms(&mut saved);
+        let restored: PersistentState =
+            serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+        assert_eq!(
+            restored.mechanism_states("m09", "1").unwrap()[&41].pal3a_saved_object_status,
+            (game == crate::GameType::PAL3A).then_some(2),
+        );
 
         assert!(
             scene.script_live_line_visible(0, (2, 1), (2, 7)).unwrap(),
@@ -12268,6 +12287,32 @@ fn restore_chest_phase(scene: &ScnScene, node: &ScnNode, attempts: u8, phase: Ch
         std::collections::HashMap::from([(node.index, mechanism.saved_state())]),
     );
     scene.restore_mechanisms(&saved);
+}
+
+#[test]
+fn pal3a_saved_object_status_distinguishes_chest_outcomes_and_pickup_types() {
+    let game = crate::GameType::PAL3A;
+    let mut chest = Mechanism::from_node(&node(1, 26, u16::MAX), game).unwrap();
+    assert_eq!(chest.saved_pal3a_object_status(), Some(0));
+    for (attempts, phase, expected) in [
+        (
+            0,
+            ChestPhase::Opening {
+                role: 0,
+                elapsed: 0.,
+            },
+            4,
+        ),
+        (2, ChestPhase::Opened, 1),
+        (3, ChestPhase::Opened, 0),
+    ] {
+        chest.state.chest = Some(ChestState { attempts, phase });
+        assert_eq!(chest.saved_pal3a_object_status(), Some(expected));
+    }
+
+    let mut pickup = Mechanism::from_node(&node(2, 24, u16::MAX), game).unwrap();
+    assert!(pickup.claim_pickup());
+    assert_eq!(pickup.saved_pal3a_object_status(), None);
 }
 
 #[test]
