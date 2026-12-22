@@ -8193,6 +8193,27 @@ mod tests {
                 count += 1;
             }
             assert_eq!(count, expected_roots, "M14/{block}");
+            drop(player);
+            drop(group);
+
+            if block == "3" {
+                let mut session = Pal4Session::new();
+                let target = Vec3::new(100., 200., 300.);
+                session.state_mut().set_camera_target(Some(target));
+                let initial_view = *scene.scene.camera().transform().matrix().floats();
+                let mut view_changed = false;
+                for _ in 0..30 {
+                    scene.advance_field_effects(1. / 30., &session);
+                    view_changed |=
+                        *scene.scene.camera().transform().matrix().floats() != initial_view;
+                    let current = session.state().camera_target().unwrap();
+                    assert_eq!(
+                        [current.x, current.y, current.z],
+                        [target.x, target.y, target.z]
+                    );
+                }
+                assert!(view_changed, "H_102 never changed the render view");
+            }
         }
     }
 

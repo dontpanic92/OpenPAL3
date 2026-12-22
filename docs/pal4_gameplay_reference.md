@@ -6324,6 +6324,18 @@ The stock OpenPAL4 entry test starts all 24 general roots in M14/1 and
 M14/3 roots are bounded `H_187` walls. M14/3 also has 14 active FLOAT
 objects whose callbacks were not executed in the bounded lava replay.
 
+`H_102` binds two inherited cameras in its nested effects. In both
+retail dumps the arena calls GOB traversal at `0x00519930`, then the
+EFT manager wrapper at `0x005199a8`. The inherited camera visitor
+(`0x00607020`) writes the stage render frame, not the selected camera
+controller's target read by SOUND. Executing that visitor against
+separate frame and controller storage changes the frame translation
+and leaves the controller target intact in both builds. The stock
+OpenPAL4 field effects pass also changes the render view during
+`H_102` playback without changing the saved target. This checks the
+publication boundary, not the native `H_102` task clocks or scene
+script's selection of the controller.
+
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
 rendering gates, busy/restart/cancellation, reset wiring and existing ring
