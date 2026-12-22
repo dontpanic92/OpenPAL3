@@ -24,6 +24,7 @@ pub(crate) enum HockShopSetting {
     Strategy,
     Period,
     Interest,
+    Redemption,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +76,7 @@ impl HockShopSetting {
             Self::Strategy => (snapshot.strategy, 4),
             Self::Period => (snapshot.period, 3),
             Self::Interest => (snapshot.interest, 3),
+            Self::Redemption => (snapshot.redemption, 3),
         };
         (value < limit).then_some(value as i32)
     }
@@ -454,28 +456,37 @@ mod tests {
     }
 
     #[test]
-    fn opcode_122_reads_interest_without_using_the_other_settings() {
-        let query = SceCommandGetHockShopSetting(HockShopSetting::Interest, 2);
+    fn opcodes_122_and_123_read_distinct_settings() {
+        let interest = SceCommandGetHockShopSetting(HockShopSetting::Interest, 2);
+        let redemption = SceCommandGetHockShopSetting(HockShopSetting::Redemption, 3);
         let mut local = query_context();
         let mut persistent = PersistentState::new("OpenPAL3".into());
-        assert_eq!(query.0.read(persistent.saved_hockshop_snapshot()), Some(1));
+        assert_eq!(interest.0.read(persistent.saved_hockshop_snapshot()), Some(1));
+        assert_eq!(redemption.0.read(persistent.saved_hockshop_snapshot()), Some(1));
         persistent.set_hockshop_snapshot(HockShopSnapshot {
             strategy: 3,
-            period: 0,
+            period: 1,
             interest: 2,
-            redemption: 1,
+            redemption: 0,
             ..HockShopSnapshot::default()
         });
-        let value = query.0.read(persistent.saved_hockshop_snapshot());
         local.set_local(1, 42);
-        query.apply(value, Some(&mut local), &mut persistent);
+        for query in [interest, redemption] {
+            let value = query.0.read(persistent.saved_hockshop_snapshot());
+            query.apply(value, Some(&mut local), &mut persistent);
+        }
         assert_eq!(local.get_local(2), Some(2));
+        assert_eq!(local.get_local(3), Some(0));
         assert_eq!(local.get_local(1), Some(42));
 
-        let invalid = HockShopSnapshot { interest: 3, ..HockShopSnapshot::default() };
-        query.apply(query.0.read(Some(&invalid)), Some(&mut local), &mut persistent);
+        let invalid = HockShopSnapshot { interest: 3, redemption: 3, ..HockShopSnapshot::default() };
+        for query in [interest, redemption] {
+            query.apply(query.0.read(Some(&invalid)), Some(&mut local), &mut persistent);
+        }
         assert_eq!(local.get_local(2), Some(2));
-        assert_eq!(persistent.saved_hockshop_snapshot().unwrap().interest, 2);
+        assert_eq!(local.get_local(3), Some(0));
+        let snapshot = persistent.saved_hockshop_snapshot().unwrap();
+        assert_eq!((snapshot.interest, snapshot.redemption), (2, 0));
     }
 
     #[test]

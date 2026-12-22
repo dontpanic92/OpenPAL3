@@ -1280,12 +1280,13 @@ impl SceProcContext {
                     after_rest_proc: u32
                 )
             }
-            120..=122 if !pal3a => {
+            120..=123 if !pal3a => {
                 if access_local_var & 1 != 0 {
                     let setting = match cmd {
                         120 => HockShopSetting::Strategy,
                         121 => HockShopSetting::Period,
-                        _ => HockShopSetting::Interest,
+                        122 => HockShopSetting::Interest,
+                        _ => HockShopSetting::Redemption,
                     };
                     Some(Box::new(SceCommandGetHockShopSetting(setting, data_read::i16(self))))
                 } else {
@@ -3801,45 +3802,59 @@ mod gameplay_tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires PAL3_ASSET_PATH"]
-    fn shipped_pal3_opcode_122_supplies_q01_hockshop_interest_branches() {
+    fn assert_q01_hockshop_setting_branches(
+        opcode: u8,
+        variable: u8,
+        command: &str,
+        calls: &[(u32, usize)],
+    ) {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
         let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q01/Q01.sce"));
-        for (proc, offset) in [
-            (1291, 336),
-            (1292, 418),
-            (1293, 398),
-            (1294, 358),
-            (1295, 380),
-            (1306, 328),
-        ] {
+        for &(proc, offset) in calls {
             assert_eq!(
                 &sce.procs[&proc].inst[offset..offset + 6],
-                &[122, 0, 1, 0, 2, 0]
+                &[opcode, 0, 1, 0, variable, 0]
             );
             let mut context = SceProcContext::new_from_id(sce.clone(), proc);
             while context.program_counter < offset {
                 assert!(context.decode_next_cmd(false).is_some());
             }
             assert_eq!(context.program_counter, offset);
-            let command = context.decode_next_cmd(false).unwrap();
-            assert_eq!(
-                command.debug(),
-                "SceCommandGetHockShopSetting(Interest, 2)",
-                "{proc}"
-            );
-            assert!(!command.blocks_script());
+            let decoded = context.decode_next_cmd(false).unwrap();
+            assert_eq!(decoded.debug(), command, "{proc}");
+            assert!(!decoded.blocks_script());
             assert_eq!(context.program_counter, offset + 6);
             assert!(context.decode_next_cmd(false).is_some());
             assert_eq!(context.program_counter, offset + 14);
             assert_eq!(
                 context.decode_next_cmd(false).unwrap().debug(),
-                "SceCommandNativeCmp { opcode: 8, lhs: Variable(2), rhs: Literal(0) }"
+                format!("SceCommandNativeCmp {{ opcode: 8, lhs: Variable({variable}), rhs: Literal(0) }}")
             );
             assert_eq!(context.program_counter, offset + 24);
         }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_122_supplies_q01_hockshop_interest_branches() {
+        assert_q01_hockshop_setting_branches(
+            122,
+            2,
+            "SceCommandGetHockShopSetting(Interest, 2)",
+            &[(1291, 336), (1292, 418), (1293, 398), (1294, 358), (1295, 380), (1306, 328)],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_123_supplies_q01_hockshop_redemption_branches() {
+        assert_q01_hockshop_setting_branches(
+            123,
+            3,
+            "SceCommandGetHockShopSetting(Redemption, 3)",
+            &[(1291, 664), (1292, 746), (1293, 766), (1294, 722), (1295, 718), (1306, 600)],
+        );
     }
 
     #[test]
@@ -3849,6 +3864,7 @@ mod gameplay_tests {
             (120, "SceCommandGetHockShopSetting(Strategy, -32767)"),
             (121, "SceCommandGetHockShopSetting(Period, -32767)"),
             (122, "SceCommandGetHockShopSetting(Interest, -32767)"),
+            (123, "SceCommandGetHockShopSetting(Redemption, -32767)"),
         ] {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
