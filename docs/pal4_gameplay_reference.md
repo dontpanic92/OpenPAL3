@@ -6438,6 +6438,39 @@ republished for each EFT pass; it does not reconstruct the natural
 leader target trajectory, execute the entire initializer or play audio
 through a device.
 
+The M14/3 inbound `M14.csb::func1004` suffix places the leader at
+`(306.763671875, -279.6659240722656, 1240.8668212890625)`, faces 180
+degrees, selects preset 5 with auto-seek enabled, and calls arena-ready.
+Both retail dumps agree in a 75-scan, 30 Hz offline replay of the
+placement, camera reset/preset, ordinary held-forward Run input, and
+eight ordered `WB013` callbacks. The original follow virtual binds the
+actor's `+0x1ec` interface. Its getter (`0x004437a0`) takes X/Z from the
+actor frame and adds `0.9 * (2 * actor[0xec])` to frame Y. For stock model
+`101` this publishes entry Y `-209.01837158203125`, not the actor origin.
+Preset 5 and all 75 scans retain `MainCamera` as the selected wrapper.
+The first in-range stopped voice is `sound001` on post-entry scan 66,
+using the scan-65 target `(306.763671875, -209.01837158203125,
+872.7503662109375)`. The fixture's tick 3145 produces CRT state
+`0x2844dde8`, interval zero and backend loop count zero (infinite).
+The voice remains active, with no second draw through scan 75.
+
+The headless port runs the stock transition script, normal director and
+party component, and synthetic held-forward input. Mode selection and
+live follow now use the same height rule. The port's merged model bound
+leaves entry target Y about `0.0006` lower. Its pre-movement scan-66
+target is `(304.35828, -209.01897, 873.6389)`, also first in range after
+placement. In the actual port run, however, `sound001` has already
+admitted at the pre-placement target `(0, 70.64696, 0)`: fixture tick
+31 produced `0x008bda66`, and the retained voice prevents another draw
+on scan 66. This is not yet a retail/port admission mismatch proven at
+the transition boundary. The retail replay supplies the authored heading
+and starts ordinary scans after the position/preset suffix; it does not
+run the entire inbound VM initializer or compose all EFT callbacks.
+Retail's frame callback checks the arena-ready flag before the GOB pass
+(`0x0058e128`), but `M14_3_init` can call the ready/restore path before
+the inbound suffix. The first permitted full retail scan and the small
+input-path divergence remain unverified. No lava eligibility changes.
+
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
 rendering gates, busy/restart/cancellation, reset wiring and existing ring

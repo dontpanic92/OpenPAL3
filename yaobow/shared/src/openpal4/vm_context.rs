@@ -1121,7 +1121,7 @@ impl Pal4VmContext {
             return;
         };
         let player = self.scene.borrow().get_player(leader as usize);
-        let target = self.leader_pos();
+        let target = self.leader_camera_target();
         let mut camera = scene.camera_mut();
         let transform = camera.transform_mut();
         let (yaw, _, _) = camera_ypr_deg(transform);
@@ -1585,7 +1585,7 @@ impl Pal4VmContext {
 
     /// Recenter the live view without replacing its framing or camera playback.
     pub fn seek_camera_to_leader(&mut self) {
-        let target = self.leader_pos();
+        let target = self.leader_camera_target();
         let previous = self.persistent_state().camera_target();
         if let (Some(scene), Some(previous)) = (self.scene_manager.scene(), previous) {
             let mut camera = scene.camera_mut();
@@ -1619,7 +1619,7 @@ impl Pal4VmContext {
             state.set_camera_orbit(rotation + correction, height, distance);
         }
         let target = if mode == 0 || mode == 5 || auto_seek {
-            self.leader_pos()
+            self.leader_camera_target()
         } else {
             Vec3::new(0., 0., 0.)
         };
@@ -2096,6 +2096,12 @@ impl Pal4VmContext {
             .transform()
             .borrow()
             .position()
+    }
+
+    fn leader_camera_target(&self) -> Vec3 {
+        let leader = self.persistent_state().leader();
+        let diameter = self.scene.borrow().player_interaction_diameters[leader];
+        super::game_context::field_camera_target(self.leader_pos(), diameter)
     }
 
     /// Leader facing direction in degrees, matching the convention of
@@ -2657,7 +2663,7 @@ impl Pal4VmContext {
                 TraversalEvent::Seek => {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
                     self.session.borrow_mut().select_camera_mode(mode);
-                    self.seek_camera_to(self.leader_pos());
+                    self.seek_camera_to(self.leader_camera_target());
                 }
                 TraversalEvent::Script(script_name) => {
                     self.pending_task_scripts.push(script_name);
@@ -2836,7 +2842,7 @@ impl Pal4VmContext {
                 if task.auto_seek {
                     let mode = self.persistent_state().camera_mode().unwrap_or(0);
                     self.session.borrow_mut().select_camera_mode(mode);
-                    self.seek_camera_to(self.leader_pos());
+                    self.seek_camera_to(self.leader_camera_target());
                 }
                 return;
             }

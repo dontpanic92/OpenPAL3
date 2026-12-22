@@ -621,6 +621,11 @@ impl Pal4GameContext {
     }
 }
 
+pub(super) fn field_camera_target(mut actor_position: Vec3, diameter: f32) -> Vec3 {
+    actor_position.y += diameter * 0.9;
+    actor_position
+}
+
 fn movement_probe_centers(from: Vec3, diameter: f32) -> [Vec3; 2] {
     [0.375, 0.625].map(|height| Vec3::add(&from, &Vec3::new(0., height * diameter, 0.)))
 }

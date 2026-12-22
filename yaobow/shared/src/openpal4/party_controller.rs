@@ -112,7 +112,7 @@ impl Pal4PartyController {
         actor_animation_controller(&self.entities.borrow()[slot])
     }
 
-    fn update_camera(&self, tx: f32, ty: f32, tz: f32, dt: f32) {
+    fn update_camera(&self, leader: usize, position: Vec3, dt: f32) {
         let game = self.game.inner::<Pal4GameContext>();
         let dt = game.camera_tick_delta(dt);
         if !dt.is_finite() || dt <= 0. {
@@ -164,7 +164,8 @@ impl Pal4PartyController {
         self.game.set_camera_orbit(rotation, height, distance);
 
         let (sr, cr) = rotation.sin_cos();
-        let target = Vec3::new(tx, ty, tz);
+        let target =
+            super::game_context::field_camera_target(position, game.player_diameters()[leader]);
         let offset = Vec3::new(distance * (cr + sr), height, distance * (cr - sr));
         let desired = height.hypot(distance * std::f32::consts::SQRT_2);
         let away = Vec3::normalized(&offset);
@@ -178,8 +179,8 @@ impl Pal4PartyController {
         let radius = game.follow_camera_radius(&axes, desired, dt);
         let eye = axes.eye(radius);
         self.camera.set_position(eye.x, eye.y, eye.z);
-        self.camera.look_at(tx, ty, tz);
-        self.game.set_camera_target(tx, ty, tz);
+        self.camera.look_at(target.x, target.y, target.z);
+        self.game.set_camera_target(target.x, target.y, target.z);
     }
 }
 
@@ -260,7 +261,7 @@ impl IComponentImpl for Pal4PartyController {
                 LeapStep::Hold | LeapStep::Walk => {}
             }
             entity.set_position(position.x, position.y, position.z);
-            self.update_camera(position.x, position.y, position.z, dt);
+            self.update_camera(leader, position, dt);
             return;
         }
 
@@ -368,7 +369,7 @@ impl IComponentImpl for Pal4PartyController {
         } else if anim.current_id() != ANIM_IDLE {
             anim.play_by_id(ANIM_IDLE, ANIM_CFG_LOOPING);
         }
-        self.update_camera(accepted[0], accepted[1], accepted[2], dt);
+        self.update_camera(leader, Vec3::from(accepted), dt);
     }
 }
 
@@ -638,7 +639,7 @@ mod tests {
                 .set_session(Rc::downgrade(&session));
             game.set_camera_orbit(0., 35., 100.);
             let controller = controller.inner::<Pal4PartyController>();
-            controller.update_camera(0., 0., 0., 0.125);
+            controller.update_camera(0, Vec3::new(0., 0., 0.), 0.125);
             let camera = &controller.camera;
             let bearing = camera.forward_x().atan2(camera.forward_z()).to_degrees();
             assert!((bearing - expected_degrees).abs() < 1e-4, "{bearing}");
@@ -673,9 +674,11 @@ mod tests {
                 .look_at(&target);
             game.set_camera_target(target.x, target.y, target.z);
 
-            controller
-                .inner::<Pal4PartyController>()
-                .update_camera(1000., 500., 2000., 0.125);
+            controller.inner::<Pal4PartyController>().update_camera(
+                0,
+                Vec3::new(1000., 500., 2000.),
+                0.125,
+            );
 
             let camera = scene.camera();
             let transform = camera.transform();

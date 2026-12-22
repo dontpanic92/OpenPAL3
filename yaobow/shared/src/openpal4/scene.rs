@@ -4043,6 +4043,127 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_m14_authored_entry_publishes_actor_camera_target() {
+        use super::super::{
+            director::OpenPAL4Director, game_menu::Pal4NativeFactory, object_blend::tests::Factory,
+        };
+        use radiance::{
+            application::Platform,
+            audio::SoftwareAudioEngine,
+            comdef::{IDirector, ISceneManager},
+            input::{CoreInputEngine, Key, SyntheticInputBridge},
+            radiance::{TaskManager, UiManager},
+            scene::DefaultSceneManager,
+        };
+
+        struct UnsetDirector(ComRc<ISceneManager>);
+        impl Drop for UnsetDirector {
+            fn drop(&mut self) {
+                self.0.unset_director();
+            }
+        }
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(
+            CoreInputEngine::new(&mut platform),
+        )));
+        let factory = Rc::new(Factory::default());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let random = loader.crt_random();
+        random.set_seed_override(Some(12345));
+        random.set_ticks_override(31);
+        let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+        let session = Rc::new(RefCell::new(Pal4Session::new()));
+        session.borrow_mut().state_mut().set_player_locked(false);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        {
+            let context = ui.imgui_context();
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [800., 600.];
+            context.fonts().build_rgba32_texture();
+            context.set_ini_filename(None);
+        }
+        let director = ComRc::<IDirector>::from_object(OpenPAL4Director::new(
+            factory,
+            loader.clone(),
+            manager.clone(),
+            ui.clone(),
+            input.clone(),
+            audio,
+            Rc::new(TaskManager::new()),
+            session.clone(),
+        ));
+        let native = director.inner::<OpenPAL4Director>();
+        native.set_actor_controller_factory(Pal4NativeFactory::create(
+            Rc::new(|_| None),
+            Rc::new(|path| panic!("unexpected title transition to {path}")),
+        ));
+        let vm = native.vm_handle();
+        vm.borrow_mut()
+            .set_function_by_name2(loader.load_script_module("M14").unwrap(), "func1004");
+        manager.set_director(director);
+        let _unset = UnsetDirector(manager.clone());
+        let tick = || {
+            ui.update(1. / 30., |_| manager.update(1. / 30.));
+            input.borrow().end_frame();
+        };
+        for _ in 0..180 {
+            tick();
+            if vm.borrow().is_idle() && session.borrow().state().camera_mode() == Some(5) {
+                break;
+            }
+        }
+        assert!(vm.borrow().is_idle());
+        assert_eq!(session.borrow().state().block_name(), "3");
+        assert!(!vm.borrow().vm_context.is_player_locked());
+        let entry = vm.borrow().vm_context.leader_pos();
+        let xyz = |point: Vec3| [point.x, point.y, point.z];
+        assert_eq!(xyz(entry), [306.763_67, -279.665_92, 1240.866_8]);
+        let target = session.borrow().state().camera_target().unwrap();
+        assert_eq!([target.x, target.z], [entry.x, entry.z]);
+        assert!((target.y - (-209.018_37)).abs() < 0.001);
+
+        let sound = loader
+            .load_gob("M14", "3")
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|entry| gob_name_key(&entry.name) == b"sound001")
+            .unwrap();
+        input.borrow().press_down(Key::W);
+        let mut first_in_range = None;
+        for scan in 1..=75 {
+            random.set_ticks_override(1000 + (scan - 1) * 33);
+            let previous = session.borrow().state().camera_target().unwrap();
+            if gob_interaction_distance(
+                previous.x - sound.position[0],
+                previous.z - sound.position[2],
+            ) <= sound.trigger_distance
+            {
+                first_in_range.get_or_insert(scan);
+            }
+            tick();
+            let position = vm.borrow().vm_context.leader_pos();
+            let state = session.borrow();
+            assert_eq!(state.state().camera_mode(), Some(5));
+            let target = state.state().camera_target().unwrap();
+            assert!(position.z < previous.z, "movement scan {scan}");
+            assert_eq!([target.x, target.z], [position.x, position.z]);
+            assert!((target.y - position.y - 78.497_29 * 0.9).abs() < 0.001);
+        }
+        assert_eq!(first_in_range, Some(66));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn stock_m14_inherited_effect_camera_keeps_ambient_retry_on_main_target() {
         use super::super::{
             object_blend::tests::Factory, scripting::create_script_vm, vm_context::Pal4VmContext,
@@ -4155,7 +4276,11 @@ mod tests {
             let actual_target = session.borrow().state().camera_target().unwrap();
             assert_eq!(
                 [actual_target.x, actual_target.y, actual_target.z],
-                [target.x, target.y, target.z]
+                [
+                    target.x,
+                    target.y + scene.player_interaction_diameters[0] * 0.9,
+                    target.z,
+                ]
             );
             let position = scene.scene.camera().transform().position();
             if position.z != eye.z {
