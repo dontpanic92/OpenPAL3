@@ -2096,8 +2096,8 @@ pub(crate) fn create_geometry_internal(
                                 if params.shadow_alpha_ref == 0.0 {
                                     params.shadow_alpha_ref = params.alpha_ref.max(0.33);
                                 }
-                                // Keep the existing cutout/reflection bucket. Retail's
-                                // immediate pass can also blend surviving fragments.
+                                // AlphaTest already blends surviving fragments and
+                                // keeps the cutout eligible for reflection.
                                 let blend = if md.blend() == BlendMode::AlphaBlend {
                                     BlendMode::AlphaBlend
                                 } else {
