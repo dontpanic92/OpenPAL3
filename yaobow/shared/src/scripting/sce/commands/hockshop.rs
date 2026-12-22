@@ -16,24 +16,60 @@ const HOCKSHOP_GUT: i16 = -32719;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SceCommandGetHockShopGrade(pub(crate) i16);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceCommandGetHockShopStrategy(pub(crate) i16);
+
+fn write_query(
+    variable: i16,
+    value: i32,
+    local: Option<&mut SceProcContext>,
+    persistent: &mut PersistentState,
+) {
+    if variable < 0 {
+        persistent.set_global(variable, value);
+    } else if let Some(local) = local {
+        local.set_local(variable, value);
+    } else {
+        log::warn!("HockShop query: no active procedure for local {variable}");
+    }
+}
+
 impl SceCommandGetHockShopGrade {
     fn apply(&self, local: Option<&mut SceProcContext>, persistent: &mut PersistentState) {
-        let variable = self.0;
         // The host commits principal immediately, so both live and saved queries use it.
         let grade = HockShopLevels::investment_grade(persistent.hockshop_investment()) as i32;
-        if variable < 0 {
-            persistent.set_global(variable, grade);
-        } else if let Some(local) = local {
-            local.set_local(variable, grade);
-        } else {
-            log::warn!("GetHockShopGrade: no active procedure for local {variable}");
-        }
+        write_query(self.0, grade, local, persistent);
     }
 }
 
 impl SceCommand for SceCommandGetHockShopGrade {
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
         self.apply(
+            state.context.try_current_proc_context_mut(),
+            &mut state.global_state.persistent_state_mut(),
+        );
+        true
+    }
+}
+
+impl SceCommandGetHockShopStrategy {
+    fn apply(
+        &self,
+        strategy: usize,
+        local: Option<&mut SceProcContext>,
+        persistent: &mut PersistentState,
+    ) {
+        if strategy < 4 {
+            write_query(self.0, strategy as i32, local, persistent);
+        }
+    }
+}
+
+impl SceCommand for SceCommandGetHockShopStrategy {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        let strategy = state.hockshop_strategy();
+        self.apply(
+            strategy,
             state.context.try_current_proc_context_mut(),
             &mut state.global_state.persistent_state_mut(),
         );
@@ -307,8 +343,7 @@ impl HockShopLevels {
 mod tests {
     use super::*;
 
-    #[test]
-    fn opcode_101_queries_current_grade_without_mutating_investment() {
+    fn query_context() -> SceProcContext {
         use crate::openpal3::loaders::sce_loader::{SceFile, SceProc, SceProcHeader};
         use std::{collections::HashMap, rc::Rc};
 
@@ -322,7 +357,12 @@ mod tests {
                 inst: vec![],
             })]),
         });
-        let mut local = SceProcContext::new_from_id(sce, 1);
+        SceProcContext::new_from_id(sce, 1)
+    }
+
+    #[test]
+    fn opcode_101_queries_current_grade_without_mutating_investment() {
+        let mut local = query_context();
         let mut persistent = PersistentState::new("OpenPAL3".into());
         let local_query = SceCommandGetHockShopGrade(0);
         let global_query = SceCommandGetHockShopGrade(-32767);
@@ -343,6 +383,33 @@ mod tests {
         assert_eq!(local.get_local(0), Some(3));
         assert_eq!(persistent.hockshop_investment(), 500_000);
         assert_eq!(persistent.money(), remaining_money);
+    }
+
+    #[test]
+    fn opcode_120_reads_strategy_into_only_the_requested_destination() {
+        use crate::openpal3::hockshop_buy::HockShopSnapshot;
+
+        let mut local = query_context();
+        let mut persistent = PersistentState::new("OpenPAL3".into());
+        let local_query = SceCommandGetHockShopStrategy(4);
+        let global_query = SceCommandGetHockShopStrategy(-32767);
+        assert_eq!(persistent.hockshop_strategy(), 0);
+        persistent.set_hockshop_snapshot(HockShopSnapshot {
+            strategy: 3,
+            ..HockShopSnapshot::default()
+        });
+        persistent.set_global(-32767, 93);
+
+        local_query.apply(persistent.hockshop_strategy(), Some(&mut local), &mut persistent);
+        assert_eq!(local.get_local(4), Some(3));
+        assert_eq!(persistent.get_global(-32767), Some(93));
+        global_query.apply(1, Some(&mut local), &mut persistent);
+        assert_eq!(persistent.get_global(-32767), Some(1));
+        assert_eq!(local.get_local(4), Some(3));
+
+        local_query.apply(4, Some(&mut local), &mut persistent);
+        assert_eq!(local.get_local(4), Some(3));
+        assert_eq!(persistent.hockshop_strategy(), 3);
     }
 
     #[test]

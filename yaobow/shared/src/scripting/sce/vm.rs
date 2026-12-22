@@ -1280,6 +1280,14 @@ impl SceProcContext {
                     after_rest_proc: u32
                 )
             }
+            120 if !pal3a => {
+                if access_local_var & 1 != 0 {
+                    Some(Box::new(SceCommandGetHockShopStrategy(data_read::i16(self))))
+                } else {
+                    let _ = data_read::i32(self);
+                    Some(Box::new(SceCommandNop::new()))
+                }
+            }
             124 => {
                 // Trigger
                 command!(self, SceCommandTrigger, id: i32)
@@ -3738,25 +3746,58 @@ mod gameplay_tests {
     }
 
     #[test]
-    fn opcode_101_decodes_literal_and_global_destination() {
-        let sce = Rc::new(SceFile {
-            proc_num: 1,
-            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "test".into() }],
-            procs: HashMap::from([(1, SceProc {
-                id: 1,
-                name: "test".into(),
-                local_vars: vec![],
-                inst: vec![101, 0, 0, 0, 0, 0, 0, 0, 101, 0, 1, 0, 1, 128],
-            })]),
-        });
-        let mut context = SceProcContext::new_from_id(sce, 1);
-        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandNop");
-        assert_eq!(context.program_counter, 8);
-        assert_eq!(
-            context.decode_next_cmd(false).unwrap().debug(),
-            "SceCommandGetHockShopGrade(-32767)"
-        );
-        assert!(context.proc_completed());
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_120_supplies_q01_hockshop_strategy_branches() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q01/Q01.sce"));
+        for (proc, offset) in [(1294, 1068), (1295, 1076), (1306, 870)] {
+            assert_eq!(&sce.procs[&proc].inst[offset..offset + 6], &[120, 0, 1, 0, 4, 0]);
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            context.program_counter = offset;
+            let command = context.decode_next_cmd(false).unwrap();
+            assert_eq!(command.debug(), "SceCommandGetHockShopStrategy(4)", "{proc}");
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, offset + 6);
+            assert!(context.decode_next_cmd(false).is_some());
+            assert_eq!(context.program_counter, offset + 14);
+            assert_eq!(
+                context.decode_next_cmd(false).unwrap().debug(),
+                "SceCommandNativeCmp { opcode: 8, lhs: Variable(4), rhs: Literal(0) }"
+            );
+            assert_eq!(context.program_counter, offset + 24);
+        }
+    }
+
+    #[test]
+    fn hockshop_query_opcodes_decode_literal_and_global_destination() {
+        for (opcode, expected) in [
+            (101, "SceCommandGetHockShopGrade(-32767)"),
+            (120, "SceCommandGetHockShopStrategy(-32767)"),
+        ] {
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "test".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "test".into(),
+                        local_vars: vec![],
+                        inst: vec![opcode, 0, 0, 0, 0, 0, 0, 0, opcode, 0, 1, 0, 1, 128],
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 1);
+            assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandNop");
+            assert_eq!(context.program_counter, 8);
+            assert_eq!(context.decode_next_cmd(false).unwrap().debug(), expected);
+            assert!(context.proc_completed());
+        }
     }
 
     #[test]
