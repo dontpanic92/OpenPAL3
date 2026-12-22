@@ -6379,6 +6379,15 @@ matches the terminal CRT state `2434049687`. This checks the aggregate
 effect update with a supplied stage frame and no audio device, not the
 intervening world callbacks or individual draw states.
 
+For M14/1, the 24 authored EFFECT roots consume 141,913 CRT draws in
+the same 90-scan retail replay, ending at `193207984` in both builds.
+The stock OpenPAL4 entry also starts 16 actor-bottom roots (eight each
+for models `462` and `464`), which the retail EFFECT-only replay does
+not include. Removing only those roots in the port test makes the
+first three samples and terminal state match. Separate port and
+retail runs also match the 90-scan state for each distinct M14/1 EFFECT
+template, including both authored repeat modes of `H_059`.
+
 The bounded native `H_102`/`wallA` control keeps both roots live through
 90 scans and emits 79 stage translations. That replay supplies the stage
 frame leaf and a fixed wobble clock, with no audio device. This does not

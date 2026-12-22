@@ -8158,7 +8158,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original M14 scene assets; set PAL4_ASSET_ROOT"]
-    fn stock_m14_scene_entry_particle_preroll_matches_retail() {
+    fn stock_m14_scene_entry_isolated_effect_clocks_match_retail() {
         use super::super::object_blend::tests::Factory;
         use fileformats::pal4::gob::GobEffectProperty as Effect;
         use radiance::{application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine};
@@ -8172,10 +8172,13 @@ mod tests {
             packfs::init_virtual_fs(&root, None),
         );
         let gob = loader.load_gob("M14", "1").unwrap();
-        for (name, expected) in [
-            ("effect001", 2_531_704_651),
-            ("effect017", 2_531_704_651),
-            ("effect020", 0xd25d_1a8d),
+        for (name, entry_state, frame_90_state) in [
+            ("effect001", 2_531_704_651, 418_032_128),
+            ("effect017", 2_531_704_651, 418_032_128),
+            ("effect020", 0xd25d_1a8d, 3_759_305_293),
+            ("Jeffect001", 12345, 3_211_019_907),
+            ("Jeffect002", 12345, 2_670_891_024),
+            ("save1", 12345, 2_637_404_357),
         ] {
             let entry = gob
                 .entries
@@ -8214,7 +8217,19 @@ mod tests {
                 &scene,
                 &loader,
             ));
-            assert_eq!(*loader.crt_random().state(), expected, "M14/1 {name}");
+            assert_eq!(
+                *loader.crt_random().state(),
+                entry_state,
+                "M14/1 {name} entry"
+            );
+            for _ in 0..90 {
+                player.update(1. / 30.);
+            }
+            assert_eq!(
+                *loader.crt_random().state(),
+                frame_90_state,
+                "M14/1 {name} scan 90"
+            );
         }
     }
 
@@ -8260,6 +8275,36 @@ mod tests {
             drop(player);
             drop(group);
 
+            if block == "1" {
+                // The retail EFT replay contains only EFFECT GOBs, not actor attachments.
+                let effects = scene.field_effects.borrow();
+                let mut player = effects.as_ref().unwrap().player.borrow_mut();
+                let actor_bottom_tags: Vec<_> = player
+                    .test_root_registrations()
+                    .filter_map(|(_, tag)| tag.filter(|tag| tag.starts_with("actor-bottom:")))
+                    .map(str::to_owned)
+                    .collect();
+                assert_eq!(actor_bottom_tags.len(), 16);
+                for tag in actor_bottom_tags {
+                    player.stop_tag(&tag);
+                }
+                drop(player);
+                drop(effects);
+                let session = Pal4Session::new();
+                for scan in 1..=90 {
+                    scene.advance_field_effects(1. / 30., &session);
+                    let expected = match scan {
+                        1 => Some(1_574_753_910),
+                        2 => Some(2_278_823_605),
+                        3 => Some(3_195_729_176),
+                        90 => Some(193_207_984),
+                        _ => None,
+                    };
+                    if let Some(expected) = expected {
+                        assert_eq!(*loader.crt_random().state(), expected, "M14/1 scan {scan}");
+                    }
+                }
+            }
             if block == "3" {
                 let mut session = Pal4Session::new();
                 let target = Vec3::new(100., 200., 300.);
