@@ -4917,11 +4917,11 @@ mod tests {
             let mut scene =
                 Pal4Scene::load(&loader, input.clone(), "M14", block, block, None).unwrap();
             let gob = loader.load_gob("M14", block).unwrap();
-            let (index, entry) = gob
+            let emitters: BTreeMap<_, _> = gob
                 .entries
                 .iter()
                 .enumerate()
-                .find(|(i, entry)| {
+                .filter(|(i, entry)| {
                     gob.header.object_types[*i] == GobObjectType::SOUND
                         && entry.active != 0
                         && entry
@@ -4929,11 +4929,19 @@ mod tests {
                             .is_some_and(|name| name.eq_ignore_ascii_case("WB013"))
                         && entry.trigger_distance > 0.
                 })
-                .expect("active WB013 emitter");
-            let key = (gob_name_key(&entry.name).to_vec(), index);
-            scene.world_gobs.retain(|candidate, _| *candidate == key);
+                .map(|(index, entry)| ((gob_name_key(&entry.name).to_vec(), index), entry))
+                .collect();
+            assert_eq!(emitters.len(), if block == "1" { 13 } else { 8 });
+            let (key, entry) = emitters.first_key_value().unwrap();
+            let all_sounds: WorldGobs = scene
+                .world_gobs
+                .iter()
+                .filter(|(key, _)| emitters.contains_key(*key))
+                .map(|(key, sound)| (key.clone(), sound.clone()))
+                .collect();
+            scene.world_gobs.retain(|candidate, _| candidate == key);
             assert!(matches!(
-                scene.world_gobs.get(&key),
+                scene.world_gobs.get(key),
                 Some(WorldGob::Sound(..))
             ));
 
@@ -4959,6 +4967,7 @@ mod tests {
                 .set_position(&position);
             let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
             manager.push_scene(camera_scene.clone());
+            let scene = Rc::new(RefCell::new(scene));
             let mut vm = create_script_vm(Pal4VmContext::new(
                 factory.clone(),
                 loader.clone(),
@@ -4967,7 +4976,7 @@ mod tests {
                 input.clone(),
                 audio.clone(),
                 session.clone(),
-                Rc::new(RefCell::new(scene)),
+                scene.clone(),
                 Rc::default(),
                 Rc::default(),
             ));
@@ -4996,6 +5005,45 @@ mod tests {
                 12345_u32.wrapping_mul(214013).wrapping_add(2531011),
                 "M14/{block}: target in range while both eye and leader are out of range"
             );
+
+            for gob in all_sounds.values() {
+                if let WorldGob::Sound(_, sound) = gob {
+                    sound.stop();
+                }
+            }
+            scene.borrow_mut().world_gobs = all_sounds;
+            random.set_seed_override(Some(0));
+            let mut expected = *random.state();
+            let mut output = [0.; 882];
+            let targets: Vec<_> = emitters
+                .values()
+                .map(|entry| Vec3::from(entry.position))
+                .collect();
+            let scans = if block == "1" { 1918_usize } else { 1898 };
+            for scan in 1..=scans {
+                let phase = scan.saturating_sub(2) / 20;
+                let target = if scan == 1 || phase % 2 == 1 {
+                    Vec3::new(100000., 100000., 100000.)
+                } else {
+                    targets[(phase / 2) % targets.len()]
+                };
+                session
+                    .borrow_mut()
+                    .state_mut()
+                    .set_camera_target(Some(target));
+                if scan >= 2 && scan < 40 * targets.len() && (scan - 2) % 40 == 0 {
+                    expected = expected.wrapping_mul(214013).wrapping_add(2531011);
+                }
+                vm.tick_world_gobs(0.01, 0.01, 0.01, false);
+                audio.mixer().update();
+                audio.mixer().render_stereo_f32(&mut output);
+                assert_eq!(
+                    *random.state(),
+                    expected,
+                    "M14/{block}: SOUND CRT at scan {scan}"
+                );
+            }
+            random.set_seed_override(Some(12345));
         }
     }
 
