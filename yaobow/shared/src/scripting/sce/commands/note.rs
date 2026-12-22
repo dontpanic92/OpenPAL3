@@ -26,3 +26,27 @@ impl SceCommand for SceCommandNote {
         true
     }
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct SceCommandFieldNotice {
+    text: String,
+}
+
+impl SceCommandFieldNotice {
+    pub(crate) fn new(text: String) -> Self {
+        Self { text }
+    }
+}
+
+impl SceCommand for SceCommandFieldNotice {
+    fn update(
+        &mut self,
+        _manager: ComRc<ISceneManager>,
+        _ui: &Ui,
+        state: &mut SceState,
+        _delta: f32,
+    ) -> bool {
+        state.show_script_field_notice(std::mem::take(&mut self.text));
+        true
+    }
+}

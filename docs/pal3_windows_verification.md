@@ -351,9 +351,9 @@ The inspected retail executables initialize 163 PAL3 and 205 PAL3A handler slots
 
 | Backlog | Decimal opcodes |
 |---|---|
-| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `157`, `213` |
+| Non-bare-return handler in both titles, missing from both decoders | `15`, `40`, `44`, `45`, `53`, `60`, `61`, `64`, `73`, `84`, `114`, `213` |
 | Non-bare-return handler in PAL3, missing from its decoder | `101`, `120`–`123` |
-| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
+| Non-bare-return handler in PAL3A, missing from its decoder | `14`, `41`, `157`, `161`, `163`–`168`, `171`, `172`, `174`–`187`, `190`–`200`, `216` |
 | PAL3A decoding only: match retail no-op and consume the registered operands | `120`–`123` (all point to bare return `0x4b7d29`) |
 
 PAL3A `101`, `103`–`108`, `111`, `127`, `129` and `146` also point to `0x4b7d29` and are already intentional host no-ops; they are not missing gameplay. PAL3 `162` has a host arm but no entry in this retail table, so it is not a missing native opcode. This measures registered-opcode coverage, not full behavioral parity for every existing handler.
@@ -372,9 +372,13 @@ The same shipped-file survey found **no opcode 40 callers**: all 126 PAL3 and 47
 
 **Opcode 41 (write role attribute):** Both retail handlers (`0x435770` / `0x43e5ad`) use three scalars in wire order value, attribute index, role ID (reference flag bits 2, 1, 0). The native setters (`0x40cbd0` / `0x40c6c7`) write one raw word to the same table used by opcode 40, truncating only the role ID to 16 bits. Isolated retail dispatch in both titles verified the literal and reference widths, selector resolution and write isolation.
 
-PAL3's `Q12.scn` nodes reference procedure `1302`. Its two story branches contain four verified 16-byte instructions at offsets `7096`, `7112`, `7421` and `7437`. Each pair sets role `0`'s current HP (attribute `0`) and MP (attribute `2`) to `1`, then the separate opcode `54` restores that role's Qi (attribute `1`). The host now performs raw writes for the mapped current resources (HP, Qi, MP), without clamping or inventing mappings for other attributes. Opcode `157` later in both branches is still a separate decoder gap, and the complete cutscene was not verified live.
+PAL3's `Q12.scn` nodes reference procedure `1302`. Its two story branches contain four verified 16-byte instructions at offsets `7096`, `7112`, `7421` and `7437`. Each pair sets role `0`'s current HP (attribute `0`) and MP (attribute `2`) to `1`, then the separate opcode `54` restores that role's Qi (attribute `1`). The host now performs raw writes for the mapped current resources (HP, Qi, MP), without clamping or inventing mappings for other attributes. Opcode `157` later in both branches reports those changes; the complete cutscene was not verified live.
 
 Those are the only four matches among 215 PAL3 raw-byte candidate procedures. None of the 145 PAL3A candidates decoded as opcode 41, so PAL3A remains unwired pending a shipped caller. The two PAL3 walk exceptions and `InvestHS.sce` had no opcode 41 byte pair.
+
+**Opcode 157 (field notice):** Both retail handlers (`0x438f10` / `0x4411c4`) register one kind-3 string. The six shipped PAL3 calls in Q12 procedure `1302` have zero flags and length-prefixed, NUL-terminated GBK text: `景天精减少到1`, `景天神减少到1`, `景天气回复满值`. The instruction boundaries are `7180→7200→7220→7241` and `7465→7485→7505→7526`. Isolated PAL3 dispatch with the exact bytes verified immediate completion, style-1 insertion at y=40/64/88, dismissal of the Note panel on admission, and rejection without dismissal when the fade queue is nonempty. The host uses its existing centered field-notice renderer and advances the stack during active PAL3 scripts as well as during ordinary field control. The opcode itself does not change stats.
+
+These are the only six calls among 143 PAL3 candidate procedures. The 71 PAL3A candidates had no actual opcode 157 boundary, so PAL3A remains unwired. Nonliteral operands and live Q12 presentation were not verified.
 
 ### SwitchRS factory audit
 

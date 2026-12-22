@@ -1448,6 +1448,9 @@ impl SceProcContext {
             156 => {
                 Some(Box::new(SceCommandXjPic))
             }
+            157 if !pal3a && access_local_var == 0 => {
+                command!(self, SceCommandFieldNotice, text: string)
+            }
             158 => {
                 let id = if access_local_var & 1 != 0 {
                     ScalarOperand::Variable(data_read::i16(self))
@@ -3725,6 +3728,42 @@ mod gameplay_tests {
             assert_eq!(
                 context.decode_next_cmd(false).unwrap().debug(),
                 "SceCommandFullRoleAtt { role_id: 0, attribute: 1 }"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3_ASSET_PATH"]
+    fn shipped_pal3_opcode_157_decodes_both_q12_notice_sequences() {
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(crate::openpal3::loaders::sce_loader::sce_load_from_file(
+            &vfs,
+            "/scene/Q12/Q12.sce",
+        ));
+        for (start, next_pcs, next_command) in [
+            (7180, [7200, 7220, 7241], "SceCommandScriptRunMode"),
+            (7465, [7485, 7505, 7526], "SceCommandRolePathTo"),
+        ] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), 1302);
+            context.program_counter = start;
+            for (text, next_pc) in ["景天精减少到1", "景天神减少到1", "景天气回复满值"]
+                .into_iter()
+                .zip(next_pcs)
+            {
+                let command = context.decode_next_cmd(false).unwrap();
+                assert_eq!(
+                    command.debug(),
+                    format!("SceCommandFieldNotice {{ text: {text:?} }}")
+                );
+                assert!(!command.blocks_script());
+                assert_eq!(context.program_counter, next_pc);
+            }
+            assert!(
+                context
+                    .decode_next_cmd(false)
+                    .unwrap()
+                    .debug()
+                    .starts_with(next_command)
             );
         }
     }

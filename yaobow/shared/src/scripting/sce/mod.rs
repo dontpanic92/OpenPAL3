@@ -10,7 +10,7 @@ use imgui::Ui;
 use rand::Rng;
 use radiance::{
     audio::AudioEngine,
-    comdef::{IEntityExt, ISceneExt, ISceneManager},
+    comdef::{IEntityExt, ISceneExt, ISceneManager, IUiHost},
     input::{InputEngine, Key},
     math::{Mat44, Vec3},
     radiance::UiManager,
@@ -82,6 +82,30 @@ impl<T: SceCommand + std::fmt::Debug> SceCommandDebug for T {
 #[cfg(test)]
 mod native_feedback_tests {
     use super::*;
+
+    #[test]
+    fn field_notices_keep_their_rows_until_each_notice_expires() {
+        let mut stack = Vec::new();
+        for text in ["HP reduced", "MP reduced", "Qi restored"] {
+            append_reward_notices(&mut stack, [text.to_owned()]);
+        }
+        assert_eq!(
+            stack
+                .iter()
+                .map(|notice| (notice.text.as_str(), notice.row))
+                .collect::<Vec<_>>(),
+            [("HP reduced", 0), ("MP reduced", 1), ("Qi restored", 2)]
+        );
+        advance_reward_notices(&mut stack, 2.75);
+        append_reward_notices(&mut stack, ["Later notice".to_owned()]);
+        advance_reward_notices(&mut stack, 1.25);
+        assert_eq!(stack.len(), 1);
+        assert_eq!((stack[0].row, stack[0].elapsed), (3, 1.25));
+        advance_reward_notices(&mut stack, 2.75);
+        append_reward_notices(&mut stack, ["Fresh stack".to_owned()]);
+        assert_eq!(stack.len(), 1);
+        assert_eq!((stack[0].row, stack[0].elapsed), (0, 0.));
+    }
 
     #[test]
     fn hockshop_chat_closes_and_dispatches_before_sound_without_changing_operand_admission() {
@@ -324,6 +348,27 @@ struct RewardNotice {
     text: String,
     elapsed: f32,
     row: i32,
+}
+
+fn append_reward_notices(stack: &mut Vec<RewardNotice>, texts: impl IntoIterator<Item = String>) {
+    let first_row = stack.last().map_or(0, |notice| notice.row + 1);
+    stack.extend(
+        texts
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| RewardNotice {
+                text,
+                elapsed: 0.,
+                row: first_row + index as i32,
+            }),
+    );
+}
+
+fn advance_reward_notices(stack: &mut Vec<RewardNotice>, delta: f32) {
+    for notice in stack.iter_mut() {
+        notice.elapsed += delta.max(0.);
+    }
+    stack.retain(|notice| notice.elapsed < 4.);
 }
 
 #[derive(Clone, Debug)]
@@ -2085,14 +2130,7 @@ impl SceState {
             if let Some((text, _)) = &self.mechanism_notice {
                 renderer.render_notice(ui_host.clone(), text);
             }
-            for notice in &self.reward_notices {
-                renderer.render_reward_notice(
-                    ui_host.clone(),
-                    &notice.text,
-                    notice.elapsed,
-                    notice.row,
-                );
-            }
+            Self::draw_reward_notices(&self.reward_notices, &renderer, ui_host);
             if let (Some(position), Some(view_projection)) = (role_position, view_projection) {
                 let width = ui_host.display_size_x() as f32;
                 let height = ui_host.display_size_y() as f32;
@@ -2179,10 +2217,7 @@ impl SceState {
         }
         self.hazard_damage_feedback
             .retain(|feedback| feedback.elapsed < 2.5);
-        for notice in &mut self.reward_notices {
-            notice.elapsed += elapsed;
-        }
-        self.reward_notices.retain(|notice| notice.elapsed < 4.);
+        advance_reward_notices(&mut self.reward_notices, elapsed);
     }
 
     pub(super) fn render_script_overlays(&mut self, delta: f32) {
@@ -2195,6 +2230,12 @@ impl SceState {
             let renderer = self.status_renderer.clone();
             self.ui
                 .with_ui_host(|ui| renderer.render_notice(ui.clone(), text));
+        }
+        if self.asset_mgr.game() == crate::GameType::PAL3 && !self.reward_notices.is_empty() {
+            self.ui.with_ui_host(|ui| {
+                Self::draw_reward_notices(&self.reward_notices, &self.status_renderer, ui);
+            });
+            advance_reward_notices(&mut self.reward_notices, delta);
         }
         if let Some(caption) = &self.caption {
             self.ui.with_ui_host(|ui| caption.render(ui));
@@ -2292,22 +2333,26 @@ impl SceState {
         std::mem::take(&mut self.pal3_objects_not_to_restore)
     }
 
+    pub(crate) fn show_script_field_notice(&mut self, text: String) {
+        // Retail suppresses the notice even during a completed, sticky fade-out.
+        if !self.fades.borrow().has_pending_effects() {
+            self.mechanism_notice = None;
+            append_reward_notices(&mut self.reward_notices, [text]);
+        }
+    }
+
+    fn draw_reward_notices(
+        notices: &[RewardNotice],
+        renderer: &IPal3StatusRenderer,
+        ui: &ComRc<IUiHost>,
+    ) {
+        for notice in notices {
+            renderer.render_reward_notice(ui.clone(), &notice.text, notice.elapsed, notice.row);
+        }
+    }
+
     pub fn show_reward_notices(&mut self, notices: Vec<String>) {
-        let first_row = self
-            .reward_notices
-            .last()
-            .map_or(0, |notice| notice.row + 1);
-        self.reward_notices
-            .extend(
-                notices
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, text)| RewardNotice {
-                        text,
-                        elapsed: 0.,
-                        row: first_row + index as i32,
-                    }),
-            );
+        append_reward_notices(&mut self.reward_notices, notices);
     }
 
     pub fn show_hazard_damage(&mut self, delta: i32) {

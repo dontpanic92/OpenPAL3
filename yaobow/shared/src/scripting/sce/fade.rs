@@ -77,6 +77,10 @@ impl Default for FadeController {
 }
 
 impl FadeController {
+    pub(crate) fn has_pending_effects(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.queue.clear();
     }

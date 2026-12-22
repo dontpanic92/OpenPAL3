@@ -158,7 +158,7 @@ pub(crate) use menu_feature::SceCommandMenuFeature;
 pub use movie::SceCommandMovie;
 pub use music::SceCommandMusic;
 pub use nop::SceCommandNop;
-pub(crate) use note::SceCommandNote;
+pub(crate) use note::{SceCommandFieldNotice, SceCommandNote};
 pub use object_active::SceCommandObjectActive;
 pub(crate) use object_not_load::SceCommandObjNotLoad;
 pub(crate) use open_door::SceCommandOpenDoor;
