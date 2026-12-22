@@ -582,14 +582,6 @@ impl SceState {
         self.deal = active;
     }
     pub(crate) fn deal(&self) -> bool { self.deal }
-    fn hockshop_strategy(&self) -> usize {
-        if self.hockshop {
-            self.hockshop_working.strategy
-        } else {
-            self.global_state.persistent_state().hockshop_strategy()
-        }
-    }
-
     pub(crate) fn set_hockshop(&mut self, active: bool) {
         self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_operating_input();
         if active && self.hockshop_levels.is_none() {

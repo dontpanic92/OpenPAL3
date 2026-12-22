@@ -799,8 +799,8 @@ impl PersistentState {
 
     pub fn hockshop_investment(&self) -> i32 { self.hockshop_investment }
 
-    pub(crate) fn hockshop_strategy(&self) -> usize {
-        self.hockshop_snapshot.as_ref().map_or(0, |snapshot| snapshot.strategy)
+    pub(crate) fn saved_hockshop_snapshot(&self) -> Option<&HockShopSnapshot> {
+        self.hockshop_snapshot.as_ref()
     }
 
     pub(crate) fn hockshop_snapshot(&self) -> HockShopSnapshot {

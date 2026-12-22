@@ -1,6 +1,9 @@
-use crate::openpal3::states::{
-    inventory::InventoryState,
-    persistent_state::{HOCKSHOP_MAX, PersistentState},
+use crate::openpal3::{
+    hockshop_buy::HockShopSnapshot,
+    states::{
+        inventory::InventoryState,
+        persistent_state::{HOCKSHOP_MAX, PersistentState},
+    },
 };
 use crate::scripting::sce::{SceCommand, SceState, vm::SceProcContext};
 use common::store_ext::StoreExt2;
@@ -17,7 +20,13 @@ const HOCKSHOP_GUT: i16 = -32719;
 pub(crate) struct SceCommandGetHockShopGrade(pub(crate) i16);
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SceCommandGetHockShopStrategy(pub(crate) i16);
+pub(crate) enum HockShopSetting {
+    Strategy,
+    Period,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceCommandGetHockShopSetting(pub(crate) HockShopSetting, pub(crate) i16);
 
 fn write_query(
     variable: i16,
@@ -52,24 +61,45 @@ impl SceCommand for SceCommandGetHockShopGrade {
     }
 }
 
-impl SceCommandGetHockShopStrategy {
+impl HockShopSetting {
+    fn read(self, snapshot: Option<&HockShopSnapshot>) -> Option<i32> {
+        let defaults;
+        let snapshot = if let Some(snapshot) = snapshot {
+            snapshot
+        } else {
+            defaults = HockShopSnapshot::default();
+            &defaults
+        };
+        let (value, limit) = match self {
+            Self::Strategy => (snapshot.strategy, 4),
+            Self::Period => (snapshot.period, 3),
+        };
+        (value < limit).then_some(value as i32)
+    }
+}
+
+impl SceCommandGetHockShopSetting {
     fn apply(
         &self,
-        strategy: usize,
+        value: Option<i32>,
         local: Option<&mut SceProcContext>,
         persistent: &mut PersistentState,
     ) {
-        if strategy < 4 {
-            write_query(self.0, strategy as i32, local, persistent);
+        if let Some(value) = value {
+            write_query(self.1, value, local, persistent);
         }
     }
 }
 
-impl SceCommand for SceCommandGetHockShopStrategy {
+impl SceCommand for SceCommandGetHockShopSetting {
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
-        let strategy = state.hockshop_strategy();
+        let value = if state.hockshop {
+            self.0.read(Some(&state.hockshop_working))
+        } else {
+            self.0.read(state.global_state.persistent_state().saved_hockshop_snapshot())
+        };
         self.apply(
-            strategy,
+            value,
             state.context.try_current_proc_context_mut(),
             &mut state.global_state.persistent_state_mut(),
         );
@@ -386,30 +416,39 @@ mod tests {
     }
 
     #[test]
-    fn opcode_120_reads_strategy_into_only_the_requested_destination() {
-        use crate::openpal3::hockshop_buy::HockShopSnapshot;
-
+    fn hockshop_setting_queries_write_only_the_requested_destination() {
+        use HockShopSetting::{Period, Strategy};
         let mut local = query_context();
         let mut persistent = PersistentState::new("OpenPAL3".into());
-        let local_query = SceCommandGetHockShopStrategy(4);
-        let global_query = SceCommandGetHockShopStrategy(-32767);
-        assert_eq!(persistent.hockshop_strategy(), 0);
+        let strategy_query = SceCommandGetHockShopSetting(Strategy, 4);
+        let period_query = SceCommandGetHockShopSetting(Period, -32767);
+        assert_eq!(Strategy.read(persistent.saved_hockshop_snapshot()), Some(0));
+        assert_eq!(Period.read(persistent.saved_hockshop_snapshot()), Some(1));
         persistent.set_hockshop_snapshot(HockShopSnapshot {
             strategy: 3,
+            period: 2,
+            interest: 0,
+            redemption: 1,
             ..HockShopSnapshot::default()
         });
         persistent.set_global(-32767, 93);
 
-        local_query.apply(persistent.hockshop_strategy(), Some(&mut local), &mut persistent);
+        let strategy = Strategy.read(persistent.saved_hockshop_snapshot());
+        let period = Period.read(persistent.saved_hockshop_snapshot());
+        strategy_query.apply(strategy, Some(&mut local), &mut persistent);
         assert_eq!(local.get_local(4), Some(3));
         assert_eq!(persistent.get_global(-32767), Some(93));
-        global_query.apply(1, Some(&mut local), &mut persistent);
-        assert_eq!(persistent.get_global(-32767), Some(1));
+        period_query.apply(period, Some(&mut local), &mut persistent);
+        assert_eq!(persistent.get_global(-32767), Some(2));
         assert_eq!(local.get_local(4), Some(3));
 
-        local_query.apply(4, Some(&mut local), &mut persistent);
+        let invalid = HockShopSnapshot { strategy: 4, period: 3, ..HockShopSnapshot::default() };
+        strategy_query.apply(Strategy.read(Some(&invalid)), Some(&mut local), &mut persistent);
+        period_query.apply(Period.read(Some(&invalid)), Some(&mut local), &mut persistent);
         assert_eq!(local.get_local(4), Some(3));
-        assert_eq!(persistent.hockshop_strategy(), 3);
+        assert_eq!(persistent.get_global(-32767), Some(2));
+        let snapshot = persistent.saved_hockshop_snapshot().unwrap();
+        assert_eq!((snapshot.strategy, snapshot.period), (3, 2));
     }
 
     #[test]

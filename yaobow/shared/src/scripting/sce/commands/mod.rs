@@ -197,7 +197,8 @@ pub(crate) use switch_menu::SceCommandSwitch2Menu;
 pub(crate) use switch_rs::{SceCommandAssistantEntry, SceCommandKillFlyer, SceCommandSwitchRs};
 pub(crate) use deal::{BargainOutcome, DealCart, DealConfig, DealOfferAfter, DealOfferDialogue, DealOfferResult, DealRng};
 pub(crate) use hockshop::{
-    HockShopLevels, InvestmentEntry, SceCommandGetHockShopGrade, SceCommandGetHockShopStrategy,
+    HockShopLevels, HockShopSetting, InvestmentEntry, SceCommandGetHockShopGrade,
+    SceCommandGetHockShopSetting,
 };
 pub(crate) use sword_skill::SceCommandSwordSkill;
 pub use team::SceCommandTeam;
