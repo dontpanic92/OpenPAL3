@@ -102,7 +102,7 @@ pub(crate) use caption::SceCommandCaption;
 pub use camera_control::SceCommandCameraControl;
 pub use camera_default::SceCommandCameraDefault;
 pub use camera_set::SceCommandCameraSet;
-pub(crate) use camera_tween::SceCommandCameraTween;
+pub(crate) use camera_tween::{SceCommandCameraTween, SceCommandCameraWagAndZoom};
 pub(crate) use climb::SceCommandClimb;
 pub(crate) use object_move::SceCommandObjectMove;
 pub(crate) use world_rotation::SceCommandWorldRotation;

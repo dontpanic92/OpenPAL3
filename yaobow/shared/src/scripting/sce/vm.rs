@@ -1591,6 +1591,15 @@ impl SceProcContext {
                 id: data_read::string(self),
                 finish: cmd == 170,
             })),
+            174 if pal3a => Some(Box::new(SceCommandCameraWagAndZoom(std::array::from_fn(
+                |index| {
+                    if access_local_var & (0x20 >> index) != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                },
+            )))),
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -3812,6 +3821,97 @@ mod data_read {
 mod gameplay_tests {
     use super::*;
     use crate::openpal3::loaders::sce_loader::{SceProc, SceProcHeader};
+
+    #[test]
+    fn pal3a_opcode_174_consumes_float_and_integer_references() {
+        let mut inst = Vec::new();
+        inst.extend(174u16.to_le_bytes());
+        inst.extend(0x29u16.to_le_bytes());
+        inst.extend(2i16.to_le_bytes());
+        inst.extend(1i32.to_le_bytes());
+        inst.extend((-3i16).to_le_bytes());
+        inst.extend(688f32.to_le_bytes());
+        inst.extend((-26f32).to_le_bytes());
+        inst.extend(4i16.to_le_bytes());
+        let len = inst.len();
+        inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
+        let mut context = SceProcContext::new_from_id(
+            Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: String::new(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: String::new(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            }),
+            1,
+        );
+        use ScalarOperand::{Literal, Variable};
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            SceCommandCameraWagAndZoom([
+                Variable(2),
+                Literal(1),
+                Variable(-3),
+                Literal(688f32.to_bits() as i32),
+                Literal((-26f32).to_bits() as i32),
+                Variable(4),
+            ])
+            .debug()
+        );
+        assert_eq!(context.program_counter, len);
+        assert_eq!(
+            context.decode_next_cmd(true).unwrap().debug(),
+            "SceCommandScriptRunMode { mode: Literal(1) }"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_174_decodes_blocking_and_detached_camera_moves() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (map, proc, offset, args) in [
+            (
+                "q09",
+                1041,
+                717,
+                [0, 1, 1099169792, 1143734272, -1043212534, 1110609756],
+            ),
+            (
+                "q02",
+                2010,
+                126,
+                [1, 1, 1085276160, 1145307136, -1048041226, 1099720294],
+            ),
+            (
+                "q04",
+                3011,
+                2537,
+                [0, 0, 1100742656, 1141374976, -1040963338, -1053714022],
+            ),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/sce/Sce/{map}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, proc);
+            context.program_counter = offset;
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                command.debug(),
+                SceCommandCameraWagAndZoom(args.map(ScalarOperand::Literal)).debug()
+            );
+            assert!(!command.blocks_script());
+            assert_eq!(context.program_counter, offset + 28);
+        }
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]

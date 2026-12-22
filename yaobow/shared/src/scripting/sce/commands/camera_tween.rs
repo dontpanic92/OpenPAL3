@@ -1,3 +1,4 @@
+use super::ScalarOperand;
 use super::camera_control::camera_scene;
 use crate::{
     openpal3::scene::{CameraTweenTarget, ScnScene},
@@ -55,6 +56,7 @@ impl SceCommand for SceCommandCameraTween {
                 state.context_mut().register_pal3a_camera_task(scene, wait);
                 return true;
             }
+
             self.issued = true;
             return false;
         }
@@ -64,5 +66,51 @@ impl SceCommand for SceCommandCameraTween {
             delta_sec
         };
         !scene.inner::<ScnScene>().step_camera_tween(delta)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SceCommandCameraWagAndZoom(pub [ScalarOperand; 6]);
+
+impl SceCommand for SceCommandCameraWagAndZoom {
+    fn update(
+        &mut self,
+        scene_manager: ComRc<ISceneManager>,
+        ui: &Ui,
+        state: &mut SceState,
+        delta_sec: f32,
+    ) -> bool {
+        let args = {
+            let persistent = state.global_state().persistent_state();
+            self.0.map(|operand| match operand {
+                ScalarOperand::Literal(value) => Some(value),
+                ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
+                ScalarOperand::Variable(var) => state.context().get_local(var),
+            })
+        };
+        let [
+            Some(wait),
+            Some(easing),
+            Some(duration),
+            Some(distance),
+            Some(pitch),
+            Some(yaw),
+        ] = args
+        else {
+            log::warn!("SCE 174: unresolved camera operands: {self:?}");
+            return true;
+        };
+        let float = |value| f32::from_bits(value as u32);
+        SceCommandCameraTween::new(
+            CameraTweenTarget::WagAndZoom {
+                yaw: float(yaw).to_radians(),
+                pitch: float(pitch).to_radians(),
+                distance: float(distance),
+            },
+            float(duration),
+            easing,
+        )
+        .with_pal3a_wait(Some(wait > 0))
+        .update(scene_manager, ui, state, delta_sec)
     }
 }

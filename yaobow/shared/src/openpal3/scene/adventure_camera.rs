@@ -38,6 +38,11 @@ pub(crate) enum CameraTweenTarget {
         yaw: f32,
         pitch: f32,
     },
+    WagAndZoom {
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    },
     Reframe {
         eye: Vec3,
         yaw: f32,
@@ -183,6 +188,17 @@ impl AdventureCamera {
                     self.pose.place_eye(eye);
                 }
                 self.yaw_remaining = 0.;
+            }
+            CameraTweenTarget::WagAndZoom {
+                yaw,
+                pitch,
+                distance,
+            } => {
+                let eye = self.pose.eye();
+                self.pose.yaw = blend(tween.from.yaw, yaw);
+                self.pose.pitch = blend(tween.from.pitch, pitch);
+                self.pose.distance = blend(tween.from.distance, distance);
+                self.pose.place_eye(eye);
             }
             CameraTweenTarget::Reframe {
                 eye,
@@ -497,6 +513,39 @@ mod tests {
         let eye = camera.pose().eye();
         assert!(!camera.step_tween(0.25, || 0));
         assert!(Vec3::sub(&camera.pose().eye(), &eye).norm() < 0.001);
+    }
+
+    #[test]
+    fn pal3a_opcode_174_blends_angles_and_radius_without_moving_the_eye() {
+        for (easing, progress) in [(0, 0.25), (1, 0.14644661)] {
+            let mut camera = AdventureCamera::new(Vec3::new(100., -20., 200.), false);
+            camera.yaw_remaining = 0.08;
+            let initial = camera.pose();
+            camera.start_tween(
+                CameraTweenTarget::WagAndZoom {
+                    yaw: 0.8,
+                    pitch: -0.5,
+                    distance: 780.,
+                },
+                8.,
+                easing,
+            );
+            assert!(camera.step_tween(2., || 0));
+            let pose = camera.pose();
+            assert!((pose.yaw - (initial.yaw + (0.8 - initial.yaw) * progress)).abs() < 1e-5);
+            assert!((pose.pitch - (initial.pitch + (-0.5 - initial.pitch) * progress)).abs() < 1e-5);
+            assert!(
+                (pose.distance - (initial.distance + (780. - initial.distance) * progress)).abs()
+                    < 0.001
+            );
+            assert!(Vec3::sub(&pose.eye(), &initial.eye()).norm() < 0.001);
+            assert!(camera.step_tween(8., || 0));
+            let end = camera.pose();
+            assert_eq!((end.yaw, end.pitch, end.distance), (0.8, -0.5, 780.));
+            assert!(Vec3::sub(&end.eye(), &initial.eye()).norm() < 0.001);
+            assert_eq!(camera.yaw_remaining, 0.08);
+            assert!(!camera.step_tween(0., || 0));
+        }
     }
 
     #[test]
