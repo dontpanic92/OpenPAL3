@@ -6153,10 +6153,12 @@ cycle, not by the return.
 
 The composed offline replay starts each controller through the loader's
 virtual active-setter call (`0x005998d6`) with the authored auto-touch
-flag. Both dumps construct the controller's task group before the replay
-publishes its adapted registry. This runs the actual activation call,
-not the full loader or the native insertion at `0x005a6b12`. It then runs
-the arena tick (`0x005198f0`) and registry traversal (`0x005a6480`) with all siblings
+flag. Both dumps construct the controller's task group before its
+registry insertion. The moving-leader variant uses the native insertion
+and name lookup (`0x005a6eb0`, `0x005a67c0`) in authored file order.
+It supplies decoded objects rather than running the full scene loader,
+and does not run unrelated GOB callbacks. The replay then runs the arena
+tick (`0x005198f0`) and registry traversal (`0x005a6480`) with all siblings
 present through every main target's second task-6 barrier. In both retail
 dumps, the return copies the original waits without resampling. Cleanup
 draws two fresh waits through the shared CRT sampler (`0x00667630`) on
