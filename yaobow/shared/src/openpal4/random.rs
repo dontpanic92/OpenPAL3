@@ -56,6 +56,8 @@ pub(crate) fn multimedia_ticks() -> u32 {
 pub(crate) struct Pal4CrtRandom {
     state: RefCell<u32>,
     fixed_seed: Cell<Option<u32>>,
+    #[cfg(test)]
+    fixed_ticks: Cell<Option<u32>>,
 }
 
 impl Pal4CrtRandom {
@@ -63,6 +65,8 @@ impl Pal4CrtRandom {
         Self {
             state: RefCell::new(1),
             fixed_seed: Cell::new(None),
+            #[cfg(test)]
+            fixed_ticks: Cell::new(None),
         }
     }
 
@@ -102,7 +106,10 @@ impl Pal4CrtRandom {
     }
 
     pub(crate) fn tick_seeded_range(&self, min: f32, max: f32) -> f32 {
-        let ticks = self.fixed_seed.get().unwrap_or_else(multimedia_ticks);
+        let fixed_ticks = self.fixed_seed.get();
+        #[cfg(test)]
+        let fixed_ticks = self.fixed_ticks.get().or(fixed_ticks);
+        let ticks = fixed_ticks.unwrap_or_else(multimedia_ticks);
         let mut state = self.state();
         if ticks != 0 {
             // Native passes ticks through f32, truncates to i64, then seeds from the low word.
@@ -110,6 +117,11 @@ impl Pal4CrtRandom {
         }
         let sample = next_effect_rand(&mut state) as f64 * (1.0 / 32767.0);
         (sample * (max as f64 - min as f64) + min as f64) as f32
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_ticks_override(&self, ticks: u32) {
+        self.fixed_ticks.set(Some(ticks));
     }
 
     pub(crate) fn player_position_candidate(&self, base: Vec3, min: f32, max: f32) -> Vec3 {

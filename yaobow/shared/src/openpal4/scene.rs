@@ -587,6 +587,25 @@ impl Pal4Scene {
         self.sync_obstacle_task_effect_at(loader, owner, obstacle, None);
     }
 
+    pub(super) fn sync_lava_move_effects(
+        &self,
+        loader: &Rc<AssetLoader>,
+        owner: &ComRc<IEntity>,
+        obstacle: &mut ObjectObstacle,
+    ) {
+        if obstacle.has_lava_move_effects() {
+            let mut effects = self.field_effects.borrow_mut();
+            let group = effects
+                .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
+            obstacle.sync_lava_move_effects(
+                owner,
+                &mut group.player.borrow_mut(),
+                &self.scene,
+                loader,
+            );
+        }
+    }
+
     fn sync_obstacle_task_effect_at(
         &self,
         loader: &Rc<AssetLoader>,
@@ -5053,6 +5072,202 @@ mod tests {
                 );
             }
             random.set_seed_override(Some(12345));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original M14 blocks and H_187; set PAL4_ASSET_ROOT"]
+    fn stock_m14_joined_lava_and_looping_ambient_replay() {
+        use std::collections::BTreeSet;
+
+        use super::super::{
+            object_blend::tests::Factory, random::next_effect_rand, scripting::create_script_vm,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        let factory = Rc::new(Factory::default());
+        // Moving starts, retirements, reuses, EFT draws and outgoing CRT state.
+        // The six persistent /3 walls are additional to the 44 moving starts.
+        for (block, controller, scans, expected) in [
+            ("1", "autoLava", 1918_usize, (81, 34, 28, 1_493_291, 0xdf7baf1b)),
+            ("3", "antoLava", 1898_usize, (44, 16, 16, 1_095_780, 0x8edc8719)),
+        ] {
+            let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+            let loader = AssetLoader::new(
+                factory.clone(),
+                audio.clone(),
+                input.clone(),
+                packfs::init_virtual_fs(&root, None),
+            );
+            let random = loader.crt_random();
+            random.set_seed_override(Some(12345));
+            random.set_ticks_override(31);
+            let mut scene = Pal4Scene::load_staged(
+                &loader, input.clone(), "M14", block, block, None, [false; 3],
+            )
+            .unwrap();
+            let gob = loader.load_gob("M14", block).unwrap();
+            let emitters: BTreeMap<_, _> = gob
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(i, entry)| {
+                    gob.header.object_types[*i] == GobObjectType::SOUND
+                        && entry.active != 0
+                        && entry
+                            .sound_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("WB013"))
+                        && entry.trigger_distance > 0.
+                })
+                .map(|(index, entry)| {
+                    (
+                        (gob_name_key(&entry.name).to_vec(), index),
+                        Vec3::from(entry.position),
+                    )
+                })
+                .collect();
+            assert_eq!(emitters.len(), if block == "1" { 13 } else { 8 });
+            scene.world_gobs.retain(|(name, index), gob| match gob {
+                WorldGob::Object(_) => name.starts_with(b"lava") || name == controller.as_bytes(),
+                WorldGob::Sound(..) => emitters.contains_key(&(name.clone(), *index)),
+            });
+            for gob in scene.world_gobs.values() {
+                if let WorldGob::Object(entity) = gob
+                    && entity.name().starts_with("lava")
+                {
+                    object_component(entity)
+                        .unwrap()
+                        .inner::<Pal4ObjectComponent>()
+                        .obstacle
+                        .as_ref()
+                        .unwrap()
+                        .borrow_mut()
+                        .admit_lava_replay();
+                }
+            }
+            if block == "3" {
+                for name in ["wallA", "wallB", "wallC", "wallD", "wallE", "wallF"] {
+                    let owner = scene.get_object(name).unwrap();
+                    object_component(&owner)
+                        .unwrap()
+                        .inner::<Pal4ObjectComponent>()
+                        .effect
+                        .borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .set_scene_active(&scene.scene, &owner, true, &scene.effect_playback_seq);
+                }
+            }
+            let leader = scene.get_player(0);
+            let far = Vec3::new(100000., 100000., 100000.);
+            leader.set_position(far.x, far.y, far.z);
+            let session = Rc::new(RefCell::new(Pal4Session::new()));
+            scene
+                .game_context
+                .as_ref()
+                .unwrap()
+                .inner::<Pal4GameContext>()
+                .set_session(Rc::downgrade(&session));
+            let manager = ComRc::<ISceneManager>::from_object(DefaultSceneManager::new());
+            manager.push_scene(scene.scene.clone());
+            let scene = Rc::new(RefCell::new(scene));
+            let mut vm = create_script_vm(Pal4VmContext::new(
+                factory.clone(),
+                loader.clone(),
+                manager,
+                ui.clone(),
+                input.clone(),
+                audio.clone(),
+                session.clone(),
+                scene.clone(),
+                Rc::default(),
+                Rc::default(),
+            ));
+            vm.vm_context_mut().lock_player(false);
+            assert!(vm.vm_context_mut().touch_object_motion(controller));
+            let preload_seed = if block == "1" {
+                31_u32.wrapping_mul(214013).wrapping_add(2531011)
+            } else {
+                12345
+            };
+            assert_eq!(*random.state(), preload_seed, "M14/{block} preload");
+
+            let targets: Vec<_> = emitters.into_values().collect();
+            let mut output = [0.; 882];
+            let mut roots = BTreeSet::new();
+            let (mut starts, mut retired, mut reuses, mut draws) = (0, 0, 0, 0);
+            for scan in 1..=scans {
+                let phase = scan.saturating_sub(2) / 20;
+                let target = if scan == 1 || phase % 2 == 1 {
+                    far
+                } else {
+                    targets[(phase / 2) % targets.len()]
+                };
+                random.set_ticks_override(32 + (scan as u32 - 1) * 10);
+                session
+                    .borrow_mut()
+                    .state_mut()
+                    .set_camera_target(Some(target));
+                let cached = loader.released_effect_roots.borrow().available("H_187");
+                vm.tick_world_gobs(0.01, 0.01, 0.01, false);
+                reuses += cached - loader.released_effect_roots.borrow().available("H_187");
+                let scene = scene.borrow();
+                if let Some(group) = scene.field_effects.borrow().as_ref() {
+                    for (id, tag) in group.player.borrow().test_root_registrations() {
+                        if tag.is_some_and(|tag| tag.starts_with("obstacle-move:"))
+                            && roots.insert(id)
+                        {
+                            starts += 1;
+                        }
+                    }
+                }
+                let before_effects = *random.state();
+                scene.advance_field_effects(0.01, &session.borrow());
+                let after_effects = *random.state();
+                if block == "3" {
+                    let boundary = match scan {
+                        1 => Some((0x00003039, 0x6df49228)),
+                        42 => Some((0x05ca0195, 0xbfeda7c1)),
+                        100 => Some((0x62376b57, 0x00721a14)),
+                        _ => None,
+                    };
+                    if let Some(expected) = boundary {
+                        assert_eq!((before_effects, after_effects), expected, "M14/3 scan {scan}");
+                    }
+                }
+                let mut crt = before_effects;
+                let mut frame_draws = 0;
+                while crt != after_effects {
+                    assert!(frame_draws < 100_000, "unexpected CRT reseed in EFT scan {scan}");
+                    next_effect_rand(&mut crt);
+                    frame_draws += 1;
+                }
+                draws += frame_draws;
+                if let Some(group) = scene.field_effects.borrow().as_ref() {
+                    let effects = group.player.borrow();
+                    roots.retain(|id| {
+                        let alive = effects.test_root_registrations().any(|(root, _)| root == *id);
+                        retired += usize::from(!alive);
+                        alive
+                    });
+                }
+                audio.mixer().update();
+                audio.mixer().render_stereo_f32(&mut output);
+            }
+            assert_eq!(
+                (starts, retired, reuses, draws, *random.state()),
+                expected,
+                "M14/{block}",
+            );
         }
     }
 

@@ -720,6 +720,12 @@ impl ObjectObstacle {
         self.task_program_supported && self.compound_scan.is_none()
     }
 
+    #[cfg(all(test, target_os = "windows"))]
+    pub(super) fn admit_lava_replay(&mut self) {
+        assert!(self.lava_scan.is_some());
+        self.task_program_supported = true;
+    }
+
     pub(crate) fn start(&mut self, entity: &ComRc<IEntity>, random: &Pal4CrtRandom) -> bool {
         if !self.task_program_supported {
             return false;

@@ -341,7 +341,7 @@ pub(super) mod tests {
     use std::cell::{RefCell, RefMut};
 
     #[derive(Default)]
-    struct Factory(RefCell<Vec<Rc<Draw>>>);
+    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<Draw>>>);
 
     struct Draw {
         color: Cell<Option<[u8; 4]>>,
@@ -409,19 +409,18 @@ pub(super) mod tests {
         }
         fn create_imgui_texture(
             &self,
-            _: &[u8],
-            _: u32,
-            _: u32,
-            _: u32,
-            _: Option<imgui::TextureId>,
+            data: &[u8],
+            stride: u32,
+            width: u32,
+            height: u32,
+            existing: Option<imgui::TextureId>,
         ) -> (Box<dyn Texture>, imgui::TextureId) {
-            unreachable!()
+            crate::openpal4::platforms::tests::UnrenderedFactory(false)
+                .create_imgui_texture(data, stride, width, height, existing)
         }
-        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
-            unreachable!()
-        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {}
         fn create_video_player(&self) -> Box<VideoPlayer> {
-            unreachable!()
+            Box::new(VideoPlayer::new())
         }
         fn create_render_target(&self, _: u32, _: u32) -> Box<dyn RenderTarget> {
             unreachable!()
