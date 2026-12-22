@@ -20,6 +20,7 @@ mod menu_effects;
 pub(crate) mod menu_preview;
 pub mod menu_state;
 pub mod minigames;
+mod skiing;
 pub mod movie_gallery;
 pub mod save_slots;
 pub mod scene;

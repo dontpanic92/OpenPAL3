@@ -447,7 +447,7 @@ impl Encampment {
         let scene = CoreScene::create();
         let lighting = assets.load_battle_lighting(&std::path::Path::new("/basedata/basedata").join(ENCAMPMODEL));
         scene.set_lighting(lighting);
-        let root = assets.load_encampment_model(ENCAMPMODEL)?;
+        let root = assets.load_minigame_model(ENCAMPMODEL)?;
         scene.add_entity(root);
         for (index, name) in ["101", "104", "105", "107", "102"].iter().enumerate() {
             let entity = assets.load_role(name, "stand", format!("Encampment role {index}"), true)
@@ -458,7 +458,7 @@ impl Encampment {
             scene.add_entity(entity);
         }
         if let Some(flag) = usize::try_from(operand).ok().and_then(|i| FLAGS.get(i)) {
-            scene.add_entity(assets.load_encampment_model(flag)?);
+            scene.add_entity(assets.load_minigame_model(flag)?);
         }
         let adventure_active = adventure.is_active();
         adventure.set_active(false);

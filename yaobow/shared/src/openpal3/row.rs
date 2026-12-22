@@ -224,7 +224,7 @@ impl RowArena {
             .scene()
             .ok_or_else(|| anyhow::anyhow!("No adventure scene to return to"))?;
         let (scene, grid) = load_stage(assets, stage)?;
-        let model = assets.load_encampment_model("SubGame/Row/Q17/Q17/Q17.POL")?;
+        let model = assets.load_minigame_model("SubGame/Row/Q17/Q17/Q17.POL")?;
         let mut motion = RowMotion::default();
         if let Some(point) = grid_point(&grid, &motion.position) {
             motion.ground(point.height, 0.);

@@ -12,8 +12,8 @@ use crate::{
         },
         directors::SceneManagerExtensions,
         ghost_hunt::{
-            CLAMP_TOOL, CURSE_TOOL, FIRE_TOOL, GhostHuntArena, GhostHuntResult, PAPER_TOOL,
-            SHADOW_TOOL, SHOP_TOOLS,
+            CLAMP_TOOL, CURSE_TOOL, FIRE_TOOL, GhostHuntArena, GhostHuntResult, GhostHuntWinPage,
+            PAPER_TOOL, SHADOW_TOOL, SHOP_TOOLS,
         },
         loaders::stats::StatsData,
         minigames::{
@@ -25,6 +25,7 @@ use crate::{
             LadderTestResult, NpcApproach, NpcInteraction, RoleController, RoleState, ScnScene,
             WorldInteraction,
         },
+        skiing::SkiingCourse,
         states::{global_state::GlobalState, persistent_state::PersistentState},
         ui::{Pal3StatusRenderer, minimap::MinimapStyle},
     },
@@ -859,6 +860,7 @@ impl IDirectorImpl for AdventureDirector {
         props.leave_ghost_hunt();
         props.leave_encampment();
         props.leave_row();
+        props.leave_skiing();
         props.sce_vm.global_state_mut().stop_combat_travel_sounds();
     }
 }
@@ -885,7 +887,7 @@ struct AdventureDirectorProps {
     hide_and_seek_return_to_cover: bool,
     appraisal: Option<AppraisalSession>,
     appraisal_return_to_cover: bool,
-    skiing: Option<SkiingSession>,
+    skiing: Option<(SkiingSession, Option<SkiingCourse>)>,
     skiing_return_to_cover: bool,
     ghost_hunt: Option<GhostHuntArena>,
     encampment: Option<crate::openpal3::encampment::Encampment>,
@@ -916,6 +918,13 @@ impl AdventureDirectorProps {
     fn leave_row(&mut self) {
         if let Some(arena) = self.row.take() { arena.leave(&self.scene_manager); }
         self.sce_vm.state_mut().set_row_active(false, 0);
+    }
+
+    fn leave_skiing(&mut self) {
+        if let Some((_, Some(course))) = self.skiing.take() {
+            course.leave(&self.scene_manager);
+        }
+        self.sce_vm.state_mut().set_skiing_active(false);
     }
 
     fn update_row(&mut self, dt: f32) -> bool {
@@ -1082,6 +1091,7 @@ impl AdventureDirectorProps {
         let mut start = false;
         let mut retry = false;
         let mut next = false;
+        let mut acknowledge = false;
         let mut undo = false;
         let mut shop = false;
         let mut use_tool = None;
@@ -1117,13 +1127,23 @@ impl AdventureDirectorProps {
                         undo = ui.button("撤销上一个机关");
                     }
                     (Some(GhostHuntResult::Won), _) => {
-                        ui.text("捉鬼成功");
-                        if let Some(reward) = arena.reward() {
-                            ui.text(format!("获得金钱 {reward}"));
+                        let confirm = ui.is_key_pressed_no_repeat(imgui::Key::Enter)
+                            || ui.is_key_pressed_no_repeat(imgui::Key::Space);
+                        match arena.win_page() {
+                            Some(GhostHuntWinPage::Victory) => ui.text("捉鬼成功"),
+                            Some(GhostHuntWinPage::Earnings) => {
+                                ui.text(format!("获得金钱 {}", arena.reward().expect("earnings page requires a reward")));
+                                if arena.next_round_available() {
+                                    next = ui.button("下一关") || confirm;
+                                    ui.same_line();
+                                    return ui.button("返回") || escape;
+                                }
+                            }
+                            Some(GhostHuntWinPage::Complete) => ui.text("五关全部完成"),
+                            Some(GhostHuntWinPage::Dismissed) | None => return true,
                         }
-                        if arena.next_round_available() {
-                            next = ui.button("下一关");
-                        }
+                        acknowledge = ui.button("确定") || confirm || escape;
+                        return false;
                     }
                     (Some(result), _) => {
                         ui.text(if *result == GhostHuntResult::Timeout {
@@ -1169,7 +1189,7 @@ impl AdventureDirectorProps {
                 ui.button("返回")
             })
             .unwrap_or(false)
-            || escape;
+            || (escape && result != Some(GhostHuntResult::Won));
         let pointer_blocked = ui.io().want_capture_mouse;
         let status = self.sce_vm.state().status_renderer();
         let status = status.inner::<Pal3StatusRenderer>();
@@ -1195,13 +1215,15 @@ impl AdventureDirectorProps {
                 .update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
         }
         if exit {
-            let data = self.sce_vm.state().asset_mgr().stats_data();
-            {
-                let mut persistent = self.sce_vm.global_state_mut().persistent_state_mut();
-                arena.acknowledge_result(&mut persistent, &data);
-                arena.refund_setup(&mut persistent);
-            }
+            arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
             self.leave_ghost_hunt();
+            return;
+        }
+        if acknowledge {
+            let data = self.sce_vm.state().asset_mgr().stats_data();
+            if arena.acknowledge_result(&mut self.sce_vm.global_state_mut().persistent_state_mut(), &data) {
+                self.leave_ghost_hunt();
+            }
             return;
         }
         if shop && !arena.switch_running() {
@@ -1240,7 +1262,7 @@ impl AdventureDirectorProps {
             if clamp_triggered {
                 let _ = state.play_sound_with_count("wd047", 1);
             }
-            let ended = arena.update_traps(delta_sec, &mut state.persistent_state_mut());
+            let ended = arena.update_traps(delta_sec);
             for cue in arena.take_trap_cues() {
                 let _ = state.play_sound_with_count(cue, 1);
             }
@@ -1666,13 +1688,25 @@ impl AdventureDirectorProps {
 
         self.sce_vm.state_mut().set_skiing_active(true);
         self.skiing_return_to_cover = false;
-        self.skiing = Some(SkiingSession::new(is_cover, after_proc_id, names, owned));
+        let session = SkiingSession::new(is_cover, after_proc_id, names, owned);
+        let course = match SkiingCourse::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager, &session) {
+            Ok(course) => Some(course),
+            Err(error) => {
+                log::warn!("Cannot load PAL3 Skiing course; using the text view: {error:#}");
+                None
+            }
+        };
+        self.skiing = Some((session, course));
     }
 
     fn update_skiing(&mut self, delta_sec: f32) -> bool {
-        let Some(mut session) = self.skiing.take() else {
+        let Some((mut session, course)) = self.skiing.take() else {
             return false;
         };
+        if course.as_ref().is_some_and(|course| !course.owns_current_scene(&self.scene_manager)) {
+            self.sce_vm.state_mut().set_skiing_active(false);
+            return false;
+        }
 
         if session.phase() == SkiingPhase::Running {
             let input = self.input_engine.borrow();
@@ -1714,21 +1748,34 @@ impl AdventureDirectorProps {
         }
 
         let ui = self.ui.ui();
+        if let Some(course) = &course {
+            course.update(&session);
+        }
+        let show_course = course.is_some() && session.phase() == SkiingPhase::Running;
         let mut close_now = false;
         let [disp_w, disp_h] = ui.io().display_size;
         let win_w = 560.0_f32.min((disp_w - 40.0).max(320.0));
         let win_h = 360.0_f32.min((disp_h - 40.0).max(260.0));
 
+        let (position, size) = if show_course {
+            ([12., 12.], [win_w, 112.])
+        } else {
+            ([(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5], [win_w, win_h])
+        };
         ui.window("冰风谷滑雪")
-            .position(
-                [(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5],
-                imgui::Condition::Always,
-            )
-            .size([win_w, win_h], imgui::Condition::Always)
+            .position(position, imgui::Condition::Always)
+            .size(size, imgui::Condition::Always)
             .collapsible(false)
             .resizable(false)
             .build(|| match session.phase() {
                 SkiingPhase::Running => {
+                    if show_course {
+                        ui.text(format!("剩余时间: {:02} 秒 | 宝物: {}/{}",
+                            session.remaining_whole_sec(), session.collected_count(), session.treasures().len()));
+                        ui.text("A/D 转向 · W/S 加速减速 · Space 跳跃");
+                        close_now = ui.button("放弃滑行");
+                        return;
+                    }
                     ui.text(format!(
                         "剩余时间: {:02} 秒 | 进度: {:3.0}% | 速度: {:.0} | 雪球距离: {:.0}",
                         session.remaining_whole_sec(),
@@ -1811,6 +1858,9 @@ impl AdventureDirectorProps {
             });
 
         if close_now {
+            if let Some(course) = course {
+                course.leave(&self.scene_manager);
+            }
             let rewards = session.earned_story_reward_items();
             if !rewards.is_empty() {
                 let data = self.sce_vm.state().asset_mgr().stats_data();
@@ -1836,7 +1886,7 @@ impl AdventureDirectorProps {
             return true;
         }
 
-        self.skiing = Some(session);
+        self.skiing = Some((session, course));
         true
     }
 

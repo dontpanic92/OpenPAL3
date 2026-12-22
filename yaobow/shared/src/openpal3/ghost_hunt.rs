@@ -368,6 +368,15 @@ pub(crate) enum GhostHuntResult {
     Defeated,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GhostHuntWinPage {
+    #[default]
+    Victory,
+    Earnings,
+    Complete,
+    Dismissed,
+}
+
 struct GhostHuntRound {
     tools: GhostHuntToolSession,
     ghosts: Vec<Ghost>,
@@ -388,6 +397,7 @@ struct GhostHuntRound {
     combo: u32,
     combo_links: u32,
     reward: Option<i32>,
+    win_page: GhostHuntWinPage,
     hit_recovery: f32,
     contact_radius: f32,
 }
@@ -635,14 +645,43 @@ impl GhostHuntArena {
         self.round.as_ref().and_then(GhostHuntRound::result)
     }
 
-    pub(crate) fn acknowledge_result(&self, state: &mut PersistentState, data: &StatsData) {
-        if self.level + 1 == ROUNDS.len() && self.result() == Some(GhostHuntResult::Won) {
-            state.record_ghost_hunt_title(data);
+    pub(crate) fn win_page(&self) -> Option<GhostHuntWinPage> {
+        self.round.as_ref().filter(|round| round.result() == Some(GhostHuntResult::Won))
+            .map(|round| round.win_page)
+    }
+
+    /// Returns true only when the final completion card has been dismissed.
+    pub(crate) fn acknowledge_result(&mut self, state: &mut PersistentState, data: &StatsData) -> bool {
+        let Some(round) = self.round.as_mut().filter(|round| round.result() == Some(GhostHuntResult::Won)) else {
+            return false;
+        };
+        match round.win_page {
+            GhostHuntWinPage::Victory => {
+                // Native 0x51cc68 opens the earnings card and 0x51cbd0 credits the wallet.
+                let reward = (36_000 - self.preparation_cost - self.shop_cost
+                    + 40 * round.seconds_left as i32
+                    + 700 * round.combo_links as i32
+                    + 5_000 * ROUNDS[self.level].0 as i32)
+                    .max(0);
+                state.add_money(reward);
+                round.reward = Some(reward);
+                round.win_page = GhostHuntWinPage::Earnings;
+            }
+            GhostHuntWinPage::Earnings if self.level + 1 == ROUNDS.len() => {
+                round.win_page = GhostHuntWinPage::Complete;
+            }
+            GhostHuntWinPage::Complete => {
+                state.record_ghost_hunt_title(data);
+                round.win_page = GhostHuntWinPage::Dismissed;
+                return true;
+            }
+            GhostHuntWinPage::Earnings | GhostHuntWinPage::Dismissed => (),
         }
+        false
     }
 
     pub(crate) fn next_round_available(&self) -> bool {
-        self.result() == Some(GhostHuntResult::Won) && self.level + 1 < ROUNDS.len()
+        self.win_page() == Some(GhostHuntWinPage::Earnings) && self.level + 1 < ROUNDS.len()
     }
 
     pub(crate) fn next_round(&mut self) {
@@ -796,6 +835,7 @@ impl GhostHuntArena {
             combo: 1,
             combo_links: 0,
             reward: None,
+            win_page: GhostHuntWinPage::Victory,
             hit_recovery: 0.,
             contact_radius,
         });
@@ -1122,14 +1162,14 @@ impl GhostHuntArena {
     }
 
     /// Returns true only on the frame a setup trap defeats the boss.
-    pub(crate) fn update_traps(&mut self, delta: f32, state: &mut PersistentState) -> bool {
+    pub(crate) fn update_traps(&mut self, delta: f32) -> bool {
         if !self.round.as_ref().is_some_and(GhostHuntRound::active) {
             return false;
         }
         self.update_switches(delta);
         let round = self.round.as_mut().unwrap();
         if round.switch_strike.is_some() || round.result().is_some() {
-            return self.finish_trap_update(state);
+            return self.finish_trap_update();
         }
         let scn = self.component.inner::<ScnScene>();
         let origin = scn.nav_min_coord(0);
@@ -1324,21 +1364,11 @@ impl GhostHuntArena {
                 break;
             }
         }
-        self.finish_trap_update(state)
+        self.finish_trap_update()
     }
 
-    fn finish_trap_update(&mut self, state: &mut PersistentState) -> bool {
+    fn finish_trap_update(&mut self) -> bool {
         let round = self.round.as_mut().unwrap();
-        if round.result() == Some(GhostHuntResult::Won) {
-            // PAL3A 0x51cb2a credits the party bag when the result panel opens.
-            let reward = (36_000 - self.preparation_cost - self.shop_cost
-                + 40 * round.seconds_left as i32
-                + 700 * round.combo_links as i32
-                + 5_000 * ROUNDS[self.level].0 as i32)
-                .max(0);
-            state.add_money(reward);
-            round.reward = Some(reward);
-        }
         if round.result().is_some() {
             round.stop();
             return true;
@@ -2038,27 +2068,40 @@ mod tests {
         arena.level = ROUNDS.len() - 2;
         arena.start(assets.clone()).unwrap();
         arena.round.as_mut().unwrap().boss_health = 0;
-        arena.acknowledge_result(&mut state, &data);
+        assert!(!arena.next_round_available());
+        assert!(!arena.acknowledge_result(&mut state, &data));
         arena.next_round();
-        arena.acknowledge_result(&mut state, &data);
+        assert!(!arena.acknowledge_result(&mut state, &data));
         arena.start(assets.clone()).unwrap();
-        arena.acknowledge_result(&mut state, &data);
+        assert!(!arena.acknowledge_result(&mut state, &data));
         arena.round.as_mut().unwrap().seconds_left = 0;
-        arena.acknowledge_result(&mut state, &data);
+        assert!(!arena.acknowledge_result(&mut state, &data));
         assert_eq!(state.inventory().quantity(6617), 0);
 
         arena.retry();
         arena.start(assets.clone()).unwrap();
         arena.round.as_mut().unwrap().boss_health = 0;
-        assert!(arena.finish_trap_update(&mut state));
-        assert!(arena.reward().is_some());
+        let money = state.money();
+        assert!(arena.finish_trap_update());
+        assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Victory));
+        assert_eq!(state.money(), money);
+        assert_eq!(arena.reward(), None);
+        assert!(!arena.acknowledge_result(&mut state, &data));
+        assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Earnings));
+        let reward = arena.reward().unwrap();
+        assert_eq!(state.money(), money + reward);
         assert_eq!(state.inventory().quantity(6617), 0);
-        arena.acknowledge_result(&mut state, &data);
+        assert!(!arena.acknowledge_result(&mut state, &data));
+        assert_eq!(arena.win_page(), Some(GhostHuntWinPage::Complete));
+        assert_eq!(state.money(), money + reward);
+        assert_eq!(state.inventory().quantity(6617), 0);
+        assert!(arena.acknowledge_result(&mut state, &data));
         assert_eq!(state.inventory().quantity(6617), 1);
 
         let mut restored: PersistentState =
             serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-        arena.acknowledge_result(&mut restored, &data);
+        assert!(!arena.acknowledge_result(&mut restored, &data));
+        assert_eq!(restored.money(), money + reward);
         assert_eq!(restored.inventory().quantity(6617), 1);
 
         let mut pal3 = PersistentState::new(GameType::PAL3.app_name().into());
@@ -2200,13 +2243,13 @@ mod tests {
             .borrow_mut()
             .set_position(&arena.traps[0].base);
         let hp = arena.boss_health().unwrap();
-        assert!(!arena.update_traps(0.01, &mut state));
+        assert!(!arena.update_traps(0.01));
         assert_eq!(arena.boss_health(), Some(hp - 10));
         assert!(matches!(arena.traps[1].phase, TrapPhase::Ignited(_)));
         boss.transform()
             .borrow_mut()
             .set_position(&arena.traps[1].base);
-        assert!(!arena.update_traps(0.5, &mut state));
+        assert!(!arena.update_traps(0.5));
         assert_eq!(arena.boss_health(), Some(hp - 10 - 48));
 
         for index in 2..9 {
@@ -2217,14 +2260,14 @@ mod tests {
             let hp = arena.boss_health().unwrap();
             boss.transform().borrow_mut().set_position(&base);
             arena.round.as_mut().unwrap().elapsed += 3.;
-            assert!(!arena.update_traps(0.01, &mut state));
+            assert!(!arena.update_traps(0.01));
             if kind != FLOOR_TRAP {
                 assert_eq!(
                     arena.boss_health(),
                     Some(hp),
                     "trap {kind} hit before motion"
                 );
-                assert!(!arena.update_traps(0.6, &mut state));
+                assert!(!arena.update_traps(0.6));
             }
             assert_eq!(arena.boss_health(), Some(hp + value), "trap {kind}");
             if matches!(kind, 0 | 2) {
@@ -2238,7 +2281,7 @@ mod tests {
             let switch_position = switch.position;
             let target = position(switch.target);
             role.transform().borrow_mut().set_position(&switch_position);
-            assert!(!arena.update_traps(0.01, &mut state));
+            assert!(!arena.update_traps(0.01));
             let cut_view = arena.scene.camera().transform().position();
             let strike = arena
                 .round
@@ -2251,17 +2294,17 @@ mod tests {
             let point = strike.points[0];
             let ghost = arena.round.as_ref().unwrap().ghosts[1].entity.clone();
             ghost.transform().borrow_mut().set_position(&point);
-            assert!(!arena.update_traps(1.01, &mut state));
+            assert!(!arena.update_traps(1.01));
             assert!(matches!(
                 arena.round.as_ref().unwrap().ghosts[1].recovery,
                 GhostRecovery::FadeOut(_)
             ));
-            assert!(!arena.update_traps(1.01, &mut state));
+            assert!(!arena.update_traps(1.01));
             assert!(!arena.switch_running());
             let follow_view = arena.scene.camera().transform().position();
             let expected = Vec3::sub(&target, &switch_position);
             assert!(Vec3::sub(&Vec3::sub(&cut_view, &follow_view), &expected).norm() < 0.01);
-            assert!(!arena.update_traps(0.01, &mut state));
+            assert!(!arena.update_traps(0.01));
             assert!(!arena.switch_running());
         }
         let price = arena.shop_cost;
@@ -2273,7 +2316,7 @@ mod tests {
         let switch = &arena.data.switches[0];
         role.transform().borrow_mut().set_position(&switch.position);
         arena.round.as_mut().unwrap().switch_cooldowns[0] = 10.;
-        assert!(!arena.update_traps(0.01, &mut state));
+        assert!(!arena.update_traps(0.01));
         let point = arena
             .round
             .as_ref()
@@ -2283,8 +2326,10 @@ mod tests {
             .unwrap()
             .points[0];
         boss.transform().borrow_mut().set_position(&point);
-        assert!(arena.update_traps(1.01, &mut state));
+        assert!(arena.update_traps(1.01));
         let reward = 36_000 - prep_cost - price + time * 40 + 700 + 6 * 5_000;
+        assert_eq!(state.money(), budget - prep_cost - price);
+        assert!(!arena.acknowledge_result(&mut state, &assets.stats_data()));
         assert_eq!(arena.reward(), Some(reward));
         assert_eq!(state.money(), budget - prep_cost - price + reward);
         arena.leave(&scenes);
@@ -2693,11 +2738,12 @@ mod tests {
                 .set_position(&position);
             round.ghosts[0].recover(5., &round.eligible_spawns);
             round.elapsed += 5.;
-            assert_eq!(arena.update_traps(0.01, &mut persistent), index == 23);
+            assert_eq!(arena.update_traps(0.01), index == 23);
             assert_eq!(arena.boss_health(), Some(360 - 15 * (index as i32 + 1)));
-            assert!(!arena.update_traps(0.01, &mut persistent));
+            assert!(!arena.update_traps(0.01));
         }
         assert!(arena.result() == Some(GhostHuntResult::Won));
+        assert!(!arena.acknowledge_result(&mut persistent, &assets.stats_data()));
         assert_eq!(arena.reward(), Some(58_800));
         assert_eq!(persistent.money(), 58_800);
         arena.next_round();
@@ -2917,9 +2963,10 @@ mod tests {
                 .borrow_mut()
                 .set_position(&arena.traps[0].base);
             round.boss_health = 15;
-            assert!(arena.update_traps(0.01, &mut persistent));
-            assert!(!arena.update_traps(0.01, &mut persistent));
+            assert!(arena.update_traps(0.01));
+            assert!(!arena.update_traps(0.01));
             let reward = 36_000 - 800 + seconds as i32 * 40 + ordinary as i32 * 5_000;
+            assert!(!arena.acknowledge_result(&mut persistent, &assets.stats_data()));
             assert_eq!(arena.reward(), Some(reward));
             assert_eq!(persistent.money(), before - 800 + reward);
             assert_eq!(arena.next_round_available(), index + 1 < ROUNDS.len());

@@ -627,7 +627,7 @@ impl AssetManager {
         None
     }
 
-    pub(crate) fn load_encampment_model(&self, path: &str) -> anyhow::Result<ComRc<IEntity>> {
+    pub(crate) fn load_minigame_model(&self, path: &str) -> anyhow::Result<ComRc<IEntity>> {
         let path = self.basedata_path.join(path);
         let file = self.vfs.open(&path)?;
         create_pol_entity_from_open_file(
