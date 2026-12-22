@@ -11092,7 +11092,7 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
         scn.finish_script_initial_navigation_for_test();
 
         let entity = CoreEntity::create("ROLE_5".into(), true);
-        let (rc, _) =
+        let (rc, clip) =
             super::role_controller::actor_animation_tests::fixture_for_game(entity.clone(), game);
         let comp = rc.query_interface::<IComponent>().unwrap();
         let role = rc.inner::<RoleController>();
@@ -11159,6 +11159,56 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
         assert!(!crossed_wall, "RolePathTo must not cross blocked wall cells");
         assert!(!role.script_task_active(), "RolePathTo should retire on arrival");
         assert!(role.is_active(), "RolePathTo must leave actor active on arrival");
+
+        if game == crate::GameType::PAL3A {
+            use super::{RoleAnimationRepeatMode, RoleState};
+
+            role.play_anim_mesh("j05".into(), clip, RoleAnimationRepeatMode::Loop);
+            role.idle();
+            role.start_script_clip_route(&scn, (1, 1), "j05");
+            assert!(role.script_task_active());
+            assert_eq!(role.active_animation_name(), "j05");
+            role.start_script_clip_route(&scn, (5, 1), "missing");
+            role.start_script_clip_route(&scn, (0, 0), "");
+            assert_eq!(role.active_animation_name(), "j05");
+            let mut saw_detour = false;
+            for _ in 0..80 {
+                comp.on_updating(0.05);
+                saw_detour |= entity.transform().borrow().position().z > 48.;
+                if !role.script_task_active() {
+                    break;
+                }
+                assert_eq!(role.active_animation_name(), "j05");
+            }
+            assert!(saw_detour);
+            assert!(!role.script_task_active());
+            assert_eq!(role.state(), RoleState::Idle);
+            assert_ne!(role.active_animation_name(), "j05");
+
+            role.start_script_clip_route(&scn, (5, 1), "j05");
+            assert!(role.script_task_active());
+            let blocked = Vec3::new(42., 0., 18.);
+            role.set_script_pose(ScriptMotionPose {
+                physical: blocked,
+                ground: blocked,
+                logical: blocked,
+                previous: blocked,
+            });
+            role.start_script_clip_route(&scn, (5, 1), "j05");
+            assert!(
+                !role.script_task_active(),
+                "rejected route must retire work without falling back to straight movement"
+            );
+            assert_eq!(role.state(), RoleState::Idle);
+            role.set_script_pose(ScriptMotionPose {
+                physical: start,
+                ground: start,
+                logical: start,
+                previous: start,
+            });
+            role.start_script_path_move(&scn, (5, 1), 1, false);
+            role.fast_forward_script_movement();
+        }
 
         // SCE 214 (RoleMoveTo): same-cell preserves existing work; far cell moves directly.
         role.start_script_back_step(15.);

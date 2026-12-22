@@ -1,4 +1,5 @@
 use super::role_show_action::RoleActionWait;
+use super::ScalarOperand;
 use crate::openpal3::directors::SceneManagerExtensions;
 use crate::openpal3::scene::{RoleController, ScnScene};
 use crate::scripting::sce::{SceCommand, SceState};
@@ -8,6 +9,71 @@ use imgui::Ui;
 use radiance::comdef::IEntityExt;
 use radiance::comdef::ISceneManager;
 use radiance::math::Vec3;
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceCommandRolePathWithClip {
+    clip: String,
+    args: [ScalarOperand; 3],
+    native: RoleActionWait,
+}
+
+impl SceCommandRolePathWithClip {
+    pub(crate) fn new(clip: String, args: [ScalarOperand; 3]) -> Self {
+        Self {
+            clip,
+            args,
+            native: RoleActionWait::default(),
+        }
+    }
+}
+
+impl SceCommand for SceCommandRolePathWithClip {
+    fn initialize(&mut self, scene_manager: ComRc<ISceneManager>, state: &mut SceState) {
+        let [Some(z), Some(x), Some(role)] = self.args.map(|operand| match operand {
+            ScalarOperand::Literal(value) => Some(value),
+            ScalarOperand::Variable(var) if var < 0 => {
+                state.global_state().persistent_state().get_global(var)
+            }
+            ScalarOperand::Variable(var) => state.context().get_local(var),
+        }) else {
+            log::warn!("SCE 179: unresolved route operands: {:?}", self.args);
+            return;
+        };
+        let role = match role as u16 {
+            u16::MAX => -1,
+            id => i32::from(id),
+        };
+        let Some(owner) = scene_manager
+            .get_resolved_role(state, role)
+            .and_then(RoleController::get_role_controller)
+        else {
+            log::warn!("SCE 179: role {role} has no controller");
+            return;
+        };
+        if let Some(scn) = scene_manager.scn_scene() {
+            owner.inner::<RoleController>().start_script_clip_route(
+                scn.inner::<ScnScene>(),
+                (x, z),
+                &self.clip,
+            );
+        } else {
+            log::warn!("SCE 179: no scene navigation for role {role}");
+        }
+        self.native.attach(owner);
+    }
+
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+        if state.fast_forward() {
+            if let Some(owner) = self.native.owner() {
+                owner
+                    .inner::<RoleController>()
+                    .fast_forward_script_movement();
+            }
+            return true;
+        }
+        self.native.poll()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SceCommandRolePathTo {

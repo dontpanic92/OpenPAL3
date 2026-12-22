@@ -1254,6 +1254,65 @@ impl RoleController {
         }
     }
 
+    pub(crate) fn start_script_clip_route(
+        &self,
+        scn: &super::ScnScene,
+        cell: (i32, i32),
+        clip: &str,
+    ) {
+        if clip.is_empty() {
+            return;
+        }
+        let logical = self.entity.transform().borrow().position();
+        let position = self.script_pose.get().map_or(logical, |pose| pose.physical);
+        let layer = self.nav_layer();
+        if let Some(origin) = scn.nav_origin(layer) {
+            let current = (
+                ((position.x - origin.x) / 12.) as i32,
+                ((position.z - origin.z) / 12.) as i32,
+            );
+            let target = Vec3::new(
+                origin.x + cell.0 as f32 * 12. + 6.,
+                0.,
+                origin.z + cell.1 as f32 * 12. + 6.,
+            );
+            if current == cell || Vec3::sub(&target, &position).norm() < 12. {
+                return;
+            }
+        }
+        self.script_pending_removal.set(false);
+        self.clear_script_action();
+        match scn.find_script_route(layer, position, cell) {
+            Ok(Some(route)) => {
+                let (speed, force) = self.script_speed_force(1);
+                self.start_script_route(route, speed, force);
+                self.script_facing_reversed.set(Some(false));
+                self.apply_script_locomotion_mode(1, None);
+                if !self.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
+                    log::warn!(
+                        "SCE 179: could not play movement clip {clip:?} for {}",
+                        self.model_name()
+                    );
+                }
+                self.active_anim()
+                    .inner::<AnimatedMeshComponent>()
+                    .set_playback_rate(1.);
+                self.state.replace(RoleState::Walking);
+            }
+            result => {
+                if let Err(error) = result {
+                    log::warn!("SCE 179: could not route to {cell:?}: {error}");
+                }
+                self.cancel_script_movement();
+                self.script_facing_reversed.set(None);
+                if !self.select_script_locomotion(0) {
+                    self.idle();
+                }
+                self.state.replace(RoleState::Idle);
+            }
+        }
+    }
+
     pub(crate) fn fast_forward_script_movement(&self) {
         let (target, direction) = {
             let mut movement = self.script_movement.borrow_mut();

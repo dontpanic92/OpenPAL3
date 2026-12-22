@@ -177,6 +177,7 @@ pub use role_move_back::SceCommandRoleMoveBack;
 pub use role_move_to::SceCommandRoleMoveTo;
 pub use role_path_out::SceCommandRolePathOut;
 pub use role_path_to::SceCommandRolePathTo;
+pub(crate) use role_path_to::SceCommandRolePathWithClip;
 pub use role_script::SceCommandRoleScript;
 pub use role_scale::{SceCommandRoleOverlap, SceCommandRoleScale};
 pub use role_texture::SceCommandSetRoleTexture;

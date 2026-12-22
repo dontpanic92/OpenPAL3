@@ -1614,6 +1614,32 @@ impl SceProcContext {
                     role: scalar(1),
                 }))
             }
+            179 if pal3a => {
+                let clip = if access_local_var & 8 != 0 {
+                    let _ = data_read::i16(self);
+                    None
+                } else {
+                    let len = data_read::u16(self) as usize;
+                    Some(if len == 0 {
+                        String::new()
+                    } else {
+                        self.read_string(len)
+                    })
+                };
+                let args = [4, 2, 1].map(|flag| {
+                    if access_local_var & flag != 0 {
+                        ScalarOperand::Variable(data_read::i16(self))
+                    } else {
+                        ScalarOperand::Literal(data_read::i32(self))
+                    }
+                });
+                if let Some(clip) = clip {
+                    Some(Box::new(SceCommandRolePathWithClip::new(clip, args)))
+                } else {
+                    log::warn!("SCE 179: string variable operands are not supported");
+                    Some(Box::new(SceCommandNop::new()))
+                }
+            }
             188 if pal3a => {
                 let input_enabled = data_read::i32(self) == 1;
                 let z = data_read::f32(self);
@@ -3918,6 +3944,84 @@ mod gameplay_tests {
                 );
                 assert_eq!(context.program_counter, offset + 12);
             }
+        }
+    }
+
+    #[test]
+    fn pal3a_opcode_179_consumes_every_reference_layout() {
+        for flags in 0..16_u16 {
+            let mut inst = Vec::new();
+            inst.extend(179_u16.to_le_bytes());
+            inst.extend(flags.to_le_bytes());
+            if flags & 8 == 0 {
+                inst.extend(b"\x04\x00j05\0");
+            } else {
+                inst.extend(3_i16.to_le_bytes());
+            }
+            let args = [(4, 140_i32, -2_i16), (2, 365, 4), (1, 33, -5)].map(
+                |(bit, value, reference)| {
+                    if flags & bit == 0 {
+                        inst.extend(value.to_le_bytes());
+                        ScalarOperand::Literal(value)
+                    } else {
+                        inst.extend(reference.to_le_bytes());
+                        ScalarOperand::Variable(reference)
+                    }
+                },
+            );
+            let end = inst.len();
+            inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
+            let sce = Rc::new(SceFile {
+                proc_num: 1,
+                proc_headers: vec![SceProcHeader {
+                    id: 2001,
+                    offset: 0,
+                    name: "route".into(),
+                }],
+                procs: HashMap::from([(
+                    2001,
+                    SceProc {
+                        id: 2001,
+                        name: "route".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
+            });
+            let mut context = SceProcContext::new_from_id(sce, 2001);
+            let command = context.decode_next_cmd(true).unwrap();
+            let expected = if flags & 8 == 0 {
+                SceCommandRolePathWithClip::new("j05".into(), args).debug()
+            } else {
+                SceCommandNop::new().debug()
+            };
+            assert_eq!(command.debug(), expected);
+            assert_eq!(context.program_counter, end);
+            assert!(context.decode_next_cmd(true).is_some());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_opcode_179_decodes_named_routes() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        for (file, procedure, offset, clip, x, z, role) in [
+            ("q10", 2002, 5645, "j05", 365, 140, 33),
+            ("q10", 2003, 3480, "j05", 375, 146, 33),
+            ("q06", 2011, 4105, "j05", 195, 194, 24),
+            ("m15", 2002, 2977, "j06", 23, 166, 17),
+        ] {
+            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let mut context = SceProcContext::new_from_id(sce, procedure);
+            context.program_counter = offset;
+            let command = context.decode_next_cmd(true).unwrap();
+            assert_eq!(
+                command.debug(),
+                SceCommandRolePathWithClip::new(clip.into(), [z, x, role].map(ScalarOperand::Literal))
+                    .debug()
+            );
+            assert_eq!(context.program_counter, offset + 22);
         }
     }
 
