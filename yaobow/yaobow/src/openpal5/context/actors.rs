@@ -554,7 +554,6 @@ impl Pal5ScriptContext {
             .asset_loader
             .npc_model(npc_id)
             .unwrap_or((npc_id, Vec3::new(1.0, 1.0, 1.0)));
-        let is_title_ship = self.title_script.is_some() && model_id == 13581;
         let (x, z) = (x as f32, z as f32);
         let entity = self.scene.as_ref().and_then(|scene| {
             let y = match (&self.title_script, placement) {
@@ -565,7 +564,7 @@ impl Pal5ScriptContext {
             };
             let position = Vec3::new(x, y, z);
             if self.title_script.is_some() {
-                self.spawn_title_actor(model_id, is_title_ship, position)
+                self.spawn_title_actor(model_id, position)
             } else {
                 self.spawn_model(model_id, position)
             }
@@ -615,22 +614,12 @@ impl Pal5ScriptContext {
         self.create_npc(npc_id, handle, x, z, NpcPlacement::Explicit(y as f32));
     }
 
-    fn spawn_title_actor(
-        &self,
-        model_id: i32,
-        ship: bool,
-        position: Vec3,
-    ) -> Option<ComRc<IEntity>> {
+    fn spawn_title_actor(&self, model_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
         let scene = self.scene.as_ref()?;
-        let loaded = if ship {
-            self.asset_loader.load_role_model(model_id as u32)
-        } else {
-            self.asset_loader.load_harbor_pedestrian(model_id as u32)
-        };
-        match loaded {
+        match self.asset_loader.load_title_actor(model_id as u32) {
             Ok(entity) => {
                 entity.transform().borrow_mut().set_position(&position);
-                if !ship
+                if model_id != 13581
                     && npc_armature(&entity).is_some()
                     && let Some(shadow) =
                         shared::openpal5::shadow::build_actor_shadow(&self.asset_loader)

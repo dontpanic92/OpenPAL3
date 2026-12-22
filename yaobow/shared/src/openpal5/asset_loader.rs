@@ -571,17 +571,10 @@ impl AssetLoader {
         self.video_options.prequel_title_skin_ambient_mix()
     }
 
-    pub fn load_harbor_pedestrian(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        let asset = self
-            .index
-            .get(&model_id)
-            .ok_or_else(|| anyhow::anyhow!("unknown harbor pedestrian model {model_id}"))?;
+    pub fn load_title_actor(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        let (asset, path) = self.role_model_asset(model_id)?;
         let folder = asset.folder_folder.to_string();
-        self.load_story_actor_with_resolver(
-            &asset.file_path.to_string(),
-            Some(asset),
-            &Pal5RoleTextureResolver(&folder),
-        )
+        self.load_story_actor_with_resolver(&path, Some(asset), &Pal5RoleTextureResolver(&folder))
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
