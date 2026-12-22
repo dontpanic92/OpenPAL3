@@ -10633,6 +10633,40 @@ helper in this startup trace. No Task 22 runtime change is needed for
 these inputs. The natural controller still cannot dispatch through
 the compound-target gate.
 
+#### M17 grounded sibling contact
+
+An offline 100 ms replay in both retail dumps scans all 11 M17/1 and
+9 M17/3 launcher/projectile pairs while walking two fixed routes over
+the shipped `_floor` and `_wall` meshes. It uses the merged model
+bounds (actor `101` diameter `78.49729`, cookie `A.dff` radius
+`76.0233`) and the authored projectile trigger radii (56 and 60).
+The actor's height comes from the floor collision query, not the
+projectile's position or the visual BSP. Native contact, inline forced displacement
+(`0x00426100` / `0x00427e30`) and status advance all run. The fixture
+supplies authored triangles at the RenderWare enumeration boundary
+and constructs projectile frames in the retail X/Y/Z matrix order.
+The port uses its stock collision world and injects controller touches
+only in the probe.
+
+Both routes lose 6 HP on scan 47 and clear the status on scan 56, with
+no other hits through scan 140. The overlapping projectiles are
+`cookie11_2` (M17/1) and `cookie09_2` (M17/3). M17/1's actor positions
+agree within 0.001 units through scan 140. In M17/3 they agree within
+0.006 through scan 91 but diverge on the next wall-grazing thrust.
+Feeding the native scan-92 pose `(-228.61937, 444.72430, 1029.09521)`
+and force `(-0.90791214, -0.15589552, 2.470097)` to the port directly
+matches retail's resolved displacement within 0.001 units and resolves
+the same floor height. With independently accumulated inputs the
+port instead stops that thrust. The exact unresolved input is the
+wall follow-up ray after the small pre-wall drift: it remains unclear
+whether that drift alone explains the different hit or whether
+triangle selection at the enumeration boundary also contributes.
+
+This covers concurrent updates of every pair, not actor overlap with
+every projectile or routes through the class-0 movement EVFs. It does
+not reconstruct the retail RenderWare collision tree's candidate
+ordering. No runtime or admission gate changes follow from this replay.
+
 The trail has a separate stop boundary. In both retail dumps a bounded
 two-Strip probe ran root detach (`0x00629b60`) and the native Strip
 stop/update virtuals (`0x00617d00`, `0x00618c80`). With task-owned clones
