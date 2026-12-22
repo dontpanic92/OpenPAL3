@@ -2,15 +2,10 @@ use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use fileformats::pal5::special_effect::{ModelEffectChild, indexed_model_effect_record};
 use radiance::{
-    comdef::{
-        IArmatureComponent, IEntity, IEntityExt, IStaticMeshComponent, IUvAnimationComponent,
-    },
-    components::{
-        mesh::{StaticMeshComponent, skinned_mesh::ArmatureComponent},
-        uv_anim::UvAnimationComponent,
-    },
+    comdef::{IEntity, IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
+    components::{mesh::StaticMeshComponent, uv_anim::UvAnimationComponent},
     math::{Mat44, Transform, Vec3},
-    rendering::{BlendMode, DepthMode, ShaderProgram},
+    rendering::{BlendMode, DepthMode, MaterialDef, ShaderProgram},
     scene::CoreEntity,
 };
 use shared::openpal5::asset_loader::AssetLoader;
@@ -26,6 +21,7 @@ impl Effect {
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
         actor_model: i32,
+        defer_translucent: bool,
         table: &[u8],
         id: u32,
     ) -> Result<Self> {
@@ -35,7 +31,7 @@ impl Effect {
         let children = record
             .children
             .into_iter()
-            .map(|spec| Child::load(loader, actor, actor_model, spec))
+            .map(|spec| Child::load(loader, actor, actor_model, defer_translucent, spec))
             .collect::<Result<_>>()?;
         Ok(Self(children, record.duration))
     }
@@ -88,10 +84,11 @@ impl MountedModelEffect {
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
         actor_model: i32,
+        defer_translucent: bool,
         table: &[u8],
         id: u32,
     ) -> Result<Self> {
-        let mut effect = Effect::load(loader, actor, actor_model, table, id)?;
+        let mut effect = Effect::load(loader, actor, actor_model, defer_translucent, table, id)?;
         let mounts = effect
             .0
             .iter()
@@ -140,33 +137,23 @@ struct Child {
 }
 
 impl Child {
+    fn resolve_anchor(actor: &ComRc<IEntity>, socket: u8) -> Result<ComRc<IEntity>> {
+        if matches!(socket, 0 | b'*') {
+            return Ok(actor.clone());
+        }
+        find_socket_anchor(actor, socket)
+            .with_context(|| format!("{} missing effect socket {socket}", actor.name()))
+    }
+
     fn load(
         loader: &AssetLoader,
         actor: &ComRc<IEntity>,
         actor_model: i32,
+        defer_translucent: bool,
         spec: ModelEffectChild,
     ) -> Result<Self> {
-        // The socket labels are `prt` user data in this clump, rather than frame names.
-        let harbor_bone = match (actor_model, spec.socket) {
-            (PREQUEL_TITLE_SHIP, b'1') => Some(2),
-            (PREQUEL_TITLE_SHIP, b'3') => Some(3),
-            _ => None,
-        };
-        let anchor = if let Some(bone) = harbor_bone {
-            actor
-                .get_component(IArmatureComponent::uuid())
-                .and_then(|component| component.query_interface::<IArmatureComponent>())
-                .and_then(|armature| {
-                    armature
-                        .inner::<ArmatureComponent>()
-                        .frame_for_bone_id(bone)
-                })
-        } else if matches!(spec.socket, 0 | b'*') {
-            Some(actor.clone())
-        } else {
-            find_socket_anchor(actor, spec.socket)
-        }
-        .with_context(|| format!("{} missing effect socket {}", actor.name(), spec.socket))?;
+        let anchor = Self::resolve_anchor(actor, spec.socket)?;
+        let wake_shading = actor_model == PREQUEL_TITLE_SHIP && spec.socket == b'1';
         ensure!(
             [spec.start_delay, spec.repeat_interval, spec.duration]
                 .into_iter()
@@ -183,7 +170,7 @@ impl Child {
             "unsupported model effect overlap: {count}"
         );
         let instances = (0..count)
-            .map(|_| Instance::load(loader, &spec, harbor_bone == Some(2)))
+            .map(|_| Instance::load(loader, &spec, wake_shading, defer_translucent))
             .collect::<Result<_>>()?;
         Ok(Self {
             spec,
@@ -202,8 +189,13 @@ struct Instance {
 }
 
 impl Instance {
-    fn load(loader: &AssetLoader, spec: &ModelEffectChild, wake: bool) -> Result<Self> {
-        let entity = loader.load_socket_effect_model(spec.model_id.into(), wake)?;
+    fn load(
+        loader: &AssetLoader,
+        spec: &ModelEffectChild,
+        wake_shading: bool,
+        defer_translucent: bool,
+    ) -> Result<Self> {
+        let entity = loader.load_socket_effect_model(spec.model_id.into(), wake_shading)?;
         let roots = entity.children();
         let [clump] = roots.as_slice() else {
             anyhow::bail!("expected one clump in effect model {}", spec.model_id);
@@ -225,42 +217,20 @@ impl Instance {
         entity.set_enabled(false);
         let mut meshes = Vec::new();
         let keyed_color = spec.keys().any(|key| key.argb != u32::MAX);
-        if keyed_color || wake {
+        if keyed_color || defer_translucent {
             collect_static_meshes(&entity, &mut meshes);
         }
-        if wake {
-            let mut changed = false;
+        if defer_translucent {
             for mesh in &meshes {
                 let mesh = mesh.inner::<StaticMeshComponent>();
                 for index in 0..mesh.geometry_count() {
-                    let mut material = mesh.get_geometries()[index].material.clone();
-                    if !matches!(
-                        material.program(),
-                        ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit
-                    ) {
-                        continue;
+                    let material = mesh.get_geometries()[index].material.clone();
+                    if let Some(material) = deferred_effect_material(material, spec.additive_blend)
+                    {
+                        mesh.replace_material(index, material);
                     }
-                    let mut params = *material.params();
-                    material = material.with_blend(if spec.additive_blend {
-                        BlendMode::Additive
-                    } else {
-                        BlendMode::AlphaBlend
-                    });
-                    params.after_water = true;
-                    mesh.replace_material(
-                        index,
-                        material
-                            .with_depth(DepthMode::TestOnlyLessEqual)
-                            .with_params(params),
-                    );
-                    changed = true;
                 }
             }
-            ensure!(
-                changed,
-                "no translucent wake meshes for model {}",
-                spec.model_id
-            );
         }
         if keyed_color {
             ensure!(
@@ -296,14 +266,7 @@ impl Instance {
                 .get_component(IUvAnimationComponent::uuid())
                 .and_then(|component| component.query_interface::<IUvAnimationComponent>())
             {
-                let uv = uv.inner::<UvAnimationComponent>();
-                if spec.model_id == 13570 {
-                    // The retail sailing wake starts at key zero even when its
-                    // first model update has a nonzero delta.
-                    uv.restart_on_spawn();
-                } else {
-                    uv.restart();
-                }
+                uv.inner::<UvAnimationComponent>().restart();
             }
             self.entity.set_enabled(true);
             self.entity.set_visible(true);
@@ -358,6 +321,35 @@ impl Instance {
     }
 }
 
+fn deferred_effect_material(material: MaterialDef, additive: bool) -> Option<MaterialDef> {
+    // Map the retail regular queue onto Vulkan's post-water translucent pass.
+    let depth = material.depth();
+    if !matches!(
+        material.program(),
+        ShaderProgram::Pal4Effect | ShaderProgram::Pal5PrelitLit
+    ) || !matches!(
+        material.blend(),
+        BlendMode::AlphaBlend | BlendMode::Additive
+    ) || depth != DepthMode::TestOnlyLessEqual
+    {
+        return None;
+    }
+
+    let mut params = *material.params();
+    params.after_water = true;
+    let blend = if additive {
+        BlendMode::Additive
+    } else {
+        BlendMode::AlphaBlend
+    };
+    Some(
+        material
+            .with_blend(blend)
+            .with_depth(depth)
+            .with_params(params),
+    )
+}
+
 fn collect_static_meshes(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<IStaticMeshComponent>>) {
     if let Some(mesh) = entity
         .get_component(IStaticMeshComponent::uuid())
@@ -372,4 +364,77 @@ fn collect_static_meshes(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<IStatic
 
 fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_regular_effect_uses_record_blend_and_authored_read_only_depth() {
+        for (program, authored, additive, expected) in [
+            (
+                ShaderProgram::Pal5PrelitLit,
+                BlendMode::Additive,
+                false,
+                BlendMode::AlphaBlend,
+            ),
+            (
+                ShaderProgram::Pal4Effect,
+                BlendMode::AlphaBlend,
+                true,
+                BlendMode::Additive,
+            ),
+        ] {
+            let material = MaterialDef::builder(program)
+                .blend(authored)
+                .depth(DepthMode::TestOnlyLessEqual)
+                .build();
+            let deferred = deferred_effect_material(material, additive).unwrap();
+            assert!(deferred.params().after_water);
+            assert_eq!(deferred.blend(), expected);
+            assert_eq!(deferred.depth(), DepthMode::TestOnlyLessEqual);
+        }
+    }
+
+    #[test]
+    fn deferred_pass_leaves_cutouts_and_depth_writing_effects_in_place() {
+        for (blend, depth) in [
+            (BlendMode::AlphaTest, DepthMode::TestOnlyLessEqual),
+            (BlendMode::AlphaBlend, DepthMode::TestWriteLessEqual),
+        ] {
+            let material = MaterialDef::builder(ShaderProgram::Pal4Effect)
+                .blend(blend)
+                .depth(depth)
+                .build();
+            assert!(deferred_effect_material(material, false).is_none());
+        }
+    }
+
+    #[test]
+    fn mounted_effect_resolves_tagged_frames_without_known_bone_ids() {
+        let actor = CoreEntity::create("actor".into(), true);
+        let clump = CoreEntity::create("clump".into(), true);
+        actor.attach(clump.clone());
+        let wake = CoreEntity::create("wake frame".into(), true);
+        wake.add_tag("[@1]suffix");
+        clump.attach(wake.clone());
+        let passenger = CoreEntity::create("passenger frame".into(), true);
+        passenger.add_tag("[@3]");
+        clump.attach(passenger.clone());
+
+        assert_eq!(
+            Child::resolve_anchor(&actor, b'1').unwrap().ptr_value(),
+            wake.ptr_value()
+        );
+        assert_eq!(
+            Child::resolve_anchor(&actor, b'3').unwrap().ptr_value(),
+            passenger.ptr_value()
+        );
+        assert_eq!(
+            Child::resolve_anchor(&actor, b'*').unwrap().ptr_value(),
+            actor.ptr_value()
+        );
+        assert!(Child::resolve_anchor(&actor, b'2').is_err());
+    }
 }

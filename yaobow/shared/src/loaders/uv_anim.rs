@@ -30,6 +30,14 @@ use radiance::components::uv_anim::{MaterialUvAnim, UvAnimationComponent, UvKey}
 ///
 /// No-op (with a warning) when the dict carries no animations.
 pub fn attach_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
+    attach(entity, dict, false);
+}
+
+pub fn attach_draw_gated_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
+    attach(entity, dict, true);
+}
+
+fn attach(entity: &ComRc<IEntity>, dict: &UvAnimDict, draw_gated: bool) {
     if dict.animations.is_empty() {
         log::warn!("[uv-anim] attach_uv_anim: dict has 0 animations; nothing to bind");
         return;
@@ -51,7 +59,7 @@ pub fn attach_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
         anims_by_material.insert(a.name.clone(), MaterialUvAnim { keys, period });
     }
 
-    let component = UvAnimationComponent::create(entity.clone(), anims_by_material);
+    let component = UvAnimationComponent::create(entity.clone(), anims_by_material, draw_gated);
     entity.add_component(
         IUvAnimationComponent::uuid(),
         component.query_interface::<IComponent>().unwrap(),

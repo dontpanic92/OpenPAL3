@@ -593,9 +593,15 @@ impl Pal5ScriptContext {
                     patrol: None,
                 },
             );
-            let idle = if is_title_ship { 0 } else { IDLE };
-            if self.asset_loader.animation_path(model_id, idle).is_some() {
-                self.play_npc_anim(handle as i32, idle, true);
+            let title_default = self
+                .title_script
+                .as_ref()
+                .and_then(|_| self.asset_loader.npc_default_animation(npc_id))
+                .filter(|&clip| self.asset_loader.role_animation(model_id, clip).is_some());
+            if let Some(clip) = title_default {
+                self.play_npc_anim_with_repeat(handle as i32, clip, None);
+            } else if self.asset_loader.animation_path(model_id, IDLE).is_some() {
+                self.play_npc_anim(handle as i32, IDLE, true);
             }
         } else {
             log::warn!(
@@ -875,40 +881,42 @@ impl Pal5ScriptContext {
 
     pub fn npc_set_anim(&mut self, handle: f64, animation_id: f64) {
         let animation_id = animation_id as i32;
-        let title_ship_idle = self.title_script.is_some()
-            && animation_id == 0
-            && self
-                .npcs
-                .get(&(handle as i32))
-                .is_some_and(|npc| npc.model_id == 13581);
-        self.play_npc_anim(
-            handle as i32,
-            animation_id,
-            animation_id == IDLE || title_ship_idle,
-        );
+        if self.title_script.is_some() {
+            self.play_npc_anim_with_repeat(handle as i32, animation_id, None);
+        } else {
+            self.play_npc_anim(handle as i32, animation_id, animation_id == IDLE);
+        }
     }
 
     fn play_npc_anim(&mut self, handle: i32, animation_id: i32, looping: bool) {
+        self.play_npc_anim_with_repeat(handle, animation_id, Some(u32::from(!looping)));
+    }
+
+    fn play_npc_anim_with_repeat(
+        &mut self,
+        handle: i32,
+        animation_id: i32,
+        repeat_override: Option<u32>,
+    ) {
         let Some(npc) = self.npcs.get_mut(&handle) else {
             return;
         };
-        let Some(path) = self
-            .asset_loader
-            .animation_path(npc.model_id, animation_id)
-            .map(str::to_string)
-        else {
+        let Some(clip) = self.asset_loader.role_animation(npc.model_id, animation_id) else {
             log::debug!(
                 "PAL5: model {} has no animation {animation_id}",
                 npc.model_id
             );
             return;
         };
+        let path = &clip.path;
+        let repeat_count = repeat_override.unwrap_or(clip.repeat_count);
         match load_anm(self.asset_loader.vfs(), format!("/Model/{path}")) {
             Ok(keyframes) => {
                 if let Some(armature) = npc_armature(&npc.entity) {
                     armature.set_animation(keyframes, vec![]);
-                    armature.set_looping(looping);
-                    armature.set_hold_end(!looping);
+                    armature.set_looping(repeat_count == 0);
+                    armature.set_repeat_count(repeat_count);
+                    armature.set_hold_end(repeat_count != 0);
                     armature.play();
                     npc.animation = Some(animation_id);
                     npc.next_animation = None;

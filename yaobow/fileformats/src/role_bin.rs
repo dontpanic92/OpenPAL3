@@ -33,7 +33,10 @@ struct RoleDirectoryEntry {
 #[br(little)]
 pub struct RoleAnimation {
     pub id: i32,
-    #[br(pad_before = 36)]
+    /// Zero loops indefinitely; positive values count full plays.
+    #[br(pad_before = 28)]
+    pub repeat_count: u32,
+    #[br(pad_before = 4)]
     pub path: NullString,
 }
 
@@ -139,10 +142,14 @@ pub struct AssetItem {
     pub file_path: NullString,
     pub folder_folder: NullString,
     pub empty_string: NullString,
-    pub empty_string2: NullString,
+    pub uv_animation_path: NullString,
 }
 
 impl AssetItem {
+    pub fn has_uv_animation(&self) -> bool {
+        self.unknown[9] == 1
+    }
+
     /// PAL5/PAL5Q's clump setup checks the words at record offsets 0x08 and 0x18.
     pub fn uses_pal5_clump_pipeline(&self) -> bool {
         self.unknown[1] == 1 || self.unknown[5] == 1
@@ -183,6 +190,9 @@ mod tests {
             let start = bytes.len() as u32;
             bytes.extend_from_slice(&id.to_le_bytes());
             bytes.extend_from_slice(&[0; 19 * 4]);
+            if attachments != 0 {
+                bytes[start as usize + 0x28] = 1;
+            }
             bytes.extend_from_slice(&attachments.to_le_bytes());
             if attachments != 0 {
                 for word in [u32::from(b'1'), 2616, u32::MAX, 2, 0, 0, 0] {
@@ -201,9 +211,11 @@ mod tests {
         }
         let role = RoleBinFile::read(&bytes).unwrap();
         assert_eq!(role.items[0].file_path.to_string(), "rock.dff");
+        assert!(!role.items[0].has_uv_animation());
         assert!(role.items[0].attachments.is_empty());
         assert_eq!(role.items[1].file_path.to_string(), "falls.dff");
-        assert_eq!(role.items[1].empty_string2.to_string(), "falls.uva");
+        assert!(role.items[1].has_uv_animation());
+        assert_eq!(role.items[1].uv_animation_path.to_string(), "falls.uva");
         let [spray] = role.items[1].attachments.as_slice() else {
             panic!("expected one waterfall attachment");
         };
@@ -225,12 +237,14 @@ mod tests {
         }
         let group = bytes.len() as u32;
         bytes.extend_from_slice(&2u32.to_le_bytes());
-        for (id, path) in [
-            (202i32, &b"itemP5\\maque\\fei.anm\0"[..]),
-            (204, b"itemP5\\maque\\niutou.anm\0"),
+        for (id, repeats, path) in [
+            (202i32, 0u32, &b"itemP5\\maque\\fei.anm\0"[..]),
+            (204, 3, b"itemP5\\maque\\niutou.anm\0"),
         ] {
             bytes.extend_from_slice(&id.to_le_bytes());
-            bytes.extend_from_slice(&[0; 36]);
+            bytes.extend_from_slice(&[0; 28]);
+            bytes.extend_from_slice(&repeats.to_le_bytes());
+            bytes.extend_from_slice(&[0xff; 4]);
             bytes.extend_from_slice(path);
         }
         bytes.extend_from_slice(&[0; 12]);
@@ -244,8 +258,10 @@ mod tests {
         let (model_id, clips) = &groups[0];
         assert_eq!(*model_id, 6506);
         assert_eq!(clips[0].id, 202);
+        assert_eq!(clips[0].repeat_count, 0);
         assert_eq!(clips[0].path.to_string(), "itemP5\\maque\\fei.anm");
         assert_eq!(clips[1].id, 204);
+        assert_eq!(clips[1].repeat_count, 3);
         assert!(
             role.read_animation_groups(&bytes[..bytes.len() - 1])
                 .is_err()

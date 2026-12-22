@@ -274,6 +274,7 @@ impl SwapChain {
                 );
                 device.cmd_draw_indexed(command_buffer, index_buffer.element_count(), 1, 0, 0, 0);
             }
+            object.mark_uv_drawn();
         }
 
         let _ = last_material_ptr;

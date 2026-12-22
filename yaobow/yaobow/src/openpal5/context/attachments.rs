@@ -69,6 +69,7 @@ impl Pal5ScriptContext {
             log::warn!("PAL5: invalid npc.CreateSE effect {effect_id}");
             return;
         };
+        let defer_translucent = self.game == shared::GameType::PAL5Q && self.title_script.is_some();
         let Some(npc) = self.npcs.get_mut(&(handle as i32)) else {
             log::warn!("PAL5: npc.CreateSE({handle}, {id}) has no NPC");
             return;
@@ -83,7 +84,14 @@ impl Pal5ScriptContext {
                 }
             },
         };
-        match MountedModelEffect::load(&self.asset_loader, &npc.entity, npc.model_id, table, id) {
+        match MountedModelEffect::load(
+            &self.asset_loader,
+            &npc.entity,
+            npc.model_id,
+            defer_translucent,
+            table,
+            id,
+        ) {
             Ok(effect) => npc.effects.push(effect),
             Err(error) => log::warn!("PAL5: npc.CreateSE({handle}, {id}): {error:#}"),
         }

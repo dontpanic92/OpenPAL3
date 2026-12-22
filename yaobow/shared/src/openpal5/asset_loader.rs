@@ -104,7 +104,7 @@ pub struct AssetLoader {
     component_factory: Rc<dyn ComponentFactory>,
     pub index: HashMap<u32, AssetItem>,
     clump_pipeline_by_path: HashMap<String, Option<bool>>,
-    npc_models: HashMap<i32, (i32, Vec3)>,
+    npc_models: HashMap<i32, NpcModel>,
     npc_names: HashMap<i32, String>,
     map_names: HashMap<i32, String>,
     map_scripts: HashMap<i32, u32>,
@@ -114,7 +114,7 @@ pub struct AssetLoader {
     strings: HashMap<i32, String>,
     music_paths: HashMap<i32, String>,
     sound_paths: HashMap<i32, String>,
-    animation_paths: AnimationPaths,
+    animations: RoleAnimations,
     texture_resolver: Pal5TextureResolver,
     retail_pal5_scene: bool,
     video_options: VideoOptions,
@@ -137,7 +137,7 @@ impl AssetLoader {
         game: crate::GameType,
     ) -> Rc<Self> {
         let retail_pal5_scene = game == crate::GameType::PAL5;
-        let (index, animation_paths) = load_role_tables(&vfs);
+        let (index, animations) = load_role_tables(&vfs);
         let mut clump_pipeline_by_path = HashMap::new();
         for asset in index.values() {
             let enabled = Some(asset.uses_pal5_clump_pipeline());
@@ -201,7 +201,7 @@ impl AssetLoader {
             strings,
             music_paths,
             sound_paths,
-            animation_paths,
+            animations,
             texture_resolver: Pal5TextureResolver {},
             retail_pal5_scene,
             video_options,
@@ -422,7 +422,15 @@ impl AssetLoader {
     }
 
     pub fn npc_model(&self, npc_id: i32) -> Option<(i32, Vec3)> {
-        self.npc_models.get(&npc_id).copied()
+        self.npc_models
+            .get(&npc_id)
+            .map(|npc| (npc.model_id, npc.scale))
+    }
+
+    pub fn npc_default_animation(&self, npc_id: i32) -> Option<i32> {
+        self.npc_models
+            .get(&npc_id)
+            .map(|npc| npc.default_animation)
     }
 
     pub fn npc_name(&self, npc_id: i32) -> Option<&str> {
@@ -446,9 +454,12 @@ impl AssetLoader {
     }
 
     pub fn animation_path(&self, model_id: i32, animation_id: i32) -> Option<&str> {
-        self.animation_paths
-            .get(&(model_id as u32, animation_id))
-            .map(String::as_str)
+        self.role_animation(model_id, animation_id)
+            .map(|clip| clip.path.as_str())
+    }
+
+    pub fn role_animation(&self, model_id: i32, animation_id: i32) -> Option<&RoleClip> {
+        self.animations.get(&(model_id as u32, animation_id))
     }
 
     pub fn load_movie(&self, movie_id: i32) -> anyhow::Result<Box<dyn SeekRead>> {
@@ -726,30 +737,36 @@ impl AssetLoader {
         Ok(rc)
     }
 
-    fn load_sibling_uva(&self, model_path: &str) -> Option<Rc<UvAnimDict>> {
-        if let Some(cached) = self.uva_cache.borrow().get(model_path) {
+    fn load_uva(&self, path: &str, required: bool) -> Option<Rc<UvAnimDict>> {
+        if let Some(cached) = self.uva_cache.borrow().get(path) {
             return cached.clone();
         }
-        let uva_path = model_path
-            .strip_suffix(".dff")
-            .or_else(|| model_path.strip_suffix(".DFF"))
-            .map(|stem| format!("{stem}.uva"));
-        let parsed = uva_path.and_then(|path| {
-            let bytes = self.vfs.read_to_end(&path).ok()?;
-            match UvAnimDict::read_from_bytes(&bytes) {
+        let parsed = match self.vfs.read_to_end(path) {
+            Ok(bytes) => match UvAnimDict::read_from_bytes(&bytes) {
                 Ok(dict) if !dict.animations.is_empty() => Some(Rc::new(dict)),
-                Ok(_) => None,
-                Err(err) => {
-                    log::warn!("PAL5: failed to parse sibling UVA '{path}': {err}");
+                Ok(_) => {
+                    if required {
+                        log::warn!("PAL5: authored UVA '{path}' contains no animations");
+                    }
                     None
                 }
+                Err(err) => {
+                    log::warn!("PAL5: failed to parse UVA '{path}': {err}");
+                    None
+                }
+            },
+            Err(err) => {
+                if required {
+                    log::warn!("PAL5: could not read authored UVA '{path}': {err}");
+                }
+                None
             }
-        });
+        };
         let mut cache = self.uva_cache.borrow_mut();
         if cache.len() >= 512 {
             cache.clear();
         }
-        cache.insert(model_path.to_string(), parsed.clone());
+        cache.insert(path.to_string(), parsed.clone());
         parsed
     }
 
@@ -781,7 +798,24 @@ impl AssetLoader {
         );
         let model_path = format!("/Model/{}", model_path.replace('\\', "/"));
         let chunks = self.load_dff_clumps(&model_path)?;
-        let uva = self.load_sibling_uva(&model_path);
+        let draw_gated_uv = usage == ModelUsage::SocketEffect;
+        let uva = if draw_gated_uv {
+            asset
+                .filter(|role| role.has_uv_animation())
+                .and_then(|role| {
+                    let path = decode_gbk(role.uv_animation_path.0.clone()).replace('\\', "/");
+                    if path.is_empty() {
+                        log::warn!("PAL5: role {} enables UV animation without a path", role.id);
+                        return None;
+                    }
+                    self.load_uva(&format!("/Model/{path}"), true)
+                })
+        } else {
+            model_path
+                .strip_suffix(".dff")
+                .or_else(|| model_path.strip_suffix(".DFF"))
+                .and_then(|stem| self.load_uva(&format!("{stem}.uva"), false))
+        };
         let entity = create_entity_from_dff_chunks_ref(
             &self.component_factory,
             &self.vfs,
@@ -821,7 +855,11 @@ impl AssetLoader {
             &chunks,
         );
         if let Some(dict) = uva {
-            crate::loaders::uv_anim::attach_uv_anim(&entity, &dict);
+            if draw_gated_uv {
+                crate::loaders::uv_anim::attach_draw_gated_uv_anim(&entity, &dict);
+            } else {
+                crate::loaders::uv_anim::attach_uv_anim(&entity, &dict);
+            }
         }
         Ok((entity, chunks))
     }
@@ -926,7 +964,13 @@ fn xml_attr(row: &str, name: &str) -> Option<String> {
     Some(rest.split_once('"')?.0.to_string())
 }
 
-fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, (i32, Vec3)> {
+struct NpcModel {
+    model_id: i32,
+    scale: Vec3,
+    default_animation: i32,
+}
+
+fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, NpcModel> {
     let Ok(raw) = vfs.read_to_end("/Config/Data/npcdata.xml") else {
         return HashMap::new();
     };
@@ -936,7 +980,7 @@ fn load_npc_models(vfs: &MiniFs) -> HashMap<i32, (i32, Vec3)> {
         .collect()
 }
 
-fn parse_npc_model(row: &str) -> Option<(i32, (i32, Vec3))> {
+fn parse_npc_model(row: &str) -> Option<(i32, NpcModel)> {
     let id = xml_attr(row, "编号")?.parse().ok()?;
     let model_id = xml_attr(row, "模型id")?.parse().ok()?;
     let scale = |attr| {
@@ -948,10 +992,26 @@ fn parse_npc_model(row: &str) -> Option<(i32, (i32, Vec3))> {
     };
     Some((
         id,
-        (
+        NpcModel {
             model_id,
-            Vec3::new(scale("x缩放"), scale("y缩放"), scale("z缩放")),
-        ),
+            scale: Vec3::new(scale("x缩放"), scale("y缩放"), scale("z缩放")),
+            default_animation: xml_attr(row, "默认动作")
+                .and_then(|value| {
+                    if value.is_empty() {
+                        return None;
+                    }
+                    match value.parse() {
+                        Ok(clip) => Some(clip),
+                        Err(err) => {
+                            log::warn!(
+                                "PAL5: invalid default animation '{value}' for NPC {id}: {err}"
+                            );
+                            None
+                        }
+                    }
+                })
+                .unwrap_or(0),
+        },
     ))
 }
 
@@ -1281,13 +1341,18 @@ fn load_foliage_resolver(vfs: &MiniFs) -> Option<Pal5FoliageResolver> {
     }
 }
 
-type AnimationPaths = HashMap<(u32, i32), String>;
+pub struct RoleClip {
+    pub path: String,
+    pub repeat_count: u32,
+}
+
+type RoleAnimations = HashMap<(u32, i32), RoleClip>;
 
 fn model_path_key(path: &str) -> String {
     path.replace('\\', "/").to_ascii_lowercase()
 }
 
-fn load_role_tables(vfs: &MiniFs) -> (HashMap<u32, AssetItem>, AnimationPaths) {
+fn load_role_tables(vfs: &MiniFs) -> (HashMap<u32, AssetItem>, RoleAnimations) {
     let index_files = [
         "/Config/role_00.bin",
         "/Config/role_01.bin",
@@ -1298,10 +1363,10 @@ fn load_role_tables(vfs: &MiniFs) -> (HashMap<u32, AssetItem>, AnimationPaths) {
     ];
 
     let mut index = HashMap::new();
-    let mut animation_paths = HashMap::new();
+    let mut animations = HashMap::new();
 
     for path in index_files.iter() {
-        match load_role_table(vfs, path, &mut index, &mut animation_paths) {
+        match load_role_table(vfs, path, &mut index, &mut animations) {
             Ok(_) => {}
             Err(e) => {
                 log::warn!("Failed to load index file {}: {}", path, e);
@@ -1311,16 +1376,16 @@ fn load_role_tables(vfs: &MiniFs) -> (HashMap<u32, AssetItem>, AnimationPaths) {
 
     log::info!(
         "Pal5: loaded {} scripted animation bindings",
-        animation_paths.len()
+        animations.len()
     );
-    (index, animation_paths)
+    (index, animations)
 }
 
 fn load_role_table(
     vfs: &MiniFs,
     path: &str,
     index: &mut HashMap<u32, AssetItem>,
-    animation_paths: &mut AnimationPaths,
+    animations: &mut RoleAnimations,
 ) -> anyhow::Result<()> {
     let bytes = vfs.read_to_end(path)?;
     let role_bin = RoleBinFile::read(&bytes)?;
@@ -1330,9 +1395,12 @@ fn load_role_table(
     }
     for (model_id, clips) in groups? {
         for clip in clips {
-            animation_paths
+            animations
                 .entry((model_id, clip.id))
-                .or_insert_with(|| decode_gbk(clip.path.0).replace('\\', "/"));
+                .or_insert_with(|| RoleClip {
+                    path: decode_gbk(clip.path.0).replace('\\', "/"),
+                    repeat_count: clip.repeat_count,
+                });
         }
     }
 
@@ -1363,11 +1431,17 @@ mod tests {
     }
     #[test]
     fn npc_model_parses_axis_percentages_with_independent_defaults() {
-        let (_, (model, scale)) =
+        let (_, model) =
             parse_npc_model(r#"<row 编号="3565" 模型id="6506" x缩放="30" z缩放="75" y缩放="" />"#)
                 .unwrap();
-        assert_eq!(model, 6506);
-        assert_eq!([scale.x, scale.y, scale.z], [0.3, 1.0, 0.75]);
+        assert_eq!(model.model_id, 6506);
+        assert_eq!(
+            [model.scale.x, model.scale.y, model.scale.z],
+            [0.3, 1.0, 0.75]
+        );
+        assert_eq!(model.default_animation, 0);
+        let (_, model) = parse_npc_model(r#"<row 编号="8" 模型id="10" 默认动作="219" />"#).unwrap();
+        assert_eq!(model.default_animation, 219);
     }
 
     #[test]

@@ -25,8 +25,48 @@ pub struct VulkanMaterial {
     /// runtime via [`update_uv_xform`] to drive UV animation (PAL4
     /// water).
     params: Cell<MaterialParams>,
+    uv_draw_clock: Cell<Option<UvDrawClock>>,
 
     revision: Cell<u64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct UvDrawClock {
+    elapsed: f32,
+    drawn: bool,
+}
+
+impl UvDrawClock {
+    fn advance(&mut self, delta: f32) -> Option<f32> {
+        if !std::mem::take(&mut self.drawn) {
+            return None;
+        }
+        self.elapsed += delta;
+        Some(self.elapsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UvDrawClock;
+
+    #[test]
+    fn uv_clock_only_consumes_the_delta_after_a_draw() {
+        let mut clock = UvDrawClock::default();
+        assert_eq!(clock.advance(0.125), None);
+        assert_eq!(clock.advance(0.25), None);
+        assert_eq!(clock.elapsed, 0.);
+
+        clock.drawn = true;
+        assert_eq!(clock.advance(0.0625), Some(0.0625));
+        assert_eq!(clock.advance(0.5), None);
+        clock.drawn = true;
+        assert_eq!(clock.advance(0.125), Some(0.1875));
+
+        clock = UvDrawClock::default();
+        assert_eq!(clock.advance(0.25), None);
+        assert_eq!(clock.elapsed, 0.);
+    }
 }
 
 struct TextureAnimationBindings {
@@ -79,6 +119,7 @@ impl VulkanMaterial {
             samplers: self.samplers.clone(),
             texture_animation: self.texture_animation.clone(),
             params: Cell::new(self.params()),
+            uv_draw_clock: Cell::new(None),
             revision: Cell::new(0),
         }
     }
@@ -189,6 +230,7 @@ impl VulkanMaterial {
             samplers,
             texture_animation: None,
             params: Cell::new(*def.params()),
+            uv_draw_clock: Cell::new(None),
             revision: Cell::new(0),
         };
         if let Some(animation) = def.texture_animation() {
@@ -283,5 +325,27 @@ impl VulkanMaterial {
         p.uv_offset = offset;
         self.params.set(p);
         self.revision.set(self.revision.get().wrapping_add(1));
+    }
+
+    pub(super) fn reset_uv_draw_clock(&self) {
+        self.uv_draw_clock.set(Some(UvDrawClock::default()));
+    }
+
+    pub(super) fn advance_uv_draw_clock(&self, delta: f32) -> Option<f32> {
+        let Some(mut clock) = self.uv_draw_clock.get() else {
+            // A mesh can finish loading after the owning effect restarts.
+            self.reset_uv_draw_clock();
+            return Some(0.);
+        };
+        let elapsed = clock.advance(delta);
+        self.uv_draw_clock.set(Some(clock));
+        elapsed
+    }
+
+    pub(super) fn mark_uv_drawn(&self) {
+        if let Some(mut clock) = self.uv_draw_clock.get() {
+            clock.drawn = true;
+            self.uv_draw_clock.set(Some(clock));
+        }
     }
 }

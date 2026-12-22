@@ -39,6 +39,14 @@ pub trait RenderObject {
     /// against every render object it knows about.
     fn set_uv_xform(&self, _scale: [f32; 2], _offset: [f32; 2]) {}
 
+    /// Restart a material UV clock that consumes a tick only after a color draw.
+    fn reset_uv_draw_clock(&self) {}
+
+    /// Return the new sample time, or `None` if the material hasn't drawn since its last tick.
+    fn advance_uv_draw_clock(&self, _delta: f32) -> Option<f32> {
+        None
+    }
+
     /// Enable camera-distance clipping around an authored local sphere center.
     /// Unsupported backends return false so callers can keep the feature gated.
     fn set_camera_clip(&self, clip: Option<([f32; 3], f32)>) -> bool {

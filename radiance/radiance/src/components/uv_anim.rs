@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use crosscom::ComRc;
 
 use crate::comdef::{IComponentImpl, IEntity, IEntityExt};
+use crate::rendering::RenderObject;
 
 /// One UV keyframe: an affine `(scale, offset)` applied to texture
 /// coordinates.
@@ -86,7 +87,7 @@ pub struct UvAnimationComponent {
     entity: ComRc<IEntity>,
     anims_by_material: HashMap<String, MaterialUvAnim>,
     elapsed: Cell<f32>,
-    skip_next_update: Cell<bool>,
+    draw_gated: bool,
 }
 
 ComObject_UvAnimationComponent!(super::UvAnimationComponent);
@@ -94,68 +95,75 @@ ComObject_UvAnimationComponent!(super::UvAnimationComponent);
 impl UvAnimationComponent {
     pub fn restart(&self) {
         self.elapsed.set(0.);
-        self.skip_next_update.set(false);
-        apply_uv_xform_recursive(&self.entity, 0., &self.anims_by_material);
-    }
-
-    pub fn restart_on_spawn(&self) {
-        self.restart();
-        self.skip_next_update.set(true);
+        self.visit_materials(&self.entity, &|obj, anim| {
+            if self.draw_gated {
+                obj.reset_uv_draw_clock();
+            }
+            let (scale, offset) = anim.sample(0.);
+            obj.set_uv_xform(scale, offset);
+        });
     }
 
     pub fn create(
         entity: ComRc<IEntity>,
         anims_by_material: HashMap<String, MaterialUvAnim>,
+        draw_gated: bool,
     ) -> ComRc<crate::comdef::IUvAnimationComponent> {
         ComRc::from_object(Self {
             entity,
             anims_by_material,
             elapsed: Cell::new(0.0),
-            skip_next_update: Cell::new(false),
+            draw_gated,
         })
+    }
+
+    fn visit_materials(
+        &self,
+        entity: &ComRc<IEntity>,
+        visit: &impl Fn(&dyn RenderObject, &MaterialUvAnim),
+    ) {
+        if let Some(rc) = entity.get_rendering_component() {
+            for obj in rc.render_objects() {
+                let obj = obj.as_dyn();
+                if let Some(anim) = obj
+                    .material_debug_name()
+                    .and_then(|name| self.anims_by_material.get(name))
+                {
+                    visit(obj, anim);
+                }
+            }
+        }
+        for child in entity.children() {
+            self.visit_materials(&child, visit);
+        }
     }
 }
 
 impl IComponentImpl for UvAnimationComponent {
-    fn on_loading(&self) -> crosscom::Void {}
+    fn on_loading(&self) -> crosscom::Void {
+        if self.draw_gated {
+            self.restart();
+        }
+    }
 
     fn on_updating(&self, delta_sec: f32) -> crosscom::Void {
-        if self.skip_next_update.replace(false) || self.anims_by_material.is_empty() {
+        if self.anims_by_material.is_empty() {
             return;
         }
-        let t = self.elapsed.get() + delta_sec;
-        self.elapsed.set(t);
-        apply_uv_xform_recursive(&self.entity, t, &self.anims_by_material);
+        let t = (!self.draw_gated).then(|| {
+            let t = self.elapsed.get() + delta_sec;
+            self.elapsed.set(t);
+            t
+        });
+        self.visit_materials(&self.entity, &|obj, anim| {
+            if let Some(t) = t.or_else(|| obj.advance_uv_draw_clock(delta_sec)) {
+                let (scale, offset) = anim.sample(t);
+                obj.set_uv_xform(scale, offset);
+            }
+        });
     }
 
     fn on_unloading(&self) {}
-}
-
-/// Recursively walk the entity tree. For each `RenderObject` whose
-/// `material_debug_name` is in `anims`, apply the matching animation's
-/// interpolated UV transform. All other render objects are left
-/// untouched.
-fn apply_uv_xform_recursive(
-    entity: &ComRc<IEntity>,
-    t: f32,
-    anims: &HashMap<String, MaterialUvAnim>,
-) {
-    if let Some(rc) = entity.get_rendering_component() {
-        for obj in rc.render_objects() {
-            let obj = obj.as_dyn();
-            let Some(name) = obj.material_debug_name() else {
-                continue;
-            };
-            let Some(anim) = anims.get(name) else {
-                continue;
-            };
-            let (scale, offset) = anim.sample(t);
-            obj.set_uv_xform(scale, offset);
-        }
-    }
-    for child in entity.children() {
-        apply_uv_xform_recursive(&child, t, anims);
-    }
 }
 
 #[cfg(test)]

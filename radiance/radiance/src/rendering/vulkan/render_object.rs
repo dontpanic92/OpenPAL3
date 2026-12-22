@@ -210,6 +210,14 @@ impl RenderObject for VulkanRenderObject {
         self.material.update_uv_xform(scale, offset);
     }
 
+    fn reset_uv_draw_clock(&self) {
+        self.material.reset_uv_draw_clock();
+    }
+
+    fn advance_uv_draw_clock(&self, delta: f32) -> Option<f32> {
+        self.material.advance_uv_draw_clock(delta)
+    }
+
     fn material_debug_name(&self) -> Option<&str> {
         Some(self.material.debug_name())
     }
@@ -427,6 +435,10 @@ impl VulkanRenderObject {
 
     pub fn material(&self) -> &VulkanMaterial {
         self.material_rc()
+    }
+
+    pub(super) fn mark_uv_drawn(&self) {
+        self.material.mark_uv_drawn();
     }
 
     pub fn vk_descriptor_set(&self) -> vk::DescriptorSet {
