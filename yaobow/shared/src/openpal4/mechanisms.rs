@@ -2201,7 +2201,15 @@ impl ScriptVm<Pal4VmContext> {
         let (objects, module) = {
             let scene = app.scene.borrow();
             (
-                scene.world_gobs.values().cloned().collect(),
+                scene
+                    .world_gobs
+                    .values()
+                    .filter(|object| {
+                        !scene.ambient_sound_waiting_for_arena_ready
+                            || !matches!(object, WorldGob::Sound(..))
+                    })
+                    .cloned()
+                    .collect(),
                 scene.module.clone(),
             )
         };

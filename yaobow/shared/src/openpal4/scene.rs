@@ -329,6 +329,7 @@ pub struct Pal4Scene {
     field_pet: Option<super::field_pet::FieldPet>,
     pub(crate) platform_rider: Rc<RefCell<Option<super::platforms::PlatformRide>>>,
     pub(crate) world_gobs: WorldGobs,
+    pub(super) ambient_sound_waiting_for_arena_ready: bool,
     field_effects: RefCell<Option<Rc<FieldEffects>>>,
     field_weapons: RefCell<[Vec<FieldWeapon>; 4]>,
     effect_playback_seq: Rc<Cell<u64>>,
@@ -721,6 +722,7 @@ impl Pal4Scene {
             field_pet: None,
             platform_rider: Rc::new(RefCell::new(None)),
             world_gobs: BTreeMap::new(),
+            ambient_sound_waiting_for_arena_ready: false,
             field_effects: RefCell::new(None),
             field_weapons: RefCell::default(),
             effect_playback_seq: Rc::new(Cell::new(0)),
@@ -2003,6 +2005,7 @@ impl Pal4SceneLoader {
             field_pet: None,
             platform_rider,
             world_gobs: std::mem::take(&mut self.world_gobs),
+            ambient_sound_waiting_for_arena_ready: false,
             field_effects: RefCell::new(self.field_effects.take()),
             field_weapons: RefCell::default(),
             effect_playback_seq: std::mem::take(&mut self.effect_playback_seq),
@@ -4114,8 +4117,28 @@ mod tests {
             ui.update(1. / 30., |_| manager.update(1. / 30.));
             input.borrow().end_frame();
         };
+        let playing_wb013 = || {
+            let vm = vm.borrow();
+            let scene = vm.vm_context.scene.borrow();
+            scene
+                .world_gobs
+                .iter()
+                .filter_map(|((key, _), object)| {
+                    if let WorldGob::Sound(entity, sound) = object
+                        && entity.name() == "sound:WB013"
+                        && sound.inner::<AudioSourceComponent>().playback_state()
+                            == AudioSourceState::Playing
+                    {
+                        Some(key.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
         for _ in 0..180 {
             tick();
+            assert!(playing_wb013().is_empty(), "WB013 started before movement");
             if vm.borrow().is_idle() && session.borrow().state().camera_mode() == Some(5) {
                 break;
             }
@@ -4150,6 +4173,12 @@ mod tests {
                 first_in_range.get_or_insert(scan);
             }
             tick();
+            let playing = if scan < 66 {
+                vec![]
+            } else {
+                vec![b"sound001".to_vec()]
+            };
+            assert_eq!(playing_wb013(), playing, "movement scan {scan}");
             let position = vm.borrow().vm_context.leader_pos();
             let state = session.borrow();
             assert_eq!(state.state().camera_mode(), Some(5));

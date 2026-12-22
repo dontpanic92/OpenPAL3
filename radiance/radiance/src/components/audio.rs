@@ -150,6 +150,10 @@ pub struct AudioSourceComponent {
 type PlaybackSchedule = dyn FnMut(f32, Vec3, AudioSourceState) -> Option<u32>;
 
 impl AudioSourceComponent {
+    pub fn playback_state(&self) -> AudioSourceState {
+        self.source.borrow().state()
+    }
+
     /// Build an audio node from raw encoded audio `data` (decoded with
     /// `codec`). The source is minted from `audio_engine`; spatial
     /// parameters are applied at construction so they're live before the

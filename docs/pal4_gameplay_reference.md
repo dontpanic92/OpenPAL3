@@ -6459,17 +6459,31 @@ party component, and synthetic held-forward input. Mode selection and
 live follow now use the same height rule. The port's merged model bound
 leaves entry target Y about `0.0006` lower. Its pre-movement scan-66
 target is `(304.35828, -209.01897, 873.6389)`, also first in range after
-placement. In the actual port run, however, `sound001` has already
-admitted at the pre-placement target `(0, 70.64696, 0)`: fixture tick
-31 produced `0x008bda66`, and the retained voice prevents another draw
-on scan 66. This is not yet a retail/port admission mismatch proven at
-the transition boundary. The retail replay supplies the authored heading
-and starts ordinary scans after the position/preset suffix; it does not
-run the entire inbound VM initializer or compose all EFT callbacks.
-Retail's frame callback checks the arena-ready flag before the GOB pass
-(`0x0058e128`), but `M14_3_init` can call the ready/restore path before
-the inbound suffix. The first permitted full retail scan and the small
-input-path divergence remain unverified. No lava eligibility changes.
+placement. Before the arena-ready fix, the port admitted `sound001` at
+the pre-placement target `(0, 70.64696, 0)`: fixture tick 31 produced
+`0x008bda66`, and the retained voice prevented a retry on scan 66.
+
+Both retail dumps rule out that pre-placement start. The normal
+`giArenaLoad` (`0x005d2290`) clears arena `+0xc4` and sets neither an
+archive load type nor `PALGAMEIV_LOADING_AUTOREADY`. The type-0 load
+at `0x0058e91d` resets `MainCamera` to `(0, 0, 0)`, loads block data
+and queues `M14_3_init`, leaving `+0xc4` and archive-restore `+0x1bc`
+zero. The archive loader (`0x0051aba0`) that sets `+0x1bc` is not on
+this path. The init's `giArenaReadyRestore` (`0x005d2a10`) therefore
+returns without opening the gate. The adventure callback checks
+`+0xc4` at `0x0058e128` before calling the GOB pass at `0x00519930`.
+The outer `func1004` publishes position, facing and camera preset before
+`giArenaReady` writes `+0xc4` at `0x005d29da`. The first allowed SOUND
+callbacks see the placed target, outside all eight `WB013` radii; none
+draw or play before movement. The port now holds scripted-load ambient
+schedules until `giArenaReady`. Its first playback is `sound001` on
+movement scan 66 with the same CRT state `0x2844dde8` and backend count
+zero as retail; the voice remains active through scan 75. This change
+does not alter other GOB/EFT timing, archive/save entry, or lava
+eligibility. The offline replay
+executes the gate and SOUND dispatch in both dumps using adapted VM,
+loader, renderer and mixer boundaries; it does not establish exact
+wall-clock timing or explain the small movement-path difference.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
