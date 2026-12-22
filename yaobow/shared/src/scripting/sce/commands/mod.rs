@@ -200,7 +200,7 @@ pub use role_stop::SceCommandRoleStop;
 pub use role_turn_face::SceCommandRoleTurnFace;
 pub use script_run_mode::SceCommandScriptRunMode;
 pub use scene_effect::SceCommandSceneEffect;
-pub(crate) use scene_effect::{SceCommandPaperSpirit, SceCommandSkyEffect};
+pub(crate) use scene_effect::{SceCommandPaperSpirit, SceCommandProtagonistSmoke, SceCommandSkyEffect};
 pub use set_bigmap_element::SceCommandSetBigMapElement;
 pub use show_chat_rest::SceCommandShowChatRest;
 pub(crate) use show_chat_rest::{ChatRestEvent, ChatRestState};

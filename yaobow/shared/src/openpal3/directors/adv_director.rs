@@ -1992,7 +1992,10 @@ impl AdventureDirectorProps {
         {
             scene
                 .inner::<crate::openpal3::scene::ScnScene>()
-                .submit_scene_emitters(&mut *engine.borrow_mut());
+                .submit_scene_emitters(
+                    &mut *engine.borrow_mut(),
+                    self.sce_vm.global_state().role_controlled(),
+                );
         }
     }
 

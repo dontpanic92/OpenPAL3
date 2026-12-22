@@ -317,6 +317,13 @@ impl ScnScene {
     }
 
     #[cfg(not(vita))]
+    pub(crate) fn set_protagonist_smoke(&self, enabled: bool) -> std::io::Result<()> {
+        self.emitters
+            .borrow_mut()
+            .set_protagonist_smoke(&self.asset_mgr, enabled)
+    }
+
+    #[cfg(not(vita))]
     pub(crate) fn update_scene_emitters(
         &self,
         delta: f32,
@@ -327,12 +334,14 @@ impl ScnScene {
             let persistent = state.persistent_state();
             let position = self.get_role_entity(persistent.role_controlled())
                 .map(|entity| entity.transform().borrow().position());
-            self.emitters.borrow_mut().update_water_magic(
+            let mut emitters = self.emitters.borrow_mut();
+            emitters.update_water_magic(
                 &self.asset_mgr,
                 &self.scene,
                 persistent.water_magic(),
                 position,
             );
+            emitters.advance_protagonist_smoke(delta, persistent.role_controlled());
         }
         let cues = self
             .emitters
@@ -349,9 +358,18 @@ impl ScnScene {
     pub(crate) fn submit_scene_emitters(
         &self,
         engine: &mut dyn radiance::rendering::RenderingEngine,
+        controlled_role: i32,
     ) {
-        if let Err(error) = self.emitters.borrow_mut().submit(&self.scene, engine) {
+        let mut emitters = self.emitters.borrow_mut();
+        if let Err(error) = emitters.submit(&self.scene, engine) {
             log::debug!("Cannot submit scene effects: {error}");
+        }
+        if let Err(error) =
+            emitters.submit_protagonist_smoke(&self.scene, engine, controlled_role, || {
+                self.get_role_entity(0)
+            })
+        {
+            log::debug!("Cannot submit protagonist smoke: {error}");
         }
     }
 

@@ -12,6 +12,36 @@ use radiance::{
 use super::ScalarOperand;
 
 #[derive(Debug, Clone)]
+pub(crate) struct SceCommandProtagonistSmoke(pub bool);
+
+impl SceCommand for SceCommandProtagonistSmoke {
+    fn update(
+        &mut self,
+        _scene_manager: ComRc<ISceneManager>,
+        _: &Ui,
+        _: &mut SceState,
+        _: f32,
+    ) -> bool {
+        #[cfg(not(vita))]
+        if let Some(scene) = _scene_manager.scn_scene() {
+            if let Err(error) = scene
+                .inner::<crate::openpal3::scene::ScnScene>()
+                .set_protagonist_smoke(self.0)
+            {
+                log::warn!("Cannot start protagonist smoke: {error}");
+            }
+        } else {
+            log::warn!("Cannot change protagonist smoke without a field scene");
+        }
+        #[cfg(vita)]
+        if self.0 {
+            log::warn!("Protagonist smoke is not supported on Vita");
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct SceCommandPaperSpirit {
     pub mode: ScalarOperand,
     pub slot: ScalarOperand,

@@ -1,14 +1,26 @@
+use std::{collections::BTreeMap, rc::Rc};
+
 use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
-    math::Vec3,
-    rendering::RenderingEngine,
+    math::{Mat44, Vec3},
+    rendering::{MipmapMode, Pal3QuadDraw, RenderingEngine},
+    scene::Camera,
 };
 
 use crate::openpal3::{
     asset_manager::AssetManager,
-    combat::{audio_playback::AudioCue, presentation_host::EffectRuntime},
+    combat::{
+        audio_playback::AudioCue,
+        particle_shapes::ParticleRng,
+        presentation_host::EffectRuntime,
+        quad_material::{QuadRenderContext, QuadTextureResource},
+        quad_projection::{QuadProjection, native_camera_view},
+        sparticle::{SParticleAsset, SParticleRuntime},
+    },
 };
+
+use super::RoleController;
 
 #[derive(Default)]
 pub(super) struct SceneEmitters {
@@ -20,8 +32,72 @@ pub(super) struct SceneEmitters {
     playback: Option<EffectRuntime>,
     water_magic: Option<u32>,
     water_magic_failed: bool,
+    protagonist_smoke: Option<ProtagonistSmoke>,
     time: f32,
     faulted: bool,
+}
+
+struct ProtagonistSmoke {
+    enabled: bool,
+    particles: SParticleRuntime,
+    textures: BTreeMap<String, QuadTextureResource>,
+    rng: ParticleRng,
+}
+
+impl ProtagonistSmoke {
+    fn load(vfs: &mini_fs::MiniFs) -> std::io::Result<Self> {
+        let asset = Rc::new(SParticleAsset::load(vfs, "effect/spar/abc.par")?);
+        let textures = asset
+            .textures
+            .iter()
+            .map(|name| Ok((name.clone(), QuadTextureResource::load(vfs, name)?)))
+            .collect::<std::io::Result<_>>()?;
+        Ok(Self {
+            enabled: false,
+            particles: SParticleRuntime::new(asset),
+            textures,
+            rng: ParticleRng::new(1),
+        })
+    }
+
+    fn active_for(&self, controlled_role: i32) -> bool {
+        self.enabled && controlled_role == 0
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.particles.reset();
+        self.enabled = enabled;
+    }
+
+    fn prepare_draws(&self, camera: &Camera, origin: [f32; 3]) -> anyhow::Result<Vec<Pal3QuadDraw>> {
+        let mut draws = Vec::new();
+        self.particles
+            .prepare_draws(
+                origin,
+                Mat44::new_identity().floats(),
+                &native_camera_view(camera).map_err(|error| anyhow::anyhow!("{error:?}"))?,
+                &QuadProjection::for_scene(camera),
+                &self.textures,
+                QuadRenderContext::frame_baseline(MipmapMode::Disabled),
+                &mut draws,
+            )
+            .map_err(|error| anyhow::anyhow!("Cannot prepare protagonist smoke: {error:?}"))?;
+        Ok(draws)
+    }
+}
+
+fn smoke_origin(actor: &Mat44, tag: Option<Mat44>, transformed: bool) -> [f32; 3] {
+    // MV3 tags are already reflected into scene space; SPar drawing expects native XYZ.
+    let pose = tag.map(|tag| Mat44::multiplied(actor, &tag));
+    let origin = pose.as_ref().unwrap_or(actor);
+    let height = if pose.is_some() {
+        0.
+    } else if transformed {
+        80.
+    } else {
+        62.
+    };
+    [-origin[0][3], origin[1][3] + height, -origin[2][3]]
 }
 
 struct Emitter {
@@ -33,6 +109,62 @@ struct Emitter {
 }
 
 impl SceneEmitters {
+    pub(super) fn set_protagonist_smoke(
+        &mut self,
+        assets: &AssetManager,
+        enabled: bool,
+    ) -> std::io::Result<()> {
+        if enabled && self.protagonist_smoke.is_none() {
+            self.protagonist_smoke = Some(ProtagonistSmoke::load(assets.vfs())?);
+        }
+        if let Some(smoke) = &mut self.protagonist_smoke {
+            smoke.set_enabled(enabled);
+        }
+        Ok(())
+    }
+
+    pub(super) fn advance_protagonist_smoke(&mut self, delta: f32, controlled_role: i32) {
+        if let Some(smoke) = &mut self.protagonist_smoke
+            && smoke.active_for(controlled_role)
+            && delta.is_finite()
+            && delta > 0.
+        {
+            smoke.particles.step(delta, &mut smoke.rng);
+        }
+    }
+
+    pub(super) fn submit_protagonist_smoke(
+        &self,
+        scene: &ComRc<IScene>,
+        engine: &mut dyn RenderingEngine,
+        controlled_role: i32,
+        protagonist: impl FnOnce() -> Option<ComRc<IEntity>>,
+    ) -> anyhow::Result<()> {
+        let Some(smoke) = self
+            .protagonist_smoke
+            .as_ref()
+            .filter(|smoke| smoke.active_for(controlled_role) && !smoke.particles.is_empty())
+        else {
+            return Ok(());
+        };
+        let actor = protagonist().ok_or_else(|| anyhow::anyhow!("Missing protagonist actor"))?;
+        let controller = RoleController::get_role_controller(actor.clone())
+            .ok_or_else(|| anyhow::anyhow!("Missing protagonist role controller"))?;
+        let controller = controller.inner::<RoleController>();
+        let origin = smoke_origin(
+            actor.transform().borrow().matrix(),
+            controller.attachment_transform("tag_effect"),
+            controller.model_name() == "107",
+        );
+        let draws = smoke.prepare_draws(&scene.camera(), origin)?;
+        if !draws.is_empty() {
+            engine
+                .submit_quads(draws)
+                .map_err(|_| anyhow::anyhow!("Rendering engine rejected protagonist smoke"))?;
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn group_for(&self, name: &str) -> Option<u32> {
         self.nodes
@@ -267,7 +399,73 @@ mod tests {
     use super::*;
     use crate::{GameType, openpal3::scene::mechanism_tests::UnusedFactory};
     use radiance::scene::CoreScene;
-    use std::rc::Rc;
+
+    #[test]
+    fn protagonist_smoke_uses_rotated_tag_or_model_height() {
+        let mut actor = Mat44::new_identity();
+        actor[0] = [0., 0., 1., 10.];
+        actor[1][3] = 20.;
+        actor[2] = [-1., 0., 0., 30.];
+        let mut tag = Mat44::new_identity();
+        tag[0][3] = -4.;
+        tag[1][3] = 5.;
+        tag[2][3] = -6.;
+        assert_eq!(smoke_origin(&actor, Some(tag), true), [-4., 25., -34.]);
+        assert_eq!(smoke_origin(&actor, None, false), [-10., 82., -30.]);
+        assert_eq!(smoke_origin(&actor, None, true), [-10., 100., -30.]);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_protagonist_smoke_pauses_stops_and_restarts_from_cached_resources() {
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets = AssetManager::new_for_game(Rc::new(UnusedFactory), vfs, GameType::PAL3A);
+        let mut emitters = SceneEmitters::default();
+        let camera = Camera::new();
+        let origin = [10., 62., -30.];
+        let prepare = |emitters: &SceneEmitters| {
+            emitters
+                .protagonist_smoke
+                .as_ref()
+                .unwrap()
+                .prepare_draws(&camera, origin)
+                .unwrap()
+        };
+        emitters.set_protagonist_smoke(&assets, false).unwrap();
+        assert!(emitters.protagonist_smoke.is_none());
+        emitters.set_protagonist_smoke(&assets, true).unwrap();
+        emitters.advance_protagonist_smoke(0.1, 0);
+        let first = prepare(&emitters);
+        assert!(!first.is_empty());
+        let smoke = emitters.protagonist_smoke.as_ref().unwrap();
+        assert!(smoke.active_for(0));
+        assert!(!smoke.active_for(1));
+        emitters.advance_protagonist_smoke(1.0, 1);
+        let paused = prepare(&emitters);
+        assert_eq!(first[0].vertices().data(), paused[0].vertices().data());
+        emitters.advance_protagonist_smoke(0.1, 0);
+        assert_ne!(first[0].vertices().data(), prepare(&emitters)[0].vertices().data());
+        emitters.set_protagonist_smoke(&assets, false).unwrap();
+        assert!(prepare(&emitters).is_empty());
+        assert!(!emitters.protagonist_smoke.as_ref().unwrap().active_for(0));
+        emitters.advance_protagonist_smoke(0.1, 0);
+        assert!(prepare(&emitters).is_empty());
+
+        let empty_assets = AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(mini_fs::MiniFs::new(false)),
+            GameType::PAL3A,
+        );
+        emitters.set_protagonist_smoke(&empty_assets, true).unwrap();
+        assert!(prepare(&emitters).is_empty());
+        emitters.advance_protagonist_smoke(0.1, 0);
+        assert!(!prepare(&emitters).is_empty());
+        emitters.set_protagonist_smoke(&empty_assets, true).unwrap();
+        assert!(prepare(&emitters).is_empty());
+    }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]

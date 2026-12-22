@@ -61,7 +61,7 @@ pub mod settlement;
 pub mod setup;
 pub mod shock_playback;
 #[cfg(not(vita))]
-mod sparticle;
+pub(super) mod sparticle;
 mod spell_name;
 mod spell_scroll;
 mod spell_selection;

@@ -15,7 +15,7 @@ use super::{
     quad_projection::QuadProjection,
 };
 
-pub(super) struct SParticleAsset {
+pub(in crate::openpal3) struct SParticleAsset {
     file: SParticleFile,
     pub textures: Vec<String>,
 }
@@ -36,7 +36,7 @@ impl SParticleAsset {
     }
 }
 
-pub(super) struct SParticleRuntime {
+pub(in crate::openpal3) struct SParticleRuntime {
     asset: Rc<SParticleAsset>,
     groups: Vec<GroupState>,
 }

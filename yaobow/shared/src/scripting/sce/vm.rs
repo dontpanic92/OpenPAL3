@@ -1789,6 +1789,8 @@ impl SceProcContext {
                 }
             }
             198 if pal3a => Some(Box::new(SceCommandCameraControl::ClearHorizontalDirection)),
+            199 if pal3a => Some(Box::new(SceCommandProtagonistSmoke(true))),
+            200 if pal3a => Some(Box::new(SceCommandProtagonistSmoke(false))),
             201 => {
                 // RolePathOut
                 command!(
@@ -4346,6 +4348,24 @@ mod gameplay_tests {
             SceCommandCameraControl::Follow(false).debug()
         );
         assert_eq!(context.program_counter, 46);
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_protagonist_smoke_start_and_stop_are_nonblocking() {
+        use crate::openpal3::loaders::sce_loader::sce_load_from_file;
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
+        let sce = Rc::new(sce_load_from_file(&vfs, "/scene/sce/Sce/q02.sce"));
+        for (proc, start, stop) in [(5031, 3231, 3577), (2029, 464, 670)] {
+            let mut context = SceProcContext::new_from_id(sce.clone(), proc);
+            for (offset, enabled) in [(start, true), (stop, false)] {
+                context.program_counter = offset;
+                let command = context.decode_next_cmd(true).unwrap();
+                assert_eq!(command.debug(), SceCommandProtagonistSmoke(enabled).debug());
+                assert!(!command.blocks_script());
+                assert_eq!(context.program_counter, offset + 4);
+            }
+        }
     }
 
     #[test]
