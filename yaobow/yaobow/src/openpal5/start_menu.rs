@@ -844,7 +844,7 @@ impl Pal5StartMenuDirector {
                     offset_x,
                     offset_y,
                     load_confirmation,
-                    layout.save_cards.as_ref(),
+                    layout.save_load.as_ref(),
                 );
             }
         }
@@ -1353,7 +1353,7 @@ fn load_assets(
                 &mut textures,
                 &mut sprites,
             );
-            for id in panels::picture_ids(panel, dlc_chapters, layout.save_cards.as_ref(), game) {
+            for id in panels::picture_ids(panel, dlc_chapters, layout.save_load.as_ref(), game) {
                 ensure_sprite(
                     id,
                     vfs,
@@ -1428,9 +1428,9 @@ fn load_game_layout(vfs: &MiniFs, game: GameType, variant: layout::LayoutVariant
         match vfs
             .read_to_end(option_path)
             .map_err(anyhow::Error::from)
-            .and_then(|bytes| layout::parse_save_cards_layout(&bytes))
+            .and_then(|bytes| crate::openpal5::dialogs::save_load::SaveLoadDialog::parse(&bytes))
         {
-            Ok(save_cards) => menu.save_cards = Some(save_cards),
+            Ok(save_load) => menu.save_load = Some(save_load),
             Err(error) => log::warn!("PAL5Q start menu: {option_path} unavailable: {error}"),
         }
         let music_path = layout::music_layout_path(variant);
@@ -1522,7 +1522,7 @@ fn synthetic_layout(widescreen: bool) -> MenuLayout {
         height,
         buttons,
         panels: Vec::new(),
-        save_cards: None,
+        save_load: None,
     }
 }
 

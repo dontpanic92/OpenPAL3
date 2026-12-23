@@ -74,7 +74,7 @@ impl<T: Copy + PartialEq> Pointer<T> {
 }
 
 /// Identifies the interactive parts of a generic OIRAMLOOK scrollbar.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ScrollTarget {
     Thumb,
     Step(i32),
@@ -82,7 +82,7 @@ pub enum ScrollTarget {
 }
 
 /// Reusable state for any vertical OIRAMLOOK scrollbar.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ScrollState {
     pub scroll: f32,
     pub repeat_timer: f32,

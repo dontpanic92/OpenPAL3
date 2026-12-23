@@ -1,8 +1,8 @@
 use anyhow::{anyhow, bail};
 
+use crate::openpal5::dialogs::save_load::SaveLoadDialog;
 pub use crate::openpal5::ui::xml::{
-    LayoutVariant, PictureStates, Rect, SaveCardLayout, Scrollbar, UiPanel, panel_picture_id,
-    parse_ask_box, parse_save_cards_layout,
+    LayoutVariant, PictureStates, Rect, Scrollbar, UiPanel, panel_picture_id, parse_ask_box,
 };
 use crate::openpal5::ui::xml::{decode_gbk_xml, parse_ui_panel, required_f32, required_u32};
 
@@ -27,13 +27,13 @@ pub struct MenuButton {
     pub down_sound: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct MenuLayout {
     pub width: f32,
     pub height: f32,
     pub buttons: Vec<MenuButton>,
     pub panels: Vec<MenuPanel>,
-    pub save_cards: Option<SaveCardLayout>,
+    pub save_load: Option<SaveLoadDialog>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +171,7 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         height,
         buttons,
         panels,
-        save_cards: None,
+        save_load: None,
     })
 }
 

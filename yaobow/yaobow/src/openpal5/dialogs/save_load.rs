@@ -1,0 +1,519 @@
+//! Shared `PlaneSLContent` Save/Load dialog controller driven by
+//! `OptionDlg{1280,1440}.xml` (used by both the start menu and in-game
+//! Save/Load).
+//!
+//! All layout, hit-testing, scrollbar interaction, and drawing are handled
+//! generically by [`UiTree`]; this controller only mutates named controls and
+//! translates [`UiEvent::Clicked`] into slot selections.
+
+use anyhow::{anyhow, bail};
+
+use crate::openpal5::ui::UiCanvas;
+use crate::openpal5::ui::tree::{ControlKind, UiEvent, UiNodeId, UiTarget, UiTree};
+use crate::openpal5::ui::widgets::Pointer;
+use crate::openpal5::ui::xml::{PictureStates, Rect};
+
+/// View data for a single occupied save slot rendered in `PlaneSLContent`.
+pub struct SaveCardEntry<'a> {
+    pub slot: i32,
+    pub summary: &'a str,
+    pub play_time_seconds: Option<f32>,
+    pub portraits: [Option<u32>; 4],
+    pub thumbnail_com_id: Option<i32>,
+}
+
+#[derive(Clone)]
+struct RowBindings {
+    button: UiNodeId,
+    normal_pictures: PictureStates,
+    portraits: [UiNodeId; 4],
+    map_name: UiNodeId,
+    play_time: UiNodeId,
+    thumbnail: UiNodeId,
+    digit_high: UiNodeId,
+    digit_low: UiNodeId,
+    auto_label: Option<UiNodeId>,
+}
+
+/// Controller for OIRAMLOOK's `PlaneSLContent` Save/Load card list.
+#[derive(Clone)]
+pub struct SaveLoadDialog {
+    tree: UiTree,
+    rows: Vec<RowBindings>,
+    scrollbar: UiNodeId,
+    auto_pictures: PictureStates,
+    digit_zero_picture: u32,
+}
+
+impl SaveLoadDialog {
+    /// Parses `PlaneSLContent` from `/UI/OptionDlg{1280,1440}.xml` into a
+    /// generic [`UiTree`] and binds its named controls.
+    pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
+        let mut tree = UiTree::parse_subtree(bytes, "PlaneSLContent")?;
+
+        let mut row_indices: Vec<(usize, UiNodeId)> = tree
+            .root()
+            .children
+            .iter()
+            .filter_map(|child| {
+                let index = child
+                    .name
+                    .strip_prefix("ButtonRow")?
+                    .parse::<usize>()
+                    .ok()?;
+                Some((index, child.id))
+            })
+            .collect();
+        row_indices.sort_by_key(|(index, _)| *index);
+        if row_indices.is_empty() {
+            bail!("PlaneSLContent has no ButtonRow controls");
+        }
+
+        let mut rows = Vec::with_capacity(row_indices.len());
+        let mut digit_zero = None;
+        let mut has_auto_label = false;
+
+        for (index, button_id) in row_indices {
+            let row_name = format!("ButtonRow{index}");
+            let normal_pictures = tree
+                .node(button_id)
+                .and_then(|node| node.pictures)
+                .ok_or_else(|| anyhow!("{row_name} lacks NormalPic"))?;
+            // Preserve retail hover art while the pointer is held down on a card.
+            let normal_pictures = PictureStates {
+                down: normal_pictures.hover,
+                ..normal_pictures
+            };
+
+            let child_id = |name: String| -> anyhow::Result<UiNodeId> {
+                tree.find(&format!("{row_name}/{name}"))
+                    .map(|node| node.id)
+                    .ok_or_else(|| anyhow!("{row_name} lacks {name}"))
+            };
+
+            let portraits = [
+                child_id(format!("LabelCh{index}1"))?,
+                child_id(format!("LabelCh{index}2"))?,
+                child_id(format!("LabelCh{index}3"))?,
+                child_id(format!("LabelCh{index}4"))?,
+            ];
+            let map_name = child_id(format!("LabelMapName{index}"))?;
+            let play_time = child_id(format!("LabelTime{index}"))?;
+            let thumbnail = child_id(format!("LabelScreen{index}"))?;
+            let digit_high = child_id(format!("LabelNumHigh{index}"))?;
+            let digit_low = child_id(format!("LabelNumLow{index}"))?;
+            let auto_label = tree
+                .find(&format!("{row_name}/LabelNumHigh5"))
+                .map(|node| node.id);
+
+            if auto_label.is_some() {
+                has_auto_label = true;
+            }
+            if digit_zero.is_none()
+                && let Some(pic) = tree
+                    .node(digit_high)
+                    .and_then(|node| node.pictures)
+                    .map(|pics| pics.normal)
+            {
+                // Retail authors LabelNumHigh* with digit '1' (2532 -> UV 2531); digit '0' is one before it.
+                digit_zero = Some(pic.saturating_sub(1));
+            }
+
+            // Configure single-line vertical centering and white text on card labels once.
+            for label_id in [map_name, play_time] {
+                if let Some(node) = tree.node_mut(label_id) {
+                    node.caption_style.vertical_center = true;
+                    node.caption_style.color = Some([1.0; 4]);
+                }
+            }
+
+            rows.push(RowBindings {
+                button: button_id,
+                normal_pictures,
+                portraits,
+                map_name,
+                play_time,
+                thumbnail,
+                digit_high,
+                digit_low,
+                auto_label,
+            });
+        }
+
+        if !has_auto_label {
+            bail!("PlaneSLContent lacks LabelNumHigh5");
+        }
+        let digit_zero_picture =
+            digit_zero.ok_or_else(|| anyhow!("PlaneSLContent lacks LabelNumHigh NormalPic"))?;
+        let scrollbar = tree
+            .root()
+            .children
+            .iter()
+            .find(|child| matches!(child.kind, ControlKind::ScrollBar { .. }))
+            .map(|child| child.id)
+            .ok_or_else(|| anyhow!("PlaneSLContent lacks ScrollBar"))?;
+
+        let first_normal = rows[0].normal_pictures.normal;
+        let auto_normal = first_normal.saturating_sub(2);
+        let auto_hover = first_normal.saturating_sub(1);
+        let auto_pictures = PictureStates {
+            normal: auto_normal,
+            hover: auto_hover,
+            down: auto_hover,
+            disabled: auto_normal,
+        };
+
+        Ok(Self {
+            tree,
+            rows,
+            scrollbar,
+            auto_pictures,
+            digit_zero_picture,
+        })
+    }
+
+    /// Returns all atlas picture IDs needed by this dialog, including dynamic
+    /// auto-save card art and 0–9 slot digit sprites.
+    pub fn picture_ids(&self) -> Vec<u32> {
+        let mut ids = self.tree.picture_ids();
+        ids.extend(self.auto_pictures.all());
+        ids.extend(self.digit_zero_picture..self.digit_zero_picture + 10);
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Updates the retained [`UiTree`] controls to reflect `entries` and the
+    /// current scroll position (applying any discrete `controller_step`).
+    pub fn sync(&mut self, entries: &[SaveCardEntry<'_>], controller_step: i32) {
+        let row_count = self.rows.len() as i32;
+        if row_count == 0 {
+            return;
+        }
+        let last = last_slot(entries);
+        let max = (last + 1 - row_count).max(0) as f32;
+        let current = self
+            .tree
+            .node(self.scrollbar)
+            .and_then(|node| node.scroll_value())
+            .unwrap_or(0.0);
+        let next_scroll = (current + controller_step as f32).clamp(0.0, max);
+        if let Some(bar) = self.tree.node_mut(self.scrollbar) {
+            bar.set_scroll(next_scroll, max, [1.0, row_count as f32]);
+        }
+
+        let slots = visible_slots(next_scroll, last, row_count);
+        for (row, slot) in self.rows.iter().zip(slots) {
+            let entry = entries.iter().find(|entry| entry.slot == slot);
+            let card_pictures = if slot == 0 {
+                self.auto_pictures
+            } else {
+                row.normal_pictures
+            };
+
+            if let Some(button) = self.tree.node_mut(row.button) {
+                button.set_pictures(Some(card_pictures));
+                button.set_enabled(true);
+                button.down_sound = 0;
+            }
+
+            if let Some(auto_id) = row.auto_label
+                && let Some(auto_node) = self.tree.node_mut(auto_id)
+            {
+                auto_node.set_visible(slot == 0);
+            }
+
+            let digits = format!("{slot:02}");
+            for (digit_id, byte) in [row.digit_high, row.digit_low]
+                .into_iter()
+                .zip(digits.bytes())
+            {
+                if let Some(digit_node) = self.tree.node_mut(digit_id) {
+                    digit_node.set_visible(slot != 0);
+                    if slot != 0 {
+                        digit_node
+                            .set_picture(Some(self.digit_zero_picture + u32::from(byte - b'0')));
+                    }
+                }
+            }
+
+            for (index, &portrait_id) in row.portraits.iter().enumerate() {
+                if let Some(portrait_node) = self.tree.node_mut(portrait_id) {
+                    let pic = entry.and_then(|e| e.portraits[index]);
+                    portrait_node.set_visible(pic.is_some());
+                    portrait_node.set_picture(pic);
+                }
+            }
+
+            if let Some(map_node) = self.tree.node_mut(row.map_name) {
+                map_node.set_caption(entry.map(|e| e.summary.to_string()));
+            }
+            if let Some(time_node) = self.tree.node_mut(row.play_time) {
+                time_node.set_caption(entry.and_then(|e| play_time_label(e.play_time_seconds)));
+            }
+            if let Some(thumb_node) = self.tree.node_mut(row.thumbnail) {
+                thumb_node.set_texture(entry.and_then(|e| e.thumbnail_com_id));
+            }
+        }
+    }
+
+    /// Synchronizes save-slot data, renders the generic [`UiTree`], and
+    /// returns the slot number if the user activated an occupied save card.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render<T: Copy + PartialEq>(
+        &mut self,
+        canvas: &UiCanvas,
+        rect: Rect,
+        entries: &[SaveCardEntry<'_>],
+        scale: f32,
+        pointer: &mut Pointer<T>,
+        controller_step: i32,
+        map_target: impl Fn(UiTarget) -> T + Copy,
+        is_scrollbar_target: impl Fn(T) -> bool + Copy,
+    ) -> Option<i32> {
+        self.sync(entries, controller_step);
+        let events = self.tree.render_with_pointer(
+            canvas,
+            [rect.x, rect.y],
+            scale,
+            pointer,
+            map_target,
+            is_scrollbar_target,
+        );
+
+        let last = last_slot(entries);
+        let row_count = self.rows.len() as i32;
+        let scroll = self
+            .tree
+            .node(self.scrollbar)
+            .and_then(|node| node.scroll_value())
+            .unwrap_or(0.0);
+        let first_slot = visible_slots(scroll, last, row_count).start;
+
+        for event in events {
+            if let UiEvent::Clicked { id, .. } = event
+                && let Some(row_index) = self.rows.iter().position(|row| row.button == id)
+            {
+                let slot = first_slot + row_index as i32;
+                if entries.iter().any(|entry| entry.slot == slot) {
+                    return Some(slot);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn last_slot(entries: &[SaveCardEntry<'_>]) -> i32 {
+    // The title previously exposed slot 100; keep it reachable if it exists.
+    if entries.iter().any(|entry| entry.slot == 100) {
+        100
+    } else {
+        99
+    }
+}
+
+fn visible_slots(scroll: f32, last: i32, rows: i32) -> std::ops::Range<i32> {
+    let first = (scroll as i32).clamp(0, (last + 1 - rows).max(0));
+    first..first + rows
+}
+
+fn play_time_label(seconds: Option<f32>) -> Option<String> {
+    let seconds = seconds.filter(|seconds| seconds.is_finite() && *seconds >= 0.0)? as u64;
+    Some(format!(
+        "{:02} : {:02} : {:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_SL_XML: &str = r#"
+    <Head><Plane ID="0" Width="1280" Height="1024" Left="0" Top="0">
+      <PlaneSLContent ID="0" Left="616" Top="416" Width="635" Height="356">
+        <ButtonRow1 Left="0" Top="13" Width="582" Height="78" NormalPic="2529" MouseOnPic="2530">
+          <LabelCh11 Left="67" Top="7" Width="50" Height="60" />
+          <LabelCh12 Left="129" Top="7" Width="50" Height="60" />
+          <LabelCh13 Left="191" Top="7" Width="50" Height="60" />
+          <LabelCh14 Left="253" Top="7" Width="50" Height="60" />
+          <LabelMapName1 Left="332" Top="12" Width="155" Height="26" CapFontSize="20" />
+          <LabelTime1 Left="332" Top="39" Width="150" Height="26" CapFontSize="20" />
+          <LabelScreen1 Left="489" Top="10" Width="80" Height="60" />
+          <LabelNumHigh1 Left="23" Top="24" Width="15" Height="27" NormalPic="2532" />
+          <LabelNumLow1 Left="39" Top="24" Width="15" Height="27" NormalPic="2533" />
+          <LabelNumHigh5 Left="23" Top="24" Width="38" Height="27" NormalPic="2778" />
+        </ButtonRow1>
+        <ScrollBar Left="599" Top="10" Width="30" Height="337" Type="8"
+          Btn0NormalPic="2316" Btn0MouseOnPic="2317" Btn0MouseDownPic="2318" Btn0DisablePic="2319"
+          Btn1NormalPic="2324" Btn1MouseOnPic="2325" Btn1MouseDownPic="2326" Btn1DisablePic="2327"
+          Btn2NormalPic="2320" Btn2MouseOnPic="2321" Btn2MouseDownPic="2322" Btn2DisablePic="2323"
+          SideSize="30" MidSize="30" DownSound="1210" />
+      </PlaneSLContent>
+    </Plane></Head>
+    "#;
+
+    #[test]
+    fn sync_binds_auto_slot_and_normal_slot_properties_onto_ui_tree() {
+        let mut dialog = SaveLoadDialog::parse(SAMPLE_SL_XML.as_bytes()).unwrap();
+        let entries = [
+            SaveCardEntry {
+                slot: 0,
+                summary: "明州",
+                play_time_seconds: Some(3661.0),
+                portraits: [Some(101), None, None, None],
+                thumbnail_com_id: Some(42),
+            },
+            SaveCardEntry {
+                slot: 1,
+                summary: "碧溪村",
+                play_time_seconds: Some(7200.0),
+                portraits: [Some(101), Some(102), None, None],
+                thumbnail_com_id: None,
+            },
+        ];
+
+        // Slot 0: auto-save art & LabelNumHigh5 visible, digit labels hidden.
+        dialog.sync(&entries, 0);
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1")
+                .unwrap()
+                .pictures
+                .unwrap()
+                .normal,
+            2526
+        );
+        assert!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelNumHigh5")
+                .unwrap()
+                .visible
+        );
+        assert!(
+            !dialog
+                .tree
+                .find("ButtonRow1/LabelNumHigh1")
+                .unwrap()
+                .visible
+        );
+        assert!(!dialog.tree.find("ButtonRow1/LabelNumLow1").unwrap().visible);
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelMapName1")
+                .unwrap()
+                .caption
+                .as_deref(),
+            Some("明州")
+        );
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelTime1")
+                .unwrap()
+                .caption
+                .as_deref(),
+            Some("01 : 01 : 01")
+        );
+        assert_eq!(
+            dialog.tree.find("ButtonRow1/LabelScreen1").unwrap().texture,
+            Some(42)
+        );
+        assert!(dialog.tree.find("ButtonRow1/LabelCh11").unwrap().visible);
+        assert!(!dialog.tree.find("ButtonRow1/LabelCh12").unwrap().visible);
+
+        // Scroll to slot 1: normal art, LabelNumHigh5 hidden, digits '0' & '1' visible.
+        dialog.sync(&entries, 1);
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1")
+                .unwrap()
+                .pictures
+                .unwrap()
+                .normal,
+            2528
+        );
+        assert!(
+            !dialog
+                .tree
+                .find("ButtonRow1/LabelNumHigh5")
+                .unwrap()
+                .visible
+        );
+        assert!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelNumHigh1")
+                .unwrap()
+                .visible
+        );
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelNumHigh1")
+                .unwrap()
+                .pictures
+                .unwrap()
+                .normal,
+            2530
+        );
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelNumLow1")
+                .unwrap()
+                .pictures
+                .unwrap()
+                .normal,
+            2531
+        );
+        assert_eq!(
+            dialog
+                .tree
+                .find("ButtonRow1/LabelMapName1")
+                .unwrap()
+                .caption
+                .as_deref(),
+            Some("碧溪村")
+        );
+    }
+
+    #[test]
+    fn prequel_save_viewport_starts_with_auto_and_stops_at_99() {
+        assert_eq!(visible_slots(0.0, 99, 4), 0..4);
+        assert_eq!(visible_slots(96.0, 99, 4), 96..100);
+        assert_eq!(visible_slots(200.0, 99, 4), 96..100);
+    }
+
+    #[test]
+    fn prequel_save_viewport_keeps_existing_slot_100_reachable() {
+        let entries = [SaveCardEntry {
+            slot: 100,
+            summary: "",
+            play_time_seconds: None,
+            portraits: [None; 4],
+            thumbnail_com_id: None,
+        }];
+        let last = last_slot(&entries);
+        assert_eq!(last, 100);
+        assert_eq!(visible_slots(97.0, last, 4), 97..101);
+    }
+
+    #[test]
+    fn saved_play_time_uses_whole_seconds_without_wrapping_hours() {
+        assert_eq!(play_time_label(Some(0.0)).as_deref(), Some("00 : 00 : 00"));
+        assert_eq!(
+            play_time_label(Some(100.0 * 3600.0 + 59.0 * 60.0 + 9.9)).as_deref(),
+            Some("100 : 59 : 09")
+        );
+        assert_eq!(play_time_label(Some(-1.0)), None);
+        assert_eq!(play_time_label(None), None);
+    }
+}

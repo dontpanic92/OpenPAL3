@@ -10,6 +10,7 @@ pub mod agent;
 mod audio;
 pub mod commands;
 pub mod context;
+pub mod dialogs;
 pub mod director;
 mod effect_camera;
 mod flash;

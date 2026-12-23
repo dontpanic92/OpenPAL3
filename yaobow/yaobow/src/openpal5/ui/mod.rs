@@ -1,8 +1,8 @@
 //! Shared OIRAMLOOK UI runtime for PAL5 / PAL5Q menus and in-game overlays:
 //! XML dialog/control parsing (`xml`), reusable widgets (`widgets`), and the
-//! shared `PlaneSLContent` Save/Load card list (`save_cards`).
+//! retained hierarchical control tree (`tree`).
 
-pub mod save_cards;
+pub mod tree;
 pub mod widgets;
 pub mod xml;
 

@@ -1,6 +1,7 @@
 use super::*;
+use crate::openpal5::dialogs::save_load::{SaveCardEntry, SaveLoadDialog};
 use crate::openpal5::ui::UiCanvas;
-use crate::openpal5::ui::save_cards::{SaveCardEntry, render_save_cards};
+use crate::openpal5::ui::tree::UiTarget;
 use crate::openpal5::ui::widgets::{
     Pointer as GenericPointer, ScrollState, ScrollTarget, caption_pixel_size, caption_scroll_range,
     draw_panel_text, draw_panel_text_lines, panel_text_height, render_ask_box, render_scrollbar,
@@ -80,7 +81,7 @@ pub(super) fn load_dlc(vfs: &MiniFs) -> Vec<DlcChapter> {
 pub(super) fn picture_ids(
     panel: &MenuPanel,
     chapters: &[DlcChapter],
-    save_cards: Option<&layout::SaveCardLayout>,
+    save_load: Option<&SaveLoadDialog>,
     game: GameType,
 ) -> impl Iterator<Item = u32> {
     let states = |pictures: PictureStates| pictures.all();
@@ -113,9 +114,9 @@ pub(super) fn picture_ids(
         .chain((panel.kind == PanelKind::Music).then_some(music::LIST_BACKING))
         .chain(
             (panel.kind == PanelKind::Load)
-                .then_some(save_cards)
+                .then_some(save_load)
                 .flatten()
-                .map(layout::SaveCardLayout::picture_ids)
+                .map(SaveLoadDialog::picture_ids)
                 .into_iter()
                 .flatten(),
         )
@@ -135,12 +136,14 @@ enum Target {
     ScrollThumb,
     MusicPage(usize),
     MusicPlay,
+    Ui(UiTarget),
 }
 
 #[derive(Default)]
 pub(super) struct PanelState {
     pressed: Option<Target>,
     scroll: ScrollState,
+    save_load: Option<(usize, SaveLoadDialog)>,
     cg_focus: Option<i32>,
     dlc_page: usize,
     confirming_slot: Option<i32>,
@@ -159,7 +162,10 @@ fn map_scroll_target(target: ScrollTarget) -> Target {
 fn is_scrollbar_target(target: Target) -> bool {
     matches!(
         target,
-        Target::ScrollThumb | Target::ScrollBy(_) | Target::ScrollPage(_)
+        Target::ScrollThumb
+            | Target::ScrollBy(_)
+            | Target::ScrollPage(_)
+            | Target::Ui(UiTarget::Scroll(_, _))
     )
 }
 
@@ -193,7 +199,7 @@ impl Pal5StartMenuDirector {
         offset_x: f32,
         offset_y: f32,
         load_confirmation: Option<&MenuPanel>,
-        save_cards: Option<&layout::SaveCardLayout>,
+        save_load_template: Option<&SaveLoadDialog>,
     ) {
         let fit = |rect: Rect| rect.scaled(scale, offset_x, offset_y);
         let mut state = self.panel_state.borrow_mut();
@@ -384,7 +390,7 @@ impl Pal5StartMenuDirector {
                     None,
                 );
             } else if name == "ButtonLoadContent" {
-                if let Some(card_layout) = save_cards {
+                if let Some(template) = save_load_template {
                     let draw_sprite = |host: &ComRc<IUiHost>, id: u32, rect: Rect| {
                         self.draw_sprite_id(host, id, rect);
                     };
@@ -407,19 +413,24 @@ impl Pal5StartMenuDirector {
                             thumbnail_com_id: entry.thumbnail.as_ref().map(|t| t.com_id()),
                         })
                         .collect();
-                    render_save_cards(
-                        &canvas,
-                        rect,
-                        card_layout,
-                        &entries,
-                        scale,
-                        &mut pointer,
-                        &mut state.scroll,
-                        i32::from(pad_down) - i32::from(pad_up),
-                        Target::Load,
-                        map_scroll_target,
-                        is_scrollbar_target,
-                    );
+                    let key = template as *const SaveLoadDialog as usize;
+                    if !matches!(state.save_load, Some((saved_key, _)) if saved_key == key) {
+                        state.save_load = Some((key, template.clone()));
+                    }
+                    if let Some((_, dialog)) = state.save_load.as_mut()
+                        && let Some(slot) = dialog.render(
+                            &canvas,
+                            rect,
+                            &entries,
+                            scale,
+                            &mut pointer,
+                            i32::from(pad_down) - i32::from(pad_up),
+                            Target::Ui,
+                            is_scrollbar_target,
+                        )
+                    {
+                        pointer.activated = Some((Target::Load(slot), 0));
+                    }
                 } else {
                     self.render_load_slots(ui, rect, scale, &mut pointer, &mut state, up, down);
                 }
@@ -579,7 +590,8 @@ impl Pal5StartMenuDirector {
                 | Target::MusicPage(_)
                 | Target::MusicPlay
                 | Target::ConfirmLoad
-                | Target::CancelLoad => {}
+                | Target::CancelLoad
+                | Target::Ui(_) => {}
             }
         }
     }
