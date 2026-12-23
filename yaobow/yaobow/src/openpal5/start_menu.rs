@@ -1042,20 +1042,6 @@ fn create_menu_vfs(asset_path: &str, game: GameType) -> MiniFs {
     vfs
 }
 
-fn read_title_atlas(vfs: &MiniFs, stem: &str) -> anyhow::Result<image::RgbaImage> {
-    let (bytes, format) = match vfs.read_to_end(&format!("{stem}.dds")) {
-        Ok(bytes) => (bytes, image::ImageFormat::Dds),
-        Err(dds_error) => (
-            vfs.read_to_end(&format!("{stem}.tga"))
-                .map_err(|tga_error| {
-                    anyhow::anyhow!("could not read DDS ({dds_error}) or TGA ({tga_error})")
-                })?,
-            image::ImageFormat::Tga,
-        ),
-    };
-    Ok(image::load_from_memory_with_format(&bytes, format)?.to_rgba8())
-}
-
 fn load_frame(
     vfs: &MiniFs,
     uvlist: &UvListFile,
@@ -1074,7 +1060,7 @@ fn load_frame(
         let texture_com_id = if let Some(texture_com_id) = uploaded.get(&atlas).copied() {
             texture_com_id
         } else {
-            let image = read_title_atlas(vfs, &atlas)
+            let image = super::ui::read_atlas_image(vfs, &atlas)
                 .map_err(|error| log::warn!("PAL5 start menu: failed to load {atlas}: {error:#}"))
                 .ok()?;
             let (width, height) = image.dimensions();
@@ -1101,32 +1087,6 @@ fn load_frame(
         });
     }
     Some(sequence)
-}
-
-pub(super) fn sprite_pixels(
-    vfs: &MiniFs,
-    uvlist: &UvListFile,
-    id: u32,
-    decoded: &mut HashMap<String, image::RgbaImage>,
-) -> Option<image::RgbaImage> {
-    let frame = uvlist.entries.get(&id)?.frames.first()?;
-    let path = format!(
-        "/Texture/{}",
-        frame.atlas.replace('\\', "/").trim_start_matches('/')
-    );
-    let image = match decoded.entry(path) {
-        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            let image = read_title_atlas(vfs, entry.key()).ok()?;
-            entry.insert(image)
-        }
-    };
-    let x = (frame.u0 * image.width() as f32).round() as u32;
-    let y = (frame.v0 * image.height() as f32).round() as u32;
-    let right = (frame.u1 * image.width() as f32).round() as u32;
-    let bottom = (frame.v1 * image.height() as f32).round() as u32;
-    (x < right && y < bottom && right <= image.width() && bottom <= image.height())
-        .then(|| image::imageops::crop_imm(image, x, y, right - x, bottom - y).to_image())
 }
 
 fn load_assets(
@@ -1207,7 +1167,7 @@ fn load_assets(
         for button in &layout.buttons {
             let id = button.pictures.normal;
             if let std::collections::hash_map::Entry::Vacant(entry) = button_masks.entry(id)
-                && let Some(image) = sprite_pixels(vfs, uvlist, id, &mut decoded)
+                && let Some(image) = super::ui::sprite_pixels(vfs, uvlist, id, &mut decoded)
             {
                 entry.insert(ButtonHitMask::new(&image));
             }

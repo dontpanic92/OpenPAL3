@@ -9,7 +9,7 @@ use radiance::rendering::{ComponentFactory, Sprite};
 use super::super::flash::{
     FRAME_INTERVAL_SEC, FlashTrack, flash_file_for_id, masked_alpha, parse_tracks, sample_track,
 };
-use super::super::start_menu::sprite_pixels;
+use super::super::ui::sprite_pixels;
 use super::Pal5ScriptContext;
 
 pub(super) struct SceneTitle {
