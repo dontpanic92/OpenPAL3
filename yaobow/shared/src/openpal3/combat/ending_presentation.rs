@@ -32,7 +32,6 @@ use super::{
 
 enum Phase {
     Victory(ActorAnimation),
-    RestoreIdle,
     Done,
 }
 
@@ -180,30 +179,16 @@ impl VictoryPose {
                     .poll()
                     .map_err(|error| anyhow::anyhow!("Invalidated victory animation: {error:?}"))?;
                 if step.finished || step.events.iter().any(|event| event.name == "over") {
-                    self.phase = Phase::RestoreIdle;
+                    // Retail 0x50fa20 holds the victory pose through settlement instead of
+                    // returning survivors to the combat idle stance.
+                    self.phase = Phase::Done;
                     Ok(VictoryStep {
                         over: true,
-                        ..Default::default()
+                        finished: true,
                     })
                 } else {
                     Ok(VictoryStep::default())
                 }
-            }
-            Phase::RestoreIdle => {
-                let clip = idle_clip_with(battle.action_clips(), self.slot, actor);
-                if !role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
-                    bail!("Missing victory idle animation {clip}");
-                }
-                self.playback_id = role.playback_id();
-                self.mesh_playback_id = role
-                    .active_animation()
-                    .inner::<AnimatedMeshComponent>()
-                    .playback_id();
-                self.phase = Phase::Done;
-                Ok(VictoryStep {
-                    finished: true,
-                    ..Default::default()
-                })
             }
             Phase::Done => Ok(VictoryStep {
                 finished: true,

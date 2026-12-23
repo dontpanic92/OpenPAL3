@@ -216,6 +216,10 @@ pub struct RoleController {
     patrol_forward: RefCell<bool>,
     patrol_mode: RefCell<u32>,
     patrol_speed: RefCell<f32>,
+    wander_home: Cell<Option<Vec3>>,
+    wander_target: Cell<Option<Vec3>>,
+    wander_wait: Cell<f32>,
+    wander_seed: Cell<u32>,
     monster_ai: RefCell<Option<(MonsterAiConfig, MonsterAiState)>>,
     script_action: RefCell<Option<ScriptAction>>,
     // Native role+500 survives RoleStop independently of the current clip.
@@ -366,6 +370,10 @@ impl RoleController {
             patrol_forward: RefCell::new(true),
             patrol_mode: RefCell::new(0),
             patrol_speed: RefCell::new(0.),
+            wander_home: Cell::new(None),
+            wander_target: Cell::new(None),
+            wander_wait: Cell::new(0.),
+            wander_seed: Cell::new(0x9e37_79b9),
             monster_ai: RefCell::new(None),
             script_action: RefCell::new(None),
             script_held: Cell::new(false),
@@ -828,8 +836,9 @@ impl RoleController {
         let transform = self.entity.transform();
         let transform = transform.borrow();
         let matrix = transform.matrix();
-        let angle = matrix[0][2].atan2(matrix[2][2]);
-        (std::f32::consts::PI - angle).to_degrees()
+        // Native forward is (+sin(yaw), 0, +cos(yaw)); Radiance forward is
+        // (-matrix[0][2], 0, -matrix[2][2]), which corresponds to yaw_rad + PI.
+        (-matrix[0][2]).atan2(-matrix[2][2]).to_degrees()
     }
 
     pub(crate) fn set_native_yaw(&self, yaw_deg: f32) {
@@ -837,7 +846,7 @@ impl RoleController {
         let mut transform = Transform::new();
         transform
             .set_position(&pos)
-            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::PI - yaw_deg.to_radians());
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::PI + yaw_deg.to_radians());
         *self.entity.transform().borrow_mut() = transform;
         self.reapply_script_scale();
     }
@@ -1442,7 +1451,7 @@ impl RoleController {
         settings: [f32; 2],
         planner: Rc<dyn ScriptFollowPlanner>,
     ) -> anyhow::Result<()> {
-        self.script_facing_reversed.set(None);
+        self.script_facing_reversed.set(Some(false));
         let pose = self
             .script_pose
             .get()
@@ -2109,6 +2118,52 @@ impl RoleController {
 
     pub fn has_patrol(&self) -> bool {
         self.patrol_path.borrow().len() >= 2
+    }
+
+    pub fn set_wander(&self, home: Vec3, speed: f32, seed: u32) {
+        self.wander_home.set(Some(home));
+        self.wander_target.set(None);
+        self.wander_wait.set(0.);
+        self.wander_seed.set(seed.wrapping_mul(2654435761) | 1);
+        *self.patrol_speed.borrow_mut() = speed;
+    }
+
+    pub fn has_wander(&self) -> bool {
+        self.wander_home.get().is_some()
+    }
+
+    pub fn wander_home(&self) -> Option<Vec3> {
+        self.wander_home.get()
+    }
+
+    pub fn wander_target(&self) -> Option<Vec3> {
+        self.wander_target.get()
+    }
+
+    pub fn set_wander_target(&self, target: Option<Vec3>) {
+        self.wander_target.set(target);
+    }
+
+    pub fn wander_wait(&self) -> f32 {
+        self.wander_wait.get()
+    }
+
+    pub fn set_wander_wait(&self, wait: f32) {
+        self.wander_wait.set(wait);
+    }
+
+    pub fn next_wander_rand(&self) -> f32 {
+        let next = self
+            .wander_seed
+            .get()
+            .wrapping_mul(1664525)
+            .wrapping_add(1013904223);
+        self.wander_seed.set(next);
+        (next >> 8) as f32 / ((1u32 << 24) as f32)
+    }
+
+    pub fn has_active_script_movement(&self) -> bool {
+        self.script_movement.borrow().is_some() || self.script_action.borrow().is_some()
     }
 
     pub fn patrol_speed(&self) -> f32 {

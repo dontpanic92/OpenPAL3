@@ -815,6 +815,7 @@ impl Menu {
                                 self.use_on(game, role);
                             }
                         } else {
+                            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                             self.role = role;
                             self.reset_panel();
                             self.feedback.clear();
@@ -857,6 +858,80 @@ impl Menu {
             c.menu_text(180., 240., "此游戏的角色与物品数据尚未接入", true);
         }
 
+        let pal3a = game.is_pal3a();
+        let mut close = false;
+        if self.tab == 7 {
+            if game.take_load_failed() {
+                self.browser.slots = Some(game.save_slots());
+                self.browser.feedback = "读取失败，存档可能已经改变".into();
+            }
+            self.browser.keys = if exiting {
+                BrowserKeys::default()
+            } else {
+                keys
+            };
+            let slot = self.browser.paint(c, false, p, exiting);
+            if !pal3a {
+                c.blit(&format!("{COMMON}Frame_Line.tga"), 784., 44., 17., 526.);
+                paint_time_money(c, game, false);
+            }
+            for cue in self.browser.take_sounds() {
+                game.play_save_browser_sound(cue as i32);
+            }
+            close |= slot == -1;
+            let quit = !modal && p.over(696., 456., 73., 75.);
+            c.blit(
+                &format!(
+                    "{ROOT}System/ExitGame{}.tga",
+                    variant(quit, p.down && !modal)
+                ),
+                696.,
+                456.,
+                73.,
+                75.,
+            );
+            if !modal && !self.browser.is_modal() && self.button(21, quit, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+                self.exit_confirmation = true;
+            }
+            self.audio.paint(
+                c,
+                game,
+                p,
+                modal || self.browser.is_modal() || self.exit_confirmation,
+            );
+            let deleted_slot = std::mem::take(&mut self.browser.delete_requested);
+            if deleted_slot > 0 {
+                let deleted = game.delete_save_slot(deleted_slot);
+                self.browser.slots = Some(game.save_slots());
+                self.browser.feedback = if deleted {
+                    "删除成功"
+                } else {
+                    "删除失败，存档可能已经改变"
+                }
+                .into();
+            } else if slot > 0 {
+                match self.browser.confirmation_action {
+                    SlotAction::Save => {
+                        let saved = game.save_slot(slot);
+                        self.browser.slots = Some(game.save_slots());
+                        self.browser.feedback = if saved {
+                            "保存成功"
+                        } else {
+                            "保存失败"
+                        }
+                        .into();
+                    }
+                    SlotAction::Load => {
+                        if !game.request_load(slot) {
+                            self.browser.feedback = "读取失败，存档可能已经改变".into();
+                        }
+                    }
+                    SlotAction::Delete => unreachable!("delete uses delete_requested"),
+                }
+            }
+        }
+
         let slide_y = self.toolbar_slide_y();
         for (name, x, w) in [
             ("StpBarL", 0., 256.),
@@ -865,7 +940,6 @@ impl Menu {
         ] {
             c.blit(&format!("{TOOLBAR}{name}.tga"), x, 543. + slide_y, w, 57.);
         }
-        let pal3a = game.is_pal3a();
         let tabs: &[(i32, &str)] = if pal3a {
             &[
                 (0, "State"),
@@ -909,20 +983,13 @@ impl Menu {
             };
             c.blit(&art, x, 546. + slide_y, 110., 50.);
             if enabled && !modal && self.button(i, over, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.tab = i;
                 self.enter_panel(game);
                 self.feedback.clear();
                 if i == 7 {
                     self.browser.begin_adventure(game.save_slots(), pal3a, true);
                 }
-            }
-            if over && !enabled {
-                let text = if !pal3a && matches!(i, 5 | 6) {
-                    "此功能尚未开启"
-                } else {
-                    "此功能尚未实现"
-                };
-                c.menu_text(312., 524., text, true);
             }
         }
         let over = !modal && p.over(763., 547., 37., 48.);
@@ -933,77 +1000,11 @@ impl Menu {
             37.,
             48.,
         );
-        let mut close = !modal && self.button(20, over, p);
-        if self.tab == 7 {
-            if game.take_load_failed() {
-                self.browser.slots = Some(game.save_slots());
-                self.browser.feedback = "读取失败，存档可能已经改变".into();
-            }
-            self.browser.keys = if exiting {
-                BrowserKeys::default()
-            } else {
-                keys
-            };
-            let slot = self.browser.paint(c, false, p, exiting);
-            if !pal3a {
-                c.blit(&format!("{COMMON}Frame_Line.tga"), 784., 44., 17., 526.);
-                paint_time_money(c, game, false);
-            }
-            for cue in self.browser.take_sounds() {
-                game.play_save_browser_sound(cue as i32);
-            }
-            close |= slot == -1;
-            let quit = !modal && p.over(696., 456., 73., 75.);
-            c.blit(
-                &format!(
-                    "{ROOT}System/ExitGame{}.tga",
-                    variant(quit, p.down && !modal)
-                ),
-                696.,
-                456.,
-                73.,
-                75.,
-            );
-            if !modal && !self.browser.is_modal() && self.button(21, quit, p) {
-                self.exit_confirmation = true;
-            }
-            self.audio.paint(
-                c,
-                game,
-                p,
-                modal || self.browser.is_modal() || self.exit_confirmation,
-            );
-            let deleted_slot = std::mem::take(&mut self.browser.delete_requested);
-            if deleted_slot > 0 {
-                let deleted = game.delete_save_slot(deleted_slot);
-                self.browser.slots = Some(game.save_slots());
-                self.browser.feedback = if deleted {
-                    "删除成功"
-                } else {
-                    "删除失败，存档可能已经改变"
-                }
-                .into();
-            } else if slot > 0 {
-                match self.browser.confirmation_action {
-                    SlotAction::Save => {
-                        let saved = game.save_slot(slot);
-                        self.browser.slots = Some(game.save_slots());
-                        self.browser.feedback = if saved {
-                            "保存成功"
-                        } else {
-                            "保存失败"
-                        }
-                        .into();
-                    }
-                    SlotAction::Load => {
-                        if !game.request_load(slot) {
-                            self.browser.feedback = "读取失败，存档可能已经改变".into();
-                        }
-                    }
-                    SlotAction::Delete => unreachable!("delete uses delete_requested"),
-                }
-            }
-        } else {
+        if !modal && self.button(20, over, p) {
+            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+            close = true;
+        }
+        if self.tab != 7 {
             self.audio.finish(game);
         }
         if self.exit_confirmation {
@@ -1176,6 +1177,7 @@ impl Menu {
                 50.,
             );
             if self.button(70 + i as i32, over, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.equipment_category = i;
                 self.equipment_slot = [5, 0, 1, 2, 3][i];
                 self.reset_panel();
@@ -1191,7 +1193,20 @@ impl Menu {
             108.,
         );
         c.blit(&format!("{ROOT}Equip/WeaponIcon.tga"), 336., 40., 20., 32.);
+        let weapon_id = game.equipment_item(self.role, 5);
+        let weapon_name = if weapon_id == 0 {
+            "无"
+        } else {
+            game.item_name(weapon_id)
+        };
+        c.clip([370., 6., 398., 110.], |c| {
+            for (idx, ch) in weapon_name.chars().take(5).enumerate() {
+                let mut buf = [0u8; 4];
+                c.small_text(377., 10. + idx as f64 * 18., ch.encode_utf8(&mut buf));
+            }
+        });
         if self.button(205, over, p) {
+            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
             self.equipment_slot = 5;
             self.equipment_category = 0;
             self.reset_panel();
@@ -1643,6 +1658,7 @@ impl Menu {
                 50.,
             );
             if self.magic_target.is_none() && self.button(400 + i as i32, over, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.magic_category = *category;
                 self.reset_panel();
                 self.feedback.clear();
@@ -1650,7 +1666,7 @@ impl Menu {
         }
         let composition = self.magic_category == 7;
         let count = game.magic_count(self.role, self.magic_category);
-        let maximum = (count - 10).max(0);
+        let maximum = (count - 9).max(0);
         self.magic_index = clamp(self.magic_index, count - 1);
         self.magic_first = clamp(self.magic_first, maximum);
         let wheel = if self.magic_target.is_none() && p.over(224., 190., 360., 320.) {
@@ -1730,7 +1746,7 @@ impl Menu {
         } else {
             "Magic_Grid.tga"
         };
-        for row in 0..10 {
+        for row in 0..9 {
             let i = self.magic_first + row;
             let y = 207. + f64::from(row) * 29.;
             c.blit(&format!("{ROOT}Magic/{grid_art}"), 232., y, 333., 29.);
@@ -1747,8 +1763,8 @@ impl Menu {
                     game.magic_name(id)
                 };
                 c.menu_text(
-                    240.,
-                    y + 5.,
+                    244.,
+                    y + 6.,
                     name,
                     composition || level > 0 || i == self.magic_index,
                 );
@@ -1761,7 +1777,7 @@ impl Menu {
                 } else {
                     format!("等级{level}")
                 };
-                c.menu_text(475., y + 5., &status, composition || level > 0);
+                c.menu_text(460., y + 6., &status, composition || level > 0);
                 let over = p.over(232., y, 333., 29.);
                 if self.magic_target.is_none()
                     && over
@@ -1776,6 +1792,7 @@ impl Menu {
                     }
                     self.held = -1;
                 } else if self.magic_target.is_none() && self.button(450 + row, over, p) {
+                    game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                     self.magic_index = i;
                     self.list_cursor = i;
                     self.description_first = 0;
@@ -2047,9 +2064,14 @@ impl Menu {
                 }
             }
             if role >= 0 {
-                c.small_text(*x, y + 60., &format!("阵位 {}", game.formation_slot(role)));
+                c.small_text(
+                    *x + 6.,
+                    y + 62.,
+                    &format!("阵位{}", game.formation_slot(role)),
+                );
             }
             if self.button(420 + i as i32, over, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.role = role;
             }
         }
@@ -2068,17 +2090,15 @@ impl Menu {
             },
         );
         if self.role >= 0 {
-            c.blit(&format!("{ROOT}Lineup/PlankUP.tga"), 640., 68., 140., 36.);
-            c.blit(&format!("{ROOT}Lineup/PlankDW.tga"), 640., 104., 140., 36.);
-            c.menu_text(646., 76., role_name(self.role, game.is_pal3a()), false);
+            c.menu_text(650., 76., role_name(self.role, game.is_pal3a()), true);
             c.menu_text(
-                646.,
-                108.,
+                650.,
+                104.,
                 &format!("等级 {}", game.role_value(self.role, 0)),
                 false,
             );
             if game.controlled_role() == self.role {
-                c.menu_text(646., 144., "领队", true);
+                c.menu_text(650., 132., "领队", true);
             }
             let slot = game.formation_slot(self.role);
             for target in 1..=6 {
@@ -2098,13 +2118,8 @@ impl Menu {
                     62.,
                     30.,
                 );
-                c.menu_text(
-                    x + 8.,
-                    452.,
-                    &format!("阵位 {target}"),
-                    slot == target || over,
-                );
                 if self.button(480 + target, over, p) {
+                    game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                     game.set_formation_slot(self.role, target);
                 }
             }
@@ -2121,6 +2136,7 @@ impl Menu {
                 leader || over,
             );
             if !leader && self.button(490, over, p) {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 game.set_controlled_role(self.role);
             }
         }

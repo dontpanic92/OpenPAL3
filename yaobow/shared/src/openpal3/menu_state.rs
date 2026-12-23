@@ -210,6 +210,9 @@ impl Pal3MenuState {
                 {
                     return false;
                 }
+                if self.magic_level(role, magic.id as i32) <= 0 {
+                    return false;
+                }
                 if category == 0 {
                     return magic.kind == 0;
                 }
@@ -518,7 +521,10 @@ impl Pal3MenuState {
             }
         }
     }
-    fn formation_preview_state(&self, selected_role: i32) -> super::menu_preview::FormationPreviewState {
+    fn formation_preview_state(
+        &self,
+        selected_role: i32,
+    ) -> super::menu_preview::FormationPreviewState {
         let state = self.state.borrow();
         let party = state.party();
         let mut slots = [None; 5];
@@ -1806,13 +1812,14 @@ mod tests {
         }
         let before = serde_json::to_string(&*state.borrow()).unwrap();
         let ui = Pal3MenuState::create(state.clone(), Some(data));
-        assert_eq!(ui.magic_count(0, 4), 2);
+        assert_eq!(ui.magic_count(0, 4), 1);
         assert_eq!(ui.magic_item(0, 4, 0), 301);
-        assert_eq!(ui.magic_item(0, 4, 1), 302);
-        assert_eq!(ui.magic_item(1, 4, 0), 302);
-        assert_eq!(ui.magic_item(0, 1, 0), 316);
-        assert_eq!(ui.magic_item(0, 3, 0), 311);
-        assert_eq!(ui.magic_item(0, 6, 0), 330);
+        assert_eq!(ui.magic_item(0, 4, 1), 0);
+        assert_eq!(ui.magic_count(1, 4), 0);
+        assert_eq!(ui.magic_item(1, 4, 0), 0);
+        assert_eq!(ui.magic_item(0, 1, 0), 0);
+        assert_eq!(ui.magic_item(0, 3, 0), 0);
+        assert_eq!(ui.magic_item(0, 6, 0), 0);
         assert_eq!(ui.magic_item(0, 0, 0), 4101);
         assert_eq!(ui.magic_count(1, 0), 0);
         assert_eq!(ui.magic_count(0, 7), 0);

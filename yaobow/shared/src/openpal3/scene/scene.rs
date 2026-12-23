@@ -5431,7 +5431,6 @@ impl ScnScene {
                 let other_role = other_owner.inner::<RoleController>();
                 if !other_role.is_active()
                     || other_role.script_overlap().is_some_and(|value| value != 0)
-                    || (role.script_overlap().is_none() && other_role.script_overlap().is_none())
                 {
                     continue;
                 }
@@ -5441,12 +5440,31 @@ impl ScnScene {
                 }
                 let position = entity.transform().borrow().position();
                 let other_position = other.transform().borrow().position();
-                let Some(target) = role_overlap_target(
-                    position,
-                    other_position,
-                    role.encounter_radius(),
-                    other_role.encounter_radius(),
-                ) else {
+                let role_moving = matches!(role.state(), RoleState::Walking | RoleState::Running);
+                let other_moving =
+                    matches!(other_role.state(), RoleState::Walking | RoleState::Running);
+                // Prefer pushing the moving role (e.g. player walking into a
+                // stationary shopkeeper) rather than sliding stationary NPCs.
+                let push_other = other_moving && !role_moving;
+                let (pushed_role, pushed_pos, anchor_pos, r_pushed, r_anchor) = if push_other {
+                    (
+                        other_role,
+                        other_position,
+                        position,
+                        other_role.encounter_radius(),
+                        role.encounter_radius(),
+                    )
+                } else {
+                    (
+                        role,
+                        position,
+                        other_position,
+                        role.encounter_radius(),
+                        other_role.encounter_radius(),
+                    )
+                };
+                let Some(target) = role_overlap_target(pushed_pos, anchor_pos, r_pushed, r_anchor)
+                else {
                     continue;
                 };
                 if self
@@ -5455,15 +5473,15 @@ impl ScnScene {
                     .and_then(|(x, z)| self.nav.get(layer, x, z))
                     .is_some_and(|point| point.distance_to_border >= 2)
                 {
-                    role.place_script_position(target);
+                    pushed_role.place_script_position(target);
                 }
             }
         }
     }
 
-    /// Advance ambient NPC patrols by `delta_sec`. Only roles that were given a
-    /// patrol path at load time (non-scripted townsfolk) move; scripted roles
-    /// are untouched. Movement is ground-snapped via the role's nav layer.
+    /// Advance ambient NPC patrols (`dw58 == 2`) and random wanders (`dw58 == 1`)
+    /// by `delta_sec`. Movement is ground-snapped via the role's nav layer and
+    /// pauses while talking or under script control.
     pub fn step_patrols(&self, delta_sec: f32) {
         // Default walk speed when the role record carries no per-role speed
         // (0x150 is zero for most patrol roles).
@@ -5474,8 +5492,11 @@ impl ScnScene {
                 None => continue,
             };
             let controller = rc.inner::<RoleController>();
-            if !controller.has_patrol()
+            let has_patrol = controller.has_patrol();
+            let has_wander = controller.has_wander();
+            if (!has_patrol && !has_wander)
                 || controller.interaction_pauses_patrol()
+                || controller.has_active_script_movement()
                 || (self.nav.native && !controller.is_active())
                 || controller
                     .monster_ai()
@@ -5483,12 +5504,59 @@ impl ScnScene {
             {
                 continue;
             }
-            let target = match controller.patrol_target() {
-                Some(t) => t,
-                None => continue,
-            };
             let layer = controller.nav_layer();
             let position = entity.transform().borrow().position();
+            let target = if has_patrol {
+                match controller.patrol_target() {
+                    Some(t) => t,
+                    None => continue,
+                }
+            } else {
+                let wait = controller.wander_wait();
+                if wait > 0. {
+                    controller.set_wander_wait((wait - delta_sec).max(0.));
+                    controller.idle();
+                    continue;
+                }
+                match controller.wander_target() {
+                    Some(t) => t,
+                    None => {
+                        let Some(home) = controller.wander_home() else {
+                            continue;
+                        };
+                        let mut chosen = None;
+                        for _ in 0..8 {
+                            let angle = controller.next_wander_rand() * std::f32::consts::TAU;
+                            let radius = 30. + controller.next_wander_rand() * 90.;
+                            let cand = Vec3::new(
+                                home.x + angle.cos() * radius,
+                                home.y,
+                                home.z + angle.sin() * radius,
+                            );
+                            let walkable = if self.nav.native {
+                                self.nav
+                                    .role_cell(layer, &cand)
+                                    .and_then(|(x, z)| self.nav.get(layer, x, z))
+                                    .is_some_and(|p| p.distance_to_border >= 2)
+                            } else {
+                                true
+                            };
+                            if walkable {
+                                chosen = Some(cand);
+                                break;
+                            }
+                        }
+                        if let Some(t) = chosen {
+                            controller.set_wander_target(Some(t));
+                            t
+                        } else {
+                            controller.set_wander_wait(2.0);
+                            controller.idle();
+                            continue;
+                        }
+                    }
+                }
+            };
             let to = Vec3::new(target.x - position.x, 0., target.z - position.z);
             let dist = (to.x * to.x + to.z * to.z).sqrt();
             let speed = {
@@ -5502,13 +5570,31 @@ impl ScnScene {
             let step = speed * delta_sec;
 
             if dist <= step.max(1.0) {
-                controller.advance_patrol();
+                if has_patrol {
+                    controller.advance_patrol();
+                } else {
+                    controller.set_wander_target(None);
+                    controller.set_wander_wait(1.5 + controller.next_wander_rand() * 2.0);
+                    controller.idle();
+                }
                 continue;
             }
 
             let dir = Vec3::new(to.x / dist, 0., to.z / dist);
             let mut new_position = Vec3::add(&position, &Vec3::scalar_mul(step, &dir));
             if self.nav.native {
+                if !has_patrol
+                    && !self
+                        .nav
+                        .role_cell(layer, &new_position)
+                        .and_then(|(x, z)| self.nav.get(layer, x, z))
+                        .is_some_and(|p| p.distance_to_border >= 2)
+                {
+                    controller.set_wander_target(None);
+                    controller.set_wander_wait(1.5 + controller.next_wander_rand() * 2.0);
+                    controller.idle();
+                    continue;
+                }
                 if let Some(position) = controller.place_script_position(new_position) {
                     new_position = position;
                 } else {
@@ -6619,12 +6705,11 @@ impl ScnScene {
                 } else {
                     0.
                 };
-            // Role model's authored forward is +Z (SOUTH); apply the role's
-            // facing (degrees, 0x44) on top of that base. Sign mirrors
-            // SceCommandRoleTurnFace (`-degree.to_radians()`). The base is a
-            // single tunable constant for visual calibration.
+            // Role model's authored forward is +Z (SOUTH). Native Role::SetYaw
+            // computes forward = (+sin(yaw), 0, +cos(yaw)); Radiance forward is
+            // (-sin(theta), 0, -cos(theta)), so theta = PI + yaw_rad.
             const ROLE_FACING_BASE: f32 = std::f32::consts::PI;
-            let facing = ROLE_FACING_BASE - role.facing.to_radians();
+            let facing = ROLE_FACING_BASE + role.facing.to_radians();
             entity
                 .transform()
                 .borrow_mut()
@@ -6638,14 +6723,20 @@ impl ScnScene {
             {
                 let rc = role_controller.inner::<RoleController>();
                 rc.set_nav_layer(layer);
-                // Ambient patrol ownership is separate from authored PAL3 presence.
-                let auto_patrol =
-                    !fixed_height && role.sce_proc_id == 0 && role.patrol_path.len() >= 2;
-                if auto_patrol {
+                // Native Role::Init (0x4171f0) dispatches on ScnRole::dw58:
+                // 0 = stand, 1 = random wander, 2 = patrol path (even when
+                // sce_proc_id != 0), 3 = fixed height idle.
+                if role.dw58 == 2 && role.patrol_path.len() >= 2 {
                     rc.set_patrol(
                         role.patrol_path.clone(),
                         role.path_mode,
                         role.move_speed as f32,
+                    );
+                } else if role.dw58 == 1 {
+                    rc.set_wander(
+                        Vec3::new(role.position_x, height, role.position_z),
+                        role.move_speed as f32,
+                        u32::from(role.index) ^ (role.position_x.to_bits()),
                     );
                 }
                 if role.b1 == 2 {
@@ -6683,7 +6774,7 @@ impl ScnScene {
                         previous: physical,
                     });
                     rc.set_native_presence(u32::from(role.flag_0x54 as u8));
-                } else if auto_patrol || role.sce_proc_id != 0 {
+                } else if rc.has_patrol() || rc.has_wander() || role.sce_proc_id != 0 {
                     rc.set_active(true);
                 }
             }

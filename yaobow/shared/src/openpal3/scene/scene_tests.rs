@@ -153,10 +153,24 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             .borrow_mut()
             .set_position(&Vec3::new(65., 1., 60.));
         scene.step_role_overlap();
-        assert_eq!(first.transform().borrow().position().x, 60.);
+        assert!(first.transform().borrow().position().x < 60.);
+        first
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(60., 1., 60.));
+        actors[1]
+            .0
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(65., 1., 60.));
         role.set_script_overlap(1);
         scene.step_role_overlap();
         assert_eq!(first.transform().borrow().position().x, 60.);
+        actors[1]
+            .0
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(65., 1., 60.));
         role.set_script_overlap(0);
         scene.step_role_overlap();
         assert!(first.transform().borrow().position().x < 60.);

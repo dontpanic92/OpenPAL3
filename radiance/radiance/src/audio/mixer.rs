@@ -105,10 +105,10 @@ impl SpatialParams {
         let dir = [rel[0] / dist, rel[1] / dist, rel[2] / dist];
         let pan = dot(dir, right).clamp(-1.0, 1.0);
         // Constant-power stereo pan law: pan = -1 => full left, 0 => center, +1 => full right.
-        // Scale by sqrt(2) so centered mono sources match full nominal gain (1.0) when unpanned.
+        // Clamp per-channel gain to 1.0 so panned mono sources never boost above unity and clip.
         let angle = (pan + 1.0) * FRAC_PI_4;
-        let left_g = angle.cos() * std::f32::consts::SQRT_2;
-        let right_g = angle.sin() * std::f32::consts::SQRT_2;
+        let left_g = (angle.cos() * std::f32::consts::SQRT_2).min(1.0);
+        let right_g = (angle.sin() * std::f32::consts::SQRT_2).min(1.0);
         (total_gain * left_g, total_gain * right_g)
     }
 }
@@ -514,8 +514,17 @@ impl SoftwareMixer {
             }
         }
 
+        // Soft-limit above 0.85 so overlapping BGM + SFX peaks never hard-clip/crackle.
+        const KNEE: f32 = 0.85;
+        const HEADROOM: f32 = 1.0 - KNEE;
         for sample in out.iter_mut() {
-            *sample = (*sample * master).clamp(-1.0, 1.0);
+            let x = *sample * master;
+            let abs = x.abs();
+            *sample = if abs <= KNEE {
+                x
+            } else {
+                x.signum() * (KNEE + HEADROOM * ((abs - KNEE) / HEADROOM).tanh())
+            };
         }
     }
 
@@ -929,9 +938,9 @@ mod tests {
 
         let mut out = vec![0.0f32; 8 * 2];
         engine.mixer().render_stereo_f32(&mut out);
-        // Full right pan => left ~ 0, right > 0 (atten = 0.5).
+        // Full right pan => left ~ 0, right = 0.5 * 0.5 = 0.25 (atten = 0.5, pan capped at unity).
         assert!(out[0].abs() < 1e-4, "expected silent left, got {}", out[0]);
-        assert!(out[1] > 0.3 && out[1] < 0.4, "unexpected right {}", out[1]);
+        assert!((out[1] - 0.25).abs() < 1e-3, "unexpected right {}", out[1]);
 
         // Beyond max_distance => silent.
         source.set_position([25.0, 0.0, 0.0]);

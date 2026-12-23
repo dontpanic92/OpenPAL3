@@ -52,7 +52,12 @@ pub(crate) fn draw_hide_and_seek_hud(ui: &ComRc<IUiHost>, remaining: i32, elapse
     let color = if remaining < 30 {
         let pulse = ((elapsed * 4.0).sin() * 255.0) as i32 as u8;
         if pulse != 0 {
-            [154. / 255., 114. / 255., f64::from(pulse) / 255., 200. / 255.]
+            [
+                154. / 255.,
+                114. / 255.,
+                f64::from(pulse) / 255.,
+                200. / 255.,
+            ]
         } else {
             HIDE_TIMER_NORMAL
         }
@@ -413,7 +418,13 @@ impl Pal3StatusRenderer {
         } else if !self.paint_hockshop_dialog(&c, frame) {
             c.fill(frame, [0.18, 0.14, 0.08, 1.]);
         }
-        c.text(frame[0] + 6., frame[1] + text_inset_y, 18., ROW_TEXT_COLOR, text);
+        c.text(
+            frame[0] + 6.,
+            frame[1] + text_inset_y,
+            18.,
+            ROW_TEXT_COLOR,
+            text,
+        );
 
         let btn_w = 90.;
         let btn_h = 24.;
@@ -430,11 +441,7 @@ impl Pal3StatusRenderer {
             down,
         };
         let over = pointer.over(bx0, by0, btn_w, btn_h);
-        let state = if over && down {
-            2
-        } else {
-            usize::from(over)
-        };
+        let state = if over && down { 2 } else { usize::from(over) };
         if let Some(sprite) = self.atlas.sprite(&format!("{art}/Yes{state}.tga")) {
             c.sprite(Some(&sprite), button);
         } else {
@@ -1050,7 +1057,9 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             }
             if elapsed >= 4.5 && (ui.mouse_clicked(0) || ui.mouse_clicked(1)) {
                 self.set_game_over(false);
-                self.set_menu_page(0);
+                if !game.request_return_to_menu() {
+                    self.set_menu_page(0);
+                }
             }
             self.prev_down.set(ui.mouse_down(0));
             return;
@@ -1168,6 +1177,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             }
         }
         if !was_open && over && release && self.hud_pressed.get() {
+            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
             self.menu_open.set(true);
             self.menu_needs_refresh.set(true);
         }
