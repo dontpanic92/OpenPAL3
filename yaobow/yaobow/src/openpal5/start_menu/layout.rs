@@ -2,10 +2,11 @@ use anyhow::{anyhow, bail};
 
 use crate::openpal5::dialogs::ask_box::AskBoxDialog;
 use crate::openpal5::dialogs::save_load::SaveLoadDialog;
+use crate::openpal5::ui::tree::UiTree;
 pub use crate::openpal5::ui::xml::{
-    LayoutVariant, PictureStates, Rect, Scrollbar, UiPanel, panel_picture_id,
+    LayoutVariant, PictureStates, Rect, Scrollbar, panel_picture_id,
 };
-use crate::openpal5::ui::xml::{decode_gbk_xml, parse_ui_panel, required_f32, required_u32};
+use crate::openpal5::ui::xml::{decode_gbk_xml, required_f32, required_u32};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
@@ -48,18 +49,10 @@ pub enum PanelKind {
     Music,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct MenuPanel {
     pub kind: PanelKind,
-    pub ui: UiPanel,
-}
-
-impl std::ops::Deref for MenuPanel {
-    type Target = UiPanel;
-
-    fn deref(&self) -> &Self::Target {
-        &self.ui
-    }
+    pub tree: UiTree,
 }
 
 impl MenuLayout {
@@ -161,10 +154,26 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
         .filter(|node| node.is_element())
         .filter_map(|node| panel_kind(node.tag_name().name()).map(|kind| (node, kind)))
         .map(|(node, kind)| {
-            Ok(MenuPanel {
-                kind,
-                ui: parse_ui_panel(node, &root)?,
-            })
+            let mut tree = UiTree::from_xml_node(node)?;
+            // Backing plates are drawn behind panel content even when listed later in XML.
+            let children = &mut tree.root_mut().children;
+            let mut backing = Vec::new();
+            let mut foreground = Vec::with_capacity(children.len());
+            for child in children.drain(..) {
+                if matches!(
+                    child.name.as_str(),
+                    "Label" | "Label0" | "Label1" | "Plane1" | "Plane2"
+                ) && child.pictures.is_some()
+                    && child.children.is_empty()
+                {
+                    backing.push(child);
+                } else {
+                    foreground.push(child);
+                }
+            }
+            backing.extend(foreground);
+            *children = backing;
+            Ok(MenuPanel { kind, tree })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(MenuLayout {
@@ -178,18 +187,10 @@ pub fn parse_layout(bytes: &[u8]) -> anyhow::Result<MenuLayout> {
 }
 
 pub fn parse_music_panel(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
-    let text = decode_gbk_xml(bytes, "MusicDlg")?;
-    let doc = roxmltree::Document::parse(&text)?;
-    let node = doc
-        .descendants()
-        .find(|node| node.has_tag_name("Planemusic"))
-        .ok_or_else(|| anyhow!("MusicDlg has no music panel"))?;
-    let root = node
-        .parent_element()
-        .ok_or_else(|| anyhow!("MusicDlg has no canvas root"))?;
+    let tree = UiTree::parse_subtree(bytes, "Planemusic")?;
     Ok(MenuPanel {
         kind: PanelKind::Music,
-        ui: parse_ui_panel(node, &root)?,
+        tree,
     })
 }
 
@@ -359,8 +360,9 @@ mod tests {
         let layout = parse_layout(&bytes).unwrap();
         let panel = &layout.panels[0];
         assert_eq!(panel.kind, PanelKind::History);
+        let root = panel.tree.root();
         assert_eq!(
-            panel.rect,
+            root.local_rect,
             Rect {
                 x: 240.0,
                 y: 291.0,
@@ -368,11 +370,17 @@ mod tests {
                 height: 441.0
             }
         );
-        assert_eq!(panel.picture, 2623);
-        assert_eq!(panel.controls[0].text.as_deref(), Some("仙剑\nSecond line"));
-        assert_eq!(panel.controls[0].rect.x, 282.0);
-        assert_eq!(panel.controls[1].scrollbar.unwrap().thumb.normal, 2323);
-        assert!(is_panel_close_control(&panel.controls[2].name));
-        assert_eq!(panel.controls[2].pictures.unwrap().hover, 2376);
+        assert_eq!(root.pictures.unwrap().normal, 2623);
+        let edit = panel.tree.find("Edit0").unwrap();
+        assert_eq!(edit.caption.as_deref(), Some("仙剑\nSecond line"));
+        assert_eq!(root.local_rect.x + edit.local_rect.x, 282.0);
+        let vscroll = panel.tree.find("Edit0/VScroll").unwrap();
+        let crate::openpal5::ui::tree::ControlKind::ScrollBar { style, .. } = &vscroll.kind else {
+            panic!("VScroll should parse as ScrollBar");
+        };
+        assert_eq!(style.thumb.normal, 2323);
+        let close = panel.tree.find("ButtonHistoryReturn").unwrap();
+        assert!(is_panel_close_control(&close.name));
+        assert_eq!(close.pictures.unwrap().hover, 2376);
     }
 }

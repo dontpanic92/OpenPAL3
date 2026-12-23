@@ -249,8 +249,14 @@ pub fn parse_ui_panel(node: roxmltree::Node, root: &roxmltree::Node) -> anyhow::
 
 pub fn local_rect(node: &roxmltree::Node) -> anyhow::Result<Rect> {
     Ok(Rect {
-        x: required_f32(node, "Left")?,
-        y: required_f32(node, "Top")?,
+        x: node
+            .attribute("Left")
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or(0.0),
+        y: node
+            .attribute("Top")
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or(0.0),
         width: required_f32(node, "Width")?,
         height: required_f32(node, "Height")?,
     })

@@ -1340,15 +1340,6 @@ fn load_assets(
             }
         }
         for panel in &layout.panels {
-            ensure_sprite(
-                panel.picture,
-                vfs,
-                uvlist,
-                cache,
-                &mut uploaded,
-                &mut textures,
-                &mut sprites,
-            );
             for id in panels::picture_ids(panel, dlc_chapters, layout.save_load.as_ref(), game) {
                 ensure_sprite(
                     id,

@@ -77,6 +77,7 @@ pub enum ControlKind {
     Label,
     Button {
         selected: bool,
+        focused: bool,
     },
     ScrollBar {
         style: Scrollbar,
@@ -88,6 +89,7 @@ pub enum ControlKind {
         style: ListBoxStyle,
         rows: Vec<String>,
         selected: Option<usize>,
+        row_pitch: Option<f32>,
     },
 }
 
@@ -102,6 +104,8 @@ pub struct UiNode {
     pub enabled: bool,
     pub down_sound: u32,
     pub pictures: Option<PictureStates>,
+    /// Optional overlay sprite drawn on top of this node's own sprite.
+    pub overlay_picture: Option<u32>,
     /// Optional dynamic texture COM ID (e.g. save-slot screenshot thumbnail).
     pub texture: Option<i32>,
     pub caption: Option<String>,
@@ -140,8 +144,36 @@ impl UiNode {
     }
 
     pub fn set_selected(&mut self, value: bool) {
-        if let ControlKind::Button { selected } = &mut self.kind {
+        if let ControlKind::Button { selected, .. } = &mut self.kind {
             *selected = value;
+        }
+    }
+
+    pub fn set_focused(&mut self, value: bool) {
+        if let ControlKind::Button { focused, .. } = &mut self.kind {
+            *focused = value;
+        }
+    }
+
+    pub fn set_overlay_picture(&mut self, picture: Option<u32>) {
+        self.overlay_picture = picture;
+    }
+
+    pub fn set_list_items(&mut self, items: Vec<String>, selected: Option<usize>) {
+        if let ControlKind::ListBox {
+            rows,
+            selected: current,
+            ..
+        } = &mut self.kind
+        {
+            *rows = items;
+            *current = selected;
+        }
+    }
+
+    pub fn set_list_row_pitch(&mut self, pitch: Option<f32>) {
+        if let ControlKind::ListBox { row_pitch, .. } = &mut self.kind {
+            *row_pitch = pitch;
         }
     }
 
@@ -222,6 +254,9 @@ impl UiNode {
         if let Some(pictures) = self.pictures {
             out.extend(pictures.all());
         }
+        if let Some(overlay) = self.overlay_picture {
+            out.push(overlay);
+        }
         match &self.kind {
             ControlKind::ScrollBar { style, .. } => {
                 for states in [style.up, style.thumb, style.down] {
@@ -234,6 +269,32 @@ impl UiNode {
         for child in &self.children {
             child.collect_picture_ids(out);
         }
+    }
+
+    fn find_rect(
+        &self,
+        id: UiNodeId,
+        parent_origin: [f32; 2],
+        is_root: bool,
+        scale: f32,
+    ) -> Option<Rect> {
+        let rect = if is_root {
+            Rect {
+                x: parent_origin[0],
+                y: parent_origin[1],
+                width: self.local_rect.width * scale,
+                height: self.local_rect.height * scale,
+            }
+        } else {
+            self.local_rect
+                .scaled(scale, parent_origin[0], parent_origin[1])
+        };
+        if self.id == id {
+            return Some(rect);
+        }
+        self.children
+            .iter()
+            .find_map(|child| child.find_rect(id, [rect.x, rect.y], false, scale))
     }
 }
 
@@ -253,9 +314,18 @@ impl UiTree {
             .descendants()
             .find(|node| node.is_element() && node.has_tag_name(tag))
             .ok_or_else(|| anyhow!("XML has no <{tag}> element"))?;
+        Self::from_xml_node(root_xml)
+    }
+
+    /// Parses an already-located XML element subtree into a [`UiTree`].
+    pub fn from_xml_node(root_xml: roxmltree::Node) -> anyhow::Result<Self> {
         let mut next_id = 0usize;
         let root = parse_node(root_xml, &mut next_id)?;
         Ok(Self { root })
+    }
+
+    pub fn node_rect(&self, id: UiNodeId, origin: [f32; 2], scale: f32) -> Option<Rect> {
+        self.root.find_rect(id, origin, true, scale)
     }
 
     pub fn root(&self) -> &UiNode {
@@ -339,12 +409,16 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
             style: parse_list_box_style(&node)?,
             rows: Vec::new(),
             selected: None,
+            row_pitch: None,
         }
     } else if name.starts_with("Button")
         || node.attribute("Type") == Some("1")
         || node.attribute("MouseOnPic").is_some()
     {
-        ControlKind::Button { selected: false }
+        ControlKind::Button {
+            selected: false,
+            focused: false,
+        }
     } else if name.starts_with("Plane") || name.starts_with("Panel") {
         ControlKind::Panel
     } else {
@@ -376,10 +450,11 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
             .attribute("CapFontSize")
             .and_then(|value| value.parse().ok())
             .unwrap_or(16.0),
-        centered: node
-            .attribute("CapPos")
-            .and_then(|value| value.parse::<u32>().ok())
-            .is_some_and(|pos| pos % 3 == 1),
+        centered: node.attribute("ALignH") == Some("1")
+            || node
+                .attribute("CapPos")
+                .and_then(|value| value.parse::<u32>().ok())
+                .is_some_and(|pos| pos % 3 == 1),
         vertical_center: false,
         colored_markup: false,
         color: node
@@ -412,6 +487,7 @@ fn parse_node(node: roxmltree::Node, next_id: &mut usize) -> anyhow::Result<UiNo
             .and_then(|value| value.parse().ok())
             .unwrap_or(0),
         pictures,
+        overlay_picture: None,
         texture: None,
         caption,
         caption_style,
@@ -477,7 +553,7 @@ fn render_node<T: Copy + PartialEq>(
                 canvas.draw_sprite(id, rect);
             }
         }
-        ControlKind::Button { selected } => {
+        ControlKind::Button { selected, focused } => {
             let target = map_target(UiTarget::Node(node.id));
             let prev_activated = pointer.activated;
             let hovered = canvas.button(pointer, rect, target, node.enabled, node.down_sound);
@@ -495,7 +571,7 @@ fn render_node<T: Copy + PartialEq>(
                 let id = if *selected && node.enabled {
                     pictures.down
                 } else {
-                    pointer.picture(pictures, node.enabled, hovered, target)
+                    pointer.picture(pictures, node.enabled, hovered || *focused, target)
                 };
                 canvas.draw_sprite(id, rect);
             }
@@ -532,8 +608,11 @@ fn render_node<T: Copy + PartialEq>(
             style,
             rows,
             selected,
+            row_pitch,
         } => {
-            let row_height = rect.height / style.visible_rows.max(1) as f32;
+            let row_height = row_pitch
+                .map(|pitch| pitch * scale)
+                .unwrap_or_else(|| rect.height / style.visible_rows.max(1) as f32);
             let mut list_rows = Vec::with_capacity(rows.len());
             for (index, label) in rows.iter().enumerate() {
                 let row_rect = Rect {
@@ -541,14 +620,12 @@ fn render_node<T: Copy + PartialEq>(
                     height: row_height,
                     ..rect
                 };
-                let target = map_target(UiTarget::ListRow(node.id, index));
-                let prev_activated = pointer.activated;
-                let hovered = canvas.button(pointer, row_rect, target, node.enabled, style.sound);
-                if pointer.activated != prev_activated
-                    && pointer
-                        .activated
-                        .is_some_and(|(active, _)| active == target)
-                {
+                let hovered = node.enabled && pointer.over(row_rect);
+                if hovered && pointer.clicked {
+                    pointer.clicked = false;
+                    if style.sound != 0 {
+                        canvas.play_sound(style.sound);
+                    }
                     events.push(UiEvent::ListActivated {
                         id: node.id,
                         name: node.name.clone(),
@@ -571,6 +648,10 @@ fn render_node<T: Copy + PartialEq>(
                 list_rows,
             );
         }
+    }
+
+    if let Some(overlay) = node.overlay_picture {
+        canvas.draw_sprite(overlay, rect);
     }
 
     if let (Some(host), Some(texture_id)) = (canvas.host, node.texture) {

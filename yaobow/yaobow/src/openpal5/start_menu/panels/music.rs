@@ -2,6 +2,9 @@ use super::*;
 use std::collections::BTreeSet;
 
 use crate::openpal5::profile;
+use crate::openpal5::ui::UiCanvas;
+use crate::openpal5::ui::tree::{ControlKind, UiEvent, UiTarget, UiTree};
+use crate::openpal5::ui::widgets::Pointer as GenericPointer;
 
 // (First music ID, first system-string ID, track count), in native tab order.
 const TABS: [(u32, u32, usize); 5] = [
@@ -20,7 +23,8 @@ pub(super) const LIST_BACKING: u32 = 2801;
 struct State {
     tab: usize,
     selected: Option<u32>,
-    pressed: Option<Target>,
+    pressed: Option<UiTarget>,
+    tree: Option<(usize, UiTree)>,
     unlocked: BTreeSet<u32>,
     playable: BTreeSet<u32>,
     first_rows: [usize; 2],
@@ -39,21 +43,6 @@ impl State {
             ..(start + visible_rows)
                 .min(self.column_end(column))
                 .max(start)
-    }
-
-    fn track_at(
-        &self,
-        column: usize,
-        rect: Rect,
-        row_height: f32,
-        pointer: &Pointer,
-    ) -> Option<usize> {
-        if !pointer.over(rect) {
-            return None;
-        }
-        let row = ((pointer.y - rect.y) / row_height) as usize;
-        let index = column * TRACKS_PER_COLUMN + self.first_rows[column] + row;
-        (index < self.column_end(column)).then_some(index)
     }
 
     fn column_end(&self, column: usize) -> usize {
@@ -128,7 +117,7 @@ impl MusicGallery {
         scale: f32,
     ) {
         let mut state = self.state.borrow_mut();
-        let mut pointer = Pointer::new(ui, state.pressed);
+        let mut pointer = GenericPointer::new(ui, state.pressed);
         let input = menu.input.borrow();
         let key = |k| input.get_key_state(k).pressed();
         let back = key(Key::GamePadEast);
@@ -145,10 +134,13 @@ impl MusicGallery {
             state.select_tab(tab);
         }
         let visible_rows = panel
-            .controls
-            .iter()
-            .filter_map(|control| control.list_box.map(|style| style.visible_rows))
-            .next()
+            .tree
+            .find("ListBoxlLeft")
+            .or_else(|| panel.tree.find("ListBoxlRight"))
+            .and_then(|node| match &node.kind {
+                ControlKind::ListBox { style, .. } => Some(style.visible_rows),
+                _ => None,
+            })
             .unwrap_or(DEFAULT_VISIBLE_ROWS);
         let (first, first_label, count) = TABS[state.tab];
         if next || previous {
@@ -168,37 +160,23 @@ impl MusicGallery {
             }
         }
 
-        let height = ROW_PITCH * scale;
-        for control in panel.controls.iter().filter(|control| control.visible) {
-            let Some(style) = control.list_box else {
-                continue;
-            };
-            let column = usize::from(control.name == "ListBoxlRight");
-            let rect = fit(control.rect);
-            if pointer.clicked
-                && let Some(index) = state.track_at(column, rect, height, &pointer)
-            {
-                state.selected = Some(first + index as u32);
-                pointer.clicked = false;
-                if style.sound != 0 {
-                    menu.audio.play_sound(style.sound);
-                }
-            }
-        }
-        let playable_selection = state.selected.filter(|id| state.playable.contains(id));
+        let panel_local = panel.tree.root().local_rect;
+        let panel_rect = fit(panel_local);
+        let origin = [panel_rect.x, panel_rect.y];
 
-        menu.draw_sprite_id(ui, panel.picture, fit(panel.rect));
-        if let Some(background) = panel
-            .controls
-            .iter()
-            .find(|control| control.name == "Planeditu")
+        // Draw panel frame, background plate, list backing, and divider behind controls.
+        if let Some(pictures) = panel.tree.root().pictures {
+            menu.draw_sprite_id(ui, pictures.normal, panel_rect);
+        }
+        if let Some(background) = panel.tree.find("Planeditu")
             && let Some(pictures) = background.pictures
+            && let Some(rect) = panel.tree.node_rect(background.id, origin, scale)
         {
-            menu.draw_sprite_id(ui, pictures.normal, fit(background.rect));
+            menu.draw_sprite_id(ui, pictures.normal, rect);
         }
         let backing = fit(Rect {
-            x: panel.rect.x + 19.0,
-            y: panel.rect.y + 39.0,
+            x: panel_local.x + 19.0,
+            y: panel_local.y + 39.0,
             width: 754.0,
             height: 300.0,
         });
@@ -219,116 +197,153 @@ impl MusicGallery {
                 1.0,
             );
         }
+
+        let key = &panel.tree as *const UiTree as usize;
+        if !matches!(state.tree, Some((saved_key, _)) if saved_key == key) {
+            let mut tree = panel.tree.clone();
+            tree.root_mut().set_pictures(None);
+            if let Some(background) = tree.find_mut("Planeditu") {
+                background.set_visible(false);
+            }
+            for list_name in ["ListBoxlLeft", "ListBoxlRight"] {
+                if let Some(list) = tree.find_mut(list_name) {
+                    list.set_list_row_pitch(Some(ROW_PITCH));
+                }
+            }
+            state.tree = Some((key, tree));
+        }
+
+        let playable_selection = state.selected.filter(|id| state.playable.contains(id));
+        let left_tracks: Vec<(u32, String)> = state
+            .visible_tracks(0, visible_rows)
+            .map(|index| self.track_label(first, first_label, index, &state.unlocked))
+            .collect();
+        let right_tracks: Vec<(u32, String)> = state
+            .visible_tracks(1, visible_rows)
+            .map(|index| self.track_label(first, first_label, index, &state.unlocked))
+            .collect();
+        let active_tab = state.tab;
+        let selected_id = state.selected;
+
         let draw_sprite = |id: u32, rect: Rect| {
             menu.draw_sprite_id(ui, id, rect);
         };
         let play_sound = |id: u32| menu.audio.play_sound(id);
-        let canvas = crate::openpal5::ui::UiCanvas::new(
+        let canvas = UiCanvas::new(
             ui,
             &menu.ui,
             menu.game == GameType::PAL5Q,
             &draw_sprite,
             &play_sound,
         );
-        for control in panel.controls.iter().filter(|control| control.visible) {
-            let rect = fit(control.rect);
-            let target = match control.name.as_str() {
-                "Planeditu" => continue,
-                "ListBoxlLeft" | "ListBoxlRight" => {
-                    let Some(style) = control.list_box else {
-                        continue;
-                    };
-                    let column = usize::from(control.name == "ListBoxlRight");
-                    let hovered = state.track_at(column, rect, height, &pointer);
-                    let fallbacks: Vec<String> = state
-                        .visible_tracks(column, style.visible_rows)
-                        .map(|index| (first + index as u32).to_string())
-                        .collect();
-                    let rows = state
-                        .visible_tracks(column, style.visible_rows)
-                        .zip(&fallbacks)
-                        .map(|(index, fallback)| {
-                            let id = first + index as u32;
-                            let unlocked = state.unlocked.contains(&id);
-                            let label_id = if unlocked {
-                                first_label + index as u32
-                            } else {
-                                70
-                            };
-                            let fallback = if unlocked {
-                                fallback.as_str()
-                            } else {
-                                "（未开启）"
-                            };
-                            let label = self.labels.get(&label_id).map_or(fallback, String::as_str);
-                            crate::openpal5::ui::widgets::ListBoxRow {
-                                label,
-                                selected: state.selected == Some(id),
-                                hovered: hovered == Some(index),
-                            }
-                        });
-                    crate::openpal5::ui::widgets::render_list_box(
-                        &canvas,
-                        rect,
-                        style,
-                        height,
-                        control.text_size,
-                        scale,
-                        rows,
+
+        let events = if let Some((_, tree)) = state.tree.as_mut() {
+            for (name, tracks) in [
+                ("ListBoxlLeft", &left_tracks),
+                ("ListBoxlRight", &right_tracks),
+            ] {
+                if let Some(list) = tree.find_mut(name) {
+                    let selected_row = tracks.iter().position(|(id, _)| selected_id == Some(*id));
+                    list.set_list_items(
+                        tracks.iter().map(|(_, label)| label.clone()).collect(),
+                        selected_row,
                     );
-                    continue;
                 }
-                "ButtonReturn" => Some(Target::Close),
-                "ButtonPlay" => Some(Target::MusicPlay),
-                name => name
-                    .strip_prefix("Button")
-                    .and_then(|str| str.parse::<usize>().ok())
-                    .and_then(|index| index.checked_sub(1))
-                    .filter(|&index| index < TABS.len())
-                    .map(Target::MusicPage),
-            };
-            let enabled = control.enabled
-                && target != Some(Target::MusicPage(state.tab))
-                && (target != Some(Target::MusicPlay) || playable_selection.is_some());
-            let id = control.pictures.map(|pictures| {
-                if let Some(target) = target {
-                    let hovered =
-                        menu.panel_button(&mut pointer, rect, target, enabled, control.down_sound);
-                    pointer.picture(pictures, enabled, hovered, target)
-                } else {
-                    pictures.normal
-                }
-            });
-            if let Some(id) = id {
-                menu.draw_sprite_id(ui, id, rect);
             }
-        }
-        state.pressed = pointer.down.then_some(pointer.pressed).flatten();
-        let activated = if back {
-            Some((Target::Close, 1205))
+            for tab in 0..TABS.len() {
+                if let Some(button) = tree.find_mut(&format!("Button{}", tab + 1)) {
+                    button.set_enabled(tab != active_tab);
+                }
+            }
+            if let Some(play) = tree.find_mut("ButtonPlay") {
+                play.set_enabled(playable_selection.is_some());
+            }
+            tree.render_with_pointer(
+                &canvas,
+                origin,
+                scale,
+                &mut pointer,
+                |target| target,
+                |target| matches!(target, UiTarget::Scroll(_, _)),
+            )
         } else {
-            pointer
-                .activated
-                .or(confirm.then_some((Target::MusicPlay, 0)))
+            Vec::new()
         };
-        if let Some((target, sound)) = activated {
-            if sound != 0 {
-                menu.audio.play_sound(sound);
-            }
-            match target {
-                Target::Close => {
-                    menu.audio.play_music_if_changed(menu.theme_music());
-                    menu.screen.set(MenuScreen::Root);
-                }
-                Target::MusicPage(tab) => state.select_tab(tab),
-                Target::MusicPlay => {
-                    if let Some(id) = playable_selection {
-                        menu.audio.play_music_if_changed(id);
+
+        state.pressed = pointer.down.then_some(pointer.pressed).flatten();
+        if let Some((_, sound)) = pointer.activated
+            && sound != 0
+        {
+            menu.audio.play_sound(sound);
+        }
+
+        if back {
+            menu.audio.play_sound(1205);
+            menu.audio.play_music_if_changed(menu.theme_music());
+            menu.screen.set(MenuScreen::Root);
+            return;
+        }
+        if confirm && let Some(id) = playable_selection {
+            menu.audio.play_music_if_changed(id);
+        }
+
+        for event in events {
+            match event {
+                UiEvent::ListActivated { name, row, .. } => {
+                    let column = usize::from(name == "ListBoxlRight");
+                    let index = column * TRACKS_PER_COLUMN + state.first_rows[column] + row;
+                    if index < state.column_end(column) {
+                        state.selected = Some(first + index as u32);
                     }
                 }
-                _ => {}
+                UiEvent::Clicked { name, .. } => match name.as_str() {
+                    "ButtonReturn" => {
+                        menu.audio.play_music_if_changed(menu.theme_music());
+                        menu.screen.set(MenuScreen::Root);
+                    }
+                    "ButtonPlay" => {
+                        if let Some(id) = playable_selection {
+                            menu.audio.play_music_if_changed(id);
+                        }
+                    }
+                    _ => {
+                        if let Some(tab) = name
+                            .strip_prefix("Button")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .and_then(|index| index.checked_sub(1))
+                            .filter(|&index| index < TABS.len())
+                        {
+                            state.select_tab(tab);
+                        }
+                    }
+                },
+                UiEvent::ScrollChanged { .. } => {}
             }
         }
+    }
+
+    fn track_label(
+        &self,
+        first: u32,
+        first_label: u32,
+        index: usize,
+        unlocked: &BTreeSet<u32>,
+    ) -> (u32, String) {
+        let id = first + index as u32;
+        let is_unlocked = unlocked.contains(&id);
+        let label_id = if is_unlocked {
+            first_label + index as u32
+        } else {
+            70
+        };
+        let label = self.labels.get(&label_id).cloned().unwrap_or_else(|| {
+            if is_unlocked {
+                id.to_string()
+            } else {
+                "（未开启）".to_string()
+            }
+        });
+        (id, label)
     }
 }
 
