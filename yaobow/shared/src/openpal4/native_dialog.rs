@@ -1,9 +1,15 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use anyhow::Context;
 use common::store_ext::StoreExt2;
 use imgui::{MouseButton, Ui};
-use radiance::input::{InputEngine, Key};
+use radiance::{
+    input::{InputEngine, Key},
+    ui::{
+        ControlKind, SpriteFrame, SpriteSequence, StateVisuals, UiEvent, UiNineSlice, UiNode,
+        UiPointer, UiRect, UiSprite, UiSurface, UiTree, UiVisual, surface::draw_visual_scaled,
+    },
+};
 
 use crate::{
     loaders::cegui::{
@@ -20,6 +26,109 @@ use crate::{
 use super::asset_loader::{AssetLoader, ImageSetImage};
 
 type Rect = [f32; 4];
+
+/// [`UiSurface`] adapter rendering onto ImGui's foreground draw list using
+/// `DialogArtwork`'s local sprite table (`texture_id` 1-based).
+struct ForegroundSurface<'a> {
+    ui: &'a Ui,
+    sprites: &'a [Rc<radiance::rendering::Sprite>],
+    elapsed: f32,
+}
+
+impl<'a> ForegroundSurface<'a> {
+    fn new(ui: &'a Ui, sprites: &'a [Rc<radiance::rendering::Sprite>], elapsed: f32) -> Self {
+        Self {
+            ui,
+            sprites,
+            elapsed,
+        }
+    }
+
+    fn sprite_texture(&self, texture_id: i32) -> Option<imgui::TextureId> {
+        let idx = usize::try_from(texture_id.checked_sub(1)?).ok()?;
+        self.sprites.get(idx).map(|s| s.imgui_texture_id())
+    }
+}
+
+impl UiSurface for ForegroundSurface<'_> {
+    fn dpi_scale(&self) -> f32 {
+        1.0
+    }
+
+    fn delta_time(&self) -> f32 {
+        self.ui.io().delta_time
+    }
+
+    fn elapsed_time(&self) -> f32 {
+        self.elapsed
+    }
+
+    fn draw_sprite(&self, sprite: UiSprite, rect: UiRect) {
+        let Some(tex) = self.sprite_texture(sprite.texture_id) else {
+            return;
+        };
+        self.ui
+            .get_foreground_draw_list()
+            .add_image(
+                tex,
+                [rect.x, rect.y],
+                [rect.x + rect.width, rect.y + rect.height],
+            )
+            .uv_min([sprite.uv[0], sprite.uv[1]])
+            .uv_max([sprite.uv[2], sprite.uv[3]])
+            .build();
+    }
+
+    fn draw_texture(&self, texture_id: i32, rect: UiRect) {
+        self.draw_sprite(
+            UiSprite {
+                texture_id,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            },
+            rect,
+        );
+    }
+
+    fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
+        self.ui.get_foreground_draw_list().with_clip_rect(
+            [rect.x, rect.y],
+            [rect.x + rect.width, rect.y + rect.height],
+            body,
+        );
+    }
+
+    fn text_width(&self, size: f32, text: &str) -> f32 {
+        let base = self.ui.current_font_size().max(f32::EPSILON);
+        self.ui.calc_text_size(text)[0] * size / base
+    }
+
+    fn text_height(&self, size: f32, _wrap_width: f32, _text: &str) -> f32 {
+        size
+    }
+
+    fn draw_text(&self, x: f32, y: f32, size: f32, wrap_width: f32, color: [f32; 4], text: &str) {
+        unsafe {
+            imgui::sys::ImDrawList_AddText_FontPtr(
+                imgui::sys::igGetForegroundDrawList_Nil(),
+                imgui::sys::igGetFont(),
+                size,
+                imgui::sys::ImVec2 { x, y },
+                imgui::ImColor32::from_rgba_f32s(color[0], color[1], color[2], color[3]).to_bits(),
+                text.as_ptr().cast(),
+                text.as_ptr().add(text.len()).cast(),
+                wrap_width.max(0.0),
+                std::ptr::null(),
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AtlasEntry {
+    sprite: UiSprite,
+    width: f32,
+    height: f32,
+}
 
 #[derive(Default)]
 struct TextReveal {
@@ -77,20 +186,65 @@ impl DialogKind {
 
 struct Widget {
     rect: Rect,
-    images: [Option<ImageRef>; 3],
-    frame: [Option<ImageRef>; 8],
+    visuals: StateVisuals,
     text_color: [f32; 4],
 }
 
 pub(crate) struct DialogArtwork {
+    sprites: Vec<Rc<radiance::rendering::Sprite>>,
     widgets: HashMap<String, Widget>,
-    images: HashMap<String, ImageSetImage>,
-    click_sequence: Option<SequenceAnimation>,
+    click_visual: UiVisual,
+    world_map_tree: RefCell<UiTree>,
+}
+
+fn build_widget_visual(
+    images: &HashMap<String, AtlasEntry>,
+    reference: Option<&ImageRef>,
+    frame: &[Option<ImageRef>; 8],
+) -> UiVisual {
+    let lookup = |r: &ImageRef| images.get(&format!("{}:{}", r.set, r.image).to_lowercase());
+    let Some(center) = reference.and_then(lookup) else {
+        return UiVisual::None;
+    };
+    if frame.iter().all(Option::is_some) {
+        let corners: Vec<&AtlasEntry> = frame
+            .iter()
+            .filter_map(|r| r.as_ref().and_then(lookup))
+            .collect();
+        if corners.len() == 8 {
+            return UiVisual::NineSlice(UiNineSlice {
+                slices: [
+                    corners[0].sprite,
+                    corners[1].sprite,
+                    corners[2].sprite,
+                    corners[3].sprite,
+                    center.sprite,
+                    corners[4].sprite,
+                    corners[5].sprite,
+                    corners[6].sprite,
+                    corners[7].sprite,
+                ],
+                edges: [
+                    corners[0].width,
+                    corners[0].height,
+                    corners[2].width,
+                    corners[5].height,
+                ],
+            });
+        }
+    }
+    UiVisual::Sprite(center.sprite)
 }
 
 impl DialogArtwork {
     pub(crate) fn load(loader: &AssetLoader) -> anyhow::Result<Self> {
-        let mut widgets = HashMap::new();
+        struct RawWidget {
+            rect: Rect,
+            images: [Option<ImageRef>; 3],
+            frame: [Option<ImageRef>; 8],
+            text_color: [f32; 4],
+        }
+        let mut raw_widgets = HashMap::new();
         let mut click_sequence = None;
         for file in [
             "ScenarioDialog",
@@ -151,9 +305,9 @@ impl DialogArtwork {
                         ]
                     })
                     .unwrap_or([1.; 4]);
-                widgets.insert(
+                raw_widgets.insert(
                     format!("{file}/{}", window.name),
-                    Widget {
+                    RawWidget {
                         rect,
                         images: [
                             window
@@ -169,6 +323,7 @@ impl DialogArtwork {
                 );
             }
         }
+        let mut sprites = Vec::new();
         let mut images = HashMap::new();
         let mut index = crate::loaders::cegui::ui_layout_handle::ImagesetIndex::new(
             "/gamedata/ui/imagesets".into(),
@@ -188,24 +343,112 @@ impl DialogArtwork {
                 image::load_from_memory(&png)?.to_rgba8(),
                 loader.component_factory().as_ref(),
             ));
+            let texture_id = (sprites.len() + 1) as i32;
+            let tex_size = [sprite.width(), sprite.height()];
+            sprites.push(sprite);
             for (name, rect) in atlas.images {
+                let [uv0, uv1] =
+                    image_uvs([rect.x, rect.y, rect.width, rect.height], tex_size, false);
                 images.insert(
                     format!("{set}:{name}").to_lowercase(),
-                    ImageSetImage {
-                        name,
-                        x: rect.x,
-                        y: rect.y,
-                        width: rect.width,
-                        height: rect.height,
-                        sprite: sprite.clone(),
+                    AtlasEntry {
+                        sprite: UiSprite {
+                            texture_id,
+                            uv: [uv0[0], uv0[1], uv1[0], uv1[1]],
+                        },
+                        width: rect.width as f32,
+                        height: rect.height as f32,
                     },
                 );
             }
         }
+        let widgets: HashMap<String, Widget> = raw_widgets
+            .into_iter()
+            .map(|(key, raw)| {
+                let normal = build_widget_visual(&images, raw.images[0].as_ref(), &raw.frame);
+                let hover = build_widget_visual(&images, raw.images[1].as_ref(), &raw.frame);
+                let pressed = build_widget_visual(&images, raw.images[2].as_ref(), &raw.frame);
+                (
+                    key,
+                    Widget {
+                        rect: raw.rect,
+                        visuals: StateVisuals {
+                            normal,
+                            hover,
+                            pressed,
+                            disabled: UiVisual::None,
+                            selected: UiVisual::None,
+                        },
+                        text_color: raw.text_color,
+                    },
+                )
+            })
+            .collect();
+
+        let click_visual = click_sequence
+            .and_then(|seq| {
+                let frames: Vec<SpriteFrame> = seq
+                    .frames
+                    .iter()
+                    .filter_map(|(r, dur)| {
+                        images
+                            .get(&format!("{}:{}", r.set, r.image).to_lowercase())
+                            .map(|entry| SpriteFrame {
+                                sprite: entry.sprite,
+                                duration: *dur,
+                            })
+                    })
+                    .collect();
+                (!frames.is_empty()).then_some(UiVisual::Animated(SpriteSequence {
+                    frames,
+                    loop_count: seq.loops,
+                }))
+            })
+            .unwrap_or_else(|| {
+                widgets
+                    .get("ScenarioDialog/ImgClick")
+                    .map_or(UiVisual::None, |w| w.visuals.normal.clone())
+            });
+
+        let mut world_map_roots = Vec::new();
+        let mut next_id = 1u32;
+        if let Some(bg) = widgets.get("WorldMap/ditu") {
+            let mut node = UiNode::new(
+                next_id,
+                "ditu",
+                UiRect::new(bg.rect[0], bg.rect[1], bg.rect[2], bg.rect[3]),
+                ControlKind::Static,
+            );
+            node.visual = bg.visuals.normal.clone();
+            world_map_roots.push(node);
+            next_id += 1;
+        }
+        for &(btn, _) in &WORLD_MAP_BUTTONS {
+            let key = format!("WorldMap/{btn}");
+            if let Some(w) = widgets.get(&key) {
+                let mut node = UiNode::new(
+                    next_id,
+                    btn,
+                    UiRect::new(w.rect[0], w.rect[1], w.rect[2], w.rect[3]),
+                    ControlKind::Button {
+                        selected: false,
+                        hover_sound: None,
+                        click_sound: None,
+                    },
+                );
+                node.visual = w.visuals.normal.clone();
+                node.state_visuals = Some(w.visuals.clone());
+                world_map_roots.push(node);
+                next_id += 1;
+            }
+        }
+        let world_map_tree = RefCell::new(UiTree::from_roots(world_map_roots));
+
         Ok(Self {
+            sprites,
             widgets,
-            images,
-            click_sequence,
+            click_visual,
+            world_map_tree,
         })
     }
 
@@ -213,75 +456,26 @@ impl DialogArtwork {
         self.widgets.get(name).map_or([0.; 4], |w| w.rect)
     }
 
-    fn image(&self, reference: &ImageRef) -> Option<&ImageSetImage> {
-        self.images
-            .get(&format!("{}:{}", reference.set, reference.image).to_lowercase())
-    }
-
     fn draw_click(&self, ui: &Ui, rect: Rect, canvas: Canvas, elapsed: f64) {
-        if let Some(image) = self
-            .click_sequence
-            .as_ref()
-            .and_then(|sequence| self.image(sequence.frame(elapsed)))
-        {
-            blit(ui, image, rect, canvas, false);
-        } else {
-            self.draw(ui, "ScenarioDialog/ImgClick", rect, 0, canvas);
-        }
+        let surface = ForegroundSurface::new(ui, &self.sprites, elapsed as f32);
+        let screen = UiRect::new(rect[0], rect[1], rect[2], rect[3])
+            .scaled([canvas.x, canvas.y], canvas.scale);
+        draw_visual_scaled(&surface, &self.click_visual, screen, canvas.scale);
     }
 
     fn draw(&self, ui: &Ui, name: &str, rect: Rect, state: usize, canvas: Canvas) {
         let Some(widget) = self.widgets.get(name) else {
             return;
         };
-        let Some(image) = widget.images[state]
-            .as_ref()
-            .or(widget.images[0].as_ref())
-            .and_then(|reference| self.image(reference))
-        else {
-            return;
+        let visual = match state {
+            2 => widget.visuals.pick(true, true, true, false),
+            1 => widget.visuals.pick(true, false, true, false),
+            _ => widget.visuals.pick(true, false, false, false),
         };
-        if widget.frame.iter().all(Option::is_some) {
-            let corners: Vec<_> = widget
-                .frame
-                .iter()
-                .filter_map(|reference| reference.as_ref().and_then(|r| self.image(r)))
-                .collect();
-            if corners.len() == 8 {
-                let left = (corners[0].width as f32).min(rect[2] / 2.);
-                let right = (corners[2].width as f32).min(rect[2] / 2.);
-                let top = (corners[0].height as f32).min(rect[3] / 2.);
-                let bottom = (corners[5].height as f32).min(rect[3] / 2.);
-                let xs = [
-                    rect[0],
-                    rect[0] + left,
-                    rect[0] + rect[2] - right,
-                    rect[0] + rect[2],
-                ];
-                let ys = [
-                    rect[1],
-                    rect[1] + top,
-                    rect[1] + rect[3] - bottom,
-                    rect[1] + rect[3],
-                ];
-                let tiles = [
-                    corners[0], corners[1], corners[2], corners[3], image, corners[4], corners[5],
-                    corners[6], corners[7],
-                ];
-                for (i, tile) in tiles.into_iter().enumerate() {
-                    let (x, y) = (i % 3, i / 3);
-                    blit(
-                        ui,
-                        tile,
-                        [xs[x], ys[y], xs[x + 1] - xs[x], ys[y + 1] - ys[y]],
-                        canvas,
-                        false,
-                    );
-                }
-                return;
-            }
-        }
-        blit(ui, image, rect, canvas, false);
+        let surface = ForegroundSurface::new(ui, &self.sprites, 0.0);
+        let screen = UiRect::new(rect[0], rect[1], rect[2], rect[3])
+            .scaled([canvas.x, canvas.y], canvas.scale);
+        draw_visual_scaled(&surface, visual, screen, canvas.scale);
     }
 }
 
@@ -381,21 +575,9 @@ fn paginate(
     pages
 }
 
-fn draw_text(_ui: &Ui, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], canvas: Canvas) {
+fn draw_text(ui: &Ui, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], canvas: Canvas) {
     let [x, y] = canvas.point(x, y);
-    unsafe {
-        imgui::sys::ImDrawList_AddText_FontPtr(
-            imgui::sys::igGetForegroundDrawList_Nil(),
-            imgui::sys::igGetFont(),
-            size * canvas.scale,
-            imgui::sys::ImVec2 { x, y },
-            imgui::ImColor32::from_rgba_f32s(color[0], color[1], color[2], color[3]).to_bits(),
-            text.as_ptr().cast(),
-            text.as_ptr().add(text.len()).cast(),
-            0.,
-            std::ptr::null(),
-        );
-    }
+    ForegroundSurface::new(ui, &[], 0.0).draw_text(x, y, size * canvas.scale, 0.0, color, text);
 }
 
 pub(crate) fn draw_reward_notice(ui: &Ui, loader: &AssetLoader, text: &str) {
@@ -485,27 +667,27 @@ pub(crate) fn draw_world_map(ui: &Ui, loader: &AssetLoader, session: &super::ses
         return;
     };
     let canvas = Canvas::new(ui.io().display_size);
-    let mouse = [
-        (ui.io().mouse_pos[0] - canvas.x) / canvas.scale,
-        (ui.io().mouse_pos[1] - canvas.y) / canvas.scale,
-    ];
-    let down = ui.is_mouse_down(MouseButton::Left);
-    let clicked = ui.is_mouse_released(MouseButton::Left);
-    art.draw(ui, "WorldMap/ditu", art.rect("WorldMap/ditu"), 0, canvas);
+    let surface = ForegroundSurface::new(ui, &art.sprites, 0.0);
+    let pointer = UiPointer {
+        x: ui.io().mouse_pos[0],
+        y: ui.io().mouse_pos[1],
+        down: ui.is_mouse_down(MouseButton::Left),
+        clicked: ui.is_mouse_clicked(MouseButton::Left),
+        released: ui.is_mouse_released(MouseButton::Left),
+        ..UiPointer::default()
+    };
+    let mut tree = art.world_map_tree.borrow_mut();
     for &(btn, scene_id) in &WORLD_MAP_BUTTONS {
-        if session.world_map_state(scene_id) == 0 {
-            continue;
+        if let Some(node) = tree.find_mut(btn) {
+            node.visible = session.world_map_state(scene_id) != 0;
         }
-        let key = format!("WorldMap/{btn}");
-        let rect = art.rect(&key);
-        let hovered = mouse[0] >= rect[0]
-            && mouse[0] < rect[0] + rect[2]
-            && mouse[1] >= rect[1]
-            && mouse[1] < rect[1] + rect[3];
-        let state = if hovered { if down { 2 } else { 1 } } else { 0 };
-        art.draw(ui, &key, rect, state, canvas);
-        if hovered && clicked {
-            session.buffer_world_map_callback(scene_id.to_string());
+    }
+    let events = tree.render(&surface, [canvas.x, canvas.y], canvas.scale, pointer);
+    for event in events {
+        if let UiEvent::Clicked { name, .. } = event {
+            if let Some(&(_, scene_id)) = WORLD_MAP_BUTTONS.iter().find(|&&(b, _)| b == name) {
+                session.buffer_world_map_callback(scene_id.to_string());
+            }
         }
     }
 }
@@ -860,21 +1042,20 @@ impl NativeDialogPresenter {
             art.draw(ui, name, rect, state, canvas);
             if selection {
                 let text = dialog_markup::strip(&self.choices[index]);
-                ui.get_foreground_draw_list().with_clip_rect(
-                    canvas.point(rect[0], rect[1]),
-                    canvas.point(rect[0] + rect[2], rect[1] + rect[3]),
-                    || {
-                        draw_text(
-                            ui,
-                            &text,
-                            rect[0] + 4.,
-                            rect[1] + 5.,
-                            13.,
-                            [0., 0., 0., 1.],
-                            canvas,
-                        );
-                    },
-                );
+                let surface = ForegroundSurface::new(ui, &art.sprites, 0.0);
+                let clip = UiRect::new(rect[0], rect[1], rect[2], rect[3])
+                    .scaled([canvas.x, canvas.y], canvas.scale);
+                surface.clip_rect(clip, &mut || {
+                    draw_text(
+                        ui,
+                        &text,
+                        rect[0] + 4.,
+                        rect[1] + 5.,
+                        13.,
+                        [0., 0., 0., 1.],
+                        canvas,
+                    );
+                });
             }
         }
         if inp.release {
