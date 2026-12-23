@@ -2863,9 +2863,11 @@ impl EftCombatPlayer {
                     parent_scale.y * base_scale.y,
                     parent_scale.z * base_scale.z,
                 );
+                let mut child = child.clone();
+                child.distance_clip = effect.distance_clip;
                 let Some(child) = self.build_instance(
                     None,
-                    Rc::new(child.clone()),
+                    Rc::new(child),
                     anchor_pos,
                     target_pos,
                     yaw_rad + base_rot.y.to_radians(),
@@ -3834,6 +3836,13 @@ fn write_root_anchor(inst: &mut ActiveEftInstance, position: Vec3) {
     mark_clump_frame(first_deferred_clump_frame(&inst.objects));
 }
 
+fn restart_embedded_instance(child: &mut ActiveEftInstance, parent_distance_clip: f32) {
+    if child.effect.distance_clip != parent_distance_clip {
+        Rc::make_mut(&mut child.effect).distance_clip = parent_distance_clip;
+    }
+    restart_instance(child);
+}
+
 fn restart_instance(inst: &mut ActiveEftInstance) {
     hide_instance(inst);
     inst.age = 0.0;
@@ -3874,7 +3883,7 @@ fn restart_instance(inst: &mut ActiveEftInstance) {
         }
         if let Some(sub) = obj.sub_instance.as_deref_mut() {
             sub.parent_drain_latched = false;
-            restart_instance(sub);
+            restart_embedded_instance(sub, inst.effect.distance_clip);
         }
     }
 }
@@ -4365,7 +4374,7 @@ fn update_nested_groups(
         }
         if !child.prepared {
             if child.looping {
-                restart_instance(child);
+                restart_embedded_instance(child, inst.effect.distance_clip);
                 register_instance_sources(child, out.next_draw_order, out.next_particle_order);
                 prepare_playback(child, out.task_random_seed, out.bias_random);
                 mark_clump_frame(group_model);
@@ -4633,7 +4642,7 @@ fn update_instance_tasks(
                     obj_rt.sub_looping = *looping;
                     stop_instance_cameras(sub, out.active_camera);
                     // Play reattaches the child group, even when its local frame is unchanged.
-                    restart_instance(sub);
+                    restart_embedded_instance(sub, inst.effect.distance_clip);
                     if !sub.prepared {
                         register_instance_sources(
                             sub,
@@ -17543,17 +17552,12 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires original Q09Y GOB and H_008/H_069 assets; set PAL4_ASSET_ROOT"]
-    fn eft_stock_q09y_activates_clumps_with_capped_material_alpha() {
-        use crate::openpal4::object_blend::tests::eft_fixture_loader;
-        use fileformats::pal4::gob::{
-            GobCommonProperties, GobEffectProperty as Effect, GobProperty,
-        };
-
+    fn q09y_stock_effect_loader(
+        factory: Rc<crate::openpal4::object_blend::tests::Factory>,
+    ) -> Rc<AssetLoader> {
         let data =
             std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
-        let loader = eft_fixture_loader(
+        crate::openpal4::object_blend::tests::eft_fixture_loader_with_factory(
             mini_fs::MiniFs::new(false)
                 .mount(
                     "/gamedata/scenedata",
@@ -17563,7 +17567,38 @@ mod tests {
                     "/gamedata/effect/Effect",
                     mini_fs::LocalFs::new(&data.join("effect/Effect")),
                 ),
-        );
+            factory,
+        )
+    }
+
+    fn q09y_stock_effect_owner(
+        entry: &fileformats::pal4::gob::GobEntry,
+        name: &str,
+    ) -> ComRc<IEntity> {
+        use fileformats::pal4::gob::{GobCommonProperties, GobProperty};
+
+        let owner = CoreEntity::create(name.into(), true);
+        let scale = entry
+            .get_common_property(GobCommonProperties::Scale)
+            .and_then(GobProperty::value_f32)
+            .unwrap_or(1.0);
+        owner
+            .transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(scale, scale, scale))
+            .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+            .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+            .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+            .set_position(&Vec3::from(entry.position));
+        owner
+    }
+
+    #[test]
+    #[ignore = "requires original Q09Y GOB and H_008/H_069 assets; set PAL4_ASSET_ROOT"]
+    fn eft_stock_q09y_activates_clumps_with_capped_material_alpha() {
+        use fileformats::pal4::gob::{GobEffectProperty as Effect, GobProperty};
+
+        let loader = q09y_stock_effect_loader(Rc::default());
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         let gob = loader.load_gob("Q09", "Q09Y").unwrap();
@@ -17582,19 +17617,7 @@ mod tests {
                 _ => continue,
             };
             let name = entry.name.to_string().unwrap();
-            let owner = CoreEntity::create(name.clone(), true);
-            let scale = entry
-                .get_common_property(GobCommonProperties::Scale)
-                .and_then(GobProperty::value_f32)
-                .unwrap_or(1.0);
-            owner
-                .transform()
-                .borrow_mut()
-                .scale_local(&Vec3::new(scale, scale, scale))
-                .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
-                .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
-                .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
-                .set_position(&Vec3::from(entry.position));
+            let owner = q09y_stock_effect_owner(entry, &name);
             let int = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
             let repeats = int(Effect::TIMES).unwrap();
             let clipped = int(Effect::DISTANCE_CLIP).unwrap_or_default() != 0;
@@ -17676,48 +17699,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    #[test]
-    #[ignore = "requires original Q09Y GOB and H_008 assets; set PAL4_ASSET_ROOT"]
-    fn eft_stock_q09y_billboard_and_sequence_keep_the_retail_front_face() {
-        use crate::openpal4::object_blend::tests::{Factory, eft_fixture_loader_with_factory};
-        use fileformats::pal4::gob::{GobCommonProperties, GobProperty};
-
-        let data =
-            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
-        let factory = Rc::new(Factory::capturing_eft_geometry());
-        let loader = eft_fixture_loader_with_factory(
-            mini_fs::MiniFs::new(false)
-                .mount(
-                    "/gamedata/scenedata",
-                    mini_fs::LocalFs::new(&data.join("scenedata/scenedata")),
-                )
-                .mount(
-                    "/gamedata/effect/Effect",
-                    mini_fs::LocalFs::new(&data.join("effect/Effect")),
-                ),
-            factory.clone(),
-        );
-        let gob = loader.load_gob("Q09", "Q09Y").unwrap();
-        let entry = gob
-            .entries
-            .iter()
-            .find(|entry| entry.name.to_string().unwrap() == "effect095")
-            .unwrap();
-        let owner = CoreEntity::create("effect095".into(), true);
-        let scale = entry
-            .get_common_property(GobCommonProperties::Scale)
-            .and_then(GobProperty::value_f32)
-            .unwrap_or(1.0);
-        owner
-            .transform()
-            .borrow_mut()
-            .scale_local(&Vec3::new(scale, scale, scale))
-            .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
-            .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
-            .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
-            .set_position(&Vec3::from(entry.position));
-
+    fn q09y_stock_effect_camera() -> (Vec3, Vec3, EftCameraPose) {
         let right = Vec3::new(-0.5446391, 0.0, -0.8386705);
         let up = Vec3::new(-0.17436941, 0.9781476, 0.113236845);
         let forward = Vec3::new(-0.82034355, -0.2079117, 0.53273743);
@@ -17727,6 +17709,137 @@ mod tests {
             look_at: Vec3::add(&eye, &forward),
             up: Some(up),
         };
+        (right, up, camera)
+    }
+
+    #[test]
+    #[ignore = "requires original Q09Y GOB and H_008 assets; set PAL4_ASSET_ROOT"]
+    fn eft_stock_q09y_procedural_admission_by_owner() {
+        use fileformats::pal4::gob::{GobEffectProperty as Effect, GobProperty};
+
+        fn quads(root: &ActiveEftInstance) -> [ComRc<IEntity>; 4] {
+            let child = root
+                .objects
+                .iter()
+                .find(|object| object.sub_playing)
+                .and_then(|object| object.sub_instance.as_deref())
+                .unwrap();
+            assert!(child.prepared);
+            [
+                (root, "ggb"),
+                (root, "xlz"),
+                (child, "ggb"),
+                (child, "ggb2"),
+            ]
+            .map(|(instance, label)| {
+                let i = instance
+                    .effect
+                    .objects
+                    .iter()
+                    .position(|object| object.label == label)
+                    .unwrap();
+                let object = &instance.objects[i];
+                assert!(object.visible, "{:?}/{label}", root.tag);
+                object.quad_entity.as_ref().unwrap().clone()
+            })
+        }
+
+        let loader = q09y_stock_effect_loader(Rc::default());
+        let gob = loader.load_gob("Q09", "Q09Y").unwrap();
+        let (right, up, camera) = q09y_stock_effect_camera();
+        let mut player = EftCombatPlayer::new();
+        player.set_clip_distance(1200.);
+        let scene = CoreScene::create();
+        for entry in gob.entries.iter().filter(|entry| entry.active != 0) {
+            if entry
+                .get_parameter(Effect::NAME)
+                .and_then(GobProperty::value_string)
+                != Some("H_008")
+            {
+                continue;
+            }
+            let tag = entry.name.to_string().unwrap();
+            let owner = q09y_stock_effect_owner(entry, &tag);
+            let int = |key| entry.get_parameter(key).and_then(GobProperty::value_i32);
+            let clip = int(Effect::DISTANCE_CLIP).unwrap_or(1) != 0;
+            assert!(player.play_gob_effect(
+                &tag,
+                "H_008",
+                int(Effect::TIMES).unwrap(),
+                clip,
+                &owner,
+                &scene,
+                &loader
+            ));
+        }
+        for _ in 0..5468 {
+            player.update_field_frame(1.0 / 60.0, (right, up), camera, &mut |_| {});
+        }
+        assert_eq!(player.active.len(), 60);
+        for root in &player.active {
+            assert!(
+                quads(root).iter().all(|entity| entity.visible()),
+                "{:?}",
+                root.tag
+            );
+            let embedded = root
+                .objects
+                .iter()
+                .find_map(|object| object.sub_instance.as_ref())
+                .unwrap();
+            assert_eq!(
+                embedded.effect.distance_clip, root.effect.distance_clip,
+                "{:?}",
+                root.tag
+            );
+        }
+
+        let retail_unclipped = [
+            16, 17, 19, 20, 21, 22, 24, 25, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42, 43,
+            44, 45, 46, 47, 48, 50, 51, 52, 53, 68, 69, 72, 97, 98,
+        ];
+        let retail_near = [55, 56, 57, 58, 92, 95];
+        let owner_id = |root: &ActiveEftInstance| {
+            root.tag
+                .as_deref()
+                .unwrap()
+                .strip_prefix("effect")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        };
+        player.prepare_effect_draws(camera.eye);
+        let mut observed = [0; 4];
+        for root in &player.active {
+            let id = owner_id(root);
+            let native_visible = retail_near.contains(&id) || retail_unclipped.contains(&id);
+            let actual = quads(root).map(|entity| entity.visible());
+            assert_eq!(actual, [native_visible; 4], "{:?}", root.tag);
+            for (count, visible) in observed.iter_mut().zip(actual) {
+                *count += usize::from(visible);
+            }
+        }
+        assert_eq!(observed, [42, 42, 42, 42]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires original Q09Y GOB and H_008 assets; set PAL4_ASSET_ROOT"]
+    fn eft_stock_q09y_billboard_and_sequence_keep_the_retail_front_face() {
+        use crate::openpal4::object_blend::tests::Factory;
+
+        let factory = Rc::new(Factory::capturing_eft_geometry());
+        let loader = q09y_stock_effect_loader(factory.clone());
+        let gob = loader.load_gob("Q09", "Q09Y").unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| entry.name.to_string().unwrap() == "effect095")
+            .unwrap();
+        let owner = q09y_stock_effect_owner(entry, "effect095");
+        let (right, up, camera) = q09y_stock_effect_camera();
+        let eye = camera.eye;
+        let forward = Vec3::sub(&camera.look_at, &eye);
         let scene = CoreScene::create();
         let mut player = EftCombatPlayer::new();
         assert!(player.play_gob_effect("effect095", "H_008", -1, true, &owner, &scene, &loader));

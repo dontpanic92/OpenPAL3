@@ -17885,8 +17885,9 @@ downstream call at `0x006c1d75` to `0x006bb080`. These are
 material inputs and wrapper states, not final shader, sampler,
 alpha-test, or raster observations from the original device.
 
-At tick 5484, `PAL4_TRACE_Q09Y_PROCEDURAL=1` in the routed story
-fixture reports 96 non-deferred visible-scene `Pal4Effect` candidates,
+Before the clip and winding fixes, `PAL4_TRACE_Q09Y_PROCEDURAL=1`
+at tick 5484 in the routed story fixture reported 96 non-deferred
+visible-scene `Pal4Effect` candidates,
 sorted by explicit pass and registration order. Their texture sequence
 contains 42 root-pattern pairs (`HY\124`, `HY\XLZ\zhuhuo`) followed by
 six embedded-pattern pairs (`HY\124`, `HY\portal4`), rather than the
@@ -17903,9 +17904,41 @@ the native `D3DCULL_CW`.
 The port material alpha reference is zero after `.blend()`, which
 does not establish the original device's effective alpha test. The
 census factory records material definitions without executing vertex
-updates. The condition suppressing the other 36 embedded pairs, the
-full port launch geometry and colors, and Vulkan AABB admission remain
-unverified.
+updates. Full port launch geometry, quad colors, and Vulkan AABB
+admission remain unverified.
+
+**Embedded distance-clip admission.** Both retail snapshots visit
+the four procedural wrappers for each of the 60 `H_008` owners:
+240 wrapper visits. Every one passes the object visibility and
+builder-enable checks. The root and embedded wrappers have
+distinct group pointers, but native embedded initialization and
+reset copy the parent group's byte `+0x53` to the child definition
+(`0x0060f903..0x0060f910`, `0x0060f9be..0x0060f9c7`). The
+Billboard and SequenceAnim draw wrappers (`0x00605150`,
+`0x006155e0`) bypass the distance helper when that byte is zero;
+otherwise `0x0063c180` compares squared 3D distance from the quad
+frame origin to the camera eye with `1200²`. All four entries for
+each of the 36 clip-disabled owners bypass the helper and submit.
+The six clip-enabled near owners (`effect055`–`effect058`,
+`effect092`, `effect095`) submit all four; the other 18 owners fail
+the distance check for all four.
+
+The earlier port census showed all 240 entities immediately before
+`prepare_effect_draws`, but used the embedded definitions' decoded
+clip flag (on) rather than the parent flag. It therefore lost both
+embedded Billboards for each of the 36 clip-disabled owners.
+Yaobow now copies only the parent instance's effective clip flag
+when constructing or resetting an embedded instance. Shared
+authored definitions, the other child fields, and the eligibility
+gate are unchanged. The stock owner census uses the archived
+launch eye, authored GOB transforms and repeats, and 5468 admitted
+EFT updates. It checks all four roles by owner: 36 unclipped and
+six near owners keep all four entries, and all 18 far clipped
+owners lose all four. After the fix, the full routed replay at
+tick 5484 publishes 168 procedural candidates with all 168 texture
+positions matching retail. Repeated texture names do not prove
+full-replay owner order. The movie admission at tick 2346 and
+the 80 deferred atomic admissions are unchanged.
 
 **Procedural quad winding.** Both retail snapshots agree on the
 positions, UVs, frame transforms and indices of all 168 entries.
