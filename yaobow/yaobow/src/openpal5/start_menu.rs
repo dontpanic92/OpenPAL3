@@ -831,7 +831,7 @@ impl Pal5StartMenuDirector {
             }
             MenuAction::CgReplay => {
                 if self.game == GameType::PAL5Q {
-                    let unlocked = super::profile::unlocked_cg();
+                    let unlocked = super::profile::unlocked_cg(self.game);
                     self.cg_available
                         .set(available_cg_movies(&self.vfs, |id| unlocked.contains(&id)));
                 }
@@ -840,7 +840,7 @@ impl Pal5StartMenuDirector {
             MenuAction::History => PanelKind::History,
             MenuAction::Music => {
                 if let Some(gallery) = &self.music_gallery {
-                    gallery.open(&self.audio);
+                    gallery.open(self.game, &self.audio);
                 }
                 PanelKind::Music
             }

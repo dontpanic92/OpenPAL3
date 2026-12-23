@@ -82,9 +82,10 @@ impl MusicGallery {
 
     pub(in crate::openpal5::start_menu) fn open(
         &self,
+        game: shared::GameType,
         audio: &crate::openpal5::audio::Pal5AudioPlayer,
     ) {
-        let unlocked = profile::unlocked_soundtrack();
+        let unlocked = profile::unlocked_soundtrack(game);
         let playable = unlocked
             .iter()
             .copied()

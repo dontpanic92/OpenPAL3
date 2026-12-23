@@ -1152,7 +1152,7 @@ impl Pal5ScriptContext {
                 self.bgm.play(true);
                 self.scripted_music_id = Some(id);
                 if self.game == shared::GameType::PAL5Q {
-                    super::profile::unlock_soundtrack(id as u32);
+                    super::profile::unlock_soundtrack(self.game, id as u32);
                 }
             }
             Err(e) => log::error!("PAL5: PlayMusic({id}) failed: {e}"),
@@ -1225,7 +1225,7 @@ impl Pal5ScriptContext {
                 if started.is_none() {
                     log::error!("PAL5: PlayCg({cg_id}) could not start playback");
                 } else if self.game == shared::GameType::PAL5Q {
-                    super::profile::unlock_cg(cg_id);
+                    super::profile::unlock_cg(self.game, cg_id);
                 }
             }
             Err(e) => log::error!("PAL5: PlayCg({cg_id}) failed: {e}"),

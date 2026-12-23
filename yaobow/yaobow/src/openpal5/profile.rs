@@ -13,8 +13,8 @@ use super::context::Pal5ScriptContext;
 
 const FIRST_CYCLE: u32 = 1;
 
-fn profile_path(file: &str) -> std::path::PathBuf {
-    Pal5ScriptContext::save_slot_path(GameType::PAL5Q, 0).with_file_name(file)
+fn profile_path(game: GameType, file: &str) -> std::path::PathBuf {
+    Pal5ScriptContext::save_slot_path(game, 0).with_file_name(file)
 }
 
 fn read_cycle(path: &Path) -> Result<Option<u32>> {
@@ -56,7 +56,7 @@ fn read_retail_cycle(path: &Path) -> Result<Option<u32>> {
 }
 
 fn write(path: &Path, value: &impl Serialize) -> Result<()> {
-    let parent = path.parent().context("missing PAL5Q profile directory")?;
+    let parent = path.parent().context("missing profile directory")?;
     fs::create_dir_all(parent)?;
     let staging = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&staging, serde_json::to_vec(value)?)?;
@@ -65,35 +65,37 @@ fn write(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 
 pub(super) fn game_cycle(game: GameType, asset_path: &str) -> u32 {
-    if game != GameType::PAL5Q {
-        return FIRST_CYCLE;
-    }
-    game_cycle_at(&profile_path("game_cycle.json"), Path::new(asset_path))
+    let retail_root = (game == GameType::PAL5Q).then(|| Path::new(asset_path));
+    game_cycle_at(game, &profile_path(game, "game_cycle.json"), retail_root)
 }
 
-fn game_cycle_at(local: &Path, retail_root: &Path) -> u32 {
+fn game_cycle_at(game: GameType, local: &Path, retail_root: Option<&Path>) -> u32 {
     match read_cycle(local) {
         Ok(Some(cycle)) => return cycle,
         Ok(None) => {}
         Err(error) => {
             log::warn!(
-                "PAL5Q: cannot read game cycle at {}: {error:#}",
+                "{}: cannot read game cycle at {}: {error:#}",
+                game.app_name(),
                 local.display()
             );
             return FIRST_CYCLE;
         }
     }
 
-    let save_dir = retail_root.join("Save");
-    for file in ["global.sav", "global_backup.sav"] {
-        let path = save_dir.join(file);
-        match read_retail_cycle(&path) {
-            Ok(Some(cycle)) => return cycle,
-            Ok(None) => {}
-            Err(error) => log::warn!(
-                "PAL5Q: cannot read retail game cycle at {}: {error:#}",
-                path.display()
-            ),
+    if let Some(retail_root) = retail_root {
+        let save_dir = retail_root.join("Save");
+        for file in ["global.sav", "global_backup.sav"] {
+            let path = save_dir.join(file);
+            match read_retail_cycle(&path) {
+                Ok(Some(cycle)) => return cycle,
+                Ok(None) => {}
+                Err(error) => log::warn!(
+                    "{}: cannot read retail game cycle at {}: {error:#}",
+                    game.app_name(),
+                    path.display()
+                ),
+            }
         }
     }
     FIRST_CYCLE
@@ -122,22 +124,24 @@ fn unlock_soundtrack_at(path: &Path, id: u32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn unlocked_soundtrack() -> BTreeSet<u32> {
-    let path = profile_path("soundtrack.json");
+pub(super) fn unlocked_soundtrack(game: GameType) -> BTreeSet<u32> {
+    let path = profile_path(game, "soundtrack.json");
     read_unlocks(&path).unwrap_or_else(|error| {
         log::warn!(
-            "PAL5Q: cannot read soundtrack at {}: {error:#}",
+            "{}: cannot read soundtrack at {}: {error:#}",
+            game.app_name(),
             path.display()
         );
         BTreeSet::new()
     })
 }
 
-pub(super) fn unlocked_cg() -> BTreeSet<u32> {
-    let path = profile_path("cg_replay.json");
+pub(super) fn unlocked_cg(game: GameType) -> BTreeSet<u32> {
+    let path = profile_path(game, "cg_replay.json");
     read_unlocks(&path).unwrap_or_else(|error| {
         log::warn!(
-            "PAL5Q: cannot read CG replay at {}: {error:#}",
+            "{}: cannot read CG replay at {}: {error:#}",
+            game.app_name(),
             path.display()
         );
         BTreeSet::new()
@@ -151,21 +155,23 @@ fn unlock_cg_at(path: &Path, id: i32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn unlock_cg(id: i32) {
-    let path = profile_path("cg_replay.json");
+pub(super) fn unlock_cg(game: GameType, id: i32) {
+    let path = profile_path(game, "cg_replay.json");
     if let Err(error) = unlock_cg_at(&path, id) {
         log::error!(
-            "PAL5Q: cannot unlock CG {id} at {}: {error:#}",
+            "{}: cannot unlock CG {id} at {}: {error:#}",
+            game.app_name(),
             path.display()
         );
     }
 }
 
-pub(super) fn unlock_soundtrack(id: u32) {
-    let path = profile_path("soundtrack.json");
+pub(super) fn unlock_soundtrack(game: GameType, id: u32) {
+    let path = profile_path(game, "soundtrack.json");
     if let Err(error) = unlock_soundtrack_at(&path, id) {
         log::error!(
-            "PAL5Q: cannot unlock track {id} at {}: {error:#}",
+            "{}: cannot unlock track {id} at {}: {error:#}",
+            game.app_name(),
             path.display()
         );
     }
@@ -177,17 +183,19 @@ impl Pal5ScriptContext {
     }
 
     pub(super) fn global_set_game_cycle(&mut self, value: f64) {
+        let game = self.game();
         if !(f64::from(FIRST_CYCLE)..=f64::from(u32::MAX)).contains(&value) || value.fract() != 0.0
         {
-            log::warn!("PAL5Q: invalid game cycle {value}");
+            log::warn!("{}: invalid game cycle {value}", game.app_name());
             return;
         }
 
         let cycle = value as u32;
-        let path = profile_path("game_cycle.json");
+        let path = profile_path(game, "game_cycle.json");
         if let Err(error) = write(&path, &cycle) {
             log::error!(
-                "PAL5Q: cannot write game cycle to {}: {error:#}",
+                "{}: cannot write game cycle to {}: {error:#}",
+                game.app_name(),
                 path.display()
             );
             return;
@@ -236,13 +244,16 @@ mod tests {
         let backup = save.join("global_backup.sav");
         let local = dir.join("game_cycle.json");
 
-        assert_eq!(game_cycle_at(&local, &dir), FIRST_CYCLE);
+        assert_eq!(
+            game_cycle_at(GameType::PAL5Q, &local, Some(&dir)),
+            FIRST_CYCLE
+        );
         let backup_profile = retail_cycle_fixture(3);
         fs::write(&backup, &backup_profile).unwrap();
-        assert_eq!(game_cycle_at(&local, &dir), 3);
+        assert_eq!(game_cycle_at(GameType::PAL5Q, &local, Some(&dir)), 3);
         let mut main_profile = retail_cycle_fixture(2);
         fs::write(&main, &main_profile).unwrap();
-        assert_eq!(game_cycle_at(&local, &dir), 2);
+        assert_eq!(game_cycle_at(GameType::PAL5Q, &local, Some(&dir)), 2);
         assert!(!local.exists());
         assert_eq!(fs::read(&main).unwrap(), main_profile);
         assert_eq!(fs::read(&backup).unwrap(), backup_profile);
@@ -256,10 +267,10 @@ mod tests {
             main_profile
         }] {
             fs::write(&main, invalid).unwrap();
-            assert_eq!(game_cycle_at(&local, &dir), 3);
+            assert_eq!(game_cycle_at(GameType::PAL5Q, &local, Some(&dir)), 3);
         }
         write(&local, &1).unwrap();
-        assert_eq!(game_cycle_at(&local, &dir), 1);
+        assert_eq!(game_cycle_at(GameType::PAL5Q, &local, Some(&dir)), 1);
 
         for path in [main, backup, local] {
             fs::remove_file(path).unwrap();
