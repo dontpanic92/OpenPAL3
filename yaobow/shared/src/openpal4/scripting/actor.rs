@@ -63,10 +63,8 @@ pub(super) fn set_npc_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4
     as_params!(vm, npc_name: i32, is_visible: i32);
 
     if let Some(npc_name) = get_str(vm, npc_name as usize) {
-        let scene = vm.vm_context().scene.borrow();
-        if let Some(npc) = scene.get_npc(&npc_name) {
-            scene.set_script_actor_visible(&npc, is_visible as u8 != 0);
-        }
+        vm.vm_context_mut()
+            .set_script_npc_visible(&npc_name, is_visible as u8 != 0);
     }
 
     Pal4FunctionState::Completed

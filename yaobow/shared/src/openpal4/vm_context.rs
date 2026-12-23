@@ -1342,6 +1342,18 @@ impl Pal4VmContext {
         }
     }
 
+    pub(super) fn set_script_npc_visible(&mut self, name: &str, visible: bool) {
+        let scene = self.scene.borrow();
+        if let Some(npc) = scene.get_npc(name) {
+            if !visible {
+                self.moving_entities
+                    .borrow_mut()
+                    .remove(&ActorId::Npc(name.to_string()));
+            }
+            scene.set_script_actor_visible(&npc, visible);
+        }
+    }
+
     pub(super) fn delete_script_npc(&mut self, name: &str) {
         let Some(npc) = self.scene.borrow_mut().delete_script_npc(name) else {
             return;
@@ -4053,6 +4065,86 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_npc_hide_cancels_walk_before_showing_again() {
+        use super::*;
+        use crate::openpal4::{object_blend::tests::Factory, scene::TAG_NPC, scripting};
+        use radiance::{
+            application::Platform,
+            audio::SoftwareAudioEngine,
+            input::CoreInputEngine,
+            scene::{CoreEntity, DefaultSceneManager},
+        };
+
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let factory = Rc::new(Factory::default());
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let scene = Pal4Scene::new_empty();
+        let npc = CoreEntity::create("walker".into(), true);
+        let other = CoreEntity::create("other".into(), true);
+        for entity in [&npc, &other] {
+            entity.add_tag(TAG_NPC);
+            scene.scene.add_entity(entity.clone());
+        }
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(scene)),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let bindings = scripting::create_context();
+        let visibility = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giSetNpcVisible")
+            .unwrap();
+        let npc_name = vm.push_object("walker".into()) as u32;
+        let target = Vec3::new(100., 0., 0.);
+        vm.vm_context_mut()
+            .npc_to("walker", &target, ScriptNpcMotion::Walk);
+        vm.vm_context_mut()
+            .npc_to("other", &target, ScriptNpcMotion::Walk);
+        let dt = 1. / 60.;
+        for _ in 0..2 {
+            vm.vm_context_mut().tick_scripted_npc_walks(dt);
+        }
+        let before_hide = npc.transform().borrow().position();
+        assert!(before_hide.x > 0.);
+
+        vm.stack_push(0u32);
+        vm.stack_push(npc_name);
+        (visibility.func)("giSetNpcVisible", &mut vm);
+        assert!(!npc.enabled() && !npc.visible());
+        assert!(!vm.vm_context_mut().npc_moving("walker"));
+
+        vm.stack_push(1u32);
+        vm.stack_push(npc_name);
+        (visibility.func)("giSetNpcVisible", &mut vm);
+        vm.vm_context_mut().tick_scripted_npc_walks(dt);
+        assert!(npc.enabled() && npc.visible());
+        assert_eq!(
+            Vec3::sub(&npc.transform().borrow().position(), &before_hide).norm(),
+            0.
+        );
+        assert!(vm.vm_context_mut().npc_moving("other"));
+        assert!(other.transform().borrow().position().x > before_hide.x);
+    }
 
     #[test]
     #[cfg(target_os = "windows")]

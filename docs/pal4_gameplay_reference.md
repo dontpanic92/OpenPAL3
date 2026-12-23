@@ -17074,12 +17074,11 @@ solely from world membership or visibility.
 
 The port has no actor-owned floor or shortcut callback to attach.
 `Pal4AssetLoader` caches the local sphere by model, and scene
-staging owns camera collision separately. `giNpcShow` toggles
-visibility, enabled state and owned visual effects; the post-script
-`npc_to` tween skips disabled actors but keeps the queued movement.
-Thus an in-progress port tween paused by hiding can resume after
-showing, unlike the native route. Explicit NPC deletion does remove
-the tween.
+staging owns camera collision separately. The port binding for the
+native `giNpcShow` slot (`giSetNpcVisible`) cancels that NPC's pending
+movement on explicit hide, so showing it again does not resume a
+stale tween. This does not change generic visibility changes or
+other actors' movement.
 
 For each shortcut candidate, `0x00603da0` adds the radius to both
 controller and node Y, then clamps **only the source XZ** against
@@ -17110,7 +17109,7 @@ two-sided EVF panel can block the same segment, but disappears from
 the camera query when disabled. The native NPC callback queries the
 BSP world, not that combined camera scene. The shared BSP triangle
 test is a candidate for reuse, but the complete camera query is not
-an NPC shortcut query. The runtime remains unchanged.
+an NPC shortcut query. The runtime does not use it for navigation.
 
 The adventure update's third argument is not the movie-playing flag.
 The normal window dispatcher (`0x00409190`) passes zero to the render
