@@ -341,13 +341,7 @@ impl Pal5StartMenuDirector {
             self.draw_sprite_id(ui, id, rect);
         };
         let play_sound = |id: u32| self.audio.play_sound(id);
-        let canvas = UiCanvas::new(
-            ui,
-            &self.ui,
-            self.game == GameType::PAL5Q,
-            &draw_sprite,
-            &play_sound,
-        );
+        let canvas = UiCanvas::new(ui, &self.ui, &draw_sprite, &play_sound);
 
         let events = if let Some((_, tree)) = state.panel_tree.as_mut() {
             tree.render(&canvas, origin, scale, panel_pointer)

@@ -12,8 +12,8 @@ use radiance::comdef::IUiHost;
 use super::UiCanvas;
 use super::widgets::{
     ListBoxRow, Pointer, ScrollState, ScrollTarget, ScrollTextMetrics, caption_pixel_size,
-    caption_scroll_range, draw_colored_prompt, draw_panel_text_lines, draw_prequel_caption,
-    panel_text_height, prequel_caption_lines, render_list_box, render_scrollbar,
+    caption_scroll_range, draw_colored_prompt, draw_scroll_text, render_list_box, render_scrollbar,
+    scroll_text_lines,
 };
 use super::xml::{
     ListBoxStyle, PictureStates, Rect, Scrollbar, argb_color, decode_gbk_xml, local_rect,
@@ -813,28 +813,16 @@ fn render_node<T: Copy + PartialEq>(
                 canvas.draw_sprite(id, rect);
             }
             let text = node.caption.as_deref().unwrap_or_default();
-            let prequel_caption = canvas.sound_on_press;
-            let raw_size = node.caption_style.font_size * scale;
-            let size = if prequel_caption {
-                caption_pixel_size(raw_size, canvas.dpi_scale())
-            } else {
-                raw_size
-            };
-            let (lines, max, step, page) = if prequel_caption {
-                let lines = prequel_caption_lines(canvas.manager, text, rect.width, size, *metrics);
-                let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
-                (lines, max as f32, 1.0, page as f32)
-            } else {
-                let lines: Vec<_> = text.split('\n').collect();
-                let height = panel_text_height(canvas.manager, &lines, rect.width, size);
-                (lines, (height - rect.height).max(0.0), size, rect.height)
-            };
+            let size = caption_pixel_size(node.caption_style.font_size * scale, canvas.dpi_scale());
+            let lines = scroll_text_lines(canvas.manager, text, rect.width, size, *metrics);
+            let (page, max) = caption_scroll_range(lines.len(), rect.height, size);
+            let (max, step, page_f) = (max as f32, 1.0, page as f32);
             let steps = std::mem::take(pending_step);
             *scroll = (*scroll + steps * step).clamp(0.0, max);
 
             for child in &mut node.children {
                 if matches!(child.kind, ControlKind::ScrollBar { .. }) {
-                    child.set_scroll(*scroll, max, [step, page]);
+                    child.set_scroll(*scroll, max, [step, page_f]);
                 }
             }
             for child in &mut node.children {
@@ -856,33 +844,15 @@ fn render_node<T: Copy + PartialEq>(
                     break;
                 }
             }
-            let color = if prequel_caption {
-                node.caption_style.color
-            } else {
-                None
-            };
-            if prequel_caption {
-                draw_prequel_caption(
-                    canvas.manager,
-                    rect,
-                    lines.into_iter().skip(*scroll as usize).take(page as usize),
-                    size,
-                    *metrics,
-                    node.caption_style.centered,
-                    color,
-                );
-            } else {
-                draw_panel_text_lines(
-                    canvas.manager,
-                    rect,
-                    lines,
-                    size,
-                    node.caption_style.centered,
-                    *scroll,
-                    color,
-                    rect.width,
-                );
-            }
+            draw_scroll_text(
+                canvas.manager,
+                rect,
+                lines.into_iter().skip(*scroll as usize).take(page),
+                size,
+                *metrics,
+                node.caption_style.centered,
+                node.caption_style.color,
+            );
             return;
         }
     }

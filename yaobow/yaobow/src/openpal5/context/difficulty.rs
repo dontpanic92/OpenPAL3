@@ -75,7 +75,7 @@ impl Pal5ScriptContext {
                 }
             };
             let play_sound = |id: u32| sound.set(Some(id));
-            let canvas = UiCanvas::without_host(&self.ui, true, &draw_sprite, &play_sound);
+            let canvas = UiCanvas::without_host(&self.ui, &draw_sprite, &play_sound);
             picker.render(
                 &canvas,
                 display,

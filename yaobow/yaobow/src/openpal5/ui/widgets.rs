@@ -86,7 +86,6 @@ pub enum ScrollTarget {
 pub struct ScrollState {
     pub scroll: f32,
     pub repeat_timer: f32,
-    pub thumb_grab: f32,
     pub thumb_start: (f32, f32),
 }
 
@@ -100,15 +99,8 @@ impl ScrollState {
         is_page: bool,
         enabled: bool,
         sound: u32,
-        repeat_delta: Option<f32>,
+        delta: f32,
     ) -> (bool, bool) {
-        let Some(delta) = repeat_delta else {
-            let hovered = pointer.button(rect, target, enabled, sound);
-            let step = pointer
-                .activated
-                .is_some_and(|(active, _)| active == target);
-            return (hovered, step);
-        };
         let hovered = pointer.press(rect, target, enabled);
         if !enabled || !pointer.down || pointer.pressed != Some(target) {
             return (hovered, false);
@@ -140,9 +132,8 @@ pub fn scrollbar_picture<T: Copy + PartialEq>(
     hovered: bool,
     target: T,
     is_scrollbar_pressed: bool,
-    prequel: bool,
 ) -> u32 {
-    let hovered = if prequel && pointer.down && is_scrollbar_pressed {
+    let hovered = if pointer.down && is_scrollbar_pressed {
         pointer.pressed == Some(target)
     } else {
         hovered
@@ -189,38 +180,24 @@ pub fn render_scrollbar<T: Copy + PartialEq>(
         ..up
     };
     let enabled = max > 0.0 && travel > 0.0;
-    let repeat_delta = canvas.sound_on_press.then(|| canvas.delta_time());
-    let thumb_sound = if repeat_delta.is_some() { sound } else { 0 };
+    let delta = canvas.delta_time();
     let thumb_target = map_target(ScrollTarget::Thumb);
-    let hovered = canvas.button(pointer, thumb, thumb_target, enabled, thumb_sound);
+    let hovered = canvas.button(pointer, thumb, thumb_target, enabled, sound);
     if hovered && pointer.clicked {
-        state.thumb_grab = pointer.y - thumb.y;
         state.thumb_start = (pointer.y, state.scroll);
     }
     if enabled && pointer.down && pointer.pressed == Some(thumb_target) {
-        state.scroll = if repeat_delta.is_some() {
-            let (grab_y, first_row) = state.thumb_start;
-            let rows = f64::from(pointer.y - grab_y) * f64::from(max) / f64::from(travel);
-            (f64::from(first_row) + rows)
-                .ceil()
-                .clamp(0.0, f64::from(max)) as f32
-        } else {
-            ((pointer.y - start - state.thumb_grab) / travel).clamp(0.0, 1.0) * max
-        };
+        let (grab_y, first_row) = state.thumb_start;
+        let rows = f64::from(pointer.y - grab_y) * f64::from(max) / f64::from(travel);
+        state.scroll = (f64::from(first_row) + rows)
+            .ceil()
+            .clamp(0.0, f64::from(max)) as f32;
     }
     let scrollbar_pressed = pointer.pressed.is_some_and(&is_scrollbar_target);
     for (direction, rect, pictures) in [(-1, up, bar.up), (1, down, bar.down)] {
         let target = map_target(ScrollTarget::Step(direction));
-        let (hovered, moved) = state.scroll_control(
-            pointer,
-            rect,
-            target,
-            true,
-            false,
-            enabled,
-            sound,
-            repeat_delta,
-        );
+        let (hovered, moved) =
+            state.scroll_control(pointer, rect, target, true, false, enabled, sound, delta);
         if moved {
             state.scroll = (state.scroll + direction as f32 * step).clamp(0.0, max);
         }
@@ -232,7 +209,6 @@ pub fn render_scrollbar<T: Copy + PartialEq>(
                 hovered,
                 target,
                 scrollbar_pressed,
-                repeat_delta.is_some(),
             ),
             rect,
         );
@@ -251,7 +227,7 @@ pub fn render_scrollbar<T: Copy + PartialEq>(
             true,
             enabled,
             sound,
-            repeat_delta,
+            delta,
         );
         if moved {
             state.scroll = (state.scroll + direction as f32 * page).clamp(0.0, max);
@@ -265,15 +241,10 @@ pub fn render_scrollbar<T: Copy + PartialEq>(
             hovered,
             thumb_target,
             scrollbar_pressed,
-            repeat_delta.is_some(),
         ),
-        if repeat_delta.is_some() {
-            Rect {
-                y: thumb_y(state.scroll),
-                ..thumb
-            }
-        } else {
-            thumb
+        Rect {
+            y: thumb_y(state.scroll),
+            ..thumb
         },
     );
 }
@@ -415,15 +386,6 @@ pub fn text_bounds(text: &str, size: f32, wrap: f32) -> imgui::sys::ImVec2 {
     bounds
 }
 
-pub fn panel_text_height(ui: &UiManager, lines: &[&str], width: f32, size: f32) -> f32 {
-    let raw = ui.ui();
-    let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
-    lines
-        .iter()
-        .map(|line| text_bounds(line, size, width).y.max(size))
-        .sum()
-}
-
 pub fn draw_panel_text(
     ui: &UiManager,
     rect: Rect,
@@ -500,14 +462,14 @@ pub fn draw_panel_text_lines<'a>(
     }
 }
 
-/// Optional retail hinted-metric profiles for PAL5Q `cEdit` scrolled text.
+/// Optional retail hinted-metric profiles for OIRAMLOOK `cEdit` scrolled text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScrollTextMetrics {
     #[default]
     Default,
-    /// PAL5Q History panel 17px raster metrics.
+    /// History panel 17px raster metrics.
     Hinted17,
-    /// PAL5Q Info panel 19px raster metrics.
+    /// Info panel 19px raster metrics.
     Hinted19,
 }
 
@@ -558,7 +520,7 @@ fn caption_advances(
     }
 }
 
-pub fn prequel_caption_lines<'a>(
+pub fn scroll_text_lines<'a>(
     ui: &UiManager,
     text: &'a str,
     width: f32,
@@ -578,7 +540,7 @@ pub fn prequel_caption_lines<'a>(
     )
 }
 
-pub fn draw_prequel_caption<'a>(
+pub fn draw_scroll_text<'a>(
     ui: &UiManager,
     rect: Rect,
     lines: impl Iterator<Item = &'a str>,
@@ -643,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn prequel_scrollbar_keeps_pressed_art_until_capture_is_released() {
+    fn scrollbar_keeps_pressed_art_until_capture_is_released() {
         let art = PictureStates {
             normal: 1,
             hover: 2,
@@ -661,31 +623,31 @@ mod tests {
             activated: None,
         };
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, false, thumb, true, true),
+            scrollbar_picture(&pointer, art, true, false, thumb, true),
             art.down
         );
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, arrow, true, true),
+            scrollbar_picture(&pointer, art, true, true, arrow, true),
             art.normal
         );
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, arrow, true, false),
+            scrollbar_picture(&pointer, art, true, true, arrow, false),
             art.hover
         );
         pointer.pressed = Some(arrow);
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, false, arrow, true, true),
+            scrollbar_picture(&pointer, art, true, false, arrow, true),
             art.down
         );
         pointer.down = false;
         assert_eq!(
-            scrollbar_picture(&pointer, art, true, true, thumb, true, true),
+            scrollbar_picture(&pointer, art, true, true, thumb, true),
             art.hover
         );
     }
 
     #[test]
-    fn prequel_scroll_arrow_steps_on_press_and_repeats_until_release() {
+    fn scroll_arrow_steps_on_press_and_repeats_until_release() {
         let rect = Rect {
             x: 0.0,
             y: 0.0,
@@ -703,7 +665,7 @@ mod tests {
             activated: None,
         };
         let mut update = |pointer: &mut Pointer<TestTarget>, delta| {
-            state.scroll_control(pointer, rect, target, true, false, true, 1210, Some(delta))
+            state.scroll_control(pointer, rect, target, true, false, true, 1210, delta)
         };
         assert_eq!(update(&mut pointer, 0.016), (true, true));
         assert!(matches!(
@@ -724,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn prequel_track_stops_paging_when_the_thumb_reaches_the_pointer() {
+    fn track_stops_paging_when_the_thumb_reaches_the_pointer() {
         let mut track_below_thumb = Rect {
             x: 0.0,
             y: 30.0,
@@ -750,7 +712,7 @@ mod tests {
                 true,
                 true,
                 1210,
-                Some(0.016)
+                0.016
             ),
             (true, true)
         );
@@ -765,7 +727,7 @@ mod tests {
                 true,
                 true,
                 0,
-                Some(0.32)
+                0.32
             ),
             (true, true)
         );
@@ -779,7 +741,7 @@ mod tests {
                 true,
                 true,
                 0,
-                Some(0.5)
+                0.5
             ),
             (false, false)
         );
@@ -787,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn prequel_caption_scroll_ends_at_the_start_of_the_last_page() {
+    fn caption_scroll_ends_at_the_start_of_the_last_page() {
         let history = caption_pixel_size(22.0 * 720.0 / 900.0, 1.0);
         let info = caption_pixel_size(24.0 * 720.0 / 900.0, 1.0);
         assert_eq!((history, info), (17.0, 19.0));
@@ -800,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn prequel_caption_wrap_preserves_paragraph_indent_and_blank_lines() {
+    fn caption_wrap_preserves_paragraph_indent_and_blank_lines() {
         assert_eq!(
             wrap_caption("  仙剑传奇\n\n  仙剑", 5.0, |ch| if ch == ' ' {
                 1.0

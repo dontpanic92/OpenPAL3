@@ -210,13 +210,7 @@ impl MusicGallery {
             menu.draw_sprite_id(ui, id, rect);
         };
         let play_sound = |id: u32| menu.audio.play_sound(id);
-        let canvas = UiCanvas::new(
-            ui,
-            &menu.ui,
-            menu.game == GameType::PAL5Q,
-            &draw_sprite,
-            &play_sound,
-        );
+        let canvas = UiCanvas::new(ui, &menu.ui, &draw_sprite, &play_sound);
 
         let events = if let Some((_, tree)) = state.tree.as_mut() {
             for (column, (name, tracks)) in [
