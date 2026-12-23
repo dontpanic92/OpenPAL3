@@ -1688,6 +1688,9 @@ impl SceState {
         let data = self.asset_mgr.stats_data();
         let ui = self.ui.ui();
         draw_inn_curtain(ui, 129. / 255.);
+        if let Some(engine) = self.global_state.rendering_engine() {
+            session.render_carousel(ui, &self.asset_mgr, &mut *engine.borrow_mut());
+        }
         if self.ui.texture_resolver().is_some_and(|textures| {
             session.draw_art(
                 ui,
@@ -1799,6 +1802,7 @@ impl SceState {
                             status.atlas(),
                             self.field_ui_uploader.as_ref(),
                         );
+                        session.load_carousel(&self.asset_mgr);
                         self.compose_donate = Some(session);
                         self.play_compose_donate_cue(GREETING_CUE);
                     }

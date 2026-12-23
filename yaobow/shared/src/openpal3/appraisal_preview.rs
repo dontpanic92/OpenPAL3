@@ -390,6 +390,15 @@ fn draw_preview_scene(
 }
 
 impl AppraisalPreview {
+    pub(super) fn is_study_zoomed(&self) -> bool {
+        self.study_zoom
+    }
+
+    pub(super) fn exit_study_zoom(&mut self) {
+        self.study_zoom = false;
+        self.set_study_zoom_slot(None);
+    }
+
     pub(super) fn draw_study(
         &mut self,
         ui: &imgui::Ui,
@@ -398,8 +407,6 @@ impl AppraisalPreview {
         selected: usize,
         layout: AppraisalLayout,
     ) -> bool {
-        layout.place(ui, [106., 511.]);
-        ui.checkbox("放大展品", &mut self.study_zoom);
         let zoom_slot = self.study_zoom.then_some(selected);
         self.set_study_zoom_slot(zoom_slot);
         let gallery = self
@@ -440,6 +447,13 @@ impl AppraisalPreview {
         // ImGui marks even a non-movable window active when pressing its background.
         // Only a control that owned the press should block later held samples.
         if !ui.is_window_hovered() || ui.is_any_item_hovered() || self.study_control_owns_press {
+            return None;
+        }
+        if self.study_zoom
+            && (ui.is_mouse_clicked(imgui::MouseButton::Right)
+                || ui.is_key_pressed(imgui::Key::Escape))
+        {
+            self.exit_study_zoom();
             return None;
         }
         let gallery = self.study_gallery.as_ref()?;

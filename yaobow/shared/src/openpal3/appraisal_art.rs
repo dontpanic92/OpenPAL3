@@ -9,7 +9,7 @@ use radiance_scripting::{
 use super::{asset_manager::AssetManager, comdef::IPal3UiAtlas};
 
 const ROOT: &str = "/basedata/basedata/SubGame/Appraise";
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "Do/TimeBarbk.tga",
     "Do/TimeBarFo.tga",
     "Do/ExhibitZoom.tga",
@@ -18,6 +18,7 @@ const FILES: [&str; 8] = [
     "Exhibit/ExhibitRemark.tga",
     "Exhibit/word_type.tga",
     "Exhibit/Do0.tga",
+    "Exhibit/ExhibitZoom.tga",
 ];
 const QUEUE: [&str; 3] = ["Do/queue0.tga", "Do/queue1.tga", "Do/unQueue.tga"];
 const STOCK: [&str; 2] = ["Do/Magnifier0.tga", "Do/unMagnifier.tga"];
@@ -50,6 +51,33 @@ pub(super) const NOTE_ANIMATION_SEC: f32 = 0.5;
 const NOTE_DEBOUNCE_MS: u128 = 600;
 const NOTE_FONT_SIZE: f32 = 16.;
 const NOTE_TEXT_COLOR: imgui::ImColor32 = imgui::ImColor32::from_rgba(31, 251, 255, 255);
+/// Retail study-gallery hover hit rectangles (`0x528f78`–`0x529015`) on the 800×600 canvas.
+pub(super) const STUDY_HOVER_RECTS: [[f32; 4]; 5] = [
+    [199., 179., 138., 169.],
+    [464., 179., 138., 169.],
+    [128., 406., 138., 169.],
+    [334., 406., 138., 169.],
+    [540., 406., 138., 169.],
+];
+/// Retail `ExhibitRemark` text rect (`0x52870b`–`0x528746`): `[165+22, 34+6, 428, 158]`.
+pub(super) const STUDY_REMARK_RECT: [f32; 4] = [187., 40., 428., 158.];
+/// Retail `ExhibitRemark` text color (`0x528762`–`0x52878d`): RGBA `(0, 31, 12, 255)`.
+pub(super) const STUDY_REMARK_COLOR: [f32; 4] = [0., 31. / 255., 12. / 255., 1.];
+/// Retail zoomed exhibit title rect (`0x528a81`–`0x528aa1`): `[325, 164, 156, 32]`.
+pub(super) const STUDY_ZOOM_TITLE_RECT: [f32; 4] = [325., 164., 156., 32.];
+/// Retail zoomed exhibit title color (`0x528ab6`–`0x528ae2`): RGBA `(31, 251, 255, 255)`.
+pub(super) const STUDY_ZOOM_TITLE_COLOR: [f32; 4] = [31. / 255., 251. / 255., 1., 1.];
+
+pub(super) fn study_hover_slot(layout: AppraisalLayout, pointer: [f32; 2]) -> Option<usize> {
+    if layout.scale <= 0. {
+        return None;
+    }
+    let x = (pointer[0] - layout.origin[0]) / layout.scale;
+    let y = (pointer[1] - layout.origin[1]) / layout.scale;
+    STUDY_HOVER_RECTS
+        .iter()
+        .position(|&[rx, ry, rw, rh]| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
+}
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct AppraisalVerdictNote {
@@ -189,6 +217,7 @@ pub(super) struct AppraisalArt {
     side: [Option<ComRc<ISprite>>; 2],
     note: [Option<ComRc<ISprite>>; 9],
     confirm: Option<ComRc<ISprite>>,
+    smt_line: Option<ComRc<ISprite>>,
     digits: [Option<ComRc<ISprite>>; TIMER_DIGITS.len()],
 }
 
@@ -376,6 +405,7 @@ impl AppraisalArt {
             side: SIDE.map(load),
             note: NOTE.map(load),
             confirm: atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes0.tga"),
+            smt_line: atlas.sprite("ui/GameMainUI/Communal/smt_Line.tga"),
             digits: TIMER_DIGITS.map(load),
         }
     }
@@ -458,6 +488,33 @@ impl AppraisalArt {
             } else {
                 layout.panel(ui, rect);
             }
+        }
+        if study
+            && let Some(texture) = self
+                .smt_line
+                .as_ref()
+                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+        {
+            layout.image(ui, texture, [0., 0., 14., 600.]);
+            layout.image(ui, texture, [786., 0., 14., 600.]);
+        }
+    }
+
+    pub(super) fn draw_study_zoom_backdrop(
+        &self,
+        ui: &imgui::Ui,
+        textures: &mut dyn TextureResolver,
+        layout: AppraisalLayout,
+    ) {
+        // Retail `Exhibit/ExhibitZoom.tga` at `[86, 136, 714, 605]` (`0x528a24`–`0x528a44`).
+        let rect = [86., 136., 628., 469.];
+        if let Some(texture) = self.sprites[8]
+            .as_ref()
+            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+        {
+            layout.image(ui, texture, rect);
+        } else {
+            layout.panel(ui, rect);
         }
     }
 
@@ -713,6 +770,40 @@ mod tests {
 
         context.io_mut().add_key_event(imgui::Key::Space, true);
         assert!(verdict_acknowledged(context.frame(), true));
+    }
+
+    #[test]
+    fn appraisal_study_hover_rects_match_retail_five_shelf_regions() {
+        let layout = AppraisalLayout {
+            origin: [100., 50.],
+            scale: 2.,
+        };
+        for (slot, [rx, ry, rw, rh]) in STUDY_HOVER_RECTS.into_iter().enumerate() {
+            let center = [
+                layout.origin[0] + (rx + rw * 0.5) * layout.scale,
+                layout.origin[1] + (ry + rh * 0.5) * layout.scale,
+            ];
+            assert_eq!(study_hover_slot(layout, center), Some(slot));
+            let top_left = [
+                layout.origin[0] + rx * layout.scale,
+                layout.origin[1] + ry * layout.scale,
+            ];
+            assert_eq!(study_hover_slot(layout, top_left), Some(slot));
+            // Exclusive right/bottom edge (matches Win32 PtInRect).
+            let right_edge = [
+                layout.origin[0] + (rx + rw) * layout.scale,
+                layout.origin[1] + (ry + rh * 0.5) * layout.scale,
+            ];
+            assert_eq!(study_hover_slot(layout, right_edge), None);
+        }
+        // Gap between top row and bottom row.
+        assert_eq!(
+            study_hover_slot(
+                layout,
+                [layout.origin[0] + 400. * 2., layout.origin[1] + 380. * 2.]
+            ),
+            None
+        );
     }
 
     #[test]

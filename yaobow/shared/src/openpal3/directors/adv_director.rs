@@ -6,6 +6,7 @@ use std::{
 
 use crate::{
     openpal3::{
+        appraisal_art,
         asset_manager::AssetManager,
         combat::{
             encounters::EncounterWaitRegistry,
@@ -1750,23 +1751,14 @@ impl AdventureDirectorProps {
                         } else {
                             layout.panel(ui, [86., 34., 626., 566.]);
                         }
-                        layout.place(ui, [190., 56.]);
-                        ui.text("请仔细记住五件真品古董的特征：");
-                        for idx in 0..APPRAISAL_PAIRS.len() {
-                            layout.place(ui, [107., 172. + 48. * idx as f32]);
-                            let (name, _, _) = session.antique_info(idx);
-                            let label = format!("{}. {name}", idx + 1);
-                            if ui
-                                .selectable_config(&label)
-                                .selected(session.selected_exhibit() == idx)
-                                .size(layout.size([164., 32.]))
-                                .build()
-                            {
-                                session.select_exhibit(idx);
-                            }
+                        #[cfg(vulkan)]
+                        let study_zoomed = self.appraisal_preview.is_study_zoomed();
+                        #[cfg(not(vulkan))]
+                        let study_zoomed = false;
+                        if study_zoomed && let Some((art, textures)) = art {
+                            art.draw_study_zoom_backdrop(ui, &mut *textures.borrow_mut(), layout);
                         }
                         let sel = session.selected_exhibit();
-                        let (name, g_desc, _) = session.antique_info(sel);
                         #[cfg(vulkan)]
                         let has_model =
                             self.sce_vm
@@ -1783,13 +1775,59 @@ impl AdventureDirectorProps {
                                 });
                         #[cfg(not(vulkan))]
                         let has_model = false;
-                        let note = session.exhibit_note(sel);
-                        layout.place(ui, [190., 81.]);
-                        if !note.is_empty() {
-                            let _wrap = ui.push_text_wrap_pos_with_pos(610. * layout.scale);
-                            ui.text_wrapped(note);
+                        let hovered_slot = (!study_zoomed)
+                            .then(|| appraisal_art::study_hover_slot(layout, ui.io().mouse_pos))
+                            .flatten();
+                        let remark_slot = if study_zoomed {
+                            Some(sel)
+                        } else if has_model {
+                            hovered_slot
+                        } else {
+                            Some(sel)
+                        };
+                        if let Some(slot) = remark_slot {
+                            let (r_name, _, _) = session.antique_info(slot);
+                            let note = session.exhibit_note(slot);
+                            let [rx, ry, rw, _] = appraisal_art::STUDY_REMARK_RECT;
+                            layout.place(ui, [rx, ry]);
+                            let _color = ui.push_style_color(
+                                imgui::StyleColor::Text,
+                                appraisal_art::STUDY_REMARK_COLOR,
+                            );
+                            let _wrap = ui.push_text_wrap_pos_with_pos((rx + rw) * layout.scale);
+                            if note.is_empty() {
+                                ui.text_wrapped(r_name);
+                            } else {
+                                ui.text_wrapped(format!("{r_name}\n{note}"));
+                            }
+                        }
+                        if study_zoomed {
+                            let (z_name, _, _) = session.antique_info(sel);
+                            let [tx, ty, tw, _] = appraisal_art::STUDY_ZOOM_TITLE_RECT;
+                            let text_w = ui.calc_text_size(z_name)[0];
+                            let cx = tx + ((tw - text_w / layout.scale).max(0.) * 0.5);
+                            layout.place(ui, [cx, ty]);
+                            let _color = ui.push_style_color(
+                                imgui::StyleColor::Text,
+                                appraisal_art::STUDY_ZOOM_TITLE_COLOR,
+                            );
+                            ui.text(z_name);
                         }
                         if !has_model {
+                            for idx in 0..APPRAISAL_PAIRS.len() {
+                                layout.place(ui, [107., 172. + 48. * idx as f32]);
+                                let (name, _, _) = session.antique_info(idx);
+                                let label = format!("{}. {name}", idx + 1);
+                                if ui
+                                    .selectable_config(&label)
+                                    .selected(session.selected_exhibit() == idx)
+                                    .size(layout.size([164., 32.]))
+                                    .build()
+                                {
+                                    session.select_exhibit(idx);
+                                }
+                            }
+                            let (name, g_desc, _) = session.antique_info(sel);
                             layout.place(ui, [310., 180.]);
                             ui.text(format!("真品：{name}"));
                             let _wrap = ui.push_text_wrap_pos_with_pos(680. * layout.scale);

@@ -1,16 +1,22 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use imgui::{Key, Ui};
+use radiance::rendering::RenderingEngine;
 use radiance_scripting::{
     TextureResolver, comdef::services::ISprite, services::sprite::SpriteUploader,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    G_STORY, comdef::IPal3UiAtlas, encampment::language_entry, loaders::stats::StatsData,
+    G_STORY,
+    asset_manager::AssetManager,
+    comdef::IPal3UiAtlas,
+    compose_donate_carousel::{CarouselScene, CarouselState},
+    encampment::language_entry,
+    loaders::stats::StatsData,
     states::persistent_state::PersistentState,
 };
 use crate::GameType;
@@ -331,6 +337,8 @@ pub(crate) struct Session {
     choice_bg: Option<ComRc<ISprite>>,
     exit_pressed: bool,
     portraits: HashMap<String, Option<ComRc<ISprite>>>,
+    carousel: CarouselState,
+    carousel_scene: Option<CarouselScene>,
 }
 
 pub(crate) const GREETING_CUE: &str = "wa016";
@@ -403,6 +411,8 @@ impl Session {
             choice_bg: None,
             exit_pressed: false,
             portraits: HashMap::new(),
+            carousel: CarouselState::new(state, group),
+            carousel_scene: None,
         };
         session.select_group(group, data, state);
         Ok(session)
@@ -425,6 +435,7 @@ impl Session {
             self.greeting_index = (self.greeting_index + 1) % 4;
         }
         self.group = group;
+        self.carousel.snap_to_group(group);
         self.selection = None;
         self.hovered_slot = None;
         self.focused_slot = None;
@@ -518,6 +529,35 @@ impl Session {
         }
     }
 
+    pub(crate) fn load_carousel(&mut self, assets: &Rc<AssetManager>) {
+        match CarouselScene::load(assets, &self.carousel) {
+            Ok(scene) => self.carousel_scene = Some(scene),
+            Err(error) => log::warn!("Cannot load PAL3A Compose/Donate 3D carousel: {error:#}"),
+        }
+    }
+
+    pub(crate) fn render_carousel(
+        &mut self,
+        ui: &Ui,
+        assets: &AssetManager,
+        renderer: &mut dyn RenderingEngine,
+    ) {
+        let Some((origin, scale)) = viewport_transform(ui) else {
+            return;
+        };
+        if let Some(scene) = &mut self.carousel_scene {
+            scene.render(
+                ui,
+                assets,
+                renderer,
+                &self.carousel,
+                ui.io().delta_time,
+                origin,
+                scale,
+            );
+        }
+    }
+
     fn portrait(&self, data: &StatsData, state: &PersistentState) -> Portrait {
         if let Some((_, portrait)) = &self.result {
             return *portrait;
@@ -601,27 +641,30 @@ impl Session {
         // exit button, portrait, bottom RoleDialog (bigbk), optional UIRoleSelect (selbk).
         sprite(self.strip.as_ref(), 0., 0., 800., 58.);
         let [mx, my] = ui.io().mouse_pos;
-        let interactive = !self.modal_active() && self.result.is_none();
+        let turning = self.carousel.is_rotating() && self.carousel.selected_group() != self.group;
+        let interactive = !self.modal_active() && self.result.is_none() && !turning;
         let mut hovered_slot = None;
-        for slot in 0..SLOTS {
-            let visual = Selection {
-                group: self.group,
-                slot,
-            }
-            .slot_visual(state, data);
-            let Some(icon_idx) = visual.sprite_index() else {
-                continue;
-            };
-            let [l, t, r, b] = slot_icon_rect(slot);
-            sprite(self.slot_icons[icon_idx].as_ref(), l, t, r, b);
-            let [sl, st] = pos(l, t);
-            let [sr, sb] = pos(r, b);
-            if interactive && (sl..sr).contains(&mx) && (st..sb).contains(&my) {
-                hovered_slot = Some(slot);
+        if !turning {
+            for slot in 0..SLOTS {
+                let visual = Selection {
+                    group: self.group,
+                    slot,
+                }
+                .slot_visual(state, data);
+                let Some(icon_idx) = visual.sprite_index() else {
+                    continue;
+                };
+                let [l, t, r, b] = slot_icon_rect(slot);
+                sprite(self.slot_icons[icon_idx].as_ref(), l, t, r, b);
+                let [sl, st] = pos(l, t);
+                let [sr, sb] = pos(r, b);
+                if interactive && (sl..sr).contains(&mx) && (st..sb).contains(&my) {
+                    hovered_slot = Some(slot);
+                }
             }
         }
         self.hovered_slot = hovered_slot;
-        if let Some(active) = hovered_slot.or(self.focused_slot) {
+        if !turning && let Some(active) = hovered_slot.or(self.focused_slot) {
             let visual = Selection {
                 group: self.group,
                 slot: active,
@@ -711,6 +754,23 @@ impl Session {
         let enter = ui.is_key_pressed_no_repeat(Key::Enter);
         let space = ui.is_key_pressed_no_repeat(Key::Space);
         let left_click = ui.is_mouse_clicked(imgui::MouseButton::Left);
+
+        self.carousel.advance(ui.io().delta_time);
+        if self.carousel.selected_group() != self.group {
+            if self.carousel.is_rotating() {
+                // Retail (0x520529 -> 0x520bff): hide strip and clear selection while turning.
+                self.selection = None;
+                self.hovered_slot = None;
+                self.focused_slot = None;
+                self.pending = None;
+                self.result = None;
+            } else {
+                // Retail (0x520539 -> 0x520a82): commit the new companion once turntable arrives.
+                let next = self.carousel.selected_group();
+                self.select_group(next, data, state);
+                frame.cue = Some(GREETING_CUE);
+            }
+        }
 
         if std::mem::take(&mut self.exit_requested) && !self.exit_confirm {
             self.exit_confirm = true;
@@ -908,39 +968,62 @@ impl Session {
         let mut switched_group = None;
         if members.len() > 1 {
             if ui.is_key_pressed_no_repeat(Key::Q) {
-                if let Some(idx) = members.iter().position(|&g| g == self.group) {
+                if let Some(idx) = members
+                    .iter()
+                    .position(|&g| g == self.carousel.selected_group())
+                {
                     switched_group = Some(members[(idx + members.len() - 1) % members.len()]);
                 }
             } else if ui.is_key_pressed_no_repeat(Key::E) {
-                if let Some(idx) = members.iter().position(|&g| g == self.group) {
+                if let Some(idx) = members
+                    .iter()
+                    .position(|&g| g == self.carousel.selected_group())
+                {
                     switched_group = Some(members[(idx + 1) % members.len()]);
                 }
             }
         }
-        ui.window("##compose_donate_companions")
-            .flags(borderless)
-            .position(pos(16., 68.), imgui::Condition::Always)
-            .size([512. * scale, 40. * scale], imgui::Condition::Always)
-            .build(|| {
-                for &group in &members {
-                    let label = if group == self.group {
-                        format!("[{}]", self.labels.roles[group - 1])
-                    } else {
-                        self.labels.roles[group - 1].clone()
-                    };
-                    if ui.button(&label) && group != self.group {
-                        switched_group = Some(group);
+        if self.carousel_scene.is_none() {
+            ui.window("##compose_donate_companions")
+                .flags(borderless)
+                .position(pos(16., 68.), imgui::Condition::Always)
+                .size([512. * scale, 40. * scale], imgui::Condition::Always)
+                .build(|| {
+                    for &group in &members {
+                        let label = if group == self.group {
+                            format!("[{}]", self.labels.roles[group - 1])
+                        } else {
+                            self.labels.roles[group - 1].clone()
+                        };
+                        if ui.button(&label) && group != self.group {
+                            switched_group = Some(group);
+                        }
+                        ui.same_line();
                     }
-                    ui.same_line();
-                }
-                if ui.button("离开") {
-                    self.exit_confirm = true;
-                    frame.cue = Some("wa001");
-                }
-            });
+                    if ui.button("离开") {
+                        self.exit_confirm = true;
+                        frame.cue = Some("wa001");
+                    }
+                });
+        }
+        // Retail right-drag on carousel tilts camera pitch in [-86°, -15°] (0x521cbb..0x521d37).
+        if ui.is_mouse_down(imgui::MouseButton::Right) {
+            let [mx, my] = ui.io().mouse_pos;
+            let [_, mid_t] = pos(0., 58.);
+            let [_, mid_b] = pos(0., 450.);
+            if (mid_t..mid_b).contains(&my) && (origin[0]..origin[0] + 800. * scale).contains(&mx) {
+                self.carousel.drag_pitch(ui.io().mouse_delta[1]);
+            }
+        }
         if let Some(group) = switched_group {
-            self.select_group(group, data, state);
-            frame.cue = Some(GREETING_CUE);
+            self.carousel.select_group(group);
+            if !self.carousel.is_rotating() && group != self.group {
+                self.select_group(group, data, state);
+                frame.cue = Some(GREETING_CUE);
+            }
+            return frame;
+        }
+        if self.carousel.is_rotating() {
             return frame;
         }
 
@@ -984,11 +1067,12 @@ impl Session {
             }
         }
 
-        // Mouse click on top strip: either activate hovered recipe slot or play NONE greeting.
+        // Mouse click on top strip or 3D companion carousel.
         if left_click {
             let [mx, my] = ui.io().mouse_pos;
             let [strip_l, strip_t] = pos(0., 0.);
             let [strip_r, strip_b] = pos(740., 58.);
+            let [_, mid_b] = pos(0., 450.);
             if let Some(slot) = self.hovered_slot {
                 frame.cue = self.activate_slot(slot, data, state);
             } else if (strip_l..strip_r).contains(&mx) && (strip_t..strip_b).contains(&my) {
@@ -996,6 +1080,18 @@ impl Session {
                 self.focused_slot = None;
                 self.greeting_index = (self.greeting_index + 1) % 4;
                 frame.cue = Some(GREETING_CUE);
+            } else if (strip_b..mid_b).contains(&my)
+                && (origin[0]..origin[0] + 800. * scale).contains(&mx)
+                && let Some(picked) = self
+                    .carousel
+                    .pick_companion([(mx - origin[0]) / scale, (my - origin[1]) / scale])
+                && picked != self.group
+            {
+                self.carousel.select_group(picked);
+                if !self.carousel.is_rotating() {
+                    self.select_group(picked, data, state);
+                    frame.cue = Some(GREETING_CUE);
+                }
             }
         }
         frame
@@ -1352,6 +1448,8 @@ mod tests {
             choice_bg: None,
             exit_pressed: false,
             portraits: HashMap::new(),
+            carousel: CarouselState::new(&state, 1),
+            carousel_scene: None,
         };
         let mut imgui = imgui::Context::create();
         imgui.set_ini_filename(None);
