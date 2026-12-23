@@ -166,26 +166,52 @@ pub fn build_ui_tree(layout: &ComRc<IUiLayoutHandle>) -> UiTree {
     UiTree::from_roots(roots)
 }
 
-/// Synchronize node visuals from `layout` after dynamic updates such as
-/// `IUiLayoutHandle::set_animation_time` or `IUiLayoutHandle::set_window_image`,
-/// preserving per-node visibility, enabled, selected, rect, and pointer state.
-pub fn sync_tree_visuals(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
-    let count = layout.draw_count();
-    for i in 0..count {
-        let window_id = layout.draw_window_id(i);
-        if window_id < 0 {
-            continue;
-        }
-        let Some(node) = tree.node_mut(window_id as u32) else {
-            continue;
-        };
-        let base = draw_base_visual(layout, i);
-        if node.state_visuals.is_some() {
-            node.state_visuals = Some(draw_state_visuals(layout, i, base));
-        } else {
-            node.visual = base;
-        }
+/// Update one state sprite on a named node directly in `tree`, resolving
+/// `(imageset, image)` from `layout`'s uploaded atlas without mutating the
+/// layout or re-syncing the entire tree.
+///
+/// `state`: `0` = normal, `1` = hover, `2` = pressed, `3` = disabled, `4` = selected.
+pub fn set_node_sprite(
+    tree: &mut UiTree,
+    layout: &ComRc<IUiLayoutHandle>,
+    window_name: &str,
+    state: i32,
+    imageset: &str,
+    image: &str,
+) -> bool {
+    let visual = layout_visual(layout, imageset, image);
+    if visual.is_empty() {
+        return false;
     }
+    let Some(node) = tree.node_by_name_mut(window_name) else {
+        return false;
+    };
+    if let Some(states) = node.state_visuals.as_mut() {
+        match state {
+            0 => states.normal = visual,
+            1 => states.hover = visual,
+            2 => states.pressed = visual,
+            3 => states.disabled = visual,
+            4 => states.selected = visual,
+            _ => return false,
+        }
+    } else if state == 0 {
+        node.visual = visual;
+    } else {
+        let mut states = StateVisuals {
+            normal: std::mem::replace(&mut node.visual, UiVisual::None),
+            ..StateVisuals::default()
+        };
+        match state {
+            1 => states.hover = visual,
+            2 => states.pressed = visual,
+            3 => states.disabled = visual,
+            4 => states.selected = visual,
+            _ => return false,
+        }
+        node.state_visuals = Some(states);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -394,8 +420,12 @@ mod tests {
             }
             false
         }
-        fn image_texture(&self, _set: &str, _image: &str) -> i32 {
-            0
+        fn image_texture(&self, set: &str, image: &str) -> i32 {
+            if set == "ui" && image == "hover_alt" {
+                -99
+            } else {
+                0
+            }
         }
         fn image_uv(&self, _set: &str, _image: &str, _c: i32) -> f32 {
             0.0
@@ -509,10 +539,16 @@ mod tests {
         )));
         assert_eq!(*surface.drawn.borrow(), vec![-2, -11]);
 
-        // Mutate visibility + update hover image via layout, then sync.
+        // Mutate visibility + update hover image directly via set_node_sprite.
         tree.find_mut("Fairy").unwrap().visible = false;
-        layout.set_window_image(1, 1, "set", "img");
-        sync_tree_visuals(&mut tree, &layout);
+        assert!(set_node_sprite(
+            &mut tree,
+            &layout,
+            "BtnNewGame",
+            1,
+            "ui",
+            "hover_alt"
+        ));
         assert!(!tree.find("Fairy").unwrap().visible);
 
         surface.drawn.borrow_mut().clear();

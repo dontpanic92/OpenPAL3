@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
@@ -127,16 +127,14 @@ impl Pal4MissionMenu {
         x: f32,
         y: f32,
         down: bool,
+        press: bool,
+        release: bool,
         mode: i32,
-    ) {
-        let layout = self.layout.borrow().clone();
-        let (Some(layout), mut tree_guard) = (layout, self.tree.borrow_mut()) else {
-            return;
-        };
+    ) -> Vec<UiEvent> {
+        let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
-            return;
+            return Vec::new();
         };
-        sync_tree_visuals(tree, &layout);
         for node in tree.roots_mut() {
             node.visible = self.visible(node.id as i32, mode);
             if let ControlKind::Button { selected, .. } = &mut node.kind {
@@ -144,8 +142,15 @@ impl Pal4MissionMenu {
                     || (node.name == "BtnScenario" && mode == 1);
             }
         }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(ui, [ox, oy], scale, pointer);
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 
     fn scrollbar(
@@ -240,6 +245,9 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
 
     fn reset(&self) {
         *self.state.borrow_mut() = State::default();
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
     }
 
     fn tick(&self) {
@@ -274,56 +282,53 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     ) {
         let mut state = self.state.borrow_mut();
         let art = self.art();
-        art.image(
-            "zj",
-            0,
-            "zi0",
-            if state.mode == 0 {
-                "renwutishia"
-            } else {
-                "juqinggaishua"
-            },
-        );
-        art.image(
-            "ImageLabel",
-            0,
-            "zi0",
-            if state.mode == 0 {
-                "renwubiaoti"
-            } else {
-                "juqingzhangjie"
-            },
-        );
-        self.draw_layout(&ui, ox, oy, scale, x, y, down, state.mode);
-        if Self::hit(
-            &mut state,
-            5100,
-            art.rect("BtnMission"),
-            true,
-            x,
-            y,
-            press,
-            release,
+        if let (Some(layout), Some(tree)) = (
+            self.layout.borrow().as_ref(),
+            self.tree.borrow_mut().as_mut(),
         ) {
-            state.mode = 0;
-            state.selected = 0;
-            state.scroll = 0.;
-            state.hovered = -1;
+            set_node_sprite(
+                tree,
+                layout,
+                "zj",
+                0,
+                "zi0",
+                if state.mode == 0 {
+                    "renwutishia"
+                } else {
+                    "juqinggaishua"
+                },
+            );
+            set_node_sprite(
+                tree,
+                layout,
+                "ImageLabel",
+                0,
+                "zi0",
+                if state.mode == 0 {
+                    "renwubiaoti"
+                } else {
+                    "juqingzhangjie"
+                },
+            );
         }
-        if Self::hit(
-            &mut state,
-            5101,
-            art.rect("BtnScenario"),
-            true,
-            x,
-            y,
-            press,
-            release,
-        ) {
-            state.mode = 1;
-            state.selected = 0;
-            state.scroll = 0.;
-            state.hovered = -1;
+        for event in self.draw_layout(&ui, ox, oy, scale, x, y, down, press, release, state.mode) {
+            if let UiEvent::Clicked { name, .. } = event {
+                match name.as_str() {
+                    "BtnMission" => {
+                        state.mode = 0;
+                        state.selected = 0;
+                        state.scroll = 0.;
+                        state.hovered = -1;
+                    }
+                    "BtnScenario" => {
+                        state.mode = 1;
+                        state.selected = 0;
+                        state.scroll = 0.;
+                        state.hovered = -1;
+                    }
+                    _ => {}
+                }
+            }
         }
         let list = art.rect("List");
         let body = Rect {

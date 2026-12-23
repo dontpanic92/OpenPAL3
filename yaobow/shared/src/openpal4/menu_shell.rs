@@ -10,7 +10,7 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
@@ -634,7 +634,6 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
             *entry = (layout_key, build_ui_tree(&layout));
         }
         let tree = &mut entry.1;
-        sync_tree_visuals(tree, &layout);
 
         for node in tree.roots_mut() {
             let id = node.id as i32;
@@ -755,13 +754,17 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                     } else {
                         (self.game.member_value(r, field) as f32 / max as f32).clamp(0., 1.)
                     };
-                    let fill = std::mem::replace(&mut node.visual, UiVisual::None);
-                    node.kind = ControlKind::ProgressBar {
-                        value: fraction,
-                        max: 1.0,
-                        fill,
-                        horizontal: true,
-                    };
+                    if let ControlKind::ProgressBar { value, .. } = &mut node.kind {
+                        *value = fraction;
+                    } else {
+                        let fill = std::mem::replace(&mut node.visual, UiVisual::None);
+                        node.kind = ControlKind::ProgressBar {
+                            value: fraction,
+                            max: 1.0,
+                            fill,
+                            horizontal: true,
+                        };
+                    }
                 }
             }
         }

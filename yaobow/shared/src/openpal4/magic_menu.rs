@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
@@ -142,17 +142,15 @@ impl Pal4MagicMenu {
         x: f32,
         y: f32,
         down: bool,
+        press: bool,
+        release: bool,
         role: i32,
         element: i32,
-    ) {
-        let layout = self.layout.borrow().clone();
-        let (Some(layout), mut tree_guard) = (layout, self.tree.borrow_mut()) else {
-            return;
-        };
+    ) -> Vec<UiEvent> {
+        let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
-            return;
+            return Vec::new();
         };
-        sync_tree_visuals(tree, &layout);
         let elements_ok = self.game.magic_elements_granted();
         let learn_ok = self.game.magic_learn_granted();
         for node in tree.roots_mut() {
@@ -182,8 +180,15 @@ impl Pal4MagicMenu {
                 *selected = sel;
             }
         }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(ui, [ox, oy], scale, pointer);
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 
     fn text(ui: &ComRc<IUiHost>, rect: Rect, value: &str, ox: f32, oy: f32, scale: f32, gray: f32) {
@@ -261,6 +266,9 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
     }
     fn reset(&self) {
         *self.state.borrow_mut() = State::default();
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
     }
 
     fn tick(&self, role: i32) {
@@ -299,33 +307,43 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
         let mut state = self.state.borrow_mut();
         let mut role_delta = 0;
         let art = self.art();
-        if let Some(image) = usize::try_from(role).ok().and_then(|i| ROLES.get(i)) {
-            art.image("StaticRoleName", 0, "zi0", image);
+        if let Some(image) = usize::try_from(role).ok().and_then(|i| ROLES.get(i))
+            && let (Some(layout), Some(tree)) = (
+                self.layout.borrow().as_ref(),
+                self.tree.borrow_mut().as_mut(),
+            )
+        {
+            set_node_sprite(tree, layout, "StaticRoleName", 0, "zi0", image);
         }
-        self.draw_layout(&ui, ox, oy, scale, x, y, down, role, state.element);
-        if Self::hit(
-            &mut state,
-            4100,
-            art.rect("BtnLeft"),
-            true,
+        for event in self.draw_layout(
+            &ui,
+            ox,
+            oy,
+            scale,
             x,
             y,
+            down,
             press,
             release,
+            role,
+            state.element,
         ) {
-            role_delta = -1;
-        }
-        if Self::hit(
-            &mut state,
-            4101,
-            art.rect("BtnRight"),
-            true,
-            x,
-            y,
-            press,
-            release,
-        ) {
-            role_delta = 1;
+            if let UiEvent::Clicked { name, .. } = event {
+                match name.as_str() {
+                    "BtnLeft" => role_delta = -1,
+                    "BtnRight" => role_delta = 1,
+                    "BtnStunt" => {
+                        state.element = -1;
+                        state.selected = 0;
+                    }
+                    other => {
+                        if let Some(e) = BUTTONS.iter().position(|button| *button == other) {
+                            state.element = e as i32;
+                            state.selected = 0;
+                        }
+                    }
+                }
+            }
         }
         if art.0.is_none() {
             Self::text(
@@ -337,35 +355,6 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
                 scale,
                 0.,
             );
-        }
-        if Self::hit(
-            &mut state,
-            4199,
-            art.rect("BtnStunt"),
-            self.game.magic_learn_granted(),
-            x,
-            y,
-            press,
-            release,
-        ) {
-            state.element = -1;
-            state.selected = 0;
-        }
-        let elements_ok = self.game.magic_elements_granted();
-        for (e, button) in BUTTONS.iter().enumerate() {
-            if Self::hit(
-                &mut state,
-                4200 + e as i32,
-                art.rect(button),
-                elements_ok,
-                x,
-                y,
-                press,
-                release,
-            ) {
-                state.element = e as i32;
-                state.selected = 0;
-            }
         }
         if state.element == -1 {
             let count = self.game.stunt_count(role);

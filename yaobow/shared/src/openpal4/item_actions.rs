@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiPointer, UiRect, UiTree},
+    ui::{UiEvent, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
@@ -362,19 +362,22 @@ impl Pal4ItemActions {
         x: f32,
         y: f32,
         down: bool,
+        press: bool,
+        release: bool,
         dialog: bool,
         state: &State,
-    ) {
-        let Some(handle) = &layout.0 else { return };
+    ) -> Vec<UiEvent> {
+        let Some(handle) = &layout.0 else {
+            return Vec::new();
+        };
         let mut tree_guard = if dialog {
             self.dialog_tree.borrow_mut()
         } else {
             self.targets_tree.borrow_mut()
         };
         let Some(tree) = tree_guard.as_mut() else {
-            return;
+            return Vec::new();
         };
-        sync_tree_visuals(tree, handle);
         for node in tree.roots_mut() {
             let id = node.id as i32;
             let visible = if dialog {
@@ -406,8 +409,15 @@ impl Pal4ItemActions {
                         .any(|role| node.name == format!("BtnRole{role}") && state.focus == role);
             }
         }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(ui, [ox, oy], scale, pointer);
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 }
 
@@ -449,6 +459,12 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         state.held = -1;
         state.rebuild = false;
         state.detail = 0;
+        if let Some(tree) = self.targets_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
+        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
     }
     fn active(&self) -> bool {
         self.state.borrow().mode >= 0
@@ -668,7 +684,9 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 }
             }
             let targets = NativeLayout(self.art.borrow().targets.clone());
-            self.draw(&ui, &targets, ox, oy, scale, x, y, down, false, &state);
+            let events = self.draw(
+                &ui, &targets, ox, oy, scale, x, y, down, press, release, false, &state,
+            );
             for role in 0..4 {
                 if !self.game.member_present(role) {
                     continue;
@@ -707,31 +725,25 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                         1.,
                     );
                 }
-                if self.game.can_target(role, state.item)
-                    && Self::hit(
-                        &mut state,
-                        10 + role,
-                        self.target_rect(&format!("BtnRole{role}")),
-                        x,
-                        y,
-                        press,
-                        release,
-                    )
-                {
-                    state.target_keyboard = false;
-                    self.confirm_target(&mut state, role);
-                }
             }
-            if Self::hit(
-                &mut state,
-                14,
-                self.target_rect("BtnClose"),
-                x,
-                y,
-                press,
-                release,
-            ) {
-                self.cancel_state(&mut state);
+            for event in events {
+                if let UiEvent::Clicked { name, .. } = event {
+                    if name == "BtnClose" {
+                        self.cancel_state(&mut state);
+                        break;
+                    }
+                    if let Some(role) = name
+                        .strip_prefix("BtnRole")
+                        .and_then(|s| s.parse::<i32>().ok())
+                        && (0..4).contains(&role)
+                        && self.game.member_present(role)
+                        && self.game.can_target(role, state.item)
+                    {
+                        state.target_keyboard = false;
+                        self.confirm_target(&mut state, role);
+                        break;
+                    }
+                }
             }
         } else if mode == 2 || mode == 3 {
             let dx = 263.5;
@@ -787,7 +799,8 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 );
             }
             let dialog = NativeLayout(self.art.borrow().dialog.clone());
-            self.draw(
+            let yes_name = if mode == 3 { "BtOk" } else { "BtYes" };
+            for event in self.draw(
                 &ui,
                 &dialog,
                 ox + dx * scale,
@@ -796,33 +809,29 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 x - dx,
                 y - dy,
                 down,
+                press,
+                release,
                 true,
                 &state,
-            );
-            let yes = dialog.rect(if mode == 3 { "BtOk" } else { "BtYes" });
-            if Self::hit(&mut state, 20, yes, x - dx, y - dy, press, release) {
-                if mode == 2 {
-                    let ok = self.game.discard(state.item);
-                    state.rebuild = ok;
-                    Self::finish(&mut state, ok, "当前无法操作");
-                } else {
-                    state.mode = -1;
-                    state.held = -1;
-                    state.rebuild = false;
-                    state.detail = 0;
+            ) {
+                if let UiEvent::Clicked { name, .. } = event {
+                    if name == yes_name {
+                        if mode == 2 {
+                            let ok = self.game.discard(state.item);
+                            state.rebuild = ok;
+                            Self::finish(&mut state, ok, "当前无法操作");
+                        } else {
+                            state.mode = -1;
+                            state.held = -1;
+                            state.rebuild = false;
+                            state.detail = 0;
+                        }
+                        break;
+                    } else if mode == 2 && name == "BtNo" {
+                        self.cancel_state(&mut state);
+                        break;
+                    }
                 }
-            } else if mode == 2
-                && Self::hit(
-                    &mut state,
-                    21,
-                    dialog.rect("BtNo"),
-                    x - dx,
-                    y - dy,
-                    press,
-                    release,
-                )
-            {
-                self.cancel_state(&mut state);
             }
         }
         if !down {

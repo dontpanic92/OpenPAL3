@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiPointer, UiTree},
+    ui::{UiEvent, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
@@ -112,20 +112,47 @@ impl Pal4GameHud {
         if index >= 4 {
             return;
         }
-        let art = self.portrait();
+        let layout = self.portrait.borrow().clone();
+        let (Some(layout), mut tree_guard) = (layout, self.portrait_tree.borrow_mut()) else {
+            return;
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
         let mode = self.game.field_locomotion_mode();
         if state.locomotion != mode {
             if let Some(images) = LOCOMOTION_IMAGES.get(mode as usize) {
-                for (index, image) in images.iter().enumerate() {
-                    art.image("BtnRun", index as i32, "zhujiemian0", image);
+                for (i, image) in images.iter().enumerate() {
+                    set_node_sprite(tree, &layout, "BtnRun", i as i32, "zhujiemian0", image);
                 }
             }
             state.locomotion = mode;
         }
         if state.role != role {
-            art.image("BtnSystem", 0, "zhujiemian0", PORTRAITS[index]);
-            art.image("BtnSystem", 1, "zhujiemian0", PORTRAIT_HOVER[index]);
-            art.image("BtnSystem", 2, "zhujiemian0", PORTRAIT_PRESS[index]);
+            set_node_sprite(
+                tree,
+                &layout,
+                "BtnSystem",
+                0,
+                "zhujiemian0",
+                PORTRAITS[index],
+            );
+            set_node_sprite(
+                tree,
+                &layout,
+                "BtnSystem",
+                1,
+                "zhujiemian0",
+                PORTRAIT_HOVER[index],
+            );
+            set_node_sprite(
+                tree,
+                &layout,
+                "BtnSystem",
+                2,
+                "zhujiemian0",
+                PORTRAIT_PRESS[index],
+            );
             state.role = role;
         }
         let hp = self.game.member_value(role, 1);
@@ -136,12 +163,26 @@ impl Pal4GameHud {
             (hp * 10 / max_hp).clamp(0, 9)
         };
         if state.hp != step {
-            art.image("ImgHpMask", 0, "zhujiemian0", &format!("hp{step}"));
+            set_node_sprite(
+                tree,
+                &layout,
+                "ImgHpMask",
+                0,
+                "zhujiemian0",
+                &format!("hp{step}"),
+            );
             state.hp = step;
         }
         let rage = (self.game.member_value(role, 16) / 10).clamp(0, 9);
         if state.rage != rage {
-            art.image("ImgRageMask", 0, "zhujiemian0", &format!("mp{rage}"));
+            set_node_sprite(
+                tree,
+                &layout,
+                "ImgRageMask",
+                0,
+                "zhujiemian0",
+                &format!("mp{rage}"),
+            );
             state.rage = rage;
         }
     }
@@ -154,16 +195,42 @@ impl Pal4GameHud {
         if index >= 4 || state.map_role == role {
             return;
         }
-        let art = self.minimap();
-        art.image("BtnSkill", 0, "zhujiemian0", MAP_NORMAL[index]);
-        art.image("BtnSkill", 1, "zhujiemian0", MAP_HOVER[index]);
-        art.image("BtnSkill", 2, "zhujiemian0", MAP_NORMAL[index]);
+        let layout = self.minimap.borrow().clone();
+        let (Some(layout), mut tree_guard) = (layout, self.minimap_tree.borrow_mut()) else {
+            return;
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
+        set_node_sprite(
+            tree,
+            &layout,
+            "BtnSkill",
+            0,
+            "zhujiemian0",
+            MAP_NORMAL[index],
+        );
+        set_node_sprite(
+            tree,
+            &layout,
+            "BtnSkill",
+            1,
+            "zhujiemian0",
+            MAP_HOVER[index],
+        );
+        set_node_sprite(
+            tree,
+            &layout,
+            "BtnSkill",
+            2,
+            "zhujiemian0",
+            MAP_NORMAL[index],
+        );
         state.map_role = role;
     }
 
     fn draw(
         ui: &ComRc<IUiHost>,
-        art: &NativeLayout,
         tree: &mut Option<UiTree>,
         portrait: bool,
         ox: f32,
@@ -172,11 +239,12 @@ impl Pal4GameHud {
         x: f32,
         y: f32,
         down: bool,
-    ) {
-        let (Some(handle), Some(tree)) = (&art.0, tree.as_mut()) else {
-            return;
+        press: bool,
+        release: bool,
+    ) -> Vec<UiEvent> {
+        let Some(tree) = tree.as_mut() else {
+            return Vec::new();
         };
-        sync_tree_visuals(tree, handle);
         for node in tree.roots_mut() {
             node.visible = if portrait {
                 [
@@ -193,8 +261,15 @@ impl Pal4GameHud {
                 !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str())
             };
         }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(ui, [ox, oy], scale, pointer);
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 
     fn hit(
@@ -366,23 +441,10 @@ impl IPal4GameHudImpl for Pal4GameHud {
         let y = (mouse_y - fitted.y) / scale;
         let mut state = self.state.borrow_mut();
         let portrait = self.portrait();
-        if portrait.0.is_some()
-            && Self::hit(
-                &mut state,
-                2004,
-                portrait.rect("BtnRun"),
-                x,
-                y,
-                press,
-                release,
-            )
-        {
-            self.game.cycle_field_locomotion();
-        }
         self.prepare_portrait(&mut state);
-        Self::draw(
+        let mut event = 0;
+        for ev in Self::draw(
             &ui,
-            &portrait,
             &mut self.portrait_tree.borrow_mut(),
             true,
             fitted.x,
@@ -391,18 +453,16 @@ impl IPal4GameHudImpl for Pal4GameHud {
             x,
             y,
             down,
-        );
-        let mut event = 0;
-        if Self::hit(
-            &mut state,
-            2000,
-            portrait.rect("BtnSystem"),
-            x,
-            y,
             press,
             release,
         ) {
-            event = 1;
+            if let UiEvent::Clicked { name, .. } = ev {
+                if name == "BtnRun" {
+                    self.game.cycle_field_locomotion();
+                } else if name == "BtnSystem" {
+                    event = 1;
+                }
+            }
         }
         if Self::hit(
             &mut state,
@@ -427,9 +487,8 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 self.map(&ui, &map, fitted.x, map_oy, scale);
             }
             self.prepare_minimap(&mut state);
-            Self::draw(
+            for ev in Self::draw(
                 &ui,
-                &map,
                 &mut self.minimap_tree.borrow_mut(),
                 false,
                 fitted.x,
@@ -438,7 +497,15 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 x,
                 map_y,
                 down,
-            );
+                press,
+                release,
+            ) {
+                if let UiEvent::Clicked { name, .. } = ev
+                    && name == "BtnMinimap"
+                {
+                    event = 3;
+                }
+            }
             let scene = map.rect("StaticScene");
             if scene.w > 0. && scene.h > 0. {
                 let name = self.game.scene_display_name().to_owned();
@@ -475,17 +542,6 @@ impl IPal4GameHudImpl for Pal4GameHud {
                         }),
                     );
                 }
-            }
-            if Self::hit(
-                &mut state,
-                2002,
-                map.rect("BtnMinimap"),
-                x,
-                map_y,
-                press,
-                release,
-            ) {
-                event = 3;
             }
         }
         if !down {

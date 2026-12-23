@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
@@ -56,7 +56,6 @@ pub(crate) struct Pal4ForgingMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
-    dialog: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
     dialog_tree: RefCell<Option<UiTree>>,
     chrome: RefCell<ListChrome>,
@@ -75,7 +74,6 @@ impl Pal4ForgingMenu {
             game,
             input,
             layout: RefCell::new(None),
-            dialog: RefCell::new(None),
             tree: RefCell::new(None),
             dialog_tree: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
@@ -86,9 +84,6 @@ impl Pal4ForgingMenu {
 
     fn art(&self) -> NativeLayout {
         NativeLayout(self.layout.borrow().clone())
-    }
-    fn dialog_art(&self) -> NativeLayout {
-        NativeLayout(self.dialog.borrow().clone())
     }
 
     fn product(&self, state: &State) -> i32 {
@@ -180,18 +175,16 @@ impl Pal4ForgingMenu {
         x: f32,
         y: f32,
         down: bool,
+        press: bool,
+        release: bool,
         can_act: bool,
         has_eq_caption: bool,
         mode: i32,
-    ) {
-        let layout = self.layout.borrow().clone();
-        let (Some(layout), mut tree_guard) = (layout, self.tree.borrow_mut()) else {
-            return;
-        };
+    ) -> Vec<UiEvent> {
+        let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
-            return;
+            return Vec::new();
         };
-        sync_tree_visuals(tree, &layout);
         for node in tree.roots_mut() {
             node.visible = self.visible(node.id as i32, mode, has_eq_caption);
             let mut enabled = true;
@@ -208,8 +201,15 @@ impl Pal4ForgingMenu {
                 *selected = sel;
             }
         }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(ui, [ox, oy], scale, pointer);
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 
     fn clamp(&self, state: &mut State) {
@@ -469,35 +469,32 @@ impl Pal4ForgingMenu {
             &message,
         );
         let yes = if state.pending == 0 { "BtOk" } else { "BtYes" };
-        let art = self.dialog_art();
-        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
+        let events = if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
             for node in tree.roots_mut() {
                 node.visible = node.name == yes || (state.pending != 0 && node.name == "BtNo");
             }
-            tree.render(ui, [left, top], scale, UiPointer::disabled());
-        }
-        if Self::hit(
-            state,
-            6500,
-            art.rect(yes),
-            true,
-            x - dx,
-            y - dy,
-            press,
-            release,
-        ) {
-            self.confirm(state, role);
-        } else if Self::hit(
-            state,
-            6501,
-            art.rect("BtNo"),
-            state.pending != 0,
-            x - dx,
-            y - dy,
-            press,
-            release,
-        ) {
-            Self::cancel_state(state);
+            let pointer = UiPointer {
+                x: left + (x - dx) * scale,
+                y: top + (y - dy) * scale,
+                down,
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            };
+            tree.render(ui, [left, top], scale, pointer)
+        } else {
+            Vec::new()
+        };
+        for event in events {
+            if let UiEvent::Clicked { name, .. } = event {
+                if name == yes {
+                    self.confirm(state, role);
+                    break;
+                } else if name == "BtNo" && state.pending != 0 {
+                    Self::cancel_state(state);
+                    break;
+                }
+            }
         }
         if !down {
             state.held = -1;
@@ -535,16 +532,23 @@ impl Pal4ForgingMenu {
             } else {
                 self.game.can_apply_smith(role, state.equip, selected)
             };
-        art.image(
-            "StaticPrescriptionCaption",
-            0,
-            "zi0",
-            match state.mode {
-                0 => "rongzhutupu",
-                1 => "duanyetupu",
-                _ => "zhulingtupu",
-            },
-        );
+        if let (Some(layout), Some(tree)) = (
+            self.layout.borrow().as_ref(),
+            self.tree.borrow_mut().as_mut(),
+        ) {
+            set_node_sprite(
+                tree,
+                layout,
+                "StaticPrescriptionCaption",
+                0,
+                "zi0",
+                match state.mode {
+                    0 => "rongzhutupu",
+                    1 => "duanyetupu",
+                    _ => "zhulingtupu",
+                },
+            );
+        }
         let mut has_eq_caption = false;
         if state.mode > 0 {
             let eq = self.game.equipped_item(role, state.equip);
@@ -559,11 +563,17 @@ impl Pal4ForgingMenu {
                     5 => "zhubufangju",
                     _ => "peidaia",
                 };
-                art.image("StaticEquipmentCaption", 0, "zi0", image);
+                if let (Some(layout), Some(tree)) = (
+                    self.layout.borrow().as_ref(),
+                    self.tree.borrow_mut().as_mut(),
+                ) {
+                    set_node_sprite(tree, layout, "StaticEquipmentCaption", 0, "zi0", image);
+                }
                 has_eq_caption = true;
             }
         }
-        self.draw_layout(
+        let mut action_clicked = false;
+        for event in self.draw_layout(
             ui,
             ox,
             oy,
@@ -571,10 +581,29 @@ impl Pal4ForgingMenu {
             x,
             y,
             down,
+            press,
+            release,
             can_act,
             has_eq_caption,
             state.mode,
-        );
+        ) {
+            if let UiEvent::Clicked { name, .. } = event {
+                match name.as_str() {
+                    "ButtonLeft" if state.mode > 0 => role_delta = -1,
+                    "ButtonRight" if state.mode > 0 => role_delta = 1,
+                    "anniu1" => action_clicked = true,
+                    other => {
+                        if let Some(m) = MODES.iter().position(|button| *button == other) {
+                            state.mode = m as i32;
+                            state.selected = 0;
+                            state.scroll = 0.;
+                            state.hovered_rx = -1;
+                            state.hovered_eq = -1;
+                        }
+                    }
+                }
+            }
+        }
         if state.mode == 0 && selected > 0 {
             let prod = self.game.prescription_product(selected);
             if prod > 0 {
@@ -594,50 +623,6 @@ impl Pal4ForgingMenu {
                         self.game.item_name(prod),
                     );
                 }
-            }
-        }
-        if state.mode > 0 {
-            if Self::hit(
-                state,
-                6050,
-                art.rect("ButtonLeft"),
-                true,
-                x,
-                y,
-                press,
-                release,
-            ) {
-                role_delta = -1;
-            }
-            if Self::hit(
-                state,
-                6051,
-                art.rect("ButtonRight"),
-                true,
-                x,
-                y,
-                press,
-                release,
-            ) {
-                role_delta = 1;
-            }
-        }
-        for (m, button) in MODES.iter().enumerate() {
-            if Self::hit(
-                state,
-                6100 + m as i32,
-                art.rect(button),
-                self.game.smith_mode_granted(m as i32),
-                x,
-                y,
-                press,
-                release,
-            ) {
-                state.mode = m as i32;
-                state.selected = 0;
-                state.scroll = 0.;
-                state.hovered_rx = -1;
-                state.hovered_eq = -1;
             }
         }
         let eq_list = art.rect("ListEquipment");
@@ -1059,7 +1044,7 @@ impl Pal4ForgingMenu {
                 1.,
                 label,
             );
-            if Self::hit(state, 6300, button, can_act, x, y, press, release) {
+            if action_clicked {
                 self.activate(state, role, selected);
             }
         }
@@ -1096,13 +1081,18 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
         *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
         *self.layout.borrow_mut() = layout;
-        *self.dialog.borrow_mut() = dialog;
     }
     fn preview_product_id(&self) -> i32 {
         self.product(&self.state.borrow())
     }
     fn reset(&self) {
         *self.state.borrow_mut() = State::default();
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
+        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
     }
     fn captures_input(&self) -> bool {
         let state = self.state.borrow();

@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiPointer, UiTree},
+    ui::{UiEvent, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -120,15 +120,26 @@ impl Pal4HelpWindow {
         x: f32,
         y: f32,
         down: bool,
+        press: bool,
+        release: bool,
         focus: i32,
-    ) {
+    ) -> Vec<UiEvent> {
         let mut tree = self.tree.borrow_mut();
-        let Some(tree) = tree.as_mut() else { return };
+        let Some(tree) = tree.as_mut() else {
+            return Vec::new();
+        };
         if let Some(mask) = tree.find_mut("ImgDisusedMask") {
             mask.visible = focus == 1;
         }
-        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
-        tree.render(ui, [ox, oy], scale, pointer);
+        let pointer = UiPointer {
+            x: ox + x * scale,
+            y: oy + y * scale,
+            down,
+            clicked: press,
+            released: release,
+            ..UiPointer::default()
+        };
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 
     fn scrollbar(
@@ -347,6 +358,9 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             self.game.set_help_open(false);
         }
         state.held = -1;
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
     }
 
     fn active(&self) -> bool {
@@ -449,21 +463,15 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             0.,
             0.45,
         );
-        self.draw_layout(&ui, ox, oy, scale, x, y, down, state.focus);
-        if Self::hit(
-            &mut state,
-            6000,
-            self.rect("BtnClose"),
-            true,
-            x,
-            y,
-            press,
-            release,
-        ) {
-            state.active = false;
-            self.game.set_help_open(false);
-            state.held = -1;
-            return;
+        for event in self.draw_layout(&ui, ox, oy, scale, x, y, down, press, release, state.focus) {
+            if let UiEvent::Clicked { name, .. } = event
+                && name == "BtnClose"
+            {
+                state.active = false;
+                self.game.set_help_open(false);
+                state.held = -1;
+                return;
+            }
         }
         let cat_count = self.game.help_category_count();
         if state.cat >= cat_count {

@@ -148,30 +148,6 @@ impl Sprite {
             self.uv[3],
         );
     }
-
-    pub fn draw_fraction(
-        &self,
-        ui: &ComRc<IUiHost>,
-        r: Rect,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        fraction: f32,
-    ) {
-        if self.texture != 0 {
-            ui.image_rect(
-                self.texture,
-                ox + r.x * scale,
-                oy + r.y * scale,
-                ox + (r.x + r.w * fraction) * scale,
-                oy + (r.y + r.h) * scale,
-                self.uv[0],
-                self.uv[1],
-                self.uv[0] + (self.uv[2] - self.uv[0]) * fraction,
-                self.uv[3],
-            );
-        }
-    }
 }
 
 pub(crate) struct NativeLayout(pub Option<ComRc<IUiLayoutHandle>>);
@@ -210,18 +186,6 @@ impl NativeLayout {
                 h: handle.draw_h(i),
             })
         })
-    }
-
-    pub fn window_rect(&self, id: i32) -> Rect {
-        let Some(handle) = &self.0 else {
-            return Rect::default();
-        };
-        Rect {
-            x: handle.window_rect(id, 0),
-            y: handle.window_rect(id, 1),
-            w: handle.window_rect(id, 2),
-            h: handle.window_rect(id, 3),
-        }
     }
 
     pub fn property(&self, name: &str, property: &str) -> String {

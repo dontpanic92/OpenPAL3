@@ -3,11 +3,11 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
-use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
+use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
@@ -162,8 +162,13 @@ impl Pal4SystemMenu {
         if mode == 3 {
             state.modal = 2;
         }
-        if let Some(image) = MODE_IMAGES.get(mode as usize) {
-            NativeLayout(self.art.borrow().layout.clone()).image("cucunyouxi", 0, "zi0", image);
+        if let Some(image) = MODE_IMAGES.get(mode as usize)
+            && let (Some(layout), Some(tree)) = (
+                self.art.borrow().layout.as_ref(),
+                self.tree.borrow_mut().as_mut(),
+            )
+        {
+            set_node_sprite(tree, layout, "cucunyouxi", 0, "zi0", image);
         }
     }
 
@@ -313,9 +318,11 @@ impl Pal4SystemMenu {
         x: f32,
         y: f32,
         down: bool,
+        press: bool,
+        release: bool,
         modal: bool,
         state: &State,
-    ) {
+    ) -> Vec<UiEvent> {
         let mut tree_guard = if modal {
             self.dialog_tree.borrow_mut()
         } else if self.standalone_save_active() {
@@ -324,9 +331,8 @@ impl Pal4SystemMenu {
             self.tree.borrow_mut()
         };
         let Some(tree) = tree_guard.as_mut() else {
-            return;
+            return Vec::new();
         };
-        sync_tree_visuals(tree, layout);
         let interactive = !state.waiting && (modal || state.modal < 0);
         for node in tree.roots_mut() {
             let id = node.id as i32;
@@ -353,11 +359,18 @@ impl Pal4SystemMenu {
             }
         }
         let pointer = if interactive {
-            UiPointer::new([ox + x * scale, oy + y * scale], down, false)
+            UiPointer {
+                x: ox + x * scale,
+                y: oy + y * scale,
+                down,
+                clicked: press,
+                released: release,
+                ..UiPointer::default()
+            }
         } else {
             UiPointer::disabled()
         };
-        tree.render(ui, [ox, oy], scale, pointer);
+        tree.render(ui, [ox, oy], scale, pointer)
     }
 
     fn text(
@@ -582,6 +595,15 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         *state = State::default();
         self.game.refresh_slots();
         self.set_mode(&mut state, 0);
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
+        if let Some(tree) = self.portable_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
+        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
+            tree.reset_pointer();
+        }
     }
 
     fn cancel(&self) -> bool {
@@ -752,57 +774,50 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         };
         let blocked = state.modal >= 0 || state.waiting;
         let was_settings = state.mode == 2 && !portable;
-        if portable
-            && !blocked
-            && Self::hit(
-                &mut state,
-                3500,
-                layout.rect("BtnClose"),
-                x,
-                y,
-                press,
-                release,
+        let events = if let Some(handle) = &layout.0 {
+            self.draw(
+                &ui, handle, ox, oy, scale, x, y, down, press, release, false, &state,
             )
-        {
-            self.game.close();
-            return;
-        }
-        for (i, button) in BUTTONS.iter().enumerate() {
-            if !blocked
-                && !portable
-                && Self::hit(
-                    &mut state,
-                    3000 + i as i32,
-                    layout.rect(button),
-                    x,
-                    y,
-                    press,
-                    release,
-                )
-            {
-                self.set_mode(&mut state, i as i32);
-                state.feedback.clear();
-                state.held = -1;
-            }
-        }
-        if was_settings && state.mode == 2 && !blocked && state.dragging < 0 {
-            for (i, name) in SETTING_NAMES.iter().enumerate() {
-                let rect = layout.rect(name);
-                if rect.w > 0.
-                    && rect.h > 0.
-                    && Self::hit(&mut state, 3600 + i as i32, rect, x, y, press, release)
+        } else {
+            Vec::new()
+        };
+        let prefix = if portable { "BtnLoad" } else { "BtnData" };
+        for event in events {
+            if let UiEvent::Clicked { name, .. } = event {
+                if portable && name == "BtnClose" {
+                    self.game.close();
+                    return;
+                }
+                if !portable && let Some(i) = BUTTONS.iter().position(|button| *button == name) {
+                    self.set_mode(&mut state, i as i32);
+                    state.feedback.clear();
+                    state.held = -1;
+                    continue;
+                }
+                if was_settings
+                    && state.mode == 2
+                    && state.dragging < 0
+                    && let Some(i) = SETTING_NAMES.iter().position(|n| *n == name)
                 {
                     self.game
                         .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
                     state.held = -1;
+                    continue;
+                }
+                if state.mode < 2
+                    && let Some(page) = name
+                        .strip_prefix(prefix)
+                        .and_then(|s| s.parse::<i32>().ok())
+                    && (0..10).contains(&page)
+                {
+                    state.page = page;
+                    state.selected = 0;
+                    state.first = 0;
+                    state.held = -1;
                 }
             }
         }
-        if let Some(handle) = &layout.0 {
-            self.draw(&ui, handle, ox, oy, scale, x, y, down, false, &state);
-        }
         if state.mode < 2 {
-            let prefix = if portable { "BtnLoad" } else { "BtnData" };
             let selected = layout.rect(&format!("{prefix}{}", state.page));
             let mask = layout.rect(if portable {
                 "ImgSelectMask"
@@ -827,14 +842,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 scale,
             );
             for page in 0..10 {
-                let r = layout.rect(&format!("{prefix}{page}"));
                 self.page_text(&ui, page, ox, oy, scale, &state);
-                if !blocked && Self::hit(&mut state, 3100 + page, r, x, y, press, release) {
-                    state.page = page;
-                    state.selected = 0;
-                    state.first = 0;
-                    state.held = -1;
-                }
             }
             let list = layout.rect("List");
             rows.paint(
@@ -1097,7 +1105,8 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 Self::text(&ui, message, message_text, ox, oy, scale, true);
             }
             let dialog = NativeLayout(art.dialog.clone());
-            if let Some(handle) = &dialog.0 {
+            let yes_name = if state.modal == 4 { "BtOk" } else { "BtYes" };
+            let modal_events = if let Some(handle) = &dialog.0 {
                 self.draw(
                     &ui,
                     handle,
@@ -1107,24 +1116,30 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                     x - dx,
                     y - dy,
                     down,
+                    press,
+                    release,
                     true,
                     &state,
-                );
-            }
-            let yes = dialog.rect(if state.modal == 4 { "BtOk" } else { "BtYes" });
-            let no = dialog.rect("BtNo");
-            if Self::hit(&mut state, 3400, yes, x - dx, y - dy, press, release) {
-                let action = state.modal;
-                state.modal = -1;
-                state.held = -1;
-                if action < 4 {
-                    self.submit(&mut state, action);
+                )
+            } else {
+                Vec::new()
+            };
+            for event in modal_events {
+                if let UiEvent::Clicked { name, .. } = event {
+                    if name == yes_name {
+                        let action = state.modal;
+                        state.modal = -1;
+                        state.held = -1;
+                        if action < 4 {
+                            self.submit(&mut state, action);
+                        }
+                        break;
+                    } else if state.modal != 4 && name == "BtNo" {
+                        state.modal = -1;
+                        state.held = -1;
+                        break;
+                    }
                 }
-            } else if state.modal != 4
-                && Self::hit(&mut state, 3401, no, x - dx, y - dy, press, release)
-            {
-                state.modal = -1;
-                state.held = -1;
             }
         }
         if state.waiting {
