@@ -1549,7 +1549,43 @@ mod tests {
         }));
         let [live, control] = radiance::rendering::deferred_atomic_order_readback(&queue);
         assert_eq!(keyed, 0);
-        assert_eq!(live.iter().zip(&control).filter(|(a, b)| a != b).count(), 6);
+        let mut enqueue: Vec<_> = (0..queue.len()).collect();
+        enqueue.sort_by_key(|&index| {
+            let (entity, sector, _) = &queue[index];
+            (
+                sector.unwrap(),
+                std::cmp::Reverse(
+                    entity
+                        .inner::<CoreEntity>()
+                        .deferred_atomic_sync_key()
+                        .unwrap(),
+                ),
+            )
+        });
+        let mut enqueue_rank = [0; 80];
+        for (index, row) in enqueue.into_iter().enumerate() {
+            enqueue_rank[row] = index + 1;
+        }
+        let retail = [
+            8, 9, 7, 10, 6, 5, 4, 3, 15, 11, 1, 2, 16, 14, 12, 13, 25, 24, 26, 23, 22, 21, 20, 19,
+            27, 31, 18, 17, 32, 28, 30, 29, 41, 40, 42, 39, 38, 37, 43, 36, 35, 34, 33, 47, 48, 44,
+            46, 45, 74, 73, 75, 72, 70, 69, 68, 76, 67, 71, 66, 65, 80, 77, 79, 78, 57, 56, 58, 55,
+            54, 53, 59, 52, 51, 63, 49, 50, 64, 60, 62, 61,
+        ];
+        let ranks = |order: &[usize]| {
+            order
+                .iter()
+                .map(|&row| enqueue_rank[row])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ranks(&control), retail);
+        let mut fallback = retail;
+        for start in [26, 41, 58] {
+            let (a, b) = (control[start], control[start + 1]);
+            assert_eq!(queue[a].2.to_bits(), queue[b].2.to_bits());
+            fallback.swap(start, start + 1);
+        }
+        assert_eq!(ranks(&live), fallback);
         if trace_atomics {
             eprintln!("Q09Y live order {live:?}");
             eprintln!("Q09Y control order {control:?}");

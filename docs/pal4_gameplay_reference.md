@@ -17528,6 +17528,23 @@ native enqueue order and all 80 draw positions. Thus the missing owner
 selects the fallback; neither the inherited sync order nor admission
 causes the mismatch at this shot.
 
+Replaying the real retail drain with the 80 inherited rows in that
+enqueue order, once with the retail distance bits and once with the
+port's, gives the same callback permutation and the same swaps
+affecting the six atomics in both dumps. The partition's strict
+comparisons stop on equality, but these three pairs do **not** swap
+directly with each other. In one-based enqueue positions, the
+partition swaps `17↔31` and `18↔27` for the first pair, `33↔41` for
+the second, and `60↔66` and `61↔65` for the third. The strict final
+insertion pass preserves the resulting relative order of equal keys.
+The three pairs submit enqueue ranks `18,17`, `34,33`, and `66,65`;
+the fallback instead breaks the ties by ascending port registration.
+The asset-backed replay now asserts the full retail permutation in
+the shared-owner control and exactly those adjacent reversals in
+the live fallback. There is no general equal-key tiebreaker to apply
+to an unproven queue: its partition permutation depends on all the
+members of that queue.
+
 The GOB eligibility guard remains unchanged. This one frame does not
 establish that the port tracks the first dirty write across later GOB
 reparenting, restart, or detach. The readback stops before Vulkan
@@ -17567,6 +17584,77 @@ case, but the port cannot use that lifetime alone to select native
 sorting: it would also need explicit external frame writes in native
 order. The guard remains in place for active roots and no ownership
 change is made for detached tails.
+
+The port does not lose the logical queue at activation. GOB loading
+gives generic `ObjectEffect`s a weak reference to the arena's shared
+`FieldEffects`, which survives the staging-to-scene transfer. Its EFT
+player owns one `deferred_queue_owner` token. Generic GOB restart and
+smooth stop operate on that same player; actor-bottom and actor-hook
+EFTs also use the scene group, not a queue per actor or GOB. Their
+attachment entity is a pose source, not a deferred draw queue.
+
+The renderer token is first published by `ShowObj`:
+`update_instance_tasks` passes `None` for `GobFrame` (and `ActorHook`)
+to `set_clump_draw_order`. Atomic bounds, fallback registration and
+the distance cutoff still publish. `RenderingComponent` clones exactly
+the owner it receives; it does not drop an owner that was supplied.
+Smooth stop clears the live attachment after saving its pose, without
+re-registering an existing Clump or queuing a detach write. Creating
+a token from the sampled pose, or supplying the player token without
+tracking those writes, would certify the known-incomplete sync keys and
+enable native sorting. The missing input is an ordered external frame
+write at each bind/rebind and detach boundary, even when the matrix is
+unchanged, associated with the existing Clump tracking root before the
+camera drain. A metadata-only change to the current token cannot supply
+that input without changing eligibility.
+
+`eft_q09y_gob_frame_lifecycle_replays_retail_write_order` isolates the
+stock `H_008` `mx` model with its Show task and no animation writes. The
+fixture runs once with live port sampling and once with explicit writes
+replayed through the scene's existing frame queue. It compares with both
+retail lifetime captures: 16 atomics on bind and active restart (no
+tail), 16 new callbacks on same-pose rebind or smooth detach, the
+tail's `0..15` before the new root's `16..31` in coexistence sync
+order (reversed for projected enqueue), only the active root resynced
+on its rebind, and only its 16 atomics remaining after tail retirement.
+Moved rebind is already visible to the port; same-pose rebind and
+detach are not. The injected coexistence writes exercise port queue
+ordering, not live write provenance: the fixture supplies the writes
+in the order required by the captures. This is not a native renderer
+submission check, and the GOB eligibility guard remains unchanged.
+
+The live field pass (`ScriptVm<Pal4VmContext>::update_world` → `tick_world_effects` →
+`Pal4Scene::advance_field_effects` → `EftCombatPlayer::update_field_frame`)
+runs after scripted GOB/NPC updates. `build_instance` already marks the
+group's tracked Clump frame at creation; the `ShowObj` edge marks it
+again in the task pass, and the object pass can mark it from its
+sampled matrix or animation. The queue retains only the first mark
+until camera drain. The bounded-object pass orders task and object
+updates, not external frame writes that preceded them.
+
+The generic GOB producer (`ObjectEffect::set_active`) has hard
+replacement and smooth-stop edges, but no operation that reparents
+the same live `GobFrame` root, as the retail lifetime control does.
+Actor-bottom insertion (initial load, dynamic spawn, or visibility
+restore) and script hand attachment acquire a hook when they start a
+root. Replacement/removal drains the outgoing root instead of rebinding
+it to the incoming actor. Ordinary actor motion and animation publish
+a hook world transform for later sampling; they do not publish an
+ordered write to the effect root. A per-transform version can signal a
+setter call, not its order relative to a different root's first write,
+and does not encode the absent parent-link mutation.
+
+Smooth stop does provide the point where the detached pose is saved.
+Marking only there is not enough: a stop followed by a start before a
+drain would mark the tail before the new group's construction mark,
+so reverse drain would sync the new group first. The paired captures
+separately drain the detach edge before the coexistence sample; their
+tail-first coexistence order does not establish a same-slice ordering
+rule. To extend coverage to live production, evidence is still needed
+for the operation that changes a live parent link and for the relative
+first-write events across attach, detach, root construction, and
+animation in a shared camera interval. Neither adding a stop-only mark
+nor polling owner transforms can supply that proof.
 
 The stock NPC factory gives both actors a nonzero `actor+0x18`.
 Their Show callback therefore skips the direct BSP Clump add at

@@ -17670,6 +17670,210 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires original H_008.eft and hd2.dff; set PAL4_ASSET_ROOT"]
+    fn eft_q09y_gob_frame_lifecycle_replays_retail_write_order() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+
+        fn frame(entity: &ComRc<IEntity>) -> [[u32; 4]; 4] {
+            entity
+                .transform()
+                .borrow()
+                .matrix()
+                .floats()
+                .map(|column| column.map(f32::to_bits))
+        }
+
+        fn collect(entity: &ComRc<IEntity>, base: u32, rows: &mut Vec<((u64, u32, u32), u32)>) {
+            if let Some(component) = entity.get_rendering_component()
+                && component.deferred_atomic().is_some()
+            {
+                assert!(component.deferred_queue_owner().is_none());
+                let key = entity
+                    .inner::<CoreEntity>()
+                    .deferred_atomic_sync_key()
+                    .unwrap();
+                rows.push((key, base + key.2));
+            }
+            for child in entity.children() {
+                collect(&child, base, rows);
+            }
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap())
+            .join("gamedata/effect/Effect");
+        let loader = eft_fixture_loader(
+            mini_fs::MiniFs::new(false)
+                .mount("/gamedata/effect/Effect", mini_fs::LocalFs::new(&root)),
+        );
+        let original = loader.load_effect_script("H_008").unwrap();
+        let index = original
+            .objects
+            .iter()
+            .position(|obj| obj.label == "mx")
+            .unwrap();
+        let show = original
+            .tasks
+            .iter()
+            .find(|task| task.object_index == index && matches!(task.kind, EftTaskKind::ShowObj))
+            .unwrap();
+        // Isolate external writes from the stock task and animation writes.
+        let effect = Rc::new(EftEffect {
+            objects: vec![original.objects[index].clone()],
+            tasks: vec![EftTask {
+                object_index: 0,
+                wait_mode: 3,
+                expect_time: -1.,
+                ..show.clone()
+            }],
+            ..Default::default()
+        });
+
+        for replay in [false, true] {
+            let scene = CoreScene::create();
+            let core = scene.inner::<CoreScene>();
+            let mut player = EftCombatPlayer::new();
+            let [owner, same_pose, moved] =
+                ["owner", "same pose", "moved"].map(|name| CoreEntity::create(name.into(), true));
+            moved
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(8., 0., 0.));
+            let start = |player: &mut EftCombatPlayer, owner: &ComRc<IEntity>| {
+                let mut inst = player
+                    .build_instance(
+                        Some("gob".into()),
+                        effect.clone(),
+                        Vec3::new_zeros(),
+                        Vec3::new_zeros(),
+                        0.,
+                        Vec3::new(1., 1., 1.),
+                        true,
+                        false,
+                        &scene,
+                        &loader,
+                        0,
+                        false,
+                    )
+                    .unwrap();
+                inst.root_orientation = Some(EftRootOrientation::GobFrame(owner.clone()));
+                inst.script_repeats = Some(-1);
+                inst.objects[0].clump_animation = None;
+                let entity = inst.objects[0].entity.clone().unwrap();
+                player.active.push(inst);
+                entity
+            };
+            let external_write = |entity: &ComRc<IEntity>| {
+                if replay {
+                    mark_clump_frame(Some(entity));
+                }
+            };
+            let serial =
+                |entity: &ComRc<IEntity>| entity.inner::<CoreEntity>().deferred_frame_sync_serial();
+            let snapshot = |groups: &[(&ComRc<IEntity>, u32)], expected: std::ops::Range<u32>| {
+                let mut rows = Vec::new();
+                for (entity, base) in groups {
+                    if entity.visible() {
+                        collect(entity, *base, &mut rows);
+                    }
+                }
+                // Project the retail enqueue sequence within one BSP sector, without
+                // making these GOB atomics eligible for the renderer's native path.
+                rows.sort_unstable_by_key(|&(key, _)| std::cmp::Reverse(key));
+                assert!(rows.windows(2).all(|pair| pair[0].0 > pair[1].0));
+                assert!(rows.into_iter().map(|(_, id)| id).eq(expected.rev()));
+            };
+            let rebind = |inst: &mut ActiveEftInstance, owner: &ComRc<IEntity>, entity| {
+                inst.root_orientation = Some(EftRootOrientation::GobFrame(owner.clone()));
+                external_write(entity);
+            };
+
+            let initial = start(&mut player, &owner);
+            player.update(0.);
+            assert_eq!(serial(&initial), None);
+            core.sync_deferred_frames();
+            snapshot(&[(&initial, 0)], 0..16);
+            let bound = serial(&initial);
+            let pose = frame(&initial);
+            player.update(0.);
+            core.sync_deferred_frames();
+            assert_eq!(serial(&initial), bound);
+
+            rebind(&mut player.active[0], &same_pose, &initial);
+            player.update(0.);
+            assert_eq!(serial(&initial), bound);
+            core.sync_deferred_frames();
+            assert_eq!(serial(&initial) > bound, replay);
+            assert_eq!(frame(&initial), pose);
+            snapshot(&[(&initial, 0)], 0..16);
+
+            let same_pose_sync = serial(&initial);
+            external_write(&initial);
+            external_write(&initial);
+            core.sync_deferred_frames();
+            assert_eq!(
+                serial(&initial),
+                same_pose_sync.map(|sync| sync + u64::from(replay))
+            );
+            assert_eq!(frame(&initial), pose);
+
+            let before_move = serial(&initial);
+            rebind(&mut player.active[0], &moved, &initial);
+            player.update(0.);
+            core.sync_deferred_frames();
+            assert!(serial(&initial) > before_move);
+            assert_eq!(initial.transform().borrow().position().x, 8.);
+            snapshot(&[(&initial, 0)], 0..16);
+
+            player.stop_tag("gob");
+            assert!(player.active.is_empty());
+            assert!(!initial.visible());
+            assert_eq!(deferred_atomic_counts(&initial), (0, 0));
+            let tail = start(&mut player, &owner);
+            player.update(0.);
+            core.sync_deferred_frames();
+            assert!(serial(&tail) > before_move);
+            snapshot(&[(&tail, 0)], 0..16);
+
+            let before_detach = serial(&tail);
+            player.drain_tag("gob");
+            external_write(&tail);
+            assert_eq!(serial(&tail), before_detach);
+            core.sync_deferred_frames();
+            assert_eq!(serial(&tail) > before_detach, replay);
+            assert_eq!(frame(&tail), pose);
+            snapshot(&[(&tail, 0)], 0..16);
+
+            let detached_sync = serial(&tail);
+            let active = start(&mut player, &owner);
+            player.update(0.);
+            // Both retail Clumps wrote before this drain, with the old tail synced first.
+            external_write(&tail);
+            core.sync_deferred_frames();
+            assert_eq!(serial(&tail) > detached_sync, replay);
+            assert!(serial(&tail) < serial(&active));
+            snapshot(&[(&tail, 0), (&active, 16)], 0..32);
+
+            let (tail_sync, active_sync) = (serial(&tail), serial(&active));
+            rebind(&mut player.active[1], &same_pose, &active);
+            player.update(0.);
+            core.sync_deferred_frames();
+            assert_eq!(serial(&tail), tail_sync);
+            assert_eq!(serial(&active) > active_sync, replay);
+            assert_eq!(frame(&active), pose);
+            assert_eq!(frame(&tail), pose);
+            snapshot(&[(&tail, 0), (&active, 16)], 0..32);
+
+            player.update(EFT_OBJECT_FADE_DURATION);
+            player.update(0.);
+            assert_eq!(player.active.len(), 1);
+            assert!(!tail.visible());
+            assert_eq!(deferred_atomic_counts(&tail), (0, 0));
+            core.sync_deferred_frames();
+            snapshot(&[(&tail, 0), (&active, 16)], 16..32);
+        }
+    }
+
     fn deferred_atomic_counts(entity: &ComRc<IEntity>) -> (usize, usize) {
         let own_counts = entity
             .get_rendering_component()
