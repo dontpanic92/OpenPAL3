@@ -28,7 +28,11 @@ use crate::{
         },
         skiing::{SkiingCourse, SkiingPresentation},
         states::{global_state::GlobalState, persistent_state::PersistentState},
-        ui::{Pal3StatusRenderer, ghost_hunt_result::{self, ResultAction}, minimap::MinimapStyle},
+        ui::{
+            Pal3StatusRenderer,
+            ghost_hunt_result::{self, ResultAction},
+            minimap::MinimapStyle,
+        },
     },
     scripting::sce::{
         fade::FadeController,
@@ -106,7 +110,11 @@ fn pal3_keyboard_motion(
     pal3_arrow_motion(
         arrows,
         Vec3::new(camera_basis[0][0], camera_basis[1][0], camera_basis[2][0]),
-        Vec3::new(-camera_basis[0][2], -camera_basis[1][2], -camera_basis[2][2]),
+        Vec3::new(
+            -camera_basis[0][2],
+            -camera_basis[1][2],
+            -camera_basis[2][2],
+        ),
         was_running,
     )
 }
@@ -777,18 +785,37 @@ impl IDirectorImpl for AdventureDirector {
             props.sce_vm.state().render_loading(-1., effective_dt);
         }
         if props.sce_vm.state().smelting() {
-            let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
-            if let Some(proc) = props.sce_vm.state_mut().update_smelting_screen(effective_dt, escape) {
+            let escape = props
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed();
+            if let Some(proc) = props
+                .sce_vm
+                .state_mut()
+                .update_smelting_screen(effective_dt, escape)
+            {
                 props.sce_vm.call_proc(proc);
             }
         }
         if props.sce_vm.state().deal() {
-            let escape = props.input_engine.borrow().get_key_state(Key::Escape).pressed();
+            let escape = props
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed();
             props.sce_vm.state_mut().update_deal(escape);
         }
         let notice_handled = if props.sce_vm.state().hockshop() {
-            let enter = props.input_engine.borrow().get_key_state(Key::Enter).pressed();
-            props.sce_vm.state_mut().update_hockshop_notice(effective_dt, enter)
+            let enter = props
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Enter)
+                .pressed();
+            props
+                .sce_vm
+                .state_mut()
+                .update_hockshop_notice(effective_dt, enter)
         } else {
             false
         };
@@ -816,9 +843,19 @@ impl IDirectorImpl for AdventureDirector {
                 };
                 (pressed(Key::Escape), buy_keys, sale_keys)
             };
-            let child_handled = props.sce_vm.state_mut().update_hockshop_sale(escape, sale_keys)
-                || props.sce_vm.state_mut().update_hockshop_buy(effective_dt, escape, buy_keys);
-            let action = if escape || child_handled { -1 } else { props.sce_vm.state().render_hockshop() };
+            let child_handled = props
+                .sce_vm
+                .state_mut()
+                .update_hockshop_sale(escape, sale_keys)
+                || props
+                    .sce_vm
+                    .state_mut()
+                    .update_hockshop_buy(effective_dt, escape, buy_keys);
+            let action = if escape || child_handled {
+                -1
+            } else {
+                props.sce_vm.state().render_hockshop()
+            };
             match action {
                 0 => props.sce_vm.state_mut().enter_hockshop_sale(),
                 1 => props.sce_vm.state_mut().enter_hockshop_buy(),
@@ -829,12 +866,24 @@ impl IDirectorImpl for AdventureDirector {
                 6 => props.sce_vm.state_mut().enter_hockshop_exhibit(),
                 HOCKSHOP_CHAT => props.sce_vm.state_mut().finish_hockshop_chat(),
                 HOCKSHOP_EXIT => props.sce_vm.state_mut().finish_hockshop_exit(),
-                HOCKSHOP_SETTINGS_BLOCKED => props.sce_vm.state_mut().reject_hockshop_action_during_settings(),
+                HOCKSHOP_SETTINGS_BLOCKED => props
+                    .sce_vm
+                    .state_mut()
+                    .reject_hockshop_action_during_settings(),
                 AMOUNT_BASE..=AMOUNT_END | CONFIRM | CANCEL => {
-                    props.sce_vm.state_mut().handle_hockshop_investment_action(action);
+                    props
+                        .sce_vm
+                        .state_mut()
+                        .handle_hockshop_investment_action(action);
                 }
-                504..=507 => props.sce_vm.state_mut().toggle_hockshop_settings_group((action - 504) as usize),
-                508..=511 => props.sce_vm.state_mut().select_hockshop_setting((action - 508) as usize),
+                504..=507 => props
+                    .sce_vm
+                    .state_mut()
+                    .toggle_hockshop_settings_group((action - 504) as usize),
+                508..=511 => props
+                    .sce_vm
+                    .state_mut()
+                    .select_hockshop_setting((action - 508) as usize),
                 _ => {}
             }
             if escape && !child_handled {
@@ -845,7 +894,12 @@ impl IDirectorImpl for AdventureDirector {
             if props.sce_vm.state().render_kill_flyer(started) {
                 props.sce_vm.state_mut().start_kill_flyer();
             }
-            if props.input_engine.borrow().get_key_state(Key::Escape).pressed() {
+            if props
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed()
+            {
                 props.sce_vm.state_mut().settle_kill_flyer();
             }
         }
@@ -930,7 +984,9 @@ impl AdventureDirectorProps {
     }
 
     fn leave_row(&mut self) {
-        if let Some(arena) = self.row.take() { arena.leave(&self.scene_manager); }
+        if let Some(arena) = self.row.take() {
+            arena.leave(&self.scene_manager);
+        }
         self.sce_vm.state_mut().set_row_active(false, 0);
     }
 
@@ -947,15 +1003,33 @@ impl AdventureDirectorProps {
             self.leave_row();
             return false;
         }
-        if self.input_engine.borrow().get_key_state(Key::Escape).pressed() {
+        if self
+            .input_engine
+            .borrow()
+            .get_key_state(Key::Escape)
+            .pressed()
+        {
             let proc = self.sce_vm.state().row_proc().unwrap_or(0);
             self.leave_row();
-            if proc > 0 { self.sce_vm.call_proc(proc as u32); }
+            if proc > 0 {
+                self.sce_vm.call_proc(proc as u32);
+            }
             return true;
         }
-        if arena.hp() == 0 && self.input_engine.borrow().get_key_state(Key::Enter).pressed() {
+        if arena.hp() == 0
+            && self
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Enter)
+                .pressed()
+        {
             let assets = self.sce_vm.state().asset_mgr().clone();
-            if let Err(error) = self.row.as_mut().unwrap().retry(&assets, &self.scene_manager) {
+            if let Err(error) = self
+                .row
+                .as_mut()
+                .unwrap()
+                .retry(&assets, &self.scene_manager)
+            {
                 log::warn!("PAL3 Row retry failed: {error:#}");
             }
             return true;
@@ -965,29 +1039,49 @@ impl AdventureDirectorProps {
         let right = input.get_key_state(Key::Right).is_down();
         drop(input);
         let assets = self.sce_vm.state().asset_mgr().clone();
-        match self.row.as_mut().unwrap().update(&assets, &self.scene_manager, dt, left, right) {
+        match self
+            .row
+            .as_mut()
+            .unwrap()
+            .update(&assets, &self.scene_manager, dt, left, right)
+        {
             Ok(false) => {}
             Ok(true) => {
                 let proc = self.sce_vm.state().row_proc().unwrap_or(0);
                 self.leave_row();
-                if proc > 0 { self.sce_vm.call_proc(proc as u32); }
+                if proc > 0 {
+                    self.sce_vm.call_proc(proc as u32);
+                }
             }
             Err(error) => log::warn!("PAL3 Row stage update failed: {error:#}"),
         }
-        if self.row.is_none() { return true; }
+        if self.row.is_none() {
+            return true;
+        }
         if let Some((count, palette, owner)) = self.row.as_mut().unwrap().poll_encounter() {
-            match self.sce_vm.global_state_mut().request_ordinary_encounter(count, palette, crate::openpal3::combat::encounters::EncounterApproach::Normal, owner) {
-                Ok(_) => { self.update_combat_trial(0.); }
+            match self.sce_vm.global_state_mut().request_ordinary_encounter(
+                count,
+                palette,
+                crate::openpal3::combat::encounters::EncounterApproach::Normal,
+                owner,
+            ) {
+                Ok(_) => {
+                    self.update_combat_trial(0.);
+                }
                 Err(error) => log::warn!("PAL3 Row encounter failed: {error:?}"),
             }
         }
-        self.sce_vm.state().render_row_hp(self.row.as_ref().unwrap().hp());
+        self.sce_vm
+            .state()
+            .render_row_hp(self.row.as_ref().unwrap().hp());
         true
     }
 
     fn update_encampment(&mut self, dt: f32) -> bool {
         use crate::openpal3::encampment::{IntroPhase, ResultInput};
-        let Some(arena) = &self.encampment else { return false };
+        let Some(arena) = &self.encampment else {
+            return false;
+        };
         if !arena.owns_current_scene(&self.scene_manager) {
             self.leave_encampment();
             return false;
@@ -1002,18 +1096,28 @@ impl AdventureDirectorProps {
             return false;
         }
         let reset = !result && input.get_key_state(Key::R).pressed();
-        let intro_key = escape || enter || input.get_key_state(Key::Space).pressed()
+        let intro_key = escape
+            || enter
+            || input.get_key_state(Key::Space).pressed()
             || input.get_key_state(Key::Tab).pressed();
         drop(input);
         let assets = self.sce_vm.state().asset_mgr().clone();
         let ui = self.ui.ui();
-        let click = ui.is_mouse_clicked(imgui::MouseButton::Left).then_some(ui.io().mouse_pos);
+        let click = ui
+            .is_mouse_clicked(imgui::MouseButton::Left)
+            .then_some(ui.io().mouse_pos);
         let arena = self.encampment.as_mut().unwrap();
-        if reset { arena.reset(); }
+        if reset {
+            arena.reset();
+        }
         arena.update_prompt(dt);
         if let Some(uploader) = &self.minigame_uploader {
             let status = self.sce_vm.state().status_renderer();
-            arena.load_ui(&assets, uploader, Some(status.inner::<Pal3StatusRenderer>().atlas()));
+            arena.load_ui(
+                &assets,
+                uploader,
+                Some(status.inner::<Pal3StatusRenderer>().atlas()),
+            );
         }
         if let Some(textures) = self.ui.texture_resolver() {
             if let Err(error) = arena.draw(ui, &mut *textures.borrow_mut()) {
@@ -1024,10 +1128,15 @@ impl AdventureDirectorProps {
             let input = ResultInput {
                 enter,
                 press: click,
-                release: ui.is_mouse_released(imgui::MouseButton::Left).then_some(ui.io().mouse_pos),
+                release: ui
+                    .is_mouse_released(imgui::MouseButton::Left)
+                    .then_some(ui.io().mouse_pos),
             };
             let exit = arena.update_result(
-                dt, input, &self.sce_vm.global_state().persistent_state(), &assets.stats_data(),
+                dt,
+                input,
+                &self.sce_vm.global_state().persistent_state(),
+                &assets.stats_data(),
             );
             if exit {
                 self.leave_encampment();
@@ -1037,14 +1146,18 @@ impl AdventureDirectorProps {
         }
         // The native table handles its click after the pointer child advances.
         arena.wheel().update(dt);
-        if intro_key || click.is_some_and(|pos| arena.phase() != IntroPhase::Remark || arena.remark_hit(pos)) {
+        if intro_key
+            || click.is_some_and(|pos| arena.phase() != IntroPhase::Remark || arena.remark_hit(pos))
+        {
             arena.click_wheel();
         }
         if arena.wheel().awaiting_settlement() {
             use rand::Rng;
             let mut random = rand::thread_rng();
             let mut state = self.sce_vm.global_state_mut().persistent_state_mut();
-            arena.settle(&mut state, &assets.stats_data(), &mut || random.gen_range(0..5));
+            arena.settle(&mut state, &assets.stats_data(), &mut || {
+                random.gen_range(0..5)
+            });
         }
         true
     }
@@ -1059,12 +1172,17 @@ impl AdventureDirectorProps {
         scene.set_active(advance && !arena.shop_open);
         let counters = arena.round_counters();
         let ui = self.ui.ui();
-        let escape = self.input_engine.borrow().get_key_state(Key::Escape).pressed();
+        let escape = self
+            .input_engine
+            .borrow()
+            .get_key_state(Key::Escape)
+            .pressed();
         if let Some(result) = arena.result() {
             let banner = if arena.win_page() == Some(GhostHuntWinPage::Victory) {
                 let status = self.sce_vm.state().status_renderer();
                 let atlas = status.inner::<Pal3StatusRenderer>().atlas();
-                self.ui.with_ui_host(|host| ghost_hunt_result::draw_victory_banner(host, atlas))
+                self.ui
+                    .with_ui_host(|host| ghost_hunt_result::draw_victory_banner(host, atlas))
                     .unwrap_or(false)
             } else {
                 false
@@ -1100,22 +1218,32 @@ impl AdventureDirectorProps {
             let stats = assets.stats_data();
             let mut buy = None;
             let mut quantity = arena.shop_quantity;
-            let close = ui.window("捉鬼道具商店").always_auto_resize(true).build(|| {
-                ui.text(format!("金钱 {money}"));
-                ui.input_int("数量", &mut quantity).build();
-                quantity = quantity.clamp(1, 99);
-                for (id, count) in held {
-                    if let Some(item) = stats.item(id) {
-                        let label = format!("购买{}（{}，持有 {}）", item.name, item.price, count);
-                        ui.disabled(count + quantity > 99 || money < item.price.saturating_mul(quantity), || {
-                            if ui.button(label) {
-                                buy = Some(id);
-                            }
-                        });
+            let close = ui
+                .window("捉鬼道具商店")
+                .always_auto_resize(true)
+                .build(|| {
+                    ui.text(format!("金钱 {money}"));
+                    ui.input_int("数量", &mut quantity).build();
+                    quantity = quantity.clamp(1, 99);
+                    for (id, count) in held {
+                        if let Some(item) = stats.item(id) {
+                            let label =
+                                format!("购买{}（{}，持有 {}）", item.name, item.price, count);
+                            ui.disabled(
+                                count + quantity > 99
+                                    || money < item.price.saturating_mul(quantity),
+                                || {
+                                    if ui.button(label) {
+                                        buy = Some(id);
+                                    }
+                                },
+                            );
+                        }
                     }
-                }
-                ui.button("返回捉鬼")
-            }).unwrap_or(false) || escape;
+                    ui.button("返回捉鬼")
+                })
+                .unwrap_or(false)
+                || escape;
             if advance {
                 arena.shop_quantity = quantity;
                 if close {
@@ -1146,8 +1274,13 @@ impl AdventureDirectorProps {
                         if let Some(trap) = arena.traps().get(selected_trap) {
                             if let Some(_combo) = ui.begin_combo("机关", &trap.name) {
                                 for (index, trap) in arena.traps().iter().enumerate() {
-                                    if ui.selectable_config(format!("{}（{}）", trap.name, trap.price))
-                                        .selected(index == selected_trap).build()
+                                    if ui
+                                        .selectable_config(format!(
+                                            "{}（{}）",
+                                            trap.name, trap.price
+                                        ))
+                                        .selected(index == selected_trap)
+                                        .build()
                                     {
                                         selected_trap = index;
                                     }
@@ -1155,7 +1288,10 @@ impl AdventureDirectorProps {
                             }
                             ui.text_wrapped(&trap.description);
                             if trap.trigger == 1
-                                && ui.button(format!("旋转方向（{}）", ["东", "南", "西", "北"][facing]))
+                                && ui.button(format!(
+                                    "旋转方向（{}）",
+                                    ["东", "南", "西", "北"][facing]
+                                ))
                             {
                                 facing = (facing + 1) % 4;
                             }
@@ -1173,22 +1309,29 @@ impl AdventureDirectorProps {
                         ui.text(format!("鬼王体力 {}", arena.boss_health().unwrap()));
                         let stats = self.sce_vm.state().asset_mgr().stats_data();
                         for (item, count) in held {
-                            let held = if item == CURSE_TOOL { health - 1 } else { count };
+                            let held = if item == CURSE_TOOL {
+                                health - 1
+                            } else {
+                                count
+                            };
                             let Some(definition) = stats.item(item) else {
                                 continue;
                             };
-                            ui.disabled(held == 0 || (item == SHADOW_TOOL && !cfg!(vulkan)), || {
-                                let label = if item == CURSE_TOOL {
-                                    format!("使用{}（1 体力）", definition.name)
-                                } else if arena.aiming_tool() == Some(item) {
-                                    format!("取消投掷{}", definition.name)
-                                } else {
-                                    format!("使用{}（{held}）", definition.name)
-                                };
-                                if ui.button(label) {
-                                    use_tool = Some(item);
-                                }
-                            });
+                            ui.disabled(
+                                held == 0 || (item == SHADOW_TOOL && !cfg!(vulkan)),
+                                || {
+                                    let label = if item == CURSE_TOOL {
+                                        format!("使用{}（1 体力）", definition.name)
+                                    } else if arena.aiming_tool() == Some(item) {
+                                        format!("取消投掷{}", definition.name)
+                                    } else {
+                                        format!("使用{}（{held}）", definition.name)
+                                    };
+                                    if ui.button(label) {
+                                        use_tool = Some(item);
+                                    }
+                                },
+                            );
                         }
                         if arena.aiming_tool().is_some() {
                             ui.text("左键选择投掷方向");
@@ -1222,7 +1365,8 @@ impl AdventureDirectorProps {
         self.sce_vm.global_state_mut().update(delta_sec);
         #[cfg(not(vita))]
         if let Some(scene) = self.scene_manager.scn_scene() {
-            scene.inner::<super::super::scene::ScnScene>()
+            scene
+                .inner::<super::super::scene::ScnScene>()
                 .update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
         }
         if exit {
@@ -1269,7 +1413,11 @@ impl AdventureDirectorProps {
             if ended {
                 arena.save_campaign_progress();
                 let _ = state.play_sound_with_count(
-                    if arena.result() == Some(GhostHuntResult::Won) { "wa036" } else { "wa037" },
+                    if arena.result() == Some(GhostHuntResult::Won) {
+                        "wa036"
+                    } else {
+                        "wa037"
+                    },
                     1,
                 );
                 return;
@@ -1294,9 +1442,14 @@ impl AdventureDirectorProps {
                             arena.toggle_throw_aim(item);
                             None
                         }
-                        Some(SHADOW_TOOL) => arena.use_shadow_tool(persistent.inventory_mut()).then_some("wd048"),
-                        _ if scene_click && arena.aiming_tool().is_some() => arena.nav_cell_at_screen(size, mouse)
-                            .filter(|&cell| arena.throw_tool(&assets, persistent.inventory_mut(), cell))
+                        Some(SHADOW_TOOL) => arena
+                            .use_shadow_tool(persistent.inventory_mut())
+                            .then_some("wd048"),
+                        _ if scene_click && arena.aiming_tool().is_some() => arena
+                            .nav_cell_at_screen(size, mouse)
+                            .filter(|&cell| {
+                                arena.throw_tool(&assets, persistent.inventory_mut(), cell)
+                            })
                             .map(|_| "wd049"),
                         _ => None,
                     }
@@ -1605,17 +1758,19 @@ impl AdventureDirectorProps {
                         let sel = session.selected_exhibit();
                         let (name, g_desc, _) = session.antique_info(sel);
                         #[cfg(vulkan)]
-                        let has_model = self.sce_vm.global_state().rendering_engine().is_some_and(
-                            |renderer| {
-                                self.appraisal_preview.draw_study(
-                                    ui,
-                                    self.sce_vm.state().asset_mgr(),
-                                    &mut *renderer.borrow_mut(),
-                                    sel,
-                                    layout,
-                                )
-                            },
-                        );
+                        let has_model =
+                            self.sce_vm
+                                .global_state()
+                                .rendering_engine()
+                                .is_some_and(|renderer| {
+                                    self.appraisal_preview.draw_study(
+                                        ui,
+                                        self.sce_vm.state().asset_mgr(),
+                                        &mut *renderer.borrow_mut(),
+                                        sel,
+                                        layout,
+                                    )
+                                });
                         #[cfg(not(vulkan))]
                         let has_model = false;
                         let note = session.exhibit_note(sel);
@@ -1637,7 +1792,8 @@ impl AdventureDirectorProps {
                             session.start_doing();
                         } else {
                             #[cfg(vulkan)]
-                            if let Some(slot) = self.appraisal_preview.study_pointer_input(ui, layout)
+                            if let Some(slot) =
+                                self.appraisal_preview.study_pointer_input(ui, layout)
                             {
                                 session.select_exhibit(slot);
                             }
@@ -1645,27 +1801,32 @@ impl AdventureDirectorProps {
                     }
                     AppraisalPhase::Doing | AppraisalPhase::Verdict { .. } => {
                         #[cfg(vulkan)]
-                        let mut draw_exhibits = |ui: &imgui::Ui, ids: &[u32; 2], zoom, targeting| {
-                            let Some(renderer) = self.sce_vm.global_state().rendering_engine()
-                            else {
-                                return (false, None);
+                        let mut draw_exhibits =
+                            |ui: &imgui::Ui, ids: &[u32; 2], zoom, targeting| {
+                                let Some(renderer) = self.sce_vm.global_state().rendering_engine()
+                                else {
+                                    return (false, None);
+                                };
+                                let drawn = self.appraisal_preview.draw(
+                                    ui,
+                                    self.sce_vm.state().asset_mgr(),
+                                    &mut *renderer.borrow_mut(),
+                                    ids,
+                                    layout,
+                                    zoom,
+                                );
+                                let target = self.appraisal_preview.comparison_target_click(
+                                    ui,
+                                    layout,
+                                    targeting && drawn,
+                                );
+                                (drawn, target)
                             };
-                            let drawn = self.appraisal_preview.draw(
-                                ui,
-                                self.sce_vm.state().asset_mgr(),
-                                &mut *renderer.borrow_mut(),
-                                ids,
-                                layout,
-                                zoom,
-                            );
-                            let target = self
-                                .appraisal_preview
-                                .comparison_target_click(ui, layout, targeting && drawn);
-                            (drawn, target)
-                        };
                         #[cfg(not(vulkan))]
                         let draw_exhibits =
-                            |_: &imgui::Ui, _: &[u32; 2], _: Option<(bool, u32)>, _: bool| (false, None);
+                            |_: &imgui::Ui, _: &[u32; 2], _: Option<(bool, u32)>, _: bool| {
+                                (false, None)
+                            };
                         let armed = session.armed_magnifier();
                         let modal_open = verdict_open || session.magnified_side().is_some();
                         let queue_locked = modal_open || armed.is_some();
@@ -1940,7 +2101,11 @@ impl AdventureDirectorProps {
         self.sce_vm.state_mut().set_skiing_active(true);
         self.skiing_return_to_cover = false;
         let session = SkiingSession::new(is_cover, after_proc_id, names, owned);
-        let course = match SkiingCourse::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager, &session) {
+        let course = match SkiingCourse::enter(
+            self.sce_vm.state().asset_mgr(),
+            &self.scene_manager,
+            &session,
+        ) {
             Ok(mut course) => {
                 if let Some(uploader) = &self.minigame_uploader {
                     course.install_hud(self.sce_vm.state().asset_mgr(), uploader);
@@ -1965,7 +2130,10 @@ impl AdventureDirectorProps {
         let Some((mut session, mut course, mut presentation)) = self.skiing.take() else {
             return false;
         };
-        if course.as_ref().is_some_and(|course| !course.owns_current_scene(&self.scene_manager)) {
+        if course
+            .as_ref()
+            .is_some_and(|course| !course.owns_current_scene(&self.scene_manager))
+        {
             self.sce_vm.state_mut().set_skiing_active(false);
             return false;
         }
@@ -1993,6 +2161,9 @@ impl AdventureDirectorProps {
             });
             let accel = (if input.get_key_state(Key::W).is_down()
                 || input.get_key_state(Key::Up).is_down()
+                || input
+                    .get_mouse_button_state(radiance::input::MouseButton::Right)
+                    .is_down()
             {
                 1.0
             } else {
@@ -2004,7 +2175,10 @@ impl AdventureDirectorProps {
             } else {
                 0.0
             });
-            let jump = input.get_key_state(Key::Space).pressed();
+            let jump = input.get_key_state(Key::Space).pressed()
+                || input
+                    .get_mouse_button_state(radiance::input::MouseButton::Left)
+                    .pressed();
             let controls = SkiingInput { steer, accel, jump };
             if let Some(course) = &course {
                 course.tick(&mut session, delta_sec, controls);
@@ -2063,9 +2237,15 @@ impl AdventureDirectorProps {
         let (position, size) = if show_course {
             // Leave the native top-center pickup notices clear of the host controls.
             let controls_h = if has_hud { 88. } else { 112. };
-            ([12., (disp_h - controls_h - 12.).max(0.)], [win_w, controls_h])
+            (
+                [12., (disp_h - controls_h - 12.).max(0.)],
+                [win_w, controls_h],
+            )
         } else {
-            ([(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5], [win_w, win_h])
+            (
+                [(disp_w - win_w) * 0.5, (disp_h - win_h) * 0.5],
+                [win_w, win_h],
+            )
         };
         if running {
             ui.window("冰风谷滑雪")
@@ -2076,10 +2256,14 @@ impl AdventureDirectorProps {
                 .build(|| {
                     if show_course {
                         if !has_hud {
-                            ui.text(format!("剩余时间: {:02} 秒 | 宝物: {}/{}",
-                                session.remaining_whole_sec(), session.collected_count(), session.treasures().len()));
+                            ui.text(format!(
+                                "剩余时间: {:02} 秒 | 宝物: {}/{}",
+                                session.remaining_whole_sec(),
+                                session.collected_count(),
+                                session.treasures().len()
+                            ));
                         }
-                        ui.text("A/D 转向 · W/S 加速减速 · Space 跳跃");
+                        ui.text("左键/Space 跳跃 · 半程后右键/W 加速");
                         close_now = ui.button("放弃滑行");
                         return;
                     }
@@ -2403,7 +2587,9 @@ impl AdventureDirectorProps {
         let state = self.sce_vm.global_state_mut();
         if state.asset_mgr().game() == crate::GameType::PAL3A {
             let data = state.asset_mgr().stats_data();
-            state.persistent_state_mut().record_npc_interaction_title(&data);
+            state
+                .persistent_state_mut()
+                .record_npc_interaction_title(&data);
         }
     }
 
@@ -2482,7 +2668,9 @@ impl AdventureDirectorProps {
     }
 
     fn do_update(&mut self, delta_sec: f32) -> Option<ComRc<IDirector>> {
-        if self.row.is_some() && self.update_combat_trial(delta_sec) { return None; }
+        if self.row.is_some() && self.update_combat_trial(delta_sec) {
+            return None;
+        }
         if self.update_row(delta_sec) {
             self.sce_vm.update(delta_sec);
             return None;
@@ -2505,7 +2693,11 @@ impl AdventureDirectorProps {
         self.sce_vm.update(delta_sec);
         self.check_npc_interaction_owner();
         if let Some((id, proc)) = self.sce_vm.state_mut().take_row() {
-            match crate::openpal3::row::RowArena::enter(self.sce_vm.state().asset_mgr(), &self.scene_manager, id) {
+            match crate::openpal3::row::RowArena::enter(
+                self.sce_vm.state().asset_mgr(),
+                &self.scene_manager,
+                id,
+            ) {
                 Ok(arena) => {
                     self.row = Some(arena);
                     self.sce_vm.state_mut().set_row_active(true, proc);
@@ -2515,7 +2707,9 @@ impl AdventureDirectorProps {
         }
         if let Some(operand) = self.sce_vm.state_mut().take_encampment() {
             match crate::openpal3::encampment::Encampment::enter(
-                self.sce_vm.state().asset_mgr(), &self.scene_manager, operand,
+                self.sce_vm.state().asset_mgr(),
+                &self.scene_manager,
+                operand,
             ) {
                 Ok(arena) => {
                     self.encampment = Some(arena);
@@ -2626,7 +2820,8 @@ impl AdventureDirectorProps {
             };
             scene.update_treasure_mouse(delta_sec);
             let game = self.sce_vm.state().asset_mgr().game();
-            let hazard = game.is_pal3_family()
+            let hazard = game
+                .is_pal3_family()
                 .then(|| scene.update_hazard_damage(delta_sec, &mut self.hazard_cooldown))
                 .flatten();
             let rewards = scene.take_pickup_rewards();
@@ -2644,7 +2839,7 @@ impl AdventureDirectorProps {
                 || hazard.is_some()
                 || poisoned
                 || (game == crate::GameType::PAL3A && !chest_rewards.is_empty()))
-                .then(|| self.sce_vm.state().asset_mgr().stats_data());
+            .then(|| self.sce_vm.state().asset_mgr().stats_data());
             let mut damage_delta = 0;
             let mut field_damage = None;
             {
@@ -2674,7 +2869,8 @@ impl AdventureDirectorProps {
                 for reward in chest_rewards {
                     if let Some(percent) = reward.pal3a_exp_percent {
                         let data = stats_data.as_ref().unwrap();
-                        let experience = persistent.apply_pal3a_chest_experience(reward.role, percent, data);
+                        let experience =
+                            persistent.apply_pal3a_chest_experience(reward.role, percent, data);
                         if experience > 0 {
                             reward_notices.push(format!("经验增加{experience}"));
                         }
@@ -2736,7 +2932,9 @@ impl AdventureDirectorProps {
                 let input = self.input_engine.borrow();
                 if adventure_jump_input(
                     ui.is_mouse_clicked(imgui::MouseButton::Right),
-                    input.get_mouse_button_state(radiance::input::MouseButton::Right).pressed(),
+                    input
+                        .get_mouse_button_state(radiance::input::MouseButton::Right)
+                        .pressed(),
                     ui.io().want_capture_mouse,
                 ) {
                     scene.begin_mouse_jump(entity.clone(), ui.io().display_size, ui.io().mouse_pos);
@@ -2787,7 +2985,9 @@ impl AdventureDirectorProps {
         );
         if self.sce_vm.state().asset_mgr().game().is_pal3_family()
             && let Some(scene) = self.scene_manager.scn_scene()
-            && let Some(entity) = self.scene_manager.get_resolved_role(self.sce_vm.state(), -1)
+            && let Some(entity) = self
+                .scene_manager
+                .get_resolved_role(self.sce_vm.state(), -1)
         {
             self.sample_field_poison(scene.inner::<crate::openpal3::scene::ScnScene>(), &entity);
         }

@@ -330,7 +330,9 @@ struct AppraisalResultLabels([String; 6]);
 
 impl AppraisalResultLabels {
     // The four summary rows, then the story-only reward heading and empty value.
-    const KEYS: [&str; 6] = ["Lang082", "Lang083", "Lang084", "Lang085", "Lang086", "Lang074"];
+    const KEYS: [&str; 6] = [
+        "Lang082", "Lang083", "Lang084", "Lang085", "Lang086", "Lang074",
+    ];
 
     fn parse(language: &str) -> anyhow::Result<Self> {
         let mut labels = Self::default();
@@ -345,7 +347,17 @@ impl AppraisalResultLabels {
 
 impl Default for AppraisalResultLabels {
     fn default() -> Self {
-        Self(["剩余时间", "剩余放大镜", "鉴定成功", "总分数", "获得物品", "无"].map(str::to_owned))
+        Self(
+            [
+                "剩余时间",
+                "剩余放大镜",
+                "鉴定成功",
+                "总分数",
+                "获得物品",
+                "无",
+            ]
+            .map(str::to_owned),
+        )
     }
 }
 
@@ -618,11 +630,15 @@ impl AppraisalSession {
     /// Retail arms the interval on an eligible update and decrements once after
     /// more than 1,000 ms, discarding overshoot (`0x5267ad`–`0x526851`).
     pub fn tick(&mut self, delta_sec: f32) -> bool {
-        if !matches!(self.phase, AppraisalPhase::Doing | AppraisalPhase::Verdict { .. }) {
+        if !matches!(
+            self.phase,
+            AppraisalPhase::Doing | AppraisalPhase::Verdict { .. }
+        ) {
             return false;
         }
         if let Some(elapsed) = &mut self.clock_elapsed
-            && delta_sec.is_finite() && delta_sec > 0.
+            && delta_sec.is_finite()
+            && delta_sec > 0.
         {
             *elapsed += f64::from(delta_sec);
         }
@@ -854,6 +870,7 @@ pub struct SkiingObstacle {
     pub hit: bool,
 }
 
+#[allow(dead_code)]
 pub(super) enum SkiingContact {
     Obstacle(usize),
     Treasure(usize),
@@ -871,8 +888,8 @@ pub struct SkiingTreasure {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SkiingInput {
-    pub steer: f32,   // -1.0 (left) .. +1.0 (right)
-    pub accel: f32,   // -1.0 (brake) .. +1.0 (accelerate)
+    pub steer: f32, // -1.0 (left) .. +1.0 (right)
+    pub accel: f32, // -1.0 (brake) .. +1.0 (accelerate)
     pub jump: bool,
 }
 
@@ -902,6 +919,18 @@ pub struct SkiingSession {
     snowball_launch: SkiingSnowballLaunch,
     obstacles: Vec<SkiingObstacle>,
     treasures: Vec<SkiingTreasure>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct NativeCourseStep {
+    pub(super) route_distance: f32,
+    pub(super) track_length: f32,
+    pub(super) speed: f32,
+    pub(super) jump_height: f32,
+    pub(super) stumbling: bool,
+    pub(super) collected_treasure: Option<usize>,
+    pub(super) reached_finish: bool,
+    pub(super) caught_by_snowball: bool,
 }
 
 impl SkiingSession {
@@ -1010,11 +1039,15 @@ impl SkiingSession {
 
     pub(super) fn snowball_pose(&self) -> Option<SkiingSnowballPose> {
         match self.snowball_launch {
-            SkiingSnowballLaunch::Launched { pose, visible: true } => Some(pose),
+            SkiingSnowballLaunch::Launched {
+                pose,
+                visible: true,
+            } => Some(pose),
             _ => None,
         }
     }
 
+    #[cfg(test)]
     pub(super) fn update_snowball(
         &mut self,
         now: Instant,
@@ -1022,7 +1055,10 @@ impl SkiingSession {
         advance: impl FnOnce(SkiingSnowballPose) -> Option<SkiingSnowballPose>,
     ) {
         let pose = match &mut self.snowball_launch {
-            SkiingSnowballLaunch::Launched { pose, visible: true } => *pose,
+            SkiingSnowballLaunch::Launched {
+                pose,
+                visible: true,
+            } => *pose,
             _ if self.phase != SkiingPhase::Running => return,
             SkiingSnowballLaunch::BeforeHalfway
                 if self.player_distance >= SKIING_COURSE_LENGTH * 0.5 =>
@@ -1048,6 +1084,109 @@ impl SkiingSession {
             pose: advanced.unwrap_or(pose),
             visible: advanced.is_some(),
         };
+    }
+
+    pub(super) fn hide_snowball(&mut self) {
+        if let SkiingSnowballLaunch::Launched { visible, .. } = &mut self.snowball_launch {
+            *visible = false;
+        }
+    }
+
+    pub(super) fn update_snowball_native(
+        &mut self,
+        now: Instant,
+        halfway_reached: bool,
+        halfway_crossing: f32,
+        seed: impl FnOnce(f32) -> SkiingSnowballPose,
+        advance: impl FnOnce(SkiingSnowballPose) -> Option<SkiingSnowballPose>,
+    ) {
+        let pose = match &mut self.snowball_launch {
+            SkiingSnowballLaunch::Launched {
+                pose,
+                visible: true,
+            } => *pose,
+            _ if self.phase != SkiingPhase::Running => return,
+            SkiingSnowballLaunch::BeforeHalfway if halfway_reached => {
+                self.snowball_launch = SkiingSnowballLaunch::Pending {
+                    crossing: halfway_crossing,
+                    armed_at: None,
+                };
+                return;
+            }
+            SkiingSnowballLaunch::Pending { crossing, armed_at } => {
+                // Crossing and arming are separate rider updates in retail (`0x531b47`..`0x531c74`).
+                let start = *armed_at.get_or_insert(now);
+                if now.duration_since(start).as_millis() <= 300 {
+                    return;
+                }
+                seed(*crossing)
+            }
+            _ => return,
+        };
+        let advanced = advance(pose);
+        self.snowball_launch = SkiingSnowballLaunch::Launched {
+            pose: advanced.unwrap_or(pose),
+            visible: advanced.is_some(),
+        };
+    }
+
+    pub(super) fn advance_countdown(&mut self, delta_sec: f32) -> bool {
+        if self.phase != SkiingPhase::Running {
+            return false;
+        }
+        let dt = delta_sec.max(0.0).min(0.25);
+        self.remaining_sec = (self.remaining_sec - dt).max(0.0);
+        if self.remaining_sec <= 0.0 {
+            self.phase = SkiingPhase::Finished {
+                won: false,
+                score: 0,
+            };
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn apply_native_step(&mut self, step: NativeCourseStep) -> SkiingPhase {
+        let progress = if step.track_length > 0.0 {
+            (step.route_distance / step.track_length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.player_distance = progress * SKIING_COURSE_LENGTH;
+        self.player_lane = 0.0;
+        self.player_speed = step.speed;
+        self.jump_height = step.jump_height.max(0.0);
+        self.jump_velocity = 0.0;
+        self.stumble_sec = if step.stumbling { 1.0 } else { 0.0 };
+
+        if let Some(index) = step.collected_treasure {
+            if let Some(treasure) = self.treasures.get_mut(index) {
+                if !treasure.already_owned && !treasure.collected {
+                    treasure.collected = true;
+                }
+            }
+        }
+
+        if self.phase == SkiingPhase::Running {
+            if step.caught_by_snowball {
+                self.phase = SkiingPhase::Finished {
+                    won: false,
+                    score: 0,
+                };
+            } else if step.reached_finish {
+                let won = self.remaining_whole_sec() > 0;
+                let score = if won {
+                    let collected = self.collected_count();
+                    let time_left = self.remaining_whole_sec();
+                    Self::compute_win_score(collected, time_left)
+                } else {
+                    0
+                };
+                self.phase = SkiingPhase::Finished { won, score };
+            }
+        }
+
+        self.phase
     }
 
     pub fn obstacles(&self) -> &[SkiingObstacle] {
@@ -1110,7 +1249,8 @@ impl SkiingSession {
         }
 
         // Lateral steering.
-        self.player_lane = (self.player_lane + input.steer.clamp(-1.0, 1.0) * 1.65 * dt).clamp(-1.0, 1.0);
+        self.player_lane =
+            (self.player_lane + input.steer.clamp(-1.0, 1.0) * 1.65 * dt).clamp(-1.0, 1.0);
 
         // Jump physics.
         if input.jump && self.jump_height <= 0.001 && self.stumble_sec <= 0.0 {
@@ -1165,9 +1305,11 @@ impl SkiingSession {
             // Retail reuses the pre-hit rider box and stops at the first contact,
             // even if ownership prevents that prize from being collected.
             if can_pick_up
-                && let Some((_, treasure)) = self.treasures.iter_mut().enumerate().find(|(i, _)| {
-                    intersects(SkiingContact::Treasure(*i), rider)
-                })
+                && let Some((_, treasure)) = self
+                    .treasures
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(i, _)| intersects(SkiingContact::Treasure(*i), rider))
                 && !treasure.already_owned
                 && !treasure.collected
             {
@@ -1234,7 +1376,10 @@ mod tests {
                 .as_nanos()
         ));
         let path = dir.join("minigames.json");
-        assert_eq!(MinigameUnlocks::load(&path).unwrap(), MinigameUnlocks::default());
+        assert_eq!(
+            MinigameUnlocks::load(&path).unwrap(),
+            MinigameUnlocks::default()
+        );
 
         MinigameUnlocks::record(&path, MinigameKind::Mountain).unwrap();
         MinigameUnlocks::record(&path, MinigameKind::Skiing).unwrap();
@@ -1294,7 +1439,10 @@ Lang258 $outside&\n";
             cover.step(
                 1.0,
                 Some(Vec3::new(0.0, 0.0, 0.0)),
-                &[(1, Vec3::new(30.0, 0.0, 0.0)), (2, Vec3::new(23.9, 0.0, 0.0))]
+                &[
+                    (1, Vec3::new(30.0, 0.0, 0.0)),
+                    (2, Vec3::new(23.9, 0.0, 0.0))
+                ]
             ),
             Some(HideAndSeekOutcome::Caught(2))
         );
@@ -1329,9 +1477,8 @@ Lang258 $outside&\n";
 
     #[test]
     fn persistent_state_round_trips_minigame_unlocks_and_hide_and_seek_wins() {
-        let mut state = crate::openpal3::states::persistent_state::PersistentState::new(
-            "OpenPAL3".to_string(),
-        );
+        let mut state =
+            crate::openpal3::states::persistent_state::PersistentState::new("OpenPAL3".to_string());
         assert_eq!(state.minigame_unlocks(), [false, false, false]);
         assert_eq!(state.hide_and_seek_wins(), 0);
 
@@ -1361,7 +1508,10 @@ Lang258 $outside&\n";
             .expect("AssisLang.lang");
         let desc = minigame_descriptions(&text);
         for (idx, d) in desc.iter().enumerate() {
-            assert!(!d.is_empty(), "minigame {idx} description should not be empty");
+            assert!(
+                !d.is_empty(),
+                "minigame {idx} description should not be empty"
+            );
         }
         let init_sce = crate::openpal3::loaders::sce_loader::sce_load_from_file(
             &vfs,
@@ -1445,9 +1595,14 @@ Lang258 $outside&\n";
         }
         match story.phase() {
             SkiingPhase::Finished { won: true, score } => {
-                assert!(score >= 100, "winning run with treasure should score >= 100");
                 assert!(
-                    story.earned_story_reward_items().contains(&SKIING_TREASURE_IDS[0]),
+                    score >= 100,
+                    "winning run with treasure should score >= 100"
+                );
+                assert!(
+                    story
+                        .earned_story_reward_items()
+                        .contains(&SKIING_TREASURE_IDS[0]),
                     "story win should award collected Skiing treasure"
                 );
             }
@@ -1469,7 +1624,10 @@ Lang258 $outside&\n";
                 },
             );
         }
-        assert!(matches!(cover.phase(), SkiingPhase::Finished { won: true, .. }));
+        assert!(matches!(
+            cover.phase(),
+            SkiingPhase::Finished { won: true, .. }
+        ));
         assert!(cover.earned_story_reward_items().is_empty());
 
         // Timeout or snowball catch fails with score 0 and no rewards.
@@ -1575,12 +1733,14 @@ Lang258 $outside&\n";
         session.update_snowball(
             Instant::now(),
             |_| unreachable!(),
-            |pose| Some(SkiingSnowballPose { distance: 550.375, ..pose }),
+            |pose| {
+                Some(SkiingSnowballPose {
+                    distance: 550.375,
+                    ..pose
+                })
+            },
         );
-        assert_eq!(
-            session.tick_with_contacts(0., brake, None, contact),
-            failed
-        );
+        assert_eq!(session.tick_with_contacts(0., brake, None, contact), failed);
     }
 
     #[test]
@@ -1903,8 +2063,7 @@ Lang258 $outside&\n";
              Lang085 $Score&\nLang086 $Rewards&",
         )
         .unwrap();
-        let summary =
-            "\n\n        Time:   0\n        Stock: 3\n        Passed:   0\n        Score:     200\n";
+        let summary = "\n\n        Time:   0\n        Stock: 3\n        Passed:   0\n        Score:     200\n";
         assert_eq!(
             session.result_text(),
             format!("{summary}\n\n        Rewards:   None")
@@ -1920,8 +2079,7 @@ Lang258 $outside&\n";
         session.acknowledge_verdict(false);
         assert!(session.submit_choice(true));
         session.acknowledge_verdict(false);
-        let summary =
-            "\n\n        Time:   59\n        Stock: 3\n        Passed:   2\n        Score:     520\n";
+        let summary = "\n\n        Time:   59\n        Stock: 3\n        Passed:   2\n        Score:     520\n";
         assert_eq!(
             session.result_text(),
             format!("{summary}\n\n        Rewards: \n\n        Antique 0\n        Antique 4\n")
@@ -1934,12 +2092,9 @@ Lang258 $outside&\n";
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_appraisal_result_and_verdict_language_matches_retail() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-        let session = AppraisalSession::new(true, [false; 5], vec![], vec![])
-            .with_result_language(&vfs);
-        assert_eq!(
-            session.result_labels.0,
-            AppraisalResultLabels::default().0
-        );
+        let session =
+            AppraisalSession::new(true, [false; 5], vec![], vec![]).with_result_language(&vfs);
+        assert_eq!(session.result_labels.0, AppraisalResultLabels::default().0);
         assert_eq!(session.verdict_text(true), "鉴定成功");
         assert_eq!(session.verdict_text(false), "鉴定失败");
     }
