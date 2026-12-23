@@ -518,6 +518,21 @@ impl Pal3MenuState {
             }
         }
     }
+    fn formation_preview_state(&self, selected_role: i32) -> super::menu_preview::FormationPreviewState {
+        let state = self.state.borrow();
+        let party = state.party();
+        let mut slots = [None; 5];
+        for (idx, slot) in slots.iter_mut().enumerate() {
+            let role = idx as i32;
+            if party.contains(role) {
+                *slot = party.formation_slot(role);
+            }
+        }
+        super::menu_preview::FormationPreviewState {
+            slots,
+            selected_role,
+        }
+    }
 }
 
 impl IPal3MenuStateImpl for Pal3MenuState {
@@ -535,6 +550,15 @@ impl IPal3MenuStateImpl for Pal3MenuState {
                 .borrow()
                 .as_ref()
                 .map_or(0, |preview| preview.request_status_title(item_id));
+        }
+        if page == 4 || (400..405).contains(&page) {
+            let selected_role = if page == 4 { -1 } else { page - 400 };
+            let formation = self.formation_preview_state(selected_role);
+            return self
+                .preview
+                .borrow()
+                .as_ref()
+                .map_or(0, |preview| preview.request_formation(formation));
         }
         self.preview
             .borrow()

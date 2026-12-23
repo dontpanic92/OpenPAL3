@@ -8058,3 +8058,76 @@ fn menu_resource_fraction_handles_empty_injured_and_overfull_pools() {
         assert_eq!(resource_fraction(current, maximum), expected);
     }
 }
+
+#[test]
+fn toolbar_slides_in_on_open_and_pal3a_time_money_fits_41px_banner() {
+    let idle = Pointer {
+        x: 0.,
+        y: 0.,
+        press: false,
+        release: false,
+        down: false,
+    };
+    let pal3_data = Rc::new(menu_data());
+    let pal3 = StatusHarness::new(Some(pal3_data), &[]);
+    pal3.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&pal3.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu::default();
+    assert_eq!(menu.toolbar_slide_y(), 0.);
+    menu.on_open(&pal3.game);
+    menu.tick(1000, false);
+    assert_eq!(menu.toolbar_slide_y(), 57.);
+    pal3.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &pal3.game, idle);
+    let stp_y = |recorder: &RecordingUiHost| {
+        recorder.calls.borrow().iter().find_map(|call| match call {
+            UiCall::ImageRect {
+                texture_com_id, y0, ..
+            } if *texture_com_id == sprite_id(&format!("{TOOLBAR}StpBarL.tga")) => Some(*y0),
+            _ => None,
+        })
+    };
+    assert_eq!(stp_y(&pal3.recorder), Some(600.));
+
+    menu.tick(1090, false);
+    pal3.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &pal3.game, idle);
+    let mid = stp_y(&pal3.recorder).unwrap();
+    assert!(
+        mid > 543. && mid < 600.,
+        "expected eased mid-slide Y in (543, 600), got {mid}"
+    );
+
+    menu.tick(1180, false);
+    pal3.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &pal3.game, idle);
+    assert_eq!(stp_y(&pal3.recorder), Some(543.));
+
+    // PAL3 TimeMoney text stays 18px at y = 0 / 24 inside 64px banner.
+    pal3.state.borrow_mut().add_money(1234);
+    pal3.recorder.calls.borrow_mut().clear();
+    menu.paint(&c, &pal3.game, idle);
+    assert!(pal3.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::TextAt { x, y, size: Some(18.), s, .. } if *x == 618. && *y == 0. && s == "1234"
+    )));
+
+    // PAL3A TimeMoney (203x41) uses 16px text at y = 3 / 21 so both lines fit cleanly.
+    let pal3a_data = Rc::new(menu_data().with_game_for_test(crate::GameType::PAL3A));
+    let pal3a = StatusHarness::new(Some(pal3a_data), &[]);
+    pal3a.state.borrow_mut().add_money(5678);
+    pal3a.recorder.set_display_size(800, 600);
+    let c3a = Canvas::fitted(&pal3a.ui, Some(&atlas)).unwrap();
+    let mut menu3a = Menu::default();
+    pal3a.recorder.calls.borrow_mut().clear();
+    menu3a.paint(&c3a, &pal3a.game, idle);
+    assert!(pal3a.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::TextAt { x, y, size: Some(16.), s, .. } if *x == 620. && *y == 3. && s == "5678"
+    )));
+    assert!(pal3a.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::TextAt { x, y, size: Some(16.), s, .. } if *x == 670. && *y == 21. && s == "00:00:00"
+    )));
+}

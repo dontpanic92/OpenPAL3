@@ -36,6 +36,280 @@ enum Selection {
 // PAL3Aunpacked.exe 0x49e774..0x49e7ae: SetOrthosize(80.0), SetOriginPt(33, 103, 0).
 const STATUS_TITLE_FRAMING: (f32, f32, f32) = (80., 33., 103.);
 
+// Retail Formation (Lineup) 3D turntable constants (PAL3unpacked.exe 0x48322a / 0x483b65,
+// PAL3Aunpacked.exe 0x5214db..0x5217d7).
+const LINEUP_STAGE_PATH: &str = "/basedata/basedata/ui/GameMainUI/Lineup/wl.pol";
+const LINEUP_POINTER_PATH: &str = "/basedata/basedata/ui/GameMainUI/Lineup/pointer.cvd";
+const LINEUP_POINTER_Y_OFFSET: f32 = 12.;
+const LINEUP_ORBIT_SPEED_DEG_PER_SEC: f32 = 90.;
+const LINEUP_ARRIVAL_DEADBAND_DEG: f32 = 1.5;
+const LINEUP_SLOT_OFFSETS: [[f32; 3]; 6] = [
+    [0., 0., -56.],
+    [55., 0., -18.],
+    [-35., 0., 42.],
+    [34., 0., 42.],
+    [-50., 0., -20.],
+    [0., 0., 0.],
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FormationPreviewState {
+    pub slots: [Option<u8>; 5],
+    pub selected_role: i32,
+}
+
+impl FormationPreviewState {
+    fn presence_mask(self) -> [bool; 5] {
+        self.slots.map(|slot| slot.is_some())
+    }
+
+    fn selected_slot(self) -> Option<u8> {
+        usize::try_from(self.selected_role)
+            .ok()
+            .and_then(|idx| self.slots.get(idx).copied().flatten())
+    }
+}
+
+fn formation_stage_origin(game: crate::GameType) -> [f32; 3] {
+    if game == crate::GameType::PAL3A {
+        [0., 50., 0.]
+    } else {
+        [-30., 30., 0.]
+    }
+}
+
+fn formation_role_model(game: crate::GameType, role: usize) -> Option<&'static str> {
+    match game {
+        crate::GameType::PAL3A => ["101", "102", "103", "104", "105"].get(role).copied(),
+        _ => ["101", "104", "105", "107", "102"].get(role).copied(),
+    }
+}
+
+fn wrap_signed_180(deg: f32) -> f32 {
+    let wrapped = (deg + 180.).rem_euclid(360.) - 180.;
+    if wrapped == -180. { 180. } else { wrapped }
+}
+
+pub(crate) fn formation_slot_front_yaw_deg(slot: u8) -> Option<f32> {
+    if !(1..=5).contains(&slot) {
+        return None;
+    }
+    let [x, _, z] = LINEUP_SLOT_OFFSETS[(slot - 1) as usize];
+    Some((-x).atan2(z).to_degrees().rem_euclid(360.))
+}
+
+pub(crate) fn formation_slot_world(origin: [f32; 3], slot: u8, yaw_deg: f32) -> [f32; 3] {
+    let idx = (slot.saturating_sub(1) as usize).min(LINEUP_SLOT_OFFSETS.len() - 1);
+    let [x, y, z] = LINEUP_SLOT_OFFSETS[idx];
+    let (s, c) = yaw_deg.to_radians().sin_cos();
+    [
+        origin[0] + x * c + z * s,
+        origin[1] + y,
+        origin[2] - x * s + z * c,
+    ]
+}
+
+pub(crate) fn advance_formation_yaw(current: f32, target: f32, dt: f32) -> f32 {
+    let delta = wrap_signed_180(target - current);
+    let step = LINEUP_ORBIT_SPEED_DEG_PER_SEC * dt.clamp(0., 0.1);
+    if delta.abs() <= LINEUP_ARRIVAL_DEADBAND_DEG.max(step) {
+        target.rem_euclid(360.)
+    } else {
+        (current + delta.signum() * step).rem_euclid(360.)
+    }
+}
+
+struct FormationScene {
+    scene: ComRc<IScene>,
+    stage: ComRc<IEntity>,
+    roles: [Option<ComRc<IEntity>>; 5],
+    pointer: Option<ComRc<IEntity>>,
+    origin: [f32; 3],
+    presence_mask: [bool; 5],
+    yaw_deg: f32,
+    target_yaw_deg: f32,
+    texture: ComRc<IRenderTarget>,
+    target: Rc<RefCell<Box<dyn RenderTarget>>>,
+}
+
+impl Drop for FormationScene {
+    fn drop(&mut self) {
+        self.scene.unload();
+    }
+}
+
+impl FormationScene {
+    fn load(
+        assets: &Rc<AssetManager>,
+        cache: &Rc<RefCell<ImguiTextureCache>>,
+        state: FormationPreviewState,
+    ) -> Option<Self> {
+        use mini_fs::StoreExt;
+        use radiance::math::Transform;
+
+        let scene = CoreScene::create();
+        scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
+
+        let stage = create_menu_preview(
+            &assets.component_factory(),
+            assets.texture_source(),
+            LINEUP_STAGE_PATH,
+            None,
+        )
+        .ok()?;
+        scene.add_entity(stage.clone());
+
+        let mut roles: [Option<ComRc<IEntity>>; 5] = Default::default();
+        for (idx, slot) in state.slots.iter().enumerate() {
+            if slot.is_none() {
+                continue;
+            }
+            let Some(model) = formation_role_model(assets.game(), idx) else {
+                continue;
+            };
+            let entity = assets
+                .load_role(model, "c01", format!("menu_lineup_role_{idx}"), true)
+                .or_else(|| assets.load_role(model, "stand", format!("menu_lineup_role_{idx}"), true));
+            if let Some(role_entity) = entity {
+                scene.add_entity(role_entity.clone());
+                roles[idx] = Some(role_entity);
+            }
+        }
+
+        let pointer = assets.vfs().open(LINEUP_POINTER_PATH).ok().and_then(|file| {
+            super::scene::create_cvd_entity_from_open_file(
+                assets.component_factory(),
+                assets.texture_source(),
+                std::path::Path::new(LINEUP_POINTER_PATH),
+                file,
+                "menu_lineup_pointer".into(),
+                true,
+            )
+            .ok()
+        });
+        if let Some(ptr) = &pointer {
+            scene.add_entity(ptr.clone());
+        }
+
+        scene.load();
+        let origin = formation_stage_origin(assets.game());
+        {
+            let mut camera = scene.camera_mut();
+            camera.set_aspect(800. / 600.);
+            let pitch = 38_f32.to_radians();
+            if assets.game() == crate::GameType::PAL3A {
+                camera.set_fov43(std::f32::consts::FRAC_PI_4);
+                camera.set_clip_planes(10., 2000.);
+                camera
+                    .transform_mut()
+                    .set_position(&Vec3::new(
+                        origin[0],
+                        origin[1] + 450. * pitch.sin(),
+                        origin[2] + 450. * pitch.cos(),
+                    ))
+                    .look_at(&Vec3::new(origin[0], origin[1], origin[2]));
+            } else {
+                camera.set_fov43(50_f32.to_radians());
+                camera
+                    .transform_mut()
+                    .set_position(&Vec3::new(0., 50. + 400. * pitch.sin(), 400. * pitch.cos()))
+                    .look_at(&Vec3::new(0., 50., 0.))
+                    .rotate_axis_angle_local(&Vec3::new(0., 0., 1.), 3.2_f32.to_radians());
+            }
+        }
+
+        let initial_yaw = state
+            .selected_slot()
+            .and_then(formation_slot_front_yaw_deg)
+            .unwrap_or(0.);
+
+        let mut target = assets
+            .component_factory()
+            .create_render_target(800, 600);
+        target.set_clear_color([0., 0., 0., 0.]);
+        let (texture, target) = ScriptedRenderTarget::create(target, cache.clone());
+
+        let mut loaded = Self {
+            scene,
+            stage,
+            roles,
+            pointer,
+            origin,
+            presence_mask: state.presence_mask(),
+            yaw_deg: initial_yaw,
+            target_yaw_deg: initial_yaw,
+            texture,
+            target,
+        };
+        let _ = Transform::new();
+        loaded.sync(state, 0.);
+        Some(loaded)
+    }
+
+    fn sync(&mut self, state: FormationPreviewState, dt: f32) {
+        use radiance::math::Transform;
+
+        if let Some(target) = state.selected_slot().and_then(formation_slot_front_yaw_deg) {
+            self.target_yaw_deg = target;
+        }
+        self.yaw_deg = advance_formation_yaw(self.yaw_deg, self.target_yaw_deg, dt);
+        let yaw_rad = self.yaw_deg.to_radians();
+
+        {
+            let mut pose = Transform::new();
+            pose.set_position(&Vec3::new(self.origin[0], self.origin[1], self.origin[2]))
+                .rotate_axis_angle(&Vec3::UP, yaw_rad);
+            self.stage
+                .transform()
+                .borrow_mut()
+                .set_matrix(*pose.matrix());
+        }
+        self.stage.update_world_transform(&Transform::new());
+
+        for (idx, entity) in self.roles.iter().enumerate() {
+            let Some(role) = entity else { continue };
+            let Some(slot) = state.slots[idx] else {
+                role.set_visible(false);
+                continue;
+            };
+            role.set_visible(true);
+            let world = formation_slot_world(self.origin, slot, self.yaw_deg);
+            let role_yaw = if slot == 6 {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                yaw_rad
+            };
+            {
+                let mut pose = Transform::new();
+                pose.set_position(&Vec3::new(world[0], world[1], world[2]))
+                    .rotate_axis_angle(&Vec3::UP, role_yaw);
+                role.transform().borrow_mut().set_matrix(*pose.matrix());
+            }
+            role.update_world_transform(&Transform::new());
+        }
+
+        if let Some(ptr) = &self.pointer {
+            if let Some(slot) = state.selected_slot() {
+                ptr.set_visible(true);
+                let world = formation_slot_world(self.origin, slot, self.yaw_deg);
+                {
+                    let mut pose = Transform::new();
+                    pose.set_position(&Vec3::new(
+                        world[0],
+                        world[1] + LINEUP_POINTER_Y_OFFSET,
+                        world[2],
+                    ))
+                    .rotate_axis_angle(&Vec3::UP, yaw_rad);
+                    ptr.transform().borrow_mut().set_matrix(*pose.matrix());
+                }
+                ptr.update_world_transform(&Transform::new());
+            } else {
+                ptr.set_visible(false);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookClip {
     Cover,
@@ -80,6 +354,8 @@ pub(crate) struct MenuPreview {
     requested: Cell<Option<Selection>>,
     selected: Option<Selection>,
     active: Option<ActivePreview>,
+    requested_formation: Cell<Option<FormationPreviewState>>,
+    formation: Option<FormationScene>,
     requested_turn: Cell<Option<i32>>,
     book_turn: Option<ActivePreview>,
     book_turn_direction: Option<i32>,
@@ -99,6 +375,8 @@ impl MenuPreview {
             requested: Cell::new(None),
             selected: None,
             active: None,
+            requested_formation: Cell::new(None),
+            formation: None,
             requested_turn: Cell::new(None),
             book_turn: None,
             book_turn_direction: None,
@@ -120,6 +398,14 @@ impl MenuPreview {
             return 0;
         }
         self.request_selection(Selection::Page(page))
+    }
+
+    pub fn request_formation(&self, state: FormationPreviewState) -> i32 {
+        self.requested_formation.set(Some(state));
+        self.formation
+            .as_ref()
+            .filter(|scene| scene.presence_mask == state.presence_mask())
+            .map_or(0, |scene| scene.texture.texture_id())
     }
 
     pub fn request_status_title(&self, id: u32) -> i32 {
@@ -208,7 +494,27 @@ impl MenuPreview {
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
         let selection = self.requested.take().filter(|_| open);
+        let formation = self.requested_formation.take().filter(|_| open);
         let turn = self.requested_turn.take().filter(|_| open);
+        if let Some(state) = formation {
+            let reload = self
+                .formation
+                .as_ref()
+                .is_none_or(|scene| scene.presence_mask != state.presence_mask());
+            if reload {
+                self.formation = FormationScene::load(&self.assets, &self.cache, state);
+            }
+            if let Some(scene) = &mut self.formation {
+                scene.sync(state, dt);
+                scene.scene.update(dt.clamp(0., 0.1));
+                engine.render_scene_to_target(
+                    scene.scene.clone(),
+                    &mut **scene.target.borrow_mut(),
+                );
+            }
+        } else {
+            self.formation = None;
+        }
         if self.assets.game() == crate::GameType::PAL3A {
             self.render_justice_book(justice_book, dt, engine);
         } else if !open {
@@ -825,5 +1131,30 @@ mod tests {
         assert_eq!(item_paths(&item), None);
         item.model = "NONE".into();
         assert_eq!(item_paths(&item), None);
+    }
+
+    #[test]
+    fn formation_turntable_brings_selected_slot_to_front_and_rotates_shortest_path() {
+        let origin = formation_stage_origin(crate::GameType::PAL3);
+        for slot in 1..=5 {
+            let yaw = formation_slot_front_yaw_deg(slot).expect("outer slot has front yaw");
+            let world = formation_slot_world(origin, slot, yaw);
+            assert!(
+                (world[0] - origin[0]).abs() < 1e-3,
+                "slot {slot} should face camera center X, got {world:?}"
+            );
+            assert!(
+                world[2] > origin[2],
+                "slot {slot} should rotate to +Z front, got {world:?}"
+            );
+        }
+        assert_eq!(formation_slot_front_yaw_deg(6), None);
+        assert_eq!(formation_slot_world(origin, 6, 123.4), origin);
+
+        // Shortest-path wrap across 0°/360° boundary: 350° -> 10° advances +9° in 0.1s to 359°.
+        let stepped = advance_formation_yaw(350., 10., 0.1);
+        assert!((stepped - 359.).abs() < 1e-3, "got {stepped}");
+        // Within arrival deadband snaps cleanly to target.
+        assert_eq!(advance_formation_yaw(9., 10., 0.001), 10.);
     }
 }

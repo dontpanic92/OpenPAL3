@@ -89,6 +89,7 @@ pub(super) struct Menu {
     list_cursor: i32,
     magic_first: i32,
     item_sort: u8,
+    toolbar_open_at: i32,
 }
 
 struct FieldMagicTarget {
@@ -142,6 +143,7 @@ impl Default for Menu {
             list_cursor: -1,
             magic_first: 0,
             item_sort: 0,
+            toolbar_open_at: -1,
         }
     }
 }
@@ -155,6 +157,9 @@ impl Menu {
 
     pub fn tick(&mut self, now: i32, down: bool) {
         self.now = now;
+        if self.toolbar_open_at == -2 {
+            self.toolbar_open_at = now;
+        }
         self.second_click = false;
         if !down {
             if self.was_down {
@@ -199,6 +204,7 @@ impl Menu {
         self.was_down = false;
         self.second_click = false;
         self.feedback.clear();
+        self.toolbar_open_at = -2;
         self.enter_panel(game);
         if self.tab == 7 {
             self.browser
@@ -219,6 +225,20 @@ impl Menu {
         if self.tab == 6 && game.is_pal3a() {
             self.tab = 0;
         }
+    }
+
+    pub(crate) fn toolbar_slide_y(&self) -> f64 {
+        const DURATION_MS: f64 = 180.;
+        const OFFSET_Y: f64 = 57.;
+        if self.toolbar_open_at == -1 {
+            return 0.;
+        }
+        if self.toolbar_open_at == -2 {
+            return OFFSET_Y;
+        }
+        let t = (elapsed(self.now, self.toolbar_open_at).max(0) as f64 / DURATION_MS).clamp(0., 1.);
+        let eased = 1. - (1. - t) * (1. - t);
+        OFFSET_Y * (1. - eased)
     }
 
     pub fn select_page(&mut self, game: &ComRc<IPal3MenuState>, page: i32) {
@@ -837,12 +857,13 @@ impl Menu {
             c.menu_text(180., 240., "此游戏的角色与物品数据尚未接入", true);
         }
 
+        let slide_y = self.toolbar_slide_y();
         for (name, x, w) in [
             ("StpBarL", 0., 256.),
             ("StpBarM", 256., 512.),
             ("StpBarR", 768., 32.),
         ] {
-            c.blit(&format!("{TOOLBAR}{name}.tga"), x, 543., w, 57.);
+            c.blit(&format!("{TOOLBAR}{name}.tga"), x, 543. + slide_y, w, 57.);
         }
         let pal3a = game.is_pal3a();
         let tabs: &[(i32, &str)] = if pal3a {
@@ -885,7 +906,7 @@ impl Menu {
                     if enabled { variant(over, p.down) } else { "0" }
                 )
             };
-            c.blit(&art, x, 546., 110., 50.);
+            c.blit(&art, x, 546. + slide_y, 110., 50.);
             if enabled && !modal && self.button(i, over, p) {
                 self.tab = i;
                 self.enter_panel(game);
@@ -2036,7 +2057,15 @@ impl Menu {
         } else {
             c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
         }
-        paint_page_preview(c, game, 4);
+        paint_page_preview(
+            c,
+            game,
+            if (0..5).contains(&self.role) {
+                400 + self.role
+            } else {
+                4
+            },
+        );
         if self.role >= 0 {
             c.blit(&format!("{ROOT}Lineup/PlankUP.tga"), 640., 68., 140., 36.);
             c.blit(&format!("{ROOT}Lineup/PlankDW.tga"), 640., 104., 140., 36.);
@@ -2674,19 +2703,22 @@ fn paint_time_money(c: &Canvas, game: &ComRc<IPal3MenuState>, pal3a: bool) {
     if !game.available() {
         return;
     }
-    c.menu_text(618., 0., &game.money().to_string(), true);
+    let money = game.money().to_string();
     let seconds = game.play_seconds();
-    c.menu_text(
-        668.,
-        if pal3a { 20. } else { 24. },
-        &format!(
-            "{}:{}:{}",
-            two(seconds / 3600),
-            two((seconds / 60) % 60),
-            two(seconds % 60)
-        ),
-        true,
+    let time = format!(
+        "{}:{}:{}",
+        two(seconds / 3600),
+        two((seconds / 60) % 60),
+        two(seconds % 60)
     );
+    if pal3a {
+        let color = [0.94, 0.94, 0.80, 1.];
+        c.text(620., 3., 16., color, &money);
+        c.text(670., 21., 16., color, &time);
+    } else {
+        c.menu_text(618., 0., &money, true);
+        c.menu_text(668., 24., &time, true);
+    }
 }
 
 fn leader_badge_art(role: i32, pal3a: bool) -> Option<&'static str> {
