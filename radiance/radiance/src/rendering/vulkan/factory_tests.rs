@@ -242,3 +242,59 @@ fn material_cache_does_not_share_leaf_shadow_policy() {
         assert!(MaterialParamsBits::from(&base) != MaterialParamsBits::from(&modified));
     }
 }
+
+#[test]
+fn material_identity_distinguishes_every_material_params_field() {
+    use crate::rendering::{GradientYMaterialDef, ShaderProgram};
+
+    let base = MaterialParams::default();
+    let baseline = MaterialIdentity::from(
+        &MaterialDef::builder(ShaderProgram::TexturedLightmap)
+            .params(base)
+            .build(),
+    );
+
+    let variants: &[(&str, MaterialParams)] = &[
+        ("tint", MaterialParams { tint: [0.5, 1., 1., 1.], ..base }),
+        ("ambient", MaterialParams { ambient: [0.2; 4], ..base }),
+        ("pal5_skin_ambient", MaterialParams { pal5_skin_ambient: Some([0.3; 3]), ..base }),
+        ("pal5_skin_alpha_split", MaterialParams { pal5_skin_alpha_split: Some(128), ..base }),
+        ("emissive", MaterialParams { emissive: [0.1, 0.2, 0.3, 1.0], ..base }),
+        ("light_positions", MaterialParams { light_positions: [[1., 2., 3., 1.], [0.; 4]], ..base }),
+        ("light_colors", MaterialParams { light_colors: [[0.5; 4], [0.; 4]], ..base }),
+        ("light_ambient", MaterialParams { light_ambient: [[0.2; 4], [0.; 4]], ..base }),
+        ("light_attenuation", MaterialParams { light_attenuation: [[0.5, 0.1, 0., 0.], [1., 0., 0., 0.]], ..base }),
+        ("pal3_actor_diffuse", MaterialParams { pal3_actor_diffuse: [0.8; 4], ..base }),
+        ("pal3_light_sample", MaterialParams { pal3_light_sample: Some([1., 2., 3.]), ..base }),
+        ("pal3_vertex_color", MaterialParams { pal3_vertex_color: true, ..base }),
+        ("pal3_node_opacity", MaterialParams { pal3_node_opacity: Some(0.5), ..base }),
+        ("alpha_ref", MaterialParams { alpha_ref: 0.25, ..base }),
+        ("intensity", MaterialParams { intensity: 1.5, ..base }),
+        ("ambient_floor", MaterialParams { ambient_floor: 0.0, ..base }),
+        ("uv_scale", MaterialParams { uv_scale: [2.0, 1.0], ..base }),
+        ("uv_offset", MaterialParams { uv_offset: [0.25, 0.0], ..base }),
+        ("fog_exempt", MaterialParams { fog_exempt: true, ..base }),
+        ("after_water", MaterialParams { after_water: true, ..base }),
+        ("render_last", MaterialParams { render_last: true, ..base }),
+        ("visibility_background", MaterialParams { visibility_background: true, ..base }),
+        ("casts_shadow", MaterialParams { casts_shadow: true, ..base }),
+        ("shadow_alpha_ref", MaterialParams { shadow_alpha_ref: 0.4, ..base }),
+    ];
+
+    for (field, params) in variants {
+        let identity = MaterialIdentity::from(
+            &MaterialDef::builder(ShaderProgram::TexturedLightmap)
+                .params(*params)
+                .build(),
+        );
+        assert!(
+            identity != baseline,
+            "MaterialIdentity failed to distinguish MaterialParams::{field}"
+        );
+    }
+
+    // GradientY reuses `intensity` for `y_min` and `ambient_floor` for `y_max`.
+    let grad_a = MaterialIdentity::from(&GradientYMaterialDef::create(0.0, 10.0));
+    let grad_b = MaterialIdentity::from(&GradientYMaterialDef::create(5.0, 10.0));
+    assert!(grad_a != grad_b);
+}

@@ -181,6 +181,34 @@ mod tests {
         assert!(ndc_depth(&sky.projection, -20_000.0) < 1.0);
         assert!(ndc_depth(world, -20_000.0) > 1.0);
     }
+
+    #[test]
+    fn material_params_gpu_packs_misc_uv_skin_and_pal3_flags() {
+        let params = crate::rendering::MaterialParams {
+            tint: [0.1, 0.2, 0.3, 0.4],
+            alpha_ref: 0.25,
+            intensity: 1.75,
+            ambient_floor: 0.125,
+            fog_exempt: true,
+            uv_scale: [2.0, 3.0],
+            uv_offset: [0.5, -0.5],
+            ambient: [0.6, 0.7, 0.8, 0.9],
+            emissive: [0.9, 0.8, 0.7, 0.6],
+            pal5_skin_ambient: Some([0.2, 0.4, 0.6]),
+            pal3_vertex_color: true,
+            pal3_node_opacity: Some(0.35),
+            shadow_alpha_ref: 0.8,
+            ..Default::default()
+        };
+        let gpu = MaterialParamsGpu::from_params(&params);
+        assert_eq!(gpu.tint, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(gpu.misc, [0.25, 1.75, 0.125, 1.0]);
+        assert_eq!(gpu.uv_xform, [2.0, 3.0, 0.5, -0.5]);
+        assert_eq!(gpu.ambient, [0.6, 0.7, 0.8, 0.9]);
+        assert_eq!(gpu.emissive, [0.2, 0.4, 0.6, -1.0]);
+        assert_eq!(gpu.pal3_geom_flags, [1.0, 0.35, 0.0, 0.0]);
+        assert_eq!(gpu.shadow, [0.8, 0.0, 0.0, 0.0]);
+    }
 }
 
 #[repr(C)]
