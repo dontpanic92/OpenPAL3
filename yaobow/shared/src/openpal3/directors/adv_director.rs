@@ -1440,12 +1440,20 @@ impl AdventureDirectorProps {
 
     fn update_combat_trial(&mut self, delta_sec: f32) -> bool {
         let scene = self.scene_manager.scn_scene();
+        let was_game_over = self.combat_trial.is_game_over();
         let owns_control = self.combat_trial.update(
             self.sce_vm.global_state_mut(),
             &self.scene_manager,
             self.ui.ui(),
             delta_sec,
         );
+        if self.combat_trial.is_game_over() {
+            if !was_game_over {
+                self.sce_vm.state().status_renderer().set_game_over(true);
+            }
+            self.sce_vm.global_state_mut().update(delta_sec);
+            self.sce_vm.state().render_game_over(delta_sec);
+        }
         if owns_control && let Some(scene) = scene {
             scene
                 .inner::<crate::openpal3::scene::ScnScene>()
@@ -2864,8 +2872,8 @@ impl AdventureDirectorProps {
         // below so movement/triggers stop too.
         let adv_enabled = self.sce_vm.global_state().adv_input_enabled();
         let renderer = self.sce_vm.state().status_renderer();
-        let menu_open = renderer.is_menu_open() || renderer.is_game_over();
-        let freeze = (adv_enabled && menu_open)
+        let freeze = renderer.is_game_over()
+            || (adv_enabled && renderer.is_menu_open())
             || self.sce_vm.state().completion_pending()
             || was_loading
             || self.sce_vm.is_loading();

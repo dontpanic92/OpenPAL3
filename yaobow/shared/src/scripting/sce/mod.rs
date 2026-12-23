@@ -2679,6 +2679,18 @@ impl SceState {
         self.dialog_renderer.clear_avatar();
     }
 
+    /// Render only the native `UIGameOver` overlay (fade + `ui\GameOver\di.tga`)
+    /// while combat defeat holds control over the frozen arena scene.
+    pub fn render_game_over(&self, delta_sec: f32) {
+        let renderer = self.status_renderer.clone();
+        if !renderer.is_game_over() {
+            return;
+        }
+        self.ui.with_ui_host(|ui_host| {
+            renderer.render_status(ui_host.clone(), delta_sec, self.menu_state.clone(), 0xffffff);
+        });
+    }
+
     /// Compose the field HUD for this frame. Called only
     /// when the player has control (no SCE proc running).
     pub fn render_status(&mut self, delta_sec: f32, scene_manager: ComRc<ISceneManager>) {

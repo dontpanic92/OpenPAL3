@@ -73,6 +73,10 @@ impl StoryBattleTrial {
         }
     }
 
+    pub(crate) fn is_game_over(&self) -> bool {
+        self.game_over
+    }
+
     /// True also on the return frame: exploration and SCE resume next frame,
     /// never underneath the final battle UI or its consumed confirmation click.
     pub fn update(
@@ -83,12 +87,6 @@ impl StoryBattleTrial {
         delta: f32,
     ) -> bool {
         if self.game_over {
-            ui.window("PAL3 game over")
-                .size([360., 140.], imgui::Condition::FirstUseEver)
-                .build(|| {
-                    ui.text("Defeat");
-                    ui.text_wrapped("Reload a save or restart to play again.");
-                });
             return true;
         }
         if let Some(reason) = &self.blocked {
