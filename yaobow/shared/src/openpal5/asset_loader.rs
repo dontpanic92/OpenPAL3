@@ -95,7 +95,7 @@ enum ModelUsage {
     General,
     StoryActor,
     SocketEffect,
-    TitleEffect,
+    UnlitEffect,
 }
 
 pub struct AssetLoader {
@@ -242,10 +242,10 @@ impl AssetLoader {
 
     pub(super) fn prequel_full_water_pass(
         &self,
-        title_state: bool,
+        force_full: bool,
     ) -> Option<super::water::FullWaterPass> {
         (self.game == crate::GameType::PAL5Q)
-            .then(|| self.video_options.full_water_pass(title_state))
+            .then(|| self.video_options.full_water_pass(force_full))
     }
 
     pub(super) fn retail_grass_settings(&self) -> Option<(u32, u32)> {
@@ -566,19 +566,6 @@ impl AssetLoader {
         self.video_options.skin_ambient_mix(self.game, map_pre_lit)
     }
 
-    pub(super) fn initial_skin_ambient_mix(&self, map_pre_lit: f32, title_state: bool) -> f32 {
-        if title_state {
-            match self.game {
-                crate::GameType::PAL5Q => self.video_options.prequel_title_skin_ambient_mix(),
-                // Retail PAL5 title initializer (`0x820aa7`) overwrites map PreLit with 1.0
-                // before applying `map + (1 - map) * (PreLit * 0.01) == 1.0`.
-                _ => 1.0,
-            }
-        } else {
-            self.skin_ambient_mix(map_pre_lit)
-        }
-    }
-
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
         self.weapon_models.get(&item_id).copied()
     }
@@ -628,8 +615,8 @@ impl AssetLoader {
         self.load_role_effect_model(model_id, fog_exempt, ModelUsage::SocketEffect)
     }
 
-    pub fn load_unlit_title_effect_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
-        self.load_role_effect_model(model_id, false, ModelUsage::TitleEffect)
+    pub fn load_unlit_effect_model(&self, model_id: u32) -> anyhow::Result<ComRc<IEntity>> {
+        self.load_role_effect_model(model_id, false, ModelUsage::UnlitEffect)
     }
 
     fn load_role_effect_model(
@@ -826,9 +813,9 @@ impl AssetLoader {
                 ignore_root_frame_translation: false,
 
                 bsp_lightmap_tint: None,
-                dynamic_lighting: usage != ModelUsage::TitleEffect
+                dynamic_lighting: usage != ModelUsage::UnlitEffect
                     && (!fog_exempt || usage == ModelUsage::SocketEffect),
-                normal_maps: !fog_exempt && usage != ModelUsage::TitleEffect,
+                normal_maps: !fog_exempt && usage != ModelUsage::UnlitEffect,
                 pal5_clump_pipeline: use_clump_pipeline,
                 billboard_lighting: (!fog_exempt
                     && matches!(self.game, crate::GameType::PAL5 | crate::GameType::PAL5Q))
@@ -1297,12 +1284,12 @@ impl VideoOptions {
         self.particle_effect >= 3
     }
 
-    fn full_water_pass(&self, title_state: bool) -> super::water::FullWaterPass {
+    fn full_water_pass(&self, force_full: bool) -> super::water::FullWaterPass {
         use radiance::scene::WaterReflectionScope;
-        if title_state || self.reflection_quality >= 4 {
+        if force_full || self.reflection_quality >= 4 {
             super::water::FullWaterPass {
                 low_shader: false,
-                refraction_mask: title_state || self.refraction,
+                refraction_mask: force_full || self.refraction,
                 reflection_far_scale: 1.0,
                 reflection_scope: WaterReflectionScope::Full,
             }
@@ -1341,12 +1328,6 @@ impl VideoOptions {
             // Retail PAL5 (`0x820461`/`0x87d086`): `map_pre_lit + (1 - map_pre_lit) * (PreLit * 0.01)`.
             _ => map_pre_lit + (1.0 - map_pre_lit) * cfg_scale,
         }
-    }
-
-    fn prequel_title_skin_ambient_mix(&self) -> f32 {
-        // The native Prequel title initializer (0x85569f) replaces map PreLit
-        // with 7 before multiplying by the video option (0x8556f0–0x85570a).
-        7.0 * (self.prelight_percent as f32 * 0.01)
     }
 
     fn sun_shadows_enabled(&self, override_no_shadows: Option<&str>) -> bool {
@@ -1491,10 +1472,10 @@ mod tests {
     }
 
     #[test]
-    fn prequel_water_full_pass_uses_video_options_or_title_state() {
+    fn prequel_water_full_pass_uses_video_options_or_force_full() {
         use crate::openpal5::water::FullWaterPass;
         use radiance::scene::WaterReflectionScope::{Full, SkyOnly, TerrainOnly};
-        let title_expected = FullWaterPass {
+        let forced_expected = FullWaterPass {
             low_shader: false,
             refraction_mask: true,
             reflection_far_scale: 1.0,
@@ -1609,8 +1590,8 @@ mod tests {
             );
             assert_eq!(
                 options.full_water_pass(true),
-                title_expected,
-                "title mismatch for {text:?}"
+                forced_expected,
+                "force_full mismatch for {text:?}"
             );
         }
     }
@@ -1771,11 +1752,12 @@ scriptID=1118
     }
 
     #[test]
-    fn prequel_title_skin_ambient_uses_video_prelight_percentage() {
+    fn prequel_skin_ambient_override_uses_video_prelight_percentage() {
         let options = VideoOptions::read("[video]\nPreLit=5\n[audio]\nPreLit=700");
-        assert!((options.prequel_title_skin_ambient_mix() - 0.35).abs() < 0.000001);
+        assert!((options.skin_ambient_mix(crate::GameType::PAL5Q, 7.0) - 0.35).abs() < 0.000001);
         let options = VideoOptions::read("[video]\nPreLit=700");
-        assert_eq!(options.prequel_title_skin_ambient_mix(), 49.0);
+        assert_eq!(options.skin_ambient_mix(crate::GameType::PAL5Q, 7.0), 49.0);
+        assert_eq!(options.skin_ambient_mix(crate::GameType::PAL5, 1.0), 1.0);
     }
 
     #[test]

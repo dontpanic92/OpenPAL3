@@ -24,7 +24,9 @@ use shared::GameType;
 use shared::loaders::anm::{load_anm, load_anm_action};
 use shared::loaders::dff::frame_transform;
 use shared::openpal5::asset_loader::AssetLoader;
-use shared::openpal5::scene::{DEFAULT_NEAR_CLIP, DEFAULT_VERTICAL_HALF_TAN, Pal5Scene};
+use shared::openpal5::scene::{
+    DEFAULT_NEAR_CLIP, DEFAULT_VERTICAL_HALF_TAN, Pal5Scene, SceneLoadOptions,
+};
 
 use super::flash::{TITLE_MAIN, TITLE_OPENING, title_composite};
 
@@ -385,7 +387,16 @@ impl TitleScene {
             camera_effect.camera_role,
             camera_effect.camera_clip,
         )?;
-        let mut map = Pal5Scene::load_title(&loader, map_name)?;
+        // Retail PAL5Q title state (`0x85569f`, `0x85d096`) overrides map PreLit to 7
+        // and forces full-quality water reflection/refraction.
+        let mut map = Pal5Scene::load_with_options(
+            &loader,
+            map_name,
+            SceneLoadOptions {
+                pre_lit_override: Some(7.0),
+                force_full_water: true,
+            },
+        )?;
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
         let skybox = scene
@@ -664,7 +675,7 @@ fn load_backdrop_child(
     let (definition, model_path) = loader.role_model_asset(role)?;
     let keyed_color = child.keys().any(|key| key.argb != u32::MAX);
     let entity = if keyed_color {
-        loader.load_unlit_title_effect_model(role)?
+        loader.load_unlit_effect_model(role)?
     } else {
         loader.load_model(&model_path)?
     };

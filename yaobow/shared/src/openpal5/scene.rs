@@ -153,6 +153,16 @@ impl FogController {
     }
 }
 
+/// Optional per-scene rendering overrides applied when loading a [`Pal5Scene`].
+/// Defaults match standard gameplay (`MapInfo.ini` + `[video]` options).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneLoadOptions {
+    /// Override `MapInfo.ini`'s `PreLit` value before applying `[video] PreLit`.
+    pub pre_lit_override: Option<f32>,
+    /// Force full-quality water reflection & refraction regardless of `[video]`.
+    pub force_full_water: bool,
+}
+
 impl Pal5Scene {
     pub fn set_grass_color(&self, rgb: [i32; 3]) {
         let mut lighting = self.scene.lighting().clone();
@@ -186,17 +196,13 @@ impl Pal5Scene {
     }
 
     pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, false)
+        Self::load_with_options(asset_loader, scene_name, SceneLoadOptions::default())
     }
 
-    pub fn load_title(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, true)
-    }
-
-    fn load_impl(
+    pub fn load_with_options(
         asset_loader: &AssetLoader,
         scene_name: &str,
-        title_state: bool,
+        options: SceneLoadOptions,
     ) -> anyhow::Result<Self> {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
@@ -238,7 +244,7 @@ impl Pal5Scene {
         let map_pre_lit = map_lighting.as_ref().map_or(1.0, |map| map.pre_lit);
         let prelight_enabled_mix = asset_loader.skin_ambient_mix(map_pre_lit);
         let initial_skin_ambient_mix =
-            asset_loader.initial_skin_ambient_mix(map_pre_lit, title_state);
+            asset_loader.skin_ambient_mix(options.pre_lit_override.unwrap_or(map_pre_lit));
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
                 let dir = map_lighting
@@ -317,7 +323,7 @@ impl Pal5Scene {
                     env.shadow_direction().map(|[x, y, z]| Vec3::new(x, y, z));
                 lighting.projected_sun_shadows =
                     sun_shadows.then(|| asset_loader.projected_sun_shadows());
-                let full_water_pass = asset_loader.prequel_full_water_pass(title_state);
+                let full_water_pass = asset_loader.prequel_full_water_pass(options.force_full_water);
                 lighting.pal5_fixed_sun_position = map_lighting
                     .as_ref()
                     .and_then(|map| map.position)
