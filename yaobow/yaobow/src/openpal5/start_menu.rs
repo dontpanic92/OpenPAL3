@@ -1526,9 +1526,9 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         // The first update's delta includes asset loading, not visible animation time.
         if self.game == GameType::PAL5Q
             && (!self.harbor_return || self.scene_frame_started.get())
-            && let Some(title_scene) = self.title_scene.borrow().as_ref()
+            && let Some(world) = &self.world
         {
-            title_scene.advance_water_time(delta_sec);
+            world.advance_water_time(delta_sec);
         }
         let new_game = self.new_game.replace(false);
         if self.game == GameType::PAL5Q && new_game {
@@ -1568,9 +1568,9 @@ impl IDirectorImpl for Pal5StartMenuDirector {
             {
                 world.step_passive(delta_sec, self.audio.music_id());
             }
-            if let Some(title_scene) = self.title_scene.borrow_mut().as_mut() {
+            if let Some(world) = &self.world {
                 // The first logo frame still carries the preceding splash or load delta.
-                title_scene.advance_sky(delta_sec);
+                world.advance_sky(delta_sec);
             }
         }
         if scene_ready && self.scene_frame_started.replace(true) {

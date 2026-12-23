@@ -1,17 +1,26 @@
 use anyhow::{Context, Result, bail, ensure};
 use crosscom::ComRc;
-use fileformats::pal5::special_effect::{
-    ModelEffectChild, ModelEffectRecord, ProjectileEffectRecord, indexed_model_effect_record,
-    indexed_projectile_effect_record,
+use fileformats::{
+    pal5::special_effect::{
+        ModelEffectChild, ModelEffectRecord, ProjectileEffectRecord, indexed_model_effect_record,
+        indexed_projectile_effect_record,
+    },
+    role_bin::AssetItem,
 };
 use radiance::{
-    comdef::{IEntity, IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
-    components::{mesh::StaticMeshComponent, uv_anim::UvAnimationComponent},
+    comdef::{
+        IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, ISkinnedMeshComponent,
+        IStaticMeshComponent, IUvAnimationComponent,
+    },
+    components::{
+        mesh::{StaticMeshComponent, skinned_mesh::SkinnedMeshComponent},
+        uv_anim::UvAnimationComponent,
+    },
     math::{Mat44, Transform, Vec3},
     rendering::{BlendMode, DepthMode, MaterialDef, ShaderProgram},
     scene::CoreEntity,
 };
-use shared::openpal5::asset_loader::AssetLoader;
+use shared::{loaders::anm::load_anm, openpal5::asset_loader::AssetLoader};
 
 use super::context::point_light::find_socket_anchor;
 
@@ -749,6 +758,326 @@ fn collect_static_meshes(entity: &ComRc<IEntity>, meshes: &mut Vec<ComRc<IStatic
     }
 }
 
+const MODEL_EFFECT_START_EPSILON: f32 = 1.0e-4;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ModelEffectTiming {
+    pub delay: f32,
+    pub duration: f32,
+    pub repeat: f32,
+}
+
+impl ModelEffectTiming {
+    pub(crate) fn from_child(child: &ModelEffectChild) -> Result<Self> {
+        let timing = Self {
+            delay: child.start_delay,
+            duration: child.duration,
+            repeat: child.repeat_interval,
+        };
+        ensure!(
+            [timing.delay, timing.duration, timing.repeat]
+                .into_iter()
+                .all(|time| time.is_finite() && time >= 0.0)
+                && (timing.repeat == 0.0
+                    || (timing.duration > 0.0 && timing.duration <= timing.repeat)),
+            "invalid or overlapping model effect timing on role {}",
+            child.model_id
+        );
+        Ok(timing)
+    }
+
+    pub(crate) fn is_timed(self) -> bool {
+        self.delay > 0.0 || self.duration > 0.0 || self.repeat > 0.0
+    }
+
+    pub(crate) fn active_start(self, age: f32) -> Option<f32> {
+        let due = if self.repeat > 0.0 {
+            let cycle = ((age - self.delay) / self.repeat).floor().max(0.0);
+            let due = self.delay + cycle * self.repeat;
+            if cycle > 0.0 && age - due <= MODEL_EFFECT_START_EPSILON {
+                self.delay + (cycle - 1.0) * self.repeat
+            } else {
+                due
+            }
+        } else {
+            self.delay
+        };
+        let local_age = age - due;
+        (local_age > MODEL_EFFECT_START_EPSILON
+            && (self.duration == 0.0 || local_age < self.duration))
+            .then_some(due)
+    }
+}
+
+pub(crate) struct TimedModelEffect {
+    spec: ModelEffectChild,
+    timing: ModelEffectTiming,
+    entity: ComRc<IEntity>,
+    active_start: Option<f32>,
+    colored_meshes: Vec<ColorMesh>,
+    color: Option<[u8; 4]>,
+}
+
+impl TimedModelEffect {
+    pub(crate) fn load(
+        loader: &AssetLoader,
+        child: ModelEffectChild,
+        origin: [f32; 3],
+        fallback_clip: Option<&str>,
+    ) -> Result<Self> {
+        let timing = ModelEffectTiming::from_child(&child)?;
+        let (entity, colored_meshes) =
+            load_world_effect_child(loader, &child, origin, timing.is_timed(), fallback_clip)?;
+        Ok(Self {
+            spec: child,
+            timing,
+            entity,
+            active_start: None,
+            colored_meshes,
+            color: None,
+        })
+    }
+
+    pub(crate) fn entity(&self) -> &ComRc<IEntity> {
+        &self.entity
+    }
+
+    pub(crate) fn timing(&self) -> ModelEffectTiming {
+        self.timing
+    }
+
+    pub(crate) fn update(&mut self, active: bool, age: f32, restarted: bool) {
+        let start = active
+            .then(|| self.timing.active_start(age))
+            .flatten();
+        if restarted || start != self.active_start {
+            self.entity.set_enabled(start.is_some());
+            self.entity.set_visible(start.is_some());
+            if let Some(start) = start {
+                restart_model_animation(&self.entity);
+                self.entity.update(age - start);
+            }
+            self.active_start = start;
+        }
+        if let Some(start) = start
+            && !self.colored_meshes.is_empty()
+        {
+            let color = self.spec.color_at(age - start);
+            if self.color != Some(color) {
+                for mesh in &self.colored_meshes {
+                    if !mesh.set_color(color) {
+                        log::warn!("PAL5: cannot tint model {}", self.spec.model_id);
+                    }
+                }
+                self.color = Some(color);
+            }
+        }
+    }
+}
+
+pub(crate) enum ColorMesh {
+    Static(ComRc<IStaticMeshComponent>),
+    Skinned(ComRc<ISkinnedMeshComponent>),
+}
+
+impl ColorMesh {
+    fn collect(entity: &ComRc<IEntity>, meshes: &mut Vec<Self>) {
+        if let Some(mesh) = entity
+            .get_component(IStaticMeshComponent::uuid())
+            .and_then(|component| component.query_interface::<IStaticMeshComponent>())
+        {
+            meshes.push(Self::Static(mesh));
+        }
+        if let Some(mesh) = entity
+            .get_component(ISkinnedMeshComponent::uuid())
+            .and_then(|component| component.query_interface::<ISkinnedMeshComponent>())
+        {
+            meshes.push(Self::Skinned(mesh));
+        }
+        for child in entity.children() {
+            Self::collect(&child, meshes);
+        }
+    }
+
+    fn set_color(&self, color: [u8; 4]) -> bool {
+        match self {
+            Self::Static(mesh) => mesh
+                .inner::<StaticMeshComponent>()
+                .set_color_override(Some(color)),
+            Self::Skinned(mesh) => mesh
+                .inner::<SkinnedMeshComponent>()
+                .set_color_override(Some(color)),
+        }
+    }
+}
+
+pub(crate) fn restart_model_animation(entity: &ComRc<IEntity>) {
+    if let Some(armature) = entity
+        .get_component(IArmatureComponent::uuid())
+        .and_then(|component| component.query_interface::<IArmatureComponent>())
+    {
+        armature.stop();
+        armature.play();
+    }
+    for child in entity.children() {
+        restart_model_animation(&child);
+    }
+}
+
+fn load_world_effect_child(
+    loader: &AssetLoader,
+    child: &ModelEffectChild,
+    origin: [f32; 3],
+    timed: bool,
+    fallback_clip: Option<&str>,
+) -> Result<(ComRc<IEntity>, Vec<ColorMesh>)> {
+    let role = u32::from(child.model_id);
+    let (definition, model_path) = loader.role_model_asset(role)?;
+    let keyed_color = child.keys().any(|key| key.argb != u32::MAX);
+    let entity = if keyed_color {
+        loader.load_unlit_effect_model(role)?
+    } else {
+        loader.load_model(&model_path)?
+    };
+    let [x, y, z] = child.offset;
+    let [dx, dy, dz] = child.start.translation;
+    let [sx, sy, sz] = child.start.scale;
+    let [ox, oy, oz] = origin;
+    let position = Vec3::new(ox + x + dx, oy + y + dy, oz + z + dz);
+    entity
+        .children()
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("effect model {role} has no clump root"))?
+        .transform()
+        .borrow_mut()
+        .rotate_axis_angle_local(&Vec3::UP, child.start.rotation[2].to_radians())
+        .scale_local(&Vec3::new(sx, sy, sz))
+        .set_position(&position);
+    if timed
+        && definition
+            .attachments
+            .iter()
+            .any(|attachment| attachment.kind == 1)
+    {
+        animate_socketed_prop(loader, &entity, definition)?;
+    } else {
+        let animation_path = loader.animation_path(role as i32, 0).or(fallback_clip);
+        play_model_animation(loader, &entity, &model_path, animation_path);
+    }
+    let mut colored_meshes = vec![];
+    if keyed_color {
+        ColorMesh::collect(&entity, &mut colored_meshes);
+        ensure!(
+            !colored_meshes.is_empty()
+                && colored_meshes
+                    .iter()
+                    .all(|mesh| mesh.set_color(child.color_at(0.))),
+            "no tintable meshes on role {role}"
+        );
+    }
+    Ok((entity, colored_meshes))
+}
+
+fn play_model_animation(
+    loader: &AssetLoader,
+    entity: &ComRc<IEntity>,
+    model_path: &str,
+    animation_path: Option<&str>,
+) {
+    if let Some(animation_path) = animation_path {
+        let path = format!("/Model/{animation_path}");
+        if let Ok(keyframes) = load_anm(loader.vfs(), &path) {
+            let track_count = keyframes.len();
+            let duration = keyframes
+                .iter()
+                .filter_map(|track| track.last())
+                .map(|frame| frame.timestamp)
+                .fold(0.0f32, f32::max);
+            if let Some(component) = entity
+                .get_component(IArmatureComponent::uuid())
+                .and_then(|component| component.query_interface::<IArmatureComponent>())
+            {
+                component.set_animation(keyframes, vec![]);
+                component.set_looping(true);
+                component.play();
+                log::info!(
+                    "PAL5 effect animation {animation_path}: {track_count} tracks, {duration:.3}s, looping"
+                );
+            } else {
+                log::warn!("PAL5 effect model {model_path} has no armature for {animation_path}");
+            }
+        } else {
+            log::warn!("PAL5 effect model animation unavailable: {path}");
+        }
+    }
+}
+
+fn animate_socketed_prop(
+    loader: &AssetLoader,
+    carrier: &ComRc<IEntity>,
+    definition: &AssetItem,
+) -> Result<()> {
+    let role = definition.id;
+    let play = |entity: &ComRc<IEntity>, model: u32, clip: i32| -> Result<()> {
+        let clip_path = loader
+            .animation_path(model as i32, clip)
+            .with_context(|| format!("role {model} has no clip {clip}"))?;
+        let frames = load_anm(loader.vfs(), format!("/Model/{clip_path}"))?;
+        ensure!(!frames.is_empty(), "empty clip {clip} for role {model}");
+        let armature = entity
+            .get_component(IArmatureComponent::uuid())
+            .and_then(|component| component.query_interface::<IArmatureComponent>())
+            .with_context(|| format!("missing armature for role {model}"))?;
+        armature.set_animation(frames, vec![]);
+        armature.set_looping(true);
+        armature.play();
+        Ok(())
+    };
+    let mounted = definition
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.kind == 1)
+        .map(|attachment| {
+            let slot = char::from(u8::try_from(attachment.mount)?);
+            let tag = format!("[@{slot}]");
+            let locator = find_tagged_entity(carrier, &tag)
+                .with_context(|| format!("missing locator {tag} on role {role}"))?;
+            let child = loader.load_attachment_model(attachment.resource_id)?;
+            child.transform().borrow_mut().set_position(&Vec3::new(
+                attachment.offset[0],
+                attachment.offset[1],
+                attachment.offset[2],
+            ));
+            play(&child, attachment.resource_id, 0)?;
+            Ok((locator, child))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    play(carrier, role, 0)?;
+    remove_rendering_geometry(carrier);
+    for (locator, child) in mounted {
+        locator.attach(child);
+    }
+    Ok(())
+}
+
+fn find_tagged_entity(entity: &ComRc<IEntity>, prefix: &str) -> Option<ComRc<IEntity>> {
+    if entity.tags().iter().any(|tag| tag.starts_with(prefix)) {
+        return Some(entity.clone());
+    }
+    entity
+        .children()
+        .into_iter()
+        .find_map(|child| find_tagged_entity(&child, prefix))
+}
+
+fn remove_rendering_geometry(entity: &ComRc<IEntity>) {
+    entity.remove_component(IStaticMeshComponent::uuid());
+    for child in entity.children() {
+        remove_rendering_geometry(&child);
+    }
+}
+
 fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
@@ -756,6 +1085,30 @@ fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timed_model_effect_waits_retires_and_repeats_on_the_effect_clock() {
+        let timing = ModelEffectTiming {
+            delay: 0.5,
+            duration: 1.0,
+            repeat: 2.0,
+        };
+        assert_eq!(timing.active_start(0.5), None);
+        assert_eq!(timing.active_start(0.5002), Some(0.5));
+        assert_eq!(timing.active_start(1.5), None);
+        assert_eq!(timing.active_start(2.5), None);
+        assert_eq!(timing.active_start(2.5002), Some(2.5));
+        assert_eq!(timing.active_start(7.5), None);
+        assert_eq!(timing.active_start(8.7), Some(8.5));
+        assert_eq!(
+            ModelEffectTiming {
+                repeat: 0.0,
+                ..timing
+            }
+            .active_start(2.5002),
+            None
+        );
+    }
 
     #[test]
     fn deferred_regular_effect_uses_record_blend_and_authored_read_only_depth() {

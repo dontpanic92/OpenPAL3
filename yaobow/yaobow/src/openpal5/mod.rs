@@ -10,6 +10,7 @@ pub mod agent;
 pub mod commands;
 pub mod context;
 pub mod director;
+mod effect_camera;
 mod lua51;
 mod model_effects;
 mod profile;

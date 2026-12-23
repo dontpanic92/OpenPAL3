@@ -221,6 +221,14 @@ impl Pal5WorldRuntime {
         self.context.borrow_mut().finish_world_frame(dt, mode);
     }
 
+    pub(super) fn advance_sky(&self, dt: f32) {
+        self.context.borrow().advance_sky(dt);
+    }
+
+    pub(super) fn advance_water_time(&self, dt: f32) {
+        self.context.borrow().advance_water_time(dt);
+    }
+
     pub(super) fn sync_camera_view(&self, dt: f32) {
         self.context.borrow_mut().sync_camera_view(dt);
     }

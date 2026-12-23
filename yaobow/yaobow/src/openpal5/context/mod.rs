@@ -531,6 +531,18 @@ impl Pal5ScriptContext {
         self.script_active = false;
     }
 
+    pub(super) fn advance_sky(&self, dt: f32) {
+        if let Some(scene) = self.scene.as_ref() {
+            scene.advance_sky(dt);
+        }
+    }
+
+    pub(super) fn advance_water_time(&self, dt: f32) {
+        if let Some(scene) = self.scene.as_ref() {
+            scene.advance_water_time(dt);
+        }
+    }
+
     pub(super) fn sync_camera_view(&mut self, dt: f32) {
         if let Some(scene) = self.scene.as_mut() {
             scene.update_camera_view(dt, &mut *self.rendering_engine.borrow_mut());

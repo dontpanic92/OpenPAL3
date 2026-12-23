@@ -23,6 +23,8 @@ pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
 
 pub struct Pal5Scene {
     pub scene: ComRc<IScene>,
+    skybox: Option<ComRc<IEntity>>,
+    sky_rotation: i32,
     ground_collision: Option<GroundCollision>,
     terrain_patches: Vec<fileformats::pal5::mp::MpPatch>,
     grass_fades: Vec<GrassPatchFade>,
@@ -33,6 +35,10 @@ pub struct Pal5Scene {
     fog: FogController,
     prequel_light_scales: Option<(f32, f32)>,
     prelight_enabled_mix: f32,
+}
+
+pub fn sky_yaw_delta(rotation: i32, delta_sec: f32) -> f32 {
+    (rotation as f32 * 0.1).to_radians() * delta_sec
 }
 
 struct FogTransition {
@@ -233,6 +239,11 @@ impl Pal5Scene {
         // `.env` is missing, fall back to full ambient so geometry never
         // renders black.
         let mut sun_model = None;
+        let mut skybox_entity = None;
+        let sky_rotation = map_lighting
+            .as_ref()
+            .and_then(|map| map.sky_rotation)
+            .unwrap_or(2);
         let mut lens_flare = None;
         let fog_far: f32 = std::env::var("PAL5_FOG_FAR")
             .ok()
@@ -400,7 +411,8 @@ impl Pal5Scene {
                 // renders without one.
                 if let Some(skybox_id) = env.skybox_asset_id() {
                     if let Some(skybox) = asset_loader.load_skybox(skybox_id, env.skybox_height) {
-                        scene.add_entity(skybox);
+                        scene.add_entity(skybox.clone());
+                        skybox_entity = Some(skybox);
                     }
                 }
 
@@ -608,6 +620,8 @@ impl Pal5Scene {
             .collect();
         let mut this = Self {
             scene,
+            skybox: skybox_entity,
+            sky_rotation,
             terrain_patches,
             ground_collision,
             grass_fades,
@@ -625,6 +639,151 @@ impl Pal5Scene {
             }
         }
         Ok(this)
+    }
+
+    /// Load an environment-only map (lighting, fog, bloom, and skybox from
+    /// `MapInfo.ini` / `envinfo.env`) without requiring `.nod` or terrain files.
+    pub fn load_environment(
+        asset_loader: &AssetLoader,
+        scene_name: &str,
+        fallback_skybox: Option<u32>,
+    ) -> Self {
+        let _upload_batch =
+            radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
+        let scene = CoreScene::create();
+        let map_lighting = asset_loader.load_map_lighting(scene_name);
+        let far = map_lighting
+            .as_ref()
+            .map(|map| map.vis_len_scale)
+            .filter(|&distance| distance as f32 > DEFAULT_NEAR_CLIP)
+            .unwrap_or(DEFAULT_VIS_LEN_SCALE);
+        {
+            let mut camera = scene.camera_mut();
+            camera.set_perspective_vertical_half_tan(DEFAULT_VERTICAL_HALF_TAN);
+            camera.set_clip_planes(DEFAULT_NEAR_CLIP, far as f32);
+        }
+
+        let env = asset_loader.load_map_env(scene_name);
+        let fog_far = far as f32;
+        let sun_dir = |az_deg: f32, el_deg: f32| {
+            let (az, el) = (az_deg.to_radians(), el_deg.to_radians());
+            Vec3::new(-az.sin() * el.cos(), el.sin(), -az.cos() * el.cos())
+        };
+        let fog_controller = if let Some(env) = &env {
+            let dir = map_lighting
+                .as_ref()
+                .and_then(|map| map.direction)
+                .or_else(|| env.sun_direction())
+                .map(|[x, y, z]| Vec3::new(x, y, z))
+                .unwrap_or_else(|| sun_dir(env.sun_azimuth_deg, env.sun_elevation_deg));
+            let sun = radiance::scene::DirectionalLight::new(dir, env.sun_color);
+            let mut lighting =
+                radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
+                    .with_sun_shadows(false);
+            lighting.pal5_unshadowed = Some(radiance::scene::Pal5UnshadowedLighting {
+                gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
+                skin_ambient_scale: 0.8,
+            });
+            let fog_start = env.fog_param_a * fog_far;
+            let fog_end = env.fog_param_b * fog_far;
+            if fog_end > fog_start {
+                lighting.fog = Some(radiance::scene::Fog::new(
+                    [env.fog_color[0], env.fog_color[1], env.fog_color[2]],
+                    fog_start,
+                    fog_end,
+                ));
+            }
+            if asset_loader.glow_enabled() {
+                if let Some(bloom) = env.bloom {
+                    lighting.bloom = Some(radiance::scene::Bloom::new(
+                        bloom.threshold,
+                        bloom.blend_color,
+                        bloom.blur_iterations,
+                    ));
+                }
+            }
+            scene.set_lighting(lighting);
+            FogController::new(
+                env.fog_param_a,
+                env.fog_param_b,
+                [
+                    (env.fog_color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (env.fog_color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (env.fog_color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ],
+                fog_far,
+                far,
+                true,
+                false,
+            )
+        } else {
+            let sun = radiance::scene::DirectionalLight::new(
+                sun_dir(192.0, 37.0),
+                [0.729412, 0.694118, 0.717647],
+            );
+            let mut lighting =
+                radiance::scene::SceneLighting::with_sun([0.470588; 3], vec![], sun)
+                    .with_sun_shadows(false);
+            lighting.pal5_unshadowed = Some(radiance::scene::Pal5UnshadowedLighting {
+                gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
+                skin_ambient_scale: 0.8,
+            });
+            if asset_loader.glow_enabled() {
+                lighting.bloom = Some(radiance::scene::Bloom::new(
+                    [0.12549; 3],
+                    [0.05098; 3],
+                    1,
+                ));
+            }
+            scene.set_lighting(lighting);
+            FogController::new(0.0, 1.0, [0, 0, 15], fog_far, far, false, false)
+        };
+
+        let skybox_id = env
+            .as_ref()
+            .and_then(|env| env.skybox_asset_id())
+            .or(fallback_skybox);
+        let skybox_height = env.as_ref().and_then(|env| env.skybox_height);
+        let skybox = skybox_id.and_then(|id| {
+            let entity = asset_loader.load_skybox(id, skybox_height)?;
+            scene.add_entity(entity.clone());
+            Some(entity)
+        });
+        let sky_rotation = map_lighting
+            .as_ref()
+            .and_then(|map| map.sky_rotation)
+            .unwrap_or(2);
+        let map_pre_lit = map_lighting.as_ref().map_or(1.0, |map| map.pre_lit);
+
+        Self {
+            scene,
+            skybox,
+            sky_rotation,
+            terrain_patches: Vec::new(),
+            ground_collision: None,
+            grass_fades: Vec::new(),
+            sun: None,
+            lens_flare: None,
+            weather: None,
+            sprite_emitters: Vec::new(),
+            fog: fog_controller,
+            prequel_light_scales: None,
+            prelight_enabled_mix: asset_loader.skin_ambient_mix(map_pre_lit),
+        }
+    }
+
+    pub fn advance_sky(&self, delta_sec: f32) {
+        if let Some(skybox) = &self.skybox {
+            skybox
+                .transform()
+                .borrow_mut()
+                .rotate_axis_angle(&Vec3::UP, sky_yaw_delta(self.sky_rotation, delta_sec));
+        }
+    }
+
+    pub fn advance_water_time(&self, delta_sec: f32) {
+        let scene = self.scene.inner::<CoreScene>();
+        scene.set_water_time(scene.water_time().map_or(0.0, |time| time + delta_sec));
     }
 
     pub fn set_weather(
@@ -661,6 +820,7 @@ impl Pal5Scene {
     }
 
     pub fn update_atmosphere(&mut self, dt: f32, focus: Vec3, cam_eye: Vec3, cam_target: Vec3) {
+        self.advance_sky(dt);
         if self.fog.update(dt) {
             let mut lighting = self.scene.lighting().clone();
             self.fog.apply_to_lighting(&mut lighting);
@@ -955,6 +1115,12 @@ fn remove_rendering_geometry(entity: &ComRc<IEntity>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_yaw_delta_converts_tenths_of_a_degree_per_second() {
+        assert!((sky_yaw_delta(2, 1.0) - 0.2_f32.to_radians()).abs() < 1e-7);
+        assert!((sky_yaw_delta(-10, 0.5) + 0.5_f32.to_radians()).abs() < 1e-7);
+    }
 
     #[test]
     fn prequel_static_gloss_lift_recovers_unscaled_ambient_for_any_map() {
