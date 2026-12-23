@@ -135,9 +135,39 @@ pub fn attack_contact_point_with_bonus(
 
 /// Standard native 0x50bcd0 (380.0) and fast boss 0x50c320 (570.0 for 738/739)
 /// travel, shared by approach and return tasks.
+/// Retail PAL3A `0x5014ad`: computes the protector's intercept point in front
+/// of the heroine along the heroine->attacker line (`32.0` units), stepped
+/// `10.0` units back toward the protector unless already within `4.0` units.
+pub fn protect_destination(
+    protector_pos: Vec3,
+    heroine_rest: Vec3,
+    attacker_rest: Vec3,
+) -> Result<Vec3> {
+    if !finite(protector_pos) || !finite(heroine_rest) || !finite(attacker_rest) {
+        bail!("Invalid Protect coordinates");
+    }
+    let dir = normalize(Vec3::sub(&attacker_rest, &heroine_rest));
+    let base = Vec3::new(
+        heroine_rest.x + dir.x * 32.,
+        heroine_rest.y + dir.y * 32.,
+        heroine_rest.z + dir.z * 32.,
+    );
+    let offset = Vec3::sub(&protector_pos, &base);
+    if length(offset) < 4. {
+        return Ok(base);
+    }
+    let step = normalize(offset);
+    Ok(Vec3::new(
+        base.x + step.x * 10.,
+        base.y + step.y * 10.,
+        base.z + step.z * 10.,
+    ))
+}
+
 pub struct StandardTravel {
     slot: usize,
     speed: f32,
+    arrival_distance: f64,
     position: Vec3,
     destination: Vec3,
     velocity: Option<Vec3>,
@@ -149,6 +179,11 @@ pub struct StandardTravel {
 impl StandardTravel {
     pub fn new(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
         Self::with_speed(slot, position, destination, 380.)
+    }
+
+    /// Native PAL3A `0x5014ad` (`0x55e724 = 480.0f`, `0x558760 = 4.0f`): Protect dash.
+    pub fn new_protect(slot: usize, position: Vec3, destination: Vec3) -> Result<Self> {
+        Self::with_speed_and_arrival(slot, position, destination, 480., 4.)
     }
 
     pub(super) fn for_lineup(
@@ -176,12 +211,23 @@ impl StandardTravel {
     }
 
     fn with_speed(slot: usize, position: Vec3, destination: Vec3, speed: f32) -> Result<Self> {
+        Self::with_speed_and_arrival(slot, position, destination, speed, 2.)
+    }
+
+    fn with_speed_and_arrival(
+        slot: usize,
+        position: Vec3,
+        destination: Vec3,
+        speed: f32,
+        arrival_distance: f64,
+    ) -> Result<Self> {
         if slot >= 11 || !finite(position) || !finite(destination) {
             bail!("Invalid standard travel actor or coordinates");
         }
         Ok(Self {
             slot,
             speed,
+            arrival_distance,
             position: reflected(position),
             destination: reflected(destination),
             velocity: None,
@@ -200,7 +246,8 @@ impl StandardTravel {
     }
 
     fn needs_animation(&self) -> bool {
-        !self.initialized && length(Vec3::sub(&self.destination, &self.position)) >= 2.
+        !self.initialized
+            && length(Vec3::sub(&self.destination, &self.position)) >= self.arrival_distance
     }
 
     pub fn advance(&mut self, delta_sec: f64, enabled: bool) -> Result<TravelStep> {
@@ -222,7 +269,7 @@ impl StandardTravel {
         if !self.initialized {
             self.initialized = true;
             let remaining = Vec3::sub(&self.destination, &self.position);
-            if length(remaining) < 2. {
+            if length(remaining) < self.arrival_distance {
                 self.position = self.destination;
                 self.finished = true;
                 step.position = reflected(self.position);
@@ -259,7 +306,7 @@ impl StandardTravel {
         }
         self.position = position;
         let remaining = Vec3::sub(&self.destination, &self.position);
-        let close = length(remaining) < 2.;
+        let close = length(remaining) < self.arrival_distance;
         // Original compares degree-valued headings with this radian-valued
         // constant. Preserve the native threshold rather than correcting it.
         let overshot = !close
@@ -634,6 +681,35 @@ impl ActorTravel {
         })
     }
 
+    pub(crate) fn new_protect(
+        entity: ComRc<IEntity>,
+        slot: usize,
+        destination: Vec3,
+        clips: super::action_clips::CombatActionClips,
+    ) -> Result<Self> {
+        let controller = RoleController::get_role_controller(entity.clone())
+            .ok_or_else(|| anyhow::anyhow!("Missing travel role controller"))?;
+        let role = controller.inner::<RoleController>();
+        if !role.is_active() || role.auto_play_idle() {
+            bail!("Travel requires a battle-owned active role");
+        }
+        let position = entity.transform().borrow().position();
+        let motion =
+            TravelMotion::Standard(StandardTravel::new_protect(slot, position, destination)?);
+        let playback_id = role.playback_id();
+        Ok(Self {
+            slot,
+            enemy_role: None,
+            destination,
+            entity,
+            controller,
+            playback_id,
+            animation: None,
+            clip: clips.attack_move,
+            motion,
+        })
+    }
+
     pub fn advance(&mut self, delta_sec: f64, enabled: bool) -> Result<TravelStep> {
         if !delta_sec.is_finite() || delta_sec < 0. {
             bail!("Invalid actor travel delta");
@@ -770,6 +846,30 @@ pub(super) fn apply_heading(transform: &mut radiance::math::Transform, yaw_degre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_destination_and_dash_match_pal3a_5014ad() {
+        let heroine = Vec3::new(0., 0., 0.);
+        let attacker = Vec3::new(100., 0., 0.);
+        let protector = Vec3::new(32., 0., 50.);
+        let dest = protect_destination(protector, heroine, attacker).unwrap();
+        assert!((dest.x - 32.).abs() < 1e-4);
+        assert!((dest.z - 10.).abs() < 1e-4);
+
+        let close_protector = Vec3::new(33., 0., 1.);
+        let snapped = protect_destination(close_protector, heroine, attacker).unwrap();
+        assert!((snapped.x - 32.).abs() < 1e-4);
+        assert!(snapped.z.abs() < 1e-4);
+
+        let mut dash =
+            StandardTravel::new_protect(0, Vec3::new(0., 0., 0.), Vec3::new(480., 0., 0.)).unwrap();
+        let half = dash.advance(0.5, true).unwrap();
+        assert!(!half.finished);
+        assert!((half.position.x - 240.).abs() < 1e-3);
+        let done = dash.advance(0.495, true).unwrap();
+        assert!(done.finished);
+        assert!((done.position.x - 480.).abs() < 1e-3);
+    }
 
     #[test]
     fn native_travel_loop_counts_are_not_looping_booleans() {

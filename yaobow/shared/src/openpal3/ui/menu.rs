@@ -4,8 +4,8 @@ use crosscom::ComRc;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
-    save_load::{self, AudioControls, Browser, BrowserKeys, SlotAction},
     save_font::SaveFont,
+    save_load::{self, AudioControls, Browser, BrowserKeys, SlotAction},
 };
 use crate::openpal3::{
     comdef::IPal3MenuState,
@@ -199,7 +199,8 @@ impl Menu {
         self.feedback.clear();
         self.enter_panel(game);
         if self.tab == 7 {
-            self.browser.begin_adventure(game.save_slots(), game.is_pal3a(), self.browser.saving);
+            self.browser
+                .begin_adventure(game.save_slots(), game.is_pal3a(), self.browser.saving);
         }
     }
 
@@ -226,12 +227,15 @@ impl Menu {
         if (0..=7).contains(&page)
             && (game.menu_page_available(page) || (page == 6 && game.is_pal3a()))
         {
-            if self.tab != page { game.sword_purify_cancel(); }
+            if self.tab != page {
+                game.sword_purify_cancel();
+            }
             self.tab = page;
             self.enter_panel(game);
             self.feedback.clear();
             if page == 7 {
-                self.browser.begin_adventure(game.save_slots(), game.is_pal3a(), true);
+                self.browser
+                    .begin_adventure(game.save_slots(), game.is_pal3a(), true);
             }
         }
     }
@@ -268,6 +272,7 @@ impl Menu {
             self.party_page = 0;
         }
         match self.tab {
+            0 => game.status_opened(),
             1 => self.category = 0,
             2 => {
                 self.equipment_category = 0;
@@ -279,7 +284,8 @@ impl Menu {
                 self.book_category = 0;
                 self.book_index = 0;
                 self.justice_book = JusticeBook::Closed;
-                game.inner::<Pal3MenuState>().request_justice_book_clip(BookClip::Cover);
+                game.inner::<Pal3MenuState>()
+                    .request_justice_book_clip(BookClip::Cover);
                 self.held = -1;
             }
             _ => {}
@@ -319,7 +325,8 @@ impl Menu {
             return true;
         }
         if self.tab == 5 && self.sword_purifying && (keys.left || keys.right) {
-            self.sword_stock_category = (self.sword_stock_category + if keys.left { 4 } else { 1 }) % 5;
+            self.sword_stock_category =
+                (self.sword_stock_category + if keys.left { 4 } else { 1 }) % 5;
             return true;
         }
         if self.tab == 6 && (keys.left || keys.right) {
@@ -329,7 +336,8 @@ impl Menu {
         if self.tab == 5 && game.is_pal3a() {
             let count = game.journal_count();
             if count > 0 && (keys.up || keys.down) {
-                self.list_cursor = (self.list_cursor + if keys.up { -1 } else { 1 }).clamp(0, count - 1);
+                self.list_cursor =
+                    (self.list_cursor + if keys.up { -1 } else { 1 }).clamp(0, count - 1);
                 self.page = self.page.min(self.list_cursor).max(self.list_cursor - 8);
                 self.description_first = 0;
                 self.held = -1;
@@ -645,7 +653,10 @@ impl Menu {
             let over = p.over(x, y, w, h);
             c.blit(
                 &format!("UI/Menu/Sub_Exit{}.tga", variant(over, p.down)),
-                x, y, w, h,
+                x,
+                y,
+                w,
+                h,
             );
             return !self.button(20, over, p);
         }
@@ -755,13 +766,17 @@ impl Menu {
                     if self.tab == 0 {
                         paint_character(c, game, role, i);
                     }
-                    let highlighted = self.magic_target.as_ref().map_or(self.role == role, |target| {
-                        if target.role == -1 {
-                            game.field_magic_targets(self.role, target.spell) & (1 << role) != 0
-                        } else {
-                            target.role == role
-                        }
-                    });
+                    let highlighted =
+                        self.magic_target
+                            .as_ref()
+                            .map_or(self.role == role, |target| {
+                                if target.role == -1 {
+                                    game.field_magic_targets(self.role, target.spell) & (1 << role)
+                                        != 0
+                                } else {
+                                    target.role == role
+                                }
+                            });
                     paint_resources(c, game, role, i, highlighted);
                     let y = 62. + f64::from(i) * 122.;
                     let over = p.over(606., y, 184., 100.);
@@ -774,7 +789,8 @@ impl Menu {
                     } else if self.button(30 + i, over, p) {
                         if let Some(target) = &mut self.magic_target {
                             if target.role >= 0
-                                && game.field_magic_targets(self.role, target.spell) & (1 << role) != 0
+                                && game.field_magic_targets(self.role, target.spell) & (1 << role)
+                                    != 0
                             {
                                 target.role = role;
                             }
@@ -801,6 +817,9 @@ impl Menu {
                         176.,
                     );
                 }
+            }
+            if self.tab == 0 && game.is_pal3a() {
+                paint_page_preview(c, game, 0);
             }
             if count > 4 && self.tab <= 3 {
                 c.menu_text(608., 524., "切换队员", true);
@@ -950,7 +969,12 @@ impl Menu {
                     SlotAction::Save => {
                         let saved = game.save_slot(slot);
                         self.browser.slots = Some(game.save_slots());
-                        self.browser.feedback = if saved { "保存成功" } else { "保存失败" }.into();
+                        self.browser.feedback = if saved {
+                            "保存成功"
+                        } else {
+                            "保存失败"
+                        }
+                        .into();
                     }
                     SlotAction::Load => {
                         if !game.request_load(slot) {
@@ -1553,8 +1577,16 @@ impl Menu {
             c.blit(&format!("{ROOT}Magic/Skill_Grid.tga"), 232., y, 333., 29.);
             if i < count {
                 let id = game.magic_item(self.role, self.magic_category, i);
-                let level = if composition { 0 } else { game.magic_level(self.role, id) };
-                let name = if composition { game.item_name(id) } else { game.magic_name(id) };
+                let level = if composition {
+                    0
+                } else {
+                    game.magic_level(self.role, id)
+                };
+                let name = if composition {
+                    game.item_name(id)
+                } else {
+                    game.magic_name(id)
+                };
                 c.menu_text(
                     240.,
                     y + 5.,
@@ -1572,7 +1604,10 @@ impl Menu {
                 };
                 c.menu_text(475., y + 5., &status, composition || level > 0);
                 let over = p.over(232., y, 333., 29.);
-                if self.magic_target.is_none() && over && p.press && self.second_click
+                if self.magic_target.is_none()
+                    && over
+                    && p.press
+                    && self.second_click
                     && self.list_cursor == i
                 {
                     if composition {
@@ -1714,7 +1749,8 @@ impl Menu {
                     save_load::paint_confirmation(c, p, &prompt);
                     return;
                 }
-                if keys.cancel || right_click || self.button(531, save_load::confirmation_no(p), p) {
+                if keys.cancel || right_click || self.button(531, save_load::confirmation_no(p), p)
+                {
                     self.composition_dialog = None;
                 } else if keys.confirm || self.button(530, save_load::confirmation_yes(p), p) {
                     match host.compose(role, product) {
@@ -1730,7 +1766,9 @@ impl Menu {
                         }
                         Err(error) => {
                             self.show_composition_blocked(error);
-                            if let Some(CompositionDialog::Notice { text, .. }) = &self.composition_dialog {
+                            if let Some(CompositionDialog::Notice { text, .. }) =
+                                &self.composition_dialog
+                            {
                                 Self::paint_composition_notice(c, text);
                             }
                         }
@@ -1749,7 +1787,10 @@ impl Menu {
                     use std::fmt::Write as _;
 
                     let mut text = if outcome.success {
-                        format!("\n    合成成功！\n    得到{} [数量1]\n", game.item_name(*product))
+                        format!(
+                            "\n    合成成功！\n    得到{} [数量1]\n",
+                            game.item_name(*product)
+                        )
                     } else {
                         "\n    合成失败！\n".to_owned()
                     };
@@ -1768,8 +1809,15 @@ impl Menu {
                 }
             }
             CompositionDialog::Notice { shown, armed, text } => {
-                let dismiss = p.press || keys.confirm || keys.space || keys.cancel
-                    || keys.up || keys.down || keys.left || keys.right || keys.tab;
+                let dismiss = p.press
+                    || keys.confirm
+                    || keys.space
+                    || keys.cancel
+                    || keys.up
+                    || keys.down
+                    || keys.left
+                    || keys.right
+                    || keys.tab;
                 if *armed && dismiss {
                     self.composition_dialog = None;
                 } else {
@@ -1782,15 +1830,18 @@ impl Menu {
     }
 
     fn paint_synthesis_sparks(&mut self, c: &Canvas) {
-        self.synthesis_sparks.paint(
-            c.ui,
-            c.atlas,
-            [c.x as f32, c.y as f32, c.scale as f32],
-        );
+        self.synthesis_sparks
+            .paint(c.ui, c.atlas, [c.x as f32, c.y as f32, c.scale as f32]);
     }
 
     fn paint_composition_notice(c: &Canvas, text: &str) {
-        c.blit("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga", 300., 200., 256., 156.);
+        c.blit(
+            "ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga",
+            300.,
+            200.,
+            256.,
+            156.,
+        );
         c.text(306., 206., 18., [1., 251. / 255., 31. / 255., 1.], text);
     }
 
@@ -1910,19 +1961,29 @@ impl Menu {
             c.blit(&format!("{ROOT}Sword/yjfx0.tga"), 506., 28., 113., 100.);
         }
         paint_page_preview(c, game, 5);
-        game.sword_visual_texture(self.sword_purifying, self.sword_positive, c.ui.time_milliseconds());
+        game.sword_visual_texture(
+            self.sword_purifying,
+            self.sword_positive,
+            c.ui.time_milliseconds(),
+        );
         for index in 0..168 {
             let texture = game.sword_visual_particle(index, 0);
-            if texture == 0 { continue; }
+            if texture == 0 {
+                continue;
+            }
             let x = game.sword_visual_particle(index, 1) as f64;
             let y = game.sword_visual_particle(index, 2) as f64;
             let size = game.sword_visual_particle(index, 3) as f64;
-            c.image_tinted(texture, [x, y, x + size, y + size], [
-                game.sword_visual_particle(index, 4) as f64 / 255.,
-                game.sword_visual_particle(index, 5) as f64 / 255.,
-                game.sword_visual_particle(index, 6) as f64 / 255.,
-                game.sword_visual_particle(index, 7) as f64 / 255.,
-            ]);
+            c.image_tinted(
+                texture,
+                [x, y, x + size, y + size],
+                [
+                    game.sword_visual_particle(index, 4) as f64 / 255.,
+                    game.sword_visual_particle(index, 5) as f64 / 255.,
+                    game.sword_visual_particle(index, 6) as f64 / 255.,
+                    game.sword_visual_particle(index, 7) as f64 / 255.,
+                ],
+            );
         }
         for (i, (element, y)) in [
             ("shui", 146.),
@@ -1945,7 +2006,9 @@ impl Menu {
             } else {
                 for (field, side) in [(2, 0), (1, 1)] {
                     let selected = game.sword_cultivation(i as i32, field);
-                    if selected { continue; }
+                    if selected {
+                        continue;
+                    }
                     let x = if side == 0 { 694. } else { 730. };
                     c.blit(
                         &format!(
@@ -1957,16 +2020,25 @@ impl Menu {
                         43.,
                         51.,
                     );
-                    if self.button(460 + i as i32 * 2 + side, p.over(x, y + f64::from(side), 43., 51.), p)
-                        && !self.sword_purifying && (side == 1) == self.sword_positive
-                        && game.sword_purify_start(i as i32, self.sword_positive) {
+                    if self.button(
+                        460 + i as i32 * 2 + side,
+                        p.over(x, y + f64::from(side), 43., 51.),
+                        p,
+                    ) && !self.sword_purifying
+                        && (side == 1) == self.sword_positive
+                        && game.sword_purify_start(i as i32, self.sword_positive)
+                    {
                         self.sword_element = i;
                         self.sword_purifying = true;
                     }
                 }
             }
         }
-        let mode = if self.sword_positive { "Lunar" } else { "Positive" };
+        let mode = if self.sword_positive {
+            "Lunar"
+        } else {
+            "Positive"
+        };
         c.blit(&format!("{ROOT}Sword/{mode}0.tga"), 291., 466., 200., 60.);
         if self.button(451, p.over(291., 466., 200., 60.), p) {
             self.sword_positive = !self.sword_positive;
@@ -2011,7 +2083,12 @@ impl Menu {
                 let id = game.sword_stock_item(self.sword_stock_category, row);
                 let y = 150. + row as f64 * 22.;
                 c.menu_text(280., y, &game.item_name(id), false);
-                c.menu_text(415., y, &format!("{}", game.sword_stock_quantity(id)), false);
+                c.menu_text(
+                    415.,
+                    y,
+                    &format!("{}", game.sword_stock_quantity(id)),
+                    false,
+                );
                 c.menu_text(440., y, "+", p.over(440., y, 18., 18.));
                 c.menu_text(465., y, "-", p.over(465., y, 18., 18.));
                 if self.button(520 + row, p.over(440., y, 18., 18.), p) {
@@ -2021,10 +2098,21 @@ impl Menu {
                     game.sword_stock_remove(id);
                 }
             }
-            c.menu_text(280., 410., &format!("{}/300", game.sword_stock_total()), true);
+            c.menu_text(
+                280.,
+                410.,
+                &format!("{}/300", game.sword_stock_total()),
+                true,
+            );
             for (id, x, name) in [(550, 226., "Yes"), (551, 472., "No")] {
                 let over = p.over(x, 502., 96., 26.);
-                c.blit(&format!("{ROOT}MUIDialog/Normal/{name}{}.tga", variant(over, p.down)), x, 502., 96., 26.);
+                c.blit(
+                    &format!("{ROOT}MUIDialog/Normal/{name}{}.tga", variant(over, p.down)),
+                    x,
+                    502.,
+                    96.,
+                    26.,
+                );
                 if self.button(id, over, p) {
                     if id == 550 {
                         self.sword_confirmation = game.sword_purify_confirm();
@@ -2041,15 +2129,25 @@ impl Menu {
     }
 
     fn paint_handbook(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
-        let root = if game.is_pal3a() { "UI/SubGame/JusticeBook/" } else { "ui/GameMainUI/JusticeBook/" };
+        let root = if game.is_pal3a() {
+            "UI/SubGame/JusticeBook/"
+        } else {
+            "ui/GameMainUI/JusticeBook/"
+        };
         if !game.is_pal3a() {
             let texture = game.handbook_turn(0);
-            if texture != 0 { c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
+            if texture != 0 {
+                c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
+            }
         }
         if let Some(category) = self.paint_book_tabs(c, root, p, Some(self.book_category)) {
             if game.is_pal3a() {
                 if category != self.book_category {
-                    let clip = if category < self.book_category { BookClip::Previous } else { BookClip::Next };
+                    let clip = if category < self.book_category {
+                        BookClip::Previous
+                    } else {
+                        BookClip::Next
+                    };
                     self.turn_justice_book(game, clip, category, 0);
                     return;
                 }
@@ -2069,13 +2167,26 @@ impl Menu {
         let up = p.over(68., 368., 22., 36.);
         let down = p.over(690., 368., 22., 36.);
         let can_go_back = self.book_index > 0 || (game.is_pal3a() && self.book_category > 0);
-        let can_go_forward = self.book_index + 1 < count || (game.is_pal3a() && self.book_category < 5);
-        let up_art = if can_go_back { format!("Pgup{}", variant(up, p.down)) } else { "UnUp".to_owned() };
-        let down_art = if can_go_forward { format!("Pgdw{}", variant(down, p.down)) } else { "UnDw".to_owned() };
+        let can_go_forward =
+            self.book_index + 1 < count || (game.is_pal3a() && self.book_category < 5);
+        let up_art = if can_go_back {
+            format!("Pgup{}", variant(up, p.down))
+        } else {
+            "UnUp".to_owned()
+        };
+        let down_art = if can_go_forward {
+            format!("Pgdw{}", variant(down, p.down))
+        } else {
+            "UnDw".to_owned()
+        };
         c.blit(&format!("{root}{up_art}.tga"), 68., 368., 22., 36.);
         c.blit(&format!("{root}{down_art}.tga"), 690., 368., 22., 36.);
-        if self.button(470, p.over(68., 368., 22., 36.), p) { self.move_handbook(game, -1); }
-        if self.button(471, p.over(690., 368., 22., 36.), p) { self.move_handbook(game, 1); }
+        if self.button(470, p.over(68., 368., 22., 36.), p) {
+            self.move_handbook(game, -1);
+        }
+        if self.button(471, p.over(690., 368., 22., 36.), p) {
+            self.move_handbook(game, 1);
+        }
         if game.is_pal3a() && matches!(self.justice_book, JusticeBook::Turning { .. }) {
             return;
         }
@@ -2085,34 +2196,72 @@ impl Menu {
         }
         let id = game.handbook_id(self.book_category as i32, self.book_index as i32);
         let preview = game.handbook_preview_texture(id);
-        if preview != 0 { c.image(preview, [0., 0., 800., 600.], [0., 0., 1., 1.]); }
+        if preview != 0 {
+            c.image(preview, [0., 0., 800., 600.], [0., 0., 1., 1.]);
+        }
         c.menu_text(156., 140., game.handbook_name(id), true);
-        for (index, line) in wrap_description(game.handbook_description(id), 28).iter().take(8).enumerate() {
+        for (index, line) in wrap_description(game.handbook_description(id), 28)
+            .iter()
+            .take(8)
+            .enumerate()
+        {
             c.menu_text(156., 180. + index as f64 * 20., line, false);
         }
 
         {
-            let labels = if game.is_pal3a() { ["精", "神", "水", "火", "风", "雷", "土", "武", "防", "速", "运", "经验"] }
-                else { ["精", "神", "水", "火", "雷", "风", "土", "武", "防", "速", "运", "经验"] };
+            let labels = if game.is_pal3a() {
+                [
+                    "精", "神", "水", "火", "风", "雷", "土", "武", "防", "速", "运", "经验",
+                ]
+            } else {
+                [
+                    "精", "神", "水", "火", "雷", "风", "土", "武", "防", "速", "运", "经验",
+                ]
+            };
             for (index, label) in labels.iter().enumerate() {
-                c.menu_text(460., 180. + index as f64 * 22., &format!("{label} {}", game.handbook_attribute(id, index as i32)), false);
+                c.menu_text(
+                    460.,
+                    180. + index as f64 * 22.,
+                    &format!("{label} {}", game.handbook_attribute(id, index as i32)),
+                    false,
+                );
             }
             for index in 0..4 {
                 let spell = game.handbook_spell(id, index);
                 if spell != 0 {
-                    c.menu_text(590., 180. + index as f64 * 22., game.magic_name(spell), false);
+                    c.menu_text(
+                        590.,
+                        180. + index as f64 * 22.,
+                        game.magic_name(spell),
+                        false,
+                    );
                 }
             }
         }
     }
 
-    fn paint_book_tabs(&mut self, c: &Canvas, root: &str, p: Pointer, selected: Option<usize>) -> Option<usize> {
+    fn paint_book_tabs(
+        &mut self,
+        c: &Canvas,
+        root: &str,
+        p: Pointer,
+        selected: Option<usize>,
+    ) -> Option<usize> {
         let mut clicked = None;
-        for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"].into_iter().enumerate() {
+        for (i, name) in ["Gods", "Immortal", "Ghost", "Demon", "Human", "Magic"]
+            .into_iter()
+            .enumerate()
+        {
             let y = 86. + i as f64 * 50.;
             let over = p.over(706., y, 82., 25.);
             let active = selected == Some(i);
-            c.blit(&format!("{root}{name}{}.tga", u8::from(active)), 706., y, 82., 25.);
+            c.blit(
+                &format!("{root}{name}{}.tga", u8::from(active)),
+                706.,
+                y,
+                82.,
+                25.,
+            );
             if over && !active {
                 c.blit(&format!("{root}Pass{name}0.tga"), 706., y, 82., 25.);
             }
@@ -2143,19 +2292,35 @@ impl Menu {
             } else {
                 return;
             };
-            let clip = if direction < 0 { BookClip::Previous } else { BookClip::Next };
+            let clip = if direction < 0 {
+                BookClip::Previous
+            } else {
+                BookClip::Next
+            };
             self.turn_justice_book(game, clip, category, record);
             return;
         }
-        if count == 0 { return; }
-        let next = if direction < 0 { self.book_index.saturating_sub(1) } else { (self.book_index + 1).min(count - 1) };
+        if count == 0 {
+            return;
+        }
+        let next = if direction < 0 {
+            self.book_index.saturating_sub(1)
+        } else {
+            (self.book_index + 1).min(count - 1)
+        };
         if next != self.book_index {
             self.book_index = next;
             game.handbook_turn(direction);
         }
     }
 
-    fn turn_justice_book(&mut self, game: &ComRc<IPal3MenuState>, clip: BookClip, category: usize, record: usize) {
+    fn turn_justice_book(
+        &mut self,
+        game: &ComRc<IPal3MenuState>,
+        clip: BookClip,
+        category: usize,
+        record: usize,
+    ) {
         let host = game.inner::<Pal3MenuState>();
         host.request_justice_book_clip(clip);
         self.justice_book = JusticeBook::Turning { category, record };
@@ -2191,11 +2356,35 @@ impl Menu {
             self.page = self.page.clamp(0, last_page);
             let thumb_y = 172. + 218. * f64::from(self.page) / f64::from(last_page);
             for (art, y) in [
-                (if up && p.down { 6 } else if up { 5 } else { 4 }, 146.),
+                (
+                    if up && p.down {
+                        6
+                    } else if up {
+                        5
+                    } else {
+                        4
+                    },
+                    146.,
+                ),
                 (0, thumb_y),
-                (if down && p.down { 9 } else if down { 8 } else { 7 }, 416.),
+                (
+                    if down && p.down {
+                        9
+                    } else if down {
+                        8
+                    } else {
+                        7
+                    },
+                    416.,
+                ),
             ] {
-                c.blit(&format!("{COMMON}Scroll/scrollbar{art}.tga"), 749., y, 22., 26.);
+                c.blit(
+                    &format!("{COMMON}Scroll/scrollbar{art}.tga"),
+                    749.,
+                    y,
+                    22.,
+                    26.,
+                );
             }
         } else {
             self.page = 0;
@@ -2205,7 +2394,9 @@ impl Menu {
         }
         for row in 0..9 {
             let index = self.page + row;
-            if index >= count { break; }
+            if index >= count {
+                break;
+            }
             let y = 135. + f64::from(row) * 34.;
             let over = p.over(443., y, 298., 34.);
             if self.button(500 + row, over, p) {
@@ -2213,10 +2404,21 @@ impl Menu {
                 self.description_first = 0;
             }
             let selected = self.list_cursor == index;
-            let frame = if selected { 2 } else if over { 1 } else { 0 };
+            let frame = if selected {
+                2
+            } else if over {
+                1
+            } else {
+                0
+            };
             c.blit(&format!("{ROOT}RWTS/rw{frame}.tga"), 443., y, 298., 37.);
             let id = game.journal_task(index);
-            c.menu_text(453., y + 8., game.journal_title(id), selected || game.journal_kind(index) == 0);
+            c.menu_text(
+                453.,
+                y + 8.,
+                game.journal_title(id),
+                selected || game.journal_kind(index) == 0,
+            );
         }
         if (0..count).contains(&self.list_cursor) {
             let id = game.journal_task(self.list_cursor);
@@ -2225,9 +2427,16 @@ impl Menu {
             if p.over(142., 326., 170., 160.) && wheel != 0. {
                 self.description_first -= wheel.signum() as i32;
             }
-            self.description_first = self.description_first.clamp(0, (lines.len() as i32 - 8).max(0));
+            self.description_first = self
+                .description_first
+                .clamp(0, (lines.len() as i32 - 8).max(0));
             c.clip([142., 326., 312., 486.], |c| {
-                for (row, line) in lines.iter().skip(self.description_first as usize).take(8).enumerate() {
+                for (row, line) in lines
+                    .iter()
+                    .skip(self.description_first as usize)
+                    .take(8)
+                    .enumerate()
+                {
                     c.small_text(142., 326. + row as f64 * 19., line);
                 }
             });

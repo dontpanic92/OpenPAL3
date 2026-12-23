@@ -22,6 +22,12 @@ use super::{
     timeline::ACTOR_SLOTS,
 };
 
+pub(super) enum ProtectStep {
+    MoveIn(ActorTravel),
+    Pose(Option<(u64, u64)>),
+    Return(ActorTravel),
+}
+
 pub(super) enum Phase {
     Queued,
     PendingBlinkApproach(ActorBlinkTravel, ActorTravel),
@@ -38,7 +44,7 @@ pub(super) enum Phase {
     RestoreRest(ActorTravel),
     Reaction(Option<HitReaction>),
     Guard(Option<super::guard_presentation::GuardPose>),
-    Protect(Option<(u64, u64)>),
+    Protect(ProtectStep),
     Casting(super::casting::CastingAnimation),
     SourceDeath,
     DeathReleased,
@@ -1388,7 +1394,10 @@ mod tests {
         )
         .unwrap();
         let fallback_actor = fallback.battle.actor(2).unwrap();
-        assert_eq!(fallback_actor.weapon_subtype, data.item(6603).unwrap().subtype);
+        assert_eq!(
+            fallback_actor.weapon_subtype,
+            data.item(6603).unwrap().subtype
+        );
         assert!(MeleePresentation::clips(2, fallback_actor).is_ok());
         let model = super::super::arena::party_battle_model(2).unwrap();
         let clip = fileformats::mv3::read_mv3(

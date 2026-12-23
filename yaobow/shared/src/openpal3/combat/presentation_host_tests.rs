@@ -22,13 +22,19 @@ fn shipped_initial_party_ko_uses_dead_pose_and_stays_revivable() {
     assert_eq!(actor.vitals.current.hp, 0);
     assert!(!host.commands.ready_actors().any(|slot| slot == 0));
     assert_eq!(
-        RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap()
-            .inner::<RoleController>().active_animation_name(),
+        RoleController::get_role_controller(host.arena.actor(0).unwrap())
+            .unwrap()
+            .inner::<RoleController>()
+            .active_animation_name(),
         "z18",
     );
     let mut spell = fileformats::pal3::gdb::MagicDefinition {
-        id: 318, kind: 3, target_mode: 1, usable_by: [true; 5],
-        elements: [true, false, false, false, false], prerequisite: -1,
+        id: 318,
+        kind: 3,
+        target_mode: 1,
+        usable_by: [true; 5],
+        elements: [true, false, false, false, false],
+        prerequisite: -1,
         ..Default::default()
     };
     spell.conditions[24] = 2;
@@ -38,17 +44,24 @@ fn shipped_initial_party_ko_uses_dead_pose_and_stays_revivable() {
     assert!(magic.learn(4, 318, &data));
     let battle = host.commands.battle_mut_for_test();
     *battle = BattleState::new(
-        std::array::from_fn(|slot| battle.actor(slot).cloned()), Opening::Normal, 1, 0,
-    ).with_party_magic(magic);
-    host.commands.battle_mut_for_test()
+        std::array::from_fn(|slot| battle.actor(slot).cloned()),
+        Opening::Normal,
+        1,
+        0,
+    )
+    .with_party_magic(magic);
+    host.commands
+        .battle_mut_for_test()
         .resolve_player_spell(4, 318, SpellTargets::Single(0), [true; ACTOR_SLOTS], &data)
         .unwrap();
     assert!(host.commands.battle().actor(0).unwrap().vitals.enabled);
     assert!(host.commands.battle().actor(0).unwrap().vitals.current.hp > 0);
     host.advance(0.).unwrap();
     assert_eq!(
-        RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap()
-            .inner::<RoleController>().active_animation_name(),
+        RoleController::get_role_controller(host.arena.actor(0).unwrap())
+            .unwrap()
+            .inner::<RoleController>()
+            .active_animation_name(),
         "z17",
     );
     host.arena.scene.unload();
@@ -9468,11 +9481,7 @@ fn verify_shipped_combined_presentation(
                         let modifier = (selector - 5) as usize;
                         assert!(actor.stat_modifiers.set(modifier, true, false));
                     }
-                    11 if move_id == 506
-                        || pal3a_502
-                        || pal3a_507
-                        || (pal3a && is_508) =>
-                    {
+                    11 if move_id == 506 || pal3a_502 || pal3a_507 || (pal3a && is_508) => {
                         assert!(actor.stat_modifiers.set(6, true, false));
                     }
                     11 => actor.stat_modifiers.active[6] = true,
@@ -10375,9 +10384,12 @@ fn shipped_pal3a_action_poses_play_native_skill_and_item_clips() {
     for source in [0, 1, 2, 3, 4] {
         let battle = host.commands.battle_mut_for_test();
         battle.actor_mut_for_test(source).unwrap().attributes.luck = 200;
-        battle
-            .timeline_mut()
-            .set_progress(source, super::super::timeline::READY_THRESHOLD, 0, false);
+        battle.timeline_mut().set_progress(
+            source,
+            super::super::timeline::READY_THRESHOLD,
+            0,
+            false,
+        );
         host.queue_attack_command(source, 5).unwrap();
     }
     host.turns_allowed = false;
@@ -11506,9 +11518,18 @@ fn shipped_pal3a_sparticle_layers_submit_and_retire() {
         )
     };
     let projection = super::super::quad_projection::QuadProjection::for_scene(&camera);
-    runtime.world.prepare_quads(&runtime.quad_textures, &camera, &projection, context)
-        .unwrap().submit(&mut sink).ok().unwrap();
-    assert!(sink.0.iter().all(|draw| !draw.material().params().fog_exempt));
+    runtime
+        .world
+        .prepare_quads(&runtime.quad_textures, &camera, &projection, context)
+        .unwrap()
+        .submit(&mut sink)
+        .ok()
+        .unwrap();
+    assert!(
+        sink.0
+            .iter()
+            .all(|draw| !draw.material().params().fog_exempt)
+    );
     let atlas = sink.0[1].vertices().data().to_vec();
     runtime.world.advance_to(0.25).unwrap();
     assert_eq!(runtime.submit_scene_quads(&mut sink, &camera).unwrap(), 2);
@@ -12448,9 +12469,8 @@ fn shipped_pal3a_protect_title_credits_pre_hit_pose_even_if_attack_misses() {
     let mut battle = BattleState::new(actors, Opening::EnemiesReady, 1, 0);
     battle.set_game(game);
     assert!(battle.set_protect_target(Some(1)));
-    let mut host = Box::new(
-        BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap(),
-    );
+    let mut host =
+        Box::new(BattlePresentationHost::new(arena, BattleCommands::new(battle), entry).unwrap());
     host.arena.scene.load();
     host.arena.scene.set_active(true);
     for _ in 0..180 {
@@ -12487,18 +12507,23 @@ fn shipped_pal3a_protect_title_credits_pre_hit_pose_even_if_attack_misses() {
     let mut probe = PresentationHostStep::default();
     for boundary in [50., 120.] {
         place_attacker(boundary);
-        host.advance_protect_admission(5, attack, &mut probe).unwrap();
+        host.advance_protect_admission(5, attack, &mut probe)
+            .unwrap();
         assert_eq!(probe.protect_actions, 0);
     }
     place_attacker(80.);
     assert!(host.actor_tasks[0].acquire(777, true));
-    host.advance_protect_admission(5, attack, &mut probe).unwrap();
+    host.advance_protect_admission(5, attack, &mut probe)
+        .unwrap();
     assert_eq!(probe.protect_actions, 0);
     host.actor_tasks[0].release(777).unwrap();
     let step = host.advance(0.).unwrap();
     assert_eq!(step.protect_actions, 1);
     assert!(step.melees.iter().all(|(_, action)| action.hits.is_empty()));
-    assert_eq!(host.actor_tasks[0].owner(), Some((attack.task_owner(), true)));
+    assert_eq!(
+        host.actor_tasks[0].owner(),
+        Some((attack.task_owner(), true))
+    );
 
     let mut state = PersistentState::new(game.app_name().into());
     state.record_protect_title(99, &data);
@@ -12516,6 +12541,7 @@ fn shipped_pal3a_protect_title_credits_pre_hit_pose_even_if_attack_misses() {
     assert_eq!(pal3.inventory().quantity(6626), 0);
 
     let role = RoleController::get_role_controller(host.arena.actor(0).unwrap()).unwrap();
+    let mut saw_move_in = false;
     let mut saw_pose = false;
     let mut saw_miss = false;
     for _ in 0..600 {
@@ -12527,18 +12553,20 @@ fn shipped_pal3a_protect_title_credits_pre_hit_pose_even_if_attack_misses() {
         host.arena.scene.update(1. / 60.);
         let step = host.advance(1. / 60.).unwrap();
         assert_eq!(step.protect_actions, 0);
+        saw_move_in |= !host.arena.actor_at_rest(0).unwrap();
         saw_pose |= role.inner::<RoleController>().active_animation_name() == "z062";
         for hit in step.melees.iter().flat_map(|(_, action)| &action.hits) {
             assert!(!hit.protected);
             assert!(hit.recipient.is_none());
             saw_miss = true;
         }
-        if host.melees[5].is_none() {
+        if host.melees[5].is_none() && host.actor_tasks[0].owner().is_none() {
             break;
         }
     }
-    assert!(saw_pose && saw_miss);
+    assert!(saw_move_in && saw_pose && saw_miss);
     assert!(host.actor_tasks[0].owner().is_none());
+    assert!(host.arena.actor_at_rest(0).unwrap());
     host.arena.scene.unload();
 }
 
@@ -13067,7 +13095,10 @@ fn shipped_pal3a_battle_presentation_host_runs_live_effects() {
         host.submit_effect_quads(&mut sink).unwrap();
         sink.batches.iter().flatten().any(|draw| {
             draw.material().textures().iter().any(|texture| {
-                texture.name().to_ascii_lowercase().contains("/effect/guang9.")
+                texture
+                    .name()
+                    .to_ascii_lowercase()
+                    .contains("/effect/guang9.")
             })
         })
     });

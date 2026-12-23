@@ -79,7 +79,11 @@ fn serialize_big_map_options<S: serde::Serializer>(
     options: &[i32],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    options.iter().map(|value| *value as u8).collect::<Vec<_>>().serialize(serializer)
+    options
+        .iter()
+        .map(|value| *value as u8)
+        .collect::<Vec<_>>()
+        .serialize(serializer)
 }
 
 fn deserialize_big_map_options<'de, D: serde::Deserializer<'de>>(
@@ -442,7 +446,11 @@ impl PersistentState {
         }
     }
 
-    pub(crate) fn arm_field_poison(&mut self, terrain: u8, position: Vec3) -> Option<FieldPoisonMode> {
+    pub(crate) fn arm_field_poison(
+        &mut self,
+        terrain: u8,
+        position: Vec3,
+    ) -> Option<FieldPoisonMode> {
         let mode = match terrain {
             10 => FieldPoisonMode::HalfCurrentThenOne,
             6 => FieldPoisonMode::HalfMaximum,
@@ -677,11 +685,19 @@ impl PersistentState {
     }
 
     pub fn sword_page_enabled(&self, page: i32) -> bool {
-        match page { 5 => self.sword_pages[0], 6 => self.sword_pages[1], _ => true }
+        match page {
+            5 => self.sword_pages[0],
+            6 => self.sword_pages[1],
+            _ => true,
+        }
     }
 
     pub fn set_sword_page(&mut self, page: i32, enabled: bool) {
-        match page { 5 => self.sword_pages[0] = enabled, 6 => self.sword_pages[1] = enabled, _ => {} }
+        match page {
+            5 => self.sword_pages[0] = enabled,
+            6 => self.sword_pages[1] = enabled,
+            _ => {}
+        }
     }
 
     pub fn set_sword_skill(&mut self, enabled: bool) {
@@ -689,30 +705,46 @@ impl PersistentState {
     }
 
     pub fn sword_cultivation(&self, element: i32, field: i32) -> bool {
-        usize::try_from(element).ok().zip(usize::try_from(field).ok())
+        usize::try_from(element)
+            .ok()
+            .zip(usize::try_from(field).ok())
             .and_then(|(element, field)| self.sword_cultivation.get(element)?.get(field).copied())
             .unwrap_or(false)
     }
 
     pub fn record_sword_cultivation(&mut self, element: i32, positive: bool) -> bool {
-        let Ok(element) = usize::try_from(element) else { return false };
-        let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        let Ok(element) = usize::try_from(element) else {
+            return false;
+        };
+        let Some(flags) = self.sword_cultivation.get_mut(element) else {
+            return false;
+        };
         flags[if positive { 1 } else { 2 }] = true;
         true
     }
 
     pub fn confirm_sword_cultivation(&mut self, element: i32) -> bool {
-        let Ok(element) = usize::try_from(element) else { return false };
-        let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        let Ok(element) = usize::try_from(element) else {
+            return false;
+        };
+        let Some(flags) = self.sword_cultivation.get_mut(element) else {
+            return false;
+        };
         self.sword_cultivation_count = (self.sword_cultivation_count.max(0) + 1).min(9);
-        if !flags[1] && !flags[2] { return false; }
+        if !flags[1] && !flags[2] {
+            return false;
+        }
         flags[0] = true;
         true
     }
 
     pub fn fail_sword_cultivation(&mut self, element: i32) -> bool {
-        let Ok(element) = usize::try_from(element) else { return false };
-        let Some(flags) = self.sword_cultivation.get_mut(element) else { return false };
+        let Ok(element) = usize::try_from(element) else {
+            return false;
+        };
+        let Some(flags) = self.sword_cultivation.get_mut(element) else {
+            return false;
+        };
         flags[0] = false;
         self.sword_cultivation_count = (self.sword_cultivation_count - 1).max(0);
         true
@@ -724,7 +756,10 @@ impl PersistentState {
 
     pub fn composition_skill(&self, role: i32, category: i32) -> bool {
         (0..8).contains(&category)
-            && self.composition_skills.get(role as usize).is_some_and(|mask| mask & (1 << category) != 0)
+            && self
+                .composition_skills
+                .get(role as usize)
+                .is_some_and(|mask| mask & (1 << category) != 0)
     }
 
     pub(crate) fn task_journal(&self) -> &TaskJournal {
@@ -832,7 +867,9 @@ impl PersistentState {
         self.money
     }
 
-    pub fn hockshop_investment(&self) -> i32 { self.hockshop_investment }
+    pub fn hockshop_investment(&self) -> i32 {
+        self.hockshop_investment
+    }
 
     pub(crate) fn saved_hockshop_snapshot(&self) -> Option<&HockShopSnapshot> {
         self.hockshop_snapshot.as_ref()
@@ -853,7 +890,9 @@ impl PersistentState {
         self.hockshop_snapshot = Some(snapshot);
     }
 
-    pub fn handbook_records(&self) -> &[u32] { &self.handbook_records }
+    pub fn handbook_records(&self) -> &[u32] {
+        &self.handbook_records
+    }
 
     pub(crate) fn completion_save(&self, data: &StatsData) -> anyhow::Result<CompletionSave> {
         anyhow::ensure!(
@@ -1100,6 +1139,13 @@ impl PersistentState {
         }
     }
 
+    pub(crate) fn last_title_item_id(&self) -> u32 {
+        if self.app_name != crate::GameType::PAL3A.app_name() {
+            return 0;
+        }
+        self.achievements.last_title_item_id()
+    }
+
     pub(crate) fn award_status_titles(&mut self, data: &StatsData) {
         if self.app_name != crate::GameType::PAL3A.app_name() {
             return;
@@ -1108,10 +1154,11 @@ impl PersistentState {
             return;
         };
         let roles = std::array::from_fn(|role| {
-            self.stats.character(role as i32).map_or_else(
-                Default::default,
-                |character| (character.level(), character.base()),
-            )
+            self.stats
+                .character(role as i32)
+                .map_or_else(Default::default, |character| {
+                    (character.level(), character.base())
+                })
         });
         for (index, item) in thresholds.awards(
             roles,
@@ -1124,7 +1171,8 @@ impl PersistentState {
             if self.achievements.earn_title(index) {
                 self.inventory.add_stack(item, 1);
                 if index == 44 {
-                    self.inventory.add_stack(StatusTitleThresholds::EMPLOYEE_CARD, 1);
+                    self.inventory
+                        .add_stack(StatusTitleThresholds::EMPLOYEE_CARD, 1);
                 }
             }
         }
@@ -1165,14 +1213,21 @@ impl PersistentState {
     }
 
     pub fn unlock_handbook(&mut self, id: u32) -> bool {
-        if id == 0 || self.handbook_records.contains(&id) { return false; }
+        if id == 0 || self.handbook_records.contains(&id) {
+            return false;
+        }
         self.handbook_records.push(id);
         true
     }
 
     pub(crate) fn invest_hockshop(&mut self, amount: i32) -> bool {
-        let max = self.money.max(0).min((HOCKSHOP_MAX - self.hockshop_investment.max(0)).max(0));
-        if amount <= 0 || amount > max { return false; }
+        let max = self
+            .money
+            .max(0)
+            .min((HOCKSHOP_MAX - self.hockshop_investment.max(0)).max(0));
+        if amount <= 0 || amount > max {
+            return false;
+        }
         self.hockshop_investment += amount;
         self.add_money(-amount);
         true
@@ -1247,15 +1302,13 @@ impl PersistentState {
     }
 
     pub(crate) fn field_magic_scope(spell: &MagicDefinition) -> i32 {
-        if spell.kind > 3
-            || spell.spec_effect != 0
-            || spell.qi_cost < 0
-            || spell.mp_cost < 0
-        {
+        if spell.kind > 3 || spell.spec_effect != 0 || spell.qi_cost < 0 || spell.mp_cost < 0 {
             return 0;
         }
         let hp_heal = spell.resource_amounts[0] > 0
-            && spell.resource_amounts[1..].iter().all(|&amount| amount == 0)
+            && spell.resource_amounts[1..]
+                .iter()
+                .all(|&amount| amount == 0)
             && spell.conditions.iter().all(|&condition| condition == 0);
         if spell.prerequisite == 10 {
             return if hp_heal
@@ -1273,16 +1326,26 @@ impl PersistentState {
             return 0;
         }
         let poison_cure = spell.resource_amounts.iter().all(|&amount| amount == 0)
-            && spell.conditions[..5].iter().any(|&condition| condition >= 2)
-            && spell.conditions[..5].iter().all(|&condition| condition == 0 || condition >= 2)
-            && spell.conditions[5..].iter().all(|&condition| condition == 0);
+            && spell.conditions[..5]
+                .iter()
+                .any(|&condition| condition >= 2)
+            && spell.conditions[..5]
+                .iter()
+                .all(|&condition| condition == 0 || condition >= 2)
+            && spell.conditions[5..]
+                .iter()
+                .all(|&condition| condition == 0);
         let revive = spell.target_mode == 1
             && spell.conditions[24] == 2
-            && spell.conditions[..24].iter().all(|&condition| condition == 0)
+            && spell.conditions[..24]
+                .iter()
+                .all(|&condition| condition == 0)
             && spell.resource_amounts[0] > 0
             && spell.resource_amounts[1] == 0
             && spell.resource_amounts[2] >= 0
-            && spell.resource_amounts[3..].iter().all(|&amount| amount == 0);
+            && spell.resource_amounts[3..]
+                .iter()
+                .all(|&amount| amount == 0);
         if !hp_heal && !poison_cure && !revive {
             return 0;
         }
@@ -1292,7 +1355,12 @@ impl PersistentState {
         }
     }
 
-    fn field_magic_scores(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> [i32; 5] {
+    fn field_magic_scores(
+        &self,
+        caster: i32,
+        spell: &MagicDefinition,
+        data: &StatsData,
+    ) -> [i32; 5] {
         let mut scores = [0; 5];
         if Self::field_magic_scope(spell) == 0
             || !self.party.contains(caster)
@@ -1308,7 +1376,8 @@ impl PersistentState {
         if current.qi < spell.qi_cost || current.mp < spell.mp_cost {
             return scores;
         }
-        let money_heal = (spell.prerequisite == 10).then(|| field_money_heal_limit(character.level()));
+        let money_heal =
+            (spell.prerequisite == 10).then(|| field_money_heal_limit(character.level()));
         for role in self.party.members() {
             let character = self.stats.character(role).unwrap();
             scores[role as usize] = if spell.resource_amounts[0] > 0 {
@@ -1332,27 +1401,47 @@ impl PersistentState {
             };
         }
         if money_heal.is_some()
-            && (self.money <= 0 || scores.into_iter().map(i64::from).sum::<i64>() > i64::from(self.money))
+            && (self.money <= 0
+                || scores.into_iter().map(i64::from).sum::<i64>() > i64::from(self.money))
         {
             scores.fill(0);
         }
         scores
     }
 
-    pub(crate) fn field_magic_targets(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> i32 {
+    pub(crate) fn field_magic_targets(
+        &self,
+        caster: i32,
+        spell: &MagicDefinition,
+        data: &StatsData,
+    ) -> i32 {
         self.field_magic_scores(caster, spell, data)
             .into_iter()
             .enumerate()
-            .fold(0, |mask, (role, score)| if score > 0 { mask | (1 << role) } else { mask })
+            .fold(
+                0,
+                |mask, (role, score)| if score > 0 { mask | (1 << role) } else { mask },
+            )
     }
 
-    pub(crate) fn field_magic_target(&self, caster: i32, spell: &MagicDefinition, data: &StatsData) -> Option<i32> {
+    pub(crate) fn field_magic_target(
+        &self,
+        caster: i32,
+        spell: &MagicDefinition,
+        data: &StatsData,
+    ) -> Option<i32> {
         self.field_magic_scores(caster, spell, data)
             .into_iter()
             .enumerate()
             .filter(|&(_, score)| score > 0)
             .max_by_key(|&(role, score)| (score, -(role as i32)))
-            .map(|(role, _)| if spell.target_mode == 2 { -1 } else { role as i32 })
+            .map(|(role, _)| {
+                if spell.target_mode == 2 {
+                    -1
+                } else {
+                    role as i32
+                }
+            })
     }
 
     pub(crate) fn cast_field_magic(
@@ -1376,8 +1465,9 @@ impl PersistentState {
         }
         let level = self.stats.character(caster).unwrap().level();
         // PAL3A 0x4862c3 adds one for single targets; its party loop 0x486553 does not.
-        let effect_level = level.saturating_add(i32::from(data.game() == crate::GameType::PAL3A
-            && spell.target_mode == 1));
+        let effect_level = level.saturating_add(i32::from(
+            data.game() == crate::GameType::PAL3A && spell.target_mode == 1,
+        ));
         let mut money_cost = 0;
         for role in 0..5 {
             if mask & (1 << role) != 0 {
@@ -1391,10 +1481,24 @@ impl PersistentState {
                     } else {
                         field_magic_recovery(spell.resource_amounts[0], effect_level, &mut draw)
                     };
-                    self.stats.set_resource(role, Resource::Hp, current.hp.saturating_add(heal), data);
+                    self.stats.set_resource(
+                        role,
+                        Resource::Hp,
+                        current.hp.saturating_add(heal),
+                        data,
+                    );
                     if spell.resource_amounts[2] > 0 {
-                        let recovery = field_magic_recovery(spell.resource_amounts[2], effect_level, &mut draw);
-                        self.stats.set_resource(role, Resource::Mp, current.mp.saturating_add(recovery), data);
+                        let recovery = field_magic_recovery(
+                            spell.resource_amounts[2],
+                            effect_level,
+                            &mut draw,
+                        );
+                        self.stats.set_resource(
+                            role,
+                            Resource::Mp,
+                            current.mp.saturating_add(recovery),
+                            data,
+                        );
                     }
                 } else {
                     // The native leader callback resets the active terrain event and all five bytes.
@@ -1405,7 +1509,10 @@ impl PersistentState {
                         }
                     }
                     if leader
-                        || self.stats.character(role).and_then(|c| c.field_poison())
+                        || self
+                            .stats
+                            .character(role)
+                            .and_then(|c| c.field_poison())
                             .is_some_and(|mode| spell.conditions[mode as usize] >= 2)
                     {
                         self.stats.set_field_poison(role, None);
@@ -1420,8 +1527,10 @@ impl PersistentState {
             self.add_money(-money_cost);
         }
         let current = self.stats.character(caster).unwrap().current();
-        self.stats.set_resource(caster, Resource::Qi, current.qi - spell.qi_cost, data);
-        self.stats.set_resource(caster, Resource::Mp, current.mp - spell.mp_cost, data);
+        self.stats
+            .set_resource(caster, Resource::Qi, current.qi - spell.qi_cost, data);
+        self.stats
+            .set_resource(caster, Resource::Mp, current.mp - spell.mp_cost, data);
         self.magic.record_spell_use(caster as usize, spell.id);
         self.magic.refresh_spell_learning(caster, level, data);
         true
@@ -1819,14 +1928,25 @@ impl PersistentState {
         true
     }
 
-    pub(crate) fn apply_pal3a_chest_experience(&mut self, role: i32, percent: i32, data: &StatsData) -> i32 {
+    pub(crate) fn apply_pal3a_chest_experience(
+        &mut self,
+        role: i32,
+        percent: i32,
+        data: &StatsData,
+    ) -> i32 {
         let experience = self.stats.chest_experience(role, percent, data);
         if experience <= 0 || !self.stats.add_experience(role, experience) {
             return 0;
         }
-        let Some(character) = self.stats.character(role) else { return 0 };
+        let Some(character) = self.stats.character(role) else {
+            return 0;
+        };
         let target = data.level_for_experience(character.experience());
-        while self.stats.character(role).is_some_and(|character| character.level() < target) {
+        while self
+            .stats
+            .character(role)
+            .is_some_and(|character| character.level() < target)
+        {
             self.advance_level(role, data);
         }
         experience
@@ -1888,7 +2008,12 @@ impl PersistentState {
             .insert(format!("{}/{}", scene, sub_scene).to_lowercase(), states);
     }
 
-    pub(crate) fn toggle_scene_switch(&mut self, scene: &str, sub_scene: &str, id: u16) -> Option<u8> {
+    pub(crate) fn toggle_scene_switch(
+        &mut self,
+        scene: &str,
+        sub_scene: &str,
+        id: u16,
+    ) -> Option<u8> {
         let state = self
             .scene_mechanisms
             .get_mut(&format!("{scene}/{sub_scene}").to_lowercase())?
@@ -2008,11 +2133,17 @@ fn field_heal_variance(base: i32, draw: &mut impl FnMut() -> u16) -> i32 {
 #[test]
 fn field_magic_variance_matches_native_rounding_and_sign_boundaries() {
     for base in [0, 5] {
-        assert_eq!(field_heal_variance(base, &mut || panic!("zero spread drew RNG")), 0);
+        assert_eq!(
+            field_heal_variance(base, &mut || panic!("zero spread drew RNG")),
+            0
+        );
     }
     for (sign, expected) in [(511, 37), (512, 43)] {
         let mut draws = [7, sign].into_iter();
-        assert_eq!(field_heal_variance(40, &mut || draws.next().unwrap()), expected);
+        assert_eq!(
+            field_heal_variance(40, &mut || draws.next().unwrap()),
+            expected
+        );
         assert_eq!(draws.next(), None);
     }
 }
@@ -2102,7 +2233,10 @@ mod gameplay_tests {
         let directory = std::env::temp_dir().join(format!(
             "pal3a-completion-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let path = directory.join("99.completion.json");
         assert!(CompletionSave::read(&path).unwrap().is_none());
@@ -2121,7 +2255,12 @@ mod gameplay_tests {
         assert_eq!(fresh.scene_name(), None);
         assert_eq!(fresh.get_global(G_STORY), None);
         assert_eq!(
-            fresh.inventory.stacks().iter().map(|s| (s.id, s.count)).collect::<Vec<_>>(),
+            fresh
+                .inventory
+                .stacks()
+                .iter()
+                .map(|s| (s.id, s.count))
+                .collect::<Vec<_>>(),
             [(6630, 1), (12, 3), (8159, 1), (42, 2)]
         );
     }
@@ -2131,7 +2270,11 @@ mod gameplay_tests {
         let mut state = PersistentState::new(crate::GameType::PAL3.app_name().into());
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("composition_skills");
-        assert!(!serde_json::from_value::<PersistentState>(old.clone()).unwrap().composition_skill(0, 0));
+        assert!(
+            !serde_json::from_value::<PersistentState>(old.clone())
+                .unwrap()
+                .composition_skill(0, 0)
+        );
         let mut legacy = [[false; 8]; 5];
         for slot in [2, 4, 5, 6, 7] {
             legacy[2][slot] = true;
@@ -2139,7 +2282,9 @@ mod gameplay_tests {
         old["composition_skills"] = serde_json::json!(legacy);
         let migrated: PersistentState = serde_json::from_value(old).unwrap();
         assert_eq!(
-            (0..8).filter(|&slot| migrated.composition_skill(2, slot)).collect::<Vec<_>>(),
+            (0..8)
+                .filter(|&slot| migrated.composition_skill(2, slot))
+                .collect::<Vec<_>>(),
             [3, 4, 7]
         );
         assert!(!state.set_composition_skill(-1, 0));
@@ -2185,7 +2330,11 @@ mod gameplay_tests {
         assert!(!state.sword_skill());
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("sword_skill");
-        assert!(!serde_json::from_value::<PersistentState>(old).unwrap().sword_skill());
+        assert!(
+            !serde_json::from_value::<PersistentState>(old)
+                .unwrap()
+                .sword_skill()
+        );
         state.set_sword_skill(true);
         let restored: PersistentState =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
@@ -2212,8 +2361,13 @@ mod gameplay_tests {
         assert!(state.confirm_sword_cultivation(0));
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("sword_cultivation");
-        assert!(!serde_json::from_value::<PersistentState>(old).unwrap().sword_cultivation(0, 1));
-        let restored: PersistentState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert!(
+            !serde_json::from_value::<PersistentState>(old)
+                .unwrap()
+                .sword_cultivation(0, 1)
+        );
+        let restored: PersistentState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
         assert!(restored.sword_cultivation(0, 0));
         assert!(restored.sword_cultivation(0, 1));
         assert!(restored.sword_cultivation(4, 2));
@@ -2242,13 +2396,24 @@ mod gameplay_tests {
         let mut old = serde_json::to_value(&state).unwrap();
         old.as_object_mut().unwrap().remove("menu_features");
         assert_eq!(
-            serde_json::from_value::<PersistentState>(old).unwrap().menu_features(),
+            serde_json::from_value::<PersistentState>(old)
+                .unwrap()
+                .menu_features(),
             MenuFeatures::default()
         );
         for features in [
-            MenuFeatures { sword: true, handbook: false },
-            MenuFeatures { sword: true, handbook: true },
-            MenuFeatures { sword: false, handbook: true },
+            MenuFeatures {
+                sword: true,
+                handbook: false,
+            },
+            MenuFeatures {
+                sword: true,
+                handbook: true,
+            },
+            MenuFeatures {
+                sword: false,
+                handbook: true,
+            },
             MenuFeatures::default(),
         ] {
             state.set_menu_features(features);
@@ -2266,13 +2431,24 @@ mod gameplay_tests {
             let mut old = serde_json::to_value(&state).unwrap();
             old.as_object_mut().unwrap().remove("screen_effects");
             assert_eq!(
-                serde_json::from_value::<PersistentState>(old).unwrap().screen_effects(),
+                serde_json::from_value::<PersistentState>(old)
+                    .unwrap()
+                    .screen_effects(),
                 ScreenEffects::default()
             );
             for effects in [
-                ScreenEffects { effect: true, frame: false },
-                ScreenEffects { effect: false, frame: true },
-                ScreenEffects { effect: true, frame: true },
+                ScreenEffects {
+                    effect: true,
+                    frame: false,
+                },
+                ScreenEffects {
+                    effect: false,
+                    frame: true,
+                },
+                ScreenEffects {
+                    effect: true,
+                    frame: true,
+                },
                 ScreenEffects::default(),
             ] {
                 state.set_screen_effects(effects);
@@ -2290,7 +2466,12 @@ mod gameplay_tests {
             assert_eq!(state.hy_mode(), None);
             let mut old = serde_json::to_value(&state).unwrap();
             old.as_object_mut().unwrap().remove("hy_mode");
-            assert_eq!(serde_json::from_value::<PersistentState>(old).unwrap().hy_mode(), None);
+            assert_eq!(
+                serde_json::from_value::<PersistentState>(old)
+                    .unwrap()
+                    .hy_mode(),
+                None
+            );
             for mode in [0, 1, 2, 3, -2] {
                 state.set_hy_mode(mode);
                 let restored: PersistentState =
@@ -2315,9 +2496,11 @@ mod gameplay_tests {
             assert!(!state.water_magic());
             let mut old = serde_json::to_value(&state).unwrap();
             old.as_object_mut().unwrap().remove("water_magic");
-            assert!(!serde_json::from_value::<PersistentState>(old)
-                .unwrap()
-                .water_magic());
+            assert!(
+                !serde_json::from_value::<PersistentState>(old)
+                    .unwrap()
+                    .water_magic()
+            );
             state.set_water_magic(true);
             let restored: PersistentState =
                 serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
@@ -2341,9 +2524,18 @@ mod gameplay_tests {
                 Weather::default()
             );
             for weather in [
-                Weather { snow: true, rain: false },
-                Weather { snow: true, rain: true },
-                Weather { snow: false, rain: true },
+                Weather {
+                    snow: true,
+                    rain: false,
+                },
+                Weather {
+                    snow: true,
+                    rain: true,
+                },
+                Weather {
+                    snow: false,
+                    rain: true,
+                },
                 Weather::default(),
             ] {
                 state.set_weather(weather);
@@ -2523,12 +2715,25 @@ mod gameplay_tests {
             state.stats_mut().set_resource(role, Resource::Mp, 1, &data);
         }
         assert!(state.restore_attribute(6, 0, &data));
-        assert_eq!(state.stats().character(0).unwrap().current().hp, state.stats().attributes(0, &data).unwrap().hp);
-        assert_eq!(state.stats().character(1).unwrap().current().hp, state.stats().attributes(1, &data).unwrap().hp);
+        assert_eq!(
+            state.stats().character(0).unwrap().current().hp,
+            state.stats().attributes(0, &data).unwrap().hp
+        );
+        assert_eq!(
+            state.stats().character(1).unwrap().current().hp,
+            state.stats().attributes(1, &data).unwrap().hp
+        );
         state.restore_team_attributes(&data);
         for role in 0..2 {
             let maximum = state.stats().attributes(role, &data).unwrap();
-            assert_eq!(state.stats().character(role).unwrap().current(), Resources { hp: maximum.hp, qi: maximum.qi, mp: maximum.mp });
+            assert_eq!(
+                state.stats().character(role).unwrap().current(),
+                Resources {
+                    hp: maximum.hp,
+                    qi: maximum.qi,
+                    mp: maximum.mp
+                }
+            );
         }
     }
 
@@ -3070,9 +3275,30 @@ mod gameplay_tests {
         state.settle_inn_rest(&data, 50);
         assert_eq!(state.money(), 0);
         assert_eq!(state.get_global(G_STORY), Some(11200));
-        assert_eq!(state.stats().character(0).unwrap().current(), Resources { hp: 88, qi: 1, mp: 29 });
-        assert_eq!(state.stats().character(2).unwrap().current(), Resources { hp: 206, qi: 1, mp: 78 });
-        assert_eq!(state.stats().character(1).unwrap().current(), Resources { hp: 1, qi: 1, mp: 1 });
+        assert_eq!(
+            state.stats().character(0).unwrap().current(),
+            Resources {
+                hp: 88,
+                qi: 1,
+                mp: 29
+            }
+        );
+        assert_eq!(
+            state.stats().character(2).unwrap().current(),
+            Resources {
+                hp: 206,
+                qi: 1,
+                mp: 78
+            }
+        );
+        assert_eq!(
+            state.stats().character(1).unwrap().current(),
+            Resources {
+                hp: 1,
+                qi: 1,
+                mp: 1
+            }
+        );
     }
 
     #[test]

@@ -566,7 +566,9 @@ impl AchievementProgress {
             AttackTitleEvent::WangPengxuCritical => {
                 (FIRST_CRITICAL + 2, thresholds.wang_pengxu_criticals)
             }
-            AttackTitleEvent::XingXuanCritical => (FIRST_CRITICAL + 3, thresholds.xing_xuan_criticals),
+            AttackTitleEvent::XingXuanCritical => {
+                (FIRST_CRITICAL + 3, thresholds.xing_xuan_criticals)
+            }
             AttackTitleEvent::LeiYuangeCritical => {
                 (FIRST_CRITICAL + 4, thresholds.lei_yuange_criticals)
             }
@@ -639,6 +641,26 @@ impl AchievementProgress {
         self.earned_titles |= bit;
         self.last_title = index;
         true
+    }
+
+    /// Maps the most recently earned PAL3A title index to its showcase item ID
+    /// (retail `PAL3Aunpacked.exe` `0x404e26`, table at `0x5721d4`).
+    pub(crate) fn last_title_item_id(&self) -> u32 {
+        Self::title_item_id(self.last_title)
+    }
+
+    pub(crate) const fn title_item_id(index: u32) -> u32 {
+        const TITLE_ITEMS: [u32; 48] = [
+            0, 6601, 6604, 6605, 6606, 6607, 6608, 6609, 6610, 6610, 6610, 6610, 6610, 6611, 6611,
+            6611, 6611, 6611, 6612, 6618, 6619, 6620, 6623, 6624, 6625, 6626, 6627, 6617, 0, 6630,
+            6631, 6632, 6633, 6634, 6635, 6636, 6637, 6638, 6602, 6603, 6613, 6614, 6615, 6616,
+            6621, 6622, 6628, 6629,
+        ];
+        if (index as usize) < TITLE_ITEMS.len() {
+            TITLE_ITEMS[index as usize]
+        } else {
+            0
+        }
     }
 }
 
@@ -726,6 +748,20 @@ pub(super) fn carries_item(id: u32, category: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_title_item_id_tracks_latest_earned_pal3a_title() {
+        let mut progress = AchievementProgress::default();
+        assert_eq!(progress.last_title_item_id(), 0);
+        assert!(progress.earn_title(25));
+        assert_eq!(progress.last_title_item_id(), 6626);
+        assert!(!progress.earn_title(25));
+        assert!(progress.earn_title(47));
+        assert_eq!(progress.last_title_item_id(), 6629);
+        assert_eq!(AchievementProgress::title_item_id(0), 0);
+        assert_eq!(AchievementProgress::title_item_id(28), 0);
+        assert_eq!(AchievementProgress::title_item_id(99), 0);
+    }
 
     #[test]
     fn completion_prompt_arms_after_600ms_and_only_writes_on_slot_confirmation() {
@@ -869,7 +905,10 @@ mod tests {
                 Some(6610)
             );
             let counters = progress.counters;
-            assert_eq!(progress.record_normal_attack_title(second, thresholds), None);
+            assert_eq!(
+                progress.record_normal_attack_title(second, thresholds),
+                None
+            );
             assert_eq!(progress.counters, counters);
             assert_eq!(progress.earned_titles, 0x1f00);
             assert_eq!(progress.last_title, winner);
@@ -948,7 +987,10 @@ mod tests {
             Some(6610)
         );
         for source in [NangongHuang, WenHui, WangPengxu, XingXuan] {
-            assert_eq!(progress.record_normal_attack_title(source, thresholds), None);
+            assert_eq!(
+                progress.record_normal_attack_title(source, thresholds),
+                None
+            );
         }
         assert_eq!(progress.counters[8..12], [2999, 2999, 2999, 2]);
         assert_eq!(progress.last_title, 11);
@@ -1030,7 +1072,10 @@ mod tests {
         };
         let mut progress = AchievementProgress::default();
         progress.counters[13] = 299;
-        assert_eq!(progress.record_attack_title(WenHuiCritical, thresholds), None);
+        assert_eq!(
+            progress.record_attack_title(WenHuiCritical, thresholds),
+            None
+        );
         assert_eq!(progress.counters[13..15], [299, 1]);
         for (first, second, winner) in [
             (WenHuiCritical, NangongHuangCritical, 14),

@@ -229,9 +229,14 @@ impl Pal3MenuState {
 
     fn composition_products(&self, role: i32) -> impl Iterator<Item = i32> + '_ {
         let state = self.state.borrow();
-        let enabled = self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
+        let enabled = self
+            .data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3)
             && state.party().contains(role);
-        super::composition::RECIPES.iter().enumerate()
+        super::composition::RECIPES
+            .iter()
+            .enumerate()
             .filter(move |&(index, _)| enabled && state.composition_skill(role, index as i32))
             .map(|(_, recipe)| recipe.product)
     }
@@ -317,8 +322,7 @@ impl Pal3MenuState {
                 .iter()
                 .any(|name| scene_name.eq_ignore_ascii_case(name))
                 || (scene_name.eq_ignore_ascii_case("M02")
-                    && self.state.borrow().get_global(G_STORY)
-                        == Some(PAL3A_M02_EARTH_PEARL_BLOCK))
+                    && self.state.borrow().get_global(G_STORY) == Some(PAL3A_M02_EARTH_PEARL_BLOCK))
         } else {
             scene_name.eq_ignore_ascii_case("M22")
         };
@@ -391,9 +395,16 @@ impl Pal3MenuState {
         *self.thumbnail_uploader.borrow_mut() = Some(uploader);
     }
 
-    pub(crate) fn install_sword_visuals(&self, assets: &super::asset_manager::AssetManager,
-        uploader: radiance_scripting::services::sprite::SpriteUploader) {
-        if self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3) {
+    pub(crate) fn install_sword_visuals(
+        &self,
+        assets: &super::asset_manager::AssetManager,
+        uploader: radiance_scripting::services::sprite::SpriteUploader,
+    ) {
+        if self
+            .data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3)
+        {
             match super::sword_visuals::SwordVisuals::load(assets, uploader) {
                 Ok(visuals) => *self.sword_visuals.borrow_mut() = Some(visuals),
                 Err(error) => log::warn!("PAL3 Sword visuals unavailable: {error}"),
@@ -439,7 +450,10 @@ impl Pal3MenuState {
     }
 
     pub(crate) fn justice_book_frame(&self) -> (i32, bool) {
-        self.preview.borrow().as_ref().map_or((0, false), |preview| preview.justice_book_frame())
+        self.preview
+            .borrow()
+            .as_ref()
+            .map_or((0, false), |preview| preview.justice_book_frame())
     }
 
     pub fn take_menu_sounds(&self) -> Vec<&'static str> {
@@ -479,6 +493,14 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn native_page_preview_texture(&self, page: i32) -> i32 {
+        if page == 0 {
+            let item_id = self.state.borrow().last_title_item_id();
+            return self
+                .preview
+                .borrow()
+                .as_ref()
+                .map_or(0, |preview| preview.request_status_title(item_id));
+        }
         self.preview
             .borrow()
             .as_ref()
@@ -847,7 +869,9 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn sword_skill_enabled(&self) -> bool {
-        self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
+        self.data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3)
             && self.state.borrow().sword_skill()
     }
 
@@ -860,8 +884,14 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             return false;
         }
         let allowed = !self.adventure_scene.get()
-            && !self.state.borrow().scene_name().is_some_and(|name| name.eq_ignore_ascii_case("Q14"));
-        self.sounds.borrow_mut().push(if allowed { "wa001" } else { "wa002" });
+            && !self
+                .state
+                .borrow()
+                .scene_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("Q14"));
+        self.sounds
+            .borrow_mut()
+            .push(if allowed { "wa001" } else { "wa002" });
         if allowed {
             self.pending_sword_flight.set(true);
         }
@@ -871,7 +901,12 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     fn sword_skill_notice(&self) -> &str {
         if self.adventure_scene.get() {
             "迷宫中不可使用"
-        } else if self.state.borrow().scene_name().is_some_and(|name| name.eq_ignore_ascii_case("Q14")) {
+        } else if self
+            .state
+            .borrow()
+            .scene_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Q14"))
+        {
             "不可使用"
         } else {
             ""
@@ -879,27 +914,40 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn sword_cultivation(&self, element: i32, field: i32) -> bool {
-        self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
+        self.data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3)
             && self.state.borrow().sword_cultivation(element, field)
     }
 
     fn sword_purify_start(&self, element: i32, positive: bool) -> bool {
         if self.sword_purification.borrow().is_some()
-            || !self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3)
-            || !(0..5).contains(&element) {
+            || !self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.game() == crate::GameType::PAL3)
+            || !(0..5).contains(&element)
+        {
             return false;
         }
         let mut state = self.state.borrow_mut();
-        if state.stats().character(0).and_then(|role| role.equipment()[5]) != Some(6603)
+        if state
+            .stats()
+            .character(0)
+            .and_then(|role| role.equipment()[5])
+            != Some(6603)
             || state.inventory().quantity(6408) == 0
             || state.sword_cultivation(element, 0)
-            || state.sword_cultivation(element, if positive { 1 } else { 2 }) {
+            || state.sword_cultivation(element, if positive { 1 } else { 2 })
+        {
             return false;
         }
         // Retail side selection writes the equipped element before purification.
         state.stats_mut().select_magic_sword_element(element);
         *self.sword_purification.borrow_mut() = Some(SwordPurification {
-            element, positive, ..Default::default()
+            element,
+            positive,
+            ..Default::default()
         });
         true
     }
@@ -957,50 +1005,110 @@ impl IPal3MenuStateImpl for Pal3MenuState {
 
     fn sword_purify_confirm(&self) -> bool {
         let purify = self.sword_purification.borrow();
-        let Some(purify) = purify.as_ref() else { return false; };
-        if purify.total <= 0 { return false; }
-        self.state.borrow_mut().confirm_sword_cultivation(purify.element);
+        let Some(purify) = purify.as_ref() else {
+            return false;
+        };
+        if purify.total <= 0 {
+            return false;
+        }
+        self.state
+            .borrow_mut()
+            .confirm_sword_cultivation(purify.element);
         self.sounds.borrow_mut().push("wa003");
         true
     }
 
     fn sword_stock_count(&self, category: i32) -> i32 {
-        let Some(data) = self.data.as_ref() else { return 0; };
-        let Some(category) = SWORD_STOCK_CATEGORIES.get(category as usize) else { return 0; };
-        self.state.borrow().inventory().stacks().iter().filter(|stack| {
-            stack.count > 0 && data.item(stack.id).is_some_and(|item| item.category == *category)
-        }).count() as i32
+        let Some(data) = self.data.as_ref() else {
+            return 0;
+        };
+        let Some(category) = SWORD_STOCK_CATEGORIES.get(category as usize) else {
+            return 0;
+        };
+        self.state
+            .borrow()
+            .inventory()
+            .stacks()
+            .iter()
+            .filter(|stack| {
+                stack.count > 0
+                    && data
+                        .item(stack.id)
+                        .is_some_and(|item| item.category == *category)
+            })
+            .count() as i32
     }
 
     fn sword_stock_item(&self, category: i32, index: i32) -> i32 {
-        let Some(data) = self.data.as_ref() else { return 0; };
-        let Some(category) = SWORD_STOCK_CATEGORIES.get(category as usize) else { return 0; };
-        let Ok(index) = usize::try_from(index) else { return 0; };
-        self.state.borrow().inventory().stacks().iter().filter(|stack| {
-            stack.count > 0 && data.item(stack.id).is_some_and(|item| item.category == *category)
-        }).nth(index).map_or(0, |stack| stack.id as i32)
+        let Some(data) = self.data.as_ref() else {
+            return 0;
+        };
+        let Some(category) = SWORD_STOCK_CATEGORIES.get(category as usize) else {
+            return 0;
+        };
+        let Ok(index) = usize::try_from(index) else {
+            return 0;
+        };
+        self.state
+            .borrow()
+            .inventory()
+            .stacks()
+            .iter()
+            .filter(|stack| {
+                stack.count > 0
+                    && data
+                        .item(stack.id)
+                        .is_some_and(|item| item.category == *category)
+            })
+            .nth(index)
+            .map_or(0, |stack| stack.id as i32)
     }
 
     fn sword_stock_quantity(&self, id: i32) -> i32 {
-        let Ok(id) = u32::try_from(id) else { return 0; };
-        self.sword_purification.borrow().as_ref().and_then(|purify| {
-            purify.stock.iter().find(|(stock, _)| *stock == id).map(|(_, count)| *count)
-        }).unwrap_or(0)
+        let Ok(id) = u32::try_from(id) else {
+            return 0;
+        };
+        self.sword_purification
+            .borrow()
+            .as_ref()
+            .and_then(|purify| {
+                purify
+                    .stock
+                    .iter()
+                    .find(|(stock, _)| *stock == id)
+                    .map(|(_, count)| *count)
+            })
+            .unwrap_or(0)
     }
 
     fn sword_stock_total(&self) -> i32 {
-        self.sword_purification.borrow().as_ref().map_or(0, |purify| purify.total)
+        self.sword_purification
+            .borrow()
+            .as_ref()
+            .map_or(0, |purify| purify.total)
     }
 
     fn sword_stock_add(&self, id: i32) -> bool {
-        let Ok(id) = u32::try_from(id) else { return false; };
-        let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else { return false; };
-        if !SWORD_STOCK_CATEGORIES.contains(&item.category) || item.sword_cost <= 0 { return false; }
+        let Ok(id) = u32::try_from(id) else {
+            return false;
+        };
+        let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else {
+            return false;
+        };
+        if !SWORD_STOCK_CATEGORIES.contains(&item.category) || item.sword_cost <= 0 {
+            return false;
+        }
         let mut purify = self.sword_purification.borrow_mut();
-        let Some(purify) = purify.as_mut() else { return false; };
-        if purify.total + item.sword_cost > 300 || purify.stock.len() >= 99 { return false; }
+        let Some(purify) = purify.as_mut() else {
+            return false;
+        };
+        if purify.total + item.sword_cost > 300 || purify.stock.len() >= 99 {
+            return false;
+        }
         let mut state = self.state.borrow_mut();
-        if !state.consume_world_item(id) { return false; }
+        if !state.consume_world_item(id) {
+            return false;
+        }
         if let Some((_, count)) = purify.stock.iter_mut().find(|(stock, _)| *stock == id) {
             *count += 1;
         } else {
@@ -1011,24 +1119,40 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn sword_stock_remove(&self, id: i32) -> bool {
-        let Ok(id) = u32::try_from(id) else { return false; };
-        let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else { return false; };
+        let Ok(id) = u32::try_from(id) else {
+            return false;
+        };
+        let Some(item) = self.data.as_ref().and_then(|data| data.item(id)) else {
+            return false;
+        };
         let mut purify = self.sword_purification.borrow_mut();
-        let Some(purify) = purify.as_mut() else { return false; };
-        let Some(index) = purify.stock.iter().position(|(stock, _)| *stock == id) else { return false; };
+        let Some(purify) = purify.as_mut() else {
+            return false;
+        };
+        let Some(index) = purify.stock.iter().position(|(stock, _)| *stock == id) else {
+            return false;
+        };
         purify.stock[index].1 -= 1;
-        if purify.stock[index].1 == 0 { purify.stock.remove(index); }
+        if purify.stock[index].1 == 0 {
+            purify.stock.remove(index);
+        }
         purify.total = (purify.total - item.sword_cost).max(0);
         self.state.borrow_mut().inventory_mut().add_stack(id, 1);
         true
     }
 
     fn sword_visual_texture(&self, active: bool, positive: bool, now: i32) -> i32 {
-        self.sword_visuals.borrow_mut().as_mut().map_or(0, |visuals| visuals.update(active, positive, now))
+        self.sword_visuals
+            .borrow_mut()
+            .as_mut()
+            .map_or(0, |visuals| visuals.update(active, positive, now))
     }
 
     fn sword_visual_particle(&self, index: i32, field: i32) -> i32 {
-        self.sword_visuals.borrow().as_ref().map_or(0, |visuals| visuals.particle(index, field))
+        self.sword_visuals
+            .borrow()
+            .as_ref()
+            .map_or(0, |visuals| visuals.particle(index, field))
     }
 
     fn controlled_role(&self) -> i32 {
@@ -1181,11 +1305,15 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn magic_item(&self, role: i32, category: i32, index: i32) -> i32 {
-        let Ok(index) = usize::try_from(index) else { return 0 };
+        let Ok(index) = usize::try_from(index) else {
+            return 0;
+        };
         if category == 7 {
             self.composition_products(role).nth(index).unwrap_or(0)
         } else {
-            self.spells(role, category).nth(index).map_or(0, |magic| magic.id as i32)
+            self.spells(role, category)
+                .nth(index)
+                .map_or(0, |magic| magic.id as i32)
         }
     }
 
@@ -1237,7 +1365,12 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn journal_kind(&self, index: i32) -> i32 {
-        match self.state.borrow().task_journal().display_entry(index as usize) {
+        match self
+            .state
+            .borrow()
+            .task_journal()
+            .display_entry(index as usize)
+        {
             Some(entry) if entry.group != 0 && entry.finished => 2,
             Some(entry) if entry.group != 0 => 1,
             _ => 0,
@@ -1275,12 +1408,16 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn field_magic_scope(&self, id: i32) -> i32 {
-        self.data.as_ref().and_then(|data| data.magic(id as u32))
+        self.data
+            .as_ref()
+            .and_then(|data| data.magic(id as u32))
             .map_or(0, PersistentState::field_magic_scope)
     }
 
     fn field_magic_targets(&self, caster: i32, id: i32) -> i32 {
-        let Some(data) = self.data.as_deref() else { return 0 };
+        let Some(data) = self.data.as_deref() else {
+            return 0;
+        };
         data.magic(id as u32).map_or(0, |spell| {
             self.state.borrow().field_magic_targets(caster, spell, data)
         })
@@ -1290,14 +1427,20 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         self.data
             .as_ref()
             .and_then(|data| {
-                self.state.borrow().field_magic_target(caster, data.magic(id as u32)?, data)
+                self.state
+                    .borrow()
+                    .field_magic_target(caster, data.magic(id as u32)?, data)
             })
             .unwrap_or(-2)
     }
 
     fn cast_field_magic(&self, caster: i32, id: i32, target: i32) -> i32 {
-        let Some(data) = self.data.as_deref() else { return 0 };
-        let Some(spell) = data.magic(id as u32) else { return 0 };
+        let Some(data) = self.data.as_deref() else {
+            return 0;
+        };
+        let Some(spell) = data.magic(id as u32) else {
+            return 0;
+        };
         let mut state = self.state.borrow_mut();
         let level_before = state.magic().progress(caster, spell.id).map(|p| p.level);
         if !state.cast_field_magic(caster, target, spell, data, || {
@@ -1324,49 +1467,116 @@ impl IPal3MenuStateImpl for Pal3MenuState {
     }
 
     fn handbook_id(&self, category: i32, index: i32) -> i32 {
-        usize::try_from(index).ok().and_then(|index| self.handbook_ids(category).get(index).copied()).unwrap_or(0) as i32
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.handbook_ids(category).get(index).copied())
+            .unwrap_or(0) as i32
     }
 
     fn handbook_name(&self, id: i32) -> &str {
-        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or("", |role| role.name.as_str())
+        self.data
+            .as_ref()
+            .and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+            .map_or("", |role| role.name.as_str())
     }
 
     fn handbook_description(&self, id: i32) -> &str {
-        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or("", |role| role.description.as_str())
+        self.data
+            .as_ref()
+            .and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+            .map_or("", |role| role.description.as_str())
     }
 
     fn handbook_attribute(&self, id: i32, index: i32) -> i32 {
         if index == 11 {
-            return self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?)).map_or(0, |role| role.experience);
+            return self
+                .data
+                .as_ref()
+                .and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+                .map_or(0, |role| role.experience);
         }
-        let pal3 = self.data.as_ref().is_some_and(|data| data.game() == crate::GameType::PAL3);
-        let attribute = match index { 0 => 0, 1 => 2, 2 => 7, 3 => 8, 4 if pal3 => 10, 5 if pal3 => 9, 4 => 9, 5 => 10, 6 => 11, 7 => 3, 8 => 4, 9 => 5, 10 => 6, _ => return 0 };
-        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+        let pal3 = self
+            .data
+            .as_ref()
+            .is_some_and(|data| data.game() == crate::GameType::PAL3);
+        let attribute = match index {
+            0 => 0,
+            1 => 2,
+            2 => 7,
+            3 => 8,
+            4 if pal3 => 10,
+            5 if pal3 => 9,
+            4 => 9,
+            5 => 10,
+            6 => 11,
+            7 => 3,
+            8 => 4,
+            9 => 5,
+            10 => 6,
+            _ => return 0,
+        };
+        self.data
+            .as_ref()
+            .and_then(|data| data.combat_role(u32::try_from(id).ok()?))
             .map_or(0, |role| role.attributes[attribute])
     }
 
     fn handbook_spell(&self, id: i32, index: i32) -> i32 {
         let index = usize::try_from(index).ok().filter(|&index| index < 4);
-        self.data.as_ref().and_then(|data| data.combat_role(u32::try_from(id).ok()?))
-            .and_then(|role| index.map(|index| role.spells[index])).unwrap_or(0) as i32
+        self.data
+            .as_ref()
+            .and_then(|data| data.combat_role(u32::try_from(id).ok()?))
+            .and_then(|role| index.map(|index| role.spells[index]))
+            .unwrap_or(0) as i32
     }
 
     fn handbook_preview_texture(&self, id: i32) -> i32 {
-        if !self.state.borrow().handbook_records().contains(&u32::try_from(id).unwrap_or(0)) { return 0; }
-        self.preview.borrow().as_ref().map_or(0, |preview| preview.request_handbook(id))
+        if !self
+            .state
+            .borrow()
+            .handbook_records()
+            .contains(&u32::try_from(id).unwrap_or(0))
+        {
+            return 0;
+        }
+        self.preview
+            .borrow()
+            .as_ref()
+            .map_or(0, |preview| preview.request_handbook(id))
     }
 
     fn handbook_turn(&self, direction: i32) -> i32 {
-        if self.is_pal3a() { return 0; }
-        self.preview.borrow().as_ref().map_or(0, |preview| preview.request_handbook_turn(direction))
+        if self.is_pal3a() {
+            return 0;
+        }
+        self.preview
+            .borrow()
+            .as_ref()
+            .map_or(0, |preview| preview.request_handbook_turn(direction))
     }
 }
 
 impl Pal3MenuState {
     fn handbook_ids(&self, category: i32) -> Vec<u32> {
-        let kind = match category { 0 => 4, 1 => 3, 2 => 5, 3 => 2, 4 => 1, 5 => 6, _ => return Vec::new() };
-        let Some(data) = self.data.as_ref() else { return Vec::new(); };
-        self.state.borrow().handbook_records().iter().copied().filter(|id| data.combat_role(*id).is_some_and(|role| role.kind == kind)).collect()
+        let kind = match category {
+            0 => 4,
+            1 => 3,
+            2 => 5,
+            3 => 2,
+            4 => 1,
+            5 => 6,
+            _ => return Vec::new(),
+        };
+        let Some(data) = self.data.as_ref() else {
+            return Vec::new();
+        };
+        self.state
+            .borrow()
+            .handbook_records()
+            .iter()
+            .copied()
+            .filter(|id| data.combat_role(*id).is_some_and(|role| role.kind == kind))
+            .collect()
     }
 }
 
@@ -1808,11 +2018,15 @@ mod tests {
         }
         menu.set_earth_pearl_context(2, "M02", true);
         assert!(ui.can_use_item(-1, 6427));
-        state.borrow_mut().set_global(G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK);
+        state
+            .borrow_mut()
+            .set_global(G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK);
         menu.set_earth_pearl_context(2, "M02", true);
         assert!(!ui.can_use_item(-1, 6427));
         assert!(ui.can_use_item(-1, 6405));
-        state.borrow_mut().set_global(G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK - 1);
+        state
+            .borrow_mut()
+            .set_global(G_STORY, PAL3A_M02_EARTH_PEARL_BLOCK - 1);
         menu.set_earth_pearl_context(2, "M02", true);
         assert!(ui.can_use_item(-1, 6427));
         menu.set_earth_pearl_context(2, "M22", false);
@@ -1981,13 +2195,23 @@ mod tests {
     #[test]
     fn pal3a_handbook_filters_unlocked_gdb_roles_by_native_category() {
         use fileformats::pal3::gdb::RoleDefinition;
-        let data = Rc::new(crate::openpal3::loaders::stats::test_data_with_combat_for_game(
-            crate::GameType::PAL3A,
-            &[RoleDefinition { id: 701, kind: 4, name: "God".into(), description: "record".into(),
-                attributes: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21], experience: 99,
-                spells: [100, 0, 101, 0], ..Default::default() }],
-            &[], &[],
-        ));
+        let data = Rc::new(
+            crate::openpal3::loaders::stats::test_data_with_combat_for_game(
+                crate::GameType::PAL3A,
+                &[RoleDefinition {
+                    id: 701,
+                    kind: 4,
+                    name: "God".into(),
+                    description: "record".into(),
+                    attributes: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+                    experience: 99,
+                    spells: [100, 0, 101, 0],
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            ),
+        );
         let state = Rc::new(RefCell::new(PersistentState::new("test".into())));
         let ui = Pal3MenuState::create(state.clone(), Some(data));
         assert_eq!(ui.handbook_count(0), 0);
@@ -1998,11 +2222,22 @@ mod tests {
         assert_eq!(ui.handbook_id(0, 0), 701);
         assert_eq!(ui.handbook_name(701), "God");
         assert_eq!(ui.handbook_description(701), "record");
-        assert_eq!((0..12).map(|i| ui.handbook_attribute(701, i)).collect::<Vec<_>>(), [10, 12, 17, 18, 19, 20, 21, 13, 14, 15, 16, 99]);
-        assert_eq!((0..4).map(|i| ui.handbook_spell(701, i)).collect::<Vec<_>>(), [100, 0, 101, 0]);
+        assert_eq!(
+            (0..12)
+                .map(|i| ui.handbook_attribute(701, i))
+                .collect::<Vec<_>>(),
+            [10, 12, 17, 18, 19, 20, 21, 13, 14, 15, 16, 99]
+        );
+        assert_eq!(
+            (0..4)
+                .map(|i| ui.handbook_spell(701, i))
+                .collect::<Vec<_>>(),
+            [100, 0, 101, 0]
+        );
         assert_eq!(ui.handbook_attribute(701, -1), 0);
         assert_eq!(ui.handbook_spell(701, 4), 0);
-        let restored: PersistentState = serde_json::from_str(&serde_json::to_string(&*state.borrow()).unwrap()).unwrap();
+        let restored: PersistentState =
+            serde_json::from_str(&serde_json::to_string(&*state.borrow()).unwrap()).unwrap();
         assert_eq!(restored.handbook_records(), &[701]);
     }
 
@@ -2010,10 +2245,24 @@ mod tests {
     #[ignore = "requires PAL3A_ASSET_PATH"]
     fn shipped_pal3a_handbook_gdb_records_match_native_categories() {
         use crate::openpal3::asset_manager::AssetManager;
-        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None));
-        let assets = AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3A);
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets = AssetManager::new_for_game(
+            crate::openpal3::scene::alpha_test_factory(),
+            vfs,
+            crate::GameType::PAL3A,
+        );
         let data = assets.stats_data();
-        for (id, kind, category) in [(710, 1, 4), (701, 2, 3), (706, 3, 1), (717, 4, 0), (7804, 5, 2), (708, 6, 5)] {
+        for (id, kind, category) in [
+            (710, 1, 4),
+            (701, 2, 3),
+            (706, 3, 1),
+            (717, 4, 0),
+            (7804, 5, 2),
+            (708, 6, 5),
+        ] {
             let role = data.combat_role(id).unwrap();
             assert_eq!(role.kind, kind);
             assert!(!role.name.is_empty());
@@ -2030,8 +2279,15 @@ mod tests {
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_handbook_gdb_records_match_native_categories() {
         use crate::openpal3::asset_manager::AssetManager;
-        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None));
-        let assets = AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets = AssetManager::new_for_game(
+            crate::openpal3::scene::alpha_test_factory(),
+            vfs,
+            crate::GameType::PAL3,
+        );
         let data = assets.stats_data();
         for (id, kind, category) in [(701, 1, 4), (708, 6, 5)] {
             let role = data.combat_role(id).unwrap();

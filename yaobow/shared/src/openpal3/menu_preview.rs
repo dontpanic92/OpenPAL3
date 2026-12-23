@@ -7,7 +7,10 @@ use std::{
 use crosscom::ComRc;
 use fileformats::pal3::gdb::ItemDefinition;
 use radiance::{
-    comdef::{IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IEntity, IEntityExt, IScene, IStaticMeshComponent},
+    comdef::{
+        IAnimatedMeshComponent, IAnimatedMeshComponentExt, IComponent, IEntity, IEntityExt, IScene,
+        IStaticMeshComponent,
+    },
     components::mesh::StaticMeshComponent,
     math::Vec3,
     rendering::{RenderTarget, RenderingEngine, TextureStore},
@@ -20,16 +23,20 @@ use radiance_scripting::{
 
 use super::{asset_manager::AssetManager, loaders::pol::create_menu_preview};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Selection {
     Item { id: i32, equipment: bool },
+    StatusTitle(u32),
     Page(i32),
     Handbook(i32),
     HandbookTurn(i32),
     JusticeBook(BookClip),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+// PAL3Aunpacked.exe 0x49e774..0x49e7ae: SetOrthosize(80.0), SetOriginPt(33, 103, 0).
+const STATUS_TITLE_FRAMING: (f32, f32, f32) = (80., 33., 103.);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookClip {
     Cover,
     Opening,
@@ -47,7 +54,10 @@ impl BookClip {
     }
 
     fn path(self) -> String {
-        format!("/basedata/basedata/UI/SubGame/JusticeBook/CVD/{}.CVD", self.asset())
+        format!(
+            "/basedata/basedata/UI/SubGame/JusticeBook/CVD/{}.CVD",
+            self.asset()
+        )
     }
 }
 
@@ -112,6 +122,13 @@ impl MenuPreview {
         self.request_selection(Selection::Page(page))
     }
 
+    pub fn request_status_title(&self, id: u32) -> i32 {
+        if id == 0 {
+            return 0;
+        }
+        self.request_selection(Selection::StatusTitle(id))
+    }
+
     pub fn request_handbook(&self, id: i32) -> i32 {
         self.request_selection(Selection::Handbook(id))
     }
@@ -124,7 +141,9 @@ impl MenuPreview {
         if self.book_turn.is_none() && self.requested_turn.get().is_none() {
             self.requested_turn.set(Some(0));
         }
-        self.book_turn.as_ref().map_or(0, |preview| preview.texture.texture_id())
+        self.book_turn
+            .as_ref()
+            .map_or(0, |preview| preview.texture.texture_id())
     }
 
     pub(crate) fn request_justice_book_clip(&self, clip: BookClip) {
@@ -133,23 +152,43 @@ impl MenuPreview {
 
     pub(crate) fn justice_book_frame(&self) -> (i32, bool) {
         (
-            self.book_turn.as_ref().map_or(0, |preview| preview.texture.texture_id()),
-            self.requested_book_clip.get().is_some_and(|clip| clip != BookClip::Cover)
+            self.book_turn
+                .as_ref()
+                .map_or(0, |preview| preview.texture.texture_id()),
+            self.requested_book_clip
+                .get()
+                .is_some_and(|clip| clip != BookClip::Cover)
                 || self.playing_book_clip.is_some(),
         )
     }
 
     pub fn set_sword_texture(&mut self, image: &image::RgbaImage, revision: u64) {
-        if self.sword_image.as_ref().is_some_and(|(old, _)| *old == revision) { return; }
+        if self
+            .sword_image
+            .as_ref()
+            .is_some_and(|(old, _)| *old == revision)
+        {
+            return;
+        }
         self.sword_image = Some((revision, image.clone()));
     }
 
     fn apply_sword_texture(&mut self) {
-        if self.selected != Some(Selection::Page(5)) { return; }
-        let Some((revision, image)) = &self.sword_image else { return; };
-        if self.sword_applied == *revision { return; }
-        let Some(preview) = &self.active else { return; };
-        if !apply_sword_texture_to_entity(&preview.entity, image) { return; }
+        if self.selected != Some(Selection::Page(5)) {
+            return;
+        }
+        let Some((revision, image)) = &self.sword_image else {
+            return;
+        };
+        if self.sword_applied == *revision {
+            return;
+        }
+        let Some(preview) = &self.active else {
+            return;
+        };
+        if !apply_sword_texture_to_entity(&preview.entity, image) {
+            return;
+        }
         self.sword_applied = *revision;
     }
 
@@ -181,7 +220,9 @@ impl MenuPreview {
                 self.book_turn_direction = Some(direction);
             }
         }
-        if self.assets.game() != crate::GameType::PAL3A && let Some(turn) = &mut self.book_turn {
+        if self.assets.game() != crate::GameType::PAL3A
+            && let Some(turn) = &mut self.book_turn
+        {
             let moving = matches!(self.book_turn_direction, Some(-1 | 1));
             turn.scene.update(if moving { dt } else { 0. });
             engine.render_scene_to_target(turn.scene.clone(), &mut **turn.target.borrow_mut());
@@ -208,12 +249,20 @@ impl MenuPreview {
                 .clear_rotation()
                 .rotate_axis_angle(&Vec3::new(0., 1., 0.), self.angle.to_radians());
         }
-        preview.scene.update(if matches!(self.selected, Some(Selection::Handbook(_))) { dt } else { 0. });
+        preview
+            .scene
+            .update(if matches!(self.selected, Some(Selection::Handbook(_))) {
+                dt
+            } else {
+                0.
+            });
         engine.render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
     }
 
     fn render_justice_book(&mut self, open: bool, dt: f32, engine: &mut dyn RenderingEngine) {
-        use super::scene::cvd_entity::{animation_duration, animation_finished, set_animation_time, start_once};
+        use super::scene::cvd_entity::{
+            animation_duration, animation_finished, set_animation_time, start_once,
+        };
         let request = self.requested_book_clip.take();
         if !open {
             self.book_turn = None;
@@ -236,14 +285,21 @@ impl MenuPreview {
         }
         if let Some(preview) = &mut self.book_turn {
             if let Some(clip) = self.playing_book_clip {
-                preview.scene.update(if request.is_some() { 0. } else { dt });
+                preview
+                    .scene
+                    .update(if request.is_some() { 0. } else { dt });
                 if animation_finished(&preview.entity) {
                     self.playing_book_clip = None;
-                    let pose = if clip == BookClip::Opening { animation_duration(&preview.entity) } else { 0. };
+                    let pose = if clip == BookClip::Opening {
+                        animation_duration(&preview.entity)
+                    } else {
+                        0.
+                    };
                     set_animation_time(&preview.entity, pose);
                 }
             }
-            engine.render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
+            engine
+                .render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
         }
     }
 
@@ -266,6 +322,24 @@ impl MenuPreview {
                     }
                 };
                 (entity, framing(item, equipment))
+            }
+            Selection::StatusTitle(id) => {
+                let data = self.assets.stats_data();
+                let item = data.item(id)?;
+                let (model, texture) = item_paths(item)?;
+                let entity = match create_menu_preview(
+                    &self.assets.component_factory(),
+                    self.assets.texture_source(),
+                    &model,
+                    Some(&texture),
+                ) {
+                    Ok(entity) => entity,
+                    Err(error) => {
+                        log::warn!("Cannot preview PAL3A status title {id}: {error}");
+                        return None;
+                    }
+                };
+                (entity, STATUS_TITLE_FRAMING)
             }
             Selection::Page(page) => {
                 use mini_fs::StoreExt;
@@ -305,31 +379,59 @@ impl MenuPreview {
             Selection::Handbook(id) => {
                 let data = self.assets.stats_data();
                 let role = data.combat_role(u32::try_from(id).ok()?)?;
-                if role.model.is_empty() { return None; }
+                if role.model.is_empty() {
+                    return None;
+                }
                 let entity = handbook_entity(&self.assets, &role.model, id)?;
-                let scale = if self.assets.game() == crate::GameType::PAL3 { 220. } else { handbook_scale(role.kind, id) };
+                let scale = if self.assets.game() == crate::GameType::PAL3 {
+                    220.
+                } else {
+                    handbook_scale(role.kind, id)
+                };
                 (entity, (scale, 228., 368.))
             }
             Selection::HandbookTurn(direction) => {
                 use mini_fs::StoreExt;
                 let name = handbook_turn_name(direction);
                 let path = format!("/basedata/basedata/ui/GameMainUI/JusticeBook/CVD/{name}.CVD");
-                let file = self.assets.vfs().open(&path).map_err(|error| log::warn!("Cannot open PAL3 handbook {name}: {error}")).ok()?;
+                let file = self
+                    .assets
+                    .vfs()
+                    .open(&path)
+                    .map_err(|error| log::warn!("Cannot open PAL3 handbook {name}: {error}"))
+                    .ok()?;
                 let entity = super::scene::create_cvd_entity_from_open_file(
-                    self.assets.component_factory(), self.assets.texture_source(), std::path::Path::new(&path), file, path.clone(), true,
-                ).map_err(|error| log::warn!("Cannot load PAL3 handbook {name}: {error}")).ok()?;
-                if direction != 0 { super::scene::cvd_entity::start_once(&entity); }
+                    self.assets.component_factory(),
+                    self.assets.texture_source(),
+                    std::path::Path::new(&path),
+                    file,
+                    path.clone(),
+                    true,
+                )
+                .map_err(|error| log::warn!("Cannot load PAL3 handbook {name}: {error}"))
+                .ok()?;
+                if direction != 0 {
+                    super::scene::cvd_entity::start_once(&entity);
+                }
                 (entity, (126., 566., 298.))
             }
             Selection::JusticeBook(clip) => {
                 let entity = load_justice_book_clip(&self.assets, clip)
-                    .map_err(|error| log::warn!("Cannot load PAL3A JusticeBook {}: {error}", clip.asset()))
+                    .map_err(|error| {
+                        log::warn!("Cannot load PAL3A JusticeBook {}: {error}", clip.asset())
+                    })
                     .ok()?;
                 (entity, (126., 576., 298.))
             }
         };
         let scene = CoreScene::create();
-        if matches!(selection, Selection::Page(_) | Selection::Handbook(_) | Selection::HandbookTurn(_) | Selection::JusticeBook(_)) {
+        if matches!(
+            selection,
+            Selection::Page(_)
+                | Selection::Handbook(_)
+                | Selection::HandbookTurn(_)
+                | Selection::JusticeBook(_)
+        ) {
             scene.set_lighting(radiance::scene::SceneLighting::new([1.; 3], Vec::new()));
         }
         scene.add_entity(entity.clone());
@@ -355,7 +457,14 @@ impl MenuPreview {
                 // Native 0x439930: screen anchor -> orthographic look-at.
                 let x = -(x * 2. / 800. - 1.) * size;
                 let y = -(1. - y * 2. / 600.) * size;
-                let lift = if matches!(selection, Selection::JusticeBook(_)) { 0. } else { 600. };
+                let lift = if matches!(
+                    selection,
+                    Selection::JusticeBook(_) | Selection::StatusTitle(_)
+                ) {
+                    0.
+                } else {
+                    600.
+                };
                 camera
                     .transform_mut()
                     .set_position(&Vec3::new(x, y + lift, 1600.))
@@ -391,10 +500,15 @@ fn load_justice_book_clip(assets: &AssetManager, clip: BookClip) -> anyhow::Resu
 }
 
 fn apply_sword_texture_to_entity(entity: &ComRc<IEntity>, image: &image::RgbaImage) -> bool {
-    let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) else { return false; };
+    let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) else {
+        return false;
+    };
     let mesh = component.inner::<StaticMeshComponent>();
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = format!("pal3-sword-j131-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let name = format!(
+        "pal3-sword-j131-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let texture = TextureStore::get_or_update_straight(&name, || Some(image.clone()));
     for index in 0..mesh.geometry_count() {
         let material = mesh.get_geometries()[index].material.clone();
@@ -407,7 +521,11 @@ fn apply_sword_texture_to_entity(entity: &ComRc<IEntity>, image: &image::RgbaIma
 }
 
 fn handbook_turn_name(direction: i32) -> &'static str {
-    match direction { -1 => "pgup", 1 => "pgdw", _ => "close" }
+    match direction {
+        -1 => "pgup",
+        1 => "pgdw",
+        _ => "close",
+    }
 }
 
 fn handbook_scale(kind: u8, id: i32) -> f32 {
@@ -429,7 +547,10 @@ fn handbook_entity(assets: &Rc<AssetManager>, model: &str, id: i32) -> Option<Co
     let (_, animation) = assets.load_role_anim_first(entity.clone(), model, &["z1", "c01"])?;
     animation.set_loop_playback(true);
     animation.play(true);
-    entity.add_component(IAnimatedMeshComponent::uuid(), animation.query_interface::<IComponent>()?);
+    entity.add_component(
+        IAnimatedMeshComponent::uuid(),
+        animation.query_interface::<IComponent>()?,
+    );
     Some(entity)
 }
 
@@ -472,8 +593,14 @@ mod tests {
 
     #[test]
     fn handbook_turn_requests_are_one_shot_and_polling_does_not_replace_them() {
-        let assets = Rc::new(AssetManager::new_for_game(super::super::scene::alpha_test_factory(), Rc::new(mini_fs::MiniFs::new(false)), crate::GameType::PAL3));
-        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(super::super::scene::alpha_test_factory())));
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(mini_fs::MiniFs::new(false)),
+            crate::GameType::PAL3,
+        ));
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(
+            super::super::scene::alpha_test_factory(),
+        )));
         let preview = MenuPreview::new(assets, cache);
         assert_eq!(preview.request_handbook_turn(-1), 0);
         assert_eq!(preview.request_handbook_turn(0), 0);
@@ -484,42 +611,118 @@ mod tests {
     }
 
     #[test]
+    fn status_title_preview_ignores_zero_and_selects_earned_title_item() {
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(mini_fs::MiniFs::new(false)),
+            crate::GameType::PAL3A,
+        ));
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(
+            super::super::scene::alpha_test_factory(),
+        )));
+        let preview = MenuPreview::new(assets, cache);
+        assert_eq!(preview.request_status_title(0), 0);
+        assert_eq!(preview.requested.get(), None);
+        assert_eq!(preview.request_status_title(6626), 0);
+        assert_eq!(preview.requested.get(), Some(Selection::StatusTitle(6626)));
+    }
+
+    #[test]
+    #[ignore = "requires PAL3A_ASSET_PATH"]
+    fn shipped_pal3a_status_title_medals_resolve_and_load() {
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
+            crate::GameType::PAL3A,
+        ));
+        let data = assets.stats_data();
+        for id in 6601..=6638 {
+            let item = data
+                .item(id)
+                .unwrap_or_else(|| panic!("missing PAL3A title item {id}"));
+            let (model, texture) = item_paths(item)
+                .unwrap_or_else(|| panic!("PAL3A title item {id} has no model path"));
+            create_menu_preview(
+                &assets.component_factory(),
+                assets.texture_source(),
+                &model,
+                Some(&texture),
+            )
+            .unwrap_or_else(|error| panic!("cannot load PAL3A title item {id} ({model}): {error}"));
+        }
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_sword_j131_texture_binds_to_native_model() {
         let assets = Rc::new(AssetManager::new_for_game(
             super::super::scene::alpha_test_factory(),
-            Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3_ASSET_PATH").unwrap(),
+                None,
+            )),
             crate::GameType::PAL3,
         ));
-        let entity = create_menu_preview(&assets.component_factory(), assets.texture_source(),
-            "/basedata/basedata/ui/GameMainUI/SWORD/Data/Sword.pol", None).unwrap();
+        let entity = create_menu_preview(
+            &assets.component_factory(),
+            assets.texture_source(),
+            "/basedata/basedata/ui/GameMainUI/SWORD/Data/Sword.pol",
+            None,
+        )
+        .unwrap();
         let image = image::RgbaImage::from_pixel(512, 256, image::Rgba([1, 2, 3, 255]));
         assert!(apply_sword_texture_to_entity(&entity, &image));
         let component = entity.get_component(IStaticMeshComponent::uuid()).unwrap();
         let mesh = component.inner::<StaticMeshComponent>();
-        assert!(mesh.get_geometries().iter().any(|geometry| geometry.material.textures().first()
-            .is_some_and(|texture| texture.name().starts_with("pal3-sword-j131-"))));
+        assert!(mesh.get_geometries().iter().any(|geometry| {
+            geometry
+                .material
+                .textures()
+                .first()
+                .is_some_and(|texture| texture.name().starts_with("pal3-sword-j131-"))
+        }));
     }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_handbook_page_turn_cvds_play_once() {
         use mini_fs::StoreExt;
-        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None));
-        let assets = Rc::new(AssetManager::new_for_game(super::super::scene::alpha_test_factory(), vfs, crate::GameType::PAL3));
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            vfs,
+            crate::GameType::PAL3,
+        ));
         for direction in [-1, 1] {
-            let path = format!("/basedata/basedata/ui/GameMainUI/JusticeBook/CVD/{}.CVD", handbook_turn_name(direction));
+            let path = format!(
+                "/basedata/basedata/ui/GameMainUI/JusticeBook/CVD/{}.CVD",
+                handbook_turn_name(direction)
+            );
             let file = assets.vfs().open(&path).unwrap();
             let entity = super::super::scene::create_cvd_entity_from_open_file(
-                assets.component_factory(), assets.texture_source(), std::path::Path::new(&path), file, path.clone(), true,
-            ).unwrap();
+                assets.component_factory(),
+                assets.texture_source(),
+                std::path::Path::new(&path),
+                file,
+                path.clone(),
+                true,
+            )
+            .unwrap();
             let scene = CoreScene::create();
             scene.add_entity(entity.clone());
             scene.load();
             let duration = super::super::scene::cvd_entity::animation_duration(&entity);
             assert!(duration > 0.);
             super::super::scene::cvd_entity::start_once(&entity);
-            assert!(!super::super::scene::cvd_entity::animation_finished(&entity));
+            assert!(!super::super::scene::cvd_entity::animation_finished(
+                &entity
+            ));
             scene.update(duration + 1.);
             assert!(super::super::scene::cvd_entity::animation_finished(&entity));
         }
@@ -533,7 +736,10 @@ mod tests {
         };
         let assets = AssetManager::new_for_game(
             super::super::scene::alpha_test_factory(),
-            Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None)),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
             crate::GameType::PAL3A,
         );
         for clip in [BookClip::Opening, BookClip::Previous, BookClip::Next] {
@@ -545,7 +751,10 @@ mod tests {
             assert!(duration.is_finite() && duration > 0., "{}", clip.asset());
             set_animation_time(&entity, 0.);
             scene.update(duration);
-            assert!(!animation_finished(&entity), "the cover pose must stay pinned");
+            assert!(
+                !animation_finished(&entity),
+                "the cover pose must stay pinned"
+            );
             start_once(&entity);
             scene.update(duration * 0.75);
             assert!(!animation_finished(&entity));
@@ -568,12 +777,23 @@ mod tests {
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
     fn shipped_pal3a_handbook_model_loads_native_z1() {
-        let vfs = Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None));
-        let assets = Rc::new(AssetManager::new_for_game(super::super::scene::alpha_test_factory(), vfs, crate::GameType::PAL3A));
+        let vfs = Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        ));
+        let assets = Rc::new(AssetManager::new_for_game(
+            super::super::scene::alpha_test_factory(),
+            vfs,
+            crate::GameType::PAL3A,
+        ));
         let data = assets.stats_data();
         let role = data.combat_role(701).unwrap();
         let entity = handbook_entity(&assets, &role.model, 701).unwrap();
-        assert!(entity.get_component(IAnimatedMeshComponent::uuid()).is_some());
+        assert!(
+            entity
+                .get_component(IAnimatedMeshComponent::uuid())
+                .is_some()
+        );
     }
 
     #[test]

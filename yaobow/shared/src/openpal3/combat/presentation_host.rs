@@ -38,8 +38,8 @@ use super::{
     group_scheduler::{GroupCallback, GroupId, GroupRoot, GroupScheduler},
     guard_presentation::{GuardPresentation, GuardStep},
     lifecycle::{BattleTerminal, TerminalPhase, TerminalSignals},
-    melee_presentation::{MeleePresentation, MeleeStep, Phase, ProtectStage},
-    movement::{StandardTravel, TravelStep, apply_heading, normalize, reflected},
+    melee_presentation::{MeleePresentation, MeleeStep, Phase, ProtectStage, ProtectStep},
+    movement::{ActorTravel, StandardTravel, TravelStep, apply_heading, normalize, reflected},
     reaction_presentation::{
         HitReaction, ReactionStep, idle_clip_with, peach_beast_model, play_reaction_idle,
         restore_death_opacity, restore_status_opacity,
@@ -323,19 +323,16 @@ impl EffectRuntime {
         &mut self,
         effect_id: i32,
     ) -> Result<Option<std::rc::Rc<EffectPlan>>> {
-        let plan = self
-            .plans
-            .entry(effect_id)
-            .or_insert_with(|| {
-                let result = EffectPlan::prepare(&self.catalog, effect_id).map(std::rc::Rc::new);
-                if matches!(
-                    result,
-                    Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
-                ) {
-                    log::warn!("Skipping combat effect {effect_id}: unsupported effect kind");
-                }
-                result
-            });
+        let plan = self.plans.entry(effect_id).or_insert_with(|| {
+            let result = EffectPlan::prepare(&self.catalog, effect_id).map(std::rc::Rc::new);
+            if matches!(
+                result,
+                Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind))
+            ) {
+                log::warn!("Skipping combat effect {effect_id}: unsupported effect kind");
+            }
+            result
+        });
         let plan = match plan {
             Ok(plan) => plan.clone(),
             Err(EffectWorldError::Playback(PlaybackError::UnsupportedKind)) => return Ok(None),
@@ -355,9 +352,13 @@ impl EffectRuntime {
         position: [f32; 3],
     ) -> Result<u32> {
         if !self.particle_assets.contains_key(path) {
-            let asset = std::rc::Rc::new(super::particle_playback::ParticleAsset::load(&self.vfs, path)?);
-            self.particle_assets.insert(asset.par_path.clone(), asset.clone());
-            self.world.register_particle_asset(asset.par_path.clone(), asset);
+            let asset = std::rc::Rc::new(super::particle_playback::ParticleAsset::load(
+                &self.vfs, path,
+            )?);
+            self.particle_assets
+                .insert(asset.par_path.clone(), asset.clone());
+            self.world
+                .register_particle_asset(asset.par_path.clone(), asset);
         }
         let plan = std::rc::Rc::new(
             EffectPlan::particle(path)
@@ -382,7 +383,9 @@ impl EffectRuntime {
                     }
                     Err(error) => {
                         if effect_id != -1 {
-                            log::warn!("Skipping quad effect {effect_id}: cannot load texture {texture_name}: {error}");
+                            log::warn!(
+                                "Skipping quad effect {effect_id}: cannot load texture {texture_name}: {error}"
+                            );
                         }
                         return Ok(false);
                     }
@@ -404,7 +407,9 @@ impl EffectRuntime {
                     }
                     Err(error) => {
                         if effect_id != -1 {
-                            log::warn!("Skipping particle effect {effect_id}: cannot load {par_name}: {error}");
+                            log::warn!(
+                                "Skipping particle effect {effect_id}: cannot load {par_name}: {error}"
+                            );
                         }
                         return Ok(false);
                     }
@@ -418,7 +423,9 @@ impl EffectRuntime {
                         }
                         Err(error) => {
                             if effect_id != -1 {
-                                log::warn!("Skipping particle effect {effect_id}: cannot load texture {texture_name}: {error}");
+                                log::warn!(
+                                    "Skipping particle effect {effect_id}: cannot load texture {texture_name}: {error}"
+                                );
                             }
                             return Ok(false);
                         }
@@ -2400,7 +2407,8 @@ impl BattlePresentationHost {
         report.boss_transforms = self.commands.battle_mut().take_pending_boss_transforms();
         report.summoned_enemies = self.commands.battle_mut().take_pending_summons();
         report.party_transforms = self.commands.battle_mut().take_pending_party_transforms();
-        report.role_7412_zero_hp_events = self.commands.battle_mut().take_role_7412_zero_hp_events();
+        report.role_7412_zero_hp_events =
+            self.commands.battle_mut().take_role_7412_zero_hp_events();
         report.low_cash_transactions = self.commands.battle_mut().take_low_cash_transactions();
         if self.commands.battle().game() == crate::GameType::PAL3A
             && report.party_transforms.contains(&(2, "106"))
@@ -3499,7 +3507,9 @@ impl BattlePresentationHost {
         if !super::battle::is_spirit_bead(item_report.item_id) {
             report.consumed_items.push(item_report.item_id);
         }
-        report.stolen_player_items.extend(item_report.stolen_player_items);
+        report
+            .stolen_player_items
+            .extend(item_report.stolen_player_items);
         if item_report.formations_shuffled {
             self.finish_lineup_moves_for_snap(report)?;
             self.arena.sync_party_formations(self.commands.battle());
@@ -3640,7 +3650,8 @@ impl BattlePresentationHost {
         report.nimbus_casts += i32::from(skill_report.nimbus_cast);
         report.steal_outcomes.extend(skill_report.steal_outcomes);
         // PAL3A ally dispatch (0x4e286b..0x4e29a4) gates each target before applying HP.
-        if self.commands.battle().game() == crate::GameType::PAL3A && skill_report.skill_id == 4106 {
+        if self.commands.battle().game() == crate::GameType::PAL3A && skill_report.skill_id == 4106
+        {
             for hit in &skill_report.targets {
                 if self
                     .commands
@@ -4204,7 +4215,7 @@ impl BattlePresentationHost {
                     .as_ref()
                     .is_none_or(|pose| pose.animation.is_none())
             {
-                self.advance_unowned(slot, report)?;
+                self.advance_unowned(slot, delta_sec, report)?;
             }
         }
         self.advance_lineup_moves(delta_sec, report)?;
@@ -4537,7 +4548,10 @@ impl BattlePresentationHost {
             {
                 return Ok(());
             }
-            let attacker = self.arena.actor(source).context("Missing Protect attacker")?;
+            let attacker = self
+                .arena
+                .actor(source)
+                .context("Missing Protect attacker")?;
             let heroine = self.arena.actor(target).context("Missing Protect target")?;
             let distance = super::movement::length(Vec3::sub(
                 &attacker.transform().borrow().position(),
@@ -4559,14 +4573,32 @@ impl BattlePresentationHost {
         {
             return Ok(());
         }
+        let protector = self.arena.actor(0).context("Missing Protect actor")?;
+        let protector_pos = protector.transform().borrow().position();
+        let heroine_rest =
+            self.arena.rest_positions[target].context("Missing Protect target rest position")?;
+        let attacker_rest =
+            self.arena.rest_positions[source].context("Missing Protect attacker rest position")?;
+        let destination =
+            super::movement::protect_destination(protector_pos, heroine_rest, attacker_rest)?;
+        let travel = ActorTravel::new_protect(
+            protector,
+            0,
+            destination,
+            self.commands.battle().action_clips(),
+        )?;
         let tasks = &mut self.actor_tasks[0];
         let owner = id.task_owner();
         if !tasks.acquire(owner, true) {
             return Ok(());
         }
-        if let Err(error) = tasks.push(owner, ActorTaskMode::Append, Phase::Protect(None)) {
+        if let Err(error) = tasks.push(
+            owner,
+            ActorTaskMode::Append,
+            Phase::Protect(ProtectStep::MoveIn(travel)),
+        ) {
             let _ = tasks.release(owner);
-            bail!("Cannot submit Protect pose: {error:?}");
+            bail!("Cannot submit Protect choreography: {error:?}");
         }
         self.clear_actor_idle_state(0);
         self.melees[source].as_mut().unwrap().protect_stage = ProtectStage::Submitted;
@@ -4575,26 +4607,64 @@ impl BattlePresentationHost {
     }
 
     fn release_protect_pose(&mut self, slot: usize, attack: Option<ActionId>) -> Result<()> {
-        let tasks = &mut self.actor_tasks[slot];
-        let Some((owner, true)) = tasks.owner() else {
+        let Some((owner, true)) = self.actor_tasks[slot].owner() else {
             return Ok(());
         };
-        let Some(Phase::Protect(playback)) = tasks.tasks().first().map(|task| &task.payload) else {
+        let is_protect = matches!(
+            self.actor_tasks[slot]
+                .tasks()
+                .first()
+                .map(|task| &task.payload),
+            Some(Phase::Protect(_))
+        );
+        if !is_protect {
             return Ok(());
-        };
+        }
         if attack.is_some_and(|attack| attack.task_owner() != owner) {
             return Ok(());
         }
-        let playback = *playback;
-        tasks
+        let alive = self.commands.battle().actor(slot).is_some_and(|actor| {
+            actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+        });
+        if attack.is_some()
+            && alive
+            && let Some(rest_pos) = self.arena.rest_positions[slot]
+            && !self.arena.actor_at_rest(slot)?
+        {
+            if matches!(
+                self.actor_tasks[slot]
+                    .tasks()
+                    .first()
+                    .map(|task| &task.payload),
+                Some(Phase::Protect(ProtectStep::Return(_)))
+            ) {
+                return Ok(());
+            }
+            let entity = self.arena.actor(slot).context("Missing Protect actor")?;
+            let travel = ActorTravel::new_with_clips(
+                entity,
+                slot,
+                None,
+                rest_pos,
+                self.commands.battle().action_clips(),
+            )?;
+            if let Some(task) = self.actor_tasks[slot].tasks_mut().first_mut() {
+                task.payload = Phase::Protect(ProtectStep::Return(travel));
+            }
+            return Ok(());
+        }
+        let playback = match self.actor_tasks[slot]
+            .tasks()
+            .first()
+            .map(|task| &task.payload)
+        {
+            Some(Phase::Protect(ProtectStep::Pose(playback))) => *playback,
+            _ => None,
+        };
+        self.actor_tasks[slot]
             .release(owner)
             .map_err(|error| anyhow::anyhow!("Cannot release Protect pose: {error:?}"))?;
-        if playback.is_some()
-            && self.actor_playback(slot).ok() == playback
-            && self.commands.battle().actor(slot).is_some_and(|actor| {
-                actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
-            })
-        {
+        if playback.is_some() && self.actor_playback(slot).ok() == playback && alive {
             let entity = self.arena.actor(slot).context("Missing Protect actor")?;
             let controller = RoleController::get_role_controller(entity)
                 .context("Missing Protect controller")?;
@@ -4779,7 +4849,7 @@ impl BattlePresentationHost {
                 // Physical release is a central transition, not an actor-task
                 // dispatch; group6 can start its reaction in this same scan.
                 let mut reaction_report = PresentationHostStep::default();
-                self.advance_unowned(slot, &mut reaction_report)?;
+                self.advance_unowned(slot, 0., &mut reaction_report)?;
                 report.reactions.extend(reaction_report.reactions);
             }
             if let Some((slot, reaction)) = &melee.reaction {
@@ -5065,27 +5135,74 @@ impl BattlePresentationHost {
         Ok(())
     }
 
-    fn advance_unowned(&mut self, slot: usize, report: &mut PresentationHostStep) -> Result<()> {
+    fn advance_unowned(
+        &mut self,
+        slot: usize,
+        delta_sec: f64,
+        report: &mut PresentationHostStep,
+    ) -> Result<()> {
         if let Some(task) = self.actor_tasks[slot].tasks_mut().first_mut()
-            && let Phase::Protect(playback) = &mut task.payload
+            && let Phase::Protect(step) = &mut task.payload
         {
-            if !task.initialized {
+            let mut enter_pose = false;
+            let mut finish_return = false;
+            match step {
+                ProtectStep::MoveIn(travel) => {
+                    let travel_step = travel.advance(delta_sec, true)?;
+                    if travel_step.finished {
+                        enter_pose = true;
+                    }
+                }
+                ProtectStep::Pose(_) => {}
+                ProtectStep::Return(travel) => {
+                    let travel_step = travel.advance(delta_sec, true)?;
+                    if travel_step.finished {
+                        finish_return = true;
+                    }
+                }
+            }
+            if enter_pose {
                 let entity = self.arena.actor(slot).context("Missing Protect actor")?;
+                apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(slot));
                 let controller = RoleController::get_role_controller(entity)
                     .context("Missing Protect controller")?;
                 let role = controller.inner::<RoleController>();
                 let clip = self.commands.battle().action_clips().defence;
-                if role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
-                    *playback = Some((
+                let playback = if role.try_play_anim(clip, RoleAnimationRepeatMode::Loop) {
+                    Some((
                         role.playback_id(),
                         role.active_animation()
                             .inner::<AnimatedMeshComponent>()
                             .playback_id(),
-                    ));
+                    ))
                 } else {
                     log::debug!("PAL3A Protect actor {slot} has no {clip} pose");
+                    None
+                };
+                if let Some(task) = self.actor_tasks[slot].tasks_mut().first_mut() {
+                    task.payload = Phase::Protect(ProtectStep::Pose(playback));
+                    task.initialized = true;
                 }
-                task.initialized = true;
+            } else if finish_return {
+                let owner = self.actor_tasks[slot].owner().map(|(owner, _)| owner);
+                if let Some(owner) = owner {
+                    self.actor_tasks[slot].release(owner).map_err(|error| {
+                        anyhow::anyhow!("Cannot release Protect return: {error:?}")
+                    })?;
+                }
+                let entity = self.arena.actor(slot).context("Missing Protect actor")?;
+                apply_heading(&mut entity.transform().borrow_mut(), rest_yaw(slot));
+                if self.commands.battle().actor(slot).is_some_and(|actor| {
+                    actor.vitals.enabled && !actor.vitals.removed && actor.vitals.current.hp > 0
+                }) {
+                    let controller = RoleController::get_role_controller(entity)
+                        .context("Missing Protect controller")?;
+                    play_reaction_idle(
+                        self.commands.battle(),
+                        slot,
+                        controller.inner::<RoleController>(),
+                    )?;
+                }
             }
             return Ok(());
         }
