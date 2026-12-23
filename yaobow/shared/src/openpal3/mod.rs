@@ -35,6 +35,7 @@ pub mod states;
 mod sword_visuals;
 pub(crate) mod task_journal;
 pub mod ui;
+pub(crate) mod ui_art;
 pub mod ui_atlas;
 
 pub(crate) const G_STORY: i16 = i16::MIN;

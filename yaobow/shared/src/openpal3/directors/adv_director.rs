@@ -1120,9 +1120,13 @@ impl AdventureDirectorProps {
         drop(input);
         let assets = self.sce_vm.state().asset_mgr().clone();
         let ui = self.ui.ui();
+        let to_virtual = |pos: [f32; 2]| {
+            crate::openpal3::ui_art::FittedViewport::new(ui.io().display_size)
+                .map_or(pos, |vp| vp.screen_to_virtual(pos))
+        };
         let click = ui
             .is_mouse_clicked(imgui::MouseButton::Left)
-            .then_some(ui.io().mouse_pos);
+            .then(|| to_virtual(ui.io().mouse_pos));
         let arena = self.encampment.as_mut().unwrap();
         if reset {
             arena.reset();
@@ -1147,7 +1151,7 @@ impl AdventureDirectorProps {
                 press: click,
                 release: ui
                     .is_mouse_released(imgui::MouseButton::Left)
-                    .then_some(ui.io().mouse_pos),
+                    .then(|| to_virtual(ui.io().mouse_pos)),
             };
             let exit = arena.update_result(
                 dt,

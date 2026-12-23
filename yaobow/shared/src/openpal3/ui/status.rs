@@ -244,7 +244,7 @@ impl Pal3StatusRenderer {
                 } else {
                     usize::from(active)
                 };
-                c.sprite(Some(&art[state]), rect);
+                c.sprite_cropped(Some(&art[state]), rect);
             } else {
                 c.fill(
                     rect,
@@ -372,11 +372,11 @@ impl Pal3StatusRenderer {
                     });
                 let fill = self
                     .sprites
-                    .load_sprite("/basedata/basedata/SubGame/Row/ship_hp.tga");
+                    .load_sprite("/basedata/basedata/SubGame/Row/Bar_2.tga");
                 (bk, fill)
             });
             if let Some(bk) = bar_bk.as_ref() {
-                c.sprite(Some(bk), ROW_BAR_RECT);
+                c.sprite_cropped(Some(bk), ROW_BAR_RECT);
             } else {
                 c.fill(ROW_BAR_RECT, [0.1, 0.1, 0.1, 0.85]);
             }
@@ -390,7 +390,7 @@ impl Pal3StatusRenderer {
                     ROW_BAR_RECT[3] - ROW_BAR_INSET,
                 ];
                 if let Some(fill) = ship_hp.as_ref() {
-                    c.sprite(Some(fill), fill_rect);
+                    c.sprite_cropped(Some(fill), fill_rect);
                 } else {
                     c.fill(fill_rect, [0.15, 0.75, 0.2, 1.]);
                 }
@@ -685,7 +685,7 @@ fn render_hockshop_settings(
 ) -> Option<i32> {
     let button = |x, y, label, selected| {
         if let Some(art) = art {
-            c.sprite(
+            c.sprite_cropped(
                 Some(&art[if selected { 2 } else { 0 }]),
                 [x, y, x + 90., y + 26.],
             );
@@ -758,8 +758,8 @@ impl Pal3StatusRenderer {
                 }
             }
             if let Some((frame, bar)) = art.as_ref() {
-                c.sprite(Some(frame), [112., 84., 655., 318.]);
-                c.sprite(Some(bar), [186., 216., 589., 254.]);
+                c.sprite_cropped(Some(frame), [112., 84., 655., 318.]);
+                c.sprite_cropped(Some(bar), [186., 216., 589., 254.]);
             } else {
                 c.fill([186., 216., 589., 254.], [0.2, 0.2, 0.2, 1.]);
             }
@@ -811,7 +811,7 @@ impl Pal3StatusRenderer {
             } else {
                 usize::from(over)
             };
-            c.sprite(Some(&art[state]), HOCKSHOP_EXIT_RECT);
+            c.sprite_cropped(Some(&art[state]), HOCKSHOP_EXIT_RECT);
         }
         c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], HOCKSHOP_EXIT_LABEL);
         if exit {
@@ -858,7 +858,7 @@ impl Pal3StatusRenderer {
                 } else {
                     usize::from(over)
                 };
-                c.sprite(Some(&art[state]), rect);
+                c.sprite_cropped(Some(&art[state]), rect);
             }
             if enabled {
                 c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], name);
@@ -950,7 +950,7 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             state.reset(&mut |limit| random.gen_range(0..limit));
         }
         if !started {
-            c.sprite(Some(if over { pressed } else { kill }), [0., 0., 64., 58.]);
+            c.sprite_cropped(Some(if over { pressed } else { kill }), [0., 0., 64., 58.]);
             for fly in &state.flies {
                 c.sprite(
                     Some(if fly.gold { gold } else { normal }),

@@ -261,7 +261,10 @@ impl ResolvedSprite {
         })
     }
 
-    fn from_standalone(sprite: &ComRc<ISprite>, textures: &mut dyn TextureResolver) -> Option<Self> {
+    fn from_standalone(
+        sprite: &ComRc<ISprite>,
+        textures: &mut dyn TextureResolver,
+    ) -> Option<Self> {
         Some(Self {
             id: textures.resolve(i64::from(sprite.com_id()))?,
             uv_min: [0., 0.],
@@ -275,20 +278,7 @@ impl ResolvedSprite {
         if self.is_atlas {
             (self.uv_min, self.uv_max)
         } else {
-            // Retail `UIRenderQuad` (`0x540210`) maps standalone power-of-two TGAs from the
-            // bottom-left in OpenGL/gbUIQuad V-up space (`[0, 0]..[w/tex_w, h/tex_h]`), which
-            // is `[0, 1 - h/tex_h]..[w/tex_w, 1]` in top-down ImGui UV coordinates.
-            let u1 = if self.tex_size[0] > 0. {
-                (w / self.tex_size[0]).min(1.)
-            } else {
-                1.
-            };
-            let v_span = if self.tex_size[1] > 0. {
-                (h / self.tex_size[1]).min(1.)
-            } else {
-                1.
-            };
-            ([0., 1. - v_span], [u1, 1.])
+            super::ui_art::standalone_ui_uvs(self.tex_size[0], self.tex_size[1], w, h)
         }
     }
 }
@@ -408,7 +398,7 @@ impl AppraisalLayout {
     /// Compute the ImGui window font scale that renders retail's 16px (`SetFont(0)` -> slot 1)
     /// text at 16 virtual pixels on the 800×600 canvas.
     pub fn retail_font_scale(self, base_font_size: f32) -> f32 {
-        NOTE_FONT_SIZE * self.scale / base_font_size.max(1.)
+        super::ui_art::retail_font_scale(self.scale, base_font_size)
     }
 
     pub fn draw_timer_digits(
@@ -1022,7 +1012,10 @@ mod tests {
             tex_size: [14., 600.],
             is_atlas: true,
         };
-        assert_eq!(atlas.uvs_for_rect([14., 600.]), ([0.25, 0.5], [0.75, 0.625]));
+        assert_eq!(
+            atlas.uvs_for_rect([14., 600.]),
+            ([0.25, 0.5], [0.75, 0.625])
+        );
 
         let standalone = ResolvedSprite {
             id: imgui::TextureId::new(2),
@@ -1036,7 +1029,10 @@ mod tests {
             ([0., 1. - 468. / 512.], [626. / 1024., 1.])
         );
         // Oversized rect clamps UVs to [0, 1] rather than wrapping.
-        assert_eq!(standalone.uvs_for_rect([2048., 1024.]), ([0., 0.], [1., 1.]));
+        assert_eq!(
+            standalone.uvs_for_rect([2048., 1024.]),
+            ([0., 0.], [1., 1.])
+        );
 
         let layout = AppraisalLayout::fit([1600., 1200.]);
         assert!((layout.retail_font_scale(32.) - 1.0).abs() < 1e-6);

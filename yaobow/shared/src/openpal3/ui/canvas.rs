@@ -93,6 +93,19 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draw a sprite using retail `UIRenderQuad` bottom-left UV cropping when
+    /// it is a standalone power-of-two TGA; atlas sub-rects keep their UVs.
+    pub fn sprite_cropped(&self, sprite: Option<&ComRc<ISprite>>, rect: [f64; 4]) {
+        if let Some(sprite) = sprite {
+            let ([u0, v0], [u1, v1]) = crate::openpal3::ui_art::sprite_cropped_uvs(
+                sprite,
+                (rect[2] - rect[0]) as f32,
+                (rect[3] - rect[1]) as f32,
+            );
+            self.sprite_uv(sprite, rect, [u0.into(), v0.into(), u1.into(), v1.into()]);
+        }
+    }
+
     pub fn sprite_uv(&self, sprite: &ComRc<ISprite>, rect: [f64; 4], uv: [f64; 4]) {
         self.emit(Draw::Image(
             sprite.com_id(),

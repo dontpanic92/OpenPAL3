@@ -2850,7 +2850,7 @@ fn row_hud_shows_native_hp_format_and_retry() {
     assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
         call,
         UiCall::ImageRect { texture_com_id, .. }
-            if *texture_com_id == sprite_id("/basedata/basedata/SubGame/Row/ship_hp.tga")
+            if *texture_com_id == sprite_id("/basedata/basedata/SubGame/Row/Bar_2.tga")
     )));
 
     native.recorder.calls.borrow_mut().clear();

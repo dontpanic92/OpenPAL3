@@ -484,7 +484,8 @@ impl SkiingPresentation {
                 .nav_inputs(false)
                 .focus_on_appearing(false)
                 .build(|| {
-                    let scale = display[1] / 600.;
+                    let scale =
+                        super::ui_art::retail_font_scale(display[1] / 600., ui.current_font_size());
                     ui.set_window_font_scale(scale);
                     let [[x, y], [right, bottom]] = hud_corners(
                         display,
@@ -604,11 +605,16 @@ impl SkiingHud {
         };
         let timer = resolve(textures, &self.timer)?;
         let draw = ui.get_background_draw_list();
-        let image = |texture, rect| {
+        let image = |texture, sprite: &ISprite, rect: [f32; 4]| {
             let [min, max] = hud_corners(display, rect);
-            draw.add_image(texture, min, max).build();
+            let (uv_min, uv_max) =
+                super::ui_art::sprite_cropped_uvs(sprite, rect[2] - rect[0], rect[3] - rect[1]);
+            draw.add_image(texture, min, max)
+                .uv_min(uv_min)
+                .uv_max(uv_max)
+                .build();
         };
-        image(timer, HUD_TIMER);
+        image(timer, &self.timer, HUD_TIMER);
         if !countdown_started {
             return Ok(());
         }
@@ -622,13 +628,13 @@ impl SkiingHud {
         let tens = resolve(textures, &self.digits[digits[0]])?;
         let ones = resolve(textures, &self.digits[digits[1]])?;
         let warning = warning
-            .map(|frame| resolve(textures, &self.warning[frame]))
+            .map(|frame| resolve(textures, &self.warning[frame]).map(|texture| (texture, frame)))
             .transpose()?;
 
-        image(tens, HUD_DIGITS[0]);
-        image(ones, HUD_DIGITS[1]);
-        if let Some(texture) = warning {
-            image(texture, HUD_WARNING);
+        image(tens, &self.digits[digits[0]], HUD_DIGITS[0]);
+        image(ones, &self.digits[digits[1]], HUD_DIGITS[1]);
+        if let Some((texture, frame)) = warning {
+            image(texture, &self.warning[frame], HUD_WARNING);
         }
         Ok(())
     }

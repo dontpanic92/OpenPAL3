@@ -902,6 +902,10 @@ impl Session {
             .position(pos(24., 464.), imgui::Condition::Always)
             .size([752. * scale, 124. * scale], imgui::Condition::Always)
             .build(|| {
+                ui.set_window_font_scale(super::ui_art::retail_font_scale(
+                    scale,
+                    ui.current_font_size(),
+                ));
                 if let Some(item_name) = selected_name {
                     ui.text(format!(
                         "{companion_name}  （好感度：{}）  [{item_name}]",
@@ -915,6 +919,7 @@ impl Session {
                 }
                 ui.separator();
                 ui.text_wrapped(&dialogue_text);
+                ui.set_window_font_scale(1.);
             });
 
         // 2. Exit confirmation modal (+0xa5c0, rect (250, 200, 550, 300), retail MUIDialog).
@@ -926,7 +931,12 @@ impl Session {
                 .position(pos(266., 216.), imgui::Condition::Always)
                 .size([268. * scale, 48. * scale], imgui::Condition::Always)
                 .build(|| {
+                    ui.set_window_font_scale(super::ui_art::retail_font_scale(
+                        scale,
+                        ui.current_font_size(),
+                    ));
                     ui.text_wrapped(&self.labels.exit_prompt);
+                    ui.set_window_font_scale(1.);
                 });
             if confirmed {
                 self.exit_confirm = false;
@@ -945,7 +955,12 @@ impl Session {
                 .position(pos(314., 216.), imgui::Condition::Always)
                 .size([190. * scale, 44. * scale], imgui::Condition::Always)
                 .build(|| {
+                    ui.set_window_font_scale(super::ui_art::retail_font_scale(
+                        scale,
+                        ui.current_font_size(),
+                    ));
                     ui.text_wrapped(&popup);
+                    ui.set_window_font_scale(1.);
                 });
             if dismiss {
                 self.favor_popup = None;
