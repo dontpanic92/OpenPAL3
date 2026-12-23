@@ -100,6 +100,7 @@ impl TextureRequest {
         };
         let auto_only = matches!(kind, TextureKind::Lightmap);
         let native_cvd = matches!(kind, TextureKind::Cvd);
+        let flip_tga = native_cvd || matches!(kind, TextureKind::Menu);
         let white_if_missing = match kind {
             #[cfg(vulkan)]
             TextureKind::Baked => true,
@@ -123,10 +124,12 @@ impl TextureRequest {
                 .ok()
                 .map(|img| {
                     let mut image = img.to_rgba8();
-                    if native_cvd && tga {
-                        // gbImage2D keeps TGA rows bottom-up (1001eedc), unlike
-                        // DDS, and expands premultiplied RGB (1001e822).
+                    if flip_tga && tga {
+                        // gbImage2D keeps TGA rows bottom-up (1001eedc), unlike DDS.
                         image::imageops::flip_vertical_in_place(&mut image);
+                    }
+                    if native_cvd && tga {
+                        // CVD expands premultiplied RGB (1001e822).
                         for pixel in image.pixels_mut() {
                             let alpha = u32::from(pixel[3]);
                             if alpha > 0 && alpha < 255 {
@@ -155,10 +158,10 @@ impl TextureRequest {
                 probe.open(source.vfs)
             }
         };
-        if source.scope.is_some() || native_cvd {
+        if source.scope.is_some() || flip_tga {
             let scope = source.scope.unwrap_or(0);
             let key = format!(
-                "{scope}:{auto_only}:{native_cvd}:{:?}:{:?}",
+                "{scope}:{auto_only}:{native_cvd}:{flip_tga}:{:?}:{:?}",
                 self.dds, self.authored
             );
             return TextureStore::get_or_try_resolve(&key, straight, || {
@@ -298,6 +301,39 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    #[cfg(vulkan)]
+    fn menu_tga_matches_native_bottom_up_rows_without_aliasing_props() {
+        let mut tga = vec![0; 18];
+        tga[2] = 2;
+        tga[12] = 1;
+        tga[14] = 2;
+        tga[16] = 32;
+        tga[17] = 8;
+        let bottom = [10, 20, 40, 128];
+        let top = [60, 80, 100, 255];
+        tga.extend_from_slice(&bottom);
+        tga.extend_from_slice(&top);
+        let mut files = RamFs::new();
+        files.touch("antique.tga", tga.as_slice());
+        let vfs = MiniFs::new(true).mount("/", files);
+        let request = TextureRequest::dds_first("/antique.tga".into());
+        let source = TextureSource::new(&vfs, Some(TextureSource::new_scope()));
+        let menu = request.load(source, TextureKind::Menu, true).unwrap();
+        let prop = request.load(source, TextureKind::Geom, true).unwrap();
+        assert_ne!(menu.cache_key(), prop.cache_key());
+        menu.with_image(|image| {
+            let image = image.unwrap();
+            assert_eq!(image.get_pixel(0, 0).0, [20, 10, 5, 128]);
+            assert_eq!(image.get_pixel(0, 1).0, [100, 80, 60, 255]);
+        });
+        prop.with_image(|image| {
+            let image = image.unwrap();
+            assert_eq!(image.get_pixel(0, 0).0, [100, 80, 60, 255]);
+            assert_eq!(image.get_pixel(0, 1).0, [40, 20, 10, 128]);
+        });
     }
 
     #[test]

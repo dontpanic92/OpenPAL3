@@ -61,9 +61,9 @@ pub(super) const INTRO_YES_RECT: [f32; 4] = [276., 277., 90., 26.];
 pub(super) const INTRO_NO_RECT: [f32; 4] = [442., 277., 90., 26.];
 /// Retail `Appraise_Exhibit` entry instruction Note (`0x528b8b`, `0x52916e`).
 pub(super) const STUDY_NOTE_FRAME: [f32; 4] = [250., 200., 300., 100.];
-/// Retail `Appraise_Do` round title (`0x525b95`), magnifier title (`0x525fcc`),
-/// and wrong-verdict remark (`0x52585c`) rects.
-pub(super) const DO_TITLE_RECT: [f32; 4] = [326., 170., 156., 32.];
+/// Retail `Appraise_Do` round title (`0x525b95`, centered inside `DoingBk` pill),
+/// magnifier title (`0x525fcc`), and wrong-verdict remark (`0x52585c`) rects.
+pub(super) const DO_TITLE_RECT: [f32; 4] = [326., 164., 156., 32.];
 pub(super) const DO_ZOOM_TITLE_RECT: [f32; 4] = [326., 164., 156., 32.];
 pub(super) const DO_REMARK_RECT: [f32; 4] = [192., 38., 428., 158.];
 /// Retail magnifier stock slot origin & stride (`45px` wide + `2px` gap, `0x525c23`).
@@ -236,8 +236,65 @@ fn result_glyphs(
         .filter(|(ch, _)| *ch != ' ')
 }
 
-/// Normal, pressed/selected (`*1.tga`), and hovered (`*2.tga`) texture IDs for a retail button.
-pub(super) type ButtonTextures = [Option<imgui::TextureId>; 3];
+/// Resolved texture + UV metadata for retail PAL3 Appraisal sprites.
+///
+/// Atlas sprites (`UI_opt.tli`) carry their sub-rect UVs; standalone power-of-two
+/// TGAs follow retail `UIRenderQuad` (`0x54025f`), mapping `(0, 0)` to
+/// `(rect_w / tex_w, rect_h / tex_h)`.
+#[derive(Clone, Copy)]
+pub(super) struct ResolvedSprite {
+    pub id: imgui::TextureId,
+    uv_min: [f32; 2],
+    uv_max: [f32; 2],
+    tex_size: [f32; 2],
+    is_atlas: bool,
+}
+
+impl ResolvedSprite {
+    fn from_atlas(sprite: &ComRc<ISprite>, textures: &mut dyn TextureResolver) -> Option<Self> {
+        Some(Self {
+            id: textures.resolve(i64::from(sprite.com_id()))?,
+            uv_min: [sprite.u0(), sprite.v0()],
+            uv_max: [sprite.u1(), sprite.v1()],
+            tex_size: [sprite.width() as f32, sprite.height() as f32],
+            is_atlas: true,
+        })
+    }
+
+    fn from_standalone(sprite: &ComRc<ISprite>, textures: &mut dyn TextureResolver) -> Option<Self> {
+        Some(Self {
+            id: textures.resolve(i64::from(sprite.com_id()))?,
+            uv_min: [0., 0.],
+            uv_max: [1., 1.],
+            tex_size: [sprite.width() as f32, sprite.height() as f32],
+            is_atlas: false,
+        })
+    }
+
+    pub(super) fn uvs_for_rect(self, [w, h]: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        if self.is_atlas {
+            (self.uv_min, self.uv_max)
+        } else {
+            // Retail `UIRenderQuad` (`0x540210`) maps standalone power-of-two TGAs from the
+            // bottom-left in OpenGL/gbUIQuad V-up space (`[0, 0]..[w/tex_w, h/tex_h]`), which
+            // is `[0, 1 - h/tex_h]..[w/tex_w, 1]` in top-down ImGui UV coordinates.
+            let u1 = if self.tex_size[0] > 0. {
+                (w / self.tex_size[0]).min(1.)
+            } else {
+                1.
+            };
+            let v_span = if self.tex_size[1] > 0. {
+                (h / self.tex_size[1]).min(1.)
+            } else {
+                1.
+            };
+            ([0., 1. - v_span], [u1, 1.])
+        }
+    }
+}
+
+/// Normal, pressed/selected (`*1.tga`), and hovered (`*2.tga`) sprites for a retail button.
+pub(super) type ButtonTextures = [Option<ResolvedSprite>; 3];
 
 pub(super) struct AppraisalArt {
     sprites: [Option<ComRc<ISprite>>; FILES.len()],
@@ -298,6 +355,19 @@ impl AppraisalLayout {
             .build();
     }
 
+    pub fn sprite(self, ui: &imgui::Ui, sprite: ResolvedSprite, [x, y, w, h]: [f32; 4]) {
+        let (uv_min, uv_max) = sprite.uvs_for_rect([w, h]);
+        ui.get_window_draw_list()
+            .add_image(
+                sprite.id,
+                self.position([x, y]),
+                self.position([x + w, y + h]),
+            )
+            .uv_min(uv_min)
+            .uv_max(uv_max)
+            .build();
+    }
+
     pub fn panel(self, ui: &imgui::Ui, [x, y, w, h]: [f32; 4]) {
         ui.get_window_draw_list()
             .add_rect(
@@ -319,14 +389,11 @@ impl AppraisalLayout {
     }
 
     pub fn draw_verdict_text(self, ui: &imgui::Ui, text: &str) {
-        self.set_note_font(ui);
         ui.get_window_draw_list()
             .add_text(self.verdict_text_position(), NOTE_TEXT_COLOR, text);
-        ui.set_window_font_scale(self.scale);
     }
 
     pub fn draw_result_text(self, ui: &imgui::Ui, rect: [f32; 4], text: &str) {
-        self.set_note_font(ui);
         let list = ui.get_window_draw_list();
         let mut utf8 = [0; 4];
         for (glyph, position) in result_glyphs(rect, text) {
@@ -336,26 +403,25 @@ impl AppraisalLayout {
                 &*glyph.encode_utf8(&mut utf8),
             );
         }
-        ui.set_window_font_scale(self.scale);
     }
 
-    fn set_note_font(self, ui: &imgui::Ui) {
-        ui.set_window_font_scale(
-            self.scale * (NOTE_FONT_SIZE * self.scale / ui.current_font_size()),
-        );
+    /// Compute the ImGui window font scale that renders retail's 16px (`SetFont(0)` -> slot 1)
+    /// text at 16 virtual pixels on the 800×600 canvas.
+    pub fn retail_font_scale(self, base_font_size: f32) -> f32 {
+        NOTE_FONT_SIZE * self.scale / base_font_size.max(1.)
     }
 
     pub fn draw_timer_digits(
         self,
         ui: &imgui::Ui,
         seconds: u32,
-        mut texture: impl FnMut(usize) -> Option<imgui::TextureId>,
+        mut sprite: impl FnMut(usize) -> Option<ResolvedSprite>,
     ) {
         let digits = timer_digits(seconds);
-        let textures = digits.map(&mut texture);
-        for ((digit, rect), id) in digits.into_iter().zip(TIMER_DIGIT_RECTS).zip(textures) {
-            if let Some(id) = id {
-                self.image(ui, id, rect);
+        let sprites = digits.map(&mut sprite);
+        for ((digit, rect), resolved) in digits.into_iter().zip(TIMER_DIGIT_RECTS).zip(sprites) {
+            if let Some(resolved) = resolved {
+                self.sprite(ui, resolved, rect);
             } else {
                 self.place(ui, [rect[0], rect[1]]);
                 ui.text(digit.to_string());
@@ -363,10 +429,11 @@ impl AppraisalLayout {
         }
     }
 
-    pub fn draw_centered_cyan_title(self, ui: &imgui::Ui, [x, y, w, _]: [f32; 4], text: &str) {
-        let text_w = ui.calc_text_size(text)[0];
+    pub fn draw_centered_cyan_title(self, ui: &imgui::Ui, [x, y, w, h]: [f32; 4], text: &str) {
+        let [text_w, text_h] = ui.calc_text_size(text);
         let cx = x + ((w - text_w / self.scale).max(0.) * 0.5);
-        self.place(ui, [cx, y]);
+        let cy = y + ((h - text_h / self.scale).max(0.) * 0.5);
+        self.place(ui, [cx, cy]);
         let _color = ui.push_style_color(imgui::StyleColor::Text, STUDY_ZOOM_TITLE_COLOR);
         ui.text(text);
     }
@@ -383,14 +450,14 @@ impl AppraisalLayout {
         let size = self.size([w, h]);
         if let Some(normal) = textures[0] {
             let clicked = ui.invisible_button(label, size);
-            let texture = if selected || ui.is_item_active() {
+            let sprite = if selected || ui.is_item_active() {
                 textures[1].unwrap_or(normal)
             } else if ui.is_item_hovered() {
                 textures[2].unwrap_or(normal)
             } else {
                 normal
             };
-            self.image(ui, texture, [x, y, w, h]);
+            self.sprite(ui, sprite, [x, y, w, h]);
             clicked
         } else {
             ui.button_with_size(label, size)
@@ -473,11 +540,15 @@ impl AppraisalArt {
     fn resolve_states(
         sprites: &[Option<ComRc<ISprite>>; 3],
         textures: &mut dyn TextureResolver,
+        is_atlas: bool,
     ) -> ButtonTextures {
         sprites.each_ref().map(|sprite| {
-            sprite
-                .as_ref()
-                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+            let sprite = sprite.as_ref()?;
+            if is_atlas {
+                ResolvedSprite::from_atlas(sprite, textures)
+            } else {
+                ResolvedSprite::from_standalone(sprite, textures)
+            }
         })
     }
 
@@ -487,10 +558,10 @@ impl AppraisalArt {
     ) -> ButtonTextures {
         let normal = sprites[0]
             .as_ref()
-            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
+            .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
         let pressed = sprites[1]
             .as_ref()
-            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
+            .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
         [normal, pressed, None]
     }
 
@@ -498,8 +569,8 @@ impl AppraisalArt {
         &self,
         textures: &mut dyn TextureResolver,
         digit: usize,
-    ) -> Option<imgui::TextureId> {
-        textures.resolve(i64::from(self.digits[digit].as_ref()?.com_id()))
+    ) -> Option<ResolvedSprite> {
+        ResolvedSprite::from_standalone(self.digits[digit].as_ref()?, textures)
     }
 
     pub(super) fn queue_textures(
@@ -508,11 +579,11 @@ impl AppraisalArt {
         completed: bool,
     ) -> ButtonTextures {
         if completed {
-            let id = self
+            let sprite = self
                 .queue_disabled
                 .as_ref()
-                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
-            [id, id, id]
+                .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
+            [sprite, sprite, sprite]
         } else {
             Self::resolve_pair(&self.queue, textures)
         }
@@ -524,13 +595,13 @@ impl AppraisalArt {
         available: bool,
     ) -> ButtonTextures {
         if available {
-            Self::resolve_states(&self.stock, textures)
+            Self::resolve_states(&self.stock, textures, false)
         } else {
-            let id = self
+            let sprite = self
                 .stock_disabled
                 .as_ref()
-                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
-            [id, id, id]
+                .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
+            [sprite, sprite, sprite]
         }
     }
 
@@ -539,15 +610,15 @@ impl AppraisalArt {
     }
 
     pub(super) fn start_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_states(&self.do_button, textures)
+        Self::resolve_states(&self.do_button, textures, false)
     }
 
     pub(super) fn yes_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_states(&self.yes_button, textures)
+        Self::resolve_states(&self.yes_button, textures, true)
     }
 
     pub(super) fn no_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_states(&self.no_button, textures)
+        Self::resolve_states(&self.no_button, textures, true)
     }
 
     pub(super) fn draw_intro_backdrop(
@@ -556,12 +627,12 @@ impl AppraisalArt {
         textures: &mut dyn TextureResolver,
         layout: AppraisalLayout,
     ) {
-        if let Some(texture) = self
+        if let Some(sprite) = self
             .dlg_background
             .as_ref()
-            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+            .and_then(|sprite| ResolvedSprite::from_atlas(sprite, textures))
         {
-            layout.image(ui, texture, INTRO_DIALOG_RECT);
+            layout.sprite(ui, sprite, INTRO_DIALOG_RECT);
         } else {
             layout.panel(ui, INTRO_DIALOG_RECT);
         }
@@ -585,22 +656,22 @@ impl AppraisalArt {
             &[(3, [90., 136., 624., 462.]), (5, [168., 32., 468., 104.])]
         };
         for &(index, rect) in panels {
-            if let Some(texture) = self.sprites[index]
+            if let Some(sprite) = self.sprites[index]
                 .as_ref()
-                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+                .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures))
             {
-                layout.image(ui, texture, rect);
+                layout.sprite(ui, sprite, rect);
             } else {
                 layout.panel(ui, rect);
             }
         }
-        if let Some(texture) = self
+        if let Some(sprite) = self
             .smt_line
             .as_ref()
-            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+            .and_then(|sprite| ResolvedSprite::from_atlas(sprite, textures))
         {
-            layout.image(ui, texture, [0., 0., 14., 600.]);
-            layout.image(ui, texture, [786., 0., 14., 600.]);
+            layout.sprite(ui, sprite, [0., 0., 14., 600.]);
+            layout.sprite(ui, sprite, [786., 0., 14., 600.]);
         }
     }
 
@@ -612,11 +683,11 @@ impl AppraisalArt {
     ) {
         // Retail `Exhibit/ExhibitZoom.tga` at `[86, 136, 714, 605]` (`0x528a24`–`0x528a44`).
         let rect = [86., 136., 628., 469.];
-        if let Some(texture) = self.sprites[7]
+        if let Some(sprite) = self.sprites[7]
             .as_ref()
-            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+            .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures))
         {
-            layout.image(ui, texture, rect);
+            layout.sprite(ui, sprite, rect);
         } else {
             layout.panel(ui, rect);
         }
@@ -625,8 +696,8 @@ impl AppraisalArt {
     pub(super) fn magnifier_texture(
         &self,
         textures: &mut dyn TextureResolver,
-    ) -> Option<imgui::TextureId> {
-        textures.resolve(i64::from(self.sprites[2].as_ref()?.com_id()))
+    ) -> Option<ResolvedSprite> {
+        ResolvedSprite::from_standalone(self.sprites[2].as_ref()?, textures)
     }
 
     pub(super) fn draw_note_frame(
@@ -661,21 +732,26 @@ impl AppraisalArt {
         let [Some(back), Some(fill), ..] = &self.sprites else {
             return;
         };
-        let (Some(back_id), Some(fill_id)) = (
-            textures.resolve(i64::from(back.com_id())),
-            textures.resolve(i64::from(fill.com_id())),
+        let (Some(back), Some(fill)) = (
+            ResolvedSprite::from_standalone(back, textures),
+            ResolvedSprite::from_standalone(fill, textures),
         ) else {
             return;
         };
         let [x, y] = layout.position([16., 0.]);
         let [width, height] = layout.size([772., 92.]);
         let fraction = fill_fraction(seconds);
+        let (back_uv_min, back_uv_max) = back.uvs_for_rect([772., 92.]);
+        let (fill_uv_min, [fill_u1, fill_v1]) = fill.uvs_for_rect([772., 92.]);
         ui.get_window_draw_list()
-            .add_image(back_id, [x, y], [x + width, y + height])
+            .add_image(back.id, [x, y], [x + width, y + height])
+            .uv_min(back_uv_min)
+            .uv_max(back_uv_max)
             .build();
         ui.get_window_draw_list()
-            .add_image(fill_id, [x, y], [x + width * fraction, y + height])
-            .uv_max([fraction, 1.])
+            .add_image(fill.id, [x, y], [x + width * fraction, y + height])
+            .uv_min(fill_uv_min)
+            .uv_max([fill_u1 * fraction, fill_v1])
             .build();
     }
 }
@@ -746,11 +822,11 @@ mod tests {
                 .draw_background(false)
                 .resizable(false)
                 .build(|| {
-                    ui.set_window_font_scale(layout.scale);
+                    let base_font_size = ui.current_font_size();
+                    ui.set_window_font_scale(layout.retail_font_scale(base_font_size));
                     for correct in [true, false] {
                         layout.draw_verdict_text(ui, session.verdict_text(correct));
                     }
-                    layout.set_note_font(ui);
                     let list = ui.get_window_draw_list();
                     for correct in [true, false] {
                         list.add_text(glyph_origin, NOTE_TEXT_COLOR, session.verdict_text(correct));
@@ -935,5 +1011,35 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "missing appraisal art: {missing:?}");
+    }
+
+    #[test]
+    fn appraisal_sprite_uvs_preserve_atlas_subrects_and_crop_padded_standalone_tgas() {
+        let atlas = ResolvedSprite {
+            id: imgui::TextureId::new(1),
+            uv_min: [0.25, 0.5],
+            uv_max: [0.75, 0.625],
+            tex_size: [14., 600.],
+            is_atlas: true,
+        };
+        assert_eq!(atlas.uvs_for_rect([14., 600.]), ([0.25, 0.5], [0.75, 0.625]));
+
+        let standalone = ResolvedSprite {
+            id: imgui::TextureId::new(2),
+            uv_min: [0., 0.],
+            uv_max: [1., 1.],
+            tex_size: [1024., 512.],
+            is_atlas: false,
+        };
+        assert_eq!(
+            standalone.uvs_for_rect([626., 468.]),
+            ([0., 1. - 468. / 512.], [626. / 1024., 1.])
+        );
+        // Oversized rect clamps UVs to [0, 1] rather than wrapping.
+        assert_eq!(standalone.uvs_for_rect([2048., 1024.]), ([0., 0.], [1., 1.]));
+
+        let layout = AppraisalLayout::fit([1600., 1200.]);
+        assert!((layout.retail_font_scale(32.) - 1.0).abs() < 1e-6);
+        assert!((layout.retail_font_scale(16.) - 2.0).abs() < 1e-6);
     }
 }

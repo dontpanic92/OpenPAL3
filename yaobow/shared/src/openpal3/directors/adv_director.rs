@@ -1682,7 +1682,8 @@ impl AdventureDirectorProps {
             .position(layout.origin, imgui::Condition::Always)
             .size(layout.size([800., 600.]), imgui::Condition::Always)
             .build(|| {
-                ui.set_window_font_scale(layout.scale);
+                let base_font_size = ui.current_font_size();
+                ui.set_window_font_scale(layout.retail_font_scale(base_font_size));
                 match session.phase() {
                     AppraisalPhase::IntroPrompt => {
                         if let Some((art, textures)) = art {
@@ -1980,16 +1981,19 @@ impl AdventureDirectorProps {
                             }
                             if session.armed_magnifier().is_some() {
                                 let [x, y] = ui.io().mouse_pos;
-                                let [w, h] = layout.size([45., 50.]);
+                                let [w, h] = layout.size([45., 64.]);
                                 let list = ui.get_foreground_draw_list();
-                                if let Some(texture) = art.and_then(|(art, textures)| {
+                                if let Some(sprite) = art.and_then(|(art, textures)| {
                                     art.stock_textures(&mut *textures.borrow_mut(), true)[0]
                                 }) {
+                                    let (uv_min, uv_max) = sprite.uvs_for_rect([45., 64.]);
                                     list.add_image(
-                                        texture,
+                                        sprite.id,
                                         [x - w / 2., y - h / 2.],
                                         [x + w / 2., y + h / 2.],
                                     )
+                                    .uv_min(uv_min)
+                                    .uv_max(uv_max)
                                     .build();
                                 } else {
                                     list.add_text([x + 12., y + 12.], [1.; 4], "选择展品");
@@ -2055,7 +2059,7 @@ impl AdventureDirectorProps {
                                 art.magnifier_texture(&mut *textures.borrow_mut())
                             });
                             if let Some(backdrop) = backdrop {
-                                layout.image(ui, backdrop, rect);
+                                layout.sprite(ui, backdrop, rect);
                             } else {
                                 layout.panel(ui, rect);
                             }
