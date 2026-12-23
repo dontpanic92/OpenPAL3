@@ -56,6 +56,7 @@ use super::{
     combat::catalog::CombatCatalog,
     comdef::IPal4ActorAnimationController,
     gameplay::GameplayCatalog,
+    npc_navigation::NpcFloor,
     uv_anim::attach_uv_anim,
 };
 
@@ -1718,12 +1719,44 @@ impl AssetLoader {
     }
 
     pub fn load_scene_floor(&self, scene_name: &str, block_name: &str) -> Option<ComRc<IEntity>> {
-        let path = format!(
-            "/gamedata/scenedata/{}/{}/{}_floor.dff",
-            scene_name, block_name, block_name,
-        );
+        self.try_load_dff(Self::scene_floor_path(scene_name, block_name), "floor".into())
+    }
 
-        self.try_load_dff(path, "floor".to_string())
+    fn scene_floor_path(scene_name: &str, block_name: &str) -> String {
+        format!("/gamedata/scenedata/{scene_name}/{block_name}/{block_name}_floor.dff")
+    }
+
+    pub(super) fn load_scene_floor_with_navigation(
+        &self,
+        scene_name: &str,
+        block_name: &str,
+    ) -> (Option<ComRc<IEntity>>, Option<NpcFloor>) {
+        let path = Self::scene_floor_path(scene_name, block_name);
+        let chunks = match self
+            .vfs
+            .read_to_end(&path)
+            .with_context(|| format!("opening NPC floor {path}"))
+            .and_then(|bytes| read_dff(&bytes).with_context(|| format!("parsing NPC floor {path}")))
+        {
+            Ok(chunks) => chunks,
+            Err(error) => {
+                log::warn!("{error:#}");
+                return (None, None);
+            }
+        };
+        let graph = NpcFloor::from_clumps(&chunks)
+            .map_err(|error| log::warn!("PAL4 NPC floor {scene_name}/{block_name}: {error:#}"))
+            .ok();
+        let entity = create_entity_from_dff_chunks_ref(
+            &self.component_factory,
+            &self.vfs,
+            Path::new(&path),
+            "floor".into(),
+            true,
+            &self.aux_dff_config(false),
+            &chunks,
+        );
+        (Some(entity), graph)
     }
 
     pub fn load_scene_wall(&self, scene_name: &str, block_name: &str) -> Option<ComRc<IEntity>> {

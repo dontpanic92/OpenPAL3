@@ -82,7 +82,12 @@ use super::{
     asset_loader::AssetLoader,
     combat::eft_player::{EftCameraPose, EftCombatPlayer},
     effect_particles::eft_length_from_squared,
-    scene::{Pal4Scene, SceneInteraction, object_armature, play_object_script_action},
+    game_context::Pal4GameContext,
+    npc_navigation::{NpcFloor, NpcRoute, RouteUpdate},
+    scene::{
+        Pal4Scene, SceneInteraction, actor_animation_controller, object_armature,
+        play_object_script_action,
+    },
     session::Pal4Session,
     states::persistent_state::Pal4PersistentState,
 };
@@ -1366,16 +1371,39 @@ impl Pal4VmContext {
     }
 
     pub(super) fn npc_to(&mut self, name: &str, target: &Vec3, motion: ScriptNpcMotion) {
-        let Some(entity) = self.scene.borrow().get_npc(name) else {
+        let scene = self.scene.borrow();
+        let Some(entity) = scene.get_npc(name) else {
             return;
         };
         let run = matches!(motion, ScriptNpcMotion::Run);
+        let actor = ActorId::Npc(name.to_string());
+        let mut npc_walk = matches!(motion, ScriptNpcMotion::Walk).then_some(NpcWalkPhase::Queued);
+        if npc_walk.is_some()
+            && let Some(floor) = &scene.npc_floor
+            && let Some(controller) = actor_animation_controller(&entity)
+        {
+            let (model, loader) = controller
+                .inner::<Pal4ActorAnimationController>()
+                .model_asset();
+            if let Some((_, radius)) = loader.actor_local_sphere(model) {
+                let position = entity.transform().borrow().position();
+                let Some(route) = floor.route(position, *target, radius) else {
+                    log::warn!("PAL4 NPC WalkTo: no floor route for {name:?} to {target:?}");
+                    drop(scene);
+                    self.moving_entities.borrow_mut().remove(&actor);
+                    self.npc_play_animation(name, Pal4ActorAnimation::Idle);
+                    return;
+                };
+                npc_walk = Some(NpcWalkPhase::Routed(floor.clone(), route));
+            }
+        }
+        drop(scene);
 
         let moving_entity = MovingEntity {
             entity,
             target: target.clone(),
             run,
-            npc_walk: matches!(motion, ScriptNpcMotion::Walk).then_some(NpcWalkPhase::Queued),
+            npc_walk,
         };
 
         let animation = if run {
@@ -1387,16 +1415,29 @@ impl Pal4VmContext {
         self.npc_play_animation(name, animation);
         self.moving_entities
             .borrow_mut()
-            .insert(ActorId::Npc(name.to_string()), moving_entity);
+            .insert(actor, moving_entity);
     }
 
     fn tick_scripted_npc_walks(&mut self, dt: f32) {
         let mut finished = Vec::new();
+        let scene = self.scene.borrow();
         self.moving_entities.borrow_mut().retain(|actor, movement| {
-            let (ActorId::Npc(name), Some(phase)) = (actor, movement.npc_walk) else {
+            let ActorId::Npc(name) = actor else {
                 return true;
             };
+            let Some(phase) = movement.npc_walk.take() else {
+                return true;
+            };
+            if let NpcWalkPhase::Routed(floor, _) = &phase
+                && scene
+                    .npc_floor
+                    .as_ref()
+                    .is_none_or(|current| !Rc::ptr_eq(current, floor))
+            {
+                return false;
+            }
             if !movement.entity.enabled() {
+                movement.npc_walk = Some(phase);
                 return true;
             }
             // The route's first update selects its waypoint; a later update
@@ -1405,6 +1446,24 @@ impl Pal4VmContext {
                 NpcWalkPhase::Queued => NpcWalkPhase::Moving,
                 NpcWalkPhase::Moving if dt > 0. && movement.step(45. * dt) => NpcWalkPhase::Arrived,
                 NpcWalkPhase::Moving => NpcWalkPhase::Moving,
+                NpcWalkPhase::Routed(floor, mut route) => {
+                    let Some(game) = &scene.game_context else {
+                        log::warn!("PAL4 NPC WalkTo: lost BSP context for {name:?}");
+                        return false;
+                    };
+                    let game = game.inner::<Pal4GameContext>();
+                    match route.update(&floor, 45. * dt, |a, b| game.npc_bsp_clear(a, b)) {
+                        RouteUpdate::Active => NpcWalkPhase::Routed(floor, route),
+                        RouteUpdate::Moved { position, heading } => {
+                            movement.publish_route_step(position, heading);
+                            NpcWalkPhase::Routed(floor, route)
+                        }
+                        RouteUpdate::Finished => {
+                            finished.push(name.clone());
+                            return false;
+                        }
+                    }
+                }
                 NpcWalkPhase::Arrived => {
                     finished.push(name.clone());
                     return false;
@@ -1412,6 +1471,7 @@ impl Pal4VmContext {
             });
             true
         });
+        drop(scene);
         for npc in finished {
             self.npc_play_animation(&npc, Pal4ActorAnimation::Idle);
         }
@@ -3320,11 +3380,11 @@ pub(super) enum ScriptNpcMotion {
     Back,
 }
 
-#[derive(Clone, Copy)]
 enum NpcWalkPhase {
     Queued,
     Moving,
     Arrived,
+    Routed(Rc<NpcFloor>, NpcRoute),
 }
 
 pub struct MovingEntity {
@@ -3335,6 +3395,12 @@ pub struct MovingEntity {
 }
 
 impl MovingEntity {
+    fn publish_route_step(&self, position: Vec3, heading: Vec3) {
+        let transform = self.entity.transform();
+        let facing = Vec3::new(position.x - heading.x, position.y, position.z - heading.z);
+        transform.borrow_mut().set_position(&position).look_at(&facing);
+    }
+
     pub(super) fn is_scripted_npc_walk(&self) -> bool {
         self.npc_walk.is_some()
     }
@@ -4066,17 +4132,15 @@ fn yaw_from_transform(entity: &ComRc<IEntity>) -> f32 {
 mod tests {
     use super::{TimeScript, Vec3, gob_facing_yaw, normalize_track_name};
 
-    #[test]
     #[cfg(target_os = "windows")]
-    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
-    fn script_npc_hide_cancels_walk_before_showing_again() {
+    fn headless_npc_vm() -> super::ScriptVm<super::Pal4VmContext> {
         use super::*;
-        use crate::openpal4::{object_blend::tests::Factory, scene::TAG_NPC, scripting};
+        use crate::openpal4::{object_blend::tests::Factory, scripting};
         use radiance::{
             application::Platform,
             audio::SoftwareAudioEngine,
             input::CoreInputEngine,
-            scene::{CoreEntity, DefaultSceneManager},
+            scene::DefaultSceneManager,
         };
 
         let mut platform = Platform::new();
@@ -4089,14 +4153,7 @@ mod tests {
             input.clone(),
             packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
         );
-        let scene = Pal4Scene::new_empty();
-        let npc = CoreEntity::create("walker".into(), true);
-        let other = CoreEntity::create("other".into(), true);
-        for entity in [&npc, &other] {
-            entity.add_tag(TAG_NPC);
-            scene.scene.add_entity(entity.clone());
-        }
-        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+        scripting::create_script_vm(Pal4VmContext::new(
             factory,
             loader,
             ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
@@ -4104,10 +4161,31 @@ mod tests {
             input,
             audio,
             Rc::new(RefCell::new(Pal4Session::new())),
-            Rc::new(RefCell::new(scene)),
+            Rc::new(RefCell::new(Pal4Scene::new_empty())),
             Rc::default(),
             Rc::default(),
-        ));
+        ))
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_npc_hide_cancels_walk_before_showing_again() {
+        use super::*;
+        use crate::openpal4::{scene::TAG_NPC, scripting};
+        use radiance::scene::CoreEntity;
+
+        let mut vm = headless_npc_vm();
+        let npc = CoreEntity::create("walker".into(), true);
+        let other = CoreEntity::create("other".into(), true);
+        for entity in [&npc, &other] {
+            entity.add_tag(TAG_NPC);
+            vm.vm_context()
+                .scene
+                .borrow()
+                .scene
+                .add_entity(entity.clone());
+        }
         let bindings = scripting::create_context();
         let visibility = bindings
             .functions()
@@ -4115,17 +4193,18 @@ mod tests {
             .find(|f| f.name == "giSetNpcVisible")
             .unwrap();
         let npc_name = vm.push_object("walker".into()) as u32;
-        let target = Vec3::new(100., 0., 0.);
+        let target = Vec3::new(100., 10., 0.);
         vm.vm_context_mut()
             .npc_to("walker", &target, ScriptNpcMotion::Walk);
         vm.vm_context_mut()
             .npc_to("other", &target, ScriptNpcMotion::Walk);
         let dt = 1. / 60.;
-        for _ in 0..2 {
-            vm.vm_context_mut().tick_scripted_npc_walks(dt);
-        }
+        vm.vm_context_mut().tick_scripted_npc_walks(dt);
+        assert_eq!(npc.transform().borrow().position().x, 0.);
+        vm.vm_context_mut().tick_scripted_npc_walks(dt);
         let before_hide = npc.transform().borrow().position();
         assert!(before_hide.x > 0.);
+        assert!(before_hide.y > 0.);
 
         vm.stack_push(0u32);
         vm.stack_push(npc_name);
@@ -4144,6 +4223,82 @@ mod tests {
         );
         assert!(vm.vm_context_mut().npc_moving("other"));
         assert!(other.transform().borrow().position().x > before_hide.x);
+        vm.vm_context_mut().tick_scripted_npc_walks(10.);
+        assert_eq!(
+            Vec3::sub(&other.transform().borrow().position(), &target).norm(),
+            0.
+        );
+        assert!(vm.vm_context_mut().npc_moving("other"));
+        vm.vm_context_mut().tick_scripted_npc_walks(dt);
+        assert!(!vm.vm_context_mut().npc_moving("other"));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q09y_npc_navigation_publishes_script_walk() {
+        use super::*;
+        use crate::openpal4::{camera_collision::CameraCollision, scripting};
+        use common::store_ext::StoreExt2;
+
+        let mut vm = headless_npc_vm();
+        let loader = vm.vm_context().loader.clone();
+        let bytes = loader
+            .vfs()
+            .read_to_end("/gamedata/PALWorld/Q09/Q09Y/Q09Y.bsp")
+            .unwrap();
+        let mut collision = CameraCollision::default();
+        for world in fileformats::rwbs::read_bsp(&bytes).unwrap() {
+            collision.add_bsp(&world.sector).unwrap();
+        }
+        assert!(collision.has_npc_bsp());
+        let start = Vec3::new(-2325.632, 376.11307, -1858.5635);
+        let goal = Vec3::new(-2209.4856, 375.5439, -1801.9387);
+        let entity = {
+            let mut scene = vm.vm_context().scene.borrow_mut();
+            scene.npc_floor = loader
+                .load_scene_floor_with_navigation("Q09", "Q09Y")
+                .1
+                .map(Rc::new);
+            assert!(scene.npc_floor.is_some());
+            let game = Pal4GameContext::create(scene.scene.clone());
+            game.inner::<Pal4GameContext>()
+                .set_camera_collision(collision);
+            scene.game_context = Some(game);
+            scene
+                .create_script_npc(&loader, "walker", "261", start)
+                .unwrap();
+            scene.get_npc("walker").unwrap()
+        };
+        let bindings = scripting::create_context();
+        let walk = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giNpcWalkTo")
+            .unwrap();
+        let name = vm.push_object("walker".into()) as u32;
+        vm.stack_push(0u32);
+        vm.stack_push(goal.z);
+        vm.stack_push(goal.y);
+        vm.stack_push(goal.x);
+        vm.stack_push(name);
+        (walk.func)("giNpcWalkTo", &mut vm);
+        for tick in 1..=176 {
+            let vm = vm.vm_context_mut();
+            vm.tick_scripted_npc_walks(1. / 60.);
+            assert_eq!(vm.npc_moving("walker"), tick < 176, "tick {tick}");
+            let expected = match tick {
+                1 => start,
+                2 => Vec3::new(-2325.0801, 376.42792, -1858.0557),
+                175 | 176 => Vec3::new(-2209.4856, 375.54388, -1801.9387),
+                _ => continue,
+            };
+            let position = entity.transform().borrow().position();
+            assert!(
+                Vec3::sub(&position, &expected).norm() < 0.0005,
+                "tick {tick}: {position:?}"
+            );
+        }
     }
 
     #[test]

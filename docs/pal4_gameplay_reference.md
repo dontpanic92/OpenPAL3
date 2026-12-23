@@ -16761,11 +16761,11 @@ produces Y values `275.844086`, `274.403717`, and `275.142792`,
 respectively, without changing their X or Z. The control supplies
 already-transformed floor vertices and substitutes allocation, but
 retains native triangle insertion, connectivity and goal projection.
-OpenPAL4 currently advances script NPCs toward the raw 3D operand and
-snaps to it (`npc_to` and `tick_moving_entities`); for the common
-destination its target Y is `274.594788`, about `0.548` below native.
-This identifies a route/grounding difference, not the NPCs' exact
-pose on the `005` hide frame.
+The port's old direct tween (now its fallback without navigation inputs)
+advances toward the raw 3D operand. For the common destination its
+target Y is `274.594788`, about `0.548` below native. This identifies a
+route/grounding difference, not the NPCs' exact pose on the `005` hide
+frame.
 
 With the same floor mesh, native actor route method `0x00603cf0`
 accepts all four authored requests in both dumps. From the authored
@@ -16776,8 +16776,8 @@ through `(37.048, 267.612, -1396.639)` before turning toward their
 individual goals. For the second pair the control seeds the completed
 first goals as origins, not measured script-time transforms.
 `giNpcWalkTo` sets the route controller speed to 45, not the port's
-former 75-unit default. The port now uses 45 for this NPC command, but
-still does not build the intermediate waypoint list.
+former 75-unit default. The port uses 45 for both the polygon route and
+its direct-tween fallback.
 
 With optional actor callbacks unset, stepping `0x006039f0` at 60 Hz
 and speed 45 reaches all four goals in both dumps. Each route first
@@ -16809,12 +16809,13 @@ tick 20, first moves on 21, publishes the destination on 211, makes
 the route inactive on 212, and releases saved PC `0x0578` on 213.
 The inactive transition runs after script polling. The 187-tick
 wait therefore includes the final publication and one further update.
-OpenPAL4 now advances `giNpcWalkTo` in its post-script NPC phase:
+OpenPAL4 advances `giNpcWalkTo` in its post-script NPC phase:
 the first update arms the step without displacement, and the update
-after arrival clears the wait condition. The headless port reaches
-the raw destination on tick 210 and releases on 212, giving a
-186-tick wait instead of 108. With only the walk fix, the movie
-started at tick 2352 and shot `001` launched at 5490, six ticks late.
+after arrival clears the wait condition. The fallback-only headless
+story fixture reaches the raw destination on tick 210 and releases
+on 212, giving a 186-tick wait instead of 108. With only the walk fix,
+the movie started at tick 2352 and shot `001` launched at 5490, six
+ticks late.
 The synchronous scripted turns and the two immediate camera waits
 account for the remaining launch mismatch:
 
@@ -16868,8 +16869,7 @@ on tick 211. At 45 without projection it lands on 210 and can be
 2.293 units off midwalk, despite reaching the same XZ. That direct
 control does not reproduce the polygon continuity, blocked-edge or
 slide rules of `0x00602f60`, or choose a route around an obstruction.
-The port retains its direct position tween rather than substituting a
-generic height ray for those unmodeled navigation rules.
+The routed port uses those polygon rules, not a generic height ray.
 
 An isolated replay of `0x00602f60` on the shipped `Q09Y_floor.dff`
 agrees in both retail builds. The floor callback (`0x0051bce0`) builds
@@ -16969,19 +16969,32 @@ It reaches the same destination but goes inactive on tick 178 in
 both builds. Endpoint agreement alone therefore cannot validate a
 direct tween with floor resolution added.
 
-OpenPAL4's `npc_to` instead stores one raw XYZ target, and
-`tick_scripted_npc_walks` drives `MovingEntity::step` without a route
-cursor or a current polygon. The scene's floor raycaster has no
-native-order polygon IDs or links, and the wall caster is not the
-actor's BSP shortcut probe. The missing integration is a producer for
-the native-ordered floor graph and route-node sequence, plus the
-ordinary chord and actor-radius BSP admission in the same order.
-The direct tween remains unchanged: attaching the verified step
-function to its unconditional goal proposal would still skip native
-waypoint decisions.
+OpenPAL4 builds the NPC floor graph from the raw DFF triangles before
+render material grouping. `npc_to` takes the live actor position and
+its model's clump-local sphere radius; `tick_scripted_npc_walks`
+advances the route cursor and polygon in the existing post-script
+phase. Only `WalkTo` uses this path. Without a supported floor graph,
+loaded collision BSP, or actor radius, it retains the direct tween.
+Failure to find a route on an available graph does not substitute a
+straight walk across unlinked polygons. The stock 650→833 test checks
+the first publication, the 18/156 waypoint step split, and tick 176
+completion, including a headless call through `giNpcWalkTo`.
 
-The raw assets do supply those inputs for this control. The port's
-`read_dff` preserves the authored `Q09Y_floor.dff` triangle order
+The complete routed headless story replay uses production scene staging
+and reaches `9K.bik` on tick 2346 and `MC001/001` on tick 5484, matching
+both retail traces. The first MN001/MN002 routes start on 20/23, publish
+their grounded goals on 211/221, and clear on 212/222. MN001's script
+wait releases on 213. The two later requests start on 1028/1158, two
+and one ticks after retail, respectively. Those offsets already appear
+at the same script PCs in the fallback replay; the routed walks take
+the native number of updates and publish the common grounded goal
+one tick before clearing. Aligning each walk by request tick, all four
+published paths are within 0.0002 world units of the paired retail
+trace. At shot launch the camera pose and 80 admitted atomics are
+unchanged.
+
+The stock Q09Y files supply the obstruction control's inputs. The
+port's `read_dff` preserves the authored `Q09Y_floor.dff` triangle order
 before render material grouping. An independent offline builder
 matched the retail vertex and neighbor arrays for all 2,936 polygons
 and 7,282 directed links. `scenedata.cpk` also contains
@@ -17072,13 +17085,12 @@ field writes at hide were reproduced separately by replaying
 the native hide callback on the saved actors, rather than inferred
 solely from world membership or visibility.
 
-The port has no actor-owned floor or shortcut callback to attach.
-`Pal4AssetLoader` caches the local sphere by model, and scene
-staging owns camera collision separately. The port binding for the
-native `giNpcShow` slot (`giSetNpcVisible`) cancels that NPC's pending
-movement on explicit hide, so showing it again does not resume a
-stale tween. This does not change generic visibility changes or
-other actors' movement.
+The port keeps the graph and BSP at scene scope and reads the cached
+local sphere when it creates a route. The port binding for the native
+`giNpcShow` slot (`giSetNpcVisible`) cancels that NPC's pending route or
+tween on explicit hide, so showing it again does not resume it. This
+does not change registration, generic visibility, or other actors'
+movement.
 
 For each shortcut candidate, `0x00603da0` adds the radius to both
 controller and node Y, then clamps **only the source XZ** against
@@ -17107,9 +17119,10 @@ them: the camera cast misses from the back and the reverse cast hits
 at fraction 0.5. A separate control verifies that a camera-only
 two-sided EVF panel can block the same segment, but disappears from
 the camera query when disabled. The native NPC callback queries the
-BSP world, not that combined camera scene. The shared BSP triangle
-test is a candidate for reuse, but the complete camera query is not
-an NPC shortcut query. The runtime does not use it for navigation.
+BSP world, not that combined camera scene. OpenPAL4 shares the BSP
+triangle kernel and sector bounds, queries both segment directions,
+and excludes non-BSP meshes. Camera probes and EVF occlusion remain
+unchanged.
 
 The adventure update's third argument is not the movie-playing flag.
 The normal window dispatcher (`0x00409190`) passes zero to the render

@@ -103,6 +103,10 @@ impl Pal4GameContext {
         self.camera_collision.replace(collision);
     }
 
+    pub(super) fn npc_bsp_clear(&self, a: Vec3, b: Vec3) -> bool {
+        self.camera_collision.borrow().npc_bsp_clear(a, b)
+    }
+
     pub(super) fn set_camera_occluder_enabled(&self, id: usize, enabled: bool) {
         self.camera_collision
             .borrow_mut()

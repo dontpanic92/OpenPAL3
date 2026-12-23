@@ -1254,6 +1254,16 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn original_q09y_headless_story_reaches_the_night_shot() {
+        q09y_headless_night_shot(false);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn original_q09y_headless_routed_story_reaches_the_night_shot() {
+        q09y_headless_night_shot(true);
+    }
+
+    fn q09y_headless_night_shot(routed: bool) {
         let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
         let mut platform = Platform::new();
         let input = CoreInputEngine::new(&mut platform);
@@ -1265,8 +1275,22 @@ mod tests {
             input.clone(),
             packfs::init_virtual_fs(&root, None),
         );
-        let mut field =
-            Pal4Scene::load(&loader, input.clone(), "Q09", "Q09Y", "Q09Y", None).unwrap();
+        let controller_factory = routed.then(|| {
+            super::super::game_menu::Pal4NativeFactory::create(
+                Rc::new(|_| None),
+                Rc::new(|path| panic!("unexpected title transition to {path}")),
+            )
+        });
+        let mut field = Pal4Scene::load(
+            &loader,
+            input.clone(),
+            "Q09",
+            "Q09Y",
+            "Q09Y",
+            controller_factory.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(field.npc_floor.is_some(), routed);
         field.waiting_for_arena_ready = true;
         super::super::scene::FieldCameraClip::default().project(&field);
         field.scene.camera_mut().set_aspect(4. / 3.);
@@ -1379,6 +1403,7 @@ mod tests {
         let mut launch_tick = None;
         let trace_prefix = std::env::var_os("PAL4_TRACE_Q09Y_PREFIX").is_some();
         let trace_walk = std::env::var_os("PAL4_TRACE_Q09Y_WALK").is_some();
+        let mut previously_moving = [false; 2];
         let mut previous_pc = None;
         let mut npc_end_action_ticks = [0_u32; 2];
         let mut walk_wait_start = None;
@@ -1416,7 +1441,26 @@ mod tests {
                 previous_pc = pc;
             }
             director.scene.borrow().advance_world_mechanisms(dt);
+            let started = trace_walk
+                .then(|| ["MN001", "MN002"].map(|name| vm.vm_context_mut().npc_moving(name)));
             vm.update_world(dt, dt, true);
+            if let Some(started) = started
+                && (started.into_iter().any(|active| active)
+                    || previously_moving.into_iter().any(|active| active))
+            {
+                for (i, name) in ["MN001", "MN002"].into_iter().enumerate() {
+                    let active = vm.vm_context_mut().npc_moving(name);
+                    if started[i] || previously_moving[i] {
+                        let npc = director.scene.borrow().get_npc(name).unwrap();
+                        let p = npc.transform().borrow().position();
+                        eprintln!(
+                            "Q09Y ROUTE {tick} {pc:?} {name} {} {} {} {} {} {}",
+                            previously_moving[i] as u8, started[i] as u8, active as u8, p.x, p.y, p.z
+                        );
+                    }
+                    previously_moving[i] = active;
+                }
+            }
             if pc == Some(0x0578) {
                 walk_wait_start.get_or_insert(tick);
             } else if pc == Some(0x058a) {
@@ -1441,12 +1485,23 @@ mod tests {
             }
         }
         let tick = launch_tick.expect("Q09Y did not reach shot 001");
+        if trace_walk {
+            eprintln!(
+                "Q09Y BOUNDARIES {:?} {tick} {:?} {turn_wait_ticks:?} {npc_end_action_ticks:?} {immediate_end_ticks:?}",
+                movie_start.get(),
+                (walk_wait_start, walk_arrival, walk_wait_end)
+            );
+        }
         assert_eq!(movie_start.get(), Some(2346));
         assert_eq!(tick, 5484);
         assert_eq!(turn_wait_ticks, [2, 3]);
         assert_eq!(immediate_end_ticks, [3, 3]);
         assert_eq!(immediate_camera_stop_ticks, [0, 0]);
         let walk_wait = walk_wait_end.unwrap() - walk_wait_start.unwrap();
+        if routed {
+            assert_eq!(walk_arrival, Some(211), "MN001 routed arrival");
+            assert_eq!(walk_wait, 187, "MN001 routed wait");
+        }
         assert!(
             (186..=187).contains(&walk_wait),
             "MN001 walk wait: {walk_wait}"

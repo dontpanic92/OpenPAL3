@@ -43,6 +43,7 @@ use super::{
         IPal4ObjectComponent, IPal4ScriptFactory,
     },
     game_context::{MovementEvfKind, Pal4GameContext},
+    npc_navigation::NpcFloor,
     object_component::Pal4ObjectComponent,
     obstacle::{ObjectObstacle, ObstacleLaunch},
     party_controller::Pal4PartyController,
@@ -319,6 +320,7 @@ pub struct Pal4Scene {
     /// leader index via `IPal4GameContext::current_leader()`. `None`
     /// on the placeholder scene returned by `new_empty`.
     pub(crate) game_context: Option<ComRc<IPal4GameContext>>,
+    pub(super) npc_floor: Option<Rc<NpcFloor>>,
     /// Single party-wide actor controller component attached to the
     /// synthetic party-root entity that parents the four players.
     /// `None` on the placeholder scene returned by `new_empty` and
@@ -716,6 +718,7 @@ impl Pal4Scene {
             player_interaction_diameters: [0.; 4],
             module: None,
             game_context: None,
+            npc_floor: None,
             actor_controller: None,
             npc_talk: HashMap::new(),
             field_monsters: Vec::new(),
@@ -828,6 +831,7 @@ pub struct Pal4SceneLoader {
     scene: Option<ComRc<IScene>>,
     sky_radius: Option<f32>,
     camera_collision: CameraCollision,
+    npc_floor: Option<NpcFloor>,
     players: Option<PlayerEntities>,
     party_root: Option<ComRc<IEntity>>,
     events: Vec<EvfEvent>,
@@ -943,6 +947,7 @@ impl Pal4SceneLoader {
             next_stage: 0,
             scene: None,
             camera_collision: CameraCollision::default(),
+            npc_floor: None,
             sky_radius: None,
             players: None,
             party_root: None,
@@ -1139,9 +1144,17 @@ impl Pal4SceneLoader {
     fn stage_floor_wall(&mut self) -> anyhow::Result<()> {
         let scene = self.scene.as_ref().expect("stage_bsp must run first");
 
-        let floor = self
-            .asset_loader
-            .load_scene_floor(&self.scene_name, &self.block_name);
+        let (floor, npc_floor) = if self.camera_collision.has_npc_bsp() {
+            self.asset_loader
+                .load_scene_floor_with_navigation(&self.scene_name, &self.block_name)
+        } else {
+            (
+                self.asset_loader
+                    .load_scene_floor(&self.scene_name, &self.block_name),
+                None,
+            )
+        };
+        self.npc_floor = npc_floor;
         let wall = self
             .asset_loader
             .load_scene_wall(&self.scene_name, &self.block_name);
@@ -1999,6 +2012,7 @@ impl Pal4SceneLoader {
             events: std::mem::take(&mut self.events),
             module: Some(module),
             game_context: Some(game_context),
+            npc_floor: self.npc_floor.take().map(Rc::new),
             actor_controller: self.actor_controller.take(),
             npc_talk: std::mem::take(&mut self.npc_talk),
             field_monsters: std::mem::take(&mut self.field_monsters),

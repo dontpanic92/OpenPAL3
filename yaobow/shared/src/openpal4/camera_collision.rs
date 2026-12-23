@@ -23,6 +23,7 @@ fn probe_hit_point(start: Vec3, delta: Vec3, fraction: f32) -> Vec3 {
 #[derive(Default)]
 pub(super) struct CameraCollision {
     meshes: Vec<CameraMesh>,
+    incomplete_bsp: bool,
 }
 
 struct CameraMesh {
@@ -36,10 +37,16 @@ struct CameraMesh {
 
 impl CameraCollision {
     pub fn add_bsp(&mut self, sector: &Sector) -> anyhow::Result<()> {
+        let result = self.add_bsp_sector(sector);
+        self.incomplete_bsp |= result.is_err();
+        result
+    }
+
+    fn add_bsp_sector(&mut self, sector: &Sector) -> anyhow::Result<()> {
         match sector {
             Sector::PlaneSector(plane) => {
-                self.add_bsp(&plane.left_child)?;
-                self.add_bsp(&plane.right_child)
+                self.add_bsp_sector(&plane.left_child)?;
+                self.add_bsp_sector(&plane.right_child)
             }
             Sector::AtomicSector(atomic) => {
                 let Some(triangles) = atomic.collision_triangles()? else {
@@ -57,6 +64,27 @@ impl CameraCollision {
                 )
             }
         }
+    }
+
+    pub(super) fn has_npc_bsp(&self) -> bool {
+        !self.incomplete_bsp && self.meshes.iter().any(|mesh| mesh.front_only)
+    }
+
+    pub(super) fn npc_bsp_clear(&self, a: Vec3, b: Vec3) -> bool {
+        let directed_hit = |origin, end| {
+            let delta = Vec3::sub(&end, &origin);
+            self.meshes
+                .iter()
+                .filter(|mesh| mesh.front_only)
+                .any(|mesh| {
+                    mesh.intersects(origin, delta, 1. + EDGE_EPSILON)
+                        && mesh.indices.iter().any(|triangle| {
+                            let [a, b, c] = triangle.map(|index| mesh.vertices[usize::from(index)]);
+                            CameraMesh::bsp_triangle_fraction(a, b, c, origin, delta).is_some()
+                        })
+                })
+        };
+        !directed_hit(a, b) && !directed_hit(b, a)
     }
 
     pub fn add_occluder(&mut self, id: usize, mesh: EvfAtomicMesh) -> anyhow::Result<()> {
@@ -518,12 +546,15 @@ mod tests {
     fn bsp_triangles_reject_backfaces_without_changing_clump_sidedness() {
         let mut obstacle = panel(Vec3::new(0., 0., 40.));
         let from = Vec3::new_zeros();
+        let to = Vec3::new(0., 0., 100.);
+        obstacle.meshes[0].evf = Some((1, true));
         assert_eq!(obstacle.cast(from, Vec3::BACK, 100.), Some(40.));
+        assert!(obstacle.npc_bsp_clear(from, to));
+        obstacle.meshes[0].evf = None;
         obstacle.meshes[0].front_only = true;
         assert_eq!(obstacle.cast(from, Vec3::BACK, 100.), None);
-        let hit = obstacle
-            .cast(Vec3::new(0., 0., 100.), Vec3::FRONT, 100.)
-            .unwrap();
+        assert!(!obstacle.npc_bsp_clear(from, to));
+        let hit = obstacle.cast(to, Vec3::FRONT, 100.).unwrap();
         assert!((hit - 60.).abs() < 0.001);
     }
 
