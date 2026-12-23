@@ -5331,8 +5331,10 @@ The composed ownership path in both dumps:
   virtual `+0x10` (`0x00424b2c`/`0x00424b7c`) before recording the new
   owner at `+0x2dc`. For leap, accepted release starts `C06_1` inside
   `0x004223f0` before that reset. Preview alone does not take ownership.
-  The landing path selects `C06_2` without another rate write in the
-  disassembly; the replay ends at takeoff.
+  Landing is a separate boundary: the active-owner call (`0x00424594`)
+  commits the support hit and selects one-shot `C06_2`
+  (`0x00422cd2`–`0x00422d33`), sets leap `+0x7c`, and returns active;
+  the field retains the leap owner, with no animation rate write.
 - `giPlayerLock` and `giPlayerUnLock` both call `0x004236b0`, which invokes
   the unconditional ordinary-controller reset through `0x004235f7`
   before either branch's remaining work. This common reset also applies
@@ -5351,6 +5353,20 @@ The handoff replay supplied loaded animation entries, a pose sink,
 prepared leap input/support responses, and unrelated UI and script-task
 allocation endpoints. It exercised the real controller dispatch,
 takeoff, clip start, and rate setters, not the game's renderer.
+
+A separate descending-owner replay in both retail dumps supplied support
+and segment-hit results, reused the logical actor's loaded animation
+object, and called the next actor prepass (`0x0043ec90` → `0x00442180` →
+`0x00668280`). A 0.10-second tick advanced newly selected `C06_2` from
+zero to 0.10 at the existing 1.0 rate, or to 0.14 with a seeded 1.4.
+With `C06_2` already selected, the native same-name branch at
+`0x00443868` kept its phase: 0.50 advanced to 0.64 at 1.4. The 1.4 rate
+and already-selected clip are controls, not states observed during an
+ordinary leap. OpenPAL4 likewise retains the logical actor's rate on
+landing, but its landing action explicitly starts the clip; the seeded
+same-name phase difference has no verified stock admission path. This
+replay does not perform a costume reload, run through `C06_2` completion,
+or measure rendering.
 
 The first list registers `*_intri.dff` atomics
 (`0x00518ac5`–`0x00518b20`); no such members
@@ -6311,6 +6327,110 @@ pre-entry RNG history. In particular, M14/3's six authored `H_187`
 walls are not in the lava root replay. Static obstacle contact and the
 separate wall host are unchanged.
 
+The movement variant runs the native walk and stock model bounds with
+shipped floor/wall triangles and the nearby EVF in the first 550 scans
+of that same positive-clock replay, then retains the last leader pose
+through the second barriers. Both dumps retain the same lava effect
+schedule and final CRT state as the positive-clock replay without the
+movement path. The native outer cache lookup (`0x0062c090`) and detached
+return (`0x0062c2e0`) run in the same EFT replay: a cache miss requests
+`H_187` via `0x0062e420`; a hit bypasses that request, removes the cached
+entry and re-registers the original particles with no constructor reseed.
+The native class lists, Show updates, detached poll and return to cache
+are exercised, but the file/resource call supplies a root built from
+decoded shipped properties, not the native archive/parser/clone path.
+Transform and root-preparation leaves, texture/PTank I/O, full actor
+input, and unrelated scene objects are still substituted or absent.
+
+A separate cold-resource replay runs the original stream wrapper
+(`0x005f6330`), read method (`0x005f63e0`) and recursive property reader
+(`0x005f6f80` / `0x005f6ff0`) on the shipped, extracted `H_187.eft`
+bytes in both dumps. With only allocation and the file-read leaf
+(`0x007d5520`) adapted, each reader consumes all 11,309 bytes in 1,450
+reads and constructs 21 nodes and 335 properties. Every name, type and
+materialized value matches the packed `Effect.cpk` member. Changing the
+major version to 2 rejects it after the 8-byte header. The cold name
+loader (`0x0062e420`) now drives the native file façade and handle pool
+through open, read and close. A fixture filesystem supplies the extracted
+member at its backend callbacks; the retail archive mount/decompression
+backend is not exercised. Native insertion (`0x0051ff20`) registers one
+named parsed template; a second request clones a distinct root without
+reopening, rereading or reinserting the template. The same parsed tree feeds
+native `OxnList` registration (`0x0063ef20`) and case-sensitive lookup
+(`0x0063eae0`). It registers four definitions, but native `ObjectList`
+property reads bind only `lz2`, `lz2.1`, and `lz`, in that order. `mx`
+is registered as a `ClumpObject` template but occupies no bound slot.
+The native object factory (`0x0063d950` → `0x0063d7d0` → `0x00611c70`)
+creates all three emitters using those parsed definitions, with caps
+50/20/20 and the authored burst and lifetime values. Both dumps agree.
+Clearing the definition registry removes its lookup entries. The
+same replay runs native root attachment (`0x006288a0`) and preparation
+(`0x00629430`). They create the three real Show tasks in slot order and
+bind each to its actual emitter. Play (`0x00629880`) arms them; the first
+10-ms task update makes all three visible before their object updates.
+Those object updates consume 1,414 CRT draws and end at `0xc8d0f32f`
+in both dumps. The native manager (`0x0062f430`) runs both the task and
+object phases on this same cold-created root. Smooth stop
+(`0x00639b60`) invalidates the handle and clears the task group. The
+detached root stays registered for 171 more 10-ms updates with no births
+or further CRT draws; the next poll unregisters its objects and hands the
+same root to the cache-return boundary. This fixture seeds the particle
+and task class registrations, substitutes renderer/texture/frame leaves,
+and observes the cache return rather than reinserting the root.
+
+The standalone named-start variant executes `0x0062fcf0` from cold
+acquisition through actual active handle insertion, detached retirement and
+native released-root reinsertion under `NAME`. A second named start takes
+the exact same root and three emitters out of that cache and issues a new
+active handle, with no second file open or reparse. This uses native warm
+preparation, not the earlier fixture that assembled task groups by hand.
+The same standalone lifecycle passes when the original object and task
+registrars (`0x0063cf80` and `0x0063f1a0`) populate their own native trees.
+Those trees also register `StripObject`, `ChangeColorTask`, `ScaleTask`,
+`RotateTask` and `RumpShahdowTask` for the M17 warning/trail assets.
+
+The grounded replay now uses the named-start variant in place of its
+hand-built roots. The arena and EFT run in separate emulated address spaces
+with scan-ordered pose, start, bind, drain and CRT handoffs. Each block and
+dump opens and parses `H_187` once; later released-root misses clone the
+named template, and hits preserve the root's emitter identities and do
+not reseed. Native bind records the expected owner; detached retirement
+removes the emitters in manager order and inserts the released root before
+the next acquire can reuse it. With 200 accepted grounded strides in each
+block, the substitution changes neither the sibling/contact schedule nor
+the seeded replay's CRT totals. M14/1 has 81 starts, 28 reuse hits and
+1,490,259 draws through scan 1,918; M14/3 has 44 starts, 16 reuse hits and
+760,154 draws through scan 1,898. Both dumps agree. The joined run uses
+fixture-populated class trees and still substitutes RenderWare transform,
+texture and filesystem backend leaves. The stationary walls and other
+scene-entry CRT consumers are not part of that baseline.
+
+The six stationary M14/3 walls (`wallA` through `wallF`) use EFFECT8,
+not the obstacle Move start. Their authored repeat count is `-1` and
+distance clipping is enabled. In both dumps, native activation
+(`0x0059bc00`) starts them via `0x00630170`, attaches the acquired root
+to the GOB Clump frame, and arms the Show group. In an isolated
+20-update control (10 ms per update), turning off all six through
+the same GOB virtual makes their handles non-live. The manager keeps
+aging the detached emitters, then unlinks the six roots and returns
+them to the released cache. Only the active updates draw CRT values:
+12,565 draws, ending at `0x33afc0ec`. This executes RenderWare
+parent/child link changes with supplied owner frames; matrix
+propagation, distance-cull inputs and rendering remain fixture leaves.
+
+An extended M14/3 arena replay adds those activations at their authored
+GOB positions in loader order and keeps the walls active alongside
+the moving roots in the same EFT manager. With the controlled
+positive-clock input, the walls do not change the 200 grounded strides,
+the first `lava07` overlap at scan 80, or the sibling task/barrier
+schedule through scan 1,898. The joined manager now observes 50
+starts, 16 released-root reuses, 16 retirements, and 1,093,146 CRT
+draws; final state is `0x6a7ef278`. The port's stock moving-root fixture
+matches first-update CRT and the authored parent/group cleanup, and
+its stock wall fixture exercises the six bounded effects in order
+alongside the general roots. Neither fixture compares the complete
+wall-inclusive CRT stream.
+
 The wider scene-entry inventory has 24 active EFFECT GOBs in M14/1
 and 28 in M14/3, covering nine distinct EFT names across both blocks.
 Both retail dumps parse each named template cold, reuse it for a second
@@ -6768,6 +6888,52 @@ eligibility. The offline replay
 executes the gate and SOUND dispatch in both dumps using adapted VM,
 loader, renderer and mixer boundaries; it does not establish exact
 wall-clock timing or explain the small movement-path difference.
+
+M14/1 and /3 also ship 13 and eight active `WB013` SOUND GOBs with
+zero delay endpoints. Their native load continuation (`0x005a5780`)
+reads the timing bounds without invoking the range sampler. The call
+at `0x005a53c1` is in the update virtual, after the camera-distance,
+restart-state and elapsed-time checks, not an unconditional preload
+draw. An offline M14/3 composition now inserts all eight authored
+emitters into the same active GOB registry as the moving lava and
+bridges the outgoing CRT state into the named `H_187` manager with
+all six walls. With a controlled camera-target sweep and a mixer
+adapter reporting a stopped voice seven scans after each accepted
+start, both dumps issue 144 ordered SOUND draws. The effect manager
+then consumes 1,093,403 CRT draws and ends at `0xfb7226fc`, rather
+than the sound-free 1,093,146 draws and `0x6a7ef278`. The 50 starts,
+16 cache reuses, 16 retirements, and scan-80 first `lava07` overlap
+are unchanged. The corresponding /1 sweep also consumes 144 SOUND
+draws in both dumps, interleaved with 1,489,732 effect draws, and ends
+at `0x61df7171`; it keeps 81 starts, 28 cache reuses, 34 retirements
+and the scan-287 `lava03` overlap. The forced stops are a retry stress
+control, not the behavior of an uninterrupted `WB013` loop. The authored
+count is `-1`, forwarded to the voice backend as zero. With the same
+target sweep but a mixer adapter keeping successful loop starts active,
+both dumps draw once per emitter: 13 times in /1 (scans 2, 42, ..., 482)
+and eight times in /3 (scans 2, 42, ..., 282). The effect manager ends
+at `0xdf7baf1b` after 1,493,291 effect draws in /1 and `0x8edc8719`
+after 1,095,780 in /3. Both retain their sound-free lifecycle totals
+and first-overlap scans. After normalizing fixture-specific root pointers,
+the silent, forced-stop, and uninterrupted-loop controls have identical
+pose, root start, bind, and detach event sequences in both dumps
+(16,429 events in /1 and 8,852 in /3). Native retirement remains 171
+scans after detach. The playback probe checks the native request and
+returned handle; the fixture supplies the clip path and voice backend
+rather than running the retail mixer. OpenPAL4's
+asset-backed headless mixer checks every SOUND draw scan with and without
+forced stops across both blocks, using an elevated camera target. The joined
+port replay uses the same pinned timer, separate cold loads, authored
+controller links and a headless mixer in both voice controls. Moving lava
+roots register with the scene's field EFT manager, so the object phase interleaves them
+with the six bounded walls in registration order instead of polling
+a separate VM manager first. Both controls match every scan that changes
+native moving-root start, detach, retirement, or cache reuse counts
+(129 scans in /1, 60 in /3). EFT draw totals and final CRT states also match.
+The leader is parked clear of lava in this port control; it does not
+replay the grounded retail leader path, unrelated scene-entry effects,
+or a natural camera. The lava admission gate is unchanged; the test
+admits the verified lava task shape only inside its fixture.
 
 All **44** focused platform/mechanism/scene tests pass, including original
 dependencies, ordered dispatch, exact-delay equality, missing-target and
@@ -7471,8 +7637,12 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   argument's low byte (`0x007dbc50`–`0x007dbc58`) and waits when that
   byte is nonzero (`0x007dbd00`–`0x007dbd12`).
 - **Instant camera framing:** the instant branch (`0x00591912`–`0x00591998`)
-  bypasses the cached vectors and reads the header's look-at, pitch, yaw,
-  roll and distance. It builds the ordinary camera basis (`0x005e93b0`)
+  dispatches on the header flag: 0 takes the animated path, exactly 1
+  takes the instant path, and other values return without publishing a
+  pose (`0x005920b9`). Both retail dumps agree. OpenPAL4 likewise publishes
+  no pose for other values; its instant-pose accessor requires exactly 1.
+  The instant path bypasses the cached vectors and reads the header's
+  look-at, pitch, yaw, roll and distance. It builds the ordinary camera basis (`0x005e93b0`)
   and clamps distance to 5–45000 (`0x005e8ef0`). Nonzero coordinate mode
   keeps the authored target and moves the eye; mode 0 keeps the current
   eye and derives the target from orientation and distance. The latter is
@@ -7504,6 +7674,35 @@ Owned `pal4_dump.exe` disassembly establishes three additional camera syscalls:
   with supplied I/O showed that even a zero-byte count read clears the catalog
   and returns `1`. Yaobow rejects that decode failure and retains the old
   catalog. No shipped camera route requiring that behavior was established.
+  A structural scan of all 286 shipped scene CAM paths found 284 populated
+  catalogs (2,364 records) matching the current decoder and two short-form
+  files it cannot parse: `Q02/N10b/npc01.cam` (56 bytes, one named record)
+  and `Q05/Q05/NPC002.cam` (122 bytes, two named records). The original
+  archive contains the same short forms as the extracted copies. The
+  native record reader at `0x00524910` requests the same 52-byte fixed
+  header after every name before its node read. A file-stream replay in
+  both dumps shows these are incompatible with that loader, not a
+  supported 44-byte variant:
+
+  - `npc01.cam`: after name `001`, the 44 remaining bytes fill the first
+    fields, but the reads for record `+0x38/+0x3c` both report EOF. The
+    record reader still returns after attempting the node reads; under
+    native constructor defaults the shot discriminator remains 0 and
+    the duration is 0. This is a partial read, not rejection at open.
+  - `NPC002.cam`: after the first 44 bytes, offsets `0x3f` and `0x43`
+    are the second name's length and first four characters. Native
+    consumes them as record `+0x38/+0x3c` (`11` and `0x6a43504e`).
+    Its node reader then consumes offsets `0x47` and `0x4b` as versions
+    and skips the node body. At offset `0x4f`, the next record reader
+    interprets camera-coordinate bytes as a 12,785,862-byte name length.
+    The replay stops at that allocation request; stock catalog outcome
+    after it was not exercised.
+
+  No exact filename reference was found in the enumerated script
+  literals or either block's GOB, EVF or NPC strings. These are short
+  or incompatible data for the current reader; the audit does not infer
+  their exporter history or whether another consumer exists. The decoder
+  and admission remain unchanged.
   A mechanism
   waiting on camera playback observes the cleared queue and proceeds
   through the normal task-11 completion path (`0x0059337e`–`0x005933d0`);
@@ -7573,6 +7772,53 @@ action, camera yaw, and the `+0x0c`/`+0x10` latches on each update.
 The available retail executable cannot reach a live field scene, so this
 trace has not been captured. No camera or movement behavior changes here.
 
+#### Exterior right-drag feeds the ordinary camera claim
+
+The exterior secondary-button path rotates the movement actor before
+publishing the ordinary claim, even with zero horizontal delta. The
+field dispatcher at `0x004245c1` consumes that result. If peek is
+active, it restores the saved camera yaw and pitch, requests a seek
+through `0x005e9e70`, and clears the peek latch before running any
+profile correction. A seek with no bound camera-core target does not
+reframe; with a bound target it updates the look-at. Neither route
+changes the camera's target binding, the player's follow flag, or
+special-controller ownership.
+
+An offline replay in both dumps ran the exterior movement callback
+and field dispatch together. It supplied the actor frame at the pose
+callback boundary and substituted OS, renderer and vector-normalization
+endpoints, but ran the native camera-frame construction, relative-angle
+calculation, yaw setters and seek dispatch. From aligned 225-degree
+headings with a half-degree-per-pixel actor gain, horizontal deltas of
++24 and -24 produced camera yaw 213 and 237 on an eligible profile;
+vertical-only motion still claimed the update but contributed no yaw.
+The inactive profile left base camera yaw alone. With the gradual latch
+set at 100 ms, a 30-degree error moved camera yaw only 15 degrees.
+These cases held the player follow flag off. In the active-peek case,
+the request to seek preceded the automatic yaw correction.
+
+OpenPAL4 does not route right-drag as an ordinary actor-yaw claim. Its
+following camera handles the gesture as direct orbit input; its fixed
+camera does not apply the native claim-triggered correction. Do not
+enable direct fixed-pivot mouse orbit on the strength of this trace.
+The remaining integration evidence is a shipped, unlocked exterior
+sequence with the eligible profile and its actual camera target binding,
+the actor's live post-rotation frame, and the next tick's yaw latches.
+
+Of the two known authored profile selections above, `Q13/N06` has
+`Scene.TYPE=1` (interior), so its mode-0 selection cannot seed the exterior
+branch. `M17/5` has `TYPE=2` (exterior): its solved-sphere `func7001`
+selects mode 5 with auto-seek at `0x145e`, then waits and completes the
+fade before unlocking at `0x149e`. The profile and scripted handoff are
+therefore authored; the next input is not. Neither the CAM records nor
+the 54 GOB records serialize the post-input native actor frame, the
+camera-core target pointer at `+0x34`, or the field controller's next
+`+0x0c`/`+0x10` latch values. Auto-seek is a request, not proof of the
+target pointer at the first unlocked update. M17/5 is the first fixture
+candidate, not a complete native replay: it still needs the retail
+arena/leader binding and effect/task handoff followed by two input ticks,
+without seeding those observations.
+
 ## Fixed-pivot keyboard camera orbit
 
 The existing Q/E bindings can now turn a known fixed camera without
@@ -7612,9 +7858,9 @@ Native evidence from the original executable:
   `(10, 20, 30)`, it checks eye `(100.63078, 70, -12.261826)` for positive
   yaw and `(100.63078, 70, 72.261826)` for negative yaw, with unchanged
   pivot, eye-target distance and follow ownership. Both keys select positive
-  yaw. No retail producer-to-camera consumer path was established for a
-  gamepad axis, unmodified mouse drag, or the wheel; the port's mappings
-  for those inputs are not evidence of retail behavior.
+  yaw. The retail Windows wheel route terminates outside field camera input
+  as described below. The port's gamepad-axis and unmodified-mouse-drag
+  mappings are not evidence of retail behavior.
 - The temporary mouse peek at `0x004246aa` through `0x004248e0` accepts
   either Ctrl key. Scan codes `0x1d`/`0x9d` map to internal codes
   `0x82`/`0x83` (`0x00407c7d`, `0x00407ec1`) and action records
@@ -7853,6 +8099,130 @@ Native evidence from the original executable:
   boundary that selects and executes the winner against the same effective
   scene, leader and gates. A keyboard check or the verified interior
   point cutoff alone cannot establish which owner consumes the frame.
+
+  Both retail dumps execute the fresh mouse claim in `0x00425020` with
+  simultaneous projected actor, GOB and type-5 EVF candidates. The
+  resolver queries all three before dispatch; it tries the actor first
+  even when the EVF is nearer. The actor's 3D range is strict. An
+  in-range actor without a callback still caches and consumes; an
+  out-of-range actor falls through to the GOB. A GOB range failure
+  falls through to the EVF, but failure of GOB admission after range
+  acceptance consumes the frame without a cache write or an EVF
+  attempt. For the projected EVF, point height tolerance is inclusive
+  and horizontal distance must be strictly less than twice the leader
+  diameter. An admitted EVF without an executor still caches and
+  consumes. No primary edge in this mouse fixture reaches the climb
+  attempt instead of dispatching any of the three. Keyboard examine
+  also uses the projected candidates: when no projected actor qualifies
+  for hover, it tries the proximity actor before the GOB; when the
+  projected actor qualifies for hover but fails the action-distance
+  check, it skips the proximity actor and proceeds to the GOB. With
+  no eligible projected candidate and all proximity providers returning
+  no claim, examine queries the proximity actor, GOB and EVF in that
+  order before climb. These are native resolver results with candidate
+  providers and callback endpoints substituted, not a reconstruction
+  of world-ray picks or proximity selection after the director.
+
+  Running the native projected registries over two candidates per
+  class narrows that boundary: actor (`0x0043c5c0`), GOB (`0x005a64f0`)
+  and EVF (`0x0064e060`) retain the first equal-depth hit in traversal
+  order and replace it on a strictly closer hit. EVF marks the winning
+  volume selected and leaves the other volume unselected before claim
+  priority runs, even if an actor or GOB consumes the action. An
+  extended fixture runs native raster-to-ray (`0x007bb440`) at the
+  center and off-center of a controlled raster. At center, the native
+  EVF picker (`0x0064d4f0`) transforms the ray and intersects supplied
+  triangles; it preserves the first equal-depth volume and selects the
+  strictly closer volume when the GOB falls through. The native
+  actor/GOB model path (`0x00599930` → `0x00660d00` → `0x007a4bd0`)
+  also runs in this fixture; the mixed tests use posed fixture
+  geometry, not injected claim depths. Actor/GOB compare normalized
+  segment fractions within their own registries, while EVF compares
+  world distances within its registry.
+
+  A separate stock-data replay runs the native mode-2 topology
+  builder (`0x0064c3c0`) on all eleven class-5 M08 records. They
+  carry eight input vertices each; the builder emits eight side
+  triangles and two triangles per cap in both windings (sixteen
+  total). The native EVF intersection hits a cap at the same
+  unsigned distance with the supplied direction or its negation,
+  and misses when the line is moved outside the volume. It does
+  not impose the actor/GOB segment constraint in this fixture.
+
+  With the native perspective builder (`0x006904b0`) supplying the
+  frustum corners instead of seeding them, both dumps hit all eleven
+  volumes from a controlled downward camera. At the raster center,
+  the EVF triangle routine receives camera-local `(0, 0, near)` and
+  `(0, 0, far)`, while the model picker receives the corresponding
+  world-space segment. Off-center, the lateral offset scales with
+  depth and follows RenderWare's horizontal sign. Translating the
+  camera sideways makes the same center pixel miss. For M08/2
+  `ctrl01` and `ctrl02`, the same center ray with a longer far clip
+  also intersects the shipped `JDumy` triangles at the authored
+  `candlelight01_ctrl` and `candlelight04_ctrl` positions. The GOB
+  fractions are about 0.51652 and 0.49021 over the 95-unit segment;
+  the EVF distance is 20 units in each case. The real model and EVF
+  geometry can therefore overlap on screen, but neither stock GOB
+  qualifies for fresh hover. The base loader at `0x00599740` reads
+  the three serialized words after the research callback into
+  `+0x184`, `+0x188`, and `+0x18c`; all three are zero for these
+  controls. The base property reader at `0x005995b6` stores their
+  research count of 1 in `+0x198`. Both dumps' native GOB registry
+  (`0x005a64f0`) rejects the objects with those fields in a
+  one-entry fixture. Forcing only the runtime active word `+0x184`
+  on still rejects them at `0x00599a50`. Enabling `+0x18c` as a
+  positive control returns the same GOB from the registry. Thus the
+  shipped model overlaps do not establish an authored competing GOB
+  claim, even with active state forced on. This replay does not
+  establish live M08 camera selection, actor poses, or a full action.
+  A second controlled M08/2 pose aligns the shipped `item002`
+  (`DFE`, type 7) with `ctrl02` without moving either asset. Native
+  picking returns the pickup from the GOB registry using its stock
+  `[1, 1, 1]` flags, research count 1, and its own vtable
+  (`0x00849dc8`). The projected GOB hit is about 19.93 units from the
+  segment start; the native EVF hit reports about 508.24 units.
+  Holding that camera ray fixed, the pickup's separate range
+  routine (`0x00599990`) accepts a leader 40 horizontal units from
+  its origin and rejects one at 80, around its authored radius of
+  60. Both dumps agree.
+
+  Keeping that ray fixed, a joined replay enters the retail field
+  dispatcher (`0x00424ab0`) and runs all three native projected
+  registries and the fresh resolver (`0x00425020`). M08/2 has no
+  authored NPC placements. On the shipped floor near the pickup at
+  `(19.063, 243.523, 512.967)`, a fresh click caches `item002` at
+  controller `+0x54` and calls the pickup virtual without testing the
+  EVF's action range. On the floor near the candle at
+  `(42.274, 243.523, 968.670)`, the same two projected picks return,
+  but the GOB fails range. The actual EVF vertex scan then admits
+  `ctrl02`, caches it at `+0x58`, and calls its activation virtual
+  with argument zero. Its authored target is `M08/2::func7003`.
+  The EVF remains highlighted in both cases. Continuing into the
+  native frame caller (`0x004244f2`), either consumed click restores
+  the saved yaw and pitch, clears the five peek fields, and skips
+  ordinary movement without a seek. Without a fresh edge, neither
+  owner is cached; the dispatcher tries climb, then reaches ordinary
+  movement with peek fields intact. Both dumps agree with model
+  `101`'s merged sphere radius in the leader fields. This uses a
+  controlled camera and floor-supported poses, not natural camera
+  framing or a leader walk. It supplies enabled EVF state and
+  intercepts the action and camera setter calls; it does not grant
+  an item or run the candle script.
+
+  A controlled actor overlap in that same fixture inserts one enabled,
+  talkable NPC record into the native actor registry, using the pickup
+  collision mesh as a proxy and the pickup-near floor point for its
+  interaction position. With all three projected candidates present,
+  actor range admits the near click; the actor callback is the sole
+  action. At the candle floor point the same projected actor fails
+  its 3D range test, the pickup also fails its check, and `ctrl02`
+  claims. Both dumps restore yaw then pitch, clear all five peek
+  fields and skip movement on each claim. This is not a shipped NPC
+  placement or a replay of the talk callback's effects.
+
+  OpenPAL4's proximity-only examine cannot distinguish the
+  absent-hover and out-of-range-hover cases, and remains unchanged
+  pending equivalent picks and a shared pre-movement claim boundary.
 
 **Ctrl-peek: authored actor and pickup depth.**
 Q03/SN03 supplies an actor/GOB overlap without borrowing a pickup mesh
@@ -8200,8 +8570,46 @@ or a later rendered camera pose. No ordering or runtime gate changed.
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
 retail produced 250 for the positive action or both actions, and 200 for the
-negative action alone. Gamepad, mouse and wheel behavior is unchanged.
-Fixed-pivot gamepad/mouse/wheel input remains gated pending its own native contract.
+negative action alone. Fixed-pivot gamepad and mouse-drag behavior is unchanged.
+
+The retail window procedure at `0x00409ff0` handles `WM_MOUSEWHEEL` through
+two independent routes:
+
+- The engine branch at `0x0040a95b` publishes event 13 with signed screen
+  coordinates, button flags and a nonnegative-direction flag. It discards
+  the wheel magnitude. The installed dispatcher resolves event 13 through
+  `0x00409589` and callback slot `+0x5c` to `0x005c7580`. That function
+  only notifies the current application mode through virtual `+0x14`,
+  without passing the wheel data. The field mode (vtable `0x008495fc`)
+  resolves this virtual to `0x0079ee30`, which returns 1 without a camera or
+  action write. The notification neither changes distance nor transfers
+  camera ownership.
+- When UI forwarding is enabled, `0x00411962` converts the signed high word
+  of `wParam` to detents (delta divided by 120) and calls CEGUI's
+  `injectMouseWheelChange`. This is a separate widget event, not an input
+  to the field notification. The window procedure returns zero without
+  calling `DefWindowProc`, whether or not CEGUI reports handling the event.
+
+Offline replay of both retail dumps covered positive and negative fractional
+and multiple detents, zero, and separate engine/UI gates. It ran the retail
+field virtual and substituted only the imported UI/OS endpoints. The port
+likewise normalizes the signed high word for UI scrolling and does not
+change camera distance or ownership in fixed views. Its separate following
+camera zoom control is unchanged; do not treat it as a retail wheel mapping.
+
+The stock action path does not supply a gamepad axis or button to the
+fixed camera. In both retail dumps, the reducer at `0x004080b0` walks 163
+entries in the map at `0x008a2788` and reduces discrete raw button states.
+The only identified input writes to the raw-state helper at `0x00407a00`
+come from the keyboard and the three mouse buttons. The map includes
+extended codes `0x103` through `0x10d`, but no stock producer for them was
+found. Both the yaw and Ctrl-peek consumers use keyboard action records,
+not the extended codes. The executable's ordinary dynamic API lookups
+were for process/runtime, font, or graphics services rather than controller
+input. This does not rule out an external remapper or a separate module
+feeding keyboard actions. The port's right-stick control remains limited
+to the following camera; there is no verified retail binding to add to
+fixed views.
 
 The session now owns the explicit current camera target as well as orbit
 settings. Following-camera placement, presets, seeks and every script-camera
@@ -8650,6 +9058,276 @@ cancelling camera tasks or modifying locks/follow/presets, and atomically
 reject nonfinite inputs or coincident eye/target geometry. Focused unit tests
 and ignored original-asset tests across all four M08 `viewfloor` /
 `restoreMode5` `.cam` geometries pass.
+
+#### M08 script-only pitch transitions
+
+The class-1 `cameraChange0_1` / `cameraChange1_1` movement triggers in
+`M08/3/3.evf` dispatch `func7005` / `func7006` from `M08.csb`; the
+other two trigger pairs in that block dispatch the same functions.
+These callbacks use the current camera and do not prepare, start, or
+wait on any CAM catalog. They read pitch (`0x000a`), test the upper
+limit of 31 or the lower limit of 7, clear other script contexts
+(`0x003a`) and recheck the saved pitch. Each continuing iteration
+adds +2 or -2 degrees to **pitch** with zero yaw and roll deltas and
+the look-at retained (`0x007c`), then reads pitch again (`0x0088`).
+Neither callback sets a camera mode or changes the player lock.
+
+The retail getter reads the selected camera's scalar pitch at `+0x40`
+(`0x005d2270`); the additive call updates that scalar before asking
+for a pose rebuild (`0x005d21b0` → `0x005e9ef0` → `0x005e9040`).
+In both dumps, the native handlers took exactly twelve writes from
+7 to 31 and from 31 to 7, with the selected-camera singleton and
+RenderWare rebuild substituted. OpenPAL4 registers the same EVF script
+triggers and forwards their calls to context cancellation and camera
+control, but its getter and additive operation recover the angles
+from the live matrix. In a bounded consecutive-write comparison at
+yaw 225, nominal pitch 31 read back as `30.999998`, so the upward loop
+wrote a thirteenth step to 33. At yaw 161, downward readback of
+`7.0000057` likewise caused an extra step to about 5.
+
+This establishes a strict-threshold discrepancy for script-owned
+consecutive angle writes, not the live endpoint of every trigger.
+The callbacks do not hold camera ownership across updates. The
+class-1 movement callback registers a context, not an inline script
+run. The next retail frame executes it at `0x0058e0e4` before ticking
+the selected camera at `0x0058e109` and passing control to the arena
+at `0x0058e13f`. The player follow virtual (`0x0043e5c0`) then uses
+the selected wrapper and, when a target is bound, the seek at
+`0x005e8800` writes the look-at before rebuilding from the same
+pitch field. It does not derive pitch from the updated transform.
+
+A two-tick replay of the field dispatcher, empty camera-task queue,
+and real player follow virtual verified both dumps with and without
+the follow flag. The follow seek published the changed anchor and
+preserved the script's exact pitch into the next script phase. A
+control that called the native absolute pitch setter (`0x005e8fa0`)
+at the camera-task boundary instead retained the replacement value
+through the seek and into the next script phase. The fixture
+substitutes EVF geometry/argument production, actual script-VM
+execution, movement dispatch into the follow virtual, target
+publication and renderer/audio endpoints. It does not install a live
+M08 camera task or establish which movement path reaches follow
+after a particular M08 trigger.
+
+OpenPAL4 queues the EVF context for the next director tick; the party
+camera later reconstructs a pose from the shared orbit and its accepted
+leader position. This rebuild, a genuine camera replacement, and the
+script getter currently converge on the same transform-based pitch
+readback. A matching fix needs to preserve an authored scalar through
+compatible follow rebuilds but replace it when another owner changes
+orientation. The missing integration fixture is the actual M08 entry
+with party pose publication, follow and any active camera task across
+both updates, not a broader tolerance on the script's comparisons.
+No camera behavior or admission gate is changed here.
+
+The shipped geometry narrows that composition. In `M08/3/3.evf`,
+the six pitch triggers are records 8–13. Transformed mesh vertices
+of `cameraChange1_1` fall within 55.40 and 48.47 units of the two
+type-11 camera-task owners (`camera1` / `camera2`, using `viewfloor`
+and `restoreMode5`). The `_2` and `_3` pairs' mesh bounds are at
+least 533 units away horizontally from either owner. Both objects
+have a 60-unit interaction range and no auto-touch; local geometry
+overlap does not start either camera task. The first pair is a
+candidate for an interaction-plus-crossing fixture, while the
+remote pairs separate local EVF entry from fresh camera interaction.
+No native tick was captured that admits one of those actual
+triangles, runs its real script context, and also starts or settles
+one of the authored camera tasks. The missing fixture inputs are
+the grounded retail leader approach and action edge, and the live
+queue/selected wrapper at that edge. The proximity result alone
+cannot establish a task/EVF ordering or justify an angle cache.
+
+The shipped arrivals are recoverable even though the input sequence
+is not. `M08.csb:func1005` (from block 2) and `func1008` (from
+block 4) both load block 3 at `0x00de`. Their continuations set the
+current leader's position at `0x012c` and yaw at `0x0140`:
+`(904.076, 2.632, -162.254)` at 191 degrees, and
+`(918.000, 279.396, 217.647)` at 327 degrees, respectively. Both
+select mode 5 with auto-seek (`0x015c`) before `giArenaReady`.
+`M08_3_init` uses the leader's height against 130 to choose the
+minimap level, not to prepare a camera shot.
+
+An offline ray replay with the shipped floor and wall triangles
+found support at Y 2.055 and 278.758 under those arrivals. Neither
+arrival is in range of the two camera objects. A straight segment
+to `camera1`, sampled every five units or less, encounters a floor
+discontinuity from roughly 2.054 to 243.684 on the block-2 route and
+from 276.754 to 2.054 on the block-4 route. The sampler stops on a
+height change over 20 units; it is not the native controller and
+does not rule out a route through the level.
+
+The local floor and EVF really do overlap under some points in
+manual-touch range. Vertical rays at XZ `(-611, 383)` and
+`(-612, 325)` hit floor Y 243.684 and the actual `cameraChange1_1`
+triangles at Y 243.784. Their nearest camera centers are `camera1`
+at 22.55 units horizontally and `camera2` at 30.19, with height
+differences of 16.84 and 20.84. Vertical rays at the GOB centers
+themselves instead hit only the lower floor and miss the EVF.
+These are supported candidate interaction points, not accepted
+actor contacts. In both dumps the nearest-object activation branch
+calls the selected object's activation virtual and returns a
+claim (`0x00425408`–`0x00425413`); it does not itself call the
+movement-dependent follow virtual. To prove composition still
+requires the stepped route onto the upper support, the chosen
+leader's probe/height tolerance and prior contact state, the
+fresh action edge with competing claims, and the accepted
+movement and bound seek target on the relevant queue tick.
+No native same-tick entry or follow is inferred from the rays.
+
+The door camera callbacks are a separate replacement path:
+`func7009` and `func7012` clear other scripts, wait 1.5 seconds,
+then prepare and run `viewDoor01` or `viewDoor04` synchronously
+(`0x0072`, `0x00e2`). Each shipped catalog has one matching
+animated target-relative record. Both callbacks later select mode
+5 with auto-seek, enable follow, and seek (`0x0212`, `0x0226`,
+`0x0232`). They do not activate `camera1` or `camera2`; a door
+shot cannot be seeded as the owner of the crossing without the
+preceding callback and wait state.
+
+The door helpers are reached through separate, conditional candle
+wrappers. In block 3, class-5 `ctrlA_1` / `ctrlA_2` call
+`func7007` / `func7008`, which can call `func7009`; `ctrlB_1` /
+`ctrlB_2` call `func7010` / `func7011`, which can call `func7012`.
+Block 4's `ctrlA_1` through `ctrlA_3` use `func7013` through
+`func7015`, also with a path to `func7009`. The wrappers lock
+movement before calling the helper and unlock after it returns.
+Both blocks have local copies of the named two-second shots. Native
+registration (`0x0051b410`) enables a class-5 record but skips movement
+collision registration. Its separate action handler first queries the
+cursor ray and checks NPC and GOB claims. The class-5 cursor branch
+(`0x0042541f`) tests the selected record; the no-class-5-cursor fallback
+(`0x00425590`) requires a fresh action edge and scans enabled class-5
+records in registry order (`0x005215b0`, `0x00424c70`). For each authored
+vertex, the fallback tests strict vertical separation against twice the
+actor field at `+0xdc` and keeps the strictly closest XZ distance below
+twice actor `+0xec`. It stores the chosen record at controller `+0x58`
+and calls its activation virtual with argument zero.
+
+An offline replay in both dumps ran native class-5 enablement and the
+proximity fallback against shipped vertex arrays. At poses supported
+by the shipped floor mesh, it selected `M08/3:ctrlA_1` / `func7007`
+at `(44.609, 2.054, 1009.857)`, `M08/3:ctrlB_2` / `func7011` at
+`(-704.549, 243.684, 623.075)`, and `M08/4:ctrlA_1` / `func7013`
+at `(817.874, 1.654, 565.529)`. Held action, disabled records, 100
+units of vertical displacement, and an eight-unit XZ limit did not
+activate any of those records. The fixture supplies the action edge,
+actor dimensions and pose, and a registry in authored order containing
+the candle volumes; it enters after cursor/NPC/GOB arbitration and
+intercepts the activation virtual. This proves that shipped candle
+geometry admits the native proximity action, not that retail play has
+reached the required candle/item state or executed a wrapper/helper.
+OpenPAL4's passive movement exclusion remains unchanged.
+
+Both retail dumps run `giWait` through a binary64 countdown
+(`0x005dedb0`, poll `0x005dee50`). The poll subtracts the current
+frame delta before testing against zero. The VM dispatcher
+(`0x007dcae0`) polls and removes finished continuations before its
+script pass, and the field dispatcher scans the camera queue
+afterward. Offline execution of the native scheduler and countdown,
+with the VM execution endpoint replaced by a probe, released a
+1.5-second wait on the third 0.5-second update and released an
+overshoot immediately. A wait of 1.50000001 remained blocked
+after an update of 1.5 seconds. OpenPAL4 previously rounded the
+duration to binary32 and tested before subtraction, so these door
+waits held the script for an extra update. It now subtracts in
+binary64 and releases on the expiring update; fast-forward is
+unchanged. The regression exercises exact expiry, overshoot, and
+the binary64-only remainder.
+
+Once queued, the synchronous shot waits for the selected-camera
+queue to report completion; the next script pass touches the door
+and disables its wall. The port follows the same script-before-
+camera-before-GOB order. The trailing syscall `-91` is not a
+no-op in retail: it calls the MainCamera player-yaw correction
+(`0x005d31a0` → `0x00423be0`), also called by mode 5 itself.
+OpenPAL4 models correction during mode selection but leaves `-91`
+unimplemented. A bounded replay ran the real mode-5 preset and first
+correction, follow enablement, explicit seek, then `-91` on the same
+MainCamera core in both dumps, without seeding the post-seek yaw.
+The explicit seek left yaw unchanged when the bound target was
+unchanged. For upright frames, the trailing call either did not
+write yaw (e.g. actor yaw 137 degrees) or made a small numerical
+correction (actor yaw 110 degrees: 109.9986 to 110). A pitched frame
+showed that the second call is not generally idempotent: with actor
+yaw 137 degrees and 60 degrees of local pitch, it changed 122.0665
+to 183.7282 degrees. In these cases the call preserved the anchor,
+pitch, roll, radius and selected wrapper.
+
+The replay supplies MainCamera selection, the mode-5 profile, and
+the leader frame and bound target at a floor-supported candle
+position; it replaces target and renderer publication endpoints, not
+the native yaw or orbit math. The actual frame and target after an
+admitted, completed door shot remain unverified. No runtime change
+to `-91`, camera ownership, or class-5 admission follows from this
+fixture.
+
+#### Q12 pre-shot camera flags
+
+At plot `131001`, `Q12_Q12_init` calls `func2001`. Before any CAM
+prepare, the script locks player movement (`0x0026`), disables
+camera collision (`0x0036`), and disables follow (`0x0046`); the
+first CAM prepare is at `0x0238`. Both retail handlers write state
+without changing the pose: collision writes the flag on both
+registered field camera wrappers, while follow clears the per-player
+flags. OpenPAL4 runs the same ordered calls against its movement lock,
+session collision override and per-player follow mask. No additional
+camera selection is needed for this prefix. The shared collision
+override is not a model of independent per-wrapper state once the
+camera managers diverge; this authored prefix does not demonstrate
+such a divergence.
+
+An independent two-wrapper replay in both dumps established the
+divergence boundary. The Q12 calls disable collision on both
+`MainCamera` and `ScriptCamera` (`0x005d3f20`) and clear the follow
+flags (`0x005d4040`). As a control, selecting `ScriptCamera` by name
+and applying mode 5 through the native preset selector
+(`0x005eab30`) re-enables collision only on `MainCamera` (`manager
++0x34`); it leaves `ScriptCamera` selected with collision disabled
+(`+0x30` selects the wrapper, `+0x38` stores `ScriptCamera`). The
+selected-camera tick then reaches the optimizer for that wrapper
+but skips the probe. Selecting `MainCamera` reaches its enabled
+probe on the next tick. A new collision syscall writes both flags
+again without touching follow. The replay supplies the two wrapper
+instances and name comparator, and stops before world queries.
+This proves independent native state after a controlled divergence,
+not a shipped Q12 switch to `ScriptCamera`; no two-wrapper state
+is added to the port on that evidence.
+
+Tracing the shipped `131001` branch from field entry resolves the
+first-shot case. Arena entry already selects `MainCamera`
+(`0x00518654` → `0x005ea800`) before running the initializer. After
+the lock and the two flag writes, `func2001` enters IMM, sets up
+party positions, headings and visibility, and reveals `MN001`.
+It prepares `Q12/Q12/MC001.cam` at `0x0238` and queues synchronous
+`001` at `0x02a8`, before IMM end (`0x02cc`) and `giArenaReady`
+(`0x02d8`). Prepare and RunSingle both look up the already selected
+wrapper (`0x005e3959` and `0x005e3a44` → `0x005eabe0`); neither
+selects `ScriptCamera`. The direct callers of the name selector
+(`0x005eaa60`) in both retail dumps supply only `MainCamera`,
+`CombatCamera` or `UiCamera`, not `ScriptCamera`. That caller audit
+does not rule out all indirect selection paths, but no such path
+is present in the traced entry and first shot. OpenPAL4 prepares
+and queues that shot on its sole scene camera with the collision
+override and follow both off, matching the reachable MainCamera
+flags. The asset contains 24 named records and all 25 RunSingle
+sites resolve: `001` is an instant target-relative shot, and
+`023` is called again after `024`. This checks asset references and
+task admission, not rendered frames.
+
+The destination provides a separate restoration check. Q12 writes
+plot `131100` and calls `giArenaLoad("", "Q13", "Q13")` at `0x679e`
+without a camera preset reset. `Q13_Q13_init` then calls its own
+`func2001` for `131100`. It again disables collision and follow,
+prepares its local five-record `MC001.cam` at `0x0218`, calls
+`giArenaReady`, and queues that catalog's instant `001` at `0x0294`.
+After the shots, `giCameraSetMode(0, true)` at `0x10be` restores
+MainCamera's preset collision and enables follow, followed by
+`giCameraSeekToPlayer` at `0x10ca`. The native mode setter writes
+the MainCamera core without switching wrappers, so an inactive
+ScriptCamera may still hold the earlier disabled flag. The port
+clears the single override to mode 0's collision-enabled default.
+No authored selection makes the inactive difference observable
+along this handoff.
 
 ### Native animation repeat counts & `giObjectDoAction` / GOB `ACTION` lifecycle
 
@@ -10806,6 +11484,86 @@ task 22: `direct=1`, distance 350, duration 0.4 seconds, and `H_168` with
 count `-1`. The launcher has zero thrust; a launcher overlap is not a
 positive damage fixture. The projectile authors thrust 30, trigger radius
 56 and a type-2 damage effect.
+
+In both retail dumps the native active setter starts the authored
+`ctrlr` auto-touch. In a seeded arena registry at 10 ms per scan the
+launcher siblings are touched in authored order on even scans 2–22
+in M17/1 and 2–18 in M17/3. The native obstacle reader tail at
+`0x005a4c24` samples all 22 and 18 obstacle records respectively, even
+though every authored countdown is fixed-width. The launcher intervals
+remain their authored values and the projectile intervals remain zero;
+the first controller pass adds no CRT draws. This replay supplies the
+decoded obstacle fields and clock inputs, and does not carry the
+countdowns into live warning roots or projectile release.
+
+A separate two-object replay carries `cookie01_1`'s loader-sampled
+interval through native warning and release, feeding in the `H_167`
+task clock and `H_168` tail from their native manager fixtures. With
+100 ms scans, M17/1 starts the first warning on scan 31, releases on
+51, retires the Strip tail on 63, and starts the second warning on 82.
+M17/3 does so on scans 26, 46, 58, and 72. At release, native code
+re-samples the authored interval (3.0 or 2.5 seconds) on the same scan
+that it starts the projectile. Both dumps agree; the interval is not
+restarted when the detached trail expires. The first projectile's
+contact reduces the controlled leader from 100 to 94 HP. Bridging a
+second warning clock into the same launcher and projectile objects
+releases them again on scans 102 and 92, with the second detached tails
+retiring on scans 114 and 104. Adding the native player status clock
+(`0x004263e0`, called at `0x00424423` after the GOB pass) expires the
+first status on scan 61 or 56, respectively. On the first moved frame
+of the second release, the same positioned leader takes a fresh hit
+(94 to 88 HP) on scan 103 or 93. No periodic tick lands at the
+duration boundary: the native status scan clears the slot first.
+
+A separate full sibling registry replays the authored controller and
+all launcher/projectile pairs at 100 ms through two releases and Strip
+retirements per pair in both dumps. The latest second tails retire on
+scans 137 in M17/1 and 104 in M17/3. Each warning uses the 20-pass
+live interval measured from the stock `H_167` native task replay. `H_168` drain polls
+execute for each release. A second registry run publishes a controlled
+moving leader pose against the selected `cookie01_2` projectile after
+each release and ticks native status at the arena's post-GOB actor phase,
+before the EFT phase. Every sibling retains its two warning, release and
+tail-retirement scans. Both dumps record 100 → 94 → 88 HP, with hits on
+52/103 and status expiry on 61/112 in M17/1, and hits on 47/93 and expiry
+on 56/102 in M17/3. The second release is probed from its own published
+projectile pose, not the first release's coordinates. The leader poses are
+fixture inputs, not a replay of field locomotion; only the selected
+projectile has its damage parameters populated. Both variants still use
+fixture frame/resource adapters and separately driven warning and Strip
+lifetimes, not a single retail EFT manager.
+
+A joined variant replaces those per-root clocks with one original EFT
+manager. The native registrars and named loader construct the shipped
+`H_167` (one Strip slot, four tasks) and `H_168` (two Strip slots, six
+tasks), then the GOB pass binds and polls the manager's actual handles.
+The native manager expires warnings, detaches and retires trails, and
+returns released roots to its cache. Each named file is opened and
+parsed once per block and dump. All 11 M17/1 pairs and all nine M17/3
+pairs retain the same warning, release and tail-retirement scans,
+including the selected projectile's two hits and the leader's status
+expiry. The GOB and EFT replays communicate across fixture address
+spaces; file backend, texture and frame inputs are still adapted.
+
+Retargeting the contact fixture to later siblings, without changing
+the registry or manager, exercises `cookie11_2` in M17/1 and `cookie09_2`
+in M17/3. In both dumps those pairs warn on scans 26/72 and publish
+their trail starts on 46/92; second tails retire on 107 and 103,
+respectively. The selected M17/1 projectile hits on 47/93 and expires
+status on 56/102. The selected M17/3 projectile hits on 46/93 and
+expires status on 55/102, so the first hit can already occur on the
+trail-start scan under these inputs. Both cases take HP from 100 to
+94 to 88 with no shift in any sibling's schedule. Leader poses and
+damage enablement remain controlled, not an authored walk.
+
+The stock-asset port replay injects the same controller touches and
+leader positions. It matches both warning/trail starts and detached
+trail retirement for every pair, and the two selected projectiles'
+hit, HP and status-expiry scans. The initial port comparison lost five
+HP per hit instead of six: `0x00426576`–`0x00426592` uses the retail
+24-bit x87 mode for the two multiplications before truncation. The
+controller's compound-target admission gate is unchanged by this
+comparison.
 
 The decoded `M17.csb` sends `M17_1_init` to `func2001` at progress
 `131300`. That branch references `MC001` and track `001` at offsets
@@ -15943,10 +16701,165 @@ create/stop or GOB transform write in this interval. That does not
 keep inherited roots, weather, actor effects, or the pending frame
 write list constant across those updates.
 
+The shipped night block's `npcInfo.npc` has 30 initially visible
+placements and two initially hidden ones. The hidden `MN001` and
+`MN002` use models `261` and `262`, both with default action `C01`.
+`func2005` shows them at `0x024e` and `0x02b4`, before their scripted
+position changes. `MO001` and `MO002` are authored active, and the same
+function explicitly shows them at `0x08ea` and `0x0950`. For each of the
+four names, the corresponding post-`005` call is the next visibility
+command in this function and supplies zero instead of one. This
+establishes the authored visibility sequence, not whether native
+asset loading, sector insertion, or callback registration succeeded.
+
+A separate fixture starts the four Clumps outside the world and
+runs the NPC and GOB visibility wrappers with the authored show and
+hide arguments. The native add path (`0x006608e0` → `0x006b53d0`)
+installs world membership for all four Clumps and every atomic.
+The later hides clear that membership and unlink every supplied tie:
+72 for `261`, five for `262`, one for `OJ25`, and four for `OJ26`
+in both dumps. The counts come from the shipped model files, but the
+fixture gives each atomic one synthetic sector tie and substitutes
+animation, resource, and Show-time material registration leaves.
+It does not establish the ties those models hold at the `005` wait.
+
+Using the shipped BSP (226 splits, 227 leaves), a second control
+supplies the four models' atomic spheres at their authored starting
+transforms and invokes native atomic sync (`0x006b4c30`) after Show.
+Both dumps attach 145, 14, five, and 17 ties for `261`, `262`, `OJ25`,
+and `OJ26`, spanning three, three, five, and five leaves respectively.
+Each atomic's leaf set agrees with a separate sphere traversal. The
+same native hides remove all 181 ties from both the atomics and the
+sectors. This control supplies cached transformed spheres and calls
+sync directly: it does not replay the ordered frame update or the
+positions and animations at the end of `005`.
+
+The NPC position changes are **walk requests**, not teleports. The
+last explicit requests for `MN001` (`0x115a`) and `MN002` (`0x1262`)
+both call `giNpcWalkTo` with destination
+`(251.268296, 274.594788, -1344.202148)` and sync zero. Each request is
+followed by other script work rather than a movement waiter. Both
+retail dumps register the walk callback at `0x005e1a70`; it reads the
+actor's current position and resolves the destination against the arena
+before requesting a route via the actor's `+0x564` controller. Neither
+the initial placement nor the requested destination can stand in for
+the actual pre-hide transform without replaying that route and its
+update window. The two GOBs do not get a corresponding walk request.
+The walk callback resolves arena `+0x194` through `0x00603f60`; the
+cold builder at `0x0051bc40` enumerates a RenderWare world and builds
+the route structure at that slot. The separate `pathway.pwy` loader
+builds a named pathway list; finding that file alone does not supply
+the walk callback's navigation world.
+
+The movement adapter loads `Q09Y_floor.dff` into `+0x34`
+(`0x00518cc7` → `0x005fe360`), and the arena passes this Clump to
+the cold builder. Both dumps enumerate the stock floor atomic with
+`0x006b6020`/`0x0051bce0`, admit all 2,936 triangles, and run native
+connectivity setup (`0x00603240`). Resolving the two initial walk
+destinations and the common final destination through `0x00603f60`
+produces Y values `275.844086`, `274.403717`, and `275.142792`,
+respectively, without changing their X or Z. The control supplies
+already-transformed floor vertices and substitutes allocation, but
+retains native triangle insertion, connectivity and goal projection.
+OpenPAL4 currently advances script NPCs toward the raw 3D operand and
+snaps to it (`npc_to` and `tick_moving_entities`); for the common
+destination its target Y is `274.594788`, about `0.548` below native.
+This identifies a route/grounding difference, not the NPCs' exact
+pose on the `005` hide frame.
+
+With the same floor mesh, native actor route method `0x00603cf0`
+accepts all four authored requests in both dumps. From the authored
+spawn poses, the first two routes contain five and seven points
+(including endpoints); the route from each first destination to the
+common destination contains nine points. Both initial routes pass
+through `(37.048, 267.612, -1396.639)` before turning toward their
+individual goals. For the second pair the control seeds the completed
+first goals as origins, not measured script-time transforms.
+`giNpcWalkTo` sets the route controller speed to 45; OpenPAL4's
+script walk tween uses 75 and no intermediate waypoints. Projecting
+only the final height would leave these two discrepancies intact.
+
+With optional actor callbacks unset, stepping `0x006039f0` at 60 Hz
+and speed 45 reaches all four goals in both dumps. Each route first
+changes position on tick 2; the initial pair completes on ticks
+193/200, and the final control pair on ticks 419/400. Installing the
+actor's BSP shortcut check (`0x00443b50`) does not change any of these
+four paths or times: on tick 2 the selected route-node indices are
+already 4/6/8/8 (zero-based, each the last listed point). In both dumps
+all 1,204 enabled shortcut checks stop at `0x00603dc7` because the next
+node is the end sentinel, before any BSP query. Separate direct calls
+to the native shortcut check accept a clear segment and reject a stock
+BSP crossing with the collision triangles supplied by an adapter. The
+two initial `giNpcEndMove` waiters (`0x005e11f0`) release on the ticks
+their route controllers become inactive.
+
+An additional two-dump replay enters the base actor update (`0x00442180`)
+with the same four routes. It intercepts the virtual facing and position
+setters but executes the native route and publication decisions. Each
+route first publishes the controller's XYZ on tick 2. The destination
+is submitted to the position setter on ticks 192/199 and 418/399,
+one tick before the corresponding controller becomes inactive. The
+completion tick does not publish position again. The replay still
+substitutes animation and RenderWare setter work and does not interleave
+the `func2005` waits, so these are actor update ticks, not hide-frame
+timestamps.
+
+The adventure update's third argument is not the movie-playing flag.
+The normal window dispatcher (`0x00409190`) passes zero to the render
+callback. The auxiliary path (`0x005fb3c0`) temporarily swaps raster
+attachments and passes a non-null camera pointer. The render callback
+forwards this value through adventure update (`0x0058e0d0`) to arena
+update (`0x005198f0`), where nonzero skips the GOB/NPC/EFT block.
+Both dumps execute this distinction for callbacks `0x0053d6f0`,
+`0x005c7150`, and `0x005c7350`, with the movie decoder present or
+absent. At the normal window update the NPC phase is available even
+while the decoder is live; do not model movie playback as freezing
+the NPC manager.
+
+The movie operand at `0x1c50` names `9K.bik`. Its shipped `videob.cpk`
+header reports 1,549 frames at 30 fps (about 51.63 seconds). At the
+60 Hz replay cadence, the explicit waits alone provide nominally
+462 ticks after the first final walk and 342 after the second, before
+counting movie time, dialog, or camera waits. The final-route controls
+need 419 and 400 updates, respectively. If both actors keep receiving
+updates, normal uninterrupted movie playback leaves ample time for
+both to settle before the hides; this does not establish the
+immediate-cancel case or prove that the actors' enabled flags stay set
+through the full retail script.
+
+The post-wait party pose arguments in `func2005` are:
+
+| Slot | X | Y | Z | Yaw (degrees) |
+|---|---:|---:|---:|---:|
+| 0 | 1617.436 | 527.375 | -1218.063 | 354 |
+| 1 | 1588.776 | 527.374 | -1179.885 | 349 |
+| 2 | 1632.999 | 525.374 | -1172.884 | 345 |
+| 3 | 1668.714 | 527.375 | -1159.302 | 323 |
+
+These are the script operands, not sampled render transforms. Slot 2's
+`C10` clip is shipped as `PALActor/106/C10.anm` and contains 6,583 keys
+over about 1.833 seconds. The animation time and resulting atomic
+bounds at the draw have not yet been measured.
+
 The draw observing EOF still runs the normal arena draw before polling
 the movie. The first draw after movie cleanup is not sufficient to
 identify the first `MC001/001` draw: the intermediate synchronized
 `005` and the subsequent visibility/pose changes must run in between.
+Both retail dumps now replay the `005` waiter and the synchronous
+`001` launch in one camera manager. After `005` releases, the first
+update of `001` applies its authored target before the first field
+and EFT draw calls. Both use the same camera as before the handoff,
+and the new waiter is still pending during that draw. The MainCamera
+fixture retains near/far `5` / `11278.1767578125` at both 60 Hz and
+250 ms; a separately selected ScriptCamera retains `5` / `45000`.
+The fixture explicitly launches `001` at the waiter release and
+uses the native arena update with the normal zero third argument.
+It reaches the NPC-manager call with the decoder live, after cleanup,
+and with the updated `005`/`001` camera target already published.
+It intercepts the actual manager work and draw submission; it does
+not execute the intervening visibility changes or establish the queue
+contents.
+
 To recover the exact queue, the offline runner still needs the live
 world at `arena+0x10` (`0x00660aec`) with dynamic atomic ties after
 those updates, the ordered pending frame roots at the world traversal
@@ -15955,6 +16868,517 @@ from `0x0062f4c0` on that same frame. The old 60-placement fixture
 reconstructs only one EFT family with controlled insertion and dirty
 order; appending the other authored placements would not establish
 native registration, per-actor/effect lifetime, or tie order.
+
+**Q09Y first-draw boundary: visibility versus script time.**
+The two NPCs do not become drawable *on* `001`. Their first authored
+eligibility is the earlier Show at `func2005` `0x024e` for `MN001` and
+`0x02b4` for `MN002`. A two-dump replay of the Show/Hide wrappers
+with the stock models now also runs the real actor enable setter
+(`0x00442130`) and enters base actor update (`0x00442180`) on each
+side. Both NPCs skip that update initially, reach the first animation
+update call immediately after Show, and take the disabled early return
+after their post-`005` hides. The fixture stops the enabled control
+at animation entry. This proves update eligibility, not sampled
+animation bounds or the first submitted atomic. The stock BSP ties in
+this control still use placement spheres; the Hide clears them and
+unregisters deferred submission. At the `001` boundary neither hidden
+NPC, nor either hidden `MO` model, can submit its removed Clump simply
+because the new camera sees its former sector. This does not exclude
+separately owned or already detached effect draws.
+
+The port's script hide sets both entity visibility and enabled state
+and stops the actor's bottom effect and detaches script hand effects.
+The hidden root is excluded from `CoreScene::visible_entities` before
+Vulkan visibility or material submission. It is not equivalent to
+dropping every effect in the scene. The native NPC removals also reach
+the hand cleanup path, which smooth-stops live handles rather than
+proving their tails have already expired. The `H_008` and `H_069`
+GOB-bound roots are separate from these NPC removals; their first
+Show fixtures do not give their inherited class lists or queue state.
+
+The authored suffix cannot be replaced with a single waiter-release
+callback for frame accounting. The shipped `Q09` bytecode puts
+`Suspend` at `0x1e34` between the two NPC hides, and includes further
+`CallSys`/`Suspend` instructions between the last hide, `C10` and
+`001`. In the port's normal non-immediate VM, both kinds of instruction
+end the execution slice, and a busy field script gets one selected
+slice per advancing director tick. With no added waits, the bytecode
+therefore gives minimum separations of three selected ticks between
+the two Shows, three between the two NPC hides, 53 from the second
+NPC hide to the `001` launch call, and six from `C10` to that launch.
+These are port VM lower bounds, not native frame counts or measured
+animation times. The source does not establish that retail treats
+these bytecode boundaries the same way.
+
+The next offline prerequisite is to run the retail VM scheduler on
+the authored visibility and post-`005` suffix, logging command
+dispatch beside normal arena update and draw boundaries in each
+dump. At the first draw after each Show and the first draw after the
+`001` pose publication, capture the real camera frustum/visited
+leaves, ordered dirty-root sync, animated atomic bounds and
+material callbacks, and the inherited EFT manager's active/detached
+entries. That would distinguish actual first submission from mere
+enablement and permit the corresponding port ticks to be compared.
+The exact first drawable frames and live `001` effect order remain
+unverified; no runtime parity change was made.
+
+The bounded post-movie replay now executes the authored `func2005`
+suffix from `Suspend` at `0x1d62` in both retail dumps. The scheduler
+(`0x7dcae0`) calls the concrete normal-mode Execute virtual
+(`0x7eb920`); the synthetic context therefore yields on the native
+`CallSys` and `Suspend` paths. The two dumps agree at 60 Hz:
+
+| Fixture tick | Event before arena update and draw |
+|---:|---|
+| 3 | Authored `005` call starts the instant shot and installs its waiter. |
+| 4–5 | Native camera waiter polls; the script PC stays at `0x1dba`. |
+| 6 | The waiter completes and the scheduler resumes the same tick, through the next `Suspend`. |
+| 8, 11 | `MN001` and `MN002` hide calls, respectively. |
+| 14, 17 | `MO001` and `MO002` hide calls, respectively. |
+| 31–53 | Party placement, facing and visibility calls interleave with `Suspend`. |
+| 58, 61 | Slot 2's asynchronous `C10` call, then `MC001` preparation. |
+| 64 | The authored synchronized `001` call publishes its pose before the arena draw hooks; its waiter is still pending. |
+
+This is one emulated world across the replay. The camera wrappers
+consume the authored calls in their own ticks, and the real waiter
+virtual runs from a seeded scheduler vector. Each tick reaches the
+normal GOB, NPC and EFT update entries and the field/EFT draw entries.
+The fixture adapts VM strings and system-function dispatch, records
+visibility/party commands instead of dispatching those world
+callbacks, and stubs the world-manager and renderer endpoints. The
+`001` draw-hook sample uses MainCamera near/far `5/11278.1767578125`.
+It is a pose and phase observation, not an atomic submission.
+
+The port's normal VM replay reads the same CSB and compares every PC
+boundary on the same recorded `005` waiter schedule, with world calls
+adapted. It is not a test of the port camera's waiter against a live
+scene. Neither replay starts early enough to observe the two original
+Show draws. To resolve actual first submissions, the missing input is
+the world at arena `+0x10` with the selected frustum and visited BSP
+leaves, ordered dirty-root synchronization, and animated atomic bounds
+and material callbacks on those Show ticks. The `001` effect order
+also needs the inherited active/detached EFT lists and their clocks.
+The visibility and effect gates remain unchanged.
+
+A separate replay starts **before** the authored NPC Show calls, at
+`func2005` `0x0202`. At 60 Hz both dumps reach `MN001`'s Show on
+fixture tick 2 and `MN002`'s on tick 5. The native Show wrapper enables
+each actor and registers its Clump with the world. It also runs the
+real deferred-registration function (`0x0065ecf0`), with each atomic's
+original DFF geometry and material data. Neither model authors prelight
+alpha, and every material color has alpha 255. Both use DXT5: the
+retail format branch sets the alpha-capable raster format, and the
+native scan (`0x0065f250`) reads the authored pixels through a supplied
+raster readback. The two `261` textures contain non-opaque pixels,
+while both `262` textures are fully opaque. As a result:
+
+| NPC / model | Retail atomic callbacks after Show | OpenPAL4 material buckets |
+|---|---|---|
+| `MN001` / `261` | 72 deferred to the actor queue at arena `+0x12c` | 73 `AlphaTest` material groups: one atomic has two groups |
+| `MN002` / `262` | Five original callbacks, no deferred entries | Five `Opaque` material groups |
+
+This identifies where to trace the first draws, not which blend or
+depth state they use. The retail queue drains to the saved render
+callback; registration does not by itself prove a blend-mode
+difference. In the port's headless actor control, the renderer's input
+list contains none of those groups while their owner is hidden, then
+contains all of them on the corresponding Show tick, before culling.
+
+The Show registration fixture reached `0x006668d0` but returned early
+because it did not initialize actor `+0x24`. An isolated follow-up with
+the native NPC constructor and shipped DFF, TAB and ANM files corrects
+the interpretation of that guard: model loading (`0x00664f70`) sets
+`+0x24` to the integer `1`. The controller at `+0x94` is for optional
+model-stem `.uva` animation; `+0x98` remains null for both models.
+Neither field holds skeletal `C01`. The NPC factory's action slot
+(`0x00443800` on the controller at actor `+0x170`) selects the authored
+default before Show. The Show-time actor virtual at `+0x48`
+(`0x00443200`) is the separate bottom-hook EFT path.
+
+At the authored placements, the replay enabled each actor and ran
+the two animation calls in `0x00442180` order, with a 1/60-second
+delta. In both retail dumps `0x006668d0` enters the `.uva` controller
+and leaves the skeletal pose untouched. The immediately following
+`0x00668280` advances the bound `C01` interpolator from zero to one
+tick and applies it to 72 hierarchy matrices for `261` and 64 for
+`262`. Yet none of the 72 and five atomic frame world matrices,
+respectively, changes, and the world-space atomic spheres from
+`0x006b5a80` are identical before and after the tick, even when
+explicitly invalidated and recomputed. These first-Show culling inputs
+are native atomic bounds, not envelopes of the deformed skin.
+
+The follow-up supplies real spheres for the first-Show placement
+control, not a reconstruction of shot `001`. Carrying them forward
+requires the intervening actor/root updates, the selected camera's
+actual visited leaf order, and the inherited active/detached EFT state.
+Neither fixture establishes first material submission.
+
+A separate shot-`001` draw-set control uses the recorded tick-64
+target and clips, not another VM suffix replay. It loads the shipped
+Q09Y BSP through `0x006b7b50` and publishes the authored instant
+camera to a real RenderWare frame through `0x005e93b0`. With the
+1024×768 non-widescreen window `(0.5, 0.375)` and MainCamera clips
+`5/11278.1767578125`, both dumps generate identical frustum planes
+at eye `(2036.93579, 698.88281, -1311.95801)`. Native camera begin
+(`0x006b4880` → `0x006910e0` → `0x006aa000`) drains frame writes and
+fills the sector array (`0x006b48d0`). The world visitor
+(`0x006b3f50`) consumes all **162 of 227 leaves** in the same order
+in both dumps, from zero-based stream leaf 105 through leaf 214.
+
+An attached control at the verified Show transforms reproduces the
+native spheres and 145/14 sector ties. All 72/5 atomics are visited
+as candidates, but each fails the shot frustum's atomic sphere test.
+This is not a measurement of their later walk poses. Applying the
+recorded hides' world removal (`0x00660930`) instead clears all ties
+and ownership. Deliberately dirtying both detached roots makes all 77
+atomic sync callbacks run at camera begin without restoring a tie.
+Leaf order is unchanged, with zero NPC candidates and zero NPC draw
+callbacks: absence after Hide does not depend on either pre-hide pose.
+
+The control adapts device/terrain submission and stops before actual
+material callbacks. It does not populate live deferred queues. For
+other owners the remaining boundary is the accumulated field queues
+(`0x00519d60` → `0x0065f3c0`) and the inherited active/detached EFT
+class lists and clocks (`0x00522890` → `0x0062f4c0`), through each
+saved callback to its loaded material pipeline. The fixture establishes
+no queue contents or GPU submission for those owners.
+
+**Conditional effect submission at the shot camera.** A follow-up used
+the same saved tick-64 camera and streamed BSP, but no NPC Clumps. It
+started the authored looping, distance-clipped `effect092` (`H_008`)
+through `0x0059bc00` with its authored GOB transform. One native
+1/60-second update through `0x005228a0` ran the stock Show tasks.
+Both retail dumps produced the following results without seeded queue
+rows or a change to the distance clip:
+
+- The world visit reached all 16 `mx` Clump atomics. Their installed
+  callback was the distance wrapper `0x0063c1e0`, not the deferred
+  callback itself. All 16 passed its squared 3D distance limit
+  (`1440000`, with measured values about `248418`–`251394`) and it
+  forwarded to `0x0065ed50`. The independently computed queue keys
+  ranged from `246823.21875` to `251707.3125`.
+- `0x00519d60` drained the three arena queues (`+0x10c`, `+0x12c`,
+  `+0x11c`) in order, all empty in this single-owner fixture.
+  `0x00522890` then reached the EFT class stages and drained the 16
+  rows at `0x00631a67` from **runtime** `+0x34`. All 16 reached the
+  real saved `0x006b5910` callback at `0x0065f4cd`, in the same
+  descending-key order in both dumps. Each entered the loaded
+  pipeline at `0x0069ca20`, dispatched node `0x006c1af0` at
+  `0x0069ca76`, and reached the index-buffer request at
+  `0x00698cec`. Four separate procedural pipeline calls also
+  reached that node; they were not rows in the atomic drain.
+- Native stop moved the root to the detached list. Its countdown
+  changed from `0.80000001` to `0.78333336` after one update, and
+  the replay produced the same 16 queue rows and saved calls and
+  four procedural pipeline calls. After native retirement there
+  were no effect enqueue, saved callback, or pipeline entries.
+
+The headless device adapter declines buffer allocation; these are
+callback and pipeline-entry observations, not GPU draws or final
+material blend/depth evidence. In particular, the fixture's active,
+detached and retired states are controlled alternatives, not the
+inherited state of the original cutscene. Establishing that state
+requires carrying the Q09Y arena's GOB starts/stops and accepted
+EFT updates from `giArenaLoad` through the pre-movie `func2005` path
+and EOF into the already verified suffix. The saved suffix row has no
+root list, detached countdowns, class/child task clocks, or pending
+world-frame ties; nor does it contain the other field contributors'
+queue rows. An authored initial-active flag is not a substitute for
+those inputs. The result establishes a native effect submission
+path independent of the hidden NPCs, not that any particular effect
+used it at the original tick.
+
+The shipped `func2005` bytecode narrows the pre-shot reconstruction.
+Its six direct `giSetObjectVisible` calls through `001` are
+`sound004=false` at `0x0316`, `MO001=true` and `MO002=true` at
+`0x08ea/0x0950`, `sound004=true` at `0x1d4c`, then `MO001=false` and
+`MO002=false` at `0x1ee2/0x1f44`. The GOB records identify these as
+a sound and two regular object models, not the `effect092` EFFECT8
+placement. No direct effect, GOM-touch, or weather syscall appears
+in that bytecode range. This excludes a direct story toggle of
+`effect092`; it does not exclude arena activity, animation cues, or
+other effects changing the runtime lists. Between `giArenaReady`
+and `giPlayMovie("9K.bik")`, the bytecode includes seven explicit
+`giWait` arguments (1.5, 0.5, 2, about 0.7, 0.5, 0.5, 2 seconds)
+as well as dialog, animation and camera calls. The arguments alone
+are not the number of admitted EFT ticks: waiter releases, frame
+deltas and the selected aux-camera gate determine that history.
+
+The offline native initialization starts the scene-owned EFT runtime
+before loading Q09Y `GameObjs.gob`, matching the arena's EFT reset
+(`0x00518d60`) before GOB replacement (`0x00518f90`). With the stock
+world, the native eleven-type factory registry and a file-backed stream,
+`0x005a68f0` deserializes 85 GOBs in identical order in both dumps.
+The loader's virtual activation call receives 1 for 75 EFFECT8 and
+eight SOUND records and 0 for the two model records `MO001` and
+`MO002`. These are call arguments, not a reinterpretation of the raw
+asset activity properties. The file adapter supplies stock DFF members
+from `palobject.cpk`; the audio adapter has no live voices.
+
+The EFFECT8 activations create 75 active roots in the same order as
+their placements, with keys `0..74`: 70 have the looping count
+`0xffffffff` and five have count one. `effect001`, `effect092`,
+`effect095`, and `effect098` are keys 0, 70, 71, and 74 respectively.
+The arena's GOB registration pass (`0x005a63a0` with `0x0051b530`)
+visits all 85 records in deserialize order, without adding roots or
+detached tails. This fixture stops short of the separate actor
+registration passes and does not establish which roots survive the
+story or reach shot `001`.
+
+A bounded update control from that loaded state passed a `1/60`-second
+frame directly to the arena update (`0x005198f0`). A nonzero auxiliary
+argument skipped both GOB dispatch and EFT polling. With zero, the GOB
+pass dispatched 83 objects in order (75 EFFECT8, then eight SOUND;
+neither model was active). The EFT wrapper then polled all 75 roots in
+key order, polled detached roots, and ran its four class-object update
+passes. Both dumps reported 1,035 task visits with identical post-visit
+clocks: all had elapsed and waiting clocks of `1/60`, with 735 in phase 3
+and 300 in phase 2. All 75 roots remained active and the detached list
+stayed empty. The control bypasses the outer ready check and unrelated
+arena services, including the actor updates between the GOB and EFT
+passes. SOUND used the saved shot target as a fixture input and an
+unavailable playback backend. This is not the first authored story
+frame, and the task visits are update records, not draw queue rows.
+
+Running that same primary-update control for 64 consecutive frames
+preserved all 75 active keys and repeat counts, with no detached roots,
+in both dumps. Membership alone hides a timing difference: phase 4
+first appeared in the task visit log on frame 2. At frame 64 the
+1,035 visits comprised 735 phase 3, 150 phase 4, and 150 phase 2.
+For example, the four visits owned by `effect092` were still phase 3;
+their elapsed, waiting, and running clocks had advanced from
+`(0x3c888889, 0x3c888889, 0)` to
+`(0x3f888886, 0x3c888889, 0x3f866664)` (raw `f32` bits), respectively.
+Thus stable root keys are not evidence of stable child state. The
+control's frame 64 is counted from GOB registration, not from movie EOF.
+
+The script interval from `giArenaReady` through `giPlayMovie` contains
+13 `giTalk` calls, two `giNpcEndMove` calls, four `giPlayerEndAction`
+calls and five `giCameraRunSingle` calls, in addition to the seven
+`giWait` arguments above. The dialog advance schedule is not in the
+assets, and animation, movement and camera releases must be observed
+on the same updates as the effects. The fixed cadence control does not
+give the admitted frame count for that interval.
+
+The loaded GOB/EFT state also runs under the real adventure-frame ready
+test (`0x0058e128`). In both dumps an unready primary frame made no GOB
+or EFT visit. On the next primary frame the native VM executed the
+authored `giArenaReady` call at `func2005` bytecode offset `0x042c`.
+The syscall adapter ran only the retail publication tail
+(`0x005d29d5..0x005d29ef`), which sets `arena+0xc4=1` and clears
+`arena+0x1bc`. The VM saved `0x0434`, and the same outer frame admitted
+all 83 GOB dispatches and 75 EFT root polls. A following ready auxiliary
+frame admitted neither pass. This isolates publication order; the
+earlier ready services, selected-camera scheduling and actor updates
+are still outside this adapter.
+
+The NPC side has a separate load boundary. Arena load invokes the NPC
+loader at `0x00518f71`, before GOB loading, then visits the NPC registry
+through `0x0043c110` with callback `0x0051b6a0` before the GOB registration
+pass. With a freshly constructed native NPC manager, the underlying
+file loader (`0x00523ab0`) read the shipped `npcInfo.npc` in both dumps.
+It parsed and inserted all 32 records into the source roster; their
+names, models and default-visibility values matched the asset decoder
+in file order. Thirty are authored visible; `MN001` (261) and `MN002`
+(262) are authored hidden. The live actor tree remained empty at this
+boundary. The next native stage visits the source roster at
+`0x00523a40` with the actor construction callback `0x0043be20`.
+
+Running that visit in both dumps created 32 entries in the native live
+actor tree. Every callback returned an actor with a loaded clump and
+model-ready value 1. Its update predicate (`actor+0x1f0`) was 1 for the
+30 visible actors and 0 for `MN001` and `MN002`. This is actor factory
+state, distinct from arena registration or camera visibility. In the
+saved images the arena's NPC registration wrapper calls `0x00671fc5`,
+whose branch target `0x00a30df0` is outside both mapped images.
+
+The mixed registration control therefore enumerates the real native NPC
+tree in comparator order and invokes the retail callback `0x0051b6a0`
+for each entry. All 32 callbacks completed in the same order in both
+dumps before the GOB registration visit. Neither registration pass
+changed the 75 active EFT roots or produced a detached tail. The
+adapter replaces only the NPC iterator at this boundary, not the
+per-actor callback.
+
+The first mixed update needs two more native setup steps. The arena
+loads stock `pathway.pwy` at `0x0051900f`. The NPC loader also calls
+`0x0065d720` on `manager+0x38` before traversing the source roster.
+That call populates `manager+0x58` with the shared strategy factory
+(vtable `0x0084c6ac`). Omitting it left the factory argument null at
+`0x0042c37a` even with a valid pathway. Running the omitted setup,
+not bypassing behavior initialization, lets NPC `4104` take the native
+factory call during the first mixed update.
+
+The same ready-publishing primary frame now dispatches 83 GOBs, then
+30 NPCs in comparator order (neither hidden NPC), then enters EFT in
+both dumps. The NPC pass contributes eight visits at the shared task
+hook `0x005ec15b`, including one phase-3 visit for `4104`; these are
+not additional EFT task visits. The original 1,035 EFT visit rows
+match the GOB-only control. Over 64 primary frames at `1/60` second,
+both dumps give identical mixed traces; all EFT events and task
+clocks still match the 64-frame GOB-only control, with 75 active
+roots and no detached tails on every frame. A following ready
+auxiliary frame does not dispatch GOBs, NPCs or EFT. This control
+holds the script at the ready boundary, adapts the selected camera,
+audio backend and other field services, and does not establish any
+pre-movie waiter schedule or draw result.
+
+The movement prerequisite can also run without the earlier synthetic
+geometry records. Both dumps open the shipped `Q09Y_floor.dff` through
+the native Clump loader (`0x006612b0`) with its model cache. Passing
+that Clump to the arena cold builder (`0x0051bc40`) builds the
+navigation structure at `arena+0x194` with 2,936 polygons. This is
+the navigation structure consumed by the walk callbacks, not the
+named pathways used by the NPC behavior factory.
+
+The mixed registry also runs the authored pre-ready prefix from
+`func2005` `0x0202` under the native outer update. Both dumps enable
+`MN001` on fixture tick 2 and `MN002` on tick 5, then resolve
+`sound004` in the actual GOB tree and invoke its activation slot with
+zero on tick 8. The arena remains unready and admits no GOB, NPC, or
+EFT update dispatches across those eight ticks. All 75 roots remain
+active without detached tails. The replay stops at saved PC `0x031e`.
+
+Extending that same mixed replay at 60 Hz runs native `giIMMEnd` on
+tick 10, parses stock `MC002.cam` on tick 13, and starts `003` through
+the native camera task and synchronous waiter on tick 16. In both
+dumps the VM holds saved PC `0x03f8` through tick 18 and resumes on
+tick 19. The authored two-second camera header is not the observed
+waiter duration. `giFlashInBlack(2.0, false)` registers a waiter on
+tick 20 but does not stop script progression: the VM reaches
+`giArenaReady` on tick 22 while the fade waiter is still registered.
+The native ready-store tail admits the first primary update in that
+same tick, in GOB, NPC, EFT order. It dispatches 82 GOBs and 32 NPCs,
+polls 75 effect roots, and leaves all roots active with no detached
+tails at saved PC `0x0434`. The replay still uses a fixture initial
+camera and audio/raster adapters, and enters the ready callback at
+its publication tail; it measures neither the initial camera pose
+nor any draw submissions.
+
+With the stock floor navigation constructed before actor registration,
+the same mixed replay submits the two authored, nonblocking
+`giNpcWalkTo` calls on ticks 25 (`MN001`) and 28 (`MN002`). Both
+dumps publish their final XZ on ticks 216 and 226 respectively, with
+the grounded Y one float ULP below the first authored goal and one ULP
+above the second. `giNpcEndMove` enters on ticks 31 and 224 and the
+VM resumes on ticks 218 and 228, respectively. `MN001`'s synchronous
+direction change between those waiters enters on tick 220 and releases
+on tick 222. Thus the waiter release does not coincide with the first
+frame showing final position. The dumps agree on the per-tick actor
+positions and ordered update traces across all 207 primary updates
+from ready through saved PC `0x0656`; all 75 effect roots remain active
+and no tail is detached. This does not yet include the later actions,
+dialog advances, movie, or first-shot draw.
+
+A further continuation holds the first dialog open for exactly three
+fixture ticks at the presentation boundary. Native code starts
+`MN001`'s `C07` on tick 236, registers the dialog waiter on 239, and
+resumes through the native poll on 242. The script unholds the action
+on 244; its separate `giNpcEndAction` waiter enters on 247 and resumes
+on 417 rather than following dialog completion immediately. The
+authored visibility calls for `MO001` and `MO002` reach their native
+handler on ticks 419 and 422. Asynchronous `MC002/004` launches on
+tick 425 at saved PC `0x09ba`. The dumps agree on all 404 primary
+updates in this control; 75 roots are still active and no tail is
+detached. Those tick numbers are for the fixture's dismissal input,
+not observed human play or a draw result.
+
+The later player-action waiters need the party registry as well as
+the NPC registry. As a separate control, both dumps construct the
+four stock default player clumps (`101`, `103`, `106`, `105`) with
+native skeletal hierarchies. This does not establish the story's
+inherited party state. The original mixed control starts at
+`0x0202`, after the authored party prelude.
+
+Starting the composed first-dump replay at `0x0022` instead runs
+`giPlayerLock` on tick 2 and `giIMMBegin` on tick 4. The next update
+runs the camera flags, leader hide, all four position and angle
+calls, and enters the first party Show at `0x01a2` without stopping
+at the intervening `Suspend` instructions. In a separate lock
+control, both dumps publish input mode 0 from mode 1 with the native
+lock code and the scene UI presentation adapted.
+
+Player Show is not just the later on-screen party draw. Its native
+registration path `0x0051c0a0` enters `0x00665750`, which allocates
+offscreen shadow resources (`0x005fc960` and `0x005fccb0`) and calls
+the initial shadow pass `0x005fbd60` before handing the Clump to
+`0x0065ecf0`. With the deferred-atomic plugin registered, that helper
+installs callbacks and the arena `+0x12c` destination on eligible
+atomics. It does not enqueue a draw row at Show time. Both dumps
+allocate and release the shadow camera's depth raster and a color
+raster in isolation with backend surfaces adapted. Both also complete
+an isolated Show of player model `101` with the offscreen device
+work adapted: the actor is active, but its Clump is not a direct BSP
+member and `+0x12c` remains empty. This does not establish ordered
+shot-`001` submissions or the composed party-action waiter.
+
+The composed `func2005:0x0022` replay carries the same four stock
+player Clumps through the first action waiter in both dumps. All four
+Show calls run on tick 5. Ready publishes on tick 17, and that update
+dispatches 82 GOBs, the four active party slots in slot order, then
+32 NPCs, before polling the 75 EFT roots. Both dumps match the
+recorded event order and state across all 568 admitted updates
+through tick 584, with 75 active roots and no detached tails at the
+end. This is the 60 Hz headless schedule with three ticks of textbox
+activity per dialog, not a retail wall-clock measurement.
+
+On that schedule, `MC002/004` launches asynchronously on tick 420,
+slot 1 starts `J02` on tick 423, and its dialog starts on tick 429.
+The dialog resumes on tick 432, before `giPlayerUnHoldAct(1)` on tick
+433 and `giPlayerEndAction(1)` on tick 435. The latter remains blocked
+at saved PC `0x0b30` through tick 583 and resumes at `0x0b34` on tick
+584. The action poll reads the native animation-completion flag;
+neither dialog dismissal nor camera launch supplies that flag.
+
+Extending that same replay to the `giPlayMovie` boundary matches in
+both dumps over 2,329 admitted updates (ticks 17–2345). The four
+player-action waiters register/release at `435/584`, `608/707`,
+`721/890`, and `1396/1567`. The replay covers all 13 authored
+dialogs, both NPC move waiters, and all seven explicit `giWait`
+calls. Flash-out starts on tick 2221 and releases on tick 2342;
+the script reaches music pause on tick 2343 (audio adapted) and
+`giPlayMovie("9K.bik")` at `0x1c50` on tick 2346. At that boundary
+there are 75 active EFT roots and no detached tails. The counter
+stops before the launch call, so it does not include the launch
+tick's arena update, any playback updates, or draw-phase EOF.
+
+The continuous replay now reaches `MC001/001` in both dumps,
+without restarting the arena after the movie. Real `giPlayMovie`
+starts on tick 2346. At the fixture's 60 Hz update/draw cadence
+the stock 30 fps movie clock admits 3,098 GOB, party, NPC, and EFT
+updates while the movie waiter blocks the VM at `0x1c58`. Native
+movie draw signals EOF on tick 5443; the next update's native poll
+releases the waiter on tick 5444. The replay then runs movie flag 5,
+script music resume and `P18`, and `sound004=true` on ticks 5445,
+5447, 5450, and 5453. Setting that SOUND visible first calls the
+deactivation virtual via `0x0051c4f0`, then separately calls its
+activation virtual at `0x005d37d5`; neither call proves mixer
+audibility. Codec decode, device output, audio, and movie-flag
+persistence are adapted.
+
+The two NPC hides occur on ticks 5461 and 5464, and the two model
+hides on 5467 and 5470. The native immediate-mode section uses
+one tick (5475) for the camera flags, party placements and Shows,
+and `giIMMEnd`. Slot 2 starts `C10` on tick 5478; `MC001/001`
+launches at `0x2268` on tick 5484, the 31st update of the composed
+suffix. The isolated suffix's tick 64 locates the same authored
+call but does not preserve the native immediate-mode scheduling.
+The composed launch publishes the matching camera target
+`(1243.006958, 497.665802, -796.374512)`. Both dumps agree over
+5,468 admitted updates, ending with all four party actors active,
+both named NPCs hidden, 75 active roots, and no detached tails.
+This stops after the launch update, before executing the first
+shot's field, actor, and effect draw queues.
+
+The stock NPC factory gives both actors a nonzero `actor+0x18`.
+Their Show callback therefore skips the direct BSP Clump add at
+`0x0051c5d0`; their Clumps do not report membership in the fixture
+BSP world. This is different from the earlier isolated Show control
+that supplied actor records with that field zero. It does not imply
+no draw: the arena also walks the live NPC registry through actor
+render passes at `0x0043bfb0` and `0x0043c020`, separate from BSP
+traversal. The actual first-Show submissions still need those passes
+at the authored camera.
 
 The two `H_TM06` effects enter the same stunt through different data
 paths. `Stunt` row 5521 in the shipped `Pal4db.db` selects animation
@@ -19301,19 +20725,23 @@ Smithery uses the same CRT stream but reseeds from `time(NULL)` instead
 The sound object (`0x0084a258`) starts with interval zero. Its update
 (`0x005a5280`) arms once the voice is inactive and accumulates elapsed time
 only when the selected camera's **target** is within the emitter's trigger
-radius, measured in 3D. The wrapper comes from `0x005eabe0`; the controller
+radius, measured in XZ only. The wrapper comes from `0x005eabe0`; the controller
 comes from `0x00562290`, and the SOUND update subtracts the emitter position
-from controller `+0x74`, not the eye at `+0x68`. A two-dump replay placed
-the selected target exactly on the radius and then outside it, independently
-of the eye and unselected target. Only the in-range trials consumed a CRT
-draw, including with `0..0` bounds. OpenPAL4 reads the camera target
-at the sound object's ordered update, independently of mixer
+from controller `+0x74`, not the eye at `+0x68`. The Y instructions at
+`0x005a52e9` and `0x005a5315..0x005a5321` subtract emitter Y from itself.
+Both dumps accept an XZ offset of `(60, 80)` at radius 100 even with a
+10,000-unit Y offset, and reject `(60, 80.25)`. OpenPAL4 now uses the same
+horizontal range at the sound object's ordered update, independently of mixer
 spatialization. The stock M14/1 and /3 regression moves the target
 across the trigger radius independently of the leader and eye.
 On reaching the interval (inclusive), it clears elapsed time, draws a new
 interval from the shared CRT (`0x005a53c1`), then clears its armed flag and
-tries to play if the voice is inactive. The draw precedes the clip lookup;
-missing WAV data does not suppress it. The authored `mintime` and `maxtime`
+checks voice activity again before attempting playback. The first active
+check does not clear an already-armed retry; if that retry comes due while
+the voice is active, it still draws but does not play. Disabled or inactive
+GOBs, out-of-range or unarmed retries, and in-range retries below the delay
+each draw zero. Out of range preserves the elapsed timer. The draw precedes
+the clip lookup; missing WAV data does not suppress it. The authored `mintime` and `maxtime`
 default to 0 and 1 and are passed in authored order. A `0..0` interval
 still draws; it does not select looping. The native voice loop count comes
 from the common research-count property (`0x005995b6`, with negatives passed
