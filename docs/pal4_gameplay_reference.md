@@ -7991,6 +7991,212 @@ at the GOB-to-party boundary. The unattended replay also does not
 establish which script/reward lock the real action bodies will leave
 for the next scan. No runtime gate was changed.
 
+**Ctrl-peek: cursor owner invalidation at controller boundaries.**
+The projected actor/GOB candidates are local to the resolver
+(`0x00425104`), not the retained owner. An admitted actor writes
+`+0x50` at `0x00425207` (proximity) or `0x004252a6` (projected).
+An admitted GOB writes `+0x54` at `0x0042536d` (projected) or
+`0x004253fb` (proximity). These writes precede the action callback.
+That owner is distinct from the saved peek pose at `+0x38..+0x48`
+and the persistent climb/leap owner at `+0x2dc`. The release-check
+clear at `0x00425626` consumes the current frame; an out-of-band
+owner clear does not by itself consume the next one. Table
+`0x008a2788` also identifies the earlier cursor inhibit record
+`+0x18a8` as Escape (`0x1b`), not either Ctrl record. An inhibited
+resolver returns before examining the cache.
+
+- **Leader binding (`0x004238b0`):** every non-null assignment clears
+  all three cursor owner slots and the persistent auxiliary owner
+  (`0x00423a48`–`0x00423a5d`), even when assigning the same pointer.
+  It does not reset the reduced inputs or clear the saved peek fields.
+  In a replay starting from the actual Q03 actor claim, the next two
+  held-primary samples continue to durations 2 and 3. They reach
+  ordinary movement entry without another action. A fresh examine
+  edge while primary stays held then selects the actor after a
+  same-leader assignment, or the pickup when the replacement leader
+  is at the far floor point. The claim restores the preserved yaw
+  and pitch and clears peek. The replay seeds that saved pose before
+  binding to test what survives, not to assert that a normal cached
+  claim can rearm peek.
+- **Control mode (`0x004236b0`):** lock and unlock clear cursor slots,
+  peek fields and the auxiliary owner, then reset raw and reduced
+  inputs via `0x00407760`. Running the native unlock wrapper
+  `0x005d2cc0` from an actual Q03 pickup claim clears all these
+  records. Without any physical primary release, the first subsequent
+  held sample reaches ordinary movement entry; the second reduces
+  to mode 1, duration 1 and claims the pickup again. It does not
+  restore the old peek pose. This is a new edge from the reset input
+  history, not a held repeat. Both retail dumps agree; action bodies,
+  unrelated bind/reset endpoints and actual locomotion were not run
+  in this subtrace.
+
+In the port, the transient field host (`Pal4GameContext`, recreated
+with `Pal4Scene`) can identify the scene and current leader.
+`Pal4VmContext::set_leader` forwards even a same-slot assignment to
+`set_active_leader`, and `lock_player` forwards the lock/unlock
+command to the party controller. Those are distinct invalidation
+events, not comparisons of the previous and current leader or lock
+flags. The port's proximity selection is not a cache source:
+`SceneInteraction::Script` and `NpcWithoutCallback` discard the NPC
+identity, and entity-bearing GOB actions are immediate commands,
+not retained owners. A future field claim needs a scene-scoped
+selected entity separate from the action, the saved peek state and
+the walk-admission result. It must not be stored in saves.
+
+The unresolved input is a coherent client-raster cursor sample
+against the effective field camera and a PAL4 action reducer with
+mode, duration, retained release markers and explicit resets.
+`InputEngine` supplies mouse deltas and frame-local button states,
+not an absolute client cursor, and `InputService` returns neutral
+mouse coordinates. Neither a mouse-down flag nor the independent
+keyboard examine edge models the native owner and its reset behavior.
+No runtime gate was changed.
+
+**Ctrl-peek: client pixels and projected owner production.**
+The uncached resolver `0x00425020` first checks the leader and the
+Escape inhibit. The calls through `0x00842710` and `0x008427b8` have
+the calling shape of `GetCursorPos` and `ScreenToClient`: the second
+receives the game HWND from `0x008e08f0` and the same stack `POINT`
+that the first filled. The dump does not identify the imports by name;
+the replay substitutes successful calls and makes no claim about OS
+failure. `0x00425099` converts the signed client coordinates to floats.
+The ray builder (`0x005e9320` -> `0x007bb440`) divides by the current
+camera raster's width and height, not the client or UI extent. It
+interpolates the stored frustum corners without clamping, UI scaling
+or a half-pixel offset.
+
+The actor and GOB searches share that world segment. EVF instead
+receives the raw camera and the same pixel pair; its per-object test
+(`0x0064d4f0`) calls `0x007bb440` again before transforming the result
+into camera space. An enabled, zero-triangle EVF fixture confirms the
+same coordinates and exact segment without adding a competing hit.
+All three searches precede the fresh-action check. Hover alone
+installs no owner; projected NPC and pickup admissions write their
+controller slots before callback entry. The replay observes callback
+entry without running the action bodies.
+
+Both retail dumps agree on the authored Q03/SN03 NPC and pickup
+fixture. Screen points `(1140, 660)` and `(-260, 470)` reach the
+same client pixel `(640, 360)` from different window origins.
+That pixel in a `1280x720` raster gives the same center segment as
+`(1280, 720)` in a `2560x1440` raster. Leaving the pixel at
+`(640, 360)` with the larger raster changes the segment and the
+fresh primary claim from the actor to the pickup at the same leader
+position. `(-128, 450)` and `(0, 450)` produce different segments,
+not two copies of the clamped boundary ray. With the same already
+reduced fresh primary action, moving from center to the negative
+coordinate *after* reduction misses, while moving the other way
+admits the actor. Fresh examine also uses the later pointer and
+admits the pickup at the far leader point.
+
+OpenPAL4 snapshots gameplay input before the UI frame and runs the
+scene update inside that frame. Windows ImGui polls client coordinates
+for itself, and the synthetic UI mouse applies framebuffer scaling;
+neither publishes a gameplay pointer. The camera's full-extent
+viewport and aspect are updated for rendering *after* scene update,
+and renderer view extent can describe a logical scene target rather
+than the window. The existing headless comparison can inject primary
+and examine edges, but cannot express these coordinate cases: primary
+alone does not select, and examine uses leader proximity. The missing
+field input is a valid-or-unavailable absolute pointer in the same
+coordinate basis as the effective scene raster and camera at pick
+time, plus the already reduced PAL4 action records. Reading ImGui's
+position, using mouse deltas, or normalizing against a stale camera
+viewport would not fill that contract. Ctrl-peek admission stays gated.
+
+**OpenPAL4 field snapshot boundary.**
+The Win32 message pump drains queued events before the engine tick.
+Gameplay `MouseInput` decodes the signed 16-bit client coordinates
+from `WM_MOUSEMOVE` only as a baseline for relative deltas; the last
+message position is neither a fresh pointer poll nor a validity
+indicator. The Win32 ImGui backend separately polls the window's
+current signed client point after gameplay input is latched. On
+failure it does not replace `io.mouse_pos`; on success the subsequent
+synthetic mouse pass can still replace it before the UI and scene run.
+Use the Win32 poll at the field sample site with an explicit unavailable
+result, not cached ImGui I/O, a move event, or the cursor at button-down.
+
+The port's existing proximity interaction is invoked from the director
+after `update_world` (including EFT) and before `CoreScene::update`.
+It is not the native projected-pick phase. A projected sample belongs
+immediately after the ordered `tick_world_gobs` in `update_world`,
+before the later field work and `tick_world_effects`. At that boundary
+the picker needs the already reduced actions and a fresh pointer, paired
+with the active scene's camera pose, projection, and a valid current
+raster. The engine does not publish that pair there. A new camera starts
+with a zero viewport; the engine configures viewport and projection
+aspect only after the director and scene update. Even a renderer extent
+query at pick time does not establish that the camera projection was
+built for that extent, especially on first use, scene switch or resize.
+
+For the matching Win32 full-client/full-extent case, the successful
+client point is already in the required units: preserve the signed
+coordinates and use the associated camera raster extents, without
+clamping or multiplying by DPI. Logical rendering is a separate
+coordinate basis: the Win32 application sizes the offscreen target by
+dividing the client size by its cached DPI scale and rounding, and Vulkan
+blits the full logical raster to the full swapchain. That defines a
+presentation stretch, not a native input rule; the proven native
+client/raster mismatch path does not compensate for it. Do not select
+an inverse blit transform as a parity default. A future snapshot must
+explicitly define which raster owns the field projection in that mode
+and how to handle an unavailable window/raster or a viewport with an
+origin other than the client origin. Do not infer this from ImGui's
+scale or store a previous sample as a current one. No snapshot or
+runtime behavior was added.
+
+**OpenPAL4 field camera timing and raster authority.**
+The field loader sets the longest-axis perspective half-window
+(`0.5`) while staging the scene, but does not bind a raster or set the
+aspect: `Camera::new` starts with a `4:3` projection and a zero
+full-extent viewport. Both transition paths install the new root by
+popping the old scene and pushing/loading the new one. The staged
+path installs it during the transition director's Loading tick; restore
+can apply a saved transform there without touching viewport or aspect.
+The scene manager then updates the current scene, including the newly
+installed root, not the one that was active on entry. Render preparation
+can initialize the new camera on that tick before the field director
+next runs. This is not a validity guarantee: setup is skipped if the
+scene draw is suppressed, and viewport initialization itself does not
+mean that the matching renderer target was acquired or presented.
+
+On a field tick the director applies VM camera changes first and
+`update_world` advances scripted camera playback before the GOB pass.
+The pass itself visits camera GOBs. At the end of that pass the live
+transform can therefore include those writes. Quake sampling also
+starts before the pass, but its transform publication in `update_world`
+follows `finish_world_update`. Ordinary fixed/follow camera control is
+later still: the party controller runs through `CoreScene::update`
+after the director. These are pose changes, not projection/raster
+updates. The existing proximity decision runs after the director's
+world update; neither it nor a projected decision at GOB-pass exit
+can use the later party-camera pose as the camera at the native pick
+point. Retail's verified cursor producer reads the camera and its
+bound raster together at that point, not the pose ultimately rendered.
+
+The viewport/aspect setup in `CoreRadianceEngine` is after both
+director and scene updates. On resize, Windows logical mode reports
+the new requested size before the tick and drops the swapchain;
+`render` recreates it and returns without presenting a scene on that
+call. In native mode `view_extent` queries current surface capabilities
+independently of the allocated swapchain, which can be discarded on
+out-of-date or suboptimal present. In logical mode `view_extent`
+returns the requested logical size even if logical-target creation
+falls back to native. `SwapChain::scene_extent` distinguishes the
+allocated logical target from the allocated native image, but is not
+a field-side projection binding. For example, on an aspect-changing
+resize the director can see last tick's aspect while an extent query
+already returns the new dimensions; they cannot be combined for a ray.
+
+There is no existing pre-pick source that guarantees a matched pair.
+The prerequisite is a renderer-confirmed effective raster and viewport
+for the active scene (or an explicit unavailable result), used to
+build the pick projection before that pick, with the live camera pose
+read at GOB-pass exit. A scene replacement or target recreation must
+invalidate the old pairing. Do not move camera updates or enable
+picking on the strength of the previous viewport, a new size query,
+or a later rendered camera pose. No ordering or runtime gate changed.
+
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
 retail produced 250 for the positive action or both actions, and 200 for the
