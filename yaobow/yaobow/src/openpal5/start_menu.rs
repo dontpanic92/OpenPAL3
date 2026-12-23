@@ -30,6 +30,7 @@ use radiance_scripting::services::{
 
 use super::audio::Pal5AudioPlayer;
 use super::context::{Pal5SaveData, Pal5ScriptContext, SAVE_THUMBNAIL_SIZE};
+use super::flash::{FlashDissolves, FlashFrame, FlashTrack};
 use super::transition::{Pal5TransitionDirector, TransitionAction};
 use super::world::Pal5WorldRuntime;
 use shared::GameType;
@@ -39,13 +40,26 @@ pub(super) mod layout;
 mod panels;
 mod scene;
 
-use flash::{
-    DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelDissolves, RootButtonFade,
-    StartupSplash,
-};
+use flash::{FlashTimeline, StartupSplash};
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use panels::music;
 use scene::TitleScene;
+
+#[derive(Clone, Copy, Default)]
+struct RootButtonFade(u8);
+
+impl RootButtonFade {
+    const LIMIT: u8 = 254;
+
+    fn advance(self, delta_sec: f32) -> Self {
+        let increment = (delta_sec * f32::from(Self::LIMIT)).max(1.0) as u8;
+        Self(self.0.saturating_add(increment).min(Self::LIMIT))
+    }
+
+    fn alpha(self) -> f32 {
+        f32::from(self.0) / 255.0
+    }
+}
 
 const PREQUEL_TITLE_TRACK: u32 = 109;
 const TITLE_MAP_ID: i32 = 9999;
@@ -194,7 +208,7 @@ pub struct Pal5StartMenuDirector {
     _textures: Vec<UploadedTexture>,
     button_runtime: RefCell<Vec<ButtonRuntime>>,
     root_button_fade: Cell<RootButtonFade>,
-    prequel_dissolves: RefCell<PrequelDissolves>,
+    flash_dissolves: RefCell<FlashDissolves>,
     pressed_action: Cell<Option<MenuAction>>,
     panel_state: RefCell<panels::PanelState>,
     cg_available: Cell<[bool; 10]>,
@@ -309,7 +323,7 @@ impl Pal5StartMenuDirector {
         let flash = if harbor_return {
             FlashTimeline::load_harbor_return(&vfs)
         } else {
-            FlashTimeline::load(&vfs, game)
+            FlashTimeline::load(&vfs)
         }
         .map_err(|error| log::warn!("PAL5 start menu: title intro unavailable: {error}"))
         .ok();
@@ -439,7 +453,7 @@ impl Pal5StartMenuDirector {
                     .collect(),
             ),
             root_button_fade: Cell::default(),
-            prequel_dissolves: RefCell::default(),
+            flash_dissolves: RefCell::default(),
             pressed_action: Cell::new(None),
             panel_state: RefCell::default(),
             cg_available: Cell::new(cg_available),
@@ -487,70 +501,7 @@ impl Pal5StartMenuDirector {
         &self,
         ui: &ComRc<IUiHost>,
         scale: f32,
-        samples: impl Iterator<Item = (&'a FlashTrack, FlashFrame, usize)>,
-    ) {
-        let mut kinds = Vec::new();
-        let mut textures = Vec::new();
-        let mut commands = Vec::new();
-        let center_x = ui.display_size_x() as f32 * 0.5;
-        let center_y = ui.display_size_y() as f32 * 0.5;
-        for (track, frame, level) in samples {
-            let Some(sprite) = track
-                .sprite_id
-                .checked_sub(1)
-                .and_then(|id| self.sprites.get(&id))
-                .and_then(|frames| frames.get(level).or_else(|| frames.first()))
-            else {
-                continue;
-            };
-            let x0 = center_x + frame.x0 * scale;
-            let y0 = center_y + frame.y0 * scale;
-            let x1 = center_x + frame.x1 * scale;
-            let y1 = center_y + frame.y1 * scale;
-            if track.additive {
-                ui.image_rect_additive(
-                    sprite.texture_com_id,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    sprite.u0,
-                    sprite.v0,
-                    sprite.u1,
-                    sprite.v1,
-                    1.0,
-                    1.0,
-                    1.0,
-                    frame.alpha,
-                );
-                continue;
-            }
-            kinds.push(i32::from(frame.rotation.abs() > f32::EPSILON));
-            textures.push(sprite.texture_com_id);
-            commands.extend_from_slice(&[
-                x0,
-                y0,
-                x1,
-                y1,
-                sprite.u0,
-                sprite.v0,
-                sprite.u1,
-                sprite.v1,
-                (x0 + x1) * 0.5,
-                (y0 + y1) * 0.5,
-                frame.rotation,
-                frame.alpha,
-            ]);
-        }
-        ui.image_batch(&kinds, &textures, &commands);
-    }
-
-    fn draw_prequel_flash(
-        &self,
-        ui: &ComRc<IUiHost>,
-        scale: f32,
-        timeline: &FlashTimeline,
-        elapsed: f32,
+        samples: impl IntoIterator<Item = (&'a FlashTrack, FlashFrame, f32)>,
         background: bool,
     ) {
         let center_x = ui.display_size_x() as f32 * 0.5;
@@ -562,9 +513,7 @@ impl Pal5StartMenuDirector {
                 .and_then(|id| self.sprites.get(&id))?
                 .first()
         };
-        for (track, frame, threshold) in
-            timeline.sample_prequel(elapsed, &self.prequel_dissolves.borrow())
-        {
+        for (track, frame, threshold) in samples {
             let Some(source) = sprite(track.sprite_id) else {
                 continue;
             };
@@ -619,7 +568,7 @@ impl Pal5StartMenuDirector {
                     0.0,
                     1.0,
                 );
-                self.draw_flash(ui, scale, splash.sample(elapsed));
+                self.draw_flash(ui, scale, splash.sample(elapsed), false);
                 return;
             }
             log::debug!("PAL5 title first UI frame (startup delta: {delta_sec:.3}s)");
@@ -660,16 +609,17 @@ impl Pal5StartMenuDirector {
             }
         }
         if let Some(flash) = &self.flash {
-            if self.game == GameType::PAL5Q {
-                flash.advance_prequel_dissolves(
-                    &mut self.prequel_dissolves.borrow_mut(),
-                    elapsed,
-                    if previous.is_some() { delta_sec } else { 0. },
-                );
-                self.draw_prequel_flash(ui, scale, flash, elapsed, modal_panel.is_some());
-            } else {
-                self.draw_flash(ui, scale, flash.sample(elapsed));
-            }
+            flash.advance_dissolves(
+                &mut self.flash_dissolves.borrow_mut(),
+                elapsed,
+                if previous.is_some() { delta_sec } else { 0. },
+            );
+            self.draw_flash(
+                ui,
+                scale,
+                flash.sample(elapsed, &self.flash_dissolves.borrow()),
+                modal_panel.is_some(),
+            );
             if elapsed < reveal || skipped {
                 return;
             }
@@ -1179,52 +1129,6 @@ pub(super) fn sprite_pixels(
         .then(|| image::imageops::crop_imm(image, x, y, right - x, bottom - y).to_image())
 }
 
-fn load_dissolve(
-    source: image::RgbaImage,
-    mask: image::RgbaImage,
-    cache: &Rc<RefCell<ImguiTextureCache>>,
-    textures: &mut Vec<UploadedTexture>,
-) -> Option<SpriteSequence> {
-    let (width, height) = source.dimensions();
-    let mask = if mask.dimensions() == (width, height) {
-        mask
-    } else {
-        image::imageops::resize(&mask, width, height, image::imageops::FilterType::Triangle)
-    };
-    // Bake the native two-texture alpha ramp into a single ImGui atlas.
-    let columns = 4;
-    let rows = (DISSOLVE_LEVELS as u32).div_ceil(columns);
-    let mut atlas = image::RgbaImage::new(width * columns, height * rows);
-    let mut frames = Vec::with_capacity(DISSOLVE_LEVELS);
-    let com_id = next_handle_com_id();
-    for level in 0..DISSOLVE_LEVELS {
-        let x = level as u32 % columns * width;
-        let y = level as u32 / columns * height;
-        for (sx, sy, pixel) in source.enumerate_pixels() {
-            let mut color = *pixel;
-            color[3] = flash::masked_alpha(color[3], mask.get_pixel(sx, sy)[3], level);
-            atlas.put_pixel(x + sx, y + sy, color);
-        }
-        frames.push(SpriteFrame {
-            texture_com_id: com_id as i32,
-            u0: (x as f32 + 0.5) / atlas.width() as f32,
-            v0: (y as f32 + 0.5) / atlas.height() as f32,
-            u1: ((x + width) as f32 - 0.5) / atlas.width() as f32,
-            v1: ((y + height) as f32 - 0.5) / atlas.height() as f32,
-        });
-    }
-    let pending_forgets = {
-        let mut cache = cache.borrow_mut();
-        cache.upload_pixels(com_id, atlas.as_raw(), atlas.width(), atlas.height())?;
-        cache.pending_forgets_sink()
-    };
-    textures.push(UploadedTexture {
-        texture_com_id: com_id,
-        pending_forgets,
-    });
-    Some(frames)
-}
-
 fn load_assets(
     vfs: &MiniFs,
     uvlist: &UvListFile,
@@ -1261,33 +1165,15 @@ fn load_assets(
                 continue;
             };
             if let Some(mask) = track.mask_id.and_then(|id| id.checked_sub(1)) {
-                if flash.is_prequel() {
-                    ensure_sprite(
-                        mask,
-                        vfs,
-                        uvlist,
-                        cache,
-                        &mut uploaded,
-                        &mut textures,
-                        &mut sprites,
-                    );
-                } else {
-                    if let (Some(source), Some(mask_pixels)) = (
-                        sprite_pixels(vfs, uvlist, id, &mut decoded),
-                        sprite_pixels(vfs, uvlist, mask, &mut decoded),
-                    ) && let Some(frames) =
-                        load_dissolve(source, mask_pixels, cache, &mut textures)
-                    {
-                        sprites.insert(id, frames);
-                        continue;
-                    }
-                    if let Some(frames) =
-                        load_frame(vfs, uvlist, cache, mask, &mut uploaded, &mut textures)
-                    {
-                        sprites.insert(id, frames);
-                    }
-                    continue;
-                }
+                ensure_sprite(
+                    mask,
+                    vfs,
+                    uvlist,
+                    cache,
+                    &mut uploaded,
+                    &mut textures,
+                    &mut sprites,
+                );
             }
             ensure_sprite(
                 id,
@@ -1829,5 +1715,19 @@ mod tests {
         assert!(rect.contains(39.9, 59.9));
         assert!(!rect.contains(40.0, 30.0));
         assert!(!rect.contains(30.0, 60.0));
+    }
+
+    #[test]
+    fn root_button_fade_truncates_each_update_and_caps_packed_alpha() {
+        let mut fade = RootButtonFade::default();
+        fade = fade
+            .advance(1.0 / 60.0)
+            .advance(1.0 / 60.0)
+            .advance(1.0 / 60.0);
+        assert_eq!(fade.alpha(), 12.0 / 255.0);
+        fade = fade.advance(1.0 / 300.0);
+        assert_eq!(fade.alpha(), 13.0 / 255.0);
+        fade = fade.advance(2.0);
+        assert_eq!(fade.advance(1.0 / 60.0).alpha(), 254.0 / 255.0);
     }
 }

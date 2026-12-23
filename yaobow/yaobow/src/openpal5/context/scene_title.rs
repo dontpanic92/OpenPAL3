@@ -6,12 +6,10 @@ use mini_fs::MiniFs;
 use radiance::imgui::additive::{OverlayBlend, OverlayImage, add_image};
 use radiance::rendering::{ComponentFactory, Sprite};
 
-use super::super::start_menu::{
-    flash::{
-        FRAME_INTERVAL_SEC, FlashTrack, flash_file_for_id, masked_alpha, parse_tracks, sample_track,
-    },
-    sprite_pixels,
+use super::super::flash::{
+    FRAME_INTERVAL_SEC, FlashTrack, flash_file_for_id, masked_alpha, parse_tracks, sample_track,
 };
+use super::super::start_menu::sprite_pixels;
 use super::Pal5ScriptContext;
 
 pub(super) struct SceneTitle {

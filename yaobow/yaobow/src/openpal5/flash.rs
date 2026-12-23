@@ -1,5 +1,8 @@
 //! Generic PAL5 / PAL5Q 2D Flash (`/Config/Data/flash.ini` + `/flash/*.fls`)
-//! track parser, keyframe sampler, and dissolve-mask helper.
+//! track parser, keyframe sampler, and dissolve runtime.
+
+use common::store_ext::StoreExt2;
+use mini_fs::MiniFs;
 
 pub const FRAME_INTERVAL_SEC: f32 = 0.030;
 pub const DISSOLVE_LEVELS: usize = 16;
@@ -52,15 +55,16 @@ pub fn flash_file_for_id(ini: &str, requested: u32) -> Option<&str> {
     None
 }
 
-pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
-    parse_tracks_with_bounds(text, effect_id, false)
+pub fn load_tracks(vfs: &MiniFs, ini: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
+    let file = flash_file_for_id(ini, effect_id)
+        .ok_or_else(|| anyhow::anyhow!("flash {effect_id} is not registered"))?;
+    let bytes = vfs.read_to_end(format!("/flash/{file}"))?;
+    let tracks = parse_tracks(&String::from_utf8_lossy(&bytes), effect_id)?;
+    anyhow::ensure!(!tracks.is_empty(), "flash {effect_id} has no tracks");
+    Ok(tracks)
 }
 
-pub fn parse_tracks_with_bounds(
-    text: &str,
-    effect_id: u32,
-    rotated_bounds: bool,
-) -> anyhow::Result<Vec<FlashTrack>> {
+pub fn parse_tracks(text: &str, effect_id: u32) -> anyhow::Result<Vec<FlashTrack>> {
     let mut tracks: Vec<FlashTrack> = Vec::new();
     let lines: Vec<_> = text.lines().collect();
     let mut index = 0;
@@ -71,11 +75,7 @@ pub fn parse_tracks_with_bounds(
             continue;
         }
         let Some((sprite_id, mask_id, additive, cutout, dissolve_rate, layer, frame)) =
-            parse_header(
-                header,
-                lines[index + 1..index + 5].try_into()?,
-                rotated_bounds,
-            )
+            parse_header(header, lines[index + 1..index + 5].try_into()?)
         else {
             index += 1;
             continue;
@@ -105,7 +105,6 @@ pub fn parse_tracks_with_bounds(
 fn parse_header(
     header: &str,
     bounds: [&str; 4],
-    rotated_bounds: bool,
 ) -> Option<(u32, Option<u32>, bool, bool, f32, i32, FlashFrame)> {
     let (prefix, values) = header.rsplit_once('$')?;
     let semicolon: Vec<_> = values.split(';').collect();
@@ -139,7 +138,7 @@ fn parse_header(
     let x_b: f32 = bounds[3].trim().parse().ok()?;
     let (mut x0, mut x1) = (x_a.min(x_b), x_a.max(x_b));
     let (mut y0, mut y1) = (y_a.min(y_b), y_a.max(y_b));
-    if rotated_bounds && rotation != 0. {
+    if rotation != 0. {
         // Flash exports the rotated AABB; the renderer needs the unrotated quad.
         let half_width =
             semicolon[1].parse::<f32>().ok()? * semicolon[7].parse::<f32>().ok()?.abs() / 200.;
@@ -201,6 +200,108 @@ pub fn sample_track(track: &FlashTrack, frame: f32) -> Option<FlashFrame> {
     Some(FlashFrame { frame, ..*last })
 }
 
+#[derive(Default)]
+pub struct FlashDissolves {
+    phase: usize,
+    cues: Vec<Option<DissolveCue>>,
+}
+
+struct DissolveCue {
+    age_ms: u32,
+    thresholds: Vec<f32>,
+    active: bool,
+}
+
+impl FlashDissolves {
+    pub fn advance_cues(
+        &mut self,
+        phase: usize,
+        events: &[(f32, u32)],
+        tracks: &[FlashTrack],
+        time: f32,
+        delta_sec: f32,
+    ) {
+        if self.phase != phase {
+            self.cues.clear();
+            self.phase = phase;
+        }
+        self.cues.resize_with(events.len(), || None);
+        for (&(start, id), cue) in events.iter().zip(&mut self.cues) {
+            if time < start {
+                continue;
+            }
+            if let Some(cue) = cue {
+                if !cue.active {
+                    continue;
+                }
+                // Retail advances the integer clip age before subtracting it
+                // from each live threshold, even if the frame delta is zero.
+                cue.age_ms = (cue.age_ms as f32 + delta_sec.max(0.) * 1000.) as u32;
+                let step = cue.age_ms as f32 * 0.0001;
+                cue.active = false;
+                for (threshold, track) in cue.thresholds.iter_mut().zip(effect_tracks(tracks, id)) {
+                    if (track.cutout || track.mask_id.is_some()) && track.dissolve_rate > 0. {
+                        *threshold = (*threshold - step * track.dissolve_rate).max(0.);
+                        cue.active |= *threshold > 0.;
+                    }
+                }
+            } else {
+                *cue = Some(DissolveCue {
+                    age_ms: 0,
+                    thresholds: effect_tracks(tracks, id).map(|_| 1.).collect(),
+                    active: effect_tracks(tracks, id).any(|track| {
+                        (track.cutout || track.mask_id.is_some()) && track.dissolve_rate > 0.
+                    }),
+                });
+            }
+        }
+    }
+
+    pub fn sample_cues<'a>(
+        &self,
+        phase: usize,
+        events: &[(f32, u32)],
+        tracks: &'a [FlashTrack],
+        time: f32,
+    ) -> Vec<(&'a FlashTrack, FlashFrame, f32)> {
+        let mut layers = Vec::new();
+        for (index, &(start, id)) in events.iter().enumerate() {
+            if time < start {
+                continue;
+            }
+            let age = time - start;
+            let frame = (age / FRAME_INTERVAL_SEC).round() + 1.0;
+            let first = layers.len();
+            for (track_index, track) in effect_tracks(tracks, id).enumerate() {
+                if track.frames.last().is_some_and(|last| frame <= last.frame)
+                    && let Some(sample) = sample_track(track, frame)
+                    && sample.alpha > 0.0
+                {
+                    layers.push((
+                        track,
+                        sample,
+                        self.cues
+                            .get(index)
+                            .filter(|_| self.phase == phase)
+                            .and_then(Option::as_ref)
+                            .map_or(1., |cue| cue.thresholds[track_index]),
+                    ));
+                }
+            }
+            // Layer numbers are local to a flash, not comparable across cues.
+            layers[first..].sort_by_key(|(track, _, _)| track.layer);
+        }
+        layers
+    }
+}
+
+fn effect_tracks(tracks: &[FlashTrack], id: u32) -> impl Iterator<Item = &FlashTrack> {
+    tracks
+        .iter()
+        .rev()
+        .filter(move |track| track.effect_id == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,12 +321,20 @@ test$10$0;64;64;-1;31;100;90;100;100;(redMultiplier=1, greenMultiplier=1, blueMu
     #[test]
     fn prequel_shine_uses_the_quad_before_rotation() {
         let text = "shine$10783$0;1024;256;-16381;2;100;-26.30287;114.03807;156.00845;(redOffset=0)\n445.25\n-430.25\n640.7\n-583.1\n";
-        let tracks = parse_tracks_with_bounds(text, 279, true).unwrap();
+        let tracks = parse_tracks(text, 279).unwrap();
         let frame = tracks[0].frames[0];
         assert!(((frame.x1 - frame.x0) * 0.8 - 934.2).abs() < 0.1);
         assert!(((frame.y1 - frame.y0) * 0.8 - 319.5).abs() < 0.1);
         assert!(((frame.x0 + frame.x1) * 0.5 - 28.8).abs() < 0.001);
         assert!(((frame.y0 + frame.y1) * 0.5 - 7.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn dissolve_preserves_secondary_alpha_and_removes_pixels_below_threshold() {
+        assert_eq!(masked_alpha(255, 96, 0), 96);
+        assert_eq!(masked_alpha(80, 255, 8), 0);
+        assert_eq!(masked_alpha(85, 180, 0), 180);
+        assert_eq!(masked_alpha(255, 255, DISSOLVE_LEVELS - 1), 0);
     }
 
     #[test]
