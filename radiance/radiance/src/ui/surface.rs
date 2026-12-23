@@ -50,6 +50,9 @@ pub trait UiSurface {
 
 /// Draw any [`UiVisual`] onto `surface`.
 pub fn draw_visual(surface: &dyn UiSurface, visual: &UiVisual, rect: UiRect) {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
     match visual {
         UiVisual::None => {}
         UiVisual::Sprite(sprite) => surface.draw_sprite(*sprite, rect),

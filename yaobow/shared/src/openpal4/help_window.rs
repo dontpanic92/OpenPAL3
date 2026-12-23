@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiPointer, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4HelpWindow, IPal4HelpWindowImpl, IPal4MenuState},
@@ -28,6 +33,7 @@ pub(crate) struct Pal4HelpWindow {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    tree: RefCell<Option<UiTree>>,
     chrome: RefCell<ListChrome>,
     unread_icon: RefCell<Sprite>,
     state: RefCell<State>,
@@ -44,6 +50,7 @@ impl Pal4HelpWindow {
             game,
             input,
             layout: RefCell::new(None),
+            tree: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             unread_icon: RefCell::new(Sprite::default()),
             state: RefCell::new(State {
@@ -115,18 +122,13 @@ impl Pal4HelpWindow {
         down: bool,
         focus: i32,
     ) {
-        let art = NativeLayout(self.layout.borrow().clone());
-        let Some(layout) = &art.0 else { return };
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            if layout.window_name(id) == "ImgDisusedMask" && focus != 1 {
-                continue;
-            }
-            let rect = art.window_rect(id);
-            let over = rect.contains(x, y) && layout.draw_is_interactive(i);
-            let state = if over { if down { 2 } else { 1 } } else { 0 };
-            art.draw_sprite(i, state).draw(ui, rect, ox, oy, scale);
+        let mut tree = self.tree.borrow_mut();
+        let Some(tree) = tree.as_mut() else { return };
+        if let Some(mask) = tree.find_mut("ImgDisusedMask") {
+            mask.visible = focus == 1;
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 
     fn scrollbar(
@@ -316,6 +318,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         let art = NativeLayout(layout.clone());
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List1");
         *self.unread_icon.borrow_mut() = art.sprite("gy0", "equiped");
+        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
         *self.layout.borrow_mut() = layout;
     }
 

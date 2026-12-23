@@ -1,8 +1,16 @@
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{ControlKind, UiPointer, UiTree, UiVisual},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
@@ -36,6 +44,7 @@ const ELEMENTS: [&str; 5] = [
 pub(crate) struct Pal4MenuShell {
     game: ComRc<IPal4MenuState>,
     status: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    trees: RefCell<HashMap<i32, (usize, UiTree)>>,
     levels: RefCell<Vec<(Sprite, f32, f32)>>,
     glows: RefCell<Vec<Sprite>>,
     names: RefCell<Vec<Sprite>>,
@@ -58,6 +67,7 @@ impl Pal4MenuShell {
         ComRc::from_object(Self {
             game,
             status: RefCell::new(None),
+            trees: RefCell::new(HashMap::new()),
             levels: RefCell::new(Vec::new()),
             glows: RefCell::new(Vec::new()),
             names: RefCell::new(Vec::new()),
@@ -589,7 +599,6 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         down: bool,
         clock: f32,
     ) {
-        let art = NativeLayout(Some(layout.clone()));
         layout.set_animation_time(clock);
         let tabs = [
             "Role",
@@ -616,9 +625,21 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
             "BtnEquipmentClass3",
             "BtnEquipmentClass4",
         ];
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            let name = layout.window_name(id).to_owned();
+        let layout_key = &*layout as *const IUiLayoutHandle as usize;
+        let mut trees = self.trees.borrow_mut();
+        let entry = trees
+            .entry(kind)
+            .or_insert_with(|| (layout_key, build_ui_tree(&layout)));
+        if entry.0 != layout_key {
+            *entry = (layout_key, build_ui_tree(&layout));
+        }
+        let tree = &mut entry.1;
+        sync_tree_visuals(tree, &layout);
+
+        for node in tree.roots_mut() {
+            let id = node.id as i32;
+            let name = node.name.as_str();
+            let mut visible = true;
             if kind == 3
                 && ![
                     "youshang",
@@ -627,61 +648,58 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                     "ImgHpMask",
                     "ImgRageMask",
                 ]
-                .contains(&name.as_str())
+                .contains(&name)
             {
-                continue;
-            }
-            if kind == 7 && ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name.as_str()) {
-                continue;
-            }
-            if kind == 2
+                visible = false;
+            } else if kind == 7 && ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name) {
+                visible = false;
+            } else if kind == 2
                 && (name == "StaticRoleName" || (0..4).any(|i| name == format!("ImgRole{i}")))
             {
-                continue;
-            }
-            if kind == 1
+                visible = false;
+            } else if kind == 1
                 && [
                     "PropertyText",
                     "PropertyLeftArrowButton",
                     "PropertyRightArrowButton",
                 ]
-                .contains(&name.as_str())
+                .contains(&name)
             {
+                visible = false;
+            } else if kind == 0 {
+                if (1..=4).any(|i| name == format!("baise{i}") || name == format!("RoleName{i}")) {
+                    visible = false;
+                } else {
+                    let mut cur = id;
+                    while cur >= 0 {
+                        let ancestor = layout.window_name(cur);
+                        for i in 0..4 {
+                            if ancestor == format!("RolePanel{}", i + 1)
+                                || ancestor == format!("xiakuang{}", i + 1)
+                            {
+                                visible = self.game.member_present(i);
+                                cur = -1;
+                                break;
+                            }
+                            if ancestor == format!("ImgCurtain{}", i + 1) {
+                                visible = !self.game.member_present(i);
+                                cur = -1;
+                                break;
+                            }
+                        }
+                        if cur >= 0 {
+                            cur = layout.window_parent(cur);
+                        }
+                    }
+                }
+            }
+            node.visible = visible;
+            if !visible {
                 continue;
             }
-            if kind == 0 {
-                if (1..=4).any(|i| name == format!("baise{i}") || name == format!("RoleName{i}")) {
-                    continue;
-                }
-                let mut node = id;
-                let mut visible = true;
-                while node >= 0 {
-                    let ancestor = layout.window_name(node);
-                    for i in 0..4 {
-                        if ancestor == format!("RolePanel{}", i + 1)
-                            || ancestor == format!("xiakuang{}", i + 1)
-                        {
-                            visible = self.game.member_present(i);
-                            node = -1;
-                            break;
-                        }
-                        if ancestor == format!("ImgCurtain{}", i + 1) {
-                            visible = !self.game.member_present(i);
-                            node = -1;
-                            break;
-                        }
-                    }
-                    if node >= 0 {
-                        node = layout.window_parent(node);
-                    }
-                }
-                if !visible {
-                    continue;
-                }
-            }
-            let rect = art.window_rect(id);
+
             let mut enabled = true;
-            let mut selected = false;
+            let mut sel = false;
             let mut slot_hover = false;
             if kind == 2 {
                 for control in 0..6 {
@@ -695,7 +713,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 for (tab, button) in tabs.iter().enumerate() {
                     if name == *button {
                         enabled = self.game.tab_enabled(tab as i32);
-                        selected = (if self.game.portable_save_active() {
+                        sel = (if self.game.portable_save_active() {
                             1
                         } else {
                             self.game.active_tab()
@@ -707,26 +725,19 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 let buttons = if kind == 1 { &properties } else { &equipment };
                 for (index, button) in buttons.iter().enumerate() {
                     if name == *button {
-                        selected = category == index as i32 - 1;
+                        sel = category == index as i32 - 1;
                     }
                 }
             }
-            let over = rect.contains(x, y) && layout.draw_is_interactive(i);
             let header_hover = kind == 2
                 && ((name == "BtnLeftArrow" && header == 1)
                     || (name == "BtnRightArrow" && header == 2));
-            let state = if !enabled {
-                3
-            } else if over && down {
-                2
-            } else if selected {
-                4
-            } else if over || header_hover || slot_hover {
-                1
-            } else {
-                0
-            };
-            let mut fraction = 1.;
+            node.enabled = enabled;
+            node.focused = header_hover || slot_hover;
+            if let ControlKind::Button { selected, .. } = &mut node.kind {
+                *selected = sel;
+            }
+
             if kind == 0 {
                 for r in 0..4 {
                     let (field, maximum) = if name == format!("ImgHp{}", r + 1) {
@@ -739,16 +750,23 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                         continue;
                     };
                     let max = self.game.member_value(r, maximum);
-                    fraction = if max <= 0 {
+                    let fraction = if max <= 0 {
                         0.
                     } else {
                         (self.game.member_value(r, field) as f32 / max as f32).clamp(0., 1.)
                     };
+                    let fill = std::mem::replace(&mut node.visual, UiVisual::None);
+                    node.kind = ControlKind::ProgressBar {
+                        value: fraction,
+                        max: 1.0,
+                        fill,
+                        horizontal: true,
+                    };
                 }
             }
-            art.draw_sprite(i, state)
-                .draw_fraction(&ui, rect, ox, oy, scale, fraction);
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(&ui, [ox, oy], scale, pointer);
     }
 
     fn route(

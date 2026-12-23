@@ -65,6 +65,17 @@ impl Sprite {
         Self { texture, uv }
     }
 
+    pub fn to_ui_visual(&self) -> radiance::ui::UiVisual {
+        if self.texture == 0 {
+            radiance::ui::UiVisual::None
+        } else {
+            radiance::ui::UiVisual::Sprite(radiance::ui::UiSprite {
+                texture_id: self.texture,
+                uv: self.uv,
+            })
+        }
+    }
+
     pub fn draw(&self, ui: &ComRc<IUiHost>, r: Rect, ox: f32, oy: f32, scale: f32) {
         if self.texture != 0 {
             ui.image_rect(

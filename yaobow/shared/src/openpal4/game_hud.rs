@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiPointer, UiTree},
+};
 use radiance_scripting::comdef::services::IUiLayoutHandle;
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
@@ -71,6 +76,8 @@ pub(crate) struct Pal4GameHud {
     game: ComRc<IPal4MenuState>,
     portrait: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     minimap: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    portrait_tree: RefCell<Option<UiTree>>,
+    minimap_tree: RefCell<Option<UiTree>>,
     frames: RefCell<Vec<Sprite>>,
     state: RefCell<State>,
 }
@@ -83,6 +90,8 @@ impl Pal4GameHud {
             game,
             portrait: RefCell::new(None),
             minimap: RefCell::new(None),
+            portrait_tree: RefCell::new(None),
+            minimap_tree: RefCell::new(None),
             frames: RefCell::new(Vec::new()),
             state: RefCell::new(State::default()),
         })
@@ -155,6 +164,7 @@ impl Pal4GameHud {
     fn draw(
         ui: &ComRc<IUiHost>,
         art: &NativeLayout,
+        tree: &mut Option<UiTree>,
         portrait: bool,
         ox: f32,
         oy: f32,
@@ -163,12 +173,13 @@ impl Pal4GameHud {
         y: f32,
         down: bool,
     ) {
-        let Some(handle) = &art.0 else { return };
-        for i in 0..handle.draw_count() {
-            let id = handle.draw_window_id(i);
-            let name = handle.window_name(id);
-            if portrait {
-                if ![
+        let (Some(handle), Some(tree)) = (&art.0, tree.as_mut()) else {
+            return;
+        };
+        sync_tree_visuals(tree, handle);
+        for node in tree.roots_mut() {
+            node.visible = if portrait {
+                [
                     "youshang",
                     "xuecao",
                     "BtnSystem",
@@ -177,18 +188,13 @@ impl Pal4GameHud {
                     "zoupaoanniudi",
                     "BtnRun",
                 ]
-                .contains(&name)
-                {
-                    continue;
-                }
-            } else if ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name) {
-                continue;
-            }
-            let rect = art.window_rect(id);
-            let over = rect.contains(x, y) && handle.draw_is_interactive(i);
-            let image = if over { if down { 2 } else { 1 } } else { 0 };
-            art.draw_sprite(i, image).draw(ui, rect, ox, oy, scale);
+                .contains(&node.name.as_str())
+            } else {
+                !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str())
+            };
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 
     fn hit(
@@ -324,6 +330,7 @@ impl Pal4GameHud {
 
 impl IPal4GameHudImpl for Pal4GameHud {
     fn install(&self, portrait: Option<ComRc<IUiLayoutHandle>>) {
+        *self.portrait_tree.borrow_mut() = portrait.as_ref().map(build_ui_tree);
         *self.portrait.borrow_mut() = portrait;
         self.state.borrow_mut().locomotion = -1;
     }
@@ -333,6 +340,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
             .map(|i| art.sprite("zhujiemian0", &format!("zyixiakuang{i}")))
             .collect();
         *self.frames.borrow_mut() = frames;
+        *self.minimap_tree.borrow_mut() = minimap.as_ref().map(build_ui_tree);
         *self.minimap.borrow_mut() = minimap;
         self.state.borrow_mut().map_role = -1;
     }
@@ -372,7 +380,18 @@ impl IPal4GameHudImpl for Pal4GameHud {
             self.game.cycle_field_locomotion();
         }
         self.prepare_portrait(&mut state);
-        Self::draw(&ui, &portrait, true, fitted.x, fitted.y, scale, x, y, down);
+        Self::draw(
+            &ui,
+            &portrait,
+            &mut self.portrait_tree.borrow_mut(),
+            true,
+            fitted.x,
+            fitted.y,
+            scale,
+            x,
+            y,
+            down,
+        );
         let mut event = 0;
         if Self::hit(
             &mut state,
@@ -408,7 +427,18 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 self.map(&ui, &map, fitted.x, map_oy, scale);
             }
             self.prepare_minimap(&mut state);
-            Self::draw(&ui, &map, false, fitted.x, map_oy, scale, x, map_y, down);
+            Self::draw(
+                &ui,
+                &map,
+                &mut self.minimap_tree.borrow_mut(),
+                false,
+                fitted.x,
+                map_oy,
+                scale,
+                x,
+                map_y,
+                down,
+            );
             let scene = map.rect("StaticScene");
             if scene.w > 0. && scene.h > 0. {
                 let name = self.game.scene_display_name().to_owned();

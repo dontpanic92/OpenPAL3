@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiPointer, UiRect, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
@@ -76,6 +81,8 @@ pub(crate) struct Pal4ItemActions {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     art: RefCell<Artwork>,
+    targets_tree: RefCell<Option<UiTree>>,
+    dialog_tree: RefCell<Option<UiTree>>,
     state: RefCell<State>,
 }
 
@@ -90,6 +97,8 @@ impl Pal4ItemActions {
             game,
             input,
             art: RefCell::new(Artwork::default()),
+            targets_tree: RefCell::new(None),
+            dialog_tree: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
     }
@@ -357,63 +366,48 @@ impl Pal4ItemActions {
         state: &State,
     ) {
         let Some(handle) = &layout.0 else { return };
-        for i in 0..handle.draw_count() {
-            let id = handle.draw_window_id(i);
-            let name = handle.window_name(id).to_owned();
-            if dialog {
-                if !["BtYes", "BtNo", "BtOk"].contains(&name.as_str())
-                    || (name == "BtOk") != (state.mode == 3)
-                {
-                    continue;
-                }
+        let mut tree_guard = if dialog {
+            self.dialog_tree.borrow_mut()
+        } else {
+            self.targets_tree.borrow_mut()
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
+        sync_tree_visuals(tree, handle);
+        for node in tree.roots_mut() {
+            let id = node.id as i32;
+            let visible = if dialog {
+                ["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
+                    && (node.name == "BtOk") == (state.mode == 3)
             } else {
-                let mut node = id;
-                let mut visible = true;
-                while node >= 0 {
-                    let ancestor = handle.window_name(node);
+                let mut cur = id;
+                let mut ok = true;
+                while cur >= 0 {
+                    let ancestor = handle.window_name(cur);
                     for role in 0..4 {
                         if (ancestor == format!("PanelRole{role}")
                             || ancestor == format!("BtnRole{role}"))
                             && !self.game.member_present(role)
                         {
-                            visible = false;
+                            ok = false;
                         }
                     }
-                    node = handle.window_parent(node);
+                    cur = handle.window_parent(cur);
                 }
-                if !visible {
-                    continue;
-                }
-            }
-            let r = if dialog {
-                layout.window_rect(id)
-            } else {
-                self.target_rect(&name)
+                ok
             };
-            let mut over = r.contains(x, y) && handle.draw_is_interactive(i);
-            if !dialog && state.target_keyboard {
-                for role in 0..4 {
-                    if name == format!("BtnRole{role}") {
-                        over = state.focus == role;
-                    }
-                }
-            }
-            let hover = if over {
-                if down && r.contains(x, y) { 2 } else { 1 }
-            } else {
-                0
-            };
-            let sprite = if hover == 0 {
-                Sprite::default()
-            } else {
-                layout.draw_sprite(i, hover)
-            };
-            if sprite.texture() != 0 {
-                sprite.draw(ui, r, ox, oy, scale);
-            } else {
-                layout.draw_sprite(i, 0).draw(ui, r, ox, oy, scale);
+            node.visible = visible;
+            if !dialog {
+                let r = self.target_rect(&node.name);
+                node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+                node.focused = state.target_keyboard
+                    && (0..4)
+                        .any(|role| node.name == format!("BtnRole{role}") && state.focus == role);
             }
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 }
 
@@ -442,6 +436,8 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         art.buttons = (0..3)
             .map(|i| popup_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
+        *self.targets_tree.borrow_mut() = targets.as_ref().map(build_ui_tree);
+        *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
         art.popup = popup;
         art.targets = targets;
         art.dialog = dialog;

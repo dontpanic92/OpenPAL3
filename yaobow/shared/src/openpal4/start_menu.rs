@@ -4,9 +4,12 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{IApplication, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl},
     input::InputEngine,
+    ui::{UiEvent, UiPointer, UiTree},
     utils::free_view::FreeViewController,
 };
 use radiance_scripting::comdef::services::{IAudioSource, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
@@ -84,6 +87,8 @@ pub(crate) struct Pal4StartMenuDirector {
     asset_path: String,
     layout: Option<ComRc<IUiLayoutHandle>>,
     load_layout: Option<ComRc<IUiLayoutHandle>>,
+    main_tree: Rc<RefCell<Option<UiTree>>>,
+    load_tree: Rc<RefCell<Option<UiTree>>>,
     bgm: Option<ComRc<IAudioSource>>,
     rows: SaveRows,
     state: Rc<RefCell<State>>,
@@ -102,6 +107,15 @@ impl Pal4StartMenuDirector {
     ) -> ComRc<IDirector> {
         let layout = service.open_layout(MAIN_LAYOUT);
         let load_layout = service.open_layout(LOAD_LAYOUT);
+        let main_tree = layout.as_ref().map(build_ui_tree);
+        let mut load_tree = load_layout.as_ref().map(build_ui_tree);
+        if let Some(tree) = &mut load_tree {
+            for hidden in ["ImgSelectMask", "StaticSelectMask"] {
+                if let Some(node) = tree.find_mut(hidden) {
+                    node.visible = false;
+                }
+            }
+        }
         let bgm = service.load_music(BGM);
         let rows = SaveRows::new(load_layout.clone(), "ImgSelectMask");
         ComRc::from_object(Self {
@@ -112,6 +126,8 @@ impl Pal4StartMenuDirector {
             asset_path: asset_path.into(),
             layout,
             load_layout,
+            main_tree: Rc::new(RefCell::new(main_tree)),
+            load_tree: Rc::new(RefCell::new(load_tree)),
             bgm,
             rows,
             state: Rc::new(RefCell::new(State {
@@ -173,6 +189,8 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
         let paint_ui = ui.clone();
         let layout = self.layout.clone();
         let load_layout = self.load_layout.clone();
+        let main_tree = self.main_tree.clone();
+        let load_tree = self.load_tree.clone();
         let load_available = load_layout.is_some();
         let rows = self.rows.clone();
         let state = self.state.clone();
@@ -183,16 +201,20 @@ impl IUiLayerImpl for Pal4StartMenuDirector {
             ui_action(move || {
                 let load = state.borrow().load;
                 if load {
-                    if let Some(layout) = &load_layout {
-                        paint_load(&paint_ui, layout, &rows, &state);
+                    if let (Some(layout), Some(tree)) =
+                        (&load_layout, load_tree.borrow_mut().as_mut())
+                    {
+                        paint_load(&paint_ui, layout, tree, &rows, &state);
                     } else {
                         missing(
                             &paint_ui,
                             "PAL4 load menu: layout loadWindow.xml not found.",
                         );
                     }
-                } else if let Some(layout) = &layout {
-                    paint_main(&paint_ui, layout, &state, &service, load_available);
+                } else if let (Some(layout), Some(tree)) =
+                    (&layout, main_tree.borrow_mut().as_mut())
+                {
+                    paint_main(&paint_ui, layout, tree, &state, &service, load_available);
                 } else {
                     missing(
                         &paint_ui,
@@ -217,6 +239,7 @@ fn fit(ui: &ComRc<IUiHost>, layout: &ComRc<IUiLayoutHandle>) -> (Rect, f32) {
 fn paint_main(
     ui: &ComRc<IUiHost>,
     layout: &ComRc<IUiLayoutHandle>,
+    tree: &mut UiTree,
     state: &RefCell<State>,
     service: &ComRc<IPal4Service>,
     load_available: bool,
@@ -225,73 +248,21 @@ fn paint_main(
     if scale <= 0. {
         return;
     }
-    for i in 0..layout.draw_count() {
-        let w = layout.draw_w(i) * scale;
-        let h = layout.draw_h(i) * scale;
-        let texture = layout.draw_texture_com_id(i);
-        if w <= 0. || h <= 0. || texture == 0 {
-            continue;
-        }
-        let x = fitted.x + layout.draw_x(i) * scale;
-        let y = fitted.y + layout.draw_y(i) * scale;
-        ui.set_cursor_pos(x, y);
-        ui.image_uv(
-            texture,
-            w,
-            h,
-            layout.draw_u0(i),
-            layout.draw_v0(i),
-            layout.draw_u1(i),
-            layout.draw_v1(i),
-        );
-        if !layout.draw_is_interactive(i) {
-            continue;
-        }
-        let id = layout.draw_window_id(i);
-        let hovered = ui.is_item_hovered();
-        let held = ui.mouse_down(0);
-        let was = ui.press_latch();
-        if was == id && held && hovered {
-            let texture = layout.draw_pressed_texture_com_id(i);
-            if texture != 0 {
-                ui.set_cursor_pos(x, y);
-                ui.image_uv(
-                    texture,
-                    w,
-                    h,
-                    layout.draw_pressed_u0(i),
-                    layout.draw_pressed_v0(i),
-                    layout.draw_pressed_u1(i),
-                    layout.draw_pressed_v1(i),
-                );
-            }
-        } else if hovered {
-            let texture = layout.draw_hover_texture_com_id(i);
-            if texture != 0 {
-                ui.set_cursor_pos(x, y);
-                ui.image_uv(
-                    texture,
-                    w,
-                    h,
-                    layout.draw_hover_u0(i),
-                    layout.draw_hover_v0(i),
-                    layout.draw_hover_u1(i),
-                    layout.draw_hover_v1(i),
-                );
-            }
-        }
-        track_press(ui, id, hovered, held, || {
+    let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
+    for event in events {
+        if let UiEvent::Clicked { name, .. } = event {
             let mut state = state.borrow_mut();
-            if state.main_click(layout.window_name(id), load_available) {
+            if state.main_click(&name, load_available) {
                 state.slots = Some(service.save_slots());
             }
-        });
+        }
     }
 }
 
 fn paint_load(
     ui: &ComRc<IUiHost>,
     layout: &ComRc<IUiLayoutHandle>,
+    tree: &mut UiTree,
     rows: &SaveRows,
     state: &RefCell<State>,
 ) {
@@ -304,68 +275,10 @@ fn paint_load(
     let x = (ui.mouse_pos_x() - fitted.x) / scale;
     let y = (ui.mouse_pos_y() - fitted.y) / scale;
     let down = ui.mouse_down(0);
-    for i in 0..layout.draw_count() {
-        let id = layout.draw_window_id(i);
-        let name = layout.window_name(id);
-        if name == "ImgSelectMask" || name == "StaticSelectMask" {
-            continue;
-        }
-        let r = Rect {
-            x: layout.draw_x(i),
-            y: layout.draw_y(i),
-            w: layout.draw_w(i),
-            h: layout.draw_h(i),
-        };
-        let over = r.contains(x, y) && layout.draw_is_interactive(i);
-        let (texture, uv) = if over && down && layout.draw_pressed_texture_com_id(i) != 0 {
-            (
-                layout.draw_pressed_texture_com_id(i),
-                [
-                    layout.draw_pressed_u0(i),
-                    layout.draw_pressed_v0(i),
-                    layout.draw_pressed_u1(i),
-                    layout.draw_pressed_v1(i),
-                ],
-            )
-        } else if over && layout.draw_hover_texture_com_id(i) != 0 {
-            (
-                layout.draw_hover_texture_com_id(i),
-                [
-                    layout.draw_hover_u0(i),
-                    layout.draw_hover_v0(i),
-                    layout.draw_hover_u1(i),
-                    layout.draw_hover_v1(i),
-                ],
-            )
-        } else {
-            (
-                layout.draw_texture_com_id(i),
-                [
-                    layout.draw_u0(i),
-                    layout.draw_v0(i),
-                    layout.draw_u1(i),
-                    layout.draw_v1(i),
-                ],
-            )
-        };
-        if texture != 0 {
-            ui.image_rect(
-                texture,
-                fitted.x + r.x * scale,
-                fitted.y + r.y * scale,
-                fitted.x + (r.x + r.w) * scale,
-                fitted.y + (r.y + r.h) * scale,
-                uv[0],
-                uv[1],
-                uv[2],
-                uv[3],
-            );
-        }
-        if layout.draw_is_interactive(i) {
-            let name = name.to_owned();
-            track_press(ui, id, over, down, || {
-                state.borrow_mut().load_click(&name);
-            });
+    let events = tree.render(ui, [fitted.x, fitted.y], scale, UiPointer::sample_host(ui));
+    for event in events {
+        if let UiEvent::Clicked { name, .. } = event {
+            state.borrow_mut().load_click(&name);
         }
     }
 

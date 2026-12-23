@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{ControlKind, UiPointer, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
@@ -39,6 +44,7 @@ pub(crate) struct Pal4MagicMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    tree: RefCell<Option<UiTree>>,
     state: RefCell<State>,
 }
 
@@ -53,6 +59,7 @@ impl Pal4MagicMenu {
             game,
             input,
             layout: RefCell::new(None),
+            tree: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
     }
@@ -138,47 +145,45 @@ impl Pal4MagicMenu {
         role: i32,
         element: i32,
     ) {
-        let art = self.art();
-        let Some(layout) = &art.0 else { return };
+        let layout = self.layout.borrow().clone();
+        let (Some(layout), mut tree_guard) = (layout, self.tree.borrow_mut()) else {
+            return;
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
+        sync_tree_visuals(tree, &layout);
         let elements_ok = self.game.magic_elements_granted();
         let learn_ok = self.game.magic_learn_granted();
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            if !self.visible(id, role, element) {
-                continue;
-            }
-            let name = layout.window_name(id);
+        for node in tree.roots_mut() {
+            node.visible = self.visible(node.id as i32, role, element);
             let mut enabled = true;
-            let mut selected = false;
-            if name == "BtnStunt" {
+            let mut sel = false;
+            if node.name == "BtnStunt" {
                 enabled = learn_ok;
-                selected = element == -1;
+                sel = element == -1;
             }
-            if let Some(e) = BUTTONS.iter().position(|button| *button == name) {
+            if let Some(e) = BUTTONS.iter().position(|button| *button == node.name) {
                 enabled = elements_ok;
-                selected = element == e as i32;
+                sel = element == e as i32;
             }
-            for row in 0..6 {
-                if name == format!("BtnMagicPoint{row}") {
-                    let id = self.game.magic_id(element, row);
-                    enabled = id > 0
-                        && (self.game.magic_learned(role, id)
-                            || self.game.can_learn_magic(role, id));
+            if let Some(suffix) = node.name.strip_prefix("BtnMagicPoint") {
+                if let Ok(row) = suffix.parse::<i32>() {
+                    if (0..6).contains(&row) {
+                        let id = self.game.magic_id(element, row);
+                        enabled = id > 0
+                            && (self.game.magic_learned(role, id)
+                                || self.game.can_learn_magic(role, id));
+                    }
                 }
             }
-            let rect = art.window_rect(id);
-            let over = enabled && rect.contains(x, y) && layout.draw_is_interactive(i);
-            let state = if !enabled {
-                3
-            } else if selected {
-                4
-            } else if over {
-                if down { 2 } else { 1 }
-            } else {
-                0
-            };
-            art.draw_sprite(i, state).draw(ui, rect, ox, oy, scale);
+            node.enabled = enabled;
+            if let ControlKind::Button { selected, .. } = &mut node.kind {
+                *selected = sel;
+            }
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 
     fn text(ui: &ComRc<IUiHost>, rect: Rect, value: &str, ox: f32, oy: f32, scale: f32, gray: f32) {
@@ -251,6 +256,7 @@ impl Pal4MagicMenu {
 
 impl IPal4MagicMenuImpl for Pal4MagicMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
+        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
         *self.layout.borrow_mut() = layout;
     }
     fn reset(&self) {

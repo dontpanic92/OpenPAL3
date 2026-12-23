@@ -1,10 +1,15 @@
+use std::cell::RefCell;
+
 use anyhow::Context;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use mini_fs::MiniFs;
-use radiance::comdef::{IArmatureComponent, IUiHost};
+use radiance::{
+    comdef::{IArmatureComponent, IUiHost},
+    ui::{ControlKind, UiNode, UiPointer, UiRect, UiTree},
+};
 
-use crate::loaders::cegui::sequence::SequenceAnimation;
+use crate::loaders::cegui::{sequence::SequenceAnimation, ui_tree::build_ui_tree};
 
 use super::native_ui::{NativeLayout, Rect, Sprite};
 
@@ -106,7 +111,7 @@ pub(super) struct RepeatTouch {
     slow_elapsed: Option<f32>,
     frozen: Option<ComRc<IArmatureComponent>>,
     art: [Option<NativeLayout>; 2],
-    click_fill: Sprite,
+    trees: RefCell<[Option<UiTree>; 2]>,
     click_button: Option<ClickButton>,
 }
 
@@ -143,14 +148,40 @@ impl RepeatTouch {
     }
 
     pub(super) fn set_art(&mut self, mode: Mode, art: NativeLayout, vfs: &MiniFs) {
+        let mut tree = art.0.as_ref().map(build_ui_tree);
         if mode == Mode::Click {
-            // ImgBar is frame-only; resolve its authored fill from the shared atlas.
-            self.click_fill = art.sprite("youshang0", "nenliangtiao");
+            // ImgBar is frame-only; resolve its authored fill from the shared atlas
+            // and attach it as a ProgressBar child of "di" so it draws right after
+            // "di" and behind "ImgBar".
+            let click_fill = art.sprite("youshang0", "nenliangtiao");
+            if let Some(tree) = tree.as_mut() {
+                let bar_rect = art.rect("ImgBar");
+                if let Some(di) = tree.node_by_name_mut("di") {
+                    let local_rect = UiRect::new(
+                        bar_rect.x - di.rect.x,
+                        bar_rect.y - di.rect.y,
+                        bar_rect.w,
+                        bar_rect.h,
+                    );
+                    di.children.push(UiNode::new(
+                        u32::MAX,
+                        "__click_fill",
+                        local_rect,
+                        ControlKind::ProgressBar {
+                            value: 0.0,
+                            max: 1.0,
+                            fill: click_fill.to_ui_visual(),
+                            horizontal: true,
+                        },
+                    ));
+                }
+            }
             match ClickButton::load(&art, vfs) {
                 Ok(button) => self.click_button = Some(button),
                 Err(error) => log::warn!("PAL4 click-game button animation: {error:#}"),
             }
         }
+        self.trees.get_mut()[mode.layout_index()] = tree;
         self.art[mode.layout_index()] = Some(art);
     }
 
@@ -248,36 +279,25 @@ impl RepeatTouch {
             return;
         };
         let Some(art) = self.art(mode) else { return };
-        let Some(layout) = &art.0 else { return };
+        let mut trees = self.trees.borrow_mut();
+        let Some(tree) = trees[mode.layout_index()].as_mut() else {
+            return;
+        };
         let (screen, scale) = Rect::viewport(ui).fit(800., 600.);
-        let bar = art.rect("kuaisuanjian");
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            let name = layout.window_name(id);
-            let mut rect = art.window_rect(id);
-            if mode != Mode::Click && name == "ImgPointer" {
-                rect.x = bar.x + pointer_x(progress);
+        if mode != Mode::Click {
+            let bar = art.rect("kuaisuanjian");
+            if let Some(node) = tree.node_by_name_mut("ImgPointer") {
+                node.rect.x = bar.x + pointer_x(progress);
             }
-            if mode == Mode::Click
-                && name == CLICK_BUTTON
-                && let Some(sprite) = self.click_button.as_ref().and_then(ClickButton::sprite)
+        } else {
+            if let Some(sprite) = self.click_button.as_ref().and_then(ClickButton::sprite)
+                && let Some(node) = tree.node_by_name_mut(CLICK_BUTTON)
             {
-                sprite.draw(ui, rect, screen.x, screen.y, scale);
-            } else {
-                art.draw_sprite(i, 0)
-                    .draw(ui, rect, screen.x, screen.y, scale);
+                node.visual = sprite.to_ui_visual();
             }
-            if mode == Mode::Click && name == "di" && progress > 0. {
-                self.click_fill.draw_fraction(
-                    ui,
-                    art.rect("ImgBar"),
-                    screen.x,
-                    screen.y,
-                    scale,
-                    progress,
-                );
-            }
+            tree.set_progress(u32::MAX, progress, 1.0);
         }
+        tree.render(ui, [screen.x, screen.y], scale, UiPointer::disabled());
     }
 }
 

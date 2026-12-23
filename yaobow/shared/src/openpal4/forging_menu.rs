@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{ControlKind, UiPointer, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
@@ -52,6 +57,8 @@ pub(crate) struct Pal4ForgingMenu {
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     dialog: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    tree: RefCell<Option<UiTree>>,
+    dialog_tree: RefCell<Option<UiTree>>,
     chrome: RefCell<ListChrome>,
     headers: RefCell<[Sprite; 5]>,
     state: RefCell<State>,
@@ -69,6 +76,8 @@ impl Pal4ForgingMenu {
             input,
             layout: RefCell::new(None),
             dialog: RefCell::new(None),
+            tree: RefCell::new(None),
+            dialog_tree: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             headers: RefCell::new(std::array::from_fn(|_| Sprite::default())),
             state: RefCell::new(State::default()),
@@ -175,36 +184,32 @@ impl Pal4ForgingMenu {
         has_eq_caption: bool,
         mode: i32,
     ) {
-        let art = self.art();
-        let Some(layout) = &art.0 else { return };
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            if !self.visible(id, mode, has_eq_caption) {
-                continue;
-            }
-            let name = layout.window_name(id);
+        let layout = self.layout.borrow().clone();
+        let (Some(layout), mut tree_guard) = (layout, self.tree.borrow_mut()) else {
+            return;
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
+        sync_tree_visuals(tree, &layout);
+        for node in tree.roots_mut() {
+            node.visible = self.visible(node.id as i32, mode, has_eq_caption);
             let mut enabled = true;
-            let mut selected = false;
-            if let Some(m) = MODES.iter().position(|button| *button == name) {
+            let mut sel = false;
+            if let Some(m) = MODES.iter().position(|button| *button == node.name) {
                 enabled = self.game.smith_mode_granted(m as i32);
-                selected = mode == m as i32;
+                sel = mode == m as i32;
             }
-            if name == "anniu1" {
+            if node.name == "anniu1" {
                 enabled = can_act;
             }
-            let rect = art.window_rect(id);
-            let over = enabled && rect.contains(x, y) && layout.draw_is_interactive(i);
-            let image = if !enabled {
-                3
-            } else if selected {
-                4
-            } else if over {
-                if down { 2 } else { 1 }
-            } else {
-                0
-            };
-            art.draw_sprite(i, image).draw(ui, rect, ox, oy, scale);
+            node.enabled = enabled;
+            if let ControlKind::Button { selected, .. } = &mut node.kind {
+                *selected = sel;
+            }
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 
     fn clamp(&self, state: &mut State) {
@@ -465,16 +470,11 @@ impl Pal4ForgingMenu {
         );
         let yes = if state.pending == 0 { "BtOk" } else { "BtYes" };
         let art = self.dialog_art();
-        if let Some(handle) = &art.0 {
-            for i in 0..handle.draw_count() {
-                let id = handle.draw_window_id(i);
-                let name = handle.window_name(id);
-                if name != yes && !(state.pending != 0 && name == "BtNo") {
-                    continue;
-                }
-                art.draw_sprite(i, 0)
-                    .draw(ui, art.window_rect(id), left, top, scale);
+        if let Some(tree) = self.dialog_tree.borrow_mut().as_mut() {
+            for node in tree.roots_mut() {
+                node.visible = node.name == yes || (state.pending != 0 && node.name == "BtNo");
             }
+            tree.render(ui, [left, top], scale, UiPointer::disabled());
         }
         if Self::hit(
             state,
@@ -1093,6 +1093,8 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         art.image("zuozi", 0, "zi0", "zhuzao");
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
         *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
+        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
+        *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
         *self.layout.borrow_mut() = layout;
         *self.dialog.borrow_mut() = dialog;
     }

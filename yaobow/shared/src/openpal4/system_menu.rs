@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{ControlKind, UiPointer, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
@@ -117,6 +122,9 @@ pub(crate) struct Pal4SystemMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     art: RefCell<Artwork>,
+    tree: RefCell<Option<UiTree>>,
+    dialog_tree: RefCell<Option<UiTree>>,
+    portable_tree: RefCell<Option<UiTree>>,
     state: RefCell<State>,
 }
 
@@ -135,6 +143,9 @@ impl Pal4SystemMenu {
             game,
             input,
             art: RefCell::new(Artwork::default()),
+            tree: RefCell::new(None),
+            dialog_tree: RefCell::new(None),
+            portable_tree: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
     }
@@ -305,46 +316,48 @@ impl Pal4SystemMenu {
         modal: bool,
         state: &State,
     ) {
-        let art = NativeLayout(Some(layout.clone()));
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            let name = layout.window_name(id);
-            if modal {
-                if !["BtYes", "BtNo", "BtOk"].contains(&name)
-                    || (name == "BtOk") != (state.modal == 4)
-                {
-                    continue;
-                }
-            } else if !self.standalone_save_active() && !self.visible(layout, id, state) {
-                continue;
-            }
-            let rect = art.window_rect(id);
-            let over = rect.contains(x, y) && layout.draw_is_interactive(i);
-            let selected =
-                !modal && !self.standalone_save_active() && self.setting_selected(state, name);
-            let focused = !modal
+        let mut tree_guard = if modal {
+            self.dialog_tree.borrow_mut()
+        } else if self.standalone_save_active() {
+            self.portable_tree.borrow_mut()
+        } else {
+            self.tree.borrow_mut()
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
+        sync_tree_visuals(tree, layout);
+        let interactive = !state.waiting && (modal || state.modal < 0);
+        for node in tree.roots_mut() {
+            let id = node.id as i32;
+            node.visible = if modal {
+                ["BtYes", "BtNo", "BtOk"].contains(&node.name.as_str())
+                    && (node.name == "BtOk") == (state.modal == 4)
+            } else {
+                self.standalone_save_active() || self.visible(layout, id, state)
+            };
+            let sel = !modal
+                && !self.standalone_save_active()
+                && self.setting_selected(state, &node.name);
+            let focused = interactive
+                && !modal
                 && !self.game.portable_save_active()
                 && state.mode == 2
                 && state.setting_focus >= 0
                 && SETTING_NAMES
                     .get(state.setting_focus as usize)
-                    .is_some_and(|n| *n == name);
-            let hover = if !state.waiting && (modal || state.modal < 0) && (over || focused) {
-                if over && down { 2 } else { 1 }
-            } else {
-                0
-            };
-            let sprite = if selected {
-                art.draw_sprite(i, 4)
-            } else {
-                art.draw_sprite(i, hover)
-            };
-            if sprite.texture() != 0 {
-                sprite.draw(ui, rect, ox, oy, scale);
-            } else {
-                art.draw_sprite(i, 0).draw(ui, rect, ox, oy, scale);
+                    .is_some_and(|n| *n == node.name);
+            node.focused = focused;
+            if let ControlKind::Button { selected, .. } = &mut node.kind {
+                *selected = sel;
             }
         }
+        let pointer = if interactive {
+            UiPointer::new([ox + x * scale, oy + y * scale], down, false)
+        } else {
+            UiPointer::disabled()
+        };
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 
     fn text(
@@ -549,6 +562,8 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         art.thumb_highlight = main.sprite("gy0", "huakuai2");
         art.marker = main.sprite("jingquedianji0", "huali");
         art.rows = SaveRows::new(layout.clone(), "ImgDataMask");
+        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
+        *self.dialog_tree.borrow_mut() = dialog.as_ref().map(build_ui_tree);
         art.layout = layout;
         art.dialog = dialog;
     }
@@ -558,6 +573,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         let portable = NativeLayout(layout.clone());
         art.portable_marker = portable.sprite("jingquedianji0", "huali");
         art.portable_rows = SaveRows::new(layout.clone(), "ImgSelectMask");
+        *self.portable_tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
         art.portable = layout;
     }
 

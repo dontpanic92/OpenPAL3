@@ -1,8 +1,14 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{UiPointer, UiRect, UiSprite, UiTree, UiVisual},
+};
 use radiance_scripting::comdef::services::IUiLayoutHandle;
+
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 
 use super::{
     comdef::{IPal4LoadingOverlay, IPal4LoadingOverlayImpl},
@@ -19,8 +25,47 @@ const FAIRY_DT_CAP: f32 = 0.0333333;
 const FAIRY_FPS: f32 = 8.;
 const PAINT_TIMEOUT: f32 = 0.1;
 
+struct LoadingTree {
+    tree: UiTree,
+    bar_range: Option<(f32, f32)>,
+    mask_orig: Option<UiRect>,
+    fairy_node_id: Option<u32>,
+    fairy_orig_x: f32,
+    fairy_frames: Vec<UiSprite>,
+}
+
+impl LoadingTree {
+    fn from_layout(layout: &ComRc<IUiLayoutHandle>) -> Self {
+        let mut tree = build_ui_tree(layout);
+        let bar_range = tree
+            .find("blanklightfull")
+            .map(|node| (node.rect.x, node.rect.width));
+        let mask_orig = tree.find("ImgMask").map(|node| node.rect);
+        let mut fairy_node_id = None;
+        let mut fairy_orig_x = 0.0;
+        let mut fairy_frames = Vec::new();
+        for root in tree.roots_mut() {
+            if let UiVisual::Animated(seq) = &root.visual {
+                fairy_node_id = Some(root.id);
+                fairy_orig_x = root.rect.x;
+                fairy_frames = seq.frames.iter().map(|f| f.sprite).collect();
+                break;
+            }
+        }
+        Self {
+            tree,
+            bar_range,
+            mask_orig,
+            fairy_node_id,
+            fairy_orig_x,
+            fairy_frames,
+        }
+    }
+}
+
 pub(crate) struct Pal4LoadingOverlay {
     layout: Option<ComRc<IUiLayoutHandle>>,
+    loading_tree: Rc<RefCell<Option<LoadingTree>>>,
     phase: Cell<i32>,
     frames_drawn: Cell<i32>,
     paint_elapsed: Cell<f32>,
@@ -34,8 +79,10 @@ ComObject_Pal4LoadingOverlay!(super::Pal4LoadingOverlay);
 
 impl Pal4LoadingOverlay {
     pub fn create(layout: Option<ComRc<IUiLayoutHandle>>) -> ComRc<IPal4LoadingOverlay> {
+        let loading_tree = layout.as_ref().map(LoadingTree::from_layout);
         ComRc::from_object(Self {
             layout,
+            loading_tree: Rc::new(RefCell::new(loading_tree)),
             phase: Cell::new(IDLE),
             frames_drawn: Cell::new(0),
             paint_elapsed: Cell::new(0.),
@@ -137,13 +184,18 @@ impl IPal4LoadingOverlayImpl for Pal4LoadingOverlay {
         self.advance_fairy(dt);
         if let Some(layout) = &self.layout {
             let layout = layout.clone();
+            let loading_tree = self.loading_tree.clone();
             let progress = self.target_progress.get();
             let fairy = self.fairy_index.get();
             let paint_ui = ui.clone();
             ui.window_fullscreen(
                 "##pal4_loading",
                 128,
-                ui_action(move || paint(&paint_ui, &layout, progress, fairy)),
+                ui_action(move || {
+                    if let Some(lt) = loading_tree.borrow_mut().as_mut() {
+                        paint(&paint_ui, &layout, lt, progress, fairy);
+                    }
+                }),
             );
         } else {
             ui.window_fullscreen("##pal4_loading", 128, ui_action(|| {}));
@@ -153,7 +205,13 @@ impl IPal4LoadingOverlayImpl for Pal4LoadingOverlay {
     }
 }
 
-fn paint(ui: &ComRc<IUiHost>, layout: &ComRc<IUiLayoutHandle>, progress: f32, fairy: i32) {
+fn paint(
+    ui: &ComRc<IUiHost>,
+    layout: &ComRc<IUiLayoutHandle>,
+    lt: &mut LoadingTree,
+    progress: f32,
+    fairy: i32,
+) {
     let w = ui.display_size_x() as f32;
     let h = ui.display_size_y() as f32;
     let nw = layout.native_width() as f32;
@@ -164,103 +222,34 @@ fn paint(ui: &ComRc<IUiHost>, layout: &ComRc<IUiLayoutHandle>, progress: f32, fa
     let scale = (w / nw).min(h / nh);
     let x = (w - nw * scale) * 0.5;
     let y = (h - nh * scale) * 0.5;
-    let count = layout.draw_count();
-    for i in 0..count {
-        if layout.window_name(layout.draw_window_id(i)) == "ditu" {
-            let texture = layout.draw_texture_com_id(i);
-            if texture != 0 {
-                ui.set_cursor_pos(0., 0.);
-                ui.image_uv(
-                    texture,
-                    w,
-                    h,
-                    layout.draw_u0(i),
-                    layout.draw_v0(i),
-                    layout.draw_u1(i),
-                    layout.draw_v1(i),
-                );
-            }
-            break;
-        }
+
+    if let Some(ditu) = lt.tree.find_mut("ditu") {
+        ditu.rect = UiRect::new(-x / scale, -y / scale, w / scale, h / scale);
     }
-    let mut bar_left = -1.;
-    let mut bar_width = 0.;
-    for i in 0..count {
-        if layout.window_name(layout.draw_window_id(i)) == "blanklightfull" {
-            bar_left = x + layout.draw_x(i) * scale;
-            bar_width = layout.draw_w(i) * scale;
-            break;
-        }
+    if let (Some(orig), Some(mask)) = (lt.mask_orig, lt.tree.find_mut("ImgMask")) {
+        mask.visible = progress < 1.0;
+        let new_w = orig.width * (1.0 - progress);
+        mask.rect = UiRect::new(orig.x + orig.width - new_w, orig.y, new_w, orig.height);
     }
-    for i in 0..count {
-        let cx = x + layout.draw_x(i) * scale;
-        let cy = y + layout.draw_y(i) * scale;
-        let cw = layout.draw_w(i) * scale;
-        let ch = layout.draw_h(i) * scale;
-        if cw <= 0. || ch <= 0. {
-            continue;
-        }
-        let name = layout.window_name(layout.draw_window_id(i));
-        if name == "ditu" {
-            continue;
-        }
-        if name == "ImgMask" {
-            if progress >= 1. {
-                continue;
-            }
-            let new_w = cw * (1. - progress);
-            let texture = layout.draw_texture_com_id(i);
-            if texture != 0 && new_w > 0. {
-                ui.set_cursor_pos(cx + cw - new_w, cy);
-                ui.image_uv(
-                    texture,
-                    new_w,
-                    ch,
-                    layout.draw_u0(i),
-                    layout.draw_v0(i),
-                    layout.draw_u1(i),
-                    layout.draw_v1(i),
-                );
-            }
-            continue;
-        }
-        let frames = layout.draw_frame_count(i);
-        if frames > 0 {
-            let frame = fairy.clamp(0, frames - 1);
-            let texture = layout.draw_frame_texture_com_id(i, frame);
-            if texture != 0 {
-                let draw_x = if bar_left >= 0. && bar_width > 0. {
-                    bar_left + progress * bar_width - cw * 0.5
+    if let Some(fairy_id) = lt.fairy_node_id {
+        let frame_sprite = lt
+            .fairy_frames
+            .get(fairy.clamp(0, (lt.fairy_frames.len() as i32 - 1).max(0)) as usize)
+            .copied();
+        if let Some(node) = lt.tree.node_mut(fairy_id) {
+            node.visual = frame_sprite.map(UiVisual::Sprite).unwrap_or(UiVisual::None);
+            node.rect.x = if let Some((bar_x, bar_w)) = lt.bar_range {
+                if bar_w > 0.0 {
+                    bar_x + progress * bar_w - node.rect.width * 0.5
                 } else {
-                    cx
-                };
-                ui.set_cursor_pos(draw_x, cy);
-                ui.image_uv(
-                    texture,
-                    cw,
-                    ch,
-                    layout.draw_frame_u0(i, frame),
-                    layout.draw_frame_v0(i, frame),
-                    layout.draw_frame_u1(i, frame),
-                    layout.draw_frame_v1(i, frame),
-                );
-            }
-            continue;
-        }
-        let texture = layout.draw_texture_com_id(i);
-        if texture != 0 {
-            ui.set_cursor_pos(cx, cy);
-            ui.image_uv(
-                texture,
-                cw,
-                ch,
-                layout.draw_u0(i),
-                layout.draw_v0(i),
-                layout.draw_u1(i),
-                layout.draw_v1(i),
-            );
+                    lt.fairy_orig_x
+                }
+            } else {
+                lt.fairy_orig_x
+            };
         }
     }
+    lt.tree.render(ui, [x, y], scale, UiPointer::disabled());
 }
 
 #[cfg(test)]

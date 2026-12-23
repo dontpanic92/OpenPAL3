@@ -1,8 +1,13 @@
 use std::cell::RefCell;
 
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    ui::{ControlKind, UiPointer, UiTree},
+};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+
+use crate::loaders::cegui::ui_tree::{build_ui_tree, sync_tree_visuals};
 
 use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
@@ -34,6 +39,7 @@ pub(crate) struct Pal4MissionMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
+    tree: RefCell<Option<UiTree>>,
     chrome: RefCell<ListChrome>,
     state: RefCell<State>,
 }
@@ -49,6 +55,7 @@ impl Pal4MissionMenu {
             game,
             input,
             layout: RefCell::new(None),
+            tree: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             state: RefCell::new(State::default()),
         })
@@ -122,27 +129,23 @@ impl Pal4MissionMenu {
         down: bool,
         mode: i32,
     ) {
-        let art = self.art();
-        let Some(layout) = &art.0 else { return };
-        for i in 0..layout.draw_count() {
-            let id = layout.draw_window_id(i);
-            if !self.visible(id, mode) {
-                continue;
+        let layout = self.layout.borrow().clone();
+        let (Some(layout), mut tree_guard) = (layout, self.tree.borrow_mut()) else {
+            return;
+        };
+        let Some(tree) = tree_guard.as_mut() else {
+            return;
+        };
+        sync_tree_visuals(tree, &layout);
+        for node in tree.roots_mut() {
+            node.visible = self.visible(node.id as i32, mode);
+            if let ControlKind::Button { selected, .. } = &mut node.kind {
+                *selected = (node.name == "BtnMission" && mode == 0)
+                    || (node.name == "BtnScenario" && mode == 1);
             }
-            let name = layout.window_name(id);
-            let selected =
-                (name == "BtnMission" && mode == 0) || (name == "BtnScenario" && mode == 1);
-            let rect = art.window_rect(id);
-            let over = rect.contains(x, y) && layout.draw_is_interactive(i);
-            let state = if selected {
-                4
-            } else if over {
-                if down { 2 } else { 1 }
-            } else {
-                0
-            };
-            art.draw_sprite(i, state).draw(ui, rect, ox, oy, scale);
         }
+        let pointer = UiPointer::new([ox + x * scale, oy + y * scale], down, false);
+        tree.render(ui, [ox, oy], scale, pointer);
     }
 
     fn scrollbar(
@@ -231,6 +234,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List");
+        *self.tree.borrow_mut() = layout.as_ref().map(build_ui_tree);
         *self.layout.borrow_mut() = layout;
     }
 
