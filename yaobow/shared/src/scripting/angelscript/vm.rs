@@ -832,8 +832,10 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 95 => command!(cmpi: i32, rhs: i32),
                 96 => command!(cmpi: u32, rhs: u32),
                 97 => {
+                    let was_immediate = self.imm;
                     command!(callsys, function_index: i32);
-                    if !self.imm || !self.yield_func.is_empty() {
+                    // Entering immediate mode does not extend an already ordinary tick.
+                    if !was_immediate || !self.imm || !self.yield_func.is_empty() {
                         return;
                     }
                 }

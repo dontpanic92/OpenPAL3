@@ -17357,9 +17357,13 @@ audibility. Codec decode, device output, audio, and movie-flag
 persistence are adapted.
 
 The two NPC hides occur on ticks 5461 and 5464, and the two model
-hides on 5467 and 5470. The native immediate-mode section uses
-one tick (5475) for the camera flags, party placements and Shows,
-and `giIMMEnd`. Slot 2 starts `C10` on tick 5478; `MC001/001`
+hides on 5467 and 5470. `giIMMBegin` ends the ordinary VM tick
+5474 at saved PC `0x1f72`. On tick 5475 the immediate-mode VM
+handles the camera flags, party placements and Shows together,
+then `giIMMEnd` ends the tick at `0x2142`. In both dumps the
+script executor selects its ordinary or immediate loop before
+executing the current slice (`0x007dccda`–`0x007dcd30`).
+Slot 2 starts `C10` on tick 5478; `MC001/001`
 launches at `0x2268` on tick 5484, the 31st update of the composed
 suffix. The isolated suffix's tick 64 locates the same authored
 call but does not preserve the native immediate-mode scheduling.

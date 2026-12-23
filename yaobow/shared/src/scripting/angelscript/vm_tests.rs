@@ -10,7 +10,7 @@ use super::ScriptVm;
 
 #[test]
 #[ignore = "requires an unpacked PAL4 install; set PAL4_ASSET_ROOT"]
-fn original_q09y_suffix_matches_the_retail_vm_slices() {
+fn original_q09y_suffix_matches_the_composed_retail_vm_slices() {
     use super::super::{ContinuationState, GlobalFunctionState, ScriptGlobalFunction};
     use std::path::PathBuf;
 
@@ -51,7 +51,11 @@ fn original_q09y_suffix_matches_the_retail_vm_slices() {
                         assert_eq!((pop(), pop()), (0, 0));
                         vm.get_object(object as usize).unwrap().clone()
                     }
-                    -74 | -55 | -56 => String::new(),
+                    -74 => String::new(),
+                    -55 | -56 => {
+                        vm.imm = ordinal == -55;
+                        String::new()
+                    }
                     -120 | -103 | -105 | -113 => {
                         assert_eq!(pop(), 0);
                         String::new()
@@ -69,7 +73,7 @@ fn original_q09y_suffix_matches_the_retail_vm_slices() {
                 vm.vm_context.1.push((tick, marker));
                 vm.set_ret_value(1);
                 if intermediate {
-                    // Replay the retail fixture's pending polls at 4 and 5, release at 6.
+                    // Replay native 005 waiter admission: pending at 4 and 5, release at 6.
                     GlobalFunctionState::Yield(Box::new(|vm, _| {
                         if vm.vm_context.0 < 6 {
                             ContinuationState::Loop
@@ -95,10 +99,7 @@ fn original_q09y_suffix_matches_the_retail_vm_slices() {
     }
     let retail_pcs = [
         0x1d66, 0x1d7c, 0x1dba, 0x1dba, 0x1dba, 0x1dd6, 0x1de8, 0x1e26, 0x1e38, 0x1e4a, 0x1e88,
-        0x1e9a, 0x1eac, 0x1eea, 0x1efc, 0x1f0e, 0x1f4c, 0x1f5e, 0x1f66, 0x1f6a, 0x1f72, 0x1f76,
-        0x1f82, 0x1f86, 0x1f92, 0x1f96, 0x1fa2, 0x1fa6, 0x1fb2, 0x1fb6, 0x1fda, 0x1fde, 0x1ff2,
-        0x1ff6, 0x201e, 0x2022, 0x203a, 0x203e, 0x2066, 0x206a, 0x2082, 0x2086, 0x20ae, 0x20b2,
-        0x20ca, 0x20ce, 0x20e2, 0x20e6, 0x20fe, 0x2102, 0x211a, 0x211e, 0x2136, 0x213a, 0x2142,
+        0x1e9a, 0x1eac, 0x1eea, 0x1efc, 0x1f0e, 0x1f4c, 0x1f5e, 0x1f66, 0x1f6a, 0x1f72, 0x2142,
         0x2146, 0x215c, 0x21a2, 0x21b4, 0x21c2, 0x2200, 0x221c, 0x2232, 0x2270,
     ];
     for (i, expected) in retail_pcs.into_iter().enumerate() {
@@ -120,9 +121,9 @@ fn original_q09y_suffix_matches_the_retail_vm_slices() {
             (11, "MN002"),
             (14, "MO001"),
             (17, "MO002"),
-            (58, "C10"),
-            (61, "MC001"),
-            (64, "001")
+            (25, "C10"),
+            (28, "MC001"),
+            (31, "001")
         ]
     );
 }
@@ -242,6 +243,10 @@ fn immediate_mode_skips_instruction_yields_but_preserves_blocking_continuations(
     let mut vm = ScriptVm::new(globals.clone(), module, 0, ());
     vm.execute(0.1);
     assert!(vm.imm);
+    assert_eq!(vm.context.as_ref().unwrap().pc, 8);
+    assert_eq!(globals.borrow().get_global(0), 0);
+    vm.execute(0.1);
+    assert_eq!(vm.context.as_ref().unwrap().pc, 20);
     assert_eq!(globals.borrow().get_global(0), 0);
     vm.execute(0.1);
     assert_eq!(globals.borrow().get_global(0), 0);
