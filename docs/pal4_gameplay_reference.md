@@ -8592,6 +8592,33 @@ invalidate the old pairing. Do not move camera updates or enable
 picking on the strength of the previous viewport, a new size query,
 or a later rendered camera pose. No ordering or runtime gate changed.
 
+**Implemented in OpenPAL4:**
+- `RenderingEngine::confirmed_scene_extent()` (`VulkanRenderingEngine`
+  backed by `self.swapchain.as_ref()?.scene_extent()`) exposes the
+  renderer-confirmed allocated scene raster (returning `None` before
+  allocation, when headless, or after `notify_resized` drops the
+  swapchain).
+- `InputEngine::get_client_cursor_pos()` polls Win32 `GetCursorPos` +
+  `ScreenToClient(hwnd, &pt)` without clamping, DPI rescaling, or
+  half-pixel offset, with synthetic overrides in `SyntheticInputBridge`
+  and `Key::Control` mapped on Windows and winit.
+- `yaobow/shared/src/openpal4/action_reducer.rs` implements the PAL4
+  discrete action reducer (`duration`, `mode`, 100 ms quick-chain and
+  retained release pulse preserved at 100 ms / cleared at 101 ms, Escape
+  inhibit, and `0x00407760` reset on `lock_player`).
+- `yaobow/shared/src/openpal4/field_picker.rs` implements the
+  `0x005e9320 -> 0x007bb440` ray builder, visible static/skinned clump
+  segment intersection (`first-visited` tie-breaking), class-5 EVF ray
+  intersection (`selected_evf` marked before priority), the `0x00425020`
+  priority/cache resolver, and Ctrl-peek pose restoration (immediate
+  no-seek on special claim, seek on ordinary movement).
+- `OpenPAL4Director::update` executes the GOB-to-party claim immediately
+  after `advance_world_mechanisms` and before `update_world` /
+  `Pal4PartyController::on_updating`, with scene-scoped state on
+  `Pal4GameContext` (never saved) and invalidation hooks on
+  `Pal4VmContext::set_leader` (preserving reducer and peek) and
+  `Pal4VmContext::lock_player` (clearing peek and resetting reducer).
+
 Both fixed-pivot and following keyboard input use the verified 200-degree/second
 rate and positive-action precedence. At 125 ms and initial yaw 225 degrees,
 retail produced 250 for the positive action or both actions, and 200 for the

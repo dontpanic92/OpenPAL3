@@ -52,6 +52,14 @@ pub trait RenderingEngine {
     /// using `viewport` (which the caller derives from `view_extent()`).
     fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame);
     fn view_extent(&self) -> (u32, u32);
+
+    /// Confirmed allocated scene raster extent `(width, height)`, or `None`
+    /// when no scene target is currently allocated (headless, pre-init, or
+    /// invalidated by a pending resize / target recreation).
+    fn confirmed_scene_extent(&self) -> Option<(u32, u32)> {
+        None
+    }
+
     fn component_factory(&self) -> Rc<dyn ComponentFactory>;
 
     /// Notify the backend that the host window's drawable surface changed

@@ -5,7 +5,10 @@ use std::{
 };
 
 #[cfg(windows)]
-use winapi::um::winuser;
+use winapi::{
+    shared::windef::{HWND, POINT},
+    um::winuser,
+};
 
 use crate::application::Platform;
 
@@ -34,12 +37,16 @@ pub struct CoreInputEngine {
     keyboard: KeyboardInput,
     gamepad: GamepadInput,
     mouse: MouseInput,
+    #[cfg(windows)]
+    hwnd: HWND,
     #[cfg(any(ios, android))]
     touch_controls: Rc<RefCell<super::TouchControls>>,
 }
 
 impl CoreInputEngine {
     pub fn new(platform: &mut Platform) -> Rc<RefCell<CoreInputEngine>> {
+        #[cfg(windows)]
+        let hwnd = platform.hwnd();
         let engine = Rc::new(RefCell::new(CoreInputEngine {
             input_engine: Weak::new(),
             last_key_states: Box::new(vec![
@@ -66,6 +73,8 @@ impl CoreInputEngine {
             keyboard: KeyboardInput,
             gamepad: GamepadInput::new(),
             mouse: MouseInput::new(),
+            #[cfg(windows)]
+            hwnd,
             #[cfg(any(ios, android))]
             touch_controls: platform.touch_controls(),
         }));
@@ -182,6 +191,24 @@ impl InputEngine for CoreInputEngine {
 
     fn get_mouse_wheel(&self) -> f32 {
         self.mouse_wheel
+    }
+
+    #[cfg(windows)]
+    fn get_client_cursor_pos(&self) -> Option<(i32, i32)> {
+        if self.hwnd.is_null() {
+            return None;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        // Fresh poll without clamping, DPI rescaling, or half-pixel offset.
+        unsafe {
+            if winuser::GetCursorPos(&mut pt) == 0 {
+                return None;
+            }
+            if winuser::ScreenToClient(self.hwnd, &mut pt) == 0 {
+                return None;
+            }
+        }
+        Some((pt.x, pt.y))
     }
 }
 

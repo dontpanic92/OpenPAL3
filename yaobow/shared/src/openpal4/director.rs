@@ -1010,11 +1010,49 @@ impl IDirectorImpl for OpenPAL4Director {
             .borrow()
             .advance_world_mechanisms(effective_dt);
 
+        // GOB-to-party boundary (0x00519941): run PAL4's cursor-claim and
+        // Ctrl-peek arbitration using the renderer-confirmed scene raster
+        // and the live camera pose at GOB-pass exit, before NPC/EFT/party updates.
+        let mut gob_boundary_claimed = false;
+        if can_start_scene_script && !script_present {
+            let confirmed_raster = self
+                .rendering_engine
+                .borrow()
+                .as_ref()
+                .and_then(|re| re.borrow().confirmed_scene_extent());
+            let boundary_function = {
+                let mut vm = self.vm.borrow_mut();
+                let ctx = vm.vm_context_mut();
+                if let Some(action) =
+                    ctx.run_gob_to_party_field_claim(confirmed_raster, effective_dt)
+                {
+                    gob_boundary_claimed = true;
+                    ctx.execute_scene_interaction(action)
+                } else {
+                    None
+                }
+            };
+            if let Some(function) = boundary_function {
+                let module = self
+                    .vm
+                    .borrow()
+                    .vm_context
+                    .scene
+                    .borrow()
+                    .module
+                    .clone()
+                    .unwrap();
+                self.vm
+                    .borrow_mut()
+                    .set_function_by_name2(module, &function);
+            }
+        }
+
         self.vm
             .borrow_mut()
             .update_world(effective_dt, motion_dt, script_present);
 
-        if can_start_scene_script {
+        if can_start_scene_script && !gob_boundary_claimed {
             // Establish the scene's default ("baseline") BGM before any
             // event/trigger script runs this block, so a cutscene's
             // `giScriptMusicPlay` still overrides it. One-shot per block

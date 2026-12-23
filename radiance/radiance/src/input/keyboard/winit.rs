@@ -117,6 +117,7 @@ fn map_keycode(code: KeyCode) -> Key {
         KeyCode::PageDown => Key::PageDown,
         KeyCode::Comma => Key::Comma,
         KeyCode::Period => Key::Period,
+        KeyCode::ControlLeft | KeyCode::ControlRight => Key::Control,
         _ => Key::Unknown,
     }
 }

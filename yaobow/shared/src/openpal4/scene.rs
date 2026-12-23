@@ -3553,6 +3553,272 @@ impl Pal4Scene {
         nearest
     }
 
+    pub(crate) fn gob_interaction_for_entity(
+        &self,
+        entity: &ComRc<IEntity>,
+    ) -> Option<SceneInteraction> {
+        if !entity.enabled() || !entity.visible() {
+            return None;
+        }
+        let component = object_component(entity)?;
+        let component = component.inner::<Pal4ObjectComponent>();
+        let reward_available = component
+            .rewards
+            .as_ref()
+            .is_some_and(|r| r.borrow().available());
+        let switch_available = component
+            .switch
+            .as_ref()
+            .is_some_and(|s| s.borrow().available());
+        let camera_available = component.camera.as_ref().is_some_and(|c| c.available());
+        let quake_available = component
+            .quake
+            .as_ref()
+            .is_some_and(|quake| quake.borrow().available());
+        let item_activation_available = component
+            .item_activation
+            .as_ref()
+            .is_some_and(|c| c.borrow().available());
+        let traversal_available = component
+            .traversal
+            .as_ref()
+            .is_some_and(|c| c.borrow().available());
+        let saver_available = component.object_type() == GobObjectType::EFFECT
+            && component
+                .entry()
+                .get_parameter(fileformats::pal4::gob::GobEffectProperty::SAVER)
+                .and_then(GobProperty::value_i32)
+                .is_some_and(|saver| saver != 0)
+            && component
+                .entry()
+                .get_property(GobFixedProperty::RESEARCH_NUM)
+                .and_then(GobProperty::value_i32)
+                .unwrap_or(-1)
+                != 0;
+        let active = if component.camera.is_some()
+            || component.traversal.is_some()
+            || component.item_activation.is_some()
+            || component.quake.is_some()
+            || saver_available
+        {
+            component.active.get()
+        } else {
+            component.entry().active != 0
+        };
+        if !active {
+            return None;
+        }
+        if quake_available {
+            Some(SceneInteraction::Quake(entity.clone()))
+        } else if item_activation_available {
+            Some(SceneInteraction::ItemActivation(entity.clone()))
+        } else if traversal_available {
+            Some(SceneInteraction::Traversal(entity.clone()))
+        } else if camera_available {
+            Some(SceneInteraction::Camera(entity.clone()))
+        } else if switch_available {
+            Some(SceneInteraction::Switch(entity.clone()))
+        } else if saver_available {
+            Some(SceneInteraction::FieldSave)
+        } else if reward_available {
+            Some(SceneInteraction::Reward(entity.clone()))
+        } else {
+            if !component.active.get()
+                || (component.object_type() == GobObjectType::GENERIC
+                    && !component.research_enabled.get())
+            {
+                return None;
+            }
+            let research = component.research_function();
+            if research.is_empty()
+                || uses_legacy_ladder_examine(&self.scene_name, &self.block_name, &research)
+            {
+                return None;
+            }
+            Some(SceneInteraction::Script(research))
+        }
+    }
+
+    /// Build the projected + proximity pick snapshot at the GOB-to-party
+    /// boundary (`0x00425020`), reading the live camera pose directly.
+    pub(crate) fn build_field_pick_snapshot(
+        &self,
+        leader: usize,
+        confirmed_raster: Option<(u32, u32)>,
+        client_cursor: Option<(i32, i32)>,
+    ) -> super::field_picker::FieldPickSnapshot {
+        use super::field_picker::{
+            FieldPickSnapshot, ProjectedActorCandidate, ProjectedEvfCandidate,
+            ProjectedGobCandidate, ProximityCandidates, build_client_pick_ray,
+            evf_interaction_admitted, intersect_entity_segment, intersect_triangle_ray_distance,
+            pick_closest_first_visited,
+        };
+
+        let leader_pos = self.get_player(leader).world_transform().position();
+        let leader_diameter = self.player_interaction_diameters[leader];
+
+        let pick_segment = confirmed_raster.zip(client_cursor).and_then(|(raster, cursor)| {
+            let camera = self.scene.camera();
+            let camera_world = *camera.transform().matrix();
+            build_client_pick_ray(
+                cursor,
+                raster,
+                &camera_world,
+                camera.near_clip(),
+                camera.far_clip(),
+                0.5,
+            )
+        });
+
+        let mut projected_actor = None;
+        let mut projected_gob = None;
+        let mut projected_evf = None;
+
+        if let Some(segment) = pick_segment {
+            // 1. Projected Actor (0x0043c5c0): smallest segment fraction, first-visited wins ties.
+            let mut actor_hits = Vec::new();
+            for entity in self.scene.find_entities_by_tag(TAG_NPC) {
+                if !entity.enabled() || !entity.visible() {
+                    continue;
+                }
+                if let Some(t) = intersect_entity_segment(&entity, &segment) {
+                    actor_hits.push((entity, t));
+                }
+            }
+            if let Some((entity, _)) = pick_closest_first_visited(actor_hits) {
+                let name = entity.name();
+                let talk = self.npc_talk.get(&name).filter(|talk| talk.enabled);
+                let in_range = talk.is_some_and(|talk| {
+                    let dist = super::native_math::vector_length(Vec3::sub(
+                        &entity.world_transform().position(),
+                        &leader_pos,
+                    ));
+                    dist < talk.radius
+                });
+                let function = talk
+                    .filter(|talk| !talk.function.is_empty())
+                    .map(|talk| talk.function.clone());
+                projected_actor = Some(ProjectedActorCandidate {
+                    name,
+                    in_range,
+                    function,
+                });
+            }
+
+            // 2. Projected GOB (0x005a64f0): smallest segment fraction, first-visited wins ties.
+            let mut gob_hits = Vec::new();
+            for entity in self.scene.find_entities_by_tag(TAG_OBJECT) {
+                if !entity.enabled() || !entity.visible() {
+                    continue;
+                }
+                if let Some(t) = intersect_entity_segment(&entity, &segment) {
+                    gob_hits.push((entity, t));
+                }
+            }
+            if let Some((entity, _)) = pick_closest_first_visited(gob_hits) {
+                if let Some(component) = object_component(&entity) {
+                    let comp = component.inner::<Pal4ObjectComponent>();
+                    let origin = entity.world_transform().position();
+                    let height_limited = comp
+                        .entry()
+                        .get_property(GobFixedProperty::HEIGHT_LIMIT)
+                        .and_then(GobProperty::value_i32)
+                        .unwrap_or(0)
+                        != 0;
+                    let height_ok = !height_limited
+                        || gob_interaction_height_contains(leader_pos.y, leader_diameter, origin.y);
+                    let dx = origin.x - leader_pos.x;
+                    let dz = origin.z - leader_pos.z;
+                    let in_range =
+                        height_ok && gob_interaction_distance(dx, dz) <= comp.trigger_distance();
+                    let admitted = in_range && self.gob_interaction_for_entity(&entity).is_some();
+                    projected_gob = Some(ProjectedGobCandidate {
+                        entity,
+                        in_range,
+                        admitted,
+                    });
+                }
+            }
+
+            // 3. Projected class-5 EVF (0x0064e060): camera-space ray world distance, first-visited wins ties.
+            if let Some(unit_dir) = segment.unit_direction() {
+                let mut evf_hits = Vec::new();
+                for (idx, event) in self.events.iter().enumerate() {
+                    if event.event_class != 5 {
+                        continue;
+                    }
+                    let verts = evf_vertices(event);
+                    if verts.len() < 3 {
+                        continue;
+                    }
+                    let mut best_d: Option<f32> = None;
+                    for tri in 1..verts.len() - 1 {
+                        if let Some(d) = intersect_triangle_ray_distance(
+                            &segment.start,
+                            &unit_dir,
+                            &verts[0],
+                            &verts[tri],
+                            &verts[tri + 1],
+                        ) {
+                            if best_d.is_none_or(|cur| d < cur) {
+                                best_d = Some(d);
+                            }
+                        }
+                    }
+                    if let Some(d) = best_d {
+                        evf_hits.push((idx, d));
+                    }
+                }
+                if let Some((idx, _)) = pick_closest_first_visited(evf_hits) {
+                    let event = &self.events[idx];
+                    let verts = evf_vertices(event);
+                    let center = if verts.is_empty() {
+                        leader_pos
+                    } else {
+                        let sum = verts.iter().fold(Vec3::new(0., 0., 0.), |acc, v| {
+                            Vec3::new(acc.x + v.x, acc.y + v.y, acc.z + v.z)
+                        });
+                        let n = verts.len() as f32;
+                        Vec3::new(sum.x / n, sum.y / n, sum.z / n)
+                    };
+                    let admitted = evf_interaction_admitted(
+                        leader_pos,
+                        leader_diameter,
+                        center,
+                        leader_diameter,
+                    );
+                    let function = event
+                        .function
+                        .function
+                        .to_string()
+                        .ok()
+                        .filter(|f| !f.is_empty());
+                    projected_evf = Some(ProjectedEvfCandidate {
+                        id: idx,
+                        admitted,
+                        function,
+                    });
+                }
+            }
+        }
+
+        // Proximity fallbacks for examine (Space / F).
+        let mut proximity = ProximityCandidates::default();
+        if let Some(talk) = self.nearest_npc_talk(leader_pos) {
+            proximity.actor = Some((
+                talk.function.clone(),
+                (!talk.function.is_empty()).then(|| talk.function.clone()),
+            ));
+        }
+
+        FieldPickSnapshot {
+            projected_actor,
+            projected_gob,
+            projected_evf,
+            proximity,
+        }
+    }
+
     pub fn get_player_metadata(&self, player_id: usize) -> Player {
         match player_id {
             Self::ID_YUN_TIANHE => Player::YunTianhe,

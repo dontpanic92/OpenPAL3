@@ -139,6 +139,15 @@ impl Pal4PartyController {
             rotation -= GAMEPAD_CAMERA_ROTATE_SPEED * dt * raw_rx;
         }
         let dragging = self.input.mouse_button_down(MOUSE_RIGHT);
+        if self.input.key_down(Key::Control as i32) {
+            let mut claim = game.field_claim.borrow_mut();
+            if !claim.peek.active {
+                claim.peek.arm(
+                    self.game.camera_orbit_rotation(),
+                    self.game.camera_orbit_height(),
+                );
+            }
+        }
         if dragging {
             rotation -= self.input.mouse_delta_x() * MOUSE_YAW_SENS;
         }
@@ -265,6 +274,15 @@ impl IComponentImpl for Pal4PartyController {
             return;
         }
 
+        // Special field cursor claim (0x00424ab0 != 0) suppresses ordinary
+        // walk on this tick without mutating input edges, and restores any
+        // saved Ctrl-peek pose immediately without seeking.
+        if game.walk_suppressed_this_tick() {
+            game.apply_pending_peek_restore();
+            self.update_camera(leader, from, dt);
+            return;
+        }
+
         let [mut lx, mut lz] = match WalkInput::sample(&self.input) {
             WalkInput::Idle => [0., 0.],
             WalkInput::Requested(direction) => direction,
@@ -284,6 +302,9 @@ impl IComponentImpl for Pal4PartyController {
             dz /= mag;
         }
         let has_input = world_mag_sq > 0.;
+        if has_input {
+            game.on_ordinary_movement_entry();
+        }
         let [mut fx, mut fz] = self.facing.get();
         if has_input {
             if !self.facing_seeded.get() {

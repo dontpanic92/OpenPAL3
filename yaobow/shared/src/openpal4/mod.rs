@@ -1,4 +1,6 @@
+pub(crate) mod action_reducer;
 pub mod asset_loader;
+pub(crate) mod field_picker;
 pub mod vm_context;
 mod world_effect;
 #[macro_use]

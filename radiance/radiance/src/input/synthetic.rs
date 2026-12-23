@@ -43,7 +43,9 @@ struct SyntheticKey {
 pub struct SyntheticInputBridge {
     inner: Rc<RefCell<dyn InputEngine>>,
     keys: RefCell<Vec<SyntheticKey>>,
+    mouse_buttons: RefCell<Vec<SyntheticKey>>,
     axes: RefCell<Vec<Option<f32>>>,
+    client_cursor_pos: RefCell<Option<Option<(i32, i32)>>>,
 }
 
 impl SyntheticInputBridge {
@@ -58,7 +60,12 @@ impl SyntheticInputBridge {
         Self {
             inner,
             keys: RefCell::new(vec![SyntheticKey::default(); Key::Unknown as usize + 1]),
+            mouse_buttons: RefCell::new(vec![
+                SyntheticKey::default();
+                MouseButton::Unknown as usize + 1
+            ]),
             axes: RefCell::new(vec![None; Axis::Unknown as usize + 1]),
+            client_cursor_pos: RefCell::new(None),
         }
     }
 
@@ -118,6 +125,41 @@ impl SyntheticInputBridge {
         axes[axis as usize] = None;
     }
 
+    /// Begin a held mouse button.
+    pub fn press_mouse_button(&self, button: MouseButton) {
+        let mut buttons = self.mouse_buttons.borrow_mut();
+        let slot = &mut buttons[button as usize];
+        if !slot.held {
+            slot.pressed = true;
+        } else {
+            slot.repeated = true;
+        }
+        slot.held = true;
+        slot.dirty = true;
+    }
+
+    /// Release a held mouse button.
+    pub fn release_mouse_button(&self, button: MouseButton) {
+        let mut buttons = self.mouse_buttons.borrow_mut();
+        let slot = &mut buttons[button as usize];
+        if slot.held {
+            slot.released = true;
+        }
+        slot.held = false;
+        slot.dirty = true;
+    }
+
+    /// Override the reported client-area cursor coordinates (`Some(pos)` or
+    /// explicit unavailable `None`).
+    pub fn set_client_cursor_pos(&self, pos: Option<(i32, i32)>) {
+        *self.client_cursor_pos.borrow_mut() = Some(pos);
+    }
+
+    /// Drop any synthetic client cursor override and delegate to `inner`.
+    pub fn clear_client_cursor_pos(&self) {
+        *self.client_cursor_pos.borrow_mut() = None;
+    }
+
     /// Roll one frame: clears single-frame `pressed` / `released`
     /// flags and turns tap edges into natural releases (`held = false`).
     pub fn end_frame(&self) {
@@ -125,6 +167,18 @@ impl SyntheticInputBridge {
         for slot in keys.iter_mut() {
             // A tap sets `pressed` + `released` in the same frame.
             // After end_frame the key should appear fully up.
+            if slot.pressed && slot.released {
+                slot.held = false;
+            }
+            slot.pressed = false;
+            slot.released = false;
+            slot.repeated = false;
+            if !slot.held {
+                slot.dirty = false;
+            }
+        }
+        let mut buttons = self.mouse_buttons.borrow_mut();
+        for slot in buttons.iter_mut() {
             if slot.pressed && slot.released {
                 slot.held = false;
             }
@@ -170,7 +224,21 @@ impl InputEngine for SyntheticInputBridge {
     }
 
     fn get_mouse_button_state(&self, button: MouseButton) -> KeyState {
-        self.inner.borrow().get_mouse_button_state(button)
+        let inner = self.inner.borrow().get_mouse_button_state(button);
+        let buttons = self.mouse_buttons.borrow();
+        let synth = buttons[button as usize];
+        if !synth.dirty && !synth.pressed && !synth.released {
+            return inner;
+        }
+        let mut state = KeyState::new(
+            inner.is_down() || synth.held,
+            inner.pressed() || synth.pressed,
+            inner.released() || synth.released,
+        );
+        if inner.repeated() || synth.repeated {
+            state.record_press(true);
+        }
+        state
     }
 
     fn get_mouse_delta(&self) -> (f32, f32) {
@@ -179,6 +247,13 @@ impl InputEngine for SyntheticInputBridge {
 
     fn get_mouse_wheel(&self) -> f32 {
         self.inner.borrow().get_mouse_wheel()
+    }
+
+    fn get_client_cursor_pos(&self) -> Option<(i32, i32)> {
+        if let Some(overridden) = *self.client_cursor_pos.borrow() {
+            return overridden;
+        }
+        self.inner.borrow().get_client_cursor_pos()
     }
 }
 

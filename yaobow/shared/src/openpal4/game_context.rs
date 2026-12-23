@@ -48,6 +48,7 @@ pub struct Pal4GameContext {
     obstacle_slow: Cell<Option<ObstacleSlow>>,
     pub(super) floor_surface: Rc<RefCell<FloorSurface>>,
     pub(super) foot_visuals: Rc<RefCell<FieldFootVisuals>>,
+    pub(super) field_claim: RefCell<super::field_picker::Pal4FieldClaimState>,
 }
 
 #[derive(Clone, Copy)]
@@ -96,7 +97,38 @@ impl Pal4GameContext {
             obstacle_slow: Cell::new(None),
             floor_surface: Rc::default(),
             foot_visuals: Rc::default(),
+            field_claim: RefCell::default(),
         })
+    }
+
+    pub(super) fn on_set_leader_invalidation(&self) {
+        self.field_claim.borrow_mut().on_set_leader();
+    }
+
+    pub(super) fn on_lock_player_invalidation(&self) {
+        self.field_claim.borrow_mut().on_lock_player();
+    }
+
+    pub(super) fn walk_suppressed_this_tick(&self) -> bool {
+        self.field_claim.borrow().walk_suppressed_this_tick
+    }
+
+    pub(super) fn on_ordinary_movement_entry(&self) {
+        if let Some(super::field_picker::PeekRestoreMode::Seek { yaw, pitch }) =
+            self.field_claim.borrow_mut().on_ordinary_movement()
+        {
+            let orbit = self.camera_orbit();
+            self.set_camera_orbit(yaw, pitch, orbit[2]);
+        }
+    }
+
+    pub(super) fn apply_pending_peek_restore(&self) {
+        let restore = self.field_claim.borrow_mut().last_peek_restore.take();
+        if let Some(super::field_picker::PeekRestoreMode::ImmediateNoSeek { yaw, pitch }) = restore
+        {
+            let orbit = self.camera_orbit();
+            self.set_camera_orbit(yaw, pitch, orbit[2]);
+        }
     }
 
     pub(super) fn set_camera_collision(&self, collision: CameraCollision) {

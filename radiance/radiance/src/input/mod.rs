@@ -34,6 +34,13 @@ pub trait InputEngine {
     fn get_mouse_wheel(&self) -> f32 {
         0.0
     }
+
+    /// Fresh signed client-area cursor coordinates `(x, y)` in pixels,
+    /// polled without clamping, DPI rescaling, or half-pixel offset.
+    /// Returns `None` when the platform cannot resolve the client cursor.
+    fn get_client_cursor_pos(&self) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -115,6 +122,7 @@ pub enum Key {
     PageDown,
     Comma,
     Period,
+    Control,
     Unknown,
 }
 
@@ -186,6 +194,7 @@ impl Key {
             "pagedown" => Self::PageDown,
             "comma" | "," => Self::Comma,
             "period" | "." => Self::Period,
+            "control" | "ctrl" => Self::Control,
             "f1" => Self::F1,
             "f2" => Self::F2,
             "f3" => Self::F3,

@@ -98,6 +98,10 @@ impl SkinnedMeshComponent {
         }
     }
 
+    pub fn get_geometries(&self) -> &[Geometry] {
+        &self.geometries
+    }
+
     pub fn supports_color_override(&self) -> bool {
         self.geometries.iter().all(|geometry| {
             self.component_factory

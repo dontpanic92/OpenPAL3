@@ -896,6 +896,70 @@ impl Pal4VmContext {
             .contains_key(&ActorId::Npc(name.to_string()))
     }
 
+    pub(super) fn run_gob_to_party_field_claim(
+        &mut self,
+        confirmed_raster: Option<(u32, u32)>,
+        dt_sec: f32,
+    ) -> Option<SceneInteraction> {
+        if self.active_reward.is_some()
+            || self.session.borrow().camera_input_blocked()
+            || self.session.borrow().repeat_touch_open()
+            || self.item_activation_running()
+            || self.is_player_locked()
+        {
+            return None;
+        }
+
+        let (primary_down, examine_down, escape_down, client_cursor) = {
+            let input = self.input.borrow();
+            let primary = input
+                .get_mouse_button_state(radiance::input::MouseButton::Left)
+                .is_down();
+            let examine = input.get_key_state(radiance::input::Key::F).is_down()
+                || input
+                    .get_key_state(radiance::input::Key::GamePadEast)
+                    .is_down();
+            let escape = input.get_key_state(radiance::input::Key::Escape).is_down();
+            let cursor = input.get_client_cursor_pos();
+            (primary, examine, escape, cursor)
+        };
+        let dt_ms = if dt_sec.is_finite() && dt_sec > 0.0 {
+            (dt_sec * 1000.0).round() as u32
+        } else {
+            0
+        };
+
+        let leader = self.session.borrow().state().leader();
+        let scene = self.scene.borrow();
+        let game_com = scene.game_context.as_ref()?;
+        let game = game_com.inner::<super::game_context::Pal4GameContext>();
+        let decision = {
+            let mut claim = game.field_claim.borrow_mut();
+            claim
+                .reducer
+                .sample(primary_down, examine_down, escape_down, dt_ms);
+            claim.resolve_tick(|| {
+                scene.build_field_pick_snapshot(leader, confirmed_raster, client_cursor)
+            })
+        };
+
+        match decision {
+            super::field_picker::FieldClaimDecision::Claimed(action) => match action {
+                super::field_picker::ClaimedAction::Actor { function, .. } => Some(match function {
+                    Some(func) if !func.is_empty() => SceneInteraction::Script(func),
+                    _ => SceneInteraction::NpcWithoutCallback,
+                }),
+                super::field_picker::ClaimedAction::Gob { entity } => {
+                    scene.gob_interaction_for_entity(&entity)
+                }
+                super::field_picker::ClaimedAction::Evf { function, .. } => {
+                    function.filter(|f| !f.is_empty()).map(SceneInteraction::Script)
+                }
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn select_scene_interaction(&self) -> Option<SceneInteraction> {
         if self.active_reward.is_some()
             || self.session.borrow().camera_input_blocked()
@@ -1081,6 +1145,10 @@ impl Pal4VmContext {
         self.scene
             .borrow()
             .set_active_leader(previous, leader, in_team);
+        if let Some(game) = self.scene.borrow().game_context.as_ref() {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .on_set_leader_invalidation();
+        }
         if self.field_pet_requested && (previous != leader || !self.scene.borrow().has_field_pet())
         {
             self.refresh_field_pet(leader);
@@ -1754,6 +1822,10 @@ impl Pal4VmContext {
             .borrow_mut()
             .state_mut()
             .set_player_locked(lock);
+        if let Some(game) = self.scene.borrow().game_context.as_ref() {
+            game.inner::<super::game_context::Pal4GameContext>()
+                .on_lock_player_invalidation();
+        }
         if let Some(ctrl) = self.scene.borrow().actor_controller() {
             ctrl.lock_control(lock);
         }

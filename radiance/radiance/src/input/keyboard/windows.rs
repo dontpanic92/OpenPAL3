@@ -78,6 +78,7 @@ impl KeyboardInput {
             winuser::VK_F3 => Key::F3,
             winuser::VK_PRIOR => Key::PageUp,
             winuser::VK_NEXT => Key::PageDown,
+            winuser::VK_CONTROL | winuser::VK_LCONTROL | winuser::VK_RCONTROL => Key::Control,
             _ => return,
         };
 

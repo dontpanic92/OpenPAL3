@@ -264,6 +264,11 @@ impl RenderingEngine for VulkanRenderingEngine {
         )
     }
 
+    fn confirmed_scene_extent(&self) -> Option<(u32, u32)> {
+        let ext = self.swapchain.as_ref()?.scene_extent();
+        (ext.width > 0 && ext.height > 0).then_some((ext.width, ext.height))
+    }
+
     fn component_factory(&self) -> Rc<dyn ComponentFactory> {
         self.component_factory.as_component_factory()
     }
