@@ -335,6 +335,13 @@ pub(crate) struct Session {
     exit: [Option<ComRc<ISprite>>; 3],
     dialog_bg: Option<ComRc<ISprite>>,
     choice_bg: Option<ComRc<ISprite>>,
+    modal_bg: Option<ComRc<ISprite>>,
+    yes_btn: [Option<ComRc<ISprite>>; 3],
+    no_btn: [Option<ComRc<ISprite>>; 3],
+    modal_yes_pressed: bool,
+    modal_no_pressed: bool,
+    modal_yes_clicked: bool,
+    modal_no_clicked: bool,
     exit_pressed: bool,
     portraits: HashMap<String, Option<ComRc<ISprite>>>,
     carousel: CarouselState,
@@ -409,6 +416,13 @@ impl Session {
             exit: Default::default(),
             dialog_bg: None,
             choice_bg: None,
+            modal_bg: None,
+            yes_btn: Default::default(),
+            no_btn: Default::default(),
+            modal_yes_pressed: false,
+            modal_no_pressed: false,
+            modal_yes_clicked: false,
+            modal_no_clicked: false,
             exit_pressed: false,
             portraits: HashMap::new(),
             carousel: CarouselState::new(state, group),
@@ -513,6 +527,11 @@ impl Session {
         self.dialog_bg = sprite("ui/dlg/bigbk.tga").or_else(|| sprite("ui/flex/dlg.tga"));
         self.choice_bg = sprite("ui/dlg/selbk.tga")
             .or_else(|| sprite("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga"));
+        self.modal_bg = sprite("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
+        self.yes_btn = ["Yes0", "Yes1", "Yes2"]
+            .map(|name| sprite(&format!("ui/GameMainUI/MUIDialog/Normal/{name}.tga")));
+        self.no_btn = ["No0", "No1", "No2"]
+            .map(|name| sprite(&format!("ui/GameMainUI/MUIDialog/Normal/{name}.tga")));
         if uploader.is_some() {
             for name in self.config.iter().flat_map(|role| &role.portraits) {
                 if self.portraits.contains_key(name) {
@@ -736,6 +755,94 @@ impl Session {
         if clicked {
             self.exit_requested = true;
         }
+
+        // Retail MUIDialog backgrounds + Yes/No buttons for exit confirm (+0xa5c0) and favor gain (+0x9af0).
+        if self.exit_confirm {
+            if !sprite(self.modal_bg.as_ref(), 250., 200., 550., 300.) {
+                draw.add_rect(pos(250., 200.), pos(550., 300.), [0.06, 0.08, 0.16, 0.94])
+                    .filled(true)
+                    .build();
+            }
+        } else if self.favor_popup.is_some()
+            && !sprite(self.modal_bg.as_ref(), 300., 200., 518., 296.)
+        {
+            draw.add_rect(pos(300., 200.), pos(518., 296.), [0.06, 0.08, 0.16, 0.94])
+                .filled(true)
+                .build();
+        }
+        let mut draw_modal_btn = |sprites: &[Option<ComRc<ISprite>>; 3],
+                                  pressed: &mut bool,
+                                  l: f32,
+                                  t: f32,
+                                  r: f32,
+                                  b: f32|
+         -> bool {
+            let [sl, st] = pos(l, t);
+            let [sr, sb] = pos(r, b);
+            let over = (sl..sr).contains(&mx) && (st..sb).contains(&my);
+            if ui.is_mouse_clicked(left_button) {
+                *pressed = over;
+            }
+            let idx = if over && *pressed && ui.is_mouse_down(left_button) {
+                2
+            } else {
+                usize::from(over)
+            };
+            if !sprite(sprites[idx].as_ref().or(sprites[0].as_ref()), l, t, r, b) {
+                let fill = if idx == 2 {
+                    [0.28, 0.34, 0.48, 0.95]
+                } else if idx == 1 {
+                    [0.20, 0.26, 0.40, 0.95]
+                } else {
+                    [0.12, 0.16, 0.28, 0.92]
+                };
+                draw.add_rect([sl, st], [sr, sb], fill).filled(true).build();
+            }
+            if ui.is_mouse_down(left_button) {
+                false
+            } else {
+                std::mem::take(pressed) && over && ui.is_mouse_released(left_button)
+            }
+        };
+
+        if self.exit_confirm {
+            if draw_modal_btn(
+                &self.yes_btn,
+                &mut self.modal_yes_pressed,
+                284.,
+                267.,
+                374.,
+                292.,
+            ) {
+                self.modal_yes_clicked = true;
+            }
+            if draw_modal_btn(
+                &self.no_btn,
+                &mut self.modal_no_pressed,
+                426.,
+                267.,
+                516.,
+                292.,
+            ) {
+                self.modal_no_clicked = true;
+            }
+        } else if self.favor_popup.is_some() {
+            if draw_modal_btn(
+                &self.yes_btn,
+                &mut self.modal_yes_pressed,
+                364.,
+                263.,
+                454.,
+                288.,
+            ) {
+                self.modal_yes_clicked = true;
+            }
+        } else {
+            self.modal_yes_pressed = false;
+            self.modal_no_pressed = false;
+            self.modal_yes_clicked = false;
+            self.modal_no_clicked = false;
+        }
         false
     }
 
@@ -810,29 +917,16 @@ impl Session {
                 ui.text_wrapped(&dialogue_text);
             });
 
-        // 2. Exit confirmation modal (+0xa5c0, rect (250, 200, 550, 300)).
+        // 2. Exit confirmation modal (+0xa5c0, rect (250, 200, 550, 300), retail MUIDialog).
         if self.exit_confirm {
-            let mut confirmed = enter || space;
-            let mut cancelled = escape;
+            let confirmed = enter || space || std::mem::take(&mut self.modal_yes_clicked);
+            let cancelled = escape || std::mem::take(&mut self.modal_no_clicked);
             ui.window("##compose_donate_exit")
-                .flags(
-                    imgui::WindowFlags::NO_TITLE_BAR
-                        | imgui::WindowFlags::NO_RESIZE
-                        | imgui::WindowFlags::NO_MOVE
-                        | imgui::WindowFlags::NO_SAVED_SETTINGS,
-                )
-                .position(pos(250., 200.), imgui::Condition::Always)
-                .size([300. * scale, 100. * scale], imgui::Condition::Always)
+                .flags(borderless | imgui::WindowFlags::NO_INPUTS)
+                .position(pos(266., 216.), imgui::Condition::Always)
+                .size([268. * scale, 48. * scale], imgui::Condition::Always)
                 .build(|| {
                     ui.text_wrapped(&self.labels.exit_prompt);
-                    ui.spacing();
-                    if ui.button("确定") {
-                        confirmed = true;
-                    }
-                    ui.same_line();
-                    if ui.button("取消") {
-                        cancelled = true;
-                    }
                 });
             if confirmed {
                 self.exit_confirm = false;
@@ -843,24 +937,15 @@ impl Session {
             return frame;
         }
 
-        // 3. Favor-gain modal (+0x9af0, rect (300, 200, 518, 296), "%s%s %d").
+        // 3. Favor-gain modal (+0x9af0, rect (300, 200, 518, 296), "%s%s %d", retail MUIDialog).
         if let Some(popup) = self.favor_popup.clone() {
-            let mut dismiss = enter || space || escape;
+            let dismiss = enter || space || escape || std::mem::take(&mut self.modal_yes_clicked);
             ui.window("##compose_donate_favor")
-                .flags(
-                    imgui::WindowFlags::NO_TITLE_BAR
-                        | imgui::WindowFlags::NO_RESIZE
-                        | imgui::WindowFlags::NO_MOVE
-                        | imgui::WindowFlags::NO_SAVED_SETTINGS,
-                )
-                .position(pos(300., 200.), imgui::Condition::Always)
-                .size([218. * scale, 96. * scale], imgui::Condition::Always)
+                .flags(borderless | imgui::WindowFlags::NO_INPUTS)
+                .position(pos(314., 216.), imgui::Condition::Always)
+                .size([190. * scale, 44. * scale], imgui::Condition::Always)
                 .build(|| {
                     ui.text_wrapped(&popup);
-                    ui.spacing();
-                    if ui.button("确定") {
-                        dismiss = true;
-                    }
                 });
             if dismiss {
                 self.favor_popup = None;
@@ -1446,6 +1531,13 @@ mod tests {
             exit: Default::default(),
             dialog_bg: None,
             choice_bg: None,
+            modal_bg: None,
+            yes_btn: Default::default(),
+            no_btn: Default::default(),
+            modal_yes_pressed: false,
+            modal_no_pressed: false,
+            modal_yes_clicked: false,
+            modal_no_clicked: false,
             exit_pressed: false,
             portraits: HashMap::new(),
             carousel: CarouselState::new(&state, 1),

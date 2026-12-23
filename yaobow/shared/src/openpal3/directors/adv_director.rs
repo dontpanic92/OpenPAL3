@@ -1090,9 +1090,7 @@ impl AdventureDirectorProps {
             }
         }
         let hp = self.row.as_ref().unwrap().hp();
-        self.sce_vm
-            .state()
-            .render_row_hud(hp, None, false, false);
+        self.sce_vm.state().render_row_hud(hp, None, false, false);
         true
     }
 
@@ -1245,137 +1243,70 @@ impl AdventureDirectorProps {
         if arena.shop_open {
             let assets = self.sce_vm.state().asset_mgr().clone();
             let stats = assets.stats_data();
-            let mut buy = None;
-            let mut quantity = arena.shop_quantity;
-            let close = ui
-                .window("捉鬼道具商店")
-                .always_auto_resize(true)
-                .build(|| {
-                    ui.text(format!("金钱 {money}"));
-                    ui.input_int("数量", &mut quantity).build();
-                    quantity = quantity.clamp(1, 99);
-                    for (id, count) in held {
-                        if let Some(item) = stats.item(id) {
-                            let label =
-                                format!("购买{}（{}，持有 {}）", item.name, item.price, count);
-                            ui.disabled(
-                                count + quantity > 99
-                                    || money < item.price.saturating_mul(quantity),
-                                || {
-                                    if ui.button(label) {
-                                        buy = Some(id);
-                                    }
-                                },
-                            );
-                        }
-                    }
-                    ui.button("返回捉鬼")
+            let status = self.sce_vm.state().status_renderer();
+            let status = status.inner::<Pal3StatusRenderer>();
+            let dialog_bg = status.dialog_background();
+            let shop_out = self
+                .ui
+                .with_ui_host(|host| {
+                    super::super::ui::ghost_hunt_hud::draw_shop(
+                        host,
+                        status.atlas(),
+                        dialog_bg.as_ref(),
+                        &stats,
+                        held,
+                        money,
+                        arena.shop_quantity,
+                        escape,
+                    )
                 })
-                .unwrap_or(false)
-                || escape;
+                .unwrap_or_default();
             if advance {
-                arena.shop_quantity = quantity;
-                if close {
+                arena.shop_quantity = shop_out.quantity;
+                if shop_out.close {
                     arena.shop_open = false;
-                } else if let Some(item) = buy {
+                } else if let Some(item) = shop_out.buy {
                     let state = self.sce_vm.global_state_mut();
-                    if arena.buy_tool(&assets, &mut state.persistent_state_mut(), item, quantity) {
+                    if arena.buy_tool(
+                        &assets,
+                        &mut state.persistent_state_mut(),
+                        item,
+                        shop_out.quantity,
+                    ) {
                         let _ = state.play_sound_with_count("wa001", 1);
                     }
                 }
             }
             return;
         }
-        let mut start = false;
-        let mut undo = false;
-        let mut shop = false;
-        let mut use_tool = None;
-        let mut selected_trap = arena.selected_trap;
-        let mut facing = arena.trap_facing;
-        let exit = ui
-            .window("捉鬼小游戏")
-            .always_auto_resize(true)
-            .build(|| {
-                ui.text(format!("第 {} 关", arena.level()));
-                match counters {
-                    None => {
-                        ui.text(format!("金钱 {money}  左键布置机关"));
-                        if let Some(trap) = arena.traps().get(selected_trap) {
-                            if let Some(_combo) = ui.begin_combo("机关", &trap.name) {
-                                for (index, trap) in arena.traps().iter().enumerate() {
-                                    if ui
-                                        .selectable_config(format!(
-                                            "{}（{}）",
-                                            trap.name, trap.price
-                                        ))
-                                        .selected(index == selected_trap)
-                                        .build()
-                                    {
-                                        selected_trap = index;
-                                    }
-                                }
-                            }
-                            ui.text_wrapped(&trap.description);
-                            if trap.trigger == 1
-                                && ui.button(format!(
-                                    "旋转方向（{}）",
-                                    ["东", "南", "西", "北"][facing]
-                                ))
-                            {
-                                facing = (facing + 1) % 4;
-                            }
-                        }
-                        start = ui.button("开始");
-                        ui.same_line();
-                        undo = ui.button("撤销上一个机关");
-                    }
-                    Some((seconds, health)) => {
-                        ui.text(format!(
-                            "剩余时间 {:02}:{:02}  体力 {health}",
-                            seconds / 60,
-                            seconds % 60
-                        ));
-                        ui.text(format!("鬼王体力 {}", arena.boss_health().unwrap()));
-                        let stats = self.sce_vm.state().asset_mgr().stats_data();
-                        for (item, count) in held {
-                            let held = if item == CURSE_TOOL {
-                                health - 1
-                            } else {
-                                count
-                            };
-                            let Some(definition) = stats.item(item) else {
-                                continue;
-                            };
-                            ui.disabled(
-                                held == 0 || (item == SHADOW_TOOL && !cfg!(vulkan)),
-                                || {
-                                    let label = if item == CURSE_TOOL {
-                                        format!("使用{}（1 体力）", definition.name)
-                                    } else if arena.aiming_tool() == Some(item) {
-                                        format!("取消投掷{}", definition.name)
-                                    } else {
-                                        format!("使用{}（{held}）", definition.name)
-                                    };
-                                    if ui.button(label) {
-                                        use_tool = Some(item);
-                                    }
-                                },
-                            );
-                        }
-                        if arena.aiming_tool().is_some() {
-                            ui.text("左键选择投掷方向");
-                        }
-                        shop = ui.button("道具商店");
-                    }
-                }
-                ui.same_line();
-                ui.button("返回")
-            })
-            .unwrap_or(false)
-            || escape;
-        let pointer_blocked = ui.io().want_capture_mouse;
+        let rotate_key = ui.is_key_pressed_no_repeat(imgui::Key::R);
         let status = self.sce_vm.state().status_renderer();
         let status = status.inner::<Pal3StatusRenderer>();
+        let stats = self.sce_vm.state().asset_mgr().stats_data();
+        let hud = self
+            .ui
+            .with_ui_host(|host| {
+                super::super::ui::ghost_hunt_hud::draw_hud(
+                    host,
+                    status.atlas(),
+                    arena,
+                    &stats,
+                    held,
+                    money,
+                    counters,
+                    rotate_key,
+                    escape,
+                )
+            })
+            .unwrap_or_default();
+        let start = hud.start;
+        let undo = hud.undo;
+        let shop = hud.shop;
+        let use_tool = hud.use_tool;
+        let selected_trap = hud.selected_trap;
+        let facing = hud.trap_facing;
+        let exit = hud.exit;
+        let pointer_blocked = hud.pointer_captured || ui.io().want_capture_mouse;
         let style = MinimapStyle::GhostHunt;
         status.prepare_minimap(style);
         let (scn, view) = arena.minimap_view();

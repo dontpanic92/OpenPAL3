@@ -3020,6 +3020,91 @@ fn shipped_xj_picture_texture_is_present_only_in_pal3() {
     }
 }
 
+#[test]
+fn ghost_hunt_shop_renders_retail_panel_and_handles_quantity_and_buy() {
+    use crate::openpal3::{loaders::stats::test_data_with_items, ui::ghost_hunt_hud};
+    use fileformats::pal3::gdb::ItemDefinition;
+
+    let native = StatusHarness::new(None, &[]);
+    native.recorder.set_display_size(800, 600);
+    let renderer = native.renderer.inner::<Pal3StatusRenderer>();
+    let data = test_data_with_items(&[ItemDefinition {
+        id: 6701,
+        name: "定神符".into(),
+        price: 50,
+        ..Default::default()
+    }]);
+    let held = [(6701, 2), (6702, 0), (6703, 0), (6704, 0), (6705, 0)];
+
+    // Click '+' at (549, 149) to increment quantity from 1 -> 2.
+    native.recorder.mouse_pos.replace((549., 149.));
+    native.recorder.mouse_clicked_buttons.borrow_mut()[0] = true;
+    let out = ghost_hunt_hud::draw_shop(
+        &native.ui,
+        renderer.atlas(),
+        None,
+        &data,
+        held,
+        200,
+        1,
+        false,
+    );
+    assert_eq!(out.quantity, 2);
+    assert_eq!(out.buy, None);
+    assert!(!out.close);
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga")
+    )));
+    assert!(native.recorder.calls.borrow().iter().any(|call| matches!(
+        call,
+        UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id("ui/subgame/zg/zgdj10.tga")
+    )));
+
+    // Click '购买' for first row at (550, 200) -> buys item 6701 when affordable.
+    native.recorder.mouse_pos.replace((550., 200.));
+    let out = ghost_hunt_hud::draw_shop(
+        &native.ui,
+        renderer.atlas(),
+        None,
+        &data,
+        held,
+        200,
+        2,
+        false,
+    );
+    assert_eq!(out.buy, Some(6701));
+
+    // Insufficient funds disables buying the same item.
+    let out = ghost_hunt_hud::draw_shop(
+        &native.ui,
+        renderer.atlas(),
+        None,
+        &data,
+        held,
+        40,
+        2,
+        false,
+    );
+    assert_eq!(out.buy, None);
+
+    // Click '返回捉鬼' at (400, 472) -> closes shop.
+    native.recorder.mouse_pos.replace((400., 472.));
+    let out = ghost_hunt_hud::draw_shop(
+        &native.ui,
+        renderer.atlas(),
+        None,
+        &data,
+        held,
+        200,
+        1,
+        false,
+    );
+    assert!(out.close);
+}
+
 impl StatusHarness {
     fn new(data: Option<Rc<StatsData>>, items: &[i32]) -> Self {
         let sprites = ComRc::<ISpriteService>::from_object(TestSprites);
@@ -5311,7 +5396,9 @@ fn shipped_pal3a_outside_menu_ui_sprites_and_positions() {
         ("UI/GameMainUI/System/jt.tga", (47, 64), None),
         ("UI/GameMainUI/System/jtdk.tga", (47, 64), None),
     ] {
-        let sprite = manifest.get(path).unwrap_or_else(|| panic!("missing {path}"));
+        let sprite = manifest
+            .get(path)
+            .unwrap_or_else(|| panic!("missing {path}"));
         assert_eq!((sprite.w, sprite.h), expected_size, "{path}");
         assert_eq!(pos_for(path), expected_pos, "{path}");
     }
