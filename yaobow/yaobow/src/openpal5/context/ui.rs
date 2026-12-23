@@ -498,12 +498,7 @@ impl Pal5ScriptContext {
                         ui.set_cursor_pos(label_position(layout.body));
                         let _spacing =
                             ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
-                        render_pal5_dialog_text(
-                            ui,
-                            dialog.text.as_str(),
-                            layout.body[2] * scale,
-                            self.game == shared::GameType::PAL5Q,
-                        );
+                        render_pal5_dialog_text(ui, dialog.text.as_str(), layout.body[2] * scale);
                     });
                 });
             border.pop();
@@ -902,7 +897,7 @@ mod dialog_tests {
                         ui.set_window_font_scale(scale * 28.0 / base);
                         ui.text_colored([0.0, 1.0, 0.0, 1.0], "A");
                         ui.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
-                        render_pal5_dialog_text(ui, &dialog.text, 100.0, false);
+                        render_pal5_dialog_text(ui, &dialog.text, 100.0);
                     });
                 });
             let data = context.render();
@@ -939,7 +934,7 @@ mod dialog_tests {
     }
 }
 
-fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32, prequel: bool) {
+fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
     let mut color = [1.0, 1.0, 1.0, 1.0];
     let mut run = String::new();
     let mut runs = Vec::new();
@@ -972,7 +967,6 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32, prequel: bool
         runs.push((run, color));
     }
 
-    let line_width = if prequel { width } else { width - 8.0 };
     let mut x = 0.0;
     for (run, color) in runs {
         for line in run.split_inclusive('\n') {
@@ -982,12 +976,9 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32, prequel: bool
                 let mut glyph = [0; 4];
                 let glyph = ch.encode_utf8(&mut glyph);
                 let glyph_width = ui.calc_text_size(&*glyph)[0];
-                if x + glyph_width > line_width {
+                if x + glyph_width > width {
                     x = 0.0;
                     // text_colored already left the cursor at the next row.
-                    if !prequel {
-                        ui.new_line();
-                    }
                 } else if x > 0.0 {
                     ui.same_line_with_spacing(0.0, 0.0);
                 }
@@ -1001,7 +992,7 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32, prequel: bool
                 x += glyph_width;
             }
             if has_newline {
-                if !prequel || x == 0.0 {
+                if x == 0.0 {
                     ui.new_line();
                 }
                 x = 0.0;
