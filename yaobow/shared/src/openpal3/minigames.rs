@@ -396,6 +396,9 @@ pub struct AppraisalSession {
     antique_info: Vec<(String, String, String)>,
     result_labels: AppraisalResultLabels,
     verdict_labels: [String; 2],
+    intro_prompt_text: String,
+    study_note_text: String,
+    pub(super) study_note: Option<AppraisalVerdictNote>,
     pub(super) verdict_note: AppraisalVerdictNote,
     pub(super) result_note: AppraisalResultNote,
 }
@@ -432,6 +435,9 @@ impl AppraisalSession {
             antique_info,
             result_labels: AppraisalResultLabels::default(),
             verdict_labels: ["鉴定失败", "鉴定成功"].map(str::to_owned),
+            intro_prompt_text: "是否要进入古董鉴定？".to_owned(),
+            study_note_text: "点击展品可放大查看，右键返回，点击开始进入鉴定。".to_owned(),
+            study_note: cover_mode.then(AppraisalVerdictNote::default),
             verdict_note: AppraisalVerdictNote::default(),
             result_note: AppraisalResultNote::default(),
         }
@@ -458,11 +464,29 @@ impl AppraisalSession {
                 log::warn!("Missing PAL3 Appraisal verdict label {key}");
             }
         }
+        if let Some(text) =
+            super::encampment::language_entry(&language, "Lang081").filter(|text| !text.is_empty())
+        {
+            self.intro_prompt_text = text.to_owned();
+        }
+        if let Some(text) =
+            super::encampment::language_entry(&language, "Lang379").filter(|text| !text.is_empty())
+        {
+            self.study_note_text = text.to_owned();
+        }
         self
     }
 
     pub(super) fn verdict_text(&self, correct: bool) -> &str {
         &self.verdict_labels[usize::from(correct)]
+    }
+
+    pub(super) fn intro_prompt_text(&self) -> &str {
+        &self.intro_prompt_text
+    }
+
+    pub(super) fn study_note_text(&self) -> &str {
+        &self.study_note_text
     }
 
     pub fn is_cover_mode(&self) -> bool {
@@ -591,17 +615,19 @@ impl AppraisalSession {
         if accept {
             self.accepted_entry = true;
             self.phase = AppraisalPhase::Exhibit;
+            self.study_note = Some(AppraisalVerdictNote::default());
         } else {
             self.accepted_entry = false;
             self.phase = AppraisalPhase::Finished { won: false };
         }
     }
 
-    /// Transition from Exhibit study phase into active Appraisal (`0x527f50(2)`).
+    /// Transition from Exhibit study phase into active Appraisal (`0x527f50(2)`, `0x5291b5`).
     pub fn start_doing(&mut self) {
         if self.phase == AppraisalPhase::Exhibit {
             self.phase = AppraisalPhase::Doing;
-            self.current_round = 0;
+            self.current_round = self.selected_exhibit;
+            self.study_note = None;
             self.remaining_sec = APPRAISAL_TIME_LIMIT_SEC;
             self.clock_elapsed = None;
             self.magnifiers_left = APPRAISAL_MAX_MAGNIFIERS;
@@ -2089,6 +2115,21 @@ Lang258 $outside&\n";
     }
 
     #[test]
+    fn appraisal_study_note_and_selected_exhibit_handoff() {
+        let mut story = AppraisalSession::new(false, [false; 5], vec![], vec![]);
+        assert!(story.study_note.is_none());
+        story.answer_intro(true);
+        assert!(story.study_note.is_some());
+        story.select_exhibit(3);
+        story.start_doing();
+        assert_eq!(story.current_round(), 3);
+        assert!(story.study_note.is_none());
+
+        let cover = AppraisalSession::new(true, [false; 5], vec![], vec![]);
+        assert!(cover.study_note.is_some());
+    }
+
+    #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_appraisal_result_and_verdict_language_matches_retail() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
@@ -2097,5 +2138,7 @@ Lang258 $outside&\n";
         assert_eq!(session.result_labels.0, AppraisalResultLabels::default().0);
         assert_eq!(session.verdict_text(true), "鉴定成功");
         assert_eq!(session.verdict_text(false), "鉴定失败");
+        assert!(!session.intro_prompt_text().is_empty());
+        assert!(!session.study_note_text().is_empty());
     }
 }

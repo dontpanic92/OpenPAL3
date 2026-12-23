@@ -9,7 +9,7 @@ use radiance_scripting::{
 use super::{asset_manager::AssetManager, comdef::IPal3UiAtlas};
 
 const ROOT: &str = "/basedata/basedata/SubGame/Appraise";
-const FILES: [&str; 9] = [
+const FILES: [&str; 8] = [
     "Do/TimeBarbk.tga",
     "Do/TimeBarFo.tga",
     "Do/ExhibitZoom.tga",
@@ -17,12 +17,18 @@ const FILES: [&str; 9] = [
     "Exhibit/ExhibitBk.tga",
     "Exhibit/ExhibitRemark.tga",
     "Exhibit/word_type.tga",
-    "Exhibit/Do0.tga",
     "Exhibit/ExhibitZoom.tga",
 ];
-const QUEUE: [&str; 3] = ["Do/queue0.tga", "Do/queue1.tga", "Do/unQueue.tga"];
-const STOCK: [&str; 2] = ["Do/Magnifier0.tga", "Do/unMagnifier.tga"];
-const SIDE: [&str; 2] = ["Do/Result0.tga", "Do/Result1.tga"];
+const DO_BUTTON: [&str; 3] = ["Exhibit/Do0.tga", "Exhibit/Do1.tga", "Exhibit/Do2.tga"];
+const QUEUE_BUTTON: [&str; 2] = ["Do/queue0.tga", "Do/queue1.tga"];
+const QUEUE_DISABLED: &str = "Do/unQueue.tga";
+const STOCK_BUTTON: [&str; 3] = [
+    "Do/Magnifier0.tga",
+    "Do/Magnifier1.tga",
+    "Do/Magnifier2.tga",
+];
+const STOCK_DISABLED: &str = "Do/unMagnifier.tga";
+const SIDE_BUTTON: [&str; 2] = ["Do/Result0.tga", "Do/Result1.tga"];
 const TIMER_DIGITS: [&str; 10] = [
     "Number/0.tga",
     "Number/1.tga",
@@ -46,6 +52,23 @@ pub(super) const NOTE: [&str; 9] = [
     "UI/Flex/Note7.tga",
     "UI/Flex/Note8.tga",
 ];
+/// Retail full-screen dim over the captured 3D scene (`0x527cd0`, alpha `0x3e`).
+pub(super) const BACKDROP_DIM_ALPHA: f32 = 1. - 62. / 255.;
+/// Retail `MUIDialog` (`DLG_YESNO`, `0x527ad5`, `0x4a16c0`) frame and buttons.
+pub(super) const INTRO_DIALOG_RECT: [f32; 4] = [250., 200., 308., 109.];
+pub(super) const INTRO_TEXT_RECT: [f32; 4] = [256., 206., 296., 65.];
+pub(super) const INTRO_YES_RECT: [f32; 4] = [276., 277., 90., 26.];
+pub(super) const INTRO_NO_RECT: [f32; 4] = [442., 277., 90., 26.];
+/// Retail `Appraise_Exhibit` entry instruction Note (`0x528b8b`, `0x52916e`).
+pub(super) const STUDY_NOTE_FRAME: [f32; 4] = [250., 200., 300., 100.];
+/// Retail `Appraise_Do` round title (`0x525b95`), magnifier title (`0x525fcc`),
+/// and wrong-verdict remark (`0x52585c`) rects.
+pub(super) const DO_TITLE_RECT: [f32; 4] = [326., 170., 156., 32.];
+pub(super) const DO_ZOOM_TITLE_RECT: [f32; 4] = [326., 164., 156., 32.];
+pub(super) const DO_REMARK_RECT: [f32; 4] = [192., 38., 428., 158.];
+/// Retail magnifier stock slot origin & stride (`45px` wide + `2px` gap, `0x525c23`).
+pub(super) const MAGNIFIER_SLOT_X0: f32 = 552.;
+pub(super) const MAGNIFIER_SLOT_PITCH: f32 = 47.;
 const VERDICT_FRAME: [f32; 4] = [300., 200., 200., 100.];
 pub(super) const NOTE_ANIMATION_SEC: f32 = 0.5;
 const NOTE_DEBOUNCE_MS: u128 = 600;
@@ -99,7 +122,10 @@ impl AppraisalVerdictNote {
     }
 
     pub(super) fn panel(&self) -> ([f32; 4], bool) {
-        let [x, y, w, h] = VERDICT_FRAME;
+        self.panel_in(VERDICT_FRAME)
+    }
+
+    pub(super) fn panel_in(&self, [x, y, w, h]: [f32; 4]) -> ([f32; 4], bool) {
         let ([l, t, r, b], show_text) = opening_note_panel([x, y, x + w, y + h], self.age);
         ([l, t, r - l, b - t], show_text)
     }
@@ -210,13 +236,21 @@ fn result_glyphs(
         .filter(|(ch, _)| *ch != ' ')
 }
 
+/// Normal, pressed/selected (`*1.tga`), and hovered (`*2.tga`) texture IDs for a retail button.
+pub(super) type ButtonTextures = [Option<imgui::TextureId>; 3];
+
 pub(super) struct AppraisalArt {
     sprites: [Option<ComRc<ISprite>>; FILES.len()],
-    queue: [Option<ComRc<ISprite>>; 3],
-    stock: [Option<ComRc<ISprite>>; 2],
+    do_button: [Option<ComRc<ISprite>>; 3],
+    queue: [Option<ComRc<ISprite>>; 2],
+    queue_disabled: Option<ComRc<ISprite>>,
+    stock: [Option<ComRc<ISprite>>; 3],
+    stock_disabled: Option<ComRc<ISprite>>,
     side: [Option<ComRc<ISprite>>; 2],
     note: [Option<ComRc<ISprite>>; 9],
-    confirm: Option<ComRc<ISprite>>,
+    dlg_background: Option<ComRc<ISprite>>,
+    yes_button: [Option<ComRc<ISprite>>; 3],
+    no_button: [Option<ComRc<ISprite>>; 3],
     smt_line: Option<ComRc<ISprite>>,
     digits: [Option<ComRc<ISprite>>; TIMER_DIGITS.len()],
 }
@@ -329,21 +363,34 @@ impl AppraisalLayout {
         }
     }
 
+    pub fn draw_centered_cyan_title(self, ui: &imgui::Ui, [x, y, w, _]: [f32; 4], text: &str) {
+        let text_w = ui.calc_text_size(text)[0];
+        let cx = x + ((w - text_w / self.scale).max(0.) * 0.5);
+        self.place(ui, [cx, y]);
+        let _color = ui.push_style_color(imgui::StyleColor::Text, STUDY_ZOOM_TITLE_COLOR);
+        ui.text(text);
+    }
+
     pub fn button(
         self,
         ui: &imgui::Ui,
         label: &str,
-        texture: Option<imgui::TextureId>,
+        textures: ButtonTextures,
+        selected: bool,
         [x, y, w, h]: [f32; 4],
     ) -> bool {
         self.place(ui, [x, y]);
         let size = self.size([w, h]);
-        if let Some(texture) = texture {
+        if let Some(normal) = textures[0] {
             let clicked = ui.invisible_button(label, size);
+            let texture = if selected || ui.is_item_active() {
+                textures[1].unwrap_or(normal)
+            } else if ui.is_item_hovered() {
+                textures[2].unwrap_or(normal)
+            } else {
+                normal
+            };
             self.image(ui, texture, [x, y, w, h]);
-            if ui.is_item_hovered() {
-                ui.tooltip_text(label.split("##").next().unwrap_or(label));
-            }
             clicked
         } else {
             ui.button_with_size(label, size)
@@ -400,14 +447,51 @@ impl AppraisalArt {
         };
         Self {
             sprites: FILES.map(load),
-            queue: QUEUE.map(load),
-            stock: STOCK.map(load),
-            side: SIDE.map(load),
+            do_button: DO_BUTTON.map(load),
+            queue: QUEUE_BUTTON.map(load),
+            queue_disabled: load(QUEUE_DISABLED),
+            stock: STOCK_BUTTON.map(load),
+            stock_disabled: load(STOCK_DISABLED),
+            side: SIDE_BUTTON.map(load),
             note: NOTE.map(load),
-            confirm: atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes0.tga"),
+            dlg_background: atlas.sprite("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga"),
+            yes_button: [
+                atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes0.tga"),
+                atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes1.tga"),
+                atlas.sprite("ui/GameMainUI/MUIDialog/Normal/Yes2.tga"),
+            ],
+            no_button: [
+                atlas.sprite("ui/GameMainUI/MUIDialog/Normal/No0.tga"),
+                atlas.sprite("ui/GameMainUI/MUIDialog/Normal/No1.tga"),
+                atlas.sprite("ui/GameMainUI/MUIDialog/Normal/No2.tga"),
+            ],
             smt_line: atlas.sprite("ui/GameMainUI/Communal/smt_Line.tga"),
             digits: TIMER_DIGITS.map(load),
         }
+    }
+
+    fn resolve_states(
+        sprites: &[Option<ComRc<ISprite>>; 3],
+        textures: &mut dyn TextureResolver,
+    ) -> ButtonTextures {
+        sprites.each_ref().map(|sprite| {
+            sprite
+                .as_ref()
+                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+        })
+    }
+
+    fn resolve_pair(
+        sprites: &[Option<ComRc<ISprite>>; 2],
+        textures: &mut dyn TextureResolver,
+    ) -> ButtonTextures {
+        let normal = sprites[0]
+            .as_ref()
+            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
+        let pressed = sprites[1]
+            .as_ref()
+            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
+        [normal, pressed, None]
     }
 
     pub(super) fn digit_texture(
@@ -418,48 +502,69 @@ impl AppraisalArt {
         textures.resolve(i64::from(self.digits[digit].as_ref()?.com_id()))
     }
 
-    pub(super) fn queue_texture(
+    pub(super) fn queue_textures(
         &self,
         textures: &mut dyn TextureResolver,
-        selected: bool,
         completed: bool,
-    ) -> Option<imgui::TextureId> {
-        let index = if completed { 2 } else { usize::from(selected) };
-        textures.resolve(i64::from(self.queue[index].as_ref()?.com_id()))
+    ) -> ButtonTextures {
+        if completed {
+            let id = self
+                .queue_disabled
+                .as_ref()
+                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
+            [id, id, id]
+        } else {
+            Self::resolve_pair(&self.queue, textures)
+        }
     }
 
-    pub(super) fn stock_texture(
+    pub(super) fn stock_textures(
         &self,
         textures: &mut dyn TextureResolver,
         available: bool,
-    ) -> Option<imgui::TextureId> {
-        textures.resolve(i64::from(
-            self.stock[usize::from(!available)].as_ref()?.com_id(),
-        ))
+    ) -> ButtonTextures {
+        if available {
+            Self::resolve_states(&self.stock, textures)
+        } else {
+            let id = self
+                .stock_disabled
+                .as_ref()
+                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())));
+            [id, id, id]
+        }
     }
 
-    pub(super) fn side_texture(
-        &self,
-        textures: &mut dyn TextureResolver,
-        selected: bool,
-    ) -> Option<imgui::TextureId> {
-        textures.resolve(i64::from(
-            self.side[usize::from(selected)].as_ref()?.com_id(),
-        ))
+    pub(super) fn side_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
+        Self::resolve_pair(&self.side, textures)
     }
 
-    pub(super) fn start_texture(
-        &self,
-        textures: &mut dyn TextureResolver,
-    ) -> Option<imgui::TextureId> {
-        textures.resolve(i64::from(self.sprites[7].as_ref()?.com_id()))
+    pub(super) fn start_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
+        Self::resolve_states(&self.do_button, textures)
     }
 
-    pub(super) fn confirm_texture(
+    pub(super) fn yes_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
+        Self::resolve_states(&self.yes_button, textures)
+    }
+
+    pub(super) fn no_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
+        Self::resolve_states(&self.no_button, textures)
+    }
+
+    pub(super) fn draw_intro_backdrop(
         &self,
+        ui: &imgui::Ui,
         textures: &mut dyn TextureResolver,
-    ) -> Option<imgui::TextureId> {
-        textures.resolve(i64::from(self.confirm.as_ref()?.com_id()))
+        layout: AppraisalLayout,
+    ) {
+        if let Some(texture) = self
+            .dlg_background
+            .as_ref()
+            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+        {
+            layout.image(ui, texture, INTRO_DIALOG_RECT);
+        } else {
+            layout.panel(ui, INTRO_DIALOG_RECT);
+        }
     }
 
     pub(super) fn draw_backdrop(
@@ -489,11 +594,10 @@ impl AppraisalArt {
                 layout.panel(ui, rect);
             }
         }
-        if study
-            && let Some(texture) = self
-                .smt_line
-                .as_ref()
-                .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
+        if let Some(texture) = self
+            .smt_line
+            .as_ref()
+            .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
         {
             layout.image(ui, texture, [0., 0., 14., 600.]);
             layout.image(ui, texture, [786., 0., 14., 600.]);
@@ -508,7 +612,7 @@ impl AppraisalArt {
     ) {
         // Retail `Exhibit/ExhibitZoom.tga` at `[86, 136, 714, 605]` (`0x528a24`–`0x528a44`).
         let rect = [86., 136., 628., 469.];
-        if let Some(texture) = self.sprites[8]
+        if let Some(texture) = self.sprites[7]
             .as_ref()
             .and_then(|sprite| textures.resolve(i64::from(sprite.com_id())))
         {
@@ -810,17 +914,26 @@ mod tests {
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_appraisal_comparison_art_decodes() {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
+        let mut missing = Vec::new();
         for name in FILES
             .into_iter()
-            .chain(QUEUE)
-            .chain(STOCK)
-            .chain(SIDE)
+            .chain(DO_BUTTON)
+            .chain(QUEUE_BUTTON)
+            .chain([QUEUE_DISABLED])
+            .chain(STOCK_BUTTON)
+            .chain([STOCK_DISABLED])
+            .chain(SIDE_BUTTON)
             .chain(NOTE)
             .chain(TIMER_DIGITS)
         {
-            let image = read_art(&vfs, name).unwrap();
-            assert!(image.width() > 0 && image.height() > 0, "{name}");
-            assert!(image.pixels().any(|pixel| pixel.0[3] != 0), "{name}");
+            match read_art(&vfs, name) {
+                Ok(image) => {
+                    assert!(image.width() > 0 && image.height() > 0, "{name}");
+                    assert!(image.pixels().any(|pixel| pixel.0[3] != 0), "{name}");
+                }
+                Err(_) => missing.push(name),
+            }
         }
+        assert!(missing.is_empty(), "missing appraisal art: {missing:?}");
     }
 }

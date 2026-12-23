@@ -1692,6 +1692,11 @@ impl AdventureDirectorProps {
             return false;
         };
         session.tick(delta_sec);
+        let study_note_armed = matches!(session.phase(), AppraisalPhase::Exhibit)
+            && session
+                .study_note
+                .as_mut()
+                .is_some_and(|note| note.update(delta_sec, Instant::now()));
         let verdict_open = matches!(session.phase(), AppraisalPhase::Verdict { .. });
         let verdict_armed = verdict_open && session.verdict_note.update(delta_sec, Instant::now());
         if matches!(session.phase(), AppraisalPhase::Finished { .. }) {
@@ -1715,6 +1720,14 @@ impl AdventureDirectorProps {
             self.appraisal = Some(session);
             return true;
         }
+        ui.get_background_draw_list()
+            .add_rect(
+                [0., 0.],
+                ui.io().display_size,
+                [0., 0., 0., appraisal_art::BACKDROP_DIM_ALPHA],
+            )
+            .filled(true)
+            .build();
         let art = self.appraisal_art.as_ref().zip(textures.as_ref());
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         ui.window("鉴宝小游戏")
@@ -1731,16 +1744,34 @@ impl AdventureDirectorProps {
                 ui.set_window_font_scale(layout.scale);
                 match session.phase() {
                     AppraisalPhase::IntroPrompt => {
-                        layout.panel(ui, [250., 220., 300., 110.]);
-                        layout.place(ui, [270., 240.]);
-                        ui.text_wrapped("是否要进入当铺古董鉴定小游戏？");
-                        ui.spacing();
-                        if ui.button("开始鉴定") {
+                        if let Some((art, textures)) = art {
+                            art.draw_intro_backdrop(ui, &mut *textures.borrow_mut(), layout);
+                        } else {
+                            layout.panel(ui, appraisal_art::INTRO_DIALOG_RECT);
+                        }
+                        let [tx, ty, tw, _] = appraisal_art::INTRO_TEXT_RECT;
+                        layout.place(ui, [tx + 8., ty + 18.]);
+                        {
+                            let _color = ui.push_style_color(
+                                imgui::StyleColor::Text,
+                                appraisal_art::STUDY_ZOOM_TITLE_COLOR,
+                            );
+                            let _wrap =
+                                ui.push_text_wrap_pos_with_pos((tx + tw - 8.) * layout.scale);
+                            ui.text_wrapped(session.intro_prompt_text());
+                        }
+                        let yes = art
+                            .map(|(art, textures)| art.yes_textures(&mut *textures.borrow_mut()))
+                            .unwrap_or([None; 3]);
+                        let no = art
+                            .map(|(art, textures)| art.no_textures(&mut *textures.borrow_mut()))
+                            .unwrap_or([None; 3]);
+                        if layout.button(ui, "开始鉴定", yes, false, appraisal_art::INTRO_YES_RECT)
+                        {
                             session.answer_intro(true);
                             accepted_story_intro = true;
                         }
-                        ui.same_line();
-                        if ui.button("取消") {
+                        if layout.button(ui, "取消", no, false, appraisal_art::INTRO_NO_RECT) {
                             session.answer_intro(false);
                             close_won = Some(false);
                         }
@@ -1775,7 +1806,8 @@ impl AdventureDirectorProps {
                                 });
                         #[cfg(not(vulkan))]
                         let has_model = false;
-                        let hovered_slot = (!study_zoomed)
+                        let note_open = session.study_note.is_some();
+                        let hovered_slot = (!study_zoomed && !note_open)
                             .then(|| appraisal_art::study_hover_slot(layout, ui.io().mouse_pos))
                             .flatten();
                         let remark_slot = if study_zoomed {
@@ -1803,15 +1835,11 @@ impl AdventureDirectorProps {
                         }
                         if study_zoomed {
                             let (z_name, _, _) = session.antique_info(sel);
-                            let [tx, ty, tw, _] = appraisal_art::STUDY_ZOOM_TITLE_RECT;
-                            let text_w = ui.calc_text_size(z_name)[0];
-                            let cx = tx + ((tw - text_w / layout.scale).max(0.) * 0.5);
-                            layout.place(ui, [cx, ty]);
-                            let _color = ui.push_style_color(
-                                imgui::StyleColor::Text,
-                                appraisal_art::STUDY_ZOOM_TITLE_COLOR,
+                            layout.draw_centered_cyan_title(
+                                ui,
+                                appraisal_art::STUDY_ZOOM_TITLE_RECT,
+                                z_name,
                             );
-                            ui.text(z_name);
                         }
                         if !has_model {
                             for idx in 0..APPRAISAL_PAIRS.len() {
@@ -1833,17 +1861,51 @@ impl AdventureDirectorProps {
                             let _wrap = ui.push_text_wrap_pos_with_pos(680. * layout.scale);
                             ui.text_wrapped(g_desc);
                         }
-                        let start = art.and_then(|(art, textures)| {
-                            art.start_texture(&mut *textures.borrow_mut())
-                        });
-                        if layout.button(ui, "开始鉴宝", start, [338., 556., 116., 26.]) {
-                            session.start_doing();
+                        if let Some(note) = &session.study_note {
+                            let (panel, show_text) = note.panel_in(appraisal_art::STUDY_NOTE_FRAME);
+                            let framed = art.is_some_and(|(art, textures)| {
+                                art.draw_note_frame(ui, &mut *textures.borrow_mut(), layout, panel)
+                            });
+                            if !framed {
+                                layout.panel(ui, panel);
+                            }
+                            if show_text {
+                                let [nx, ny, nw, _] = appraisal_art::STUDY_NOTE_FRAME;
+                                layout.place(ui, [nx + 12., ny + 14.]);
+                                let _color = ui.push_style_color(
+                                    imgui::StyleColor::Text,
+                                    appraisal_art::STUDY_ZOOM_TITLE_COLOR,
+                                );
+                                let _wrap =
+                                    ui.push_text_wrap_pos_with_pos((nx + nw - 12.) * layout.scale);
+                                ui.text_wrapped(session.study_note_text());
+                            }
+                            if verdict_acknowledged(ui, study_note_armed) {
+                                session.study_note = None;
+                            }
                         } else {
-                            #[cfg(vulkan)]
-                            if let Some(slot) =
-                                self.appraisal_preview.study_pointer_input(ui, layout)
-                            {
-                                session.select_exhibit(slot);
+                            let start = art
+                                .map(|(art, textures)| {
+                                    art.start_textures(&mut *textures.borrow_mut())
+                                })
+                                .unwrap_or([None; 3]);
+                            let do_clicked = (study_zoomed || !has_model)
+                                && layout.button(
+                                    ui,
+                                    "开始鉴宝",
+                                    start,
+                                    false,
+                                    [338., 556., 116., 26.],
+                                );
+                            if do_clicked {
+                                session.start_doing();
+                            } else {
+                                #[cfg(vulkan)]
+                                if let Some(slot) =
+                                    self.appraisal_preview.study_pointer_input(ui, layout)
+                                {
+                                    session.select_exhibit(slot);
+                                }
                             }
                         }
                     }
@@ -1888,10 +1950,12 @@ impl AdventureDirectorProps {
                         for (idx, completed) in session.completed().into_iter().enumerate() {
                             let selected = idx == session.current_round();
                             let _disabled = ui.begin_disabled(queue_locked || completed);
-                            let id = art.and_then(|(art, textures)| {
-                                art.queue_texture(&mut *textures.borrow_mut(), selected, completed)
-                            });
-                            let label = if id.is_some() {
+                            let ids = art
+                                .map(|(art, textures)| {
+                                    art.queue_textures(&mut *textures.borrow_mut(), completed)
+                                })
+                                .unwrap_or([None; 3]);
+                            let label = if ids[0].is_some() {
                                 format!("{}##{}", session.antique_info(idx).0, idx)
                             } else if selected {
                                 format!("[{}]", idx + 1)
@@ -1901,7 +1965,8 @@ impl AdventureDirectorProps {
                             if layout.button(
                                 ui,
                                 &label,
-                                id,
+                                ids,
+                                selected && !completed,
                                 [120. + 40. * idx as f32, 162., 40., 46.],
                             ) {
                                 session.select_round(idx, rand::random());
@@ -1915,21 +1980,32 @@ impl AdventureDirectorProps {
                         });
                         for slot in 0..APPRAISAL_MAX_MAGNIFIERS {
                             let available = slot < session.magnifiers_left();
-                            let texture = art.and_then(|(art, textures)| {
-                                art.stock_texture(&mut *textures.borrow_mut(), available)
-                            });
-                            let rect = [552. + 45. * slot as f32, 146., 45., 64.];
+                            let ids = art
+                                .map(|(art, textures)| {
+                                    art.stock_textures(&mut *textures.borrow_mut(), available)
+                                })
+                                .unwrap_or([None; 3]);
+                            let rect = [
+                                appraisal_art::MAGNIFIER_SLOT_X0
+                                    + appraisal_art::MAGNIFIER_SLOT_PITCH * slot as f32,
+                                146.,
+                                45.,
+                                64.,
+                            ];
                             let label = format!("放大镜##{slot}");
                             if armed == Some(slot) {
                                 continue;
                             }
                             let _disabled = ui.begin_disabled(queue_locked || !available);
-                            if layout.button(ui, &label, texture, rect) {
+                            if layout.button(ui, &label, ids, false, rect) {
                                 session.arm_magnifier(slot);
                             }
                         }
-                        layout.place(ui, [326., 170.]);
-                        ui.text(session.antique_info(round).0);
+                        layout.draw_centered_cyan_title(
+                            ui,
+                            appraisal_art::DO_TITLE_RECT,
+                            session.antique_info(round).0,
+                        );
                         let right_is_genuine = session.genuine_on_right(round);
                         let (genuine, fake) = APPRAISAL_PAIRS[round];
                         let ids = if right_is_genuine {
@@ -1966,7 +2042,7 @@ impl AdventureDirectorProps {
                                 let [w, h] = layout.size([45., 50.]);
                                 let list = ui.get_foreground_draw_list();
                                 if let Some(texture) = art.and_then(|(art, textures)| {
-                                    art.stock_texture(&mut *textures.borrow_mut(), true)
+                                    art.stock_textures(&mut *textures.borrow_mut(), true)[0]
                                 }) {
                                     list.add_image(
                                         texture,
@@ -1980,22 +2056,28 @@ impl AdventureDirectorProps {
                             }
                         }
                         let disabled = ui.begin_disabled(queue_locked);
-                        let confirm = art.and_then(|(art, textures)| {
-                            art.confirm_texture(&mut *textures.borrow_mut())
-                        });
+                        let confirm = art
+                            .map(|(art, textures)| art.yes_textures(&mut *textures.borrow_mut()))
+                            .unwrap_or([None; 3]);
+                        let side = art
+                            .map(|(art, textures)| art.side_textures(&mut *textures.borrow_mut()))
+                            .unwrap_or([None; 3]);
                         let sel = session.selected_right();
                         for (right, x, label) in
                             [(false, 213., "选择左侧"), (true, 507., "选择右侧")]
                         {
-                            let texture = art.and_then(|(art, textures)| {
-                                art.side_texture(&mut *textures.borrow_mut(), sel == Some(right))
-                            });
-                            if layout.button(ui, label, texture, [x, 548., 94., 20.]) {
+                            if layout.button(
+                                ui,
+                                label,
+                                side,
+                                sel == Some(right),
+                                [x, 548., 94., 20.],
+                            ) {
                                 session.set_selected_right(right);
                             }
                         }
                         if let Some(pick_right) = session.selected_right()
-                            && layout.button(ui, "确认鉴定", confirm, [358., 573., 90., 25.])
+                            && layout.button(ui, "确认鉴定", confirm, false, [358., 573., 90., 25.])
                         {
                             session.submit_choice(pick_right);
                         }
@@ -2012,8 +2094,14 @@ impl AdventureDirectorProps {
                                 layout.draw_verdict_text(ui, session.verdict_text(correct));
                             }
                             if !correct {
-                                layout.place(ui, [183., 65.]);
-                                let _wrap = ui.push_text_wrap_pos_with_pos(620. * layout.scale);
+                                let [rx, ry, rw, _] = appraisal_art::DO_REMARK_RECT;
+                                layout.place(ui, [rx, ry]);
+                                let _color = ui.push_style_color(
+                                    imgui::StyleColor::Text,
+                                    appraisal_art::STUDY_REMARK_COLOR,
+                                );
+                                let _wrap =
+                                    ui.push_text_wrap_pos_with_pos((rx + rw) * layout.scale);
                                 ui.text_wrapped(session.exhibit_note(round));
                             }
                             if verdict_acknowledged(ui, verdict_armed) {
@@ -2030,6 +2118,11 @@ impl AdventureDirectorProps {
                             } else {
                                 layout.panel(ui, rect);
                             }
+                            layout.draw_centered_cyan_title(
+                                ui,
+                                appraisal_art::DO_ZOOM_TITLE_RECT,
+                                session.antique_info(round).0,
+                            );
                             let magnified = Some((right, session.magnifiers_left()));
                             if !draw_exhibits(ui, &ids, magnified, false).0 {
                                 let (_, g_desc, f_desc) = session.antique_info(round);
@@ -2041,7 +2134,7 @@ impl AdventureDirectorProps {
                                     f_desc
                                 });
                             }
-                            if layout.button(ui, "返回鉴定", None, [358., 555., 90., 26.])
+                            if ui.is_mouse_clicked(imgui::MouseButton::Right)
                                 || ui.is_key_pressed(imgui::Key::Escape)
                             {
                                 session.close_magnifier();
