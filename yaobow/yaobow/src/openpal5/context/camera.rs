@@ -3,12 +3,60 @@ use std::os::raw::c_char;
 use radiance::comdef::IEntityExt;
 use radiance::math::Vec3;
 use radiance::scene::CoreScene;
+use rand::Rng;
 
 use super::{CameraLerp, CameraMode, Pal5ScriptContext, SavedCamera};
 
 pub(super) enum LerpTiming {
     Duration(f32),
     Speed(f32),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CameraShake {
+    active: bool,
+    remaining: f32,
+    amplitude: f32,
+    offset: [f32; 2],
+}
+
+impl CameraShake {
+    pub(super) fn start(&mut self, duration: f32, amplitude: f32) {
+        self.active = true;
+        self.remaining = duration;
+        self.amplitude = amplitude;
+    }
+
+    pub(super) fn clear(&mut self) -> bool {
+        let was_active = self.active || self.offset != [0.0, 0.0];
+        *self = Self::default();
+        was_active
+    }
+
+    /// Mirrors retail `Camera::Update` (`Pal5 0x580cd4`, `Pal5Q 0x5819ba`):
+    /// while `remaining > 0`, decrements `remaining -= dt` and samples two
+    /// integers in `[-trunc(amplitude), +trunc(amplitude)]` scaled by `0.001`;
+    /// once `remaining <= 0`, deactivates and resets the offset to `(0, 0)`.
+    pub(super) fn step(
+        &mut self,
+        delta_sec: f32,
+        mut sample_int: impl FnMut(i32, i32) -> i32,
+    ) -> Option<[f32; 2]> {
+        if !self.active {
+            return None;
+        }
+        if self.remaining <= 0.0 {
+            self.active = false;
+            self.offset = [0.0, 0.0];
+            return Some([0.0, 0.0]);
+        }
+        self.remaining -= delta_sec;
+        let bound = (self.amplitude as i32).abs();
+        let ox = sample_int(-bound, bound) as f32 * 0.001;
+        let oy = sample_int(-bound, bound) as f32 * 0.001;
+        self.offset = [ox, oy];
+        Some(self.offset)
+    }
 }
 
 impl Pal5ScriptContext {
@@ -209,6 +257,27 @@ impl Pal5ScriptContext {
         self.update_follow_camera(0.0);
     }
 
+    pub fn camera_shake(&mut self, duration: f64, amplitude: f64) {
+        let duration = duration as f32;
+        let amplitude = amplitude as f32;
+        if !duration.is_finite() || !amplitude.is_finite() {
+            return;
+        }
+        self.shake.start(duration, amplitude);
+    }
+
+    pub(super) fn update_camera_shake(&mut self, delta_sec: f32) {
+        let mut rng = rand::thread_rng();
+        let Some([ox, oy]) = self.shake.step(delta_sec, |lo, hi| rng.gen_range(lo..=hi)) else {
+            return;
+        };
+        if let Some(cam) = self.scene_manager.camera() {
+            let look = apply_view_offset(self.cam_eye, self.cam_look, ox, oy);
+            cam.set_position(self.cam_eye.x, self.cam_eye.y, self.cam_eye.z);
+            cam.look_at(look.x, look.y, look.z);
+        }
+    }
+
     pub fn map_set_view_range(&mut self, range: f64) {
         if let Some(scene) = &self.scene {
             let mut camera = scene.scene.inner::<CoreScene>().camera_mut();
@@ -230,6 +299,7 @@ impl Pal5ScriptContext {
     pub fn set_camera_pose(&mut self, eye: Vec3, look: Vec3) {
         self.lerp = None;
         self.pending_lerp = None;
+        self.shake.clear();
         self.apply_camera(eye, look);
     }
 
@@ -241,10 +311,76 @@ impl Pal5ScriptContext {
     // ---- command handlers: effect --------------------------------
 }
 
+fn apply_view_offset(eye: Vec3, look: Vec3, ox: f32, oy: f32) -> Vec3 {
+    if ox == 0.0 && oy == 0.0 {
+        return look;
+    }
+    let forward = Vec3::sub(&look, &eye);
+    let dist = forward.norm();
+    if dist < 1e-4 {
+        return look;
+    }
+    let fwd = Vec3::new(forward.x / dist, forward.y / dist, forward.z / dist);
+    let world_up = Vec3::new(0.0, 1.0, 0.0);
+    let mut right = Vec3::cross(&world_up, &fwd);
+    let rlen = right.norm();
+    if rlen < 1e-4 {
+        right = Vec3::new(1.0, 0.0, 0.0);
+    } else {
+        right = Vec3::new(right.x / rlen, right.y / rlen, right.z / rlen);
+    }
+    let up = Vec3::cross(&fwd, &right);
+    Vec3::new(
+        look.x + (right.x * ox + up.x * oy) * dist,
+        look.y + (right.y * ox + up.y * oy) * dist,
+        look.z + (right.z * ox + up.z * oy) * dist,
+    )
+}
+
 fn lerp_vec3(a: &Vec3, b: &Vec3, t: f32) -> Vec3 {
     Vec3::new(
         a.x + (b.x - a.x) * t,
         a.y + (b.y - a.y) * t,
         a.z + (b.z - a.z) * t,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_shake_samples_milliradian_offsets_and_resets_to_zero_when_expired() {
+        let mut shake = CameraShake::default();
+        assert_eq!(shake.step(0.1, |_, _| 0), None);
+
+        shake.start(0.5, 8.9);
+        let mut bounds_seen = Vec::new();
+        let first = shake.step(0.3, |lo, hi| {
+            bounds_seen.push((lo, hi));
+            hi
+        });
+        assert_eq!(bounds_seen, vec![(-8, 8), (-8, 8)]);
+        assert_eq!(first, Some([0.008, 0.008]));
+
+        let second = shake.step(0.3, |lo, _| lo);
+        assert_eq!(second, Some([-0.008, -0.008]));
+
+        // Remaining is now -0.1 <= 0.0: retail resets view offset to (0, 0) and deactivates.
+        assert_eq!(shake.step(0.016, |_, _| 5), Some([0.0, 0.0]));
+        assert_eq!(shake.step(0.016, |_, _| 5), None);
+    }
+
+    #[test]
+    fn apply_view_offset_shifts_look_along_camera_right_and_up_without_drifting_zero() {
+        let eye = Vec3::new(0.0, 0.0, 0.0);
+        let look = Vec3::new(0.0, 0.0, 100.0);
+        let zero = apply_view_offset(eye, look, 0.0, 0.0);
+        assert_eq!([zero.x, zero.y, zero.z], [look.x, look.y, look.z]);
+
+        let shifted = apply_view_offset(eye, look, 0.008, -0.005);
+        assert!((shifted.x - 0.8).abs() < 1e-4);
+        assert!((shifted.y - (-0.5)).abs() < 1e-4);
+        assert!((shifted.z - 100.0).abs() < 1e-4);
+    }
 }

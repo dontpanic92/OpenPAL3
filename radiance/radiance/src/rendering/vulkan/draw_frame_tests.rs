@@ -361,6 +361,8 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 scene.camera_distance_opt_enabled(),
                 None,
                 None,
+                1.0,
+                crate::scene::WaterReflectionScope::Full,
             );
             scratch
                 .visible_for_prepare

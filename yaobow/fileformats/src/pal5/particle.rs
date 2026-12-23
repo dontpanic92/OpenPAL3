@@ -3,6 +3,37 @@
 use super::uvlist::{UvFrame, UvListFile};
 pub use crate::rwbs::particle::{SpriteAppearance, SpriteEmission};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SpriteEmitterShape {
+    #[default]
+    Standard,
+    Sphere {
+        radius: f32,
+        radius_gap: f32,
+        use_sphere_emission: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpriteRotation {
+    pub start: f32,
+    pub start_bias: f32,
+    pub end: f32,
+    pub end_bias: f32,
+}
+
+impl SpriteRotation {
+    /// Mirrors retail PAL5/PAL5Q's `RpPrtStdEmitterPrt2DRotate` gate (`1e-6` float equality).
+    /// When false, retail uses constant `cRotate2d = start` and ignores `start_bias`.
+    pub fn is_dynamic(self) -> bool {
+        let approx_eq = |a: f32, b: f32| {
+            let d = a - b;
+            d < 1e-6 && d > -1e-6
+        };
+        !(approx_eq(self.end, self.start) && approx_eq(self.end_bias, self.start_bias))
+    }
+}
+
 const HEADER_SIZE: usize = 16;
 const ENTRY_SIZE: usize = 12;
 
@@ -40,17 +71,43 @@ impl<'a> ParticleTable<'a> {
         }
     }
 
-    pub fn sprite_birth_rotation(&self, id: u32) -> Option<[f32; 2]> {
+    pub fn sprite_emitter_shape(&self, id: u32) -> Option<SpriteEmitterShape> {
+        let record = self.sprite_record(id)?;
+        match word(record, 4)? {
+            0 => Some(SpriteEmitterShape::Standard),
+            2 => {
+                let radius = f32::from_bits(word(record, 0xd4)?);
+                let radius_gap = f32::from_bits(word(record, 0xd8)?);
+                let use_sphere_emission = match *record.get(0xdc)? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                (radius.is_finite() && radius_gap.is_finite()).then_some(
+                    SpriteEmitterShape::Sphere {
+                        radius,
+                        radius_gap,
+                        use_sphere_emission,
+                    },
+                )
+            }
+            _ => None,
+        }
+    }
+
+    pub fn sprite_rotation(&self, id: u32) -> Option<SpriteRotation> {
         let record = self.sprite_record(id)?;
         let start = f32::from_bits(word(record, 0xa0)?);
-        let bias = f32::from_bits(word(record, 0xa4)?);
-        // The supported profile keeps its sampled angle for the whole particle.
-        (start.is_finite()
-            && bias.is_finite()
-            && bias >= 0.0
-            && word(record, 0xa8)? == 0
-            && word(record, 0xac)? == 0)
-            .then_some([start, bias])
+        let start_bias = f32::from_bits(word(record, 0xa4)?);
+        let end = f32::from_bits(word(record, 0xa8)?);
+        let end_bias = f32::from_bits(word(record, 0xac)?);
+        (start.is_finite() && start_bias.is_finite() && end.is_finite() && end_bias.is_finite())
+            .then_some(SpriteRotation {
+                start,
+                start_bias,
+                end,
+                end_bias,
+            })
     }
 
     pub fn sprite_emission(&self, id: u32) -> Option<SpriteEmission> {
@@ -121,7 +178,10 @@ impl<'a> ParticleTable<'a> {
 
     fn sprite_record(&self, id: u32) -> Option<&[u8]> {
         let record = self.record(id)?;
-        (word(record, 4)? == 0).then_some(record)
+        // Retail `word[0x04]` selects the RenderWare emitter shape:
+        // 0 = standard box, 2 = RpPrtAdv sphere (`0x1000008`).
+        // 1 = circle and 3 = external `.rws` spline pointlist (`0x1000006`) remain unsupported.
+        matches!(word(record, 4)?, 0 | 2).then_some(record)
     }
 
     fn record(&self, id: u32) -> Option<&[u8]> {
@@ -178,5 +238,122 @@ mod tests {
         bytes[32..36].copy_from_slice(&13u32.to_le_bytes());
         let particles = ParticleTable::read(&bytes).unwrap();
         assert!(particles.sprite_frames(42, &uvlist).is_none());
+    }
+
+    #[test]
+    fn sprite_rotation_reads_all_four_fields_and_classifies_dynamic_gate() {
+        let make_table = |rot: [f32; 4]| {
+            let record_len = 0xb0u32;
+            let mut record = vec![0u8; record_len as usize];
+            for (i, v) in rot.iter().enumerate() {
+                record[0xa0 + i * 4..0xa4 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            let mut bytes = b"PRT\0\x01\0\x2a\0\x31\x30\x34\0".to_vec();
+            bytes.extend_from_slice(&record_len.to_le_bytes());
+            bytes.extend_from_slice(&record);
+            for word in [16u32, record_len, 12] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            bytes
+        };
+
+        // Matches shipped PAL5/PAL5Q record #12: (0.0, 0.5, 0.5, 2.5)
+        let bytes = make_table([0.0, 0.5, 0.5, 2.5]);
+        let table = ParticleTable::read(&bytes).unwrap();
+        let rot = table.sprite_rotation(12).unwrap();
+        assert_eq!(
+            rot,
+            SpriteRotation {
+                start: 0.0,
+                start_bias: 0.5,
+                end: 0.5,
+                end_bias: 2.5,
+            }
+        );
+        assert!(rot.is_dynamic());
+
+        // Equal start/end and equal biases (even nonzero) stay static per retail 0x65daf0.
+        let bytes_static = make_table([1.25, 0.5, 1.25, 0.5]);
+        let rot_static = ParticleTable::read(&bytes_static)
+            .unwrap()
+            .sprite_rotation(12)
+            .unwrap();
+        assert!(!rot_static.is_dynamic());
+
+        // Negative biases remain valid (retail idiv yields non-negative remainder).
+        let bytes_neg = make_table([0.0, -0.5, 1.0, -0.25]);
+        let rot_neg = ParticleTable::read(&bytes_neg)
+            .unwrap()
+            .sprite_rotation(12)
+            .unwrap();
+        assert!(rot_neg.is_dynamic());
+        assert_eq!(rot_neg.start_bias, -0.5);
+        assert_eq!(rot_neg.end_bias, -0.25);
+
+        // Non-finite values are rejected.
+        let bytes_nan = make_table([0.0, f32::NAN, 1.0, 0.0]);
+        assert!(ParticleTable::read(&bytes_nan)
+            .unwrap()
+            .sprite_rotation(12)
+            .is_none());
+    }
+
+    #[test]
+    fn sprite_emitter_shape_parses_standard_and_sphere_and_rejects_type_3() {
+        let make_record = |emitter_type: u32, radius: f32, radius_gap: f32, use_sphere: u8| {
+            let record_len = 0xe4u32;
+            let mut record = vec![0u8; record_len as usize];
+            record[4..8].copy_from_slice(&emitter_type.to_le_bytes());
+            record[0xd4..0xd8].copy_from_slice(&radius.to_le_bytes());
+            record[0xd8..0xdc].copy_from_slice(&radius_gap.to_le_bytes());
+            record[0xdc] = use_sphere;
+            let mut bytes = b"PRT\0\x01\0\x2a\0\x31\x30\x34\0".to_vec();
+            bytes.extend_from_slice(&record_len.to_le_bytes());
+            bytes.extend_from_slice(&record);
+            for word in [16u32, record_len, 3] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            bytes
+        };
+
+        let std_bytes = make_record(0, 0.0, 0.0, 0);
+        assert_eq!(
+            ParticleTable::read(&std_bytes)
+                .unwrap()
+                .sprite_emitter_shape(3),
+            Some(SpriteEmitterShape::Standard)
+        );
+
+        // Matches shipped PAL5/PAL5Q record #3: type 2, radius=8.0, radius_gap=1.0, use_sphere=1.
+        let sph_bytes = make_record(2, 8.0, 1.0, 1);
+        assert_eq!(
+            ParticleTable::read(&sph_bytes)
+                .unwrap()
+                .sprite_emitter_shape(3),
+            Some(SpriteEmitterShape::Sphere {
+                radius: 8.0,
+                radius_gap: 1.0,
+                use_sphere_emission: true,
+            })
+        );
+
+        // Invalid boolean byte or non-finite floats are rejected.
+        let bad_flag = make_record(2, 8.0, 1.0, 2);
+        assert!(ParticleTable::read(&bad_flag)
+            .unwrap()
+            .sprite_emitter_shape(3)
+            .is_none());
+        let bad_nan = make_record(2, f32::NAN, 1.0, 1);
+        assert!(ParticleTable::read(&bad_nan)
+            .unwrap()
+            .sprite_emitter_shape(3)
+            .is_none());
+
+        // Type 3 (`.rws` spline pointlist) remains rejected.
+        let type3 = make_record(3, 8.0, 1.0, 1);
+        assert!(ParticleTable::read(&type3)
+            .unwrap()
+            .sprite_emitter_shape(3)
+            .is_none());
     }
 }

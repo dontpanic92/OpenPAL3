@@ -2,7 +2,9 @@ use std::{collections::HashMap, rc::Rc};
 
 use crosscom::ComRc;
 use fileformats::{
-    pal5::particle::{ParticleTable, SpriteAppearance, SpriteEmission},
+    pal5::particle::{
+        ParticleTable, SpriteAppearance, SpriteEmission, SpriteEmitterShape, SpriteRotation,
+    },
     role_bin::RoleAttachment,
     rwbs::{
         clump::Clump,
@@ -24,17 +26,19 @@ use crate::loaders::dff::DFF_ATOMIC_TAG;
 
 struct SpriteTemplate {
     emission: SpriteEmission,
+    shape: SpriteEmitterShape,
     appearance: SpriteAppearance,
     size_keys: Vec<SizeKey>,
     material: MaterialDef,
     frames: Vec<[f32; 4]>,
-    birth_rotation: [f32; 2],
+    rotation: SpriteRotation,
     capacity: usize,
 }
 
 impl SpriteTemplate {
     fn load(loader: &AssetLoader, table: &ParticleTable<'_>, id: u32) -> Option<Self> {
         let emission = table.sprite_emission(id)?;
+        let shape = table.sprite_emitter_shape(id)?;
         let appearance = table.sprite_appearance(id)?;
         let frames = table.sprite_frames(id, loader.sprite_uvlist()?)?;
         let atlas = &frames.first()?.atlas;
@@ -47,10 +51,11 @@ impl SpriteTemplate {
         let bytes = loader.read_file(&path).ok()?;
         Self::new(
             emission,
+            shape,
             appearance,
             Vec::new(),
             frames.iter().map(|f| [f.u0, f.u1, f.v0, f.v1]).collect(),
-            table.sprite_birth_rotation(id)?,
+            table.sprite_rotation(id)?,
             path,
             &bytes,
         )
@@ -58,18 +63,20 @@ impl SpriteTemplate {
 
     fn new(
         emission: SpriteEmission,
+        shape: SpriteEmitterShape,
         appearance: SpriteAppearance,
         size_keys: Vec<SizeKey>,
         frames: Vec<[f32; 4]>,
-        birth_rotation: [f32; 2],
+        rotation: SpriteRotation,
         texture_key: String,
         bytes: &[u8],
     ) -> Option<Self> {
         let blend = match appearance.blend {
             [5, 6] => BlendMode::AlphaBlend,
-            // PAL5's embedded additive tanks draw with SRCALPHA/ONE even
-            // when the DFF stores ONE/ONE.
-            [2, 2] => BlendMode::Additive,
+            // Particle.tb additive sprites use rwBLENDSRCALPHA/rwBLENDONE ([5, 2]);
+            // embedded additive DFF tanks also draw with SRCALPHA/ONE even when
+            // the DFF stores ONE/ONE ([2, 2]).
+            [5, 2] | [2, 2] => BlendMode::Additive,
             _ => return None,
         };
         let min_interval = emission.interval - emission.interval_bias.abs();
@@ -108,11 +115,12 @@ impl SpriteTemplate {
             .build();
         Some(Self {
             emission,
+            shape,
             appearance,
             size_keys,
             material,
             frames,
-            birth_rotation,
+            rotation,
             capacity,
         })
     }
@@ -170,10 +178,12 @@ impl<'a> ParticleTemplates<'a> {
         if let Some(templates) = self.embedded.get(&model.name()) {
             for (i, (tag, template)) in templates.iter().enumerate() {
                 if let Some(anchor) = find_atomic_frame(model, tag) {
+                    let matrix = *anchor.world_transform().matrix();
+                    let origin = Vec3::crossed_mat(&Vec3::new_zeros(), &matrix);
                     out.push(self.spawn(
                         scene,
-                        *anchor.world_transform().matrix(),
-                        [0.0; 3],
+                        origin,
+                        matrix,
                         template.clone(),
                         seed.wrapping_mul(17).wrapping_add(i as u32),
                     ));
@@ -197,10 +207,11 @@ impl<'a> ParticleTemplates<'a> {
         let bytes = loader.load_particle_texture(path, &texture.name)?;
         SpriteTemplate::new(
             emission,
+            SpriteEmitterShape::Standard,
             appearance,
             size_keys,
             vec![uv],
-            [0.0; 2],
+            SpriteRotation::default(),
             format!("{path}::{}", texture.name),
             &bytes,
         )
@@ -213,12 +224,7 @@ impl<'a> ParticleTemplates<'a> {
         attachment: &RoleAttachment,
         seed: u32,
     ) -> Option<SpriteEmitter> {
-        if attachment.kind != 2 {
-            return None;
-        }
-        let mount = u8::try_from(attachment.mount).ok()?;
-        let tag = format!("[@{}]", char::from(mount));
-        let (_, anchor) = find_mount(model, &tag)?;
+        let (origin, emission_basis) = resolve_attachment_transform(model, attachment)?;
         let bytes = self.bytes.get_or_insert_with(|| {
             self.loader
                 .read_file("/Config/Particle.tb")
@@ -236,24 +242,17 @@ impl<'a> ParticleTemplates<'a> {
                 .map(Rc::new)
             })
             .clone()?;
-        Some(self.spawn(
-            scene,
-            *anchor.world_transform().matrix(),
-            attachment.offset,
-            template,
-            seed,
-        ))
+        Some(self.spawn(scene, origin, emission_basis, template, seed))
     }
 
     fn spawn(
         &self,
         scene: &ComRc<IScene>,
+        origin: Vec3,
         mount: Mat44,
-        offset: [f32; 3],
         template: Rc<SpriteTemplate>,
         seed: u32,
     ) -> SpriteEmitter {
-        let origin = Vec3::crossed_mat(&vec3(offset), &mount);
         let vertices = VertexBuffer::new(
             VertexComponents::POSITION
                 | VertexComponents::DIFFUSE_ARGB
@@ -282,6 +281,30 @@ impl<'a> ParticleTemplates<'a> {
             until_burst: 0.0,
         }
     }
+}
+
+fn resolve_attachment_transform(
+    model: &ComRc<IEntity>,
+    attachment: &RoleAttachment,
+) -> Option<(Vec3, Mat44)> {
+    if attachment.kind != 2 {
+        return None;
+    }
+    // Retail branches on `(i32)mount < 0`: negative mounts (0xffffffff) compute
+    // world position from the parent root matrix and call `set_pos`, keeping
+    // the emitter's rotation/scale world-aligned (identity), whereas socket
+    // mounts call `set_matrix` with the full `[@slot]` matrix.
+    if (attachment.mount as i32) < 0 {
+        let root = *model.world_transform().matrix();
+        let origin = Vec3::crossed_mat(&vec3(attachment.offset), &root);
+        return Some((origin, Mat44::new_identity()));
+    }
+    let mount = u8::try_from(attachment.mount).ok()?;
+    let tag = format!("[@{}]", char::from(mount));
+    let (_, anchor) = find_mount(model, &tag)?;
+    let matrix = *anchor.world_transform().matrix();
+    let origin = Vec3::crossed_mat(&vec3(attachment.offset), &matrix);
+    Some((origin, matrix))
 }
 
 fn find_atomic_frame(root: &ComRc<IEntity>, tag: &str) -> Option<ComRc<IEntity>> {
@@ -325,7 +348,8 @@ struct Particle {
     age: f32,
     life: f32,
     frame: usize,
-    angle: f32,
+    start_angle: f32,
+    delta_angle: f32,
     start_size: [f32; 2],
     intermediate_sizes: Vec<[f32; 2]>,
     end_size: [f32; 2],
@@ -371,11 +395,8 @@ impl SpriteEmitter {
                     &Vec3::scalar_mul(0.5 * p.age * p.age, &acceleration),
                 );
                 let [width, height] = p.size_at(&template.size_keys, t);
-                let (sin, cos) = p.angle.sin_cos();
-                let rotated_right =
-                    Vec3::add(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up));
-                let rotated_up =
-                    Vec3::sub(&Vec3::scalar_mul(cos, &up), &Vec3::scalar_mul(sin, &right));
+                let (rotated_right, rotated_up) =
+                    rotate_billboard_axes(right, up, p.angle_at(t));
                 let right = Vec3::scalar_mul(0.5 * width, &rotated_right);
                 let up = Vec3::scalar_mul(0.5 * height, &rotated_up);
                 let [u0, u1, v0, v1] = template.frames[p.frame];
@@ -428,19 +449,17 @@ impl SpriteEmitter {
             if life <= age || self.particles.len() == self.template.capacity {
                 continue;
             }
-            let dir =
-                Vec3::normalized(&vec3(biased(&mut self.seed, e.direction, e.direction_bias)));
-            let speed = e.speed + random_signed(&mut self.seed) * e.speed_bias;
-            let position = biased(&mut self.seed, [0.0; 3], e.spawn_half_extents);
-            let [angle, bias] = self.template.birth_rotation;
-            let angle = angle + random_index(&mut self.seed, (bias * 100.0) as usize) as f32 * 0.01;
+            let (position, velocity) = sample_spawn(e, self.template.shape, &mut self.seed);
+            let (start_angle, delta_angle) =
+                sample_rotation(self.template.rotation, life, &mut self.seed);
             self.particles.push(Particle {
-                position: transform_vector(&self.mount, vec3(position)),
-                velocity: transform_vector(&self.mount, Vec3::scalar_mul(speed, &dir)),
+                position: transform_vector(&self.mount, position),
+                velocity: transform_vector(&self.mount, velocity),
                 age,
                 life,
                 frame: random_index(&mut self.seed, self.template.frames.len()),
-                angle,
+                start_angle,
+                delta_angle,
                 start_size: biased(&mut self.seed, a.start_size, a.start_size_bias),
                 intermediate_sizes: self
                     .template
@@ -455,6 +474,10 @@ impl SpriteEmitter {
 }
 
 impl Particle {
+    fn angle_at(&self, t: f32) -> f32 {
+        self.start_angle + t.clamp(0.0, 1.0) * self.delta_angle
+    }
+
     fn size_at(&self, keys: &[SizeKey], t: f32) -> [f32; 2] {
         let (mut t0, mut a) = (0.0, self.start_size);
         for (t1, b) in keys
@@ -512,6 +535,92 @@ fn color_at(keys: &[(f32, [u8; 4])], t: f32) -> u32 {
     u32::from_be_bytes([a, r, g, b])
 }
 
+fn sample_spawn(
+    emission: &SpriteEmission,
+    shape: SpriteEmitterShape,
+    seed: &mut u32,
+) -> (Vec3, Vec3) {
+    let standard_velocity = |seed: &mut u32| {
+        let dir = Vec3::normalized(&vec3(biased(
+            seed,
+            emission.direction,
+            emission.direction_bias,
+        )));
+        let speed = emission.speed + random_signed(seed) * emission.speed_bias;
+        Vec3::scalar_mul(speed, &dir)
+    };
+    match shape {
+        SpriteEmitterShape::Standard => {
+            let velocity = standard_velocity(seed);
+            let position = vec3(biased(seed, [0.0; 3], emission.spawn_half_extents));
+            (position, velocity)
+        }
+        SpriteEmitterShape::Sphere {
+            radius,
+            radius_gap,
+            use_sphere_emission,
+        } => {
+            // Matches RenderWare RpPrtAdvEmtSphereEmitCB (`Pal5`/`Pal5Q 0x49bb90`):
+            // uniform point on unit sphere scaled by `radius + u[0,1] * radius_gap`.
+            let theta = random_signed(seed) * std::f32::consts::PI;
+            let (sin_theta, cos_theta) = theta.sin_cos();
+            let z = random_signed(seed);
+            let r_xy = (1.0 - z * z).max(0.0).sqrt();
+            let gap_rand = ((random_word(seed) as i32) as f64 / 4_294_967_296.0 + 0.5) as f32;
+            let r = radius + gap_rand * radius_gap;
+            let position = Vec3::new(r * r_xy * cos_theta, r * r_xy * sin_theta, r * z);
+            let velocity = if use_sphere_emission {
+                let len_sq =
+                    position.x * position.x + position.y * position.y + position.z * position.z;
+                let radial = if len_sq > 0.0 {
+                    Vec3::normalized(&position)
+                } else {
+                    Vec3::new_zeros()
+                };
+                let speed = emission.speed + random_signed(seed) * emission.speed_bias;
+                Vec3::scalar_mul(speed, &radial)
+            } else {
+                standard_velocity(seed)
+            };
+            (position, velocity)
+        }
+    }
+}
+
+fn sample_rotation(rotation: SpriteRotation, life: f32, seed: &mut u32) -> (f32, f32) {
+    if !rotation.is_dynamic() {
+        return (rotation.start, 0.0);
+    }
+    let sample_bias = |bias: f32, seed: &mut u32| {
+        // Retail truncates `bias * 100.0f` to i32 and computes `rand() % steps`;
+        // with non-negative `rand()`, x86 `idiv` yields a remainder in `0..|steps|`.
+        let steps = (bias * 100.0) as i32;
+        if steps != 0 {
+            random_index(seed, steps.unsigned_abs() as usize) as f32 * 0.01
+        } else {
+            0.0
+        }
+    };
+    let r_start = sample_bias(rotation.start_bias, seed);
+    let r_end = sample_bias(rotation.end_bias, seed);
+    let start_angle = rotation.start + r_start;
+    // Retail post-emit callback (`Pal5Q 0x65ece0`, `Pal5 0x65e09d`) writes
+    // `delta2dRotate = ((end + r_end) - start) / endTime` (subtracting prop.start,
+    // not start_angle), then RW UpdateCB evaluates `start2dRotate + t * delta2dRotate`.
+    let delta_angle = ((rotation.end + r_end) - rotation.start) / life;
+    (start_angle, delta_angle)
+}
+
+fn rotate_billboard_axes(right: Vec3, up: Vec3, angle: f32) -> (Vec3, Vec3) {
+    // Matches RenderWare RpPTank (`Pal5Q 0x427eb6..0x427f3f`, `0x429dd5..0x429e4e`):
+    // `rotated_right = cos * screen_right - sin * screen_up`,
+    // `rotated_up    = sin * screen_right + cos * screen_up`.
+    let (sin, cos) = angle.sin_cos();
+    let rotated_right = Vec3::sub(&Vec3::scalar_mul(cos, &right), &Vec3::scalar_mul(sin, &up));
+    let rotated_up = Vec3::add(&Vec3::scalar_mul(sin, &right), &Vec3::scalar_mul(cos, &up));
+    (rotated_right, rotated_up)
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -563,7 +672,8 @@ mod tests {
             age: 0.0,
             life: 3.0,
             frame: 0,
-            angle: 0.0,
+            start_angle: 0.0,
+            delta_angle: 0.0,
             start_size: [10.0; 2],
             intermediate_sizes: vec![[74.0, 76.0]],
             end_size: [120.0; 2],
@@ -576,5 +686,276 @@ mod tests {
         assert_eq!(particle.size_at(&keys, 0.125), [42.0, 43.0]);
         assert_eq!(particle.size_at(&keys, 0.25), [74.0, 76.0]);
         assert_eq!(particle.size_at(&keys, 0.625), [97.0, 98.0]);
+    }
+
+    #[test]
+    fn negative_mount_particle_uses_root_offset_with_identity_emission_basis() {
+        // Mirrors shipped PAL5/PAL5Q negative-mount props such as r13170 / r2705
+        // (mount = 0xffffffff, kind = 2) placed with parent rotation, scale, and offset.
+        let model = CoreEntity::create("EX_bangding.dff".into(), true);
+        model
+            .transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(2.0, 2.0, 2.0))
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2)
+            .set_position(&Vec3::new(100.0, 20.0, 300.0));
+        model.update_world_transform(&radiance::math::Transform::new());
+
+        let attachment = RoleAttachment {
+            mount: u32::MAX,
+            resource_id: 3321,
+            animation_id: 0,
+            kind: 2,
+            offset: [10.0, 5.0, 0.0],
+        };
+        let (origin, basis) = resolve_attachment_transform(&model, &attachment).unwrap();
+        let expected_origin =
+            Vec3::crossed_mat(&Vec3::new(10.0, 5.0, 0.0), model.world_transform().matrix());
+        assert!((origin.x - expected_origin.x).abs() < 1e-4);
+        assert!((origin.y - expected_origin.y).abs() < 1e-4);
+        assert!((origin.z - expected_origin.z).abs() < 1e-4);
+
+        let identity = Mat44::new_identity();
+        for r in 0..4 {
+            for c in 0..4 {
+                assert!((basis[r][c] - identity[r][c]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn socket_mount_particle_inherits_socket_matrix_and_rejects_invalid_mounts() {
+        let model = CoreEntity::create("carrier.dff".into(), true);
+        model
+            .transform()
+            .borrow_mut()
+            .rotate_axis_angle_local(&Vec3::UP, std::f32::consts::FRAC_PI_2)
+            .set_position(&Vec3::new(10.0, 0.0, 20.0));
+        let socket = CoreEntity::create("[@1]Box01".into(), true);
+        socket.add_tag("[@1]Box01");
+        socket.add_tag(&format!("{DFF_ATOMIC_TAG}0:0"));
+        socket
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(4.0, 3.0, 0.0));
+        model.attach(socket.clone());
+        model.update_world_transform(&radiance::math::Transform::new());
+
+        let attachment = RoleAttachment {
+            mount: u32::from(b'1'),
+            resource_id: 3321,
+            animation_id: 0,
+            kind: 2,
+            offset: [1.0, 2.0, 0.0],
+        };
+        let (origin, basis) = resolve_attachment_transform(&model, &attachment).unwrap();
+        let socket_world = *socket.world_transform().matrix();
+        let expected_origin = Vec3::crossed_mat(&Vec3::new(1.0, 2.0, 0.0), &socket_world);
+        assert!((origin.x - expected_origin.x).abs() < 1e-4);
+        assert!((origin.y - expected_origin.y).abs() < 1e-4);
+        assert!((origin.z - expected_origin.z).abs() < 1e-4);
+        for r in 0..4 {
+            for c in 0..4 {
+                assert!((basis[r][c] - socket_world[r][c]).abs() < 1e-6);
+            }
+        }
+
+        let out_of_range = RoleAttachment {
+            mount: 300,
+            ..attachment
+        };
+        assert!(resolve_attachment_transform(&model, &out_of_range).is_none());
+
+        let non_particle = RoleAttachment {
+            kind: 1,
+            mount: u32::MAX,
+            ..attachment
+        };
+        assert!(resolve_attachment_transform(&model, &non_particle).is_none());
+    }
+
+    #[test]
+    fn sprite_template_maps_retail_rw_blend_modes() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 255, 255, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+
+        let make_template = |blend: [u32; 2]| {
+            SpriteTemplate::new(
+                SpriteEmission {
+                    spawn_half_extents: [0.0; 3],
+                    batch_size: 4,
+                    burst_count: 1,
+                    burst_count_bias: 0,
+                    interval: 0.5,
+                    interval_bias: 0.0,
+                    lifetime: 1.0,
+                    lifetime_bias: 0.0,
+                    speed: 0.0,
+                    speed_bias: 0.0,
+                    direction: [0.0, 1.0, 0.0],
+                    direction_bias: [0.0; 3],
+                    acceleration: [0.0; 3],
+                },
+                SpriteEmitterShape::Standard,
+                SpriteAppearance {
+                    start_size: [10.0, 10.0],
+                    end_size: [10.0, 10.0],
+                    start_size_bias: [0.0, 0.0],
+                    end_size_bias: [0.0, 0.0],
+                    colors: vec![
+                        (0.0, [255, 255, 255, 0]),
+                        (0.5, [255, 255, 255, 255]),
+                        (1.0, [255, 255, 255, 0]),
+                    ],
+                    blend,
+                },
+                Vec::new(),
+                vec![[0.0, 1.0, 0.0, 1.0]],
+                SpriteRotation::default(),
+                format!("test/sprite_blend_{}_{}", blend[0], blend[1]),
+                &png,
+            )
+        };
+
+        let additive_tb = make_template([5, 2]).expect("Particle.tb [5, 2] should be supported");
+        assert_eq!(additive_tb.material.program(), ShaderProgram::Pal4Effect);
+        assert_eq!(additive_tb.material.blend(), BlendMode::Additive);
+
+        let additive_dff = make_template([2, 2]).expect("DFF [2, 2] should remain supported");
+        assert_eq!(additive_dff.material.blend(), BlendMode::Additive);
+
+        let alpha = make_template([5, 6]).expect("[5, 6] should remain supported");
+        assert_eq!(alpha.material.blend(), BlendMode::AlphaBlend);
+
+        assert!(make_template([2, 6]).is_none());
+    }
+
+    #[test]
+    fn sprite_rotation_matches_retail_emit_update_and_ptank_sign() {
+        // Static gate: equal start/end and equal biases keep constant `start` and ignore bias.
+        let mut seed = 12345;
+        let static_rot = SpriteRotation {
+            start: 1.25,
+            start_bias: 0.5,
+            end: 1.25,
+            end_bias: 0.5,
+        };
+        assert_eq!(sample_rotation(static_rot, 2.0, &mut seed), (1.25, 0.0));
+
+        // Dynamic path with zero biases: exact `delta_angle = (end - start) / life`,
+        // evaluated as `start_angle + t * delta_angle` where `t = (age / life).clamp(0, 1)`.
+        let dyn_rot = SpriteRotation {
+            start: 0.5,
+            start_bias: 0.0,
+            end: 2.5,
+            end_bias: 0.0,
+        };
+        let (start_angle, delta_angle) = sample_rotation(dyn_rot, 2.0, &mut seed);
+        assert!((start_angle - 0.5).abs() < 1e-6);
+        assert!((delta_angle - 1.0).abs() < 1e-6);
+        let particle = Particle {
+            position: Vec3::new_zeros(),
+            velocity: Vec3::new_zeros(),
+            age: 0.0,
+            life: 2.0,
+            frame: 0,
+            start_angle,
+            delta_angle,
+            start_size: [1.0; 2],
+            intermediate_sizes: Vec::new(),
+            end_size: [1.0; 2],
+        };
+        assert!((particle.angle_at(0.0) - 0.5).abs() < 1e-6);
+        assert!((particle.angle_at(0.5) - 1.0).abs() < 1e-6);
+        assert!((particle.angle_at(1.0) - 1.5).abs() < 1e-6);
+        assert!((particle.angle_at(1.5) - 1.5).abs() < 1e-6);
+
+        // Negative biases still produce non-negative remainders in `[0, |bias|)`
+        // and `delta_angle` subtracts `prop.start`, not `start_angle`.
+        let neg_bias_rot = SpriteRotation {
+            start: 0.0,
+            start_bias: -0.5,
+            end: 1.0,
+            end_bias: -0.25,
+        };
+        for s in 1..20u32 {
+            let mut st = s;
+            let (sa, da) = sample_rotation(neg_bias_rot, 0.5, &mut st);
+            assert!((0.0..0.5).contains(&sa), "start_angle={sa}");
+            assert!((2.0..2.5).contains(&da), "delta_angle={da}");
+        }
+
+        // RenderWare RpPTank billboard sign: +pi/2 rotates screen-right to -screen-up
+        // and screen-up to +screen-right.
+        let (rr, ru) = rotate_billboard_axes(
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert!(rr.x.abs() < 1e-6 && (rr.y + 1.0).abs() < 1e-6 && rr.z.abs() < 1e-6);
+        assert!((ru.x - 1.0).abs() < 1e-6 && ru.y.abs() < 1e-6 && ru.z.abs() < 1e-6);
+    }
+
+    #[test]
+    fn sphere_emitter_matches_retail_shell_and_radial_velocity() {
+        let emission = SpriteEmission {
+            spawn_half_extents: [99.0; 3],
+            batch_size: 4,
+            burst_count: 1,
+            burst_count_bias: 0,
+            interval: 0.5,
+            interval_bias: 0.0,
+            lifetime: 1.0,
+            lifetime_bias: 0.0,
+            speed: 10.0,
+            speed_bias: 2.0,
+            direction: [0.0, 1.0, 0.0],
+            direction_bias: [0.0; 3],
+            acceleration: [0.0; 3],
+        };
+
+        // use_sphere_emission = true: spawn on [8.0, 9.0] shell with outward radial velocity.
+        let radial_shape = SpriteEmitterShape::Sphere {
+            radius: 8.0,
+            radius_gap: 1.0,
+            use_sphere_emission: true,
+        };
+        let mut seed = 42;
+        for _ in 0..32 {
+            let (pos, vel) = sample_spawn(&emission, radial_shape, &mut seed);
+            let r = (pos.x * pos.x + pos.y * pos.y + pos.z * pos.z).sqrt();
+            let v = (vel.x * vel.x + vel.y * vel.y + vel.z * vel.z).sqrt();
+            assert!((8.0 - 1e-4..=9.0 + 1e-4).contains(&r), "radius={r}");
+            assert!((8.0 - 1e-4..=12.0 + 1e-4).contains(&v), "speed={v}");
+            let dot = (pos.x * vel.x + pos.y * vel.y + pos.z * vel.z) / (r * v);
+            assert!((dot - 1.0).abs() < 1e-5, "radial alignment dot={dot}");
+        }
+
+        // use_sphere_emission = false: spawn on sphere shell, keep standard direction velocity.
+        let dir_shape = SpriteEmitterShape::Sphere {
+            radius: 5.0,
+            radius_gap: 2.0,
+            use_sphere_emission: false,
+        };
+        let (pos, vel) = sample_spawn(&emission, dir_shape, &mut seed);
+        let r = (pos.x * pos.x + pos.y * pos.y + pos.z * pos.z).sqrt();
+        assert!((5.0 - 1e-4..=7.0 + 1e-4).contains(&r), "radius={r}");
+        assert!(vel.x.abs() < 1e-6 && vel.z.abs() < 1e-6 && vel.y >= 8.0 - 1e-4);
+
+        // Zero radius + zero gap with radial emission must not produce NaN.
+        let degenerate = SpriteEmitterShape::Sphere {
+            radius: 0.0,
+            radius_gap: 0.0,
+            use_sphere_emission: true,
+        };
+        let (pos, vel) = sample_spawn(&emission, degenerate, &mut seed);
+        assert!(pos.x == 0.0 && pos.y == 0.0 && pos.z == 0.0);
+        assert!(vel.x == 0.0 && vel.y == 0.0 && vel.z == 0.0);
     }
 }

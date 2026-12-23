@@ -1,10 +1,13 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crosscom::ComRc;
 use radiance::comdef::{
     IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
 };
 use radiance::components::mesh::skinned_mesh::{ArmatureComponent, HAnimBoneComponent};
 use radiance::input::Key;
-use radiance::math::{Mat44, Quaternion, Vec3};
+use radiance::math::{Mat44, Quaternion, Transform, Vec3};
 use shared::loaders::anm::load_anm;
 
 use super::{CameraMode, Interactable, Npc, Pal5ScriptContext};
@@ -13,6 +16,13 @@ const IDLE: i32 = 200;
 const WALK: i32 = 201;
 const RUN: i32 = 202;
 const NPC_TURN_RATE: f32 = 270.0 * std::f32::consts::PI / 180.0;
+const NPC_PATROL_SPEED: f32 = 30.0;
+const NPC_DEFAULT_FOLLOW_DIST: f32 = 40.0;
+const NPC_FOLLOW_HYSTERESIS: f32 = 10.0;
+const PLAYER_WALK_SPEED: f32 = 40.0;
+const PAL5_PLAYER_RUN_SPEED: f32 = 100.0;
+const PAL5Q_PLAYER_RUN_SPEED: f32 = 120.0;
+const PLAYER_SPEED_SCALE_MAX: f32 = 3.0;
 const HEAD_BONE_ID: u32 = 115;
 
 enum NpcPlacement {
@@ -62,12 +72,13 @@ pub(super) struct NpcPatrol {
     points: Vec<[f32; 3]>,
     next: usize,
     wait: f32,
+    side_pref: bool,
 }
 
 enum PatrolStep {
     Hold,
     Arrive(f32, f32, bool),
-    Move(f32, f32, f32, f32),
+    Move(f32, f32, f32, f32, f32),
 }
 
 impl NpcPatrol {
@@ -84,19 +95,170 @@ impl NpcPatrol {
             self.wait = dwell;
             return PatrolStep::Arrive(x, z, dwell > 0.);
         }
-        let fraction = (dt * speed / distance).min(1.);
-        PatrolStep::Move(pos.x + dx * fraction, pos.z + dz * fraction, dx, dz)
+        let step_dist = (dt * speed).min(distance);
+        let fraction = step_dist / distance;
+        PatrolStep::Move(
+            pos.x + dx * fraction,
+            pos.z + dz * fraction,
+            dx,
+            dz,
+            step_dist,
+        )
+    }
+}
+
+pub(super) struct NpcFollow {
+    target: i32,
+    waiting: bool,
+    side_pref: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum FollowStep {
+    WaitFace(f32, f32),
+    StopToIdle,
+    ChaseHold(i32),
+    ChaseMove {
+        next_x: f32,
+        next_z: f32,
+        dx: f32,
+        dz: f32,
+        step_dist: f32,
+        clip: i32,
+        sync_move_mode: Option<i32>,
+    },
+}
+
+impl NpcFollow {
+    fn new(target: i32) -> Self {
+        Self {
+            target,
+            waiting: true,
+            side_pref: false,
+        }
+    }
+
+    fn advance(
+        &mut self,
+        game: shared::GameType,
+        pos: Vec3,
+        target_pos: Vec3,
+        follow_dist: f32,
+        target_move_mode: i32,
+        speed_scale: f32,
+        dt: f32,
+    ) -> FollowStep {
+        let delta = Vec3::sub(&target_pos, &pos);
+        let dist = delta.norm();
+        let mut sync_move_mode = None;
+        if self.waiting {
+            if dist <= follow_dist + NPC_FOLLOW_HYSTERESIS {
+                return FollowStep::WaitFace(delta.x, delta.z);
+            }
+            self.waiting = false;
+            if game == shared::GameType::PAL5Q {
+                sync_move_mode = Some(target_move_mode);
+            }
+        } else if dist < follow_dist {
+            self.waiting = true;
+            return FollowStep::StopToIdle;
+        }
+
+        let walk = player_is_walk_mode(target_move_mode);
+        let clip = player_locomotion_anim(walk);
+        let speed = player_locomotion_speed(game, walk, speed_scale);
+        let (dx, dz) = (delta.x, delta.z);
+        let xz_dist = dx.hypot(dz);
+        if xz_dist <= 1.0 {
+            return FollowStep::ChaseHold(clip);
+        }
+        let step_dist = (speed * dt).min(xz_dist);
+        let fraction = step_dist / xz_dist;
+        FollowStep::ChaseMove {
+            next_x: pos.x + dx * fraction,
+            next_z: pos.z + dz * fraction,
+            dx,
+            dz,
+            step_dist,
+            clip,
+            sync_move_mode,
+        }
+    }
+}
+
+fn follow_dist_from_lua(dist: f64) -> Option<f32> {
+    if !dist.is_finite() {
+        return None;
+    }
+    Some((dist.trunc() as i32) as f32)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AppearState {
+    Idle,
+    Appearing,
+    Disappearing,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AppearFade {
+    pub state: AppearState,
+    pub alpha: f32,
+}
+
+impl Default for AppearFade {
+    fn default() -> Self {
+        Self {
+            state: AppearState::Idle,
+            alpha: 1.0,
+        }
+    }
+}
+
+impl AppearFade {
+    pub(super) fn advance(&mut self, dt: f32, visible: &mut bool) -> bool {
+        match self.state {
+            AppearState::Idle => false,
+            AppearState::Appearing => {
+                *visible = true;
+                self.alpha += dt;
+                if self.alpha >= 0.99 {
+                    self.alpha = 1.0;
+                    self.state = AppearState::Idle;
+                }
+                true
+            }
+            AppearState::Disappearing => {
+                self.alpha -= dt * 2.0;
+                if self.alpha <= 0.01 {
+                    self.alpha = 0.0;
+                    self.state = AppearState::Idle;
+                    *visible = false;
+                    return true;
+                }
+                false
+            }
+        }
     }
 }
 
 impl Pal5ScriptContext {
     pub(super) fn update_npcs(&mut self, delta_sec: f32) {
+        for npc in self.npcs.values_mut() {
+            if npc.appear.advance(delta_sec, &mut npc.visible) {
+                super::attachments::sync_npc_visibility(npc);
+            }
+        }
+        for npc in self.npcs.values_mut().filter(|npc| !npc.effects.is_empty()) {
+            npc.entity.update_world_transform(&Transform::new());
+            npc.effects.retain_mut(|effect| effect.advance(delta_sec));
+        }
         self.update_npc_turns(delta_sec);
         self.update_patrols(delta_sec);
+        self.update_follows(delta_sec);
         let mut animation_chains = Vec::new();
         let mut movement_done = Vec::new();
         for (handle, npc) in self.npcs.iter_mut() {
-            npc.effects.retain_mut(|effect| effect.advance(delta_sec));
             let animation_done = npc.animation.is_some()
                 && npc
                     .entity
@@ -214,12 +376,13 @@ impl Pal5ScriptContext {
         let dx = target.x - current.x;
         let dz = target.z - current.z;
         let dist = (dx * dx + dz * dz).sqrt();
-        let step = 140.0 * delta_sec;
-        if step >= dist || dist < 1.0 {
+        let walk = player_is_walk_mode(self.player_move_mode);
+        let step = player_locomotion_speed(self.game, walk, self.player_speed_scale) * delta_sec;
+        if dist < 1.0 || (step > 0.0 && step >= dist) {
             self.apply_player_position(target);
             self.player_move_target = None;
-            self.set_leader_anim(200, true);
-        } else {
+            self.set_leader_anim(IDLE, true);
+        } else if step > 0.0 {
             let nx = current.x + dx * (step / dist);
             let nz = current.z + dz * (step / dist);
             let ny = self
@@ -229,7 +392,7 @@ impl Pal5ScriptContext {
                 .unwrap_or(current.y);
             self.apply_player_position(Vec3::new(nx, ny, nz));
             self.apply_player_facing(Vec3::new(dx, 0.0, dz));
-            self.set_leader_anim(WALK, true);
+            self.set_leader_anim(player_locomotion_anim(walk), true);
         }
     }
 
@@ -237,7 +400,8 @@ impl Pal5ScriptContext {
         if self.player_move_target.is_some() {
             return;
         }
-        let (forward_in, right_in, orbit_in, walk_mod) = {
+        let walk_mod = player_is_walk_mode(self.player_move_mode);
+        let (forward_in, right_in, orbit_in) = {
             let input = self.input_engine.borrow();
             let fwd = (input.get_key_state(Key::W).is_down()
                 || input.get_key_state(Key::Up).is_down()) as i32
@@ -249,7 +413,7 @@ impl Pal5ScriptContext {
                     || input.get_key_state(Key::Left).is_down()) as i32;
             let orbit = (input.get_key_state(Key::E).is_down() as i32)
                 - (input.get_key_state(Key::Q).is_down() as i32);
-            (fwd as f32, right as f32, orbit as f32, false)
+            (fwd as f32, right as f32, orbit as f32)
         };
 
         if orbit_in != 0.0 {
@@ -285,7 +449,11 @@ impl Pal5ScriptContext {
         mx /= mlen;
         mz /= mlen;
 
-        let speed = if walk_mod { 110.0 } else { 240.0 };
+        let speed = player_locomotion_speed(self.game, walk_mod, self.player_speed_scale);
+        if speed <= 0.0 {
+            self.set_leader_anim(IDLE, true);
+            return;
+        }
         let nx = self.player_pos.x + mx * speed * delta_sec;
         let nz = self.player_pos.z + mz * speed * delta_sec;
 
@@ -293,7 +461,7 @@ impl Pal5ScriptContext {
             self.apply_player_position(Vec3::new(nx, ny, nz));
         }
         self.apply_player_facing(Vec3::new(mx, 0.0, mz));
-        self.set_leader_anim(if walk_mod { WALK } else { RUN }, true);
+        self.set_leader_anim(player_locomotion_anim(walk_mod), true);
     }
 
     fn spawn_model(&self, model_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
@@ -423,6 +591,29 @@ impl Pal5ScriptContext {
         self.player_move_to(x, z);
     }
 
+    pub fn player_set_move_mode(&mut self, mode: f64) {
+        let Some(mode) = player_move_mode_from_lua(mode) else {
+            log::warn!("PAL5: invalid player.SetMoveMode({mode})");
+            return;
+        };
+        self.player_move_mode = mode;
+    }
+
+    pub fn player_set_speed(&mut self, role_id: f64, speed: f64) {
+        if !role_id.is_finite() {
+            log::warn!("PAL5: invalid player.SetSpeed({role_id}, {speed})");
+            return;
+        }
+        let Some(scale) = player_speed_scale_from_lua(speed) else {
+            log::warn!("PAL5: invalid player.SetSpeed({role_id}, {speed})");
+            return;
+        };
+        let role_id = role_id.trunc() as i32;
+        if role_id >= 0 || role_id == self.leader_role_id() {
+            self.player_speed_scale = scale;
+        }
+    }
+
     pub fn player_get_pos(&self, _role_id: f64) -> (f64, f64, f64) {
         (
             self.player_pos.x as f64,
@@ -499,6 +690,7 @@ impl Pal5ScriptContext {
         let role_id = role_id as i32;
         self.party.retain(|&id| id != role_id);
         self.player_visible.remove(&role_id);
+        self.player_effects.remove(&role_id);
         if let Some(e) = self.players.remove(&role_id) {
             e.set_visible(false);
         }
@@ -546,7 +738,7 @@ impl Pal5ScriptContext {
         let entity = self.scene.as_ref().and_then(|scene| {
             let y = match &placement {
                 NpcPlacement::Explicit(y) => *y,
-                NpcPlacement::Heightfield if !self.title_scene => {
+                NpcPlacement::Heightfield if !self.passive_scene => {
                     scene.height_at(x, z).unwrap_or(0.0)
                 }
                 _ => scene.npc_placement_height(x, z),
@@ -555,14 +747,22 @@ impl Pal5ScriptContext {
         });
         if let Some(e) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
-            if self.title_scene {
-                self.npc_destroy(handle);
+            let anim_speed = Rc::new(Cell::new(1.0));
+            if let Some(armature) = npc_armature(&e) {
+                armature
+                    .inner::<ArmatureComponent>()
+                    .bind_playback_rate(anim_speed.clone());
             }
+            self.npc_destroy(handle);
             self.npcs.insert(
                 handle as i32,
                 Npc {
                     entity: e,
                     effects: Vec::new(),
+                    visible: true,
+                    se_visible: false,
+                    disabled: false,
+                    appear: AppearFade::default(),
                     model_id,
                     source_id: npc_id,
                     model_scale,
@@ -571,9 +771,14 @@ impl Pal5ScriptContext {
                     head_turn: None,
                     move_target: None,
                     move_speed: 90.0,
+                    speed_scale: 1.0,
+                    move_mode: 0,
+                    anim_speed,
                     animation: None,
                     next_animation: None,
                     patrol: None,
+                    follow_dist: NPC_DEFAULT_FOLLOW_DIST,
+                    follow: None,
                 },
             );
             let default = if matches!(placement, NpcPlacement::Heightfield) {
@@ -622,6 +827,7 @@ impl Pal5ScriptContext {
         if mode != 0. {
             log::warn!("PAL5: unsupported NPC patrol type {mode}");
         } else if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.follow = None;
             npc.patrol.get_or_insert_with(NpcPatrol::default);
         }
     }
@@ -633,6 +839,7 @@ impl Pal5ScriptContext {
             return;
         }
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.follow = None;
             npc.patrol
                 .get_or_insert_with(NpcPatrol::default)
                 .points
@@ -642,7 +849,6 @@ impl Pal5ScriptContext {
 
     fn update_patrols(&mut self, dt: f32) {
         let mut steps = Vec::new();
-        let title = self.title_scene;
         for (&handle, npc) in &mut self.npcs {
             let Some(patrol) = &mut npc.patrol else {
                 continue;
@@ -651,39 +857,39 @@ impl Pal5ScriptContext {
                 continue;
             }
             let pos = npc.entity.transform().borrow().position();
-            let speed = if title { 30. } else { npc.move_speed };
-            steps.push((handle, patrol.advance(pos, dt, speed)));
+            steps.push((handle, patrol.advance(pos, dt, NPC_PATROL_SPEED)));
         }
         for (handle, step) in steps {
             let (point, clip) = match step {
                 PatrolStep::Hold => (None, Some(IDLE)),
-                PatrolStep::Arrive(x, z, dwell) => (Some((x, z, None)), dwell.then_some(IDLE)),
-                PatrolStep::Move(x, z, dx, dz) => (Some((x, z, Some((dx, dz)))), Some(WALK)),
+                PatrolStep::Arrive(x, z, dwell) => (Some((x, z, None, 0.)), dwell.then_some(IDLE)),
+                PatrolStep::Move(x, z, dx, dz, step_dist) => {
+                    (Some((x, z, Some((dx, dz)), step_dist)), Some(WALK))
+                }
             };
             let npc = self.npcs.get_mut(&handle).unwrap();
-            if let Some((x, z, facing)) = point {
-                let y = if title {
-                    let Some(ground) = self.scene.as_ref().and_then(|scene| scene.ground_collision())
-                    else {
-                        log::warn!("PAL5: NPC {handle} patrol stopped: no ground collision");
-                        npc.patrol = None;
-                        continue;
-                    };
-                    let current_y = npc.entity.transform().borrow().position().y;
+            if let Some((x, z, facing, step_dist)) = point {
+                let resolved = if let Some(ground) = self
+                    .scene
+                    .as_ref()
+                    .and_then(|scene| scene.ground_collision())
+                {
+                    let pos = npc.entity.transform().borrow().position();
                     if facing.is_none() {
-                        ground
-                            .height_at(x, z, current_y + 10_000.)
-                            .unwrap_or(current_y)
+                        let y = ground.height_at(x, z, pos.y + 10_000.).unwrap_or(pos.y);
+                        [x, y, z]
                     } else {
-                        let Some(y) = ground
-                            .height_at(x, z, current_y + 20.)
-                            .filter(|&y| current_y - y < 50.)
-                        else {
-                            // Retail's separate movement resolver can retry off-axis.
-                            // Do not publish an unsupported step or discard the patrol.
+                        let side_pref = &mut npc.patrol.as_mut().unwrap().side_pref;
+                        let Some(next) = ground.resolve_npc_step(
+                            [pos.x, pos.y, pos.z],
+                            [x, z],
+                            step_dist,
+                            side_pref,
+                        ) else {
+                            // Retail patrol on_blocked (0x7c7f30) is a no-op: hold position.
                             continue;
                         };
-                        y
+                        next
                     }
                 } else {
                     let Some(y) = self.scene.as_ref().and_then(|scene| scene.height_at(x, z))
@@ -692,12 +898,13 @@ impl Pal5ScriptContext {
                         npc.patrol = None;
                         continue;
                     };
-                    y
+                    [x, y, z]
                 };
-                npc.entity
-                    .transform()
-                    .borrow_mut()
-                    .set_position(&Vec3::new(x, y, z));
+                npc.entity.transform().borrow_mut().set_position(&Vec3::new(
+                    resolved[0],
+                    resolved[1],
+                    resolved[2],
+                ));
                 if let Some((dx, dz)) = facing {
                     set_npc_facing(npc, dx, dz);
                 }
@@ -740,10 +947,178 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn npc_follow(&mut self, handle: f64, target: f64) {
+        if !handle.is_finite() || !target.is_finite() {
+            return;
+        }
+        let handle = handle.trunc() as i32;
+        let target = target.trunc() as i32;
+        if handle == target || !self.npcs.contains_key(&handle) || !self.npcs.contains_key(&target)
+        {
+            return;
+        }
+        let already_following = self
+            .npcs
+            .get(&handle)
+            .is_some_and(|npc| npc.follow.is_some());
+        if already_following {
+            // Retail FSM::ChangeState(9, target) is a no-op when already in FollowState.
+            return;
+        }
+        if let Some(npc) = self.npcs.get_mut(&handle) {
+            npc.move_target = None;
+            npc.patrol = None;
+            npc.turn_target = None;
+            npc.follow = Some(NpcFollow::new(target));
+        }
+        self.play_npc_anim(handle, IDLE, true);
+    }
+
+    pub fn npc_set_follow_dist(&mut self, handle: f64, dist: f64) {
+        if !handle.is_finite() {
+            return;
+        }
+        let Some(dist) = follow_dist_from_lua(dist) else {
+            return;
+        };
+        if let Some(npc) = self.npcs.get_mut(&(handle.trunc() as i32)) {
+            npc.follow_dist = dist;
+        }
+    }
+
+    fn update_follows(&mut self, dt: f32) {
+        let mut followers: Vec<i32> = self
+            .npcs
+            .iter()
+            .filter_map(|(&handle, npc)| npc.follow.is_some().then_some(handle))
+            .collect();
+        followers.sort_unstable();
+
+        for handle in followers {
+            let Some((pos, follow_dist, speed_scale, target_handle)) =
+                self.npcs.get(&handle).and_then(|npc| {
+                    npc.follow.as_ref().map(|follow| {
+                        (
+                            npc.entity.transform().borrow().position(),
+                            npc.follow_dist,
+                            npc.speed_scale,
+                            follow.target,
+                        )
+                    })
+                })
+            else {
+                continue;
+            };
+            let Some((target_pos, target_move_mode)) =
+                self.npcs.get(&target_handle).map(|target| {
+                    (
+                        target.entity.transform().borrow().position(),
+                        target.move_mode,
+                    )
+                })
+            else {
+                if let Some(npc) = self.npcs.get_mut(&handle) {
+                    npc.follow = None;
+                }
+                continue;
+            };
+
+            let step = {
+                let npc = self.npcs.get_mut(&handle).unwrap();
+                npc.follow.as_mut().unwrap().advance(
+                    self.game,
+                    pos,
+                    target_pos,
+                    follow_dist,
+                    target_move_mode,
+                    speed_scale,
+                    dt,
+                )
+            };
+
+            let mut desired_clip = None;
+            match step {
+                FollowStep::WaitFace(dx, dz) => {
+                    if let Some(npc) = self.npcs.get_mut(&handle) {
+                        set_npc_facing(npc, dx, dz);
+                    }
+                }
+                FollowStep::StopToIdle => {
+                    desired_clip = Some(IDLE);
+                }
+                FollowStep::ChaseHold(clip) => {
+                    desired_clip = Some(clip);
+                }
+                FollowStep::ChaseMove {
+                    next_x,
+                    next_z,
+                    dx,
+                    dz,
+                    step_dist,
+                    clip,
+                    sync_move_mode,
+                } => {
+                    desired_clip = Some(clip);
+                    let resolved = if let Some(ground) = self
+                        .scene
+                        .as_ref()
+                        .and_then(|scene| scene.ground_collision())
+                    {
+                        let side_pref = &mut self
+                            .npcs
+                            .get_mut(&handle)
+                            .unwrap()
+                            .follow
+                            .as_mut()
+                            .unwrap()
+                            .side_pref;
+                        ground.resolve_npc_step(
+                            [pos.x, pos.y, pos.z],
+                            [next_x, next_z],
+                            step_dist,
+                            side_pref,
+                        )
+                    } else {
+                        let y = self
+                            .scene
+                            .as_ref()
+                            .and_then(|scene| scene.height_at(next_x, next_z))
+                            .unwrap_or(pos.y);
+                        Some([next_x, y, next_z])
+                    };
+                    if let Some(npc) = self.npcs.get_mut(&handle) {
+                        if let Some(mode) = sync_move_mode {
+                            npc.move_mode = mode;
+                        }
+                        if let Some(resolved) = resolved {
+                            npc.entity.transform().borrow_mut().set_position(&Vec3::new(
+                                resolved[0],
+                                resolved[1],
+                                resolved[2],
+                            ));
+                        }
+                        set_npc_facing(npc, dx, dz);
+                    }
+                }
+            }
+
+            if let Some(clip) = desired_clip
+                && self
+                    .npcs
+                    .get(&handle)
+                    .is_some_and(|npc| npc.animation != Some(clip))
+            {
+                self.play_npc_anim(handle, clip, true);
+            }
+        }
+    }
+
     pub fn npc_stop(&mut self, handle: f64) {
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.move_target = None;
             npc.turn_target = None;
+            npc.patrol = None;
+            npc.follow = None;
         }
         self.play_npc_anim(handle as i32, IDLE, true);
     }
@@ -782,19 +1157,101 @@ impl Pal5ScriptContext {
             .and_then(|scene| scene.height_at(x, z))
             .unwrap_or(0.0);
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.follow = None;
             npc.move_target = Some(Vec3::new(x, y, z));
             npc.move_speed = 90.0;
         }
     }
 
     pub fn npc_set_visible(&mut self, handle: f64, visible: f64) {
-        if let Some(npc) = self.npcs.get(&(handle as i32)) {
-            npc.entity.set_visible(visible != 0.0);
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.visible = visible != 0.0;
+            npc.appear = AppearFade {
+                state: AppearState::Idle,
+                alpha: if npc.visible { 1.0 } else { 0.0 },
+            };
+            super::attachments::sync_npc_visibility(npc);
         }
     }
 
+    pub fn npc_set_appear(&mut self, handle: f64, mode: f64, wait: f64) -> f64 {
+        if !handle.is_finite() || !mode.is_finite() || !wait.is_finite() {
+            log::warn!("PAL5: invalid npc.SetAppear({handle}, {mode}, {wait})");
+            return 0.0;
+        }
+        let handle = handle.trunc() as i32;
+        let mode = mode.trunc() as i32;
+        let wait = wait.trunc() as i32;
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            return 0.0;
+        };
+        let disappear_mode = if self.game == shared::GameType::PAL5Q {
+            0
+        } else {
+            2
+        };
+        if mode == 1 {
+            npc.visible = true;
+            npc.appear.state = AppearState::Appearing;
+            super::attachments::sync_npc_visibility(npc);
+            0.0
+        } else if mode == disappear_mode {
+            npc.appear.state = AppearState::Disappearing;
+            if self.game == shared::GameType::PAL5Q && wait != 0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        }
+    }
+
+    pub fn npc_disappear_done(&self, handle: f64) -> f64 {
+        let done = self
+            .npcs
+            .get(&(handle.trunc() as i32))
+            .is_none_or(|npc| npc.appear.state != AppearState::Disappearing);
+        if done { 1.0 } else { 0.0 }
+    }
+
+    pub fn npc_set_se_visible(&mut self, handle: f64, visible: f64) {
+        if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
+            npc.se_visible = visible != 0.0;
+            super::attachments::sync_npc_visibility(npc);
+        }
+    }
+
+    pub fn npc_disable(&mut self, handle: f64) {
+        self.npc_set_disabled(handle, true);
+    }
+
+    pub fn npc_enable(&mut self, handle: f64) {
+        self.npc_set_disabled(handle, false);
+    }
+
+    fn npc_set_disabled(&mut self, handle: f64, disabled: bool) {
+        let handle = handle as i32;
+        let Some(npc) = self.npcs.get_mut(&handle) else {
+            log::warn!("PAL5: DisableNpc: unknown npc handle {handle}");
+            return;
+        };
+        npc.disabled = disabled;
+    }
+
     pub fn npc_destroy(&mut self, handle: f64) {
-        if let Some(npc) = self.npcs.remove(&(handle as i32)) {
+        let handle = handle as i32;
+        self.interactables.retain(|item| item.handle != handle);
+        for npc in self.npcs.values_mut() {
+            if npc
+                .follow
+                .as_ref()
+                .is_some_and(|follow| follow.target == handle)
+            {
+                npc.follow = None;
+            }
+        }
+        if let Some(npc) = self.npcs.remove(&handle) {
             npc.entity.set_visible(false);
         }
     }
@@ -835,6 +1292,19 @@ impl Pal5ScriptContext {
     pub fn npc_set_speed(&mut self, handle: f64, speed: f64) {
         if let Some(npc) = self.npcs.get_mut(&(handle as i32)) {
             npc.move_speed = (speed as f32) * 60.0;
+            if speed.is_finite() && speed > 0.0 {
+                npc.speed_scale = speed as f32;
+            }
+        }
+    }
+
+    pub fn npc_set_anim_speed(&mut self, handle: f64, speed: f64) {
+        let Some(rate) = anim_speed_from_lua(speed) else {
+            log::warn!("PAL5: invalid npc.SetAnimSpeed({handle}, {speed})");
+            return;
+        };
+        if let Some(npc) = self.npcs.get(&(handle.trunc() as i32)) {
+            npc.anim_speed.set(rate);
         }
     }
 
@@ -897,9 +1367,13 @@ impl Pal5ScriptContext {
             let target = Vec3::new(x, y, z);
             let current = npc.entity.transform().borrow().position();
             npc.turn_target = None;
+            npc.follow = None;
             set_npc_facing(npc, x - current.x, z - current.z);
             npc.move_target = Some(target);
-            if locomotion == Some(RUN) {
+            if locomotion == Some(WALK) {
+                npc.move_mode = 0;
+            } else if locomotion == Some(RUN) {
+                npc.move_mode = 1;
                 npc.move_speed = npc.move_speed.max(150.0);
             }
         }
@@ -927,6 +1401,21 @@ impl Pal5ScriptContext {
             if was_turning && npc.animation == Some(WALK) && npc.move_target.is_none() {
                 self.play_npc_anim(handle, IDLE, true);
             }
+        }
+    }
+
+    pub fn npc_set_rot(&mut self, handle: f64, angle: f64) {
+        let Some(angle_deg) = rot_degrees_from_lua(angle) else {
+            log::warn!("PAL5: invalid npc.SetRot({handle}, {angle})");
+            return;
+        };
+        if !handle.is_finite() {
+            log::warn!("PAL5: invalid npc.SetRot({handle}, {angle})");
+            return;
+        }
+        let handle = handle.trunc() as i32;
+        if let Some(npc) = self.npcs.get_mut(&handle) {
+            rotate_npc_yaw(npc, angle_deg);
         }
     }
 
@@ -1091,6 +1580,17 @@ fn set_npc_facing(npc: &mut Npc, x: f32, z: f32) {
     }
 }
 
+fn rot_degrees_from_lua(angle: f64) -> Option<f32> {
+    angle.is_finite().then_some(angle.trunc() as i32 as f32)
+}
+
+fn rotate_npc_yaw(npc: &mut Npc, angle_deg: f32) {
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let x = npc.facing.x * cos + npc.facing.z * sin;
+    let z = -npc.facing.x * sin + npc.facing.z * cos;
+    set_npc_facing(npc, x, z);
+}
+
 fn yaw_delta(from: f32, to: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     (to - from + PI).rem_euclid(TAU) - PI
@@ -1117,6 +1617,52 @@ fn advance_npc_turn(npc: &mut Npc, max_step: f32) -> bool {
 
 pub(super) fn actor_look_target(position: &Vec3, forward: &Vec3) -> Vec3 {
     Vec3::new(position.x - forward.x, position.y, position.z - forward.z)
+}
+
+fn anim_speed_from_lua(speed: f64) -> Option<f32> {
+    if !speed.is_finite() {
+        return None;
+    }
+    let percent = speed.trunc() as i32;
+    (percent >= 0).then_some(percent as f32 / 100.0)
+}
+
+pub(super) fn clamp_player_speed_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.0, PLAYER_SPEED_SCALE_MAX)
+    } else {
+        1.0
+    }
+}
+
+fn player_speed_scale_from_lua(speed: f64) -> Option<f32> {
+    if !speed.is_finite() || speed < 0.0 {
+        return None;
+    }
+    Some((speed as f32).clamp(0.0, PLAYER_SPEED_SCALE_MAX))
+}
+
+fn player_move_mode_from_lua(mode: f64) -> Option<i32> {
+    mode.is_finite().then_some(mode.trunc() as i32)
+}
+
+fn player_is_walk_mode(move_mode: i32) -> bool {
+    move_mode == 0
+}
+
+fn player_locomotion_anim(walk: bool) -> i32 {
+    if walk { WALK } else { RUN }
+}
+
+fn player_locomotion_speed(game: shared::GameType, walk: bool, scale: f32) -> f32 {
+    let base = if walk {
+        PLAYER_WALK_SPEED
+    } else if game == shared::GameType::PAL5Q {
+        PAL5Q_PLAYER_RUN_SPEED
+    } else {
+        PAL5_PLAYER_RUN_SPEED
+    };
+    base * clamp_player_speed_scale(scale)
 }
 
 fn npc_armature(entity: &ComRc<IEntity>) -> Option<ComRc<IArmatureComponent>> {
@@ -1148,7 +1694,10 @@ mod tests {
             npc_startup_clips(shared::GameType::PAL5Q, 219),
             [Some(219), None]
         );
-        assert_eq!(npc_startup_clips(shared::GameType::PAL5Q, 0), [Some(0), None]);
+        assert_eq!(
+            npc_startup_clips(shared::GameType::PAL5Q, 0),
+            [Some(0), None]
+        );
     }
 
     #[test]
@@ -1165,6 +1714,10 @@ mod tests {
         let mut npc = Npc {
             effects: Vec::new(),
             entity: CoreEntity::create("actor".into(), true),
+            visible: true,
+            se_visible: false,
+            disabled: false,
+            appear: AppearFade::default(),
             model_id: 0,
             source_id: 0,
             model_scale: Vec3::new(0.3, 0.4, 0.5),
@@ -1173,9 +1726,14 @@ mod tests {
             head_turn: None,
             move_target: None,
             move_speed: 0.0,
+            speed_scale: 1.0,
+            move_mode: 0,
+            anim_speed: Rc::new(Cell::new(1.0)),
             animation: None,
             next_animation: None,
             patrol: None,
+            follow_dist: NPC_DEFAULT_FOLLOW_DIST,
+            follow: None,
         };
         let start = 170.0f32.to_radians();
         set_npc_facing(&mut npc, start.sin(), start.cos());
@@ -1193,5 +1751,368 @@ mod tests {
             let length = Vec3::new(matrix[0][i], matrix[1][i], matrix[2][i]).norm();
             assert!((length - scale).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn npc_patrol_advances_at_retail_walk_base_speed() {
+        let mut patrol = NpcPatrol {
+            points: vec![[100.0, 0.0, 0.0]],
+            next: 0,
+            wait: 0.0,
+            side_pref: false,
+        };
+        match patrol.advance(Vec3::new(0.0, 0.0, 0.0), 1.0, NPC_PATROL_SPEED) {
+            PatrolStep::Move(x, z, dx, dz, step_dist) => {
+                assert!((x - 30.0).abs() < 1e-5);
+                assert!(z.abs() < 1e-5);
+                assert!((dx - 100.0).abs() < 1e-5);
+                assert!(dz.abs() < 1e-5);
+                assert!((step_dist - 30.0).abs() < 1e-5);
+            }
+            _ => panic!("expected patrol movement step"),
+        }
+    }
+
+    #[test]
+    fn anim_speed_from_lua_matches_retail_percent_truncation() {
+        assert_eq!(anim_speed_from_lua(100.0), Some(1.0));
+        assert!((anim_speed_from_lua(150.9).unwrap() - 1.5).abs() < 1e-6);
+        assert!((anim_speed_from_lua(25.0).unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(anim_speed_from_lua(0.0), Some(0.0));
+        assert_eq!(anim_speed_from_lua(-10.0), None);
+        assert_eq!(anim_speed_from_lua(f64::NAN), None);
+        assert_eq!(anim_speed_from_lua(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn player_speed_scale_clamps_retail_upper_bound_and_rejects_invalid() {
+        assert_eq!(player_speed_scale_from_lua(0.0), Some(0.0));
+        assert!((player_speed_scale_from_lua(0.3).unwrap() - 0.3).abs() < 1e-6);
+        assert_eq!(player_speed_scale_from_lua(1.0), Some(1.0));
+        assert!((player_speed_scale_from_lua(1.2).unwrap() - 1.2).abs() < 1e-6);
+        assert_eq!(player_speed_scale_from_lua(3.0), Some(3.0));
+        assert_eq!(player_speed_scale_from_lua(5.0), Some(3.0));
+        assert_eq!(player_speed_scale_from_lua(50.0), Some(3.0));
+        assert_eq!(player_speed_scale_from_lua(-0.5), None);
+        assert_eq!(player_speed_scale_from_lua(f64::NAN), None);
+        assert_eq!(player_speed_scale_from_lua(f64::INFINITY), None);
+        assert_eq!(clamp_player_speed_scale(f32::NAN), 1.0);
+        assert_eq!(clamp_player_speed_scale(-2.0), 0.0);
+        assert_eq!(clamp_player_speed_scale(8.0), 3.0);
+    }
+
+    #[test]
+    fn player_locomotion_speed_scales_pal5_and_pal5q_retail_base_velocities() {
+        assert_eq!(
+            player_locomotion_speed(shared::GameType::PAL5, true, 1.0),
+            40.0
+        );
+        assert_eq!(
+            player_locomotion_speed(shared::GameType::PAL5, false, 1.0),
+            100.0
+        );
+        assert_eq!(
+            player_locomotion_speed(shared::GameType::PAL5Q, true, 1.0),
+            40.0
+        );
+        assert_eq!(
+            player_locomotion_speed(shared::GameType::PAL5Q, false, 1.0),
+            120.0
+        );
+        assert_eq!(
+            player_locomotion_speed(shared::GameType::PAL5Q, false, 0.0),
+            0.0
+        );
+        assert!((player_locomotion_speed(shared::GameType::PAL5, false, 1.2) - 120.0).abs() < 1e-5);
+        assert!((player_locomotion_speed(shared::GameType::PAL5Q, false, 0.3) - 36.0).abs() < 1e-5);
+        assert_eq!(
+            player_locomotion_speed(shared::GameType::PAL5Q, false, 50.0),
+            360.0
+        );
+    }
+
+    #[test]
+    fn player_move_mode_selects_walk_only_for_zero_and_truncates_lua_numbers() {
+        assert_eq!(player_move_mode_from_lua(0.0), Some(0));
+        assert_eq!(player_move_mode_from_lua(0.9), Some(0));
+        assert_eq!(player_move_mode_from_lua(1.0), Some(1));
+        assert_eq!(player_move_mode_from_lua(1.7), Some(1));
+        assert_eq!(player_move_mode_from_lua(f64::NAN), None);
+        assert_eq!(player_move_mode_from_lua(f64::INFINITY), None);
+
+        assert!(player_is_walk_mode(0));
+        assert!(!player_is_walk_mode(1));
+        assert!(!player_is_walk_mode(2));
+        assert_eq!(player_locomotion_anim(player_is_walk_mode(0)), WALK);
+        assert_eq!(player_locomotion_anim(player_is_walk_mode(1)), RUN);
+    }
+
+    #[test]
+    fn npc_anim_speed_scales_armature_playback_clock() {
+        use radiance::comdef::IComponent;
+        use radiance::components::mesh::skinned_mesh::AnimKeyFrame;
+
+        let actor = CoreEntity::create("actor".into(), true);
+        let bone = CoreEntity::create("bone".into(), true);
+        let bone_comp = HAnimBoneComponent::new(bone.clone(), 0);
+        bone.add_component(
+            IHAnimBoneComponent::uuid(),
+            ComRc::<IHAnimBoneComponent>::from_object(bone_comp)
+                .query_interface::<IComponent>()
+                .unwrap(),
+        );
+        let armature = ArmatureComponent::new(actor.clone(), bone.clone(), vec![bone.clone()]);
+        actor.add_component(
+            IArmatureComponent::uuid(),
+            ComRc::<IArmatureComponent>::from_object(armature)
+                .query_interface::<IComponent>()
+                .unwrap(),
+        );
+
+        let anim_speed = Rc::new(Cell::new(1.0));
+        let armature = npc_armature(&actor).unwrap();
+        armature
+            .inner::<ArmatureComponent>()
+            .bind_playback_rate(anim_speed.clone());
+
+        let clip = || {
+            vec![vec![
+                AnimKeyFrame {
+                    rotation: Quaternion::new(0., 0., 0., 1.),
+                    position: Vec3::new(0., 0., 0.),
+                    timestamp: 0.0,
+                },
+                AnimKeyFrame {
+                    rotation: Quaternion::new(0., 0., 0., 1.),
+                    position: Vec3::new(0., 0., 0.),
+                    timestamp: 1.0,
+                },
+            ]]
+        };
+        armature.set_animation(clip(), vec![]);
+        armature.set_looping(true);
+        armature.play();
+
+        actor.update(0.25);
+        assert!((armature.inner::<ArmatureComponent>().animation_tick() - 0.25).abs() < 1e-5);
+
+        anim_speed.set(anim_speed_from_lua(40.0).unwrap());
+        actor.update(0.5);
+        assert!((armature.inner::<ArmatureComponent>().animation_tick() - 0.45).abs() < 1e-5);
+
+        // Rate persists across subsequent npc.SetAnim clip changes.
+        armature.set_animation(clip(), vec![]);
+        armature.set_looping(true);
+        armature.play();
+        actor.update(0.5);
+        assert!((armature.inner::<ArmatureComponent>().animation_tick() - 0.20).abs() < 1e-5);
+
+        anim_speed.set(anim_speed_from_lua(200.0).unwrap());
+        actor.update(0.25);
+        assert!((armature.inner::<ArmatureComponent>().animation_tick() - 0.70).abs() < 1e-5);
+    }
+
+    #[test]
+    fn follow_dist_from_lua_truncates_and_rejects_non_finite() {
+        assert_eq!(follow_dist_from_lua(40.9), Some(40.0));
+        assert_eq!(follow_dist_from_lua(1.7), Some(1.0));
+        assert_eq!(follow_dist_from_lua(0.0), Some(0.0));
+        assert_eq!(follow_dist_from_lua(f64::NAN), None);
+        assert_eq!(follow_dist_from_lua(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn npc_follow_hysteresis_and_speed_match_retail_follow_state() {
+        let mut follow = NpcFollow::new(401);
+        assert!(follow.waiting);
+
+        // Waiting at dist == follow_dist + 10.0 stays waiting and faces the target.
+        let step = follow.advance(
+            shared::GameType::PAL5Q,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(50.0, 0.0, 0.0),
+            NPC_DEFAULT_FOLLOW_DIST,
+            0,
+            1.0,
+            0.5,
+        );
+        assert_eq!(step, FollowStep::WaitFace(50.0, 0.0));
+        assert!(follow.waiting);
+
+        // Strictly past follow_dist + 10.0 starts chasing with Walk speed (40 * 0.7 = 28 u/s).
+        let step = follow.advance(
+            shared::GameType::PAL5Q,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(60.0, 0.0, 0.0),
+            NPC_DEFAULT_FOLLOW_DIST,
+            0,
+            0.7,
+            0.5,
+        );
+        assert!(!follow.waiting);
+        assert_eq!(
+            step,
+            FollowStep::ChaseMove {
+                next_x: 14.0,
+                next_z: 0.0,
+                dx: 60.0,
+                dz: 0.0,
+                step_dist: 14.0,
+                clip: WALK,
+                sync_move_mode: Some(0),
+            }
+        );
+
+        // While chasing at dist == follow_dist (40.0), keeps chasing (stops only when dist < follow_dist).
+        let step = follow.advance(
+            shared::GameType::PAL5Q,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(40.0, 0.0, 0.0),
+            NPC_DEFAULT_FOLLOW_DIST,
+            1,
+            1.0,
+            0.25,
+        );
+        assert!(!follow.waiting);
+        assert_eq!(
+            step,
+            FollowStep::ChaseMove {
+                next_x: 30.0,
+                next_z: 0.0,
+                dx: 40.0,
+                dz: 0.0,
+                step_dist: 30.0,
+                clip: RUN,
+                sync_move_mode: None,
+            }
+        );
+
+        // PAL5 uses 100 u/s run speed (vs PAL5Q's 120 u/s) and does not mirror move_mode on start.
+        let mut pal5_follow = NpcFollow::new(2);
+        let step = pal5_follow.advance(
+            shared::GameType::PAL5,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(60.0, 0.0, 0.0),
+            NPC_DEFAULT_FOLLOW_DIST,
+            1,
+            1.0,
+            0.25,
+        );
+        assert_eq!(
+            step,
+            FollowStep::ChaseMove {
+                next_x: 25.0,
+                next_z: 0.0,
+                dx: 60.0,
+                dz: 0.0,
+                step_dist: 25.0,
+                clip: RUN,
+                sync_move_mode: None,
+            }
+        );
+
+        // Dropping strictly below follow_dist returns to waiting + Idle.
+        let step = follow.advance(
+            shared::GameType::PAL5Q,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(39.5, 0.0, 0.0),
+            NPC_DEFAULT_FOLLOW_DIST,
+            1,
+            1.0,
+            0.25,
+        );
+        assert!(follow.waiting);
+        assert_eq!(step, FollowStep::StopToIdle);
+    }
+
+    #[test]
+    fn npc_set_rot_applies_relative_yaw_preserving_position_and_scale() {
+        let entity = CoreEntity::create("actor".into(), true);
+        let start_pos = Vec3::new(120.0, 15.0, -340.0);
+        entity.transform().borrow_mut().set_position(&start_pos);
+        let mut npc = Npc {
+            effects: Vec::new(),
+            entity,
+            visible: true,
+            se_visible: false,
+            disabled: false,
+            appear: AppearFade::default(),
+            model_id: 0,
+            source_id: 0,
+            model_scale: Vec3::new(0.8, 0.9, 1.1),
+            facing: Vec3::new(0.0, 0.0, 1.0),
+            turn_target: None,
+            head_turn: None,
+            move_target: None,
+            move_speed: 0.0,
+            speed_scale: 1.0,
+            move_mode: 0,
+            anim_speed: Rc::new(Cell::new(1.0)),
+            animation: None,
+            next_animation: None,
+            patrol: None,
+            follow_dist: NPC_DEFAULT_FOLLOW_DIST,
+            follow: None,
+        };
+
+        // Retail truncates angle via cvttsd2si and post-concatenates R_y(angle) around +Y.
+        rotate_npc_yaw(&mut npc, rot_degrees_from_lua(30.9).unwrap());
+        rotate_npc_yaw(&mut npc, rot_degrees_from_lua(60.0).unwrap());
+        assert!((npc.facing.x - 1.0).abs() < 1e-5);
+        assert!(npc.facing.z.abs() < 1e-5);
+
+        // Negative angles rotate in the opposite direction and compose relative to current facing.
+        rotate_npc_yaw(&mut npc, rot_degrees_from_lua(-90.7).unwrap());
+        assert!(npc.facing.x.abs() < 1e-5);
+        assert!((npc.facing.z - 1.0).abs() < 1e-5);
+
+        // Non-finite angles are rejected.
+        assert_eq!(rot_degrees_from_lua(f64::NAN), None);
+        assert_eq!(rot_degrees_from_lua(f64::INFINITY), None);
+
+        // Position and model_scale remain intact.
+        let transform = npc.entity.transform();
+        let transform = transform.borrow();
+        let pos = transform.position();
+        assert!((pos.x - start_pos.x).abs() < 1e-4);
+        assert!((pos.y - start_pos.y).abs() < 1e-4);
+        assert!((pos.z - start_pos.z).abs() < 1e-4);
+        let matrix = transform.matrix();
+        for (i, scale) in [0.8, 0.9, 1.1].into_iter().enumerate() {
+            let length = Vec3::new(matrix[0][i], matrix[1][i], matrix[2][i]).norm();
+            assert!((length - scale).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn npc_appear_fade_matches_retail_durations_and_thresholds() {
+        let mut fade = AppearFade {
+            state: AppearState::Appearing,
+            alpha: 0.0,
+        };
+        let mut visible = false;
+
+        // Appear fades 0 -> 1 over 1.0s and snaps at >= 0.99.
+        assert!(fade.advance(0.5, &mut visible));
+        assert!(visible);
+        assert_eq!(fade.state, AppearState::Appearing);
+        assert!((fade.alpha - 0.5).abs() < 1e-6);
+
+        assert!(fade.advance(0.49, &mut visible));
+        assert!(visible);
+        assert_eq!(fade.state, AppearState::Idle);
+        assert_eq!(fade.alpha, 1.0);
+
+        // Disappear fades 1 -> 0 at 2x speed (0.5s) and hides at <= 0.01.
+        fade.state = AppearState::Disappearing;
+        assert!(!fade.advance(0.25, &mut visible));
+        assert!(visible);
+        assert_eq!(fade.state, AppearState::Disappearing);
+        assert!((fade.alpha - 0.5).abs() < 1e-6);
+
+        assert!(fade.advance(0.245, &mut visible));
+        assert!(!visible);
+        assert_eq!(fade.state, AppearState::Idle);
+        assert_eq!(fade.alpha, 0.0);
     }
 }

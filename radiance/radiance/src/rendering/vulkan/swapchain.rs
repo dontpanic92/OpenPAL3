@@ -12,7 +12,7 @@ use super::shadow_map::ShadowMap;
 use super::uniform_buffers::PerFrameUniformBuffer;
 use super::water_reflection::{
     HarborRefractionSnapshot, HarborWaterPass, WATER_REFLECTION_SIZE, WaterReflectionPass,
-    uses_harbor_refraction,
+    uses_harbor_refraction, writes_water_refraction_mask,
 };
 use super::{adhoc_command_runner::AdhocCommandRunner, device::Device};
 use super::{
@@ -652,6 +652,9 @@ impl SwapChain {
                 let is_sky = |obj: &&Rc<VulkanRenderObject>| {
                     obj.material().key().depth == crate::rendering::DepthMode::Skybox
                 };
+                let is_terrain = |obj: &&Rc<VulkanRenderObject>| {
+                    obj.material().key().program == crate::rendering::ShaderProgram::TerrainSplat
+                };
                 let deferred_skin = |obj: &&Rc<VulkanRenderObject>| {
                     super::water_reflection::is_harbor_deferred_skin(obj)
                 };
@@ -671,69 +674,98 @@ impl SwapChain {
                         dub_manager,
                     );
                 }
-                Self::bind_scene_set(
-                    &self.device,
-                    pipelines,
-                    command_buffer,
-                    refl_ds,
-                    [
-                        opaque_objects,
-                        cutout_objects,
-                        if harbor_active { reflection_only } else { &[] },
-                    ],
-                );
-                Self::draw_bucket(
-                    &self.device,
-                    pipelines,
-                    command_buffer,
-                    opaque_objects
-                        .iter()
-                        .filter(|obj| sky_ds.is_none() || !is_sky(obj))
-                        .chain(cutout_objects)
-                        .chain(
-                            reflection_only
-                                .iter()
-                                .filter(|obj| harbor_active && !deferred_skin(obj)),
-                        ),
-                    dub_manager,
-                );
-                if let Some(sun_ds) = sun_ds {
-                    Self::bind_scene_set(
-                        &self.device,
-                        pipelines,
-                        command_buffer,
-                        sun_ds,
-                        [&[], &[], reflection_sun],
-                    );
-                    Self::draw_bucket(
-                        &self.device,
-                        pipelines,
-                        command_buffer,
-                        reflection_sun.iter(),
-                        dub_manager,
-                    );
-                }
-                if harbor_active {
-                    let mut skin = transparent_objects
-                        .iter()
-                        .chain(reflection_only)
-                        .filter(deferred_skin);
-                    if let Some(first) = skin.next() {
+                match cameras.scope {
+                    crate::scene::WaterReflectionScope::SkyOnly => {}
+                    crate::scene::WaterReflectionScope::TerrainOnly => {
                         Self::bind_scene_set(
                             &self.device,
                             pipelines,
                             command_buffer,
                             refl_ds,
-                            [&[], &[], std::slice::from_ref(first)],
+                            [
+                                opaque_objects,
+                                &[],
+                                if harbor_active { reflection_only } else { &[] },
+                            ],
                         );
                         Self::draw_bucket(
                             &self.device,
                             pipelines,
                             command_buffer,
-                            std::iter::once(first).chain(skin),
+                            opaque_objects.iter().filter(is_terrain).chain(
+                                reflection_only
+                                    .iter()
+                                    .filter(|obj| harbor_active && is_terrain(obj)),
+                            ),
                             dub_manager,
                         );
-                        crate::perf::count("vulkan.harbor_reflection_blended_skin", 1);
+                    }
+                    crate::scene::WaterReflectionScope::Full => {
+                        Self::bind_scene_set(
+                            &self.device,
+                            pipelines,
+                            command_buffer,
+                            refl_ds,
+                            [
+                                opaque_objects,
+                                cutout_objects,
+                                if harbor_active { reflection_only } else { &[] },
+                            ],
+                        );
+                        Self::draw_bucket(
+                            &self.device,
+                            pipelines,
+                            command_buffer,
+                            opaque_objects
+                                .iter()
+                                .filter(|obj| sky_ds.is_none() || !is_sky(obj))
+                                .chain(cutout_objects)
+                                .chain(
+                                    reflection_only
+                                        .iter()
+                                        .filter(|obj| harbor_active && !deferred_skin(obj)),
+                                ),
+                            dub_manager,
+                        );
+                        if let Some(sun_ds) = sun_ds {
+                            Self::bind_scene_set(
+                                &self.device,
+                                pipelines,
+                                command_buffer,
+                                sun_ds,
+                                [&[], &[], reflection_sun],
+                            );
+                            Self::draw_bucket(
+                                &self.device,
+                                pipelines,
+                                command_buffer,
+                                reflection_sun.iter(),
+                                dub_manager,
+                            );
+                        }
+                        if harbor_active {
+                            let mut skin = transparent_objects
+                                .iter()
+                                .chain(reflection_only)
+                                .filter(deferred_skin);
+                            if let Some(first) = skin.next() {
+                                Self::bind_scene_set(
+                                    &self.device,
+                                    pipelines,
+                                    command_buffer,
+                                    refl_ds,
+                                    [&[], &[], std::slice::from_ref(first)],
+                                );
+                                Self::draw_bucket(
+                                    &self.device,
+                                    pipelines,
+                                    command_buffer,
+                                    std::iter::once(first).chain(skin),
+                                    dub_manager,
+                                );
+                                crate::perf::count("vulkan.harbor_reflection_blended_skin", 1);
+                            }
+                        }
                     }
                 }
                 self.device.cmd_end_render_pass(command_buffer);
@@ -1207,7 +1239,9 @@ impl SwapChain {
             device,
             &mut capture.mask,
             command,
-            after_water.iter().filter(|obj| uses_harbor_refraction(obj)),
+            after_water
+                .iter()
+                .filter(|obj| writes_water_refraction_mask(obj)),
             draws,
         );
         device.cmd_end_render_pass(command);
@@ -1288,7 +1322,9 @@ impl SwapChain {
             &self.device,
             &mut pass.mask_pipelines,
             command,
-            transparent.iter().filter(|obj| uses_harbor_refraction(obj)),
+            transparent
+                .iter()
+                .filter(|obj| writes_water_refraction_mask(obj)),
             draws,
         );
         self.device.cmd_end_render_pass(command);

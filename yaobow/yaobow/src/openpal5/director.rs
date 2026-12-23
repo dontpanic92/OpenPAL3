@@ -16,41 +16,11 @@ use radiance::utils::free_view::FreeViewController;
 #[cfg(feature = "agent")]
 use shared::agent_common::AgentBridge;
 
-use super::commands::create_lua_vm;
 use super::context::Pal5ScriptContext;
-use super::lua51::Lua51Vm;
-
-/// Script id of the canonical "start a new game" entry (`NewGame.lua`).
-const NEWGAME_SCRIPT_ID: u32 = 1;
-/// Shared Lua helper macros (`macro.lua`, e.g. `fade()`), normally included by
-/// `NewGame.lua`. Preloaded at VM startup so loading a save before `NewGame()`
-/// runs still has all shared helpers defined in `_G`.
-const MACRO_SCRIPT_ID: u32 = 9601;
-
-pub(super) fn load_story_entry<T>(
-    vm: &Lua51Vm<T>,
-    name: &str,
-    source: &[u8],
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-        "PAL5: invalid story entry function name"
-    );
-    vm.load_chunk(source, name)?;
-    anyhow::ensure!(
-        vm.has_function(name),
-        "PAL5: missing story entry function {name}"
-    );
-    if name != "NewGame" {
-        vm.load_chunk(format!("NewGame = {name}").as_bytes(), "DLC entry")?;
-    }
-    Ok(())
-}
+use super::world::{Pal5WorldRuntime, StoryStepOutcome};
 
 pub struct Pal5StoryDirector {
-    vm: RefCell<Lua51Vm<Pal5ScriptContext>>,
-    context: Rc<RefCell<Pal5ScriptContext>>,
+    world: Pal5WorldRuntime,
     /// Agent-server bridge. `None` for a normal windowed launch;
     /// `Some(_)` when `--pal5 --agent-port` was passed, in which case
     /// `update` honours pause / fixed-step and fast-forward.
@@ -101,36 +71,11 @@ impl Pal5StoryDirector {
         ui: Rc<UiManager>,
         entry_script: Option<u32>,
     ) -> anyhow::Result<Self> {
-        let context = Rc::new(RefCell::new(context));
-        let mut vm = create_lua_vm(context.clone())?;
-
-        // Preload shared helper macros (`macro.lua`) so save-loads never miss
-        // helpers like `fade()` even when `NewGame()` is cancelled before it runs.
-        if let Ok((_name, macro_src)) = {
-            let c = context.borrow();
-            c.script_index()
-                .load_source(c.asset_loader().vfs(), MACRO_SCRIPT_ID)
-        } {
-            if let Err(e) = vm.load_chunk(&macro_src, "script:macro") {
-                log::warn!("PAL5: failed to preload macro.lua: {}", e);
-            }
-        }
-
-        let (name, source) = {
-            let c = context.borrow();
-            c.script_index().load_source(
-                c.asset_loader().vfs(),
-                entry_script.unwrap_or(NEWGAME_SCRIPT_ID),
-            )?
-        };
-        load_story_entry(&vm, &name, &source)?;
-        vm.start_function("__pal5_main")?;
-
+        let world = Pal5WorldRuntime::start_story(context, entry_script)?;
         let free_view = FreeViewController::new(input.clone());
 
         Ok(Self {
-            vm: RefCell::new(vm),
-            context,
+            world,
             #[cfg(feature = "agent")]
             agent_bridge,
             debug_cam: Cell::new(false),
@@ -154,7 +99,7 @@ impl Pal5StoryDirector {
     /// Clone the shared script-context handle. Used by the loader's
     /// PAL5 agent pump to build the per-command dispatch context.
     pub fn context(&self) -> Rc<RefCell<Pal5ScriptContext>> {
-        self.context.clone()
+        self.world.context()
     }
 
     /// Toggle the free-fly debug camera when the `` ` ``/tilde key is
@@ -242,8 +187,9 @@ impl IDirectorImpl for Pal5StoryDirector {
             if let Some(scene) = self.scene_manager.scene() {
                 self.free_view.update(scene, delta_sec);
             }
-            self.context.borrow_mut().update_camera_effects(delta_sec);
-            self.context.borrow().update_wide_screen();
+            let context = self.world.context();
+            context.borrow_mut().update_camera_effects(delta_sec);
+            context.borrow().update_wide_screen();
             self.draw_debug_cam_overlay();
             return None;
         }
@@ -264,14 +210,6 @@ impl IDirectorImpl for Pal5StoryDirector {
                 .set(self.title_water_time.get() + effective_dt);
         }
 
-        // Per-frame visuals (camera lerp, fades, dialog, audio) always
-        // advance, even while the script is sleeping or finished.
-        self.context.borrow_mut().update(effective_dt);
-
-        if self.context.borrow().is_finished() {
-            return None;
-        }
-
         // Fast-forward: collapse any pending Wait / dialog so the VM
         // resumes this frame.
         #[cfg(feature = "agent")]
@@ -281,51 +219,20 @@ impl IDirectorImpl for Pal5StoryDirector {
             .map_or(false, |b| b.fast_forward.get());
         #[cfg(not(feature = "agent"))]
         let fast_forward = false;
-        if fast_forward {
-            self.context.borrow_mut().fast_forward_skip();
-        }
 
-        if self.context.borrow_mut().take_needs_vm_reset() {
-            if let Err(e) = self.vm.borrow_mut().start_function("__pal5_loop") {
-                log::error!("PAL5: failed to reset script VM after load: {}", e);
-                self.context.borrow_mut().mark_finished();
-                return None;
+        match self.world.step_story(effective_dt, advance, fast_forward) {
+            StoryStepOutcome::Continue => None,
+            StoryStepOutcome::RestartRequested => {
+                let Some(create) = &self.return_to_harbor else {
+                    log::error!("PAL5Q: story director has no harbor return factory");
+                    self.world.finish_story_frame(effective_dt);
+                    return None;
+                };
+                self.world.stop_presentation();
+                self.scene_manager.unload_all_scenes();
+                Some(create(self.title_water_time.get()))
             }
         }
-
-        let should_resume = {
-            let c = self.context.borrow();
-            advance
-                && c.script_ready()
-                && !c.is_battle_active()
-                && !c.is_choice_active()
-                && !c.is_difficulty_picker_active()
-        };
-        if should_resume {
-            match self.vm.borrow().execute() {
-                Ok(sleep) => {
-                    let sleep = if fast_forward { 0.0 } else { sleep };
-                    self.context.borrow_mut().set_sleep(sleep);
-                }
-                Err(e) => {
-                    log::error!("PAL5: script VM stopped: {}", e);
-                    self.context.borrow_mut().mark_finished();
-                }
-            }
-        }
-
-        let mut context = self.context.borrow_mut();
-        if !context.take_return_to_harbor() {
-            return None;
-        }
-        let Some(create) = &self.return_to_harbor else {
-            log::error!("PAL5Q: story director has no harbor return factory");
-            return None;
-        };
-        context.stop_presentation_for_title();
-        drop(context);
-        self.scene_manager.unload_all_scenes();
-        Some(create(self.title_water_time.get()))
     }
 
     fn deactivate(&self) {}

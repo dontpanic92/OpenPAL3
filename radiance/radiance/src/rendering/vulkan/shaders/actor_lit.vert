@@ -41,6 +41,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;
     vec4 uv_xform;
+    vec4 reflectance;
     vec4 skinAmbient;
 } mat;
 

@@ -16,7 +16,7 @@ use crosscom::ComRc;
 use fileformats::pal5::env::EnvSun;
 use image::{ImageBuffer, Rgba, RgbaImage};
 use radiance::comdef::{IEntity, IEntityExt};
-use radiance::math::{Mat44, Vec2, Vec3};
+use radiance::math::{Vec2, Vec3};
 use radiance::rendering::{
     BlendMode, CullMode, MaterialParams, SimpleMaterialDef, VertexBuffer, VertexComponents,
 };
@@ -414,27 +414,10 @@ impl Pal5Sun {
     pub fn update(&self, eye: Vec3) -> Vec3 {
         let center = self.placement.center(eye);
         let offset = Vec3::sub(&center, &eye);
-        let mut at = offset;
-        if at.norm2() <= f32::EPSILON {
+        let Some(matrix) = radiance::scene::pal5_sun_frame(center, eye, self.scale) else {
             self.entity.set_visible(false);
             return offset;
-        }
-        at.normalize();
-        let mut right = Vec3::cross(&Vec3::UP, &at);
-        if right.norm2() < 1e-6 {
-            right = Vec3::new(1.0, 0.0, 0.0);
-        } else {
-            right.normalize();
-        }
-        // Retail's sun frame uses right × at, so local Y points down.
-        let up = Vec3::cross(&right, &at);
-        let mut matrix = Mat44::new_identity();
-        for (i, v) in [right, up, at, center].into_iter().enumerate() {
-            let scale = if i == 3 { 1.0 } else { self.scale };
-            matrix[0][i] = v.x * scale;
-            matrix[1][i] = v.y * scale;
-            matrix[2][i] = v.z * scale;
-        }
+        };
         self.entity.transform().borrow_mut().set_matrix(matrix);
         self.entity.set_visible(true);
         offset

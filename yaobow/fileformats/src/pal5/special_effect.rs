@@ -230,12 +230,17 @@ pub fn indexed_model_effect(table: &[u8], id: u32) -> Option<Vec<ModelEffectChil
 pub struct ModelEffectRecord {
     pub duration: f32,
     pub children: Vec<ModelEffectChild>,
+    pub skipped_children: usize,
+    pub trailing_events: usize,
 }
 
-/// Read v114 type-3 effects composed solely of model children, such as the PAL5Q title ships.
+/// Read v114 type-3 effects, extracting all `kind == 1` model children while
+/// validating and skipping non-model children (nested sub-SE kind `2`,
+/// particle kind `3`, etc.) and trailing `0x18`-byte event records.
 pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectRecord> {
     const CHILD_SIZE: usize = 0xd8;
     const KEY_SIZE: usize = 0x30;
+    const EVENT_SIZE: usize = 0x18;
 
     if table.get(8..12)? != b"114\0" {
         return None;
@@ -244,7 +249,7 @@ pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectR
     // The native sequential reader skips the table's initial four-byte word.
     // The index offsets used by indexed_record do not include that advance.
     let record = indexed_record_at(table, id, 4)?;
-    if word(record, 0)? != 3 || word(record, 4)? != 0x128 || word(record, 0x14)? != 0 {
+    if word(record, 0)? != 3 || word(record, 4)? != 0x128 {
         return None;
     }
     let duration = f32::from_bits(word(record, 8)?);
@@ -252,40 +257,147 @@ pub fn indexed_model_effect_record(table: &[u8], id: u32) -> Option<ModelEffectR
         return None;
     }
     let count = word(record, 0x0c)? as usize;
+    let trailing_events = word(record, 0x14)? as usize;
+    let trailing_bytes = trailing_events.checked_mul(EVENT_SIZE)?;
     let mut remaining = record.get(0x28..)?;
     if count > remaining.len() / CHILD_SIZE {
         return None;
     }
     let mut children = Vec::with_capacity(count);
+    let mut skipped_children = 0;
     for _ in 0..count {
         let (child, following) = remaining.split_at_checked(CHILD_SIZE)?;
-        if word(child, 4)? != 1 {
-            return None;
-        }
         let key_bytes = (word(child, 0x38)? as usize).checked_mul(KEY_SIZE)?;
         let (keys, following) = following.split_at_checked(key_bytes)?;
-        children.push(ModelEffectChild {
-            model_id: u16::from_le_bytes(child.get(..2)?.try_into().ok()?),
-            socket: *child.get(0x2c)?,
-            offset: effect_vec3(child, 0x0c)?,
-            start_delay: f32::from_bits(word(child, 8)?),
-            duration: f32::from_bits(word(child, 0x18)?),
-            repeat_interval: f32::from_bits(word(child, 0x34)?),
-            hold_scale: word(child, 0x40)? != 0,
-            additive_blend: word(child, 0x48)? != 0,
-            hold_translation: word(child, 0xb0)? != 0,
-            start: model_effect_key(child.get(0x4c..)?)?,
-            intermediate: keys
-                .chunks_exact(KEY_SIZE)
-                .map(model_effect_key)
-                .collect::<Option<_>>()?,
-            end: model_effect_key(child.get(0x7c..)?)?,
-        });
+        if word(child, 4)? == 1 {
+            children.push(ModelEffectChild {
+                model_id: u16::from_le_bytes(child.get(..2)?.try_into().ok()?),
+                socket: *child.get(0x2c)?,
+                offset: effect_vec3(child, 0x0c)?,
+                start_delay: f32::from_bits(word(child, 8)?),
+                duration: f32::from_bits(word(child, 0x18)?),
+                repeat_interval: f32::from_bits(word(child, 0x34)?),
+                hold_scale: word(child, 0x40)? != 0,
+                additive_blend: word(child, 0x48)? != 0,
+                hold_translation: word(child, 0xb0)? != 0,
+                start: model_effect_key(child.get(0x4c..)?)?,
+                intermediate: keys
+                    .chunks_exact(KEY_SIZE)
+                    .map(model_effect_key)
+                    .collect::<Option<_>>()?,
+                end: model_effect_key(child.get(0x7c..)?)?,
+            });
+        } else {
+            skipped_children += 1;
+        }
         remaining = following;
     }
-    remaining
-        .is_empty()
-        .then_some(ModelEffectRecord { duration, children })
+    (remaining.len() == trailing_bytes).then_some(ModelEffectRecord {
+        duration,
+        children,
+        skipped_children,
+        trailing_events,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileEffectRecord {
+    pub sub_effect_id: u32,
+    pub source_offset: [f32; 3],
+    pub source_socket: u8,
+    pub source_use_socket: bool,
+    pub target_offset: [f32; 3],
+    pub target_socket: u8,
+    pub target_use_socket: bool,
+    pub duration: f32,
+    pub linger_duration: f32,
+    pub count_min: u32,
+    pub count_variance: u32,
+    pub spawn_interval: f32,
+    pub spawn_interval_variance: f32,
+    pub speed: f32,
+    pub speed_variance: f32,
+    pub acceleration: f32,
+    pub acceleration_variance: f32,
+    pub homing: bool,
+    pub is_particle: bool,
+    pub linger_on_hit: bool,
+}
+
+/// Read a v114 type-1 projectile effect record (`300` bytes in `SETable.tb`).
+pub fn indexed_projectile_effect_record(table: &[u8], id: u32) -> Option<ProjectileEffectRecord> {
+    const PAYLOAD_SIZE_TAG: u32 = 0x124;
+    const RECORD_BODY_LEN: usize = 0x120;
+
+    if table.get(8..12)? != b"114\0" {
+        return None;
+    }
+
+    let record = indexed_record(table, id)?.get(4..)?;
+    if word(record, 0)? != 1 || word(record, 4)? != PAYLOAD_SIZE_TAG {
+        return None;
+    }
+    let body = record.get(8..)?;
+    if body.len() != RECORD_BODY_LEN {
+        return None;
+    }
+    let sub_effect_id = i32::from_le_bytes(body.get(0..4)?.try_into().ok()?);
+    let sub_effect_id = u32::try_from(sub_effect_id).ok().filter(|&id| id > 0)?;
+    let source_offset = effect_vec3(body, 0x68)?;
+    let target_offset = effect_vec3(body, 0x78)?;
+    let duration = f32::from_bits(word(body, 0x88)?);
+    let linger_duration = f32::from_bits(word(body, 0x8c)?);
+    let count_min = i32::from_le_bytes(body.get(0xb8..0xbc)?.try_into().ok()?);
+    let count_variance = i32::from_le_bytes(body.get(0xbc..0xc0)?.try_into().ok()?);
+    let count_min = u32::try_from(count_min).ok()?;
+    let count_variance = u32::try_from(count_variance).ok()?;
+    let spawn_interval = f32::from_bits(word(body, 0xc0)?);
+    let spawn_interval_variance = f32::from_bits(word(body, 0xc4)?);
+    let speed = f32::from_bits(word(body, 0xc8)?);
+    let speed_variance = f32::from_bits(word(body, 0xcc)?);
+    let acceleration = f32::from_bits(word(body, 0xd0)?);
+    let acceleration_variance = f32::from_bits(word(body, 0xd4)?);
+
+    let all_finite = source_offset
+        .into_iter()
+        .chain(target_offset)
+        .chain([
+            duration,
+            linger_duration,
+            spawn_interval,
+            spawn_interval_variance,
+            speed,
+            speed_variance,
+            acceleration,
+            acceleration_variance,
+        ])
+        .all(f32::is_finite);
+    if !all_finite || duration < 0. || linger_duration < 0. || spawn_interval < 0. {
+        return None;
+    }
+
+    Some(ProjectileEffectRecord {
+        sub_effect_id,
+        source_offset,
+        source_socket: *body.get(0x74)?,
+        source_use_socket: *body.get(0x75)? != 0,
+        target_offset,
+        target_socket: *body.get(0x84)?,
+        target_use_socket: *body.get(0x85)? != 0,
+        duration,
+        linger_duration,
+        count_min,
+        count_variance,
+        spawn_interval,
+        spawn_interval_variance,
+        speed,
+        speed_variance,
+        acceleration,
+        acceleration_variance,
+        homing: *body.get(0xd8)? != 0,
+        is_particle: *body.get(0xdb)? != 0,
+        linger_on_hit: *body.get(0xdc)? != 0,
+    })
 }
 
 fn model_effect_key(bytes: &[u8]) -> Option<ModelEffectKey> {
@@ -499,6 +611,7 @@ mod tests {
 
         let effect = indexed_model_effect_record(&bytes, 3922).unwrap();
         assert_eq!(effect.duration, 4.5);
+        assert_eq!((effect.skipped_children, effect.trailing_events), (0, 0));
         let children = effect.children;
         assert_eq!(children[0].model_id, 13580);
         assert_eq!(children[0].start_delay, 2.25);
@@ -507,5 +620,131 @@ mod tests {
         assert_eq!(children[1].model_id, 13570);
         bytes[child + 0x38] = 2;
         assert!(indexed_model_effect(&bytes, 3922).is_none());
+    }
+
+    #[test]
+    fn mixed_type3_effect_extracts_model_children_and_validates_trailing_events() {
+        let mut bytes = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
+        // 3 children: particle (kind 3, 1 key) + model (kind 1, 0 keys) + sub-SE (kind 2, 0 keys)
+        // + 2 trailing 0x18-byte event records.
+        let size = 0x28usize + 3 * 0xd8 + 0x30 + 2 * 0x18;
+        bytes.extend_from_slice(&((size + 4) as u32).to_le_bytes());
+        bytes.resize(20 + size, 0);
+        let c0 = 20 + 0x28;
+        let c1 = c0 + 0xd8 + 0x30;
+        let c2 = c1 + 0xd8;
+        for (offset, value) in [
+            (20, 3),
+            (24, 0x128),
+            (28, 6.0f32.to_bits()),
+            (32, 3),
+            (20 + 0x14, 2),
+            // Child 0: particle with 1 intermediate key
+            (c0, 777),
+            (c0 + 4, 3),
+            (c0 + 0x38, 1),
+            // Child 1: model child
+            (c1, 13580),
+            (c1 + 4, 1),
+            (c1 + 8, 0.75f32.to_bits()),
+            // Child 2: nested sub-SE child
+            (c2, 888),
+            (c2 + 4, 2),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for value in [16, size as u32, 4100] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let effect = indexed_model_effect_record(&bytes, 4100).unwrap();
+        assert_eq!(effect.duration, 6.0);
+        assert_eq!(effect.children.len(), 1);
+        assert_eq!(effect.children[0].model_id, 13580);
+        assert_eq!(effect.children[0].start_delay, 0.75);
+        assert_eq!(effect.skipped_children, 2);
+        assert_eq!(effect.trailing_events, 2);
+
+        // Mismatched trailing event count must be rejected.
+        bytes[20 + 0x14..20 + 0x18].copy_from_slice(&1u32.to_le_bytes());
+        assert!(indexed_model_effect_record(&bytes, 4100).is_none());
+    }
+
+    #[test]
+    fn particle_only_type3_effect_parses_with_zero_model_children() {
+        let mut bytes = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
+        let size = 0x28usize + 0xd8;
+        bytes.extend_from_slice(&((size + 4) as u32).to_le_bytes());
+        bytes.resize(20 + size, 0);
+        let c0 = 20 + 0x28;
+        for (offset, value) in [
+            (20, 3),
+            (24, 0x128),
+            (28, 2.0f32.to_bits()),
+            (32, 1),
+            (c0, 501),
+            (c0 + 4, 3),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for value in [16, size as u32, 4200] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let effect = indexed_model_effect_record(&bytes, 4200).unwrap();
+        assert!(effect.children.is_empty());
+        assert_eq!((effect.skipped_children, effect.trailing_events), (1, 0));
+    }
+
+    #[test]
+    fn projectile_effect_reads_v114_type1_fields_and_rejects_type7() {
+        let mut bytes = b"SED\0\x01\0\0\0\x31\x31\x34\0".to_vec();
+        let size = 300usize;
+        bytes.extend_from_slice(&(size as u32).to_le_bytes());
+        bytes.resize(16 + size, 0);
+        let rec = 16;
+        let body = rec + 12;
+        for (offset, value) in [
+            (rec + 4, 1u32),
+            (rec + 8, 0x124),
+            (body, 580),
+            (body + 0x68, 550.0f32.to_bits()),
+            (body + 0x6c, 200.0f32.to_bits()),
+            (body + 0x70, 200.0f32.to_bits()),
+            (body + 0x78, (-300.0f32).to_bits()),
+            (body + 0x7c, (-100.0f32).to_bits()),
+            (body + 0x80, (-90.0f32).to_bits()),
+            (body + 0x88, 0.20f32.to_bits()),
+            (body + 0xb8, 1),
+            (body + 0xc0, 0.10f32.to_bits()),
+            (body + 0xc8, 1840.0f32.to_bits()),
+            (body + 0xd0, (-1220.0f32).to_bits()),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[body + 0x74] = b'2';
+        bytes[body + 0x75] = 0;
+        bytes[body + 0x84] = b'i';
+        bytes[body + 0x85] = 1;
+        for value in [16u32, size as u32, 581] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let proj = indexed_projectile_effect_record(&bytes, 581).unwrap();
+        assert_eq!(proj.sub_effect_id, 580);
+        assert_eq!(proj.source_offset, [550.0, 200.0, 200.0]);
+        assert_eq!((proj.source_socket, proj.source_use_socket), (b'2', false));
+        assert_eq!(proj.target_offset, [-300.0, -100.0, -90.0]);
+        assert_eq!((proj.target_socket, proj.target_use_socket), (b'i', true));
+        assert_eq!((proj.duration, proj.linger_duration), (0.20, 0.0));
+        assert_eq!((proj.count_min, proj.spawn_interval), (1, 0.10));
+        assert_eq!((proj.speed, proj.acceleration), (1840.0, -1220.0));
+        assert!(!proj.homing && !proj.is_particle && !proj.linger_on_hit);
+        assert!(indexed_model_effect_record(&bytes, 581).is_none());
+
+        // Type-7 records must be rejected by both type-1 and type-3 readers.
+        bytes[rec + 4..rec + 8].copy_from_slice(&7u32.to_le_bytes());
+        assert!(indexed_projectile_effect_record(&bytes, 581).is_none());
+        assert!(indexed_model_effect_record(&bytes, 581).is_none());
     }
 }

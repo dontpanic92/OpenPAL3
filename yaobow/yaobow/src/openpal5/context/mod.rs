@@ -20,7 +20,7 @@ mod ui;
 
 pub use ui::decode_gbk;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::os::raw::c_char;
 use std::rc::Rc;
@@ -64,6 +64,10 @@ struct Dialog {
 struct Npc {
     entity: ComRc<IEntity>,
     effects: Vec<super::model_effects::MountedModelEffect>,
+    visible: bool,
+    se_visible: bool,
+    disabled: bool,
+    appear: actors::AppearFade,
     model_id: i32,
     source_id: i32,
     model_scale: Vec3,
@@ -72,9 +76,19 @@ struct Npc {
     head_turn: Option<actors::HeadTurn>,
     move_target: Option<Vec3>,
     move_speed: f32,
+    speed_scale: f32,
+    move_mode: i32,
+    anim_speed: Rc<Cell<f32>>,
     animation: Option<i32>,
     next_animation: Option<i32>,
     patrol: Option<actors::NpcPatrol>,
+    follow_dist: f32,
+    follow: Option<actors::NpcFollow>,
+}
+
+struct WorldEffect {
+    anchor: ComRc<IEntity>,
+    effect: super::model_effects::MountedModelEffect,
 }
 
 enum DeferredScriptCommand {
@@ -128,6 +142,18 @@ impl WorldScriptSchedule {
     }
 }
 
+fn motion_speed_from_lua(speed: f64) -> Option<f32> {
+    if !speed.is_finite() {
+        return None;
+    }
+    let percent = speed.trunc() as i32;
+    (percent > 0).then_some(percent as f32 / 100.0)
+}
+
+fn default_player_speed_scale() -> f32 {
+    1.0
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pal5SaveData {
     pub map_id: i32,
@@ -137,6 +163,8 @@ pub struct Pal5SaveData {
     pub thumbnail_png: Option<Vec<u8>>,
     pub player_pos: [f32; 3],
     pub player_facing: [f32; 3],
+    #[serde(default = "default_player_speed_scale")]
+    pub player_speed_scale: f32,
     pub party: Vec<i32>,
     #[serde(default)]
     pub player_weapons: HashMap<i32, i32>,
@@ -228,10 +256,14 @@ pub struct Pal5ScriptContext {
     magics: Vec<i32>,
     npcs: HashMap<i32, Npc>,
     players: HashMap<i32, ComRc<IEntity>>,
+    player_effects: HashMap<i32, Vec<super::model_effects::MountedModelEffect>>,
+    world_effects: Vec<WorldEffect>,
     player_weapons: HashMap<i32, i32>,
     party: Vec<i32>,
     player_pos: Vec3,
     player_facing: Vec3,
+    player_speed_scale: f32,
+    player_move_mode: i32,
     player_visible: HashMap<i32, bool>,
     player_control: bool,
     player_move_target: Option<Vec3>,
@@ -257,6 +289,7 @@ pub struct Pal5ScriptContext {
     follow_distance: f32,
     pending_lerp: Option<camera::LerpTiming>,
     lerp: Option<CameraLerp>,
+    shake: camera::CameraShake,
 
     actdrop: ActDrop,
     dialog: Option<Dialog>,
@@ -277,15 +310,27 @@ pub struct Pal5ScriptContext {
     wide_screen: bool,
 
     sleep_sec: f32,
+    motion_speed: f32,
     opening_title_fade_complete: bool,
     script_active: bool,
     pending_script: Option<u32>,
-    title_scene: bool,
+    passive_scene: bool,
     npc_effect_table: Option<Vec<u8>>,
     script_schedule: WorldScriptSchedule,
     needs_vm_reset: bool,
     finished: bool,
     return_to_harbor: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WorldFrameMode {
+    /// Full interactive gameplay: play-time clock, player input/exploration,
+    /// triggers, HUD/dialog/menus, scripted camera, and atmosphere/grass/effects.
+    Interactive,
+    /// Passive world driven by an external camera and optional external BGM:
+    /// advances script waits/schedule, NPCs, and audio; caller updates the
+    /// camera and then calls `sync_camera_view`.
+    Passive { music: Option<u32> },
 }
 
 impl Pal5ScriptContext {
@@ -327,10 +372,14 @@ impl Pal5ScriptContext {
             magics: Vec::new(),
             npcs: HashMap::new(),
             players: HashMap::new(),
+            player_effects: HashMap::new(),
+            world_effects: Vec::new(),
             player_weapons: HashMap::new(),
             party: Vec::new(),
             player_pos: Vec3::new_zeros(),
             player_facing: Vec3::new(0.0, 0.0, 1.0),
+            player_speed_scale: 1.0,
+            player_move_mode: 1,
             player_visible: HashMap::new(),
             player_control: false,
             player_move_target: None,
@@ -354,6 +403,7 @@ impl Pal5ScriptContext {
             follow_distance: 260.0,
             pending_lerp: None,
             lerp: None,
+            shake: camera::CameraShake::default(),
             actdrop: ActDrop::new(),
             dialog: None,
             dialog_layouts,
@@ -371,10 +421,11 @@ impl Pal5ScriptContext {
             movie_texture: None,
             wide_screen: false,
             sleep_sec: 0.0,
+            motion_speed: 1.0,
             opening_title_fade_complete: false,
             script_active: true,
             pending_script: None,
-            title_scene: false,
+            passive_scene: false,
             npc_effect_table: None,
             script_schedule: WorldScriptSchedule::default(),
             needs_vm_reset: false,
@@ -401,7 +452,7 @@ impl Pal5ScriptContext {
         std::mem::take(&mut self.return_to_harbor)
     }
 
-    pub(super) fn stop_presentation_for_title(&mut self) {
+    pub(super) fn stop_presentation(&mut self) {
         self.dismiss_dialog();
         self.bgm.stop();
         self.scripted_music_id = None;
@@ -475,26 +526,28 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub(super) fn use_title_scene(&mut self, scene: Pal5Scene, map_id: i32) {
+    pub(super) fn attach_passive_scene(&mut self, scene: Pal5Scene, map_id: i32) {
         self.scene = Some(scene);
         self.current_map_id = Some(map_id);
         self.play_time_seconds = None;
         self.script_active = false;
-        self.title_scene = true;
+        self.passive_scene = true;
     }
 
-    pub(super) fn update_title_view(&mut self, dt: f32) {
+    pub(super) fn sync_camera_view(&mut self, dt: f32) {
         if let Some(scene) = self.scene.as_mut() {
             scene.update_camera_view(dt, &mut *self.rendering_engine.borrow_mut());
         }
     }
 
-    pub(super) fn update_title_script(&mut self, dt: f32, music: Option<u32>) {
-        self.scripted_music_id = music.map(|id| id as i32);
-        self.sleep_sec = (self.sleep_sec - dt).max(0.);
-        self.script_schedule.advance(dt);
-        self.update_npcs(dt);
-        self.update_audio(dt);
+    fn advance_script_wait(&mut self, dt: f32, skip: bool) {
+        if self.is_sleeping() {
+            self.sleep_sec = if skip {
+                0.0
+            } else {
+                (self.sleep_sec - dt).max(0.0)
+            };
+        }
     }
 
     pub fn take_needs_vm_reset(&mut self) -> bool {
@@ -528,6 +581,7 @@ impl Pal5ScriptContext {
                 self.player_facing.y,
                 self.player_facing.z,
             ],
+            player_speed_scale: self.player_speed_scale,
             party: self.party.clone(),
             player_weapons: self.player_weapons.clone(),
             flags: self.flags.clone(),
@@ -632,6 +686,7 @@ impl Pal5ScriptContext {
         self.sleep_sec = 0.0;
         self.player_move_target = None;
         self.lerp = None;
+        self.shake.clear();
 
         self.flags = data.flags;
         self.inventory = data.inventory;
@@ -644,6 +699,10 @@ impl Pal5ScriptContext {
             data.player_facing[1],
             data.player_facing[2],
         );
+        self.player_speed_scale = actors::clamp_player_speed_scale(data.player_speed_scale);
+        self.player_move_mode = 1;
+        self.motion_speed = 1.0;
+        self.sync_scene_time_scale();
 
         // Reload map triggers and NPCs via the map's init script.
         self.map_events.clear();
@@ -714,6 +773,9 @@ impl Pal5ScriptContext {
             self.video_player.stop();
         }
         self.update_npc_turns(f32::INFINITY);
+        if self.shake.clear() {
+            self.apply_camera(self.cam_eye, self.cam_look);
+        }
         for npc in self.npcs.values_mut() {
             if let Some(target) = npc.move_target.take() {
                 npc.entity.transform().borrow_mut().set_position(&target);
@@ -733,7 +795,17 @@ impl Pal5ScriptContext {
         }
     }
 
-    pub fn update(&mut self, delta_sec: f32) {
+    pub(super) fn begin_world_frame(&mut self, delta_sec: f32, mode: WorldFrameMode) {
+        match mode {
+            WorldFrameMode::Passive { music } => {
+                self.scripted_music_id = music.map(|id| id as i32);
+                self.advance_script_wait(delta_sec, false);
+                self.script_schedule.advance(delta_sec);
+                return;
+            }
+            WorldFrameMode::Interactive => {}
+        }
+
         if let Some(seconds) = &mut self.play_time_seconds
             && delta_sec.is_finite()
             && delta_sec > 0.0
@@ -742,15 +814,10 @@ impl Pal5ScriptContext {
         }
         self.anykey_latch = self.anykey_pressed()
             || (self.dialog.is_some() && self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left));
-        if self.is_sleeping() {
-            self.sleep_sec -= delta_sec;
-            // A keypress fast-forwards the current Wait (skip dialog).
-            if self.anykey_latch {
-                self.sleep_sec = 0.0;
-            }
-        }
+        self.advance_script_wait(delta_sec, self.anykey_latch);
 
-        self.update_player_script_move(delta_sec);
+        let world_dt = delta_sec * self.motion_speed;
+        self.update_player_script_move(world_dt);
         let can_free_roam = self.player_control
             && !self.script_active
             && self.dialog.is_none()
@@ -775,18 +842,40 @@ impl Pal5ScriptContext {
         }
         let free_roam = can_free_roam && !self.pause_menu_open;
         if free_roam {
-            self.update_player_exploration(delta_sec);
+            self.update_player_exploration(world_dt);
             if self.pending_script.is_none() {
                 self.update_map_triggers();
             }
         }
 
-        self.update_npcs(delta_sec);
-        self.update_player_point_light(delta_sec);
-        self.update_camera_lerp(delta_sec);
+        self.actdrop.update(self.ui.ui(), world_dt);
+        self.update_audio(world_dt);
+        self.update_video();
+        let dialog_inset = self.update_wide_screen();
+        self.update_scene_title(world_dt);
+        self.update_dialog(dialog_inset);
+        self.update_battle();
+        self.update_choice();
+        self.update_pause_menu();
+        self.update_difficulty_picker();
+    }
+
+    pub(super) fn finish_world_frame(&mut self, delta_sec: f32, mode: WorldFrameMode) {
+        let world_dt = delta_sec * self.motion_speed;
+        self.update_npcs(world_dt);
+        match mode {
+            WorldFrameMode::Passive { .. } => {
+                self.update_audio(world_dt);
+                return;
+            }
+            WorldFrameMode::Interactive => {}
+        }
+        self.update_world_and_player_effects(world_dt);
+        self.update_player_point_light(world_dt);
+        self.update_camera_lerp(world_dt);
         if self.lerp.is_none() {
             match self.cam_mode {
-                CameraMode::FollowPlayer => self.update_follow_camera(delta_sec),
+                CameraMode::FollowPlayer => self.update_follow_camera(world_dt),
                 CameraMode::BindNpc {
                     handle,
                     offset,
@@ -795,22 +884,13 @@ impl Pal5ScriptContext {
                 CameraMode::Static => {}
             }
         }
+        self.update_camera_shake(world_dt);
         let [x, y, z] = self.leader_position().unwrap_or([0.0; 3]);
         if let Some(scene) = self.scene.as_mut() {
-            scene.update_grass(delta_sec, Vec3::new(x, y, z));
-            scene.update_atmosphere(delta_sec, self.player_pos, self.cam_eye, self.cam_look);
+            scene.update_grass(world_dt, Vec3::new(x, y, z));
+            scene.update_atmosphere(world_dt, self.player_pos, self.cam_eye, self.cam_look);
         }
-        self.actdrop.update(self.ui.ui(), delta_sec);
-        self.update_audio(delta_sec);
-        self.update_video();
-        let dialog_inset = self.update_wide_screen();
-        self.update_camera_effects(delta_sec);
-        self.update_scene_title(delta_sec);
-        self.update_dialog(dialog_inset);
-        self.update_battle();
-        self.update_choice();
-        self.update_pause_menu();
-        self.update_difficulty_picker();
+        self.update_camera_effects(world_dt);
     }
 
     pub(super) fn update_camera_effects(&mut self, delta_sec: f32) {
@@ -839,6 +919,62 @@ impl Pal5ScriptContext {
         }
     }
 
+    pub fn map_set_amb_color(&mut self, r: f64, g: f64, b: f64) {
+        if ![r, g, b].into_iter().all(f64::is_finite) {
+            return;
+        }
+        if let Some(scene) = self.scene.as_ref() {
+            scene.set_ambient_color([r as i32, g as i32, b as i32]);
+        }
+    }
+
+    pub fn map_set_dir_color(&mut self, r: f64, g: f64, b: f64) {
+        if ![r, g, b].into_iter().all(f64::is_finite) {
+            return;
+        }
+        if let Some(scene) = self.scene.as_ref() {
+            scene.set_directional_color([r as i32, g as i32, b as i32]);
+        }
+    }
+
+    pub fn map_enable_pre_light(&mut self, enable: f64) {
+        if !enable.is_finite() {
+            return;
+        }
+        if let Some(scene) = self.scene.as_ref() {
+            scene.enable_prelight((enable as i32) != 0);
+        }
+    }
+
+    pub fn map_change_fog(
+        &mut self,
+        start: f64,
+        end: f64,
+        r: f64,
+        g: f64,
+        b: f64,
+        duration_ms: f64,
+    ) {
+        if ![start, end, r, g, b, duration_ms]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return;
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.change_fog(
+                start.trunc() as i32,
+                end.trunc() as i32,
+                [
+                    (r.trunc() as i32) as u8,
+                    (g.trunc() as i32) as u8,
+                    (b.trunc() as i32) as u8,
+                ],
+                duration_ms.trunc() as i32,
+            );
+        }
+    }
+
     pub fn is_movie_playing(&self) -> bool {
         self.video_player.get_state() == VideoStreamState::Playing
     }
@@ -863,17 +999,9 @@ impl Pal5ScriptContext {
                 || input.get_key_state(Key::GamePadSouth).pressed()
         };
         if interact {
-            let nearest = self
-                .interactables
-                .iter()
-                .filter_map(|item| {
-                    let dx = pos.x - item.x;
-                    let dz = pos.z - item.z;
-                    let dist = (dx * dx + dz * dz).sqrt();
-                    (dist <= 95.0).then_some((dist, item.script_id))
-                })
-                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            if let Some((_, script_id)) = nearest {
+            if let Some(script_id) = select_nearest_interactable(&self.interactables, pos, |h| {
+                self.npcs.get(&h).is_some_and(|npc| npc.disabled)
+            }) {
                 self.queue_script(script_id);
             }
         }
@@ -945,6 +1073,8 @@ impl Pal5ScriptContext {
                 self.scene = None;
                 self.scene_title = None;
                 self.npcs.clear();
+                self.world_effects.clear();
+                self.player_effects.clear();
                 self.map_events.clear();
                 self.interactables.clear();
                 self.players.clear();
@@ -952,6 +1082,7 @@ impl Pal5ScriptContext {
                 self.player_light = None;
                 self.scene_manager.push_scene(scene.scene.clone());
                 self.scene = Some(scene);
+                self.sync_scene_time_scale();
                 self.scene_loaded = true;
                 self.current_map_id = Some(map_id);
                 self.respawn_party();
@@ -973,6 +1104,24 @@ impl Pal5ScriptContext {
     }
 
     pub fn global_end_scene(&mut self) {}
+
+    fn sync_scene_time_scale(&self) {
+        if let Some(scene) = self.scene.as_ref() {
+            scene
+                .scene
+                .inner::<radiance::scene::CoreScene>()
+                .set_time_scale(self.motion_speed);
+        }
+    }
+
+    pub fn global_set_motion_speed(&mut self, speed: f64) {
+        let Some(scale) = motion_speed_from_lua(speed) else {
+            log::warn!("PAL5: invalid global.SetMotionSpeed({speed})");
+            return;
+        };
+        self.motion_speed = scale;
+        self.sync_scene_time_scale();
+    }
 
     pub fn global_set_wide_screen(&mut self, on: f64) {
         self.wide_screen = on != 0.0;
@@ -1196,6 +1345,24 @@ fn poll_map_event_trigger(events: &mut [MapEvent], pos: Vec3) -> Option<u32> {
     triggered
 }
 
+fn select_nearest_interactable(
+    interactables: &[Interactable],
+    pos: Vec3,
+    is_disabled: impl Fn(i32) -> bool,
+) -> Option<u32> {
+    interactables
+        .iter()
+        .filter(|item| !is_disabled(item.handle))
+        .filter_map(|item| {
+            let dx = pos.x - item.x;
+            let dz = pos.z - item.z;
+            let dist = (dx * dx + dz * dz).sqrt();
+            (dist <= 95.0).then_some((dist, item.script_id))
+        })
+        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, script_id)| script_id)
+}
+
 fn music_fade_gain(remaining: f32, duration: f32) -> f32 {
     (remaining / duration).clamp(0.0, 1.0)
 }
@@ -1225,6 +1392,41 @@ mod tests {
         assert_eq!(flags[&1], 8);
         schedule.advance(1.0);
         assert_eq!(schedule.next_script(&mut flags, &mut pending), Some(44));
+    }
+
+    #[test]
+    fn disabled_npcs_are_skipped_by_proximity_interaction_until_reenabled() {
+        let interactables = vec![
+            Interactable {
+                handle: 10,
+                x: 10.0,
+                z: 0.0,
+                script_id: 1001,
+            },
+            Interactable {
+                handle: 20,
+                x: 40.0,
+                z: 0.0,
+                script_id: 2002,
+            },
+        ];
+        let pos = Vec3::new(0.0, 0.0, 0.0);
+
+        // Both enabled: nearest (handle 10) is selected.
+        assert_eq!(
+            select_nearest_interactable(&interactables, pos, |_| false),
+            Some(1001)
+        );
+        // Handle 10 disabled: falls through to next nearest enabled interactable (handle 20).
+        assert_eq!(
+            select_nearest_interactable(&interactables, pos, |h| h == 10),
+            Some(2002)
+        );
+        // Both disabled: nothing selectable.
+        assert_eq!(
+            select_nearest_interactable(&interactables, pos, |h| h == 10 || h == 20),
+            None
+        );
     }
 
     #[test]
@@ -1323,6 +1525,7 @@ mod tests {
             thumbnail_png: Some(vec![1, 2, 3]),
             player_pos: [3218.0, 12.5, 1829.0],
             player_facing: [0.0, 0.0, -1.0],
+            player_speed_scale: 1.2,
             party: vec![1, 2],
             player_weapons: HashMap::from([(2, 2073)]),
             flags,
@@ -1349,5 +1552,74 @@ mod tests {
         assert_eq!(music_fade_gain(1.0, 1.0), 1.0);
         assert_eq!(music_fade_gain(0.5, 1.0), 0.5);
         assert_eq!(music_fade_gain(0.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn motion_speed_from_lua_matches_retail_percent_and_scales_core_scene() {
+        use radiance::comdef::{
+            IArmatureComponent, IArmatureComponentExt, IComponent, IHAnimBoneComponent, IScene,
+        };
+        use radiance::components::mesh::skinned_mesh::{
+            AnimKeyFrame, ArmatureComponent, HAnimBoneComponent,
+        };
+        use radiance::math::Quaternion;
+        use radiance::scene::{CoreEntity, CoreScene};
+
+        assert_eq!(motion_speed_from_lua(100.0), Some(1.0));
+        assert!((motion_speed_from_lua(35.9).unwrap() - 0.35).abs() < 1e-6);
+        assert!((motion_speed_from_lua(7.0).unwrap() - 0.07).abs() < 1e-6);
+        assert!((motion_speed_from_lua(150.0).unwrap() - 1.5).abs() < 1e-6);
+        assert_eq!(motion_speed_from_lua(0.0), None);
+        assert_eq!(motion_speed_from_lua(-50.0), None);
+        assert_eq!(motion_speed_from_lua(f64::NAN), None);
+        assert_eq!(motion_speed_from_lua(f64::INFINITY), None);
+
+        let scene = CoreScene::create();
+        let actor = CoreEntity::create("actor".into(), true);
+        let bone = CoreEntity::create("bone".into(), true);
+        let bone_comp = HAnimBoneComponent::new(bone.clone(), 0);
+        bone.add_component(
+            IHAnimBoneComponent::uuid(),
+            ComRc::<IHAnimBoneComponent>::from_object(bone_comp)
+                .query_interface::<IComponent>()
+                .unwrap(),
+        );
+        let armature = ArmatureComponent::new(actor.clone(), bone.clone(), vec![bone.clone()]);
+        let armature_rc = ComRc::<IArmatureComponent>::from_object(armature);
+        actor.add_component(
+            IArmatureComponent::uuid(),
+            armature_rc.query_interface::<IComponent>().unwrap(),
+        );
+        armature_rc.set_animation(
+            vec![vec![
+                AnimKeyFrame {
+                    rotation: Quaternion::new(0.0, 0.0, 0.0, 1.0),
+                    position: Vec3::new(0.0, 0.0, 0.0),
+                    timestamp: 0.0,
+                },
+                AnimKeyFrame {
+                    rotation: Quaternion::new(0.0, 0.0, 0.0, 1.0),
+                    position: Vec3::new(0.0, 0.0, 0.0),
+                    timestamp: 2.0,
+                },
+            ]],
+            vec![],
+        );
+        armature_rc.set_looping(true);
+        armature_rc.play();
+        scene.add_entity(actor);
+        scene.load();
+
+        scene
+            .inner::<CoreScene>()
+            .set_time_scale(motion_speed_from_lua(20.0).unwrap());
+        IScene::update(&scene, 1.0);
+        assert!((armature_rc.inner::<ArmatureComponent>().animation_tick() - 0.2).abs() < 1e-5);
+
+        scene
+            .inner::<CoreScene>()
+            .set_time_scale(motion_speed_from_lua(150.0).unwrap());
+        IScene::update(&scene, 0.5);
+        assert!((armature_rc.inner::<ArmatureComponent>().animation_tick() - 0.95).abs() < 1e-5);
     }
 }

@@ -67,6 +67,18 @@ function global.WaitForNpcTurn(handle)
   while __pal5_npc_turn_done(handle) == 0 do global.Wait(0.05) end
 end
 
+local raw_npc_set_appear = npc.SetAppear
+local npc_disappear_done = npc.__DisappearDone
+function global.WaitForNpcDisappear(handle)
+  while npc_disappear_done(handle) == 0 do global.Wait(0.05) end
+end
+
+function npc.SetAppear(handle, mode, wait)
+  if raw_npc_set_appear(handle, mode, wait or 0) == 1 then
+    global.WaitForNpcDisappear(handle)
+  end
+end
+
 local raw_head_rot = npc.SetHeadRot
 local raw_head_rot_to = npc.SetHeadRotTo
 local head_turn_done = npc.__HeadTurnDone
@@ -181,16 +193,6 @@ macro_rules! cmd {
 
 /// Logged no-op for commands not yet implemented for the bootstrap.
 extern "C-unwind" fn pal5_stub(_state: *mut lua_State) -> i32 {
-    0
-}
-
-extern "C-unwind" fn pal5_npc_stop_se(state: *mut lua_State) -> i32 {
-    unsafe {
-        let handle = ffi::lua_tonumber(state, 1);
-        let effect = (ffi::lua_gettop(state) >= 2 && ffi::lua_type(state, 2) != ffi::LUA_TNIL)
-            .then(|| ffi::lua_tonumber(state, 2));
-        borrow_ctx!(state).borrow_mut().npc_stop_se(handle, effect);
-    }
     0
 }
 
@@ -483,6 +485,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "global", "Print", global_print, t: string);
     cmd!(vm, "global", "BeginScene", global_begin_scene, a: number);
     cmd!(vm, "global", "EndScene", global_end_scene);
+    cmd!(vm, "global", "SetMotionSpeed", global_set_motion_speed, speed: number);
     cmd!(vm, "global", "SetWideScreen", global_set_wide_screen, a: number);
     cmd!(vm, "global", "PlayMusic", global_play_music, a: number, b: number);
     cmd!(vm, "global", "GetMusicID", global_get_music_id => num);
@@ -502,6 +505,9 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "global", "PlaySound", global_play_sound, a: number, b: number);
     cmd!(vm, "global", "StopLastSound", global_stop_last_sound);
     cmd!(vm, "global", "PlayCg", global_play_cg, a: number);
+    cmd!(vm, "global", "CreateSE", global_create_se, id: number, x: number, y: number, z: number);
+    cmd!(vm, "global", "CreateSERot", global_create_se_rot, id: number, x: number, y: number, z: number, rot: number);
+    cmd!(vm, "global", "ClearSE", global_clear_se);
 
     // ---- flag ----
     cmd!(vm, "flag", "SetValue", flag_set_value, a: number, b: number);
@@ -517,6 +523,8 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "Stop", player_stop);
     cmd!(vm, "player", "MoveTo", player_move_to, a: number, b: number);
     cmd!(vm, "player", "MoveBackTo", player_move_back_to, a: number, b: number, c: number);
+    cmd!(vm, "player", "SetMoveMode", player_set_move_mode, mode: number);
+    cmd!(vm, "player", "SetSpeed", player_set_speed, role: number, speed: number);
     vm.register_namespaced("player", "GetPos", pal5_player_get_pos);
     cmd!(vm, "player", "GetLevel", player_get_level, a: number => num);
     cmd!(vm, "player", "SetAnim", player_set_anim, a: number, b: number);
@@ -524,6 +532,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "player", "SetMainPlayer", player_set_main_player, a: number);
     cmd!(vm, "player", "SetVisible", player_set_visible, a: number, b: number);
     cmd!(vm, "player", "SetWeapon", player_set_weapon, item: number, role: number);
+    cmd!(vm, "player", "CreateSE", player_create_se, role: number, effect: number);
     cmd!(vm, "player", "Remove", player_remove, a: number);
     cmd!(vm, "player", "AddPointLight", player_add_point_light,
         socket: number, r: number, g: number, b: number, radius: number, gain: number);
@@ -544,7 +553,9 @@ pub(super) fn create_lua_vm(
     // ---- npc ----
     cmd!(vm, "npc", "Create", npc_create, a: number, b: number, c: number, d: number);
     cmd!(vm, "npc", "CreateSE", npc_create_se, handle: number, effect: number);
-    vm.register_namespaced("npc", "StopSE", pal5_npc_stop_se);
+    cmd!(vm, "npc", "CreateScaledSE", npc_create_scaled_se, handle: number, effect: number, scale: number);
+    cmd!(vm, "npc", "SetSEVisible", npc_set_se_visible, handle: number, visible: number);
+    cmd!(vm, "npc", "StopSE", npc_stop_se, handle: number);
     cmd!(vm, "npc", "ScaleTo", npc_scale_to, handle: number, percent: number, seconds: number);
     cmd!(vm, "npc", "SetPatrolType", npc_set_patrol_type, handle: number, mode: number);
     cmd!(vm, "npc", "AddPatrolPoint", npc_add_patrol_point, handle: number, x: number, z: number, dwell: number);
@@ -560,12 +571,19 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "RunTo", npc_run_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "MoveBackTo", npc_move_back_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "DashTo", npc_dash_to, a: number, b: number, c: number);
+    cmd!(vm, "npc", "Follow", npc_follow, handle: number, target: number);
+    cmd!(vm, "npc", "SetFollowDist", npc_set_follow_dist, handle: number, dist: number);
     cmd!(vm, "npc", "Stop", npc_stop, a: number);
     cmd!(vm, "npc", "SetVisible", npc_set_visible, a: number, b: number);
+    cmd!(vm, "npc", "Disable", npc_disable, handle: number);
+    cmd!(vm, "npc", "Enable", npc_enable, handle: number);
+    cmd!(vm, "npc", "SetAppear", npc_set_appear, handle: number, mode: number, wait: number => num);
+    cmd!(vm, "npc", "__DisappearDone", npc_disappear_done, handle: number => num);
     cmd!(vm, "npc", "Destroy", npc_destroy, a: number);
     cmd!(vm, "npc", "IsCreated", npc_is_created, a: number => num);
     cmd!(vm, "npc", "SetAt", npc_set_at, a: number, b: number, c: number);
     cmd!(vm, "npc", "SetAtPos", npc_set_at_pos, a: number, b: number, c: number);
+    cmd!(vm, "npc", "SetRot", npc_set_rot, handle: number, angle: number);
     cmd!(vm, "npc", "SetHeadRot", npc_set_head_rot,
         handle: number, x: number, y: number, speed: number);
     cmd!(vm, "npc", "SetHeadRotTo", npc_set_head_rot_to,
@@ -575,6 +593,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "npc", "GetCurrentID", npc_get_current_id => num);
     vm.register_namespaced("npc", "GetAt", pal5_npc_get_at);
     cmd!(vm, "npc", "SetAnim", npc_set_anim, a: number, b: number);
+    cmd!(vm, "npc", "SetAnimSpeed", npc_set_anim_speed, handle: number, speed: number);
     cmd!(vm, "npc", "AddAnimChain", npc_add_anim_chain, a: number, b: number, c: number);
     cmd!(vm, "npc", "TurnTo", npc_turn_to, a: number, b: number, c: number);
     cmd!(vm, "npc", "TurnToNpc", npc_turn_to_npc, a: number, b: number);
@@ -600,6 +619,7 @@ pub(super) fn create_lua_vm(
     cmd!(vm, "camera", "ResetLerp", camera_reset_lerp, a: number);
     cmd!(vm, "camera", "ResetLerpS", camera_reset_lerp_speed, a: number);
     cmd!(vm, "camera", "ChangeCameraFree", camera_change_free);
+    cmd!(vm, "camera", "Shake", camera_shake, duration: number, amplitude: number);
 
     // ---- effect ----
     cmd!(vm, "effect", "FadeIn", effect_fade_in, a: number, b: number);
@@ -630,6 +650,21 @@ pub(super) fn create_lua_vm(
         a: number, b: number, c: number, d: number, e: number);
     cmd!(vm, "map", "Weather", map_weather, a: number, b: number, c: number);
     cmd!(vm, "map", "SetGrassColor", map_set_grass_color, r: number, g: number, b: number);
+    cmd!(vm, "map", "SetAmbColor", map_set_amb_color, r: number, g: number, b: number);
+    cmd!(vm, "map", "SetDirColor", map_set_dir_color, r: number, g: number, b: number);
+    cmd!(vm, "map", "EnablePreLight", map_enable_pre_light, enable: number);
+    cmd!(
+        vm,
+        "map",
+        "ChangeFog",
+        map_change_fog,
+        start: number,
+        end: number,
+        r: number,
+        g: number,
+        b: number,
+        duration: number
+    );
 
     // ---- battle ----
     vm.register_namespaced("battle", "Begin", pal5_battle_begin);
@@ -648,15 +683,9 @@ pub(super) fn create_lua_vm(
 /// MUST still be registered so scripts don't hit `call nil`.
 const STUBS: &[(&str, &str)] = &[
     // global extras.
-    ("global", "SetMotionSpeed"),
-    ("global", "ClearSE"),
-    ("global", "CreateSE"),
-    ("global", "CreateSERot"),
     ("global", "EndSceu67ne"),
     ("global", "PlaySoundLoop"),
-    ("global", "Print"),
     ("global", "SetSoundVolume"),
-    ("global", "WaitForNpcDisappear"),
     // player grants / stats / lighting.
     ("player", "AddEquip"),
     ("player", "AddFormula"),
@@ -664,34 +693,14 @@ const STUBS: &[(&str, &str)] = &[
     ("player", "ChangeMP"),
     ("player", "ChangeHP"),
     ("player", "AutoSave"),
-    ("player", "CreateSE"),
-    ("player", "SetMoveMode"),
-    ("player", "SetSpeed"),
     ("player", "SetXiuWei"),
     // npc AI / collision / attachments / props.
-    ("npc", "Follow"),
-    ("npc", "SetFollowDist"),
-    ("npc", "CreateScaledSE"),
-    ("npc", "CreateMonster"),
-    ("npc", "CreateObject"),
-    ("npc", "Disable"),
-    ("npc", "Enable"),
-    ("npc", "SetAnimSpeed"),
-    ("npc", "SetAppear"),
     ("npc", "SetCollisionType"),
     ("npc", "SetFightSpace"),
     ("npc", "SetRefreshTime"),
-    ("npc", "SetRot"),
-    ("npc", "SetSEVisible"),
     ("npc", "SetViewSpace"),
-    // camera extras.
-    ("camera", "Shake"),
     // map / effect / ui extras.
-    ("map", "ChangeFog"),
-    ("map", "EnablePreLight"),
     ("map", "SceneEffect"),
-    ("map", "SetAmbColor"),
-    ("map", "SetDirColor"),
     ("effect", "BlackWhite"),
     ("effect", "Clear"),
     ("effect", "Heat"),

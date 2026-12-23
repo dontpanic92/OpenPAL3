@@ -44,6 +44,7 @@ layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;               // x = alpha_ref (only when ALPHA_TEST), w = fog_exempt
     vec4 uv_xform;
+    vec4 reflectance;
     vec4 skinAmbient;
 } mat;
 

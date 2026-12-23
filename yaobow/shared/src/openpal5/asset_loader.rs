@@ -158,10 +158,9 @@ impl AssetLoader {
             None
         };
         let options = options.as_deref().map(String::from_utf8_lossy);
-        let light_scatter = prequel
-            && options
-                .as_ref()
-                .is_some_and(|text| read_light_scatter_option(text));
+        let light_scatter = options
+            .as_ref()
+            .is_some_and(|text| read_light_scatter_option(text));
         let video_options = match options.as_ref().map(|text| VideoOptions::read(text)) {
             Some(options) if retail_pal5_scene => options,
             Some(options) => options.for_prequel(),
@@ -228,30 +227,25 @@ impl AssetLoader {
         self.light_scatter
     }
 
-    pub(super) fn harbor_glow_enabled(&self) -> bool {
+    pub(super) fn glow_enabled(&self) -> bool {
         self.video_options.glow
     }
 
-    pub(super) fn sun_shadows_enabled(&self, map: &str) -> bool {
-        let options = if self.uses_projected_sun_shadows(map) {
-            self.video_options
-        } else {
-            VideoOptions::default()
-        };
-        options.sun_shadows_enabled(std::env::var("PAL5_NO_SHADOWS").ok().as_deref())
+    pub(super) fn sun_shadows_enabled(&self) -> bool {
+        self.video_options
+            .sun_shadows_enabled(std::env::var("PAL5_NO_SHADOWS").ok().as_deref())
     }
 
-    fn uses_projected_sun_shadows(&self, map: &str) -> bool {
-        self.retail_pal5_scene
-            || (self.game == crate::GameType::PAL5Q && map.eq_ignore_ascii_case("jiemian"))
+    pub(super) fn projected_sun_shadows(&self) -> radiance::scene::ProjectedSunShadows {
+        self.video_options.projected_sun_shadows()
     }
 
-    pub(super) fn projected_sun_shadows(
+    pub(super) fn prequel_full_water_pass(
         &self,
-        map: &str,
-    ) -> Option<radiance::scene::ProjectedSunShadows> {
-        self.uses_projected_sun_shadows(map)
-            .then(|| self.video_options.projected_sun_shadows())
+        title_state: bool,
+    ) -> Option<super::water::FullWaterPass> {
+        (self.game == crate::GameType::PAL5Q)
+            .then(|| self.video_options.full_water_pass(title_state))
     }
 
     pub(super) fn retail_grass_settings(&self) -> Option<(u32, u32)> {
@@ -568,8 +562,21 @@ impl AssetLoader {
         .map(|(model, _)| model)
     }
 
-    pub(super) fn prequel_title_skin_ambient_mix(&self) -> f32 {
-        self.video_options.prequel_title_skin_ambient_mix()
+    pub(super) fn skin_ambient_mix(&self, map_pre_lit: f32) -> f32 {
+        self.video_options.skin_ambient_mix(self.game, map_pre_lit)
+    }
+
+    pub(super) fn initial_skin_ambient_mix(&self, map_pre_lit: f32, title_state: bool) -> f32 {
+        if title_state {
+            match self.game {
+                crate::GameType::PAL5Q => self.video_options.prequel_title_skin_ambient_mix(),
+                // Retail PAL5 title initializer (`0x820aa7`) overwrites map PreLit with 1.0
+                // before applying `map + (1 - map) * (PreLit * 0.01) == 1.0`.
+                _ => 1.0,
+            }
+        } else {
+            self.skin_ambient_mix(map_pre_lit)
+        }
     }
 
     pub fn weapon_models(&self, item_id: i32) -> Option<[u32; 2]> {
@@ -825,13 +832,11 @@ impl AssetLoader {
                 pal5_clump_pipeline: use_clump_pipeline,
                 billboard_lighting: (!fog_exempt
                     && matches!(self.game, crate::GameType::PAL5 | crate::GameType::PAL5Q))
-                .then_some(
-                    BillboardLighting {
-                        crown_lift: 20.0,
-                        shadow_alpha_ref: 0.8,
-                        static_lod: self.video_options.terrain_quality < 3,
-                    },
-                ),
+                .then_some(BillboardLighting {
+                    crown_lift: 20.0,
+                    shadow_alpha_ref: 0.8,
+                    static_lod: self.video_options.terrain_quality < 3,
+                }),
                 fog_exempt,
                 foliage_resolver: self.foliage_resolver.as_ref().map(|resolver| {
                     crate::loaders::dff::FoliageCards {
@@ -1210,6 +1215,8 @@ struct VideoOptions {
     shadow_quality: Option<u32>,
     particle_effect: u32,
     prelight_percent: u32,
+    reflection_quality: i32,
+    refraction: bool,
 }
 
 impl Default for VideoOptions {
@@ -1222,6 +1229,8 @@ impl Default for VideoOptions {
             shadow_quality: None,
             particle_effect: 3,
             prelight_percent: 0,
+            reflection_quality: 0,
+            refraction: false,
         }
     }
 }
@@ -1232,7 +1241,10 @@ impl VideoOptions {
             terrain_quality: self.terrain_quality,
             glow: self.glow,
             shadow_quality: self.shadow_quality,
+            particle_effect: self.particle_effect,
             prelight_percent: self.prelight_percent,
+            reflection_quality: self.reflection_quality,
+            refraction: self.refraction,
             ..Self::default()
         }
     }
@@ -1243,11 +1255,24 @@ impl VideoOptions {
         for line in options.lines().map(str::trim) {
             if line.starts_with('[') {
                 video = line.eq_ignore_ascii_case("[video]");
-            } else if video
-                && let Some((key, value)) = line.split_once('=')
-                && let Ok(value) = value.trim().parse()
-            {
+            } else if video && let Some((key, value)) = line.split_once('=') {
                 let key = key.trim();
+                let value = value.trim();
+                if key.eq_ignore_ascii_case("Reflection") {
+                    if let Ok(value) = value.parse() {
+                        result.reflection_quality = value;
+                    }
+                    continue;
+                }
+                if key.eq_ignore_ascii_case("Refraction") {
+                    if let Ok(value) = value.parse::<i32>() {
+                        result.refraction = value != 0;
+                    }
+                    continue;
+                }
+                let Ok(value) = value.parse() else {
+                    continue;
+                };
                 if key.eq_ignore_ascii_case("TerrainQuality") {
                     result.terrain_quality = value;
                 } else if key.eq_ignore_ascii_case("GrassDist") {
@@ -1270,6 +1295,52 @@ impl VideoOptions {
 
     fn sun_effects_enabled(&self) -> bool {
         self.particle_effect >= 3
+    }
+
+    fn full_water_pass(&self, title_state: bool) -> super::water::FullWaterPass {
+        use radiance::scene::WaterReflectionScope;
+        if title_state || self.reflection_quality >= 4 {
+            super::water::FullWaterPass {
+                low_shader: false,
+                refraction_mask: title_state || self.refraction,
+                reflection_far_scale: 1.0,
+                reflection_scope: WaterReflectionScope::Full,
+            }
+        } else if self.reflection_quality == 3 {
+            // Retail `0x85d096`–`0x85d0ba`: full reflected world + `waterX2.psh` at `0.75×` far.
+            super::water::FullWaterPass {
+                low_shader: false,
+                refraction_mask: self.refraction,
+                reflection_far_scale: 0.75,
+                reflection_scope: WaterReflectionScope::Full,
+            }
+        } else if self.reflection_quality == 2 {
+            // Retail `0x85d0bc`–`0x85d0dc`, `0x85d2fd`: sky + terrain reflection at `0.50×` far, `waterX2.psh`.
+            super::water::FullWaterPass {
+                low_shader: false,
+                refraction_mask: self.refraction,
+                reflection_far_scale: 0.50,
+                reflection_scope: WaterReflectionScope::TerrainOnly,
+            }
+        } else {
+            // Retail `0x73cab0`, `0x73fe83`, `0x85d1d0`: sky-only reflection, no mask clear, `waterX2Low.psh`.
+            super::water::FullWaterPass {
+                low_shader: true,
+                refraction_mask: false,
+                reflection_far_scale: 1.0,
+                reflection_scope: WaterReflectionScope::SkyOnly,
+            }
+        }
+    }
+
+    fn skin_ambient_mix(&self, game: crate::GameType, map_pre_lit: f32) -> f32 {
+        let cfg_scale = self.prelight_percent as f32 * 0.01;
+        match game {
+            // Retail PAL5Q (`0x854fd1`/`0x8bd216`): `map_pre_lit * (PreLit * 0.01)`.
+            crate::GameType::PAL5Q => map_pre_lit * cfg_scale,
+            // Retail PAL5 (`0x820461`/`0x87d086`): `map_pre_lit + (1 - map_pre_lit) * (PreLit * 0.01)`.
+            _ => map_pre_lit + (1.0 - map_pre_lit) * cfg_scale,
+        }
     }
 
     fn prequel_title_skin_ambient_mix(&self) -> f32 {
@@ -1401,21 +1472,147 @@ mod tests {
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
 
     #[test]
-    fn prequel_glow_uses_the_video_option() {
+    fn pal5_glow_uses_the_video_option() {
         assert!(VideoOptions::read("[system]\nGlow=0").glow);
         assert!(!VideoOptions::read("[video]\nGlow=0").glow);
         assert!(VideoOptions::read("[video]\nGlow=1").glow);
+        assert!(!VideoOptions::read("[video]\nGlow=2").glow);
     }
 
     #[test]
-    fn prequel_light_scatter_is_a_system_setting_independent_of_hdr() {
+    fn pal5_light_scatter_is_a_system_setting_independent_of_hdr() {
         assert!(read_light_scatter_option(
-            "[system]\nHDR=0\nlightscatter=1\n[video]\nLightScatter=0"
+            "[system]\nlightscatter=1\n[video]\nHDR=0\nLightScatter=0"
         ));
         assert!(!read_light_scatter_option(
-            "[system]\nHDR=1\nLightScatter=0\n[video]\nLightScatter=1"
+            "[system]\nLightScatter=0\n[video]\nHDR=1"
         ));
         assert!(!read_light_scatter_option("[video]\nLightScatter=1"));
+    }
+
+    #[test]
+    fn prequel_water_full_pass_uses_video_options_or_title_state() {
+        use crate::openpal5::water::FullWaterPass;
+        use radiance::scene::WaterReflectionScope::{Full, SkyOnly, TerrainOnly};
+        let title_expected = FullWaterPass {
+            low_shader: false,
+            refraction_mask: true,
+            reflection_far_scale: 1.0,
+            reflection_scope: Full,
+        };
+        for (text, gameplay_expected) in [
+            (
+                "[video]\nReflection=4\nRefraction=1",
+                FullWaterPass {
+                    low_shader: false,
+                    refraction_mask: true,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: Full,
+                },
+            ),
+            (
+                "[video]\nReflection=4\nRefraction=0",
+                FullWaterPass {
+                    low_shader: false,
+                    refraction_mask: false,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: Full,
+                },
+            ),
+            (
+                "[video]\nReflection=3\nRefraction=1",
+                FullWaterPass {
+                    low_shader: false,
+                    refraction_mask: true,
+                    reflection_far_scale: 0.75,
+                    reflection_scope: Full,
+                },
+            ),
+            (
+                "[video]\nReflection=3\nRefraction=0",
+                FullWaterPass {
+                    low_shader: false,
+                    refraction_mask: false,
+                    reflection_far_scale: 0.75,
+                    reflection_scope: Full,
+                },
+            ),
+            (
+                "[video]\nReflection=2\nRefraction=1",
+                FullWaterPass {
+                    low_shader: false,
+                    refraction_mask: true,
+                    reflection_far_scale: 0.50,
+                    reflection_scope: TerrainOnly,
+                },
+            ),
+            (
+                "[video]\nReflection=2\nRefraction=0",
+                FullWaterPass {
+                    low_shader: false,
+                    refraction_mask: false,
+                    reflection_far_scale: 0.50,
+                    reflection_scope: TerrainOnly,
+                },
+            ),
+            (
+                "[video]\nReflection=1\nRefraction=1",
+                FullWaterPass {
+                    low_shader: true,
+                    refraction_mask: false,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: SkyOnly,
+                },
+            ),
+            (
+                "[video]\nReflection=1\nRefraction=0",
+                FullWaterPass {
+                    low_shader: true,
+                    refraction_mask: false,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: SkyOnly,
+                },
+            ),
+            (
+                "[video]\nReflection=0\nRefraction=1",
+                FullWaterPass {
+                    low_shader: true,
+                    refraction_mask: false,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: SkyOnly,
+                },
+            ),
+            (
+                "[video]\nReflection=0\nRefraction=0",
+                FullWaterPass {
+                    low_shader: true,
+                    refraction_mask: false,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: SkyOnly,
+                },
+            ),
+            (
+                "[system]\nReflection=4\nRefraction=1",
+                FullWaterPass {
+                    low_shader: true,
+                    refraction_mask: false,
+                    reflection_far_scale: 1.0,
+                    reflection_scope: SkyOnly,
+                },
+            ),
+        ] {
+            let options = VideoOptions::read(text).for_prequel();
+            assert_eq!(
+                options.full_water_pass(false),
+                gameplay_expected,
+                "gameplay mismatch for {text:?}"
+            );
+            assert_eq!(
+                options.full_water_pass(true),
+                title_expected,
+                "title mismatch for {text:?}"
+            );
+        }
     }
     #[test]
     fn npc_model_parses_axis_percentages_with_independent_defaults() {
@@ -1450,7 +1647,8 @@ mod tests {
 
     #[test]
     fn prequel_retains_terrain_quality_without_importing_pal5_grass_options() {
-        let authored = VideoOptions::read("[video]\nTerrainQuality=2\nGrassDist=6\nVisibleRange=75");
+        let authored =
+            VideoOptions::read("[video]\nTerrainQuality=2\nGrassDist=6\nVisibleRange=75");
         let prequel = authored.for_prequel();
         assert_eq!(prequel.terrain_quality, 2);
         assert_eq!(prequel.grass_dist, VideoOptions::default().grass_dist);
@@ -1485,6 +1683,7 @@ mod tests {
     fn pal5_particle_quality_gates_sun_effects_in_video_section() {
         let low = VideoOptions::read("[video]\nParticleEffect=2\n[system]\nParticleEffect=3");
         assert!(!low.sun_effects_enabled());
+        assert!(!low.for_prequel().sun_effects_enabled());
         let high = VideoOptions::read("[video]\nParticleEffect=3\n[system]\nParticleEffect=1");
         assert!(high.sun_effects_enabled());
         assert!(VideoOptions::read("[video]\nParticleEffect=?").sun_effects_enabled());
@@ -1577,5 +1776,12 @@ scriptID=1118
         assert!((options.prequel_title_skin_ambient_mix() - 0.35).abs() < 0.000001);
         let options = VideoOptions::read("[video]\nPreLit=700");
         assert_eq!(options.prequel_title_skin_ambient_mix(), 49.0);
+    }
+
+    #[test]
+    fn skin_ambient_mix_matches_pal5_lerp_and_pal5q_product() {
+        let options = VideoOptions::read("[video]\nPreLit=50");
+        assert!((options.skin_ambient_mix(crate::GameType::PAL5, 0.4) - 0.7).abs() < 1e-6);
+        assert!((options.skin_ambient_mix(crate::GameType::PAL5Q, 0.4) - 0.2).abs() < 1e-6);
     }
 }

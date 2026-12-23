@@ -418,6 +418,8 @@ impl FrameScratch {
         camera_distance_opt_enabled: bool,
         shadow_sun: Option<Vec3>,
         bsp_visibility: Option<&BspVisibility>,
+        water_reflection_far_scale: f32,
+        water_reflection_scope: crate::scene::WaterReflectionScope,
     ) {
         self.clear_scene();
         let shadow_basis = shadow_sun.map(light_basis);
@@ -697,10 +699,23 @@ impl FrameScratch {
                 ));
             }
         }
-        if let Some((water_y, true)) = self.primary_water {
+        if let Some((water_y, true)) = self.primary_water
+            && water_reflection_scope != crate::scene::WaterReflectionScope::SkyOnly
+        {
             let view = super::water_reflection::mirrored_view_matrix(camera, water_y);
-            let frustum = camera.frustum_for_view(&view);
+            let frustum = if (water_reflection_far_scale - 1.0).abs() > 1e-4 {
+                let projection =
+                    camera.projection_with_far(camera.far_clip() * water_reflection_far_scale);
+                camera.frustum_for_view_and_projection(&view, &projection)
+            } else {
+                camera.frustum_for_view(&view)
+            };
             for (obj, bounds, instance) in self.reflection_candidates.drain(..) {
+                if water_reflection_scope == crate::scene::WaterReflectionScope::TerrainOnly
+                    && obj.material().key().program != crate::rendering::ShaderProgram::TerrainSplat
+                {
+                    continue;
+                }
                 if bounds.is_some_and(|(min, max)| crate::math::aabb_visible(min, max, &frustum)) {
                     self.visible_for_prepare.push((obj.clone(), instance));
                     self.reflection_only.push(obj);

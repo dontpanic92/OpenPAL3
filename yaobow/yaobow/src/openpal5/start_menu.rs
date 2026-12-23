@@ -30,11 +30,11 @@ use radiance_scripting::services::{
 
 use super::context::{Pal5SaveData, Pal5ScriptContext, SAVE_THUMBNAIL_SIZE};
 use super::transition::{Pal5TransitionDirector, TransitionAction};
+use super::world::Pal5WorldRuntime;
 use shared::GameType;
 
 mod audio;
 pub(super) mod flash;
-mod harbor;
 pub(super) mod layout;
 mod panels;
 mod scene;
@@ -44,10 +44,11 @@ use flash::{
     DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelDissolves, RootButtonFade,
     StartupSplash,
 };
-use harbor::HarborScript;
 use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use panels::music;
 use scene::TitleScene;
+
+const TITLE_MAP_ID: i32 = 9999;
 
 const TITLE_LOGO_ID: u32 = 10474;
 const MENU_ANIMATION_FPS: f32 = 30.0;
@@ -178,7 +179,7 @@ pub struct Pal5StartMenuDirector {
     standard_layout: MenuLayout,
     widescreen_layout: MenuLayout,
     title_scene: RefCell<Option<TitleScene>>,
-    harbor_script: RefCell<Option<HarborScript>>,
+    world: Option<Pal5WorldRuntime>,
     harbor_return: bool,
     texture_cache: Option<super::TitleTextureCache>,
     scene_pushed: Cell<bool>,
@@ -262,24 +263,27 @@ impl Pal5StartMenuDirector {
                 engine.scene_manager().clone(),
             )
         };
-        let mut title_scene = TitleScene::load(vfs.clone(), component_factory.clone(), game);
-        let harbor_script = title_scene
-            .as_mut()
-            .filter(|_| game == GameType::PAL5Q)
-            .and_then(|title| {
-                match HarborScript::load(
-                    &app.engine().borrow(),
-                    vfs.clone(),
-                    &mut title.prequel_map,
-                    asset_path,
-                ) {
-                    Ok(script) => Some(script),
-                    Err(error) => {
-                        log::warn!("PAL5Q title harbor script unavailable: {error:#}");
-                        None
-                    }
+        let (title_scene, prequel_map) =
+            match TitleScene::load(vfs.clone(), component_factory.clone(), game) {
+                Some((title, map)) => (Some(title), map),
+                None => (None, None),
+            };
+        let world = prequel_map.and_then(|map| {
+            match Pal5WorldRuntime::attach_passive_map(
+                &app.engine().borrow(),
+                game,
+                vfs.clone(),
+                asset_path,
+                map,
+                TITLE_MAP_ID,
+            ) {
+                Ok(world) => Some(world),
+                Err(error) => {
+                    log::warn!("PAL5Q title world runtime unavailable: {error:#}");
+                    None
                 }
-            });
+            }
+        });
         let standard_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Standard);
         let widescreen_layout = load_game_layout(&vfs, game, layout::LayoutVariant::Widescreen);
         let uvlist = match vfs.read_to_end("/Config/uvlist.tb") {
@@ -414,7 +418,7 @@ impl Pal5StartMenuDirector {
             game,
             standard_layout,
             widescreen_layout,
-            harbor_script: RefCell::new(harbor_script),
+            world,
             title_scene: RefCell::new(title_scene),
             harbor_return,
             texture_cache,
@@ -1529,8 +1533,8 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         let new_game = self.new_game.replace(false);
         if self.game == GameType::PAL5Q && new_game {
             self.new_game_fade.set(Some(0.0));
-            if let Some(script) = self.harbor_script.borrow_mut().as_mut() {
-                script.stop_sounds();
+            if let Some(world) = &self.world {
+                world.stop_presentation();
             }
         } else if let Some(elapsed) = self.new_game_fade.get() {
             let elapsed = elapsed + delta_sec.max(0.0);
@@ -1560,9 +1564,9 @@ impl IDirectorImpl for Pal5StartMenuDirector {
             intro_elapsed.is_some_and(|elapsed| self.game != GameType::PAL5Q || elapsed >= reveal);
         if self.game == GameType::PAL5Q && intro_elapsed.is_some_and(|elapsed| elapsed > 0.0) {
             if self.new_game_fade.get().is_none()
-                && let Some(script) = self.harbor_script.borrow_mut().as_mut()
+                && let Some(world) = &self.world
             {
-                script.update(delta_sec, self.audio.music_id());
+                world.step_passive(delta_sec, self.audio.music_id());
             }
             if let Some(title_scene) = self.title_scene.borrow_mut().as_mut() {
                 // The first logo frame still carries the preceding splash or load delta.
@@ -1582,13 +1586,8 @@ impl IDirectorImpl for Pal5StartMenuDirector {
                     title_scene.advance_sky(delta_sec);
                 }
                 title_scene.update_camera(delta_sec);
-                if self.game == GameType::PAL5Q {
-                    if let Some(script) = self.harbor_script.borrow().as_ref() {
-                        script.update_view(delta_sec);
-                    } else {
-                        let renderer = self.app.engine().borrow().rendering_engine();
-                        title_scene.update_fallback_view(delta_sec, &mut *renderer.borrow_mut());
-                    }
+                if let Some(world) = &self.world {
+                    world.sync_camera_view(delta_sec);
                 }
             }
         }
@@ -1629,8 +1628,8 @@ impl IDirectorImpl for Pal5StartMenuDirector {
     fn deactivate(&self) {
         self.video_player.borrow_mut().stop();
         self.audio.stop_all();
-        if let Some(script) = self.harbor_script.borrow_mut().as_mut() {
-            script.stop_sounds();
+        if let Some(world) = &self.world {
+            world.stop_presentation();
         }
         self.ui
             .ui()

@@ -473,7 +473,8 @@ impl PerFrameUniformBuffer {
 /// - `misc.z`   — `ambient_floor` (lightmap additive term)
 /// - `misc.w`   — `fog_exempt` flag (`1.0` = skip scene fog for this material)
 /// - `uv_xform` — primary-UV affine: xy = scale, zw = offset
-/// - `ambient` — reflectance, or plain PAL5 harbor skin ambient when w is negative
+/// - `ambient`  — reflectance / specular params (`Pal5RigidNormalLit` uses all 4 lanes)
+/// - `emissive` — emissive color, or PAL5 `'M'`-tag ambient override when `w < 0`
 /// - `shadow.x` — shadow-only alpha cutoff (zero = default)
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -503,10 +504,10 @@ impl MaterialParamsGpu {
                 if p.fog_exempt { 1.0 } else { 0.0 },
             ],
             uv_xform: [p.uv_scale[0], p.uv_scale[1], p.uv_offset[0], p.uv_offset[1]],
-            ambient: p
+            ambient: p.ambient,
+            emissive: p
                 .pal5_skin_ambient
-                .map_or(p.ambient, |[r, g, b]| [r, g, b, -1.0]),
-            emissive: p.emissive,
+                .map_or(p.emissive, |[r, g, b]| [r, g, b, -1.0]),
             light_positions: p.light_positions,
             light_colors: p.light_colors,
             light_ambient: p.light_ambient,

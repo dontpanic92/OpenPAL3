@@ -19,6 +19,12 @@ layout(set = 0, binding = 0) uniform PerFrameUbo {
     vec4 fogColor;
     vec4 fogParams;
     vec4 timeParams;
+    vec4 pal3FogParams;
+    vec4 pal3FogColor;
+    vec4 grassColor;
+    vec4 waterTime;
+    vec4 pal5StaticGlossLift;
+    vec4 pal5SkinLighting;
 } perFrameUbo;
 
 layout(set = 0, binding = 1) uniform sampler2DArray shadowMap;
@@ -139,7 +145,12 @@ void main() {
     //   c4 = (specScale = 0.7, specPow = 32), c12 = sunlit ambient lift.
     //   Specular is gated on BOTH `dot(geomNormal, L) > 0` AND
     //   `dot(mappedNormal, L) > 0` so back-facing silhouettes never glint.
-    vec3 baseAmbient = perFrameUbo.ambient.rgb * (PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.x);
+    bool rigidAmbientOverride =
+        PAL5_RIGID_BUMP && mat.emissive.w < 0.0 && perFrameUbo.pal5SkinLighting.y > 0.5;
+    float ambientMix = perFrameUbo.pal5SkinLighting.x;
+    vec3 baseAmbient = rigidAmbientOverride
+        ? ambientMix * mat.emissive.rgb + max(1.0 - ambientMix, 0.0) * perFrameUbo.ambient.rgb
+        : perFrameUbo.ambient.rgb * (PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.x);
     float sunGain = PAL5_RIGID_BUMP ? 1.0 : mat.reflectance.y;
     vec3 lit = baseAmbient;
     vec3 specular = vec3(0.0);

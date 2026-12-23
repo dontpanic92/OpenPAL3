@@ -17,6 +17,7 @@ mod script_timers;
 pub mod service;
 mod start_menu;
 mod transition;
+mod world;
 
 pub use director::Pal5StoryDirector;
 pub use service::Pal5Service;

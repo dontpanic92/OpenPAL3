@@ -24,7 +24,7 @@ The harbor setup loads map 9999 (`jiemian`) with fog disabled. Effect 944 refere
 
 The Prequel lens change is authored in `SETable.tb`. Type-14 commands with argument 1 set the view-window multiplier as a percentage of the default, not an angle in degrees (`0x7b4a12`–`0x7b4ad0`). The next camera update applies the multiplier to `0.375` and derives the horizontal tangent from the render aspect (`0x5752a1` → `0x57fda0`). Composite 943 requests 170% at local time zero (vertical tangent `0.6375`); 944 requests 215% at zero (`0.80625`) and resets to default just before the end of its authored lifetime. Both set commands have zero ramp time. The existing live capture confirms the 944 value, not the hidden 943 value. Yaobow reads both phases' cues and applies them on their effect clocks, including direct entry to the harbor.
 
-PAL5Q loads the harbor gull carrier as an ordinary NOD prop, not as a title effect. `jiemian_1_0.nod` places role 13122 (`EXY_HJ_hoqx01`); the native prop constructor reads the role from the placement (`0x8427a7`–`0x8427db`) and starts clip 0 when the clump has animations (`0x759309`–`0x759333`). Its `role_02.bin` record mounts three gull variants on nine sockets. The native child setup reads the signed clip ID at attachment offset `+8` and starts it only if it is nonnegative and the child's role permits autoplay (`0x53a2a3`–`0x53a2b9`, `0x53a3b5`–`0x53a417`). Yaobow initializes the placed title prop directly, reading the mounts and wing clips from that role data and hiding the socket helpers. Gameplay prop loading and PAL5's effect-driven cranes are unchanged.
+PAL5Q loads the harbor gull carrier as an ordinary NOD prop, not as a title effect. `jiemian_1_0.nod` places role 13122 (`EXY_HJ_hoqx01`); the native prop constructor reads the role from the placement (`0x8427a7`–`0x8427db`) and starts clip 0 when the clump has animations (`0x759309`–`0x759333`). Its `role_02.bin` record mounts three gull variants on nine sockets. The native child setup reads the signed clip ID at attachment offset `+8` and starts it only if it is nonnegative and the child's role permits autoplay (`0x53a2a3`–`0x53a2b9`, `0x53a3b5`–`0x53a417`). Yaobow's shared `Pal5Scene` NOD prop loader now initializes socketed map props directly for both gameplay and title scenes, reading the mounts and wing clips from that role data and hiding the socket helpers. PAL5's effect-driven cranes remain on the title effect path.
 
 PAL5 assembles its backdrop from the type-3 rows in `Config/SETable.tb`, not from the `jiemian` NOD. The native startup creates composite 943 (`0x7b3353`), which hands off to 944 (`0x7b34a7`); both reference 746 and use the native origin `(100, 200, 300)`. Effect 746 supplies the landscape, clouds, secondary model, and four crane carriers, including their initial transforms. Its meshes and clips resolve through `role_01.bin`; the cloud clip remains explicit because its role has no animation group. Carrier 7003 lists seven attachments, including two entries on socket 7. Both titles share the bird-attachment playback and hide carrier geometry.
 
@@ -54,6 +54,8 @@ The retail sky tick (`0x8569cc` → `0x765470`) rotates the harbor clump and cen
 
 Harbor water plane 132 sits at Y `10.2257`. Its version-21 record holds mesh ID `29003` at offset `108` (`0x73ee11`–`0x73eebd`), which resolves to `BuildingP5W\water04.dff`. The DFF contains an untextured `21000 × 16800` quad and a smaller `20250 × 16200` textured surface grid with 2,601 vertices and 5,000 triangles. The grid's local coordinates feed the wave octaves, its UVs feed the mask, and its prelight alpha is `127/255` across the surface. Yaobow uses this surface for the harbor's color and alpha-mask passes; the fallback quad uses the environment bounds.
 
+The retail mesh load at `0x73eebd` is shared map setup, not a harbor override. Yaobow now tries the authored prelit, textured surface for version-21 water in gameplay as well, even when it cannot use the full reflection/refraction path. An exhaustive scan of all 74 `WaterMgr` (`0x6a85b0`) callsites in `Pal5Q.exe` confirms there are only six `[water_mgr + 0x140]` (`Reflection`) / `+0x144` (`Refraction`) gates in the binary and no outer `Reflection == 0` early-out on `0x857062` → `0x73dd80` → `0x85cde0` or `0x73dfa8` → `0x73ca80`. Title state 4 overrides all six gates (`0x73cab0`–`0x73caed`, `0x73fe83`–`0x73fec3`, `0x74011c`–`0x74015c`, `0x85d05d`–`0x85d0f2`, `0x85d1d0`–`0x85d1ef`, `0x85d2fd`–`0x85d31c`), forcing full `Shader/waterX2.psh` (`[water_mgr + 0xc]`, constants `c0..c7`, `SRCALPHA`/`INVSRCALPHA`, `ALPHATEST=0`), refraction mask, `1.0×` far clip, and full reflected world across `Reflection` 0–3 even when `Refraction=0`. Neither `Reflection` nor title state gates `pal5_static_gloss_lift`: `ReflectionPass` draws props at `0x85d415` before the shadow atlas (`0x8637a0`), so reflected static gloss runs on the unshadowed vertex-gloss path with `pal5_static_gloss_lift`, and `waterX2.psh` crest/specular glints run unconditionally whenever `waterX2.psh` is bound. `ReflectionPass` invokes `0x85d0f9` → `0x766020` → `0x764a60` (D3D9 linear fog whenever `fog_param_b > 0.01`, scaled by `[0xa32018] = 5000.0`), while unshadowed reflected terrain/static gloss and `waterX2.vsh`/`.psh` (no `oFog`, and `jiemian` `UseFog=0`) stay unfogged in the title harbor across `Reflection` 0–3. In gameplay, `[video] Reflection >= 3` runs the same `waterX2.psh`, reflected terrain, reflected props/effects/NPCs/players/sun, and `[video] Refraction`-gated mask, scaling only the reflection far plane to `0.75×` at quality 3 (`0x85d096`–`0x85d0ba`, `[0x9c8de8] = 0.75`). Yaobow now runs the full retail PAL5Q water quality ladder in both title state and gameplay via `WaterReflectionScope` (`SkyOnly` / `TerrainOnly` / `Full`) and `pal5_water.frag`: title state 4 forces `Full` (`1.0×` far, `waterX2.psh`, refraction mask) across `Reflection` 0–4; gameplay `Reflection >= 4` uses `Full` (`1.0×` far, `waterX2.psh`, `[video] Refraction`-gated mask); gameplay `Reflection == 3` uses `Full` (`0.75×` far); gameplay `Reflection == 2` uses `TerrainOnly` (`0.50×` far, sky + `TerrainSplat` only — excluding props/cutout/NPCs/sun — `waterX2.psh`, `[video] Refraction`-gated mask); and gameplay `Reflection <= 1` uses `SkyOnly` (sky-only reflection, refraction snapshot without mask clear, and `Shader/waterX2Low.psh` at `emissive[3] = 5.0` with 1 bump tap, `c0 = WaterColor`, `oC0.w = 1.0`, no crest/sun glint, and no `mask.dds` alpha). Reflection UBOs also upload `pal5_static_gloss_lift`, `pal5_skin_ambient_mix`, and `pal5_shadowed_world_fog`.
+
 Prequel's `waterX2` differs from PAL5's: the four wave octaves scroll along one axis, only the two slope channels are remapped before normalization, and the pixel shader adds separate narrow crest and sun highlights. Version-21 environment records are 140 bytes rather than 116. The retail loader (`0x73ef7a`–`0x73f053`) reads wave and coverage-mask indices and a separate RGB sun highlight; the draw path (`0x73ffb9`–`0x740034`, `0x740452`–`0x740468`) binds them. The title harbor uses `wavesbump0.tga`, the red channel of `mask9.dds` for opacity, and highlight RGB `(3.8, 1.6, 1.6)`. Five live samples with `waterX2.psh` bound reported linear minification and magnification with mip filtering disabled on all four samplers. Yaobow therefore samples the authored harbor coverage mask at level zero instead of using its generated mip chain. This preserves mask detail but does not explain the broad water color residual.
 
 Retail's live water material and constant uploads (`0x73ff57`–`0x73ffb1`, `0x74015c`–`0x7401ad`) put `0.006`/`0.0006` in the vertex scroll and UV-scale slots, and `0.038`/`0.012`/`0.5` in the pixel distortion and mix slots, respectively. The vertex shader scales seconds by `0.01`, then multiplies by `200/400/200/100` for the four octaves; Yaobow folds these factors into `2/4/2/1`. Retail binds a half-size raster at `s1` and a separate full-size water-camera raster at `s2` (`0x73e729`–`0x73e8cd`).
@@ -64,15 +66,17 @@ The specular half-vector uses the camera transformed by the inverse atomic frame
 
 Both retail water draws disable depth writes and use `LESSEQUAL` (`0x73fd97`–`0x73fdb8`, `0x73fee1`–`0x73fef6`), so the refraction mask and visible surface accept the same equal-depth fragments. The authored harbor path uses that comparison in both passes.
 
-The visible harbor water returns straight RGB and the mask's red channel as alpha. Retail sets `SRCALPHA / INVSRCALPHA` immediately before drawing (`0x740490`–`0x7404a0`). The Vulkan harbor path now uses the same factors: on a normalized target, an overbright glint is bounded before being weighted by shoreline coverage. PAL5 and other Prequel waters retain their premultiplied blend.
+The visible harbor water returns straight RGB and the mask's red channel as alpha. Retail sets `SRCALPHA / INVSRCALPHA` immediately before drawing (`0x740490`–`0x7404a0`). The full Vulkan path uses the same factors: on a normalized target, an overbright glint is bounded before being weighted by shoreline coverage. PAL5 and the simpler Prequel path retain premultiplied blending.
 
 - **Half-size refraction (`s1`):** In water phase 1, the selected water's flagged render entries run before the active camera ends (`0x73df42`–`0x73dfa8`, `0x73cab0`–`0x73caf1`, `0x42e3df`–`0x42e404`). The water callback enables depth testing, binds `refractiveMask.vsh`/`.psh`, and sets `D3DRS_COLORWRITEENABLE` to `0x8` (alpha only; `0x73fda3`–`0x73fe56`). The shader outputs alpha 1, but the pass enables separate alpha blending with both factors set to `D3DBLEND_ZERO`, clearing destination alpha where the mask passes depth without replacing scene RGB. It restores RGBA writes and disables separate alpha blending afterward (`0x74057b`–`0x7405e3`). The active camera raster is then copied into the half-size texture (`0x73cb34`–`0x73cb59`). The final water shader weights the distorted sample by `1 - alpha`, so the zeroed area permits distortion.
 - **Full-size reflection (`s2`):** Retail temporarily switches the main camera's color raster to the reflection target and mirrors the camera across the integer water height (`0x73dfad`–`0x73dfec`, `0x85ce74`–`0x85cfcb`). This flips the forward vector's Y component and rebuilds the up vector. The pass clears color and depth with RGBA `(0, 128, 200, 255)` (`0x85ce49`–`0x85ce68`), which Yaobow uses for the Prequel harbor reflection only. The opening environment draw uses a temporary far plane of 50,000. The pass then restores the original far plane at quality 4 or in title state 4 (`0x85d062`–`0x85d087`); only non-title quality 3/2 uses 75%/50% of the original far plane. Title state 4 also passes both reflected-world quality gates (`0x85d1d5`–`0x85d1e9`, `0x85d302`–`0x85d316`). Yaobow truncates the authored Prequel reflection height without moving the drawn mesh.
-- **Yaobow harbor:** Vulkan draws the pre-water scene once into the active scene target. It clears alpha with the depth-tested water mesh, downsamples the camera viewport into the half-size refraction target, then resumes with the preserved color and depth. Native, logical-resolution, and bloom targets support the same split; the simpler half-resolution replay remains the fallback when the viewport or target cannot be blitted. Reflection draws the authored sky first with a 50,000-unit far plane, then restores the normal scene projection for the opaque/cutout world. Retail's first clipped draw dispatches `CTerrain_V` (`0x85d2d6`–`0x85d2f4`) after constructing the plane through the integer water height with normal `+Y` (`0x85d20a`–`0x85d27d`). Vulkan clips reflected terrain, static vertex-gloss meshes, and PAL5 skin and normal-mapped meshes at that height, without clipping the main view, sky, or sun. After the sun, the harbor pass also draws the visible, alpha-blended plain skin batches with the reflected world camera; this does not add wakes or generic translucent scenery to the pass. The shader uses independent distortion scales, reflected UV bias, a 50/50 mix and interpolated DFF prelight alpha for distortion and glints. It flips the distorted reflection coordinate vertically, not the refraction coordinate, because the mirrored Vulkan camera keeps +Y up. The outbound hull now reflects immediately below the ship rather than sampling sky there. This path is scoped to the Prequel harbor, leaving PAL5 and other Prequel waters on their existing path.
+- **Yaobow full Prequel path:** Vulkan draws the pre-water scene once into the active scene target. It optionally clears alpha with the depth-tested water mesh, downsamples the camera viewport into the half-size refraction target, then resumes with the preserved color and depth. Native, logical-resolution, and bloom targets support the same split; the simpler half-resolution replay remains the fallback when the viewport or target cannot be blitted. Reflection draws the authored sky first with a 50,000-unit far plane, then restores the normal scene projection for the opaque/cutout world. Retail's first clipped draw dispatches `CTerrain_V` (`0x85d2d6`–`0x85d2f4`) after constructing the plane through the integer water height with normal `+Y` (`0x85d20a`–`0x85d27d`). Vulkan clips reflected terrain, static vertex-gloss meshes, and PAL5 skin and normal-mapped meshes at that height, without clipping the main view, sky, or sun. After the sun, it also draws the visible, alpha-blended plain skin batches with the reflected world camera; this does not add wakes or generic translucent scenery to the pass. The shader uses independent distortion scales, reflected UV bias, a 50/50 mix and interpolated DFF prelight alpha for distortion and glints. It flips the distorted reflection coordinate vertically, not the refraction coordinate, because the mirrored Vulkan camera keeps +Y up. The outbound hull now reflects immediately below the ship rather than sampling sky there.
 
 At reflection quality 3 or higher, or in title state 4, retail reuploads the transformed clip plane after terrain, then invokes several separate render producers before flushing the model queue (`0x85d2fd`–`0x85d461`, `0x53b030` → `0x5392e0`). One producer excludes model IDs 29001–29100 from this dispatch (`0x75b175`–`0x75b1ad`); another invokes `CPlayerManager` (`0x829fa9`, `0x85d43b`–`0x85d444`). The sun clump also has an explicit, quality-gated draw (`0x85d449`–`0x85d450` → `0x60cdd0`). `jiemian` has no fixed sun position override, so the callback adds the same sun offset to the active eye (`0x60c642`–`0x60c71b`). The full-quality Vulkan harbor pass draws the background sun separately from the other translucent objects, shifting its clump by the mirrored eye displacement without changing the lens or main-camera draw. It also recovers opaque and cutout world geometry rejected by the main view but visible to the mirrored frustum, excluding camera-facing billboards from this extra list. A separate optional view-window branch (`0x73f7db`–`0x73f881`, `0x73f8eb`–`0x73f991`) writes a vertical tangent of `0.375` both entering and leaving the pass. It is not evidence that the wide title camera uses a narrower lake reflection. The exact reflected world-object list remains unverified.
 
 The reflected queue flush calls the regular and skin model dispatchers (`0x539340` → `0x5393a0`, `0x539351` → `0x5393f0` → `0x6ad8a0`). The outer water wrapper calls the reflection pass at `0x73ddcd` and clears `D3DRS_CLIPPLANEENABLE` only after it returns (`0x73ddf9`–`0x73de00`). The cull-state write after the queue flush (`0x85d47c`–`0x85d480`) is not a clip-plane disable.
+
+For a map with a fixed sun, the same retail sun callback overwrites the camera-relative center with authored coordinates, then faces the active eye from that center (`0x60c74d`–`0x60c7fb`). The reflected Vulkan sun keeps that fixed center and faces the mirrored eye; only a camera-relative sun follows the reflected eye displacement. Prequel sun admission also honors `[video] ParticleEffect` at the native threshold of 3 (`0x60cdfa`–`0x60ce18`).
 
 The retail producer chain includes props (`0x85d41c`), scene effects (`0x85d428`), NPCs (`0x85d436`), and players (`0x85d444`). In the saved retail reflection-queue samples, deferred kind-2 geometry matches the loaded role atomics for models 516, 524, 525, 532, 537, 540, 542, 681, and 749. The port already admits plain blended skin in the harbor pass and checks the mirrored frustum for those batches outside the main view. The two loaded hull clumps (13581) have no geometry match in that sampled queue, but some regular atomics submit immediately rather than through it (`0x53aebb`–`0x53af13`). The saved outbound-ship comparison shows a reflection below the hull in both engines, so the queue omission is not grounds for excluding ships. The queue also has unattributed kind-1 entries and does not resolve the nine gull attachments (carrier 13122) to actual reflected draws. The existing pose comparisons do not supply a synchronized per-model draw census. Confirming a missing or extra model requires an attributed retail submission capture that includes both immediate and deferred draws, paired with the port at the same camera, cast, animation phase, and quality. This is separate from the raw-target evidence needed to explain the color difference.
 
@@ -92,7 +96,7 @@ Live queue snapshots during the mirrored pass identify deferred skin draws for t
 
 The reflected role list is not limited to the main camera's frustum. Yaobow also prepares blended plain-skin batches culled by the main view when their bounds intersect the harbor's mirrored frustum, then submits them in the deferred skin pass after the sun. Those batches do not enter the main draw list, and this does not add other translucent materials to the reflection.
 
-Prequel distance fog follows `MapInfo.ini`'s `UseFog` (`0x731266`–`0x73127d`), which is `0` in the section with `ID=9999`. The sunset haze is a separate radial light-scattering pass, gated by `LightScatter` and a positive exposure even with HDR off (`0x76a27c`–`0x76a2a3`, `0x6a5a9c`–`0x6a5ab8`). The map loader replaces a missing or zero `ScatterExp` with `3` and multiplies the signed value by `0.01` when applying it (`0x7313fa`–`0x731457`, `0x85519c`–`0x8551c5`). The harbor's `scatterExp=12` therefore uploads `0.12`; negative values suppress the pass.
+Prequel distance fog follows `MapInfo.ini`'s `UseFog` (`0x731266`–`0x73127d`), which is `0` in the section with `ID=9999`. The sunset haze is a separate radial light-scattering pass, gated by `[system] LightScatter` and a positive exposure even with HDR off (`0x76a27c`–`0x76a2a3`, `0x6a5a9c`–`0x6a5ab8`). Both games default a missing or zero `ScatterExp` to `3` and multiply the signed value by `0.01` (PAL5 `0x72f9d2`–`0x72fa31`, `0x82060b`–`0x820634`; PAL5Q `0x7313fa`–`0x731457`, `0x85519c`–`0x8551c5`). The harbor's `scatterExp=12` therefore uploads `0.12`; negative values suppress the pass. Yaobow applies the same option and map-exposure gate in both games' shared map loader.
 
 Retail does not feed the main scene or bloom bright-pass into `lightScatter.psh`. After the visible scene (`0x857567`), it changes only the active camera's color target, clears only color, and draws sky and sun with a temporary 50,000-unit far plane (`0x6a5aff`–`0x6a5b8f` → `0x7656b0`, `0x60cdd0`). Foreground occlusion comes from the depth already in that camera, not from redrawing its translucent surfaces. Yaobow now loads the completed scene depth for the sky/sun source pass at the scene's native or logical render extent rather than replaying silhouettes. The source pass does not write depth; the quarter-size radial buffer is composited additively after the scene and Glow, before UI.
 
@@ -110,11 +114,17 @@ Retail `global.AddTimer` initializes elapsed time to zero (`0x807a4f`–`0x807ab
 
 The registered Lua handlers for `CallScript`, `flag.SetValue`, `AddTimer`, and `ClearTimer` all submit to the same command manager in each executable (PAL5Q `0x8b7f72`, `0x8c1027`, `0x8b8641`, `0x8b86ef` → `0x804680`; PAL5 `0x879062`, `0x880247`, `0x879601`, `0x8796af` → `0x7dae70`). Both `CGameSpace` updates call the timer scan, drain commands, and later reach the guarded world/NPC pass in that order (PAL5Q `0x8561e8`, `0x8566f9`, `0x8567b7`; PAL5 `0x821415`, `0x8218a5`, `0x821963`). These are common world-update call sites, not harbor-only timer or command handlers.
 
-Yaobow now shares the FIFO for those four Lua commands and the timer scan between story and harbor. A flag or timer command cannot pass an earlier queued call. A clear removes timers still awaiting expiration, not a callback already dispatched by the scan. The port still runs scripts as Lua coroutines: dispatch waits for the current script to return to the dispatcher, and the synthetic `map.Change` wrapper still runs map initialization inline. The director's NPC update still precedes Lua resumption in Yaobow; this pass does not reproduce the retail ordering of command drain, NPC motion, and socket effects.
+Yaobow shares the FIFO for those four Lua commands and the timer scan between story and harbor. A flag or timer command cannot pass an earlier queued call. A clear removes timers still awaiting expiration, not a callback already dispatched by the scan. Both directors scan timers before Lua and tick NPCs after Lua, so movement and animation commands can affect the same frame's NPC update. NPC updates continue while Lua is waiting; a failed harbor script no longer freezes the actors it already spawned. The port still runs scripts as Lua coroutines: dispatch waits for the current script to return to the dispatcher, and the synthetic `map.Change` wrapper still runs map initialization inline.
 
 The harbor runs `jiemian` and its callbacks in a separate instance of the gameplay `Pal5ScriptContext`, with the same Lua bindings and dispatcher. `global.AddTimer(seconds, script_id)` and `global.ClearTimer()` are shared; elapsed callbacks wait for the active coroutine rather than interrupting it. The harbor defers script calls and flag writes in retail queue order. PAL5 and PAL5Q use Lua 5.1.5, which runs the retail wave callback's remainder condition directly. The Lua 5.1 symbols are isolated from the Lua 5.0 runtime used by SWD5, SWDHC, and SWDCF.
 
-Gameplay `npc.CreateSE` and `npc.StopSE` now use the same mounted model-effect playback as the harbor. The gameplay binding plays model-only type-3 records, retires finite effects, and supports stopping all effects on an NPC or stopping by effect ID. Mixed model/particle records and other effect types are not yet supported by this binding.
+Gameplay `npc.CreateSE` and `npc.StopSE` now use the same mounted model-effect playback as the harbor. In both retail binaries, `npc.CreateSE` appends to the actor's active SE list (`Actor::CreateSE`) and `npc.StopSE` reads only the NPC handle and stops all active SEs on that NPC (PAL5 `0x874610` → `0x7ae370`; PAL5Q `0x8a97c0` → `0x7b3c20`). In v114 type-3 records (`0x679860`), the child loop dispatches `kind == 1` model children independently from `kind == 2` nested sub-SE children and `kind == 3` particle children (PAL5 `0x6692e3`/`0x66946b`/`0x669b53`; PAL5Q `0x66a223`/`0x66a3ab`/`0x66aa93`), followed by `root[+0x14]` trailing `0x18`-byte event records. Yaobow extracts and plays all `kind == 1` model children from both model-only and mixed type-3 records, retires finite effects, and stops all effects on `npc.StopSE`. Non-model child kinds (`2`/`3`), trailing event cues, particle-only type-3 records, and PAL5 `type-1` effects are not yet rendered by this binding.
+
+Retail `kind == 3` particle children in type-3 effects (PAL5 `0x669b53`–`0x669dc9`; PAL5Q `0x66aa93`–`0x66ad09`, update `0x669d50`–`0x66a0e5`, stop/destroy `0x66b470`–`0x66b4ea`) sample the owner socket matrix (`child[+0x1c] != 0`, socket byte `child[+0x2c]`), translate by `child[+0x0c]`, spawn `u16(child[+0x00])` via `ParticleMgr::Create`, and apply either the full matrix (`child[+0x24] != 0`) or position-only (`child[+0x24] == 0`) plus effect scale (`0x663130` / `0x662300`). While active with `child[+0x20] != 0`, each frame re-samples the socket matrix and updates visibility (`0x663470`); when `child_age > duration` or on stop/destroy, `child[+0xd4] != 0` calls `DeleteImmediate` (`0x663430`) while `0` calls `StopAndDrain` (`0x663370`). Across all shipped `npc.CreateSE` scripts, only `5/249` (2.0%) unique PAL5 particle IDs and `62/603` (10.3%) unique PAL5Q particle IDs pass Yaobow's current strict `ParticleTable` billboard profile (which rejects `(5, 2)` additive blend, animated rotation `0xa8`/`0xac`, and non-billboard particle types `1`/`2`/`3`), and `SpriteEmitter` lacks per-frame socket-follow, matrix vs position-only mode, stop-and-drain, scale, and visibility toggling—so `kind == 3` children remain unmounted until the shared particle runtime supports those features.
+
+Both retail engines also use the same patrol walk base speed (`30.0` units/sec, scaled by the actor's speed scale) in title and gameplay scenes (PAL5 `0x7bd763`–`0x7bd77b`, `[0x969648] = 30.0`; PAL5Q `0x7c50a3`–`0x7c50bb`, `[0x9b7720] = 30.0`). `Pal5ScriptContext::update_patrols` now uses `NPC_PATROL_SPEED = 30.0` unconditionally instead of gating it on `self.title_scene`, and `create_npc` unconditionally cleans up any existing NPC with the same handle before inserting the replacement.
+
+Both retail frame dispatchers tick the effect manager **before** the NPC pass (PAL5Q `0x856790` before `0x8567b7`; PAL5 `0x82193c` before `0x821963`). The type-3 update opcode reaches the child socket transform writer (PAL5Q `0x6767ea` → `0x6689d2` → `0x669b60` → `0x66cc6e`; PAL5 `0x67571a` → `0x667ad2` → `0x668c20` → `0x66bcae`). It copies the owner's current socket matrix into the effect's model transform, not a live attachment reference. The render opcode queues the resulting model without sampling the socket again (PAL5Q `0x668a3c` → `0x66ff80`; PAL5 `0x667b3c` → `0x66efc0`). Yaobow now samples those mounts after Lua but before NPC motion and scene animation advance, holding the sampled parent matrix through rendering. A later actor transform or bone update in the same frame moves the NPC, not the mounted effect; the next effect update sees the new pose. Ordinary role and weapon attachments still follow live scene frames.
 
 The harbor stages the two ships, three fixed first-cycle NPCs, and one randomly chosen first-cycle crowd from `jiemian`. Ship and floating-NPC heights are explicit (`CreateFloat` bypasses collision). Ground NPCs face their scripted targets and take their initial height from the map's `.ctr` collision trees, not the dock render mesh or the terrain heightfield alone. In both retail games, `Create` casts from Y=10,000 to Y=-65,535 without the movement precheck; a miss still creates the NPC at Y=0 (`0x8ae5e0` in PAL5Q, `0x871ef0` in PAL5). Seven observed PAL5Q spawn heights agreed with the custom faces in `jiemian_1_0.ctr` within 0.0013 units. The shared PAL5/PAL5Q query combines the `.ctr` custom faces and its generated `.mp` grid triangles, applying the ground mask `7` and rejecting disabled or back-facing faces. NPC models, scales and animation clips come from the Prequel's own tables.
 
@@ -188,7 +198,7 @@ Yaobow applies the captured main-view scalar of `7` to the first-material RGB fo
 
 An offline reflection follow-up found no separate ambient scalar in the mirrored plain-skin path. The title frame calls the mirror wrapper at `0x857062`, before main-view shadow setup at `0x8572ee`. The mirror invokes the regular NPC producer at `0x85d436` and flushes through the regular skin dispatcher at `0x85d461`. In the plain callback the atlas argument, not the camera, selects the branch (`0x6b5144`); both branches read the shared render scalar at `0xa31ae4`. With no atlas, tagged atomics compute the same ambient blend and upload it to vertex `c4` (`0x6b5969`–`0x6b5bfc`), before sunlight and material tint are combined in `skin_attach*.vsh`. The reflection wrapper and callback contain no direct write to that scalar, so `4.117647` for RGB `150/255` is the expected mirror upload **if** the shared scalar is still `7`; it was not measured at a mirrored NPC draw. In particular, the archived `retail-skin-constants.json` samples the shared scene block at `0xa31900`, not device vertex `c4`. Its warm map ambient is not evidence that tagged NPCs use that value in the mirror.
 
-The first-cycle dock worker (455) follows all seven authored patrol entries, including the repeated endpoint. Retail patrol type 0 wraps forward (`0x7c528a`–`0x7c52c8`), with a base speed of 30 units per second (`0x7c50a3`–`0x7c50bb`) and a two-second idle at each waypoint marked with a dwell. Waypoint arrival casts from current Y + 10,000 and publishes the exact X/Z even on a miss, retaining the current Y (`0x7c54aa`–`0x7c5555`). The harbor's optional movement precheck passed through in retail because no server-map table was loaded. Ordinary harbor walking casts from current Y + 20 and rejects a drop of 50 units or more in the direct resolver (`0x7c6a51`–`0x7c6ae4`). Yaobow keeps the patrol active and holds position if the direct step fails; retail's separate collision recovery can try alternate directions (`0x7c22b9`–`0x7c2470`) and is not ported. The gameplay heightfield path is unchanged.
+The first-cycle dock worker (455) follows all seven authored patrol entries, including the repeated endpoint. Retail patrol type 0 wraps forward (`0x7c528a`–`0x7c52c8`), with a base speed of 30 units per second (`0x7c50a3`–`0x7c50bb`) and a two-second idle at each waypoint marked with a dwell. Waypoint arrival casts from current Y + 10,000 and publishes the exact X/Z even on a miss, retaining the current Y (`0x7c54aa`–`0x7c5555`). The harbor's optional movement precheck passed through in retail because no server-map table was loaded. Ordinary walking casts from current Y + 20, rejects a drop of 50 units or more without retrying (`0x7c6a51`–`0x7c6ae4`), and tests a radius-5 sphere at `ground_y + 20` against `flags & 6` `.ctr` faces facing against `move_dir` (`dot < -0.01`; `0x78c3f0` → `0x7739f0` → `0x6fed70` / `0x774910`). On a wall hit (mode 2) or ground miss (mode 3, 8-octant cardinal axis from `0x7c76a8`), both PAL5 (`0x7bac96`, `0x7bfbb0`) and PAL5Q (`0x7c22b9`–`0x7c2470`, `0x7c76d0`) retry up to three off-axis steps scaled by `max(dot * 0.9, 0.2)` — sliding along the wall normal or cardinal axis, then the two perpendiculars to `move_dir`, flipping the persistent side preference when the third retry succeeds — and hold position without discarding the patrol if blocked (`0x7c7f30`). Yaobow implements this shared step resolver in `GroundCollision::resolve_npc_step` for both title and gameplay scenes that have `GroundCollision`, falling back to `scene.height_at()` only when no `.ctr` collision is present.
 
 The docked ship (527) follows the `mz_stime`/`mz_stimes` timer: 18 seconds on animation 0, then 168 seconds on animation 1, repeating independently of the skippable logo clock. Retail `global.CallScript` (`0x8b7ee0`) queues its invocation through the same command path as the preceding `flag.SetValue`, so the re-arming script reads the newly selected phase. Both ships use NPC row 3149, which names role 13581 and default action 0. `npc.CreateFloat` takes the common NPC construction path (`0x8ae76b` → `0x8129c0` → `0x80f370`); spawn selects the NPC's default action or clip 0 (`0x80f4bd`–`0x80f51c`). `npc.SetAnim` passes the default-repeat sentinel (`0x737637`–`0x737650`), so the clip record word at `+0x20` determines repeats (`0x50ac78`, `0x5020a5`): clip 0 has zero (unbounded), and clip 1 has one (play 156.2 seconds and hold the final pose). Ship 528 immediately selects clip 1 in Lua. At each phase change, `mz_stimes.lua` queues the new animation, stops all effects on ship 527, then recreates the wake (3922 docked, 3921 sailing) and the cast-dependent passenger effect (3944 for the first cycle). These are type-3 `SETable.tb` model effects, not `Particle.tb` sprite IDs: 3922 references role 13580, 3921 references 13570, and 3944 references 13593 and 13594.
 
@@ -199,6 +209,8 @@ Ordinary NPC startup and `npc.SetAnim` do not depend on running under the menu. 
 In PAL5Q, `MapInfo.ini`'s `Shadow=0` sets a shared disable flag during title scene initialization (`0x730cff`, `0x85578b`–`0x8557b5`). The directional shadow-map shader path checks that flag (`0x6a86a0`–`0x6a86e3`, `0x69e377`–`0x69e3cb`). Neither title's `jiemian` map overrides the default.
 
 The title harbor runs through PAL5Q's shared `CGameSpace` world renderer (`0x856e60`; PAL5 counterpart `0x821f50`). Both titles' video-settings apply routines translate `ShadowQuality=0` to internal mode 1 and qualities 1–3 to mode 3 with the corresponding atlas tier (PAL5Q `0x76a2a8`–`0x76a320`, PAL5 `0x768368`–`0x7683e0`). Mode 1 releases the atlas (PAL5Q `0x6a908b`–`0x6a909e`, `0x6aa20b`, `0x6aa385`). The world renderer calls the shadow submission routine, which exits in mode 1 before dispatching its world and actor caster callback (PAL5Q `0x857082` → `0x8637a0`, PAL5 `0x82216b` → `0x82c0d0`). Later, the ordinary skinned draw uses the same callback with its directional-shadow flag cleared unless the atlas exists and mode 3 passes the shader's other gates (PAL5Q `0x6adb89`–`0x6adbea`, `0x6addcf`, `0x6ae2a4`; PAL5 `0x6ac5f9`–`0x6ac654`). These branches do not substitute a per-actor ground quad.
+
+`MapInfo Shadow` defaults to 1 (PAL5Q `0x733343`, PAL5 `0x731913`). Both gameplay and title setup publish the map's zero-test as a render flag (PAL5Q `0x8552a7` and `0x85578b`, PAL5 `0x820716` and `0x820ba3`). Yaobow combines this map gate with the video quality when requesting projected shadows, including during Prequel gameplay. This does not model retail's separate lifetime for the allocated atlas.
 
 A same-process retail A/B used the native video-settings setter and apply routine without editing the installed option file. At title time 30.004, quality 2 selected mode 3 and the main NPC pass had an active 3072×1024 atlas. At 30.189, quality 0 selected mode 1 and the NPC atlas pointer was null. The exact same NPC objects, including both hulls, produced the same 75 indexed NPC draws by call site and primitive count (`0x857381` → `0x813570`). The blended skin draws switched from `sm.psh` to the ordinary no-atlas path and kept depth writes. The harbor entry and its timers author wake and passenger model effects and wave audio, not contact-shadow effects. No separate contact-blob draw was identified in the sampled title frames.
 
@@ -326,13 +338,13 @@ A same-process A/B at 1280×720 with quality-2 shadows and 1024-pixel atlas tile
 
 Separate 1280×720 retail runs at shadow quality 2, `HDR=0`, and `LightScatter=1` isolated the `[video] Glow` setting. With Glow enabled, mean red rose by 33–38 levels on the pier and 29–34 in the water crop (`x780..880,y615..645` and `x420..490,y570..630` respectively). These are near-phase samples across launches, not frame-locked differences. With Glow disabled in both runs, removing the retail atlas changed mean pier red by less than one level and lowered water red by 3–6 levels. The earlier port captures are therefore not evidence that the pier needs a red lighting boost; compared with retail Glow off, they were already about 10 levels brighter in red, but 11–12 lower in green and 21–22 lower in blue. The port's sky was also brighter than retail's Glow-off sky. Those residuals still need matched intermediate captures.
 
-Retail checks video option 5 for Glow at `0x857494`–`0x8574ae`, after the world and before the independent scatter pass. The fullscreen pass (`0x69a3f0`) copies the camera raster, extracts brightness with `glow.psh` into a 512×512 target (`0x69db90`), blurs, and composites with a constant RGB source factor and additive destination in the harbor's blend mode 0. The live configuration matched the Prequel `jiemian` environment: threshold `(13,13,13)/255`, blend `(170,102,11)/255`, and five blur iterations. The port already decoded those values; its Prequel harbor now honors `[video] Glow` independently of `LightScatter`, and its logical-canvas regression exercises the authored Glow rather than a neutral bloom target. PAL5's Glow behavior is unchanged.
+Both retail world renderers require video option 5 to equal 1 for Glow (PAL5Q `0x857494`–`0x8574ae`, PAL5 `0x822588`–`0x8225a2`), independently of the scatter pass. The PAL5Q fullscreen pass (`0x69a3f0`) copies the camera raster, extracts brightness with `glow.psh` into a 512×512 target (`0x69db90`), blurs, and composites with a constant RGB source factor and additive destination in the harbor's blend mode 0. The live configuration matched the Prequel `jiemian` environment: threshold `(13,13,13)/255`, blend `(170,102,11)/255`, and five blur iterations. Both games' shared Yaobow map loader now honors `[video] Glow` for the authored environment bloom. This does not change PAL5's separate effect-built title backdrop.
 
 In a later 1280×720 replay of five retail camera poses and water times, Yaobow's dry-pier crop was pixel-identical with and without water. Its Glow-off means were only 3–4 red, 2–3 green, and about 1 blue level below the near-phase retail Glow-off captures. In the water crop, hiding the water surface lowered Yaobow's mean red by 7–21 levels before post-processing. With water visible and Glow off, that crop was still 12–16 red, 6–10 green, and 9–12 blue levels below retail. Switching on the authored Glow raised Yaobow's mean red by 35–36 on the pier and 19–30 in the water crop. This separates the dry pier, water draw, and Glow contributions in Yaobow; it does not identify a retail shader correction. Actors and post-water effects were not synchronized between engines.
 
 With retail Glow and scatter disabled, a constant-cyan shader output confirmed the active water shader and identified exposed water pixels. Repeating the reflection and refraction displays with a single full output-register write removed the red stipple from the initial partial-write diagnostic. The five retakes were within 0.16 seconds of the corresponding Yaobow water clocks, with the same camera positions. In the original mixed water crop, retail minus Yaobow mean red ranged from −8 to +9 for reflection and +2 to +6 for refraction; green and blue differences also changed sign. Those averages do not rule out localized input differences: in an early refraction frame, 673 pixels selected using near-solid cyan between the pilings (`x530..560,y568..610`) averaged approximately `(51,50,53)` in retail and `(18,34,21)` in Yaobow. These are sampled inputs drawn on the water mesh, not raw target dumps, and still include effects drawn afterward. The final water gap cannot be assigned to any one input, the water shading, or a later effect by these captures alone.
 
-In that between-pilings patch, retail's undistorted refraction was within one level per channel of the distorted blend; returning zero water alpha showed nearly the same color. Rays through the patch hit submerged heightfield cells using terrain texture ID 239. Bypassing only the final fog blend in retail's shadowed `terra*_sm4p` pixel shaders moved a 564-pixel terrain subset from `(52,52,56)` to `(13,36,27)` with the stock distortion still bypassed. Displaying the terrain shader's fog constant and weight confirmed the harbor fog color already used for static gloss and weights consistent with `1100..5000` view-space depth. The general map fog flag does not control this shader-local blend. Yaobow now shares that existing local fog with shadowed terrain before taking the refraction snapshot; the unshadowed mirror, general fog, and PAL5 are unchanged.
+In that between-pilings patch, retail's undistorted refraction was within one level per channel of the distorted blend; returning zero water alpha showed nearly the same color. Rays through the patch hit submerged heightfield cells using terrain texture ID 239. Bypassing only the final fog blend in retail's shadowed `terra*_sm4p` pixel shaders moved a 564-pixel terrain subset from `(52,52,56)` to `(13,36,27)` with the stock distortion still bypassed. Retail PAL5Q's camera fog setup (`0x766020` → `0x764a60`, called from `0x8572ce` after writing camera far clip to `[0xa32018]` at `0x8572c2`) enables D3D9 linear fog whenever `env.fog_param_b > 0.01` (`0x764a84`), independent of `MapInfo.ini` `UseFog`; the world loop enables `FOGENABLE` (`0x857228`), and both `gloss_sm4p` (`0x69e586`) and `terra*_sm4p` (`0x78a21c`) read D3D9 fog state and scale fog color bytes by `0.00392` (`0x9c1f9c`). Likewise, both gameplay (`0x855093`–`0x8550f2`) and title (`0x855721`–`0x855780`) map loads upload `MapInfo.Ambient` to `[0xa31b04]` (or `1.0` underwater), and `gloss_sm4p` (`0x69e240`–`0x69e812`, 200-unit shadow fade at `0x69e63b`) runs identically on every PAL5Q map. Yaobow now applies both static-gloss lift and shader-local shadowed world fog across all PAL5Q maps rather than gating them on `jiemian`; the unshadowed mirror, general fog, and PAL5 are unchanged.
 
 Attributing the broader harbor color residual requires matched raw reflection and refraction targets immediately before the water draw, plus a water-pass output before wakes, Glow, and scatter. Capture the targets with the same camera, wave phase, cast, and render options in both engines; final-frame color alone does not justify changing global lighting or water gains.
 
@@ -574,3 +586,482 @@ The cranes use the shared attached-skin pass with full sun, ambient multiplied
 by `0.8`, and no specular. Their authored render flags retain two-sided depth
 writes and the skin alpha threshold of 200. Neither the PAL5 title nor the
 Prequel harbor needs a title-only lighting shader.
+
+For `npc.CreateSE`, `Actor::CreateSE` passes the actor as both source and target
+into `SpecialEffectMgr::Create` (PAL5 `0x7a90a0` → `0x674550`, PAL5Q `0x675550`).
+Both retail engines explicitly reject `SETable.tb` type 7 (`0x6745c7` / `0x6755c7`,
+returning `-1`), so the three PAL5 script callsites referencing type-7 IDs (`222`,
+`1091`) are no-ops in retail. PAL5Q scripts call zero type-1 records, whereas PAL5
+scripts call 10 consecutive v114 type-1 projectile records (`581..=590`, 300-byte
+`SETable.tb` entries, all referencing type-3 sub-effect `580`). Retail type-1
+create (`0x66d310`), wave spawn (`0x66c5c0`), update (`0x66e120`, `0x66cca0`),
+arrival check (`0x663a20`), orientation (`0x6642e0`), and destroy (`0x66fbf0`)
+resolve `target` from `target_socket` + `target_offset` (`'i'` on `581..=590`),
+derive `source = target + source_offset` when `source_use_socket == 0`, spawn
+wave 0 immediately and subsequent waves every `spawn_interval` while
+`elapsed <= duration`, step each free-flying unattached sub-SE along its normalized
+direction with `speed` and `acceleration` oriented with `+Z` along velocity, and
+retire on arrival or `npc.StopSE`. Yaobow parses v114 type-1 records in
+`fileformats::pal5::special_effect::indexed_projectile_effect_record` and drives
+them through `MountedModelEffect` alongside type-3 effects.
+
+Auditing `kind == 2` children inside v114 type-3 `SETable.tb` records across both
+retail installations and binaries (`Pal5` `0x66946b`–`0x669b43` / `0x66a2a0` /
+`0x66a3e0`, `Pal5Q` `0x66a3ab`–`0x66aa80` / `0x66b1e0` / `0x66b3a0`) shows that
+both games spawn `kind == 2` entries onto the type-3 instance's sub-SE list
+(`this + 0x58`) and dispatch them through the central SE factory (`Pal5 0x6677e0`,
+`Pal5Q 0x6686e0`) exclusively for sub-SE types `2` (procedural D3D9/Im3D
+decal/billboard, `0x728c60` / `0x7294e0`), `4` (procedural D3D9 socket ribbon
+trail, `0x6893a0` / `0x689820`), and `5` (procedural D3D9 beam/lightning strip,
+`0x682fd0` / `0x6843d0`). Across the full shipped `SETable.tb`, every `kind == 2`
+child in PAL5 (75 records, 117 children: 48 type-2, 56 type-4, 13 type-5; 5
+`npc.CreateSE` IDs / 10 callsites plus `SE 580`) and PAL5Q (117 records, 175
+children: 56 type-2, 106 type-4, 13 type-5; 2 `npc.CreateSE` IDs / 3 callsites,
+2 `global.CreateSE` IDs) references only types `2`, `4`, or `5` — never type `1`
+or type `3`, and all Lua-reachable type-4 records (`422`, `1774`, `1524`) set
+model ID `-1`. Implementing `kind == 2` is therefore blocked on adding the
+procedural dynamic-vertex SE renderers (types `2`/`4`/`5`) and their texture-ID
+table lookup, not on recursive type-3 nesting.
+
+Both binaries also share `npc.CreateScaledSE(handle, effect_id, scale_percent)`
+(`Pal5` `0x878d20` -> `0x878ca0` -> `0x7a90a0`, 99 Lua callsites; `Pal5Q`
+`0x8b7c30` -> `0x8b7bb0` -> `0x7ad110`, 81 Lua callsites) and
+`npc.SetSEVisible(handle, visible)` (`Pal5` `0x873020` -> `0x884de0` /
+`0x81481c`–`0x81486c`, 66 callsites; `Pal5Q` `0x8afd50` -> `0x8c74f0`, 65
+callsites). `CreateScaledSE` uses the same creation path as `CreateSE` with
+uniform scale `trunc(scale_percent) * 0.01`, and `SetSEVisible` sets a per-NPC
+override flag (default `false`) so an NPC's SEs remain visible whenever
+`npc.visible || npc.se_visible` (allowing hidden dummy NPCs to host visible
+effects). Yaobow now wires both commands alongside `CreateSE`/`StopSE` and
+removes the duplicate `STUBS` entries in `commands.rs` that previously clobbered
+`global.Print`, `npc.CreateMonster`, and `npc.CreateObject`.
+
+Auditing v114 type-3 `trailing_events` cues across both shipped `SETable.tb`
+files (46 PAL5 / 59 PAL5Q records with `trailing_events > 0`, all single-entry
+`(f0 in {0.0, 0.1521, 0.3516}, type=2, 0, 0, 0, 0)`, zero Lua script callsites)
+and retail binaries (`Pal5` `0x669dce`–`0x66a1ed` / `0x6744c0`, `Pal5Q`
+`0x6754c0`) confirms they are complete no-ops in both retail titles: the sole
+`SEManager::SetEventCallback` callsite in each game (`Pal5 0x81d4ba`, `Pal5Q
+0x85052a`) registers an empty callback (`Pal5 0x81eb50`, `Pal5Q 0x851c00`:
+`push ebp; mov ebp, esp; pop ebp; ret`). Yaobow therefore no longer logs
+`trailing_events` as skipped behavior.
+
+Both binaries also share world and player SE Lua commands:
+`global.CreateSE(effect_id, x, y, z)` (`Pal5 0x87b9f0` -> `0x87b920` ->
+`0x7a93e0`, 161 callsites; `Pal5Q 0x8bb940` -> `0x8bb870` -> `0x7ad470`, 463
+callsites), `global.CreateSERot(effect_id, x, y, z, rot)` (`Pal5 0x87bc80` ->
+`0x87bb80`, 28 callsites; `Pal5Q 0x8bbbd0` -> `0x8bbad0`, 52 callsites),
+`global.ClearSE()` (`Pal5 0x87c240` -> `0x87c1c0` / `0x803440`, 35 callsites;
+`Pal5Q 0x8bc280` -> `0x8bc1f0` / `0x8344d0`, 88 callsites), and
+`player.CreateSE(role_id, effect_id)` (opcode `0x21`, `Pal5 0x871190` /
+`0x7ddd5f`, 11 callsites; `Pal5Q 0x8ad7c0` / `0x8079a4`, 76 callsites).
+`global.CreateSE` and `global.CreateSERot` truncate all numeric arguments via
+`cvttsd2si`, lift Y by `+2`, and rotate around `+Y` by `rot` degrees
+(`RwMatrixRotate`, `Pal5 0x665620`); `global.ClearSE` destroys all active global
+world SEs and stops player SEs; `player.CreateSE` attaches a 100%-scale SE to
+the resolved player actor via the same `Actor::CreateSE` path (`Pal5 0x7a90a0`,
+`Pal5Q 0x7ad110`). Yaobow now implements all four commands on the shared
+`MountedModelEffect` pipeline with per-frame ticking and scene-change /
+`player.Remove` cleanup.
+
+Both binaries also share `npc.SetAnimSpeed(handle, speed)` (`Pal5 0x874490` ->
+`0x874420` -> `0x884e00`, 436 Lua callsites; `Pal5Q 0x8b1560` -> `0x8b14f0` ->
+`0x8c7510`, 1,724 Lua callsites): both truncate `handle` and `speed` via
+`cvttsd2si`, store `(speed as i32 as f32) / 100.0` into `Npc + 0x388` (default
+`1.0`, initialized at `Pal5 0x7356fc` / `Pal5Q 0x73712c`), forward it through
+`Npc::SetAnim` (`Pal5 0x735b72` -> `0x739210`; `Pal5Q 0x7375c2` -> `0x73ac60`)
+to `Actor + 0x324` (default `1.0`, initialized at `Pal5 0x502b7f` / `Pal5Q
+0x5030ef`), and multiply animation `dt` by `Actor + 0x324` during `Actor::Update`
+(`Pal5 0x502f65`, `Pal5Q 0x5034d5`). Yaobow now binds an `Rc<Cell<f32>>` rate
+on each NPC's `ArmatureComponent` via `bind_playback_rate` and wires
+`npc.SetAnimSpeed` directly in `commands.rs`.
+
+Both binaries also share `npc.SetRot(handle, angle)` (`Pal5 0x875910` ->
+`0x875760` -> `0x7a8de0`, 2 uncommented Lua callsites; `Pal5Q 0x8b3f20` ->
+`0x8b3d70` -> `0x7ace50`, 27 uncommented Lua callsites): both truncate `handle`
+and `angle` via `cvttsd2si` and apply a **relative** yaw rotation around
+`(0, 1, 0)` about the actor's own world position (`T(-pos) -> R_y(angle) ->
+T(pos)` with `rwCOMBINEPOSTCONCAT`, `RwMatrixRotate` at `Pal5 0x45a4f0` /
+`RwFrameRotate` at `Pal5 0x45daf0`), rotating horizontal facing `(fx, 0, fz)` to
+`(fx*cos + fz*sin, 0, -fx*sin + fz*cos)`. Yaobow now implements `npc.SetRot`
+via `rotate_npc_yaw` / `set_npc_facing` (preserving position and `model_scale`
+and updating `npc.facing` for `npc.GetAt`) and removes it from `STUBS`.
+
+Both binaries also share `npc.SetAppear` and `global.WaitForNpcDisappear` on the
+same `Npc` alpha-fade state machine (`Npc + 0x31c` alpha, `Npc + 0x3cc = 1`s
+fade duration, `Npc + 0x43c` / `Pal5Q +0x45c` appear state `1` = fade-in, `2` =
+fade-out):
+- **PAL5** (`0x875150` -> `0x874c40`, 364 uncommented callsites; `global.WaitForNpcDisappear`,
+  25 callsites): `mode == 1` starts fade-in (`0x7a98b0`, `visible = 1`), `mode == 2`
+  starts fade-out (`0x7a9880`), other modes no-op.
+- **PAL5Q** (`0x8b3550` -> `0x8b1d10`, 457 uncommented callsites): `mode == 1`
+  starts fade-in (`0x7ad950`, `visible = 1`), `mode == 0` starts fade-out
+  (`0x7ad920`), and an optional 3rd argument `wait != 0` (81 callsites) queues
+  the same disappear wait (`opcode 0x2c`, `wait_type = 4.0`, `handle`) as
+  `global.WaitForNpcDisappear` (`Pal5Q 0x8bb780`).
+- **Fade timing** (`Pal5 0x7a76a7..0x7a77b2`, `Pal5Q 0x7ab3d8..0x7ab4e8`):
+  fade-in adds `dt / 1.0` and snaps to `1.0` at `>= 0.99`; fade-out subtracts
+  `2.0 * dt / 1.0` (0.5s full fade), snaps to `0.0` at `<= 0.01`, hides the actor
+  body (keeping SE effects visible when `se_visible` is set), and unblocks
+  `WaitForNpcDisappear`. Yaobow now implements `AppearFade`, `npc.SetAppear`, and
+  `global.WaitForNpcDisappear`, removing both from `STUBS`.
+
+Both binaries also share `npc.Disable(handle)` and `npc.Enable(handle)` (PAL5
+`0x877470` / `0x877570` -> `0x877400` -> `0x7e5d30` / `0x7e5d10`, 584 Disable /
+30 Enable callsites; PAL5Q `0x8b6310` / `0x8b6410` -> `0x8b62a0` -> `0x8108d0` /
+`0x8108b0`, 1,677 Disable / 1,045 Enable callsites). Both truncate `handle` via
+`cvttsd2si` and set `NpcInfo + 0x14` (`MapNpc::GetInfo()` at `Pal5 0x798bf0` ->
+`this + 0x4f4`, `Pal5Q 0x79c670` -> `this + 0x53c`, initialized to `0` on
+creation) to `1` (`Disable`) or `0` (`Enable`). Auditing every `GetInfo` caller
+in both binaries (27 in PAL5, 28 in PAL5Q) confirms that this flag is strictly a
+player interaction/picking gate — checked in mouse ray-picking (`Pal5 0x7e9107`,
+`Pal5Q 0x8141b7`), proximity/keyboard interact target search (`Pal5 0x7e96a9`,
+`Pal5Q 0x814789`), the `TalkToNpc` execution guard (`Pal5 0x8267bb`, `Pal5Q
+0x85c5d1`), and save/load serialization (`Pal5 0x7eacc7` / `0x7eadf8`, `Pal5Q
+0x81645e`) — and never affects visibility, alpha, `MapNpc::Update` (animations,
+patrols, fades, effects), or collision. Yaobow now tracks `Npc::disabled`
+independently of `visible`/`appear`, wires `npc.Disable` and `npc.Enable`
+(removing both from `STUBS`), skips disabled NPCs during proximity interaction,
+and removes stale interactables on `npc.Destroy`.
+
+Auditing `npc.SetCollisionType(handle, type)` across both shipped script sets
+(441 PAL5 callsites: 273×`0`, 35×`1`, 133×`2`; 387 PAL5Q callsites: 154×`0`,
+82×`1`, 151×`2`; zero title-scene callsites) and both binaries (`Pal5 0x873fa0`
+-> `0x873f20` -> `MapNpc::SetCollisionType` `0x7e5e30`; `Pal5Q 0x8b0ee0` ->
+`0x8b0e60` -> `0x8109d0`) confirms identical collision-state semantics:
+- `MapNpc + 0x538` (PAL5) / `+0x56c` (PAL5Q) stores `collision_type`, and
+  `+0x534` / `+0x568` stores a registered DFF mesh-collision handle (`-1` when
+  unregistered).
+- `type == 0`: disables any registered mesh collision (`Pal5 0x7e7880(0)`,
+  `Pal5Q 0x812840(0)`) and disables actor-capsule collision.
+- `type == 1`: unregisters any registered mesh collision (`Pal5 0x7e77b0`,
+  `Pal5Q 0x812770`) and enables actor-capsule collision (`GetCollisionType() & 1`
+  checked at `Pal5 0x7e9a26`, `Pal5Q 0x814b06`, against `Actor + 0x2d0`).
+- `type == 2`: registers (`Pal5 0x7e7670`, `Pal5Q 0x812630`) or re-enables
+  (`0x7e7880(1)` / `0x812840(1)`) `0x80000000`-flagged clump atomics in the
+  scene collision manager (`0x78a770` / `0x78a8e0` / `0x78aa60`) and enables
+  mesh collision (`GetCollisionType() == 2` checked at `Pal5 0x7e9ce1`, `Pal5Q
+  0x814dc1`).
+Because OpenPAL5 currently has neither an actor-capsule collision solver nor a
+DFF collision-mesh manager (`update_player_exploration` only queries
+`scene.height_at`), `npc.SetCollisionType` remains in `STUBS` until the
+collision runtime is implemented.
+
+Both binaries also share `camera.Shake(duration, amplitude)` (PAL5 `0x881480` ->
+opcode `0x25` at `0x7ddf7d` -> `0x581120` / `0x580cd4`, 56 Lua callsites; PAL5Q
+`0x8c24e0` -> opcode `0x25` at `0x807bc2` -> `0x581e00` / `0x5819ba`, 155 Lua
+callsites). Both pass float `duration` and `amplitude` (with `frame_interval =
+0`) into the camera manager (`this + 0xd8` active, `+0xdc` remaining, `+0xe0`
+amplitude, `+0xe4` interval). Each frame while `remaining > 0`, `Camera::Update`
+decrements `remaining -= dt`, samples two uniform integers in
+`[-trunc(amplitude), +trunc(amplitude)]`, multiplies each by `0.001` (`0x969668`
+/ `0x9b7740`), and passes `(ox, oy)` to `RwCameraSetViewOffset` (`0x4577a0`);
+once `remaining <= 0`, it deactivates shake and resets the view offset to
+`(0, 0)`. Yaobow now implements `CameraShake` in `context/camera.rs`, applies
+the view-plane offset along the camera's right/up axes without drifting logical
+`cam_eye`/`cam_look`, wires `camera.Shake` (removing it from `STUBS`), and
+resets active shake on expiry, fast-forward, pose override, and save load.
+
+Both binaries also share `player.SetSpeed(role_id, speed)` (PAL5 `0x8710c0` ->
+`0x7dfea0` writing `[actor + 0x408]`, 4 uncommented Lua callsites in
+`xueshilu.lua`; PAL5Q `0x8ad6f0` -> `0x8099f0` writing `[actor + 0x3f8]`, 48
+uncommented Lua callsites across DLC/minigame/mainline scripts). Both store a
+dimensionless speed multiplier initialized to `1.0` (`Pal5 0x7a7140`, `Pal5Q
+0x7aad40`): any `role_id >= 0` iterates all active party slots (`0..4` in PAL5
+via `0x7fc9a0`, `0..8` in PAL5Q via `0x82c2c0`), while `role_id < 0` targets a
+single actor by ID (`0x7fc8a0` / `0x82c1c0`). Every frame `MapPlayerManager::Update`
+clamps the active leader's speed scale to `<= 3.0` (`Pal5 0x7fb175..0x7fb1a8`,
+`Pal5Q 0x82a435..0x82a468`). Locomotion integrates `base_speed * speed_scale *
+dt` in world units per second (`Pal5 0x7bab18..0x7bab28`), with walk base speed
+`40.0` in both titles and run base speed `100.0` in PAL5 (`0x7ba85b`,
+`0x7bb718`) vs `120.0` in PAL5Q (`0x7c1f1b`, `0x7c205b`); animation playback
+rate is unaffected, and PAL5Q persists the speed scale in save data (`0x832139`,
+`0x83225f`). Yaobow now wires `player.SetSpeed` (removing it from `STUBS`),
+applies the clamped multiplier to both exploration and scripted player
+locomotion using the retail base velocities, freezes movement cleanly when
+`speed == 0`, and preserves `player_speed_scale` in `Pal5SaveData`.
+
+Both binaries also share `player.SetMoveMode(mode)` (PAL5 `0x86eea0` ->
+`0x86ee60` -> `Actor::SetMoveMode` `0x7a9f70` writing `[actor + 0x430]` and
+notifying `0x7becb0`, 106 uncommented Lua callsites; PAL5Q `0x8aa600` ->
+`0x8aa5c0` -> `Actor::SetMoveMode` `0x7ae200` writing `[actor + 0x450]` and
+notifying `0x7c67a0`, 28 uncommented Lua callsites). `MapPlayer` defaults to
+`1` (Run, set at `Pal5 0x7f3889` / `Pal5Q 0x8216d9`, overriding the base
+`Actor` ctor `0` at `0x7a7102` / `0x7aad02`). Both scripted `player.MoveTo`
+(`Pal5 0x7a9d35`, `Pal5Q 0x7adfa5`) and exploration movement (`Pal5 0x7f451c`,
+`Pal5Q 0x82237d`) treat `mode == 0` as Walk (`40.0 * speed_scale`, `WALK` clip)
+and any non-zero value as Run (`100.0` PAL5 / `120.0` PAL5Q `* speed_scale`,
+`RUN` clip), and `OnMoveModeChanged` switches active walk/run states
+immediately when changed mid-move. Yaobow now tracks `player_move_mode`
+(default `1`, reset on load), wires `player.SetMoveMode` (removing it from
+`STUBS`), and uses it for both `update_player_script_move` and
+`update_player_exploration`.
+
+Both binaries also share `global.SetMotionSpeed(speed)` (PAL5 `0x87a4b0` ->
+`0x87a490` -> `0x82a390` writing `[mgr + 0x90]`, 69 uncommented Lua callsites;
+PAL5Q `0x8b9580` -> `0x8b9560` -> `0x860720` writing `[mgr + 0x210]`, 85
+uncommented Lua callsites; all retail callsites pass positive percentages
+ranging `8..=100` in PAL5 and `7..=150` in PAL5Q). Both truncate `speed` via
+`cvttsd2si` and store `(speed as i32) as f32 / 100.0` (initialized to `1.0` in
+the manager ctor at `Pal5 0x81fc1f` / `Pal5Q 0x8546cc`, not reset by map change
+or `EndScene`). Each frame, `Update(dt)` multiplies `dt` by `motion_speed`
+(`Pal5 0x82161e`, `Pal5Q 0x85640a`) before updating all world/scene/actor/
+effect/camera subsystems, and divides by `motion_speed` (`Pal5 0x821890`,
+`Pal5Q 0x8566e4`) exclusively when updating `ScriptManager::Update` (`0x7daec0`
+/ `0x8046d0`), keeping `global.Wait` and script timers on real-time unscaled
+`dt`. Yaobow now exposes `CoreScene::set_time_scale`, scales both scene entity
+updates and `Pal5ScriptContext` world updates by `motion_speed` while keeping
+`advance_script_wait` and `script_schedule` on unscaled `delta_sec`, wires
+`global.SetMotionSpeed` (removing it from `STUBS`), and resets `motion_speed`
+to `1.0` on save load.
+
+Both binaries also share `npc.Follow(follower_id, target_id)` (PAL5 `0x872bf0`
+-> `0x872b90` -> `Actor::Follow` `0x7a9ef0`, 16 uncommented Lua callsites;
+PAL5Q `0x8af920` -> `0x8af8c0` -> `Actor::Follow` `0x7ae180`, 59 uncommented
+Lua callsites), and PAL5Q adds `npc.SetFollowDist(npc_id, dist)` (`0x8b3040` ->
+`0x8b3000`, 40 uncommented Lua callsites, truncating `dist` via `cvttsd2si`
+into `[npc + 0x3e8]`; not registered in PAL5). Both `follower_id` and
+`target_id` resolve via `NpcManager::GetNpcById` (`Pal5 0x7e8ff0`, `Pal5Q
+0x8140a0`). `Actor` initializes `follow_dist` (`Pal5 +0x3d4`, `Pal5Q +0x3e8`)
+to `40.0` (`Pal5 0x7a719b`, `Pal5Q 0x7aadae`). `Actor::Follow` transitions the
+actor FSM to state `9` (`FollowState::Enter`, `Pal5 0x7bb8d0`, `Pal5Q
+0x7c3190`: sets `waiting = 1` and plays `IDLE`), with same-state re-entry as a
+no-op (`Pal5 0x7be91f`, `Pal5Q 0x7c63df`). Each frame, `FollowState::Update`
+(`Pal5 0x7bb5a0`, `Pal5Q 0x7c2e80`) computes 3D distance to `target->pos`:
+- While waiting: if `dist > follow_dist + 10.0`, clears `waiting` (PAL5Q also
+  mirrors `target->GetMoveMode()` at `0x7c2f69`) and chases; otherwise faces
+  the target in place.
+- While chasing: if `dist < follow_dist`, sets `waiting = 1` and returns to
+  `IDLE`; otherwise selects Walk (`40.0 * speed_scale`, `WALK` clip) when
+  `target->move_mode == 0` or Run (`100.0` PAL5 / `120.0` PAL5Q `*
+  speed_scale`, `RUN` clip) when non-zero, and advances directly toward
+  `target->pos` via `MoveState::Update` (`Pal5 0x7ba9e0`, `Pal5Q 0x7c20a0`).
+Yaobow now implements `NpcFollow` / `update_follows` with ground-collision step
+resolution, `npc.Follow`, and `npc.SetFollowDist`, clears follow state on
+`npc.Stop`, scripted movement/patrol overrides, and target `npc.Destroy`, and
+removes both commands from `STUBS`.
+
+Both binaries also share `map.ChangeFog(start_pct, end_pct, r, g, b, duration_ms)`
+(PAL5 `0x87d1b0` -> opcode `0x1a` at `0x7dd908` -> `FogController::ChangeFog`
+`0x7624d0` / `Update` `0x7625a0`, 33 uncommented Lua callsites; PAL5Q `0x8bd330`
+-> opcode `0x1a` at `0x8074b2` -> `0x7643f0` / `0x7644c0`, 5 uncommented Lua
+callsites; zero title-scene callsites, though PAL5Q title scenes share the same
+`Pal5Scene`). Both truncate all 6 Lua numbers via `cvttsd2si`, divide `start`
+and `end` by `100.0` (producing `[0, 1]` fractions of camera far distance, same
+units as `envinfo.env` `fog_param_a/b`), pack `(r, g, b, 255)`, and divide
+`duration_ms` by `1000.0` (in PAL5Q, cutscene skip flag `[0x25a9449]` zeroes
+duration). `ChangeFog` snapshots current start/end/color as the transition
+origin and immediately ticks `Update(0.001)` so `duration_ms <= 0` snaps at
+once; each subsequent frame linearly interpolates `start_frac`, `end_frac`, and
+byte-accumulated RGB channels over `duration` seconds and snaps to the exact
+target once `elapsed >= duration`. Map reloads construct a fresh `Pal5Scene`
+from `envinfo.env`, resetting any active fog transition. Yaobow now implements
+`FogController` on `Pal5Scene` (updating both general `SceneLighting::fog` and
+PAL5Q `pal5_shadowed_world_fog` in `update_atmosphere`), wires `map.ChangeFog`,
+and removes it from `STUBS`.
+
+Both binaries also share `map.SetAmbColor(r, g, b)` and `map.SetDirColor(r, g, b)`
+(PAL5 `0x87c840`/`0x87ca90` -> opcode `0x3e7` at `0x7dda04` -> callbacks
+`0x87c740`/`0x87c990` -> `LightMgr::SetAmbColor` `0x7423b0` / `SetDirColor`
+`0x742410`; PAL5Q `0x8bc880`/`0x8bcad0` -> opcode `0x3e7` at `0x8075c4` ->
+callbacks `0x8bc780`/`0x8bc9d0` -> `0x7444c0`/`0x744520`; 18 uncommented Lua
+callsites in PAL5 and 18 in PAL5Q, 0 in title scenes). Both wrappers truncate
+the three Lua numbers via `cvttsd2si`, and the callbacks divide each integer by
+`255.0` without clamping and immediately call `RpLightSetColor` (`0x43bba0`) on
+the global `LightMgr` singleton's (`Pal5 0xa6a9a8`, `Pal5Q 0xac05e0`) single
+ambient (`+0x0c`) or directional (`+0x20`) `RpLight` attached to the main
+`RpWorld` (zero duration, no interpolation). On map/title load, `envinfo.env`
+(`Pal5 0x7638e3..0x763971`, `Pal5Q 0x765813..0x7658a1`) overwrites both lights
+from the new map's `env.ambient` and `env.sun_color`. Yaobow now implements
+`Pal5Scene::set_ambient_color` and `Pal5Scene::set_directional_color` (preserving
+PAL5Q `ambient_scale`/`sun_scale`, `pal5_prelit_colors`, and
+`pal5_static_gloss_lift`), wires `map.SetAmbColor` and `map.SetDirColor`, and
+removes both from `STUBS`.
+
+Both binaries also share `map.EnablePreLight(enable)` (PAL5 `0x87d0c0` ->
+opcode `0x3e7` -> callback `0x87cfe0`; PAL5Q `0x8bd240` -> opcode `0x3e7` ->
+callback `0x8bd170`; 5 uncommented Lua callsites in PAL5, 0 in PAL5Q, 0 in
+title scenes). Both truncate `enable` via `cvttsd2si` and update the
+process-global float (`Pal5 0x9dfae4`, `Pal5Q 0xa31ae4`, statically `1.0`)
+read exclusively by the four `'M'`-tag (atomic flag bit `0x04`) shader
+callbacks (`Pal5 0x6a02e0`/`0x6a1760`/`0x6a55d0`/`0x6b1c50`, `Pal5Q
+0x6a1530`/`0x6a2af0`/`0x6a6aa0`/`0x6b31e0`) to blend `mat0->color` with scene
+ambient (`g * mat0_rgb + (1 - g) * ambient` in PAL5; `g * mat0_rgb +
+max(1 - g, 0) * ambient` in PAL5Q), without affecting authored vertex prelight,
+fog, or shadow maps. When `enable == 0`, the callback writes `0.0`; when
+`enable != 0`, it recomputes the map's mix from `MapInfo.ini` `PreLit`
+(`MapInfo + 0x394`, default `1.0` in `MapInfo::Reset` `Pal5 0x7318e0`) and
+`[video] PreLit * 0.01`: PAL5 computes `map_pre_lit + (1.0 - map_pre_lit) *
+cfg_scale`, whereas PAL5Q computes `map_pre_lit * cfg_scale`. Map loads and
+option apply recompute the same formula; title loads overwrite `map_pre_lit`
+with `1.0` in PAL5 (`0x820aa7`) and `7.0` in PAL5Q (`0x85569f`). Yaobow now
+parses `MapInfo.ini` `PreLit` into `MapSun::pre_lit`, initializes
+`SceneLighting::pal5_skin_ambient_mix` for both PAL5 and PAL5Q in
+`Pal5Scene::load_impl`, implements `Pal5Scene::enable_prelight`, wires
+`map.EnablePreLight`, and removes it from `STUBS`. Auditing the four retail
+reader callbacks against the rigid pipeline dispatcher (`Pal5 0x53b070`, `Pal5Q
+0x53b7c0`) confirms that `StaticVertexGloss` (case 7, `0x69dc80`) and
+`Pal5PrelitGloss` (case 8, `0x69eb40`) never read `0x9dfae4`/`0xa31ae4`; the
+rigid readers are MatFX type 1 bump (`Pal5 0x6a02e0`, `Pal5Q 0x6a1530` ->
+`Pal5RigidNormalLit`, blending `mat0->color` into `c0` before the `0.62`/`0.38`
+shadow split in both shadowed and unshadowed paths), MatFX type 3 bump+env
+(`0x6a1760`/`0x6a2af0`), and flag `0x1000`/`0x2000` (`0x6a55d0`/`0x6a6aa0`).
+Yaobow now passes `pal5_skin_ambient` in `MaterialParamsGpu::emissive` (leaving
+`mat.reflectance` intact for `Pal5RigidNormalLit`'s four specular/shininess
+lanes) and wires both `Pal5SkinLit` and `Pal5RigidNormalLit` `'M'`-tagged
+atomics to `pal5SkinLighting`. Auditing the remaining three rigid `'M'`-tag
+reader paths across both PAL5 and PAL5Q binaries and their byte-identical
+retail shaders confirms none map to an existing Yaobow shader program with
+equivalent semantics, so all three remain unsupported until dedicated
+environment-reflection shaders are added:
+- **MatFX type 3 bump+env** (`Pal5 0x6a1760`, `Pal5Q 0x6a2af0`; `normalmap.vsh`
+  / `normalmap_sm4p.vsh` + `normalmap_env*.psh`, with `'A'`/`'B'` sub-modes
+  `normalmap_env_*_a/b.psh`): binds three material textures (`s0` diffuse, `s1`
+  `RpMatFXMaterialGetBumpMapTexture`, `s2` `RpMatFXMaterialGetEnvMapTexture`)
+  plus the shadow map, projects perturbed-normal reflection UVs through camera
+  matrix `c6`, samples `s2` scaled by `RpMatFXMaterialGetEnvMapCoefficient`,
+  and adds the environment reflection instead of `Pal5RigidNormalLit`'s
+  Blinn-Phong specular. Missing capability: 3-texture diffuse+normal+env
+  material binding in `dff.rs` and a reflection-sampling normal-map shader
+  program in `radiance`.
+- **Rigid flag `0x2000` (tag `'A'`)** (`Pal5 0x69cf70 -> 0x6a55d0(0xa)`,
+  `Pal5Q 0x6a6aa0(0xa)`; `env*.vsh` + `enva.psh`/`enva_sm.psh`): requires a
+  MatFX type-2 `env_map` texture on `s1` (`s0` diffuse, `s2` shadow map),
+  vertex-projected view-space reflection UVs (`oT1` with `t1.z` attenuation),
+  diffuse-alpha reflection masking `max(s0.a - 0.08, 0.0)`, and `v0.w` alpha
+  output (repurposing `s0.a` as the reflection mask rather than translucency).
+  Missing capability: MatFX `env_map` binding and a diffuse+env reflection
+  shader program.
+- **Rigid flag `0x1000` (tag `'B'`)** (`Pal5 0x69cfb0 -> 0x6a55d0(0xb)`,
+  `Pal5Q 0x6a6aa0(0xb)`; `env*.vsh` + `envb.psh`/`envb_sm.psh`): same missing
+  MatFX type-2 `env_map` reflection pipeline as `0x2000`, plus its `0.06`
+  diffuse-alpha cutout (`s0.a >= 0.06 ? v0.w : 0.0`) paired with
+  `max(s0.a - 0.08, 0.0)` reflection masking.
+
+Auditing `map.SceneEffect(type, a1, a2, a3, a4, a5, a6, a7)` across both retail
+installations and binaries (`Pal5 0x87d8d0 -> 0x829fc0`, `Pal5Q 0x8bda50 ->
+0x860350`) confirms identical synchronous 8-integer semantics (no script-queue
+opcode; arguments truncated via `cvttsd2si`, saved via `Pal5 0x8859e0 ->
+0x884870` / `Pal5Q 0x8c81d0`). Across all shipped scripts, PAL5 has only 2
+uncommented callsites (`script/dianchi/dianchi.lua:3` and
+`script/battleevent/battle_dianchi.lua:6`, both `map.SceneEffect(4, 0, 10343,
+10120, 0101, 0, 0, 0)`) and PAL5Q has 0. Every call first runs
+`SceneMgr::ClearSceneEffect` (`Pal5 0x82a2d0`, `Pal5Q 0x860660`, also called on
+scene teardown/map transitions at `Pal5 0x81ff8b`/`0x8208b3`/`0x82122f`) to
+destroy any active `SceneMgr`-owned effect (`[this+0x94]`/`[this+0x98]` in PAL5,
+`+0x214`/`+0x218` in PAL5Q) and end `RwGlow` type-4 distortion (`+0x5c = 0.001`),
+then switches on `type` (`0..=4` via jump table `Pal5 0x82a2bc`, `Pal5Q
+0x86064c`; any other `type` only clears):
+- **Type `0` (`CCameraShake`, `Pal5 0x67c970`/`0x67cab0`, `Pal5Q 0x67da40`)**:
+  `RwCameraSetViewOffset` (`0x4577a0`) 2D camera shake for `a1 * 0.001` s with
+  amplitude `a2 * 0.001 * [0x9695bc]`, resampling `(rand()%100 - 50)` every
+  `0.1` s and ramping by sub-timer (distinct from `camera.Shake`). 0 retail
+  callsites.
+- **Type `1` (`CCameraTex`, `Pal5 0x67cc40`/`0x67ce50`, `Pal5Q 0x67dd10`)**:
+  camera-space 2D texture overlay (`[0xa78518]` -> `0x654070`/`0x654590`) with
+  a 4-state fade-in/hold/fade-out/random-repeat machine (`tex_id = a2`, hold
+  `a1*0.001`, fade-in `max(a3*0.001, 0.001)`, fade-out `max(a7*0.001, 0.001)`,
+  flags `a4`, delay `a5*0.001 + rand * a6*0.001`). 0 retail callsites; no
+  camera-space 2D overlay pipeline in OpenPAL5.
+- **Type `2` (Flash overlay, `Pal5 0x7a3600` on `0x682280()`, `Pal5Q 0x7a7200`
+  on `0x6834d0()`)**: resolves `a1` via `%s\data\flash.ini` (`"FLA"`), plays
+  once centered on the viewport (`w*0.5, h*0.5`) via the Flash player
+  (`0x687470() -> 0x63e070`). 0 retail callsites; no gameplay Flash player in
+  OpenPAL5.
+- **Type `3` (`RwGlow` radial blur, `Pal5 0x69a200` on `0x517660()`, `Pal5Q
+  0x69b450` on `0x517d50()`)**: backbuffer post-process pass (`RwGlow +0x3c =
+  1`) centered at `(w*0.5, h*0.5)` using `b1.psh`..`b8.psh` (`shader[0x49..0x50]`).
+  0 retail callsites; requires backbuffer capture + post-process quad pipeline.
+- **Type `4` (`RwGlow` screen refraction distortion, `Pal5 0x69acd0` on
+  `0x517660()`, `Pal5Q 0x69bf20` on `0x517d50()`)**: the **only** type called by
+  retail scripts (`dianchi.lua`, `battle_dianchi.lua`). Runs a full-screen
+  backbuffer post-process pass (`RwGlow +0x58 = 1`) with `swater.psh` (`0x51`)
+  or `swater2.psh` (`0x52`), scrolling 4 UV distortion speeds from 9 presets
+  (`a4 / 10000` in `0..=8`), `duration = a1 * 0.001` (`0` = hold until
+  `ClearSceneEffect`), `intensity = (a4 % 100) * 0.02`, `speed = ((a4 % 10000) /
+  100) * 0.1`, and bump/mask texture IDs `a2`/`a3` (fallback `WaterBump` +
+  `EXS_nq_heibaijianbian`). Requires a full-screen backbuffer-to-texture copy and
+  post-process refraction shader pipeline not yet exposed in `radiance`.
+Because types `1`–`4` (including the only retail-used type `4`) require missing
+post-process/overlay/Flash pipelines and type `0` has zero retail callsites,
+`map.SceneEffect` remains in `STUBS`.
+
+Auditing `npc.SetViewSpace(handle, dist, angle_deg)` across both retail
+installations and binaries (`Pal5 0x877b60 -> 0x877b00`, 429 uncommented Lua
+callsites; `Pal5Q 0x8b6a00 -> 0x8b69a0`, 646 uncommented Lua callsites; 0 in
+title scenes) confirms identical queued `0x3e7` semantics targeting the
+field-monster AI manager (`MapMonsterMgr`, `Pal5 0x7e3da0 -> 0x7e3b50`, `Pal5Q
+0x80de00 -> 0x80da80`; no-op for non-monster handles):
+- **Stored fields & units**: truncates `handle`, `dist`, and `angle_deg` to
+  integers and writes `[monster + 0x1c] = dist as f32` (world units, ctor
+  default `200.0` at `Pal5 0x9f5380`) and `[monster + 0x20] = (angle_deg as
+  f32) * 0.5` (half-FOV angle in degrees, ctor default `60.0` at `Pal5
+  0x9f5384`, i.e., 120° full cone).
+- **Affected systems**: read exclusively by field-monster AI detection/chase
+  (`Pal5 0x7e24e0`, `Pal5Q 0x80c0f0`) and its 22-vertex translucent red Im3D
+  vision-cone overlay (`Pal5 0x7e1d30`, `Pal5Q 0x80b930`). Both multiply
+  `[monster + 0x1c]` by `MapMonsterMgr::GetViewScale()` (`[mgr + 0x1c]`,
+  `Pal5 0x7e3e50`, timed stealth/item multiplier): idle/patrol aggros when
+  player distance `< [monster + 0x18]` (360° inner radius, default `100.0`) or
+  within `(effective_view_dist, half_angle)`; chase disengages beyond
+  `effective_view_dist + 100.0` or leash distance `max([monster + 0x24],
+  300.0)`. Does not affect mesh rendering/culling, animation updates, ordinary
+  NPC interaction, or collision.
+- **Lifecycle**: persisted in the `0x2c`-byte `MapMonster` save record (`Pal5
+  0x7e35b0`) and reset when monsters are recreated on map change.
+Because OpenPAL5 currently has no `MapMonsterMgr` / field-monster AI aggro,
+chase, or encounter-trigger subsystem (`npc_create_monster` delegates directly
+to `create_npc`), `npc.SetViewSpace` remains in `STUBS`.
+
+Auditing `npc.SetRefreshTime(handle, seconds)` across both retail installations
+and binaries (`Pal5 0x877d50 -> 0x877d10`, 4 uncommented Lua callsites; `Pal5Q
+0x8b6bf0 -> 0x8b6bb0`, 15 uncommented Lua callsites; 0 in title scenes)
+confirms it targets the same `MapMonsterMgr` singleton (`Pal5 0x7e3da0 ->
+0x7e3b50`, `Pal5Q 0x80de00 -> 0x80da80`; no-op for non-monster NPCs):
+- **Stored field & units**: queues opcode `0x3e7`, integer-truncates `handle`
+  and `seconds`, and writes `seconds as f32` to `[monster + 0x28]` (seconds,
+  ctor default `300.0` at `Pal5 0x9f538c`).
+- **Timing & respawn semantics**: when a monster is defeated/despawned
+  (`MapMonster::Despawn`, `Pal5 0x7e2ba0`, `Pal5Q 0x80c7d0`), it destroys the
+  active NPC (`[+0x50] = 0`) and follower NPCs (`+0x54..+0x58`), resets state
+  `[+0x34] = 0`, and copies `[+0x28]` into the live countdown `[+0x2c]` (`Pal5
+  0x7e2c39`, `Pal5Q 0x80c8b6`). `MapMonster::Update` decrements `[+0x2c]` by
+  frame `dt` while `> 0.001` (`Pal5 0x7e13d8..0x7e1421`); once expired and
+  despawned, it calls `MapMonster::Respawn` (`Pal5 0x7e2960`, `Pal5Q 0x80c570`)
+  only if `[+0x28] > 0.001` (`Pal5 0x7e1754..0x7e1765`, `Pal5Q
+  0x80b2ec..0x80b2fd`), so `<= 0` disables respawning.
+- **Lifecycle**: `[+0x28]` is persisted in the `0x2c`-byte `MapMonster` save
+  record (`Pal5 0x7e35b0`) and reset when monsters are recreated on map change.
+Because it depends solely on the absent `MapMonsterMgr` defeat/respawn
+lifecycle rather than a shared NPC update path, `npc.SetRefreshTime` remains in
+`STUBS`.
+
+Auditing `npc.SetFightSpace(handle, fight_radius, warn_radius, move_radius)`
+across both retail installations and binaries (`Pal5 0x877990 -> 0x8778e0`, 525
+uncommented Lua callsites; `Pal5Q 0x8b6830 -> 0x8b6780`, 699 uncommented Lua
+callsites; 0 in title scenes) confirms it targets the same `MapMonsterMgr`
+singleton (`Pal5 0x7e3da0 -> 0x7e3b50`, `Pal5Q 0x80de00 -> 0x80da80`; no-op for
+non-monster NPCs):
+- **Stored fields & units**: queues opcode `0x3e7`, integer-truncates all 4
+  arguments, and writes world-unit floats to `[monster + 0x14] = fight_radius`
+  (battle-encounter trigger radius, ctor default `50.0` at `Pal5 0x9f5378`),
+  `[monster + 0x18] = warn_radius` (360° proximity aggro radius, ctor default
+  `100.0` at `Pal5 0x9f537c`), and `[monster + 0x24] = move_radius`
+  (wander/patrol and chase-leash radius, ctor default `400.0` at `Pal5
+  0x9f5388`).
+- **Consumers & NPC side effects**: `MapMonster::CheckPlayer` (`Pal5 0x7e24e0`,
+  `Pal5Q 0x80c0f0`) triggers combat when player distance `< +0x14` (`0x7e2610`),
+  aggros when `< +0x18` (`0x7e2784`; `<= 0` disables detection at `0x7e263b`),
+  and disengages chase beyond `max(+0x24, 300.0)` from spawn (`0x7e2718`). The
+  callback also updates the active monster NPC (`[monster + 0x50]`): sets
+  `[npc + 0x3d4]` (`Pal5Q: +0x3e0`) to `fight_radius * 0.7`, writes
+  `move_radius` to the NPC wander radius `[npc + 0x52c]` (`0x7c04b0` /
+  `0x7c7fb0` `+ 0xc`, read during patrol state `2` at `0x7e16eb`), and clears
+  `[npc + 0x548] = 0` when `move_radius > 0.1`.
+- **Lifecycle**: all three fields sit inside the `0x2c`-byte serialized
+  `MapMonster` save record (`Pal5 0x7e35b0`) and reset on map change.
+Because OpenPAL5 lacks `MapMonsterMgr`, autonomous monster patrol/aggro/chase,
+and field battle-encounter triggering, `npc.SetFightSpace` remains in `STUBS`.
+
+
+

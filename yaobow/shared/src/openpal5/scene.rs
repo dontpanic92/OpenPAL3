@@ -1,6 +1,14 @@
+use anyhow::Context;
 use crosscom::ComRc;
 use fileformats::{pal5::mapinfo::DEFAULT_VIS_LEN_SCALE, role_bin::AssetItem};
-use radiance::{comdef::IScene, math::Vec3, scene::CoreScene};
+use radiance::{
+    comdef::{
+        IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IScene, ISceneExt,
+        IStaticMeshComponent,
+    },
+    math::Vec3,
+    scene::CoreScene,
+};
 
 use super::asset_loader::AssetLoader;
 use super::grass::GrassPatchFade;
@@ -8,7 +16,7 @@ use super::ground::GroundCollision;
 use super::lens_flare::LensFlare;
 use super::particles::{ParticleTemplates, SpriteEmitter};
 use super::weather::{Pal5Sun, Pal5WeatherSystem, WeatherKind};
-use radiance::comdef::{IEntity, IEntityExt, ISceneExt};
+use crate::loaders::anm::load_anm;
 
 pub const DEFAULT_VERTICAL_HALF_TAN: f32 = 0.375;
 pub const DEFAULT_NEAR_CLIP: f32 = 10.0;
@@ -22,6 +30,127 @@ pub struct Pal5Scene {
     lens_flare: Option<LensFlare>,
     weather: Option<Pal5WeatherSystem>,
     sprite_emitters: Vec<SpriteEmitter>,
+    fog: FogController,
+    prequel_light_scales: Option<(f32, f32)>,
+    prelight_enabled_mix: f32,
+}
+
+struct FogTransition {
+    orig_start: f32,
+    orig_end: f32,
+    orig_color: [u8; 3],
+    target_start: f32,
+    target_end: f32,
+    target_color: [u8; 3],
+    color_acc: [f32; 3],
+    duration: f32,
+    elapsed: f32,
+}
+
+struct FogController {
+    start_frac: f32,
+    end_frac: f32,
+    color: [u8; 3],
+    fog_far: f32,
+    shadowed_far: u32,
+    use_fog: bool,
+    prequel_shadowed: bool,
+    transition: Option<FogTransition>,
+}
+
+impl FogController {
+    fn new(
+        start_frac: f32,
+        end_frac: f32,
+        color: [u8; 3],
+        fog_far: f32,
+        shadowed_far: u32,
+        use_fog: bool,
+        prequel_shadowed: bool,
+    ) -> Self {
+        Self {
+            start_frac,
+            end_frac,
+            color,
+            fog_far,
+            shadowed_far,
+            use_fog,
+            prequel_shadowed,
+            transition: None,
+        }
+    }
+
+    fn change(&mut self, start_pct: i32, end_pct: i32, rgb: [u8; 3], duration_ms: i32) {
+        self.transition = Some(FogTransition {
+            orig_start: self.start_frac,
+            orig_end: self.end_frac,
+            orig_color: self.color,
+            target_start: start_pct as f32 / 100.0,
+            target_end: end_pct as f32 / 100.0,
+            target_color: rgb,
+            color_acc: [0.0; 3],
+            duration: duration_ms as f32 / 1000.0,
+            elapsed: 0.0,
+        });
+        // Retail ChangeFog immediately ticks Update(0.001) so duration <= 0 snaps at once.
+        self.update(0.001);
+    }
+
+    fn update(&mut self, dt: f32) -> bool {
+        let Some(tr) = self.transition.as_mut() else {
+            return false;
+        };
+        if tr.elapsed < tr.duration {
+            tr.elapsed += dt;
+            let frac = dt / tr.duration;
+            self.end_frac += (tr.target_end - tr.orig_end) * frac;
+            self.start_frac += (tr.target_start - tr.orig_start) * frac;
+            for i in 0..3 {
+                if self.color[i] != tr.target_color[i] {
+                    let delta = (tr.target_color[i] as i32 - tr.orig_color[i] as i32) as f32;
+                    tr.color_acc[i] += (delta * frac).abs();
+                    if tr.color_acc[i] > 1.0 {
+                        let step = tr.color_acc[i] as i32;
+                        if tr.target_color[i] > tr.orig_color[i] {
+                            self.color[i] = (tr.orig_color[i] as i32 + step)
+                                .min(tr.target_color[i] as i32)
+                                as u8;
+                        } else {
+                            self.color[i] = (tr.orig_color[i] as i32 - step)
+                                .max(tr.target_color[i] as i32)
+                                as u8;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.end_frac = tr.target_end;
+            self.start_frac = tr.target_start;
+            self.color = tr.target_color;
+            self.transition = None;
+        }
+        true
+    }
+
+    fn apply_to_lighting(&self, lighting: &mut radiance::scene::SceneLighting) {
+        let color = self.color.map(|channel| channel as f32 / 255.0);
+        let fog_start = self.start_frac * self.fog_far;
+        let fog_end = self.end_frac * self.fog_far;
+        lighting.fog = if self.use_fog && fog_end > fog_start + 1.0 {
+            Some(radiance::scene::Fog::new(color, fog_start, fog_end))
+        } else {
+            None
+        };
+        if self.prequel_shadowed {
+            lighting.pal5_shadowed_world_fog = prequel_shadowed_world_fog(
+                [color[0], color[1], color[2], 1.0],
+                self.start_frac,
+                self.end_frac,
+                self.shadowed_far,
+                self.use_fog,
+            );
+        }
+    }
 }
 
 impl Pal5Scene {
@@ -31,23 +160,43 @@ impl Pal5Scene {
         self.scene.set_lighting(lighting);
     }
 
-    pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, &mut |_, _| Ok(()))
+    pub fn set_ambient_color(&self, rgb: [i32; 3]) {
+        let mut lighting = self.scene.lighting().clone();
+        apply_ambient_color(&mut lighting, rgb, self.prequel_light_scales);
+        self.scene.set_lighting(lighting);
     }
 
-    /// Load authored collision alongside the map and initialize each placed prop.
-    pub fn load_with_ground_and_prop_setup(
-        asset_loader: &AssetLoader,
-        scene_name: &str,
-        mut setup_prop: impl FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<Self> {
-        Self::load_impl(asset_loader, scene_name, &mut setup_prop)
+    pub fn set_directional_color(&self, rgb: [i32; 3]) {
+        let mut lighting = self.scene.lighting().clone();
+        apply_directional_color(&mut lighting, rgb, self.prequel_light_scales);
+        self.scene.set_lighting(lighting);
+    }
+
+    pub fn enable_prelight(&self, enabled: bool) {
+        let mut lighting = self.scene.lighting().clone();
+        apply_enable_prelight(&mut lighting, enabled, self.prelight_enabled_mix);
+        self.scene.set_lighting(lighting);
+    }
+
+    pub fn change_fog(&mut self, start_pct: i32, end_pct: i32, rgb: [u8; 3], duration_ms: i32) {
+        self.fog.change(start_pct, end_pct, rgb, duration_ms);
+        let mut lighting = self.scene.lighting().clone();
+        self.fog.apply_to_lighting(&mut lighting);
+        self.scene.set_lighting(lighting);
+    }
+
+    pub fn load(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
+        Self::load_impl(asset_loader, scene_name, false)
+    }
+
+    pub fn load_title(asset_loader: &AssetLoader, scene_name: &str) -> anyhow::Result<Self> {
+        Self::load_impl(asset_loader, scene_name, true)
     }
 
     fn load_impl(
         asset_loader: &AssetLoader,
         scene_name: &str,
-        setup_prop: &mut dyn FnMut(&AssetItem, &ComRc<IEntity>) -> anyhow::Result<()>,
+        title_state: bool,
     ) -> anyhow::Result<Self> {
         let _upload_batch =
             radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
@@ -79,6 +228,17 @@ impl Pal5Scene {
         // renders black.
         let mut sun_model = None;
         let mut lens_flare = None;
+        let fog_far: f32 = std::env::var("PAL5_FOG_FAR")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3600.0);
+        let mut fog_controller =
+            FogController::new(0.0, 1.0, [0, 0, 15], fog_far, far, use_fog, false);
+        let mut prequel_light_scales = None;
+        let map_pre_lit = map_lighting.as_ref().map_or(1.0, |map| map.pre_lit);
+        let prelight_enabled_mix = asset_loader.skin_ambient_mix(map_pre_lit);
+        let initial_skin_ambient_mix =
+            asset_loader.initial_skin_ambient_mix(map_pre_lit, title_state);
         match asset_loader.load_map_env(scene_name) {
             Some(env) => {
                 let dir = map_lighting
@@ -86,12 +246,11 @@ impl Pal5Scene {
                     .and_then(|map| map.direction)
                     .or_else(|| env.sun_direction())
                     .unwrap_or([0.3, 1.0, 0.3]);
-                let prequel_harbor = asset_loader.game == crate::GameType::PAL5Q
-                    && scene_name.eq_ignore_ascii_case("jiemian");
-                let harbor_lighting = map_lighting.as_ref().filter(|_| prequel_harbor);
                 let prequel_lighting = map_lighting
                     .as_ref()
                     .filter(|_| asset_loader.game == crate::GameType::PAL5Q);
+                prequel_light_scales =
+                    prequel_lighting.map(|map| (map.ambient_scale, map.sun_scale));
                 let (ambient, sun_color) =
                     prequel_lighting.map_or((env.ambient, env.sun_color), |map| {
                         (
@@ -120,12 +279,21 @@ impl Pal5Scene {
                 // exactly `3600 * [0.08, 0.82]`; the captured `1/(end-start)`
                 // scale is 0.0003753754. Keep the debug override for captures
                 // from other PAL5 executables/builds.
-                let fog_far: f32 = std::env::var("PAL5_FOG_FAR")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(3600.0);
                 let fog_start = env.fog_param_a * fog_far;
                 let fog_end = env.fog_param_b * fog_far;
+                fog_controller = FogController::new(
+                    env.fog_param_a,
+                    env.fog_param_b,
+                    [
+                        (env.fog_color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (env.fog_color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (env.fog_color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    ],
+                    fog_far,
+                    far,
+                    use_fog,
+                    prequel_lighting.is_some(),
+                );
                 let fog = if use_fog && fog_end > fog_start + 1.0 {
                     Some(radiance::scene::Fog::new(
                         [env.fog_color[0], env.fog_color[1], env.fog_color[2]],
@@ -136,39 +304,46 @@ impl Pal5Scene {
                     None
                 };
 
-                let sun_shadows = asset_loader.sun_shadows_enabled(scene_name);
+                let sun_shadows = asset_loader.sun_shadows_enabled()
+                    && map_lighting.as_ref().is_none_or(|map| map.use_shadows);
                 let mut lighting = radiance::scene::SceneLighting::with_sun(ambient, vec![], sun)
                     .with_sun_shadows(sun_shadows);
                 lighting.pal5_prelit_colors =
                     prequel_lighting.map(|_| (env.ambient, env.sun_color));
-                if prequel_harbor {
-                    lighting.pal5_skin_ambient_mix =
-                        Some(asset_loader.prequel_title_skin_ambient_mix());
-                }
-                lighting.pal5_static_gloss_lift = harbor_lighting.map(|map| {
-                    env.ambient
-                        .map(|channel| channel * (1.0 - map.ambient_scale))
-                });
+                lighting.pal5_skin_ambient_mix = Some(initial_skin_ambient_mix);
+                lighting.pal5_static_gloss_lift = prequel_lighting
+                    .map(|map| prequel_static_gloss_lift(env.ambient, map.ambient_scale));
                 lighting.sun_shadow_direction =
                     env.shadow_direction().map(|[x, y, z]| Vec3::new(x, y, z));
-                lighting.projected_sun_shadows = asset_loader.projected_sun_shadows(scene_name);
+                lighting.projected_sun_shadows =
+                    sun_shadows.then(|| asset_loader.projected_sun_shadows());
+                let full_water_pass = asset_loader.prequel_full_water_pass(title_state);
+                lighting.pal5_fixed_sun_position = map_lighting
+                    .as_ref()
+                    .and_then(|map| map.position)
+                    .map(|[x, y, z]| Vec3::new(x, y, z));
+                lighting.pal5_water_reflection_far_scale = full_water_pass
+                    .as_ref()
+                    .map_or(1.0, |pass| pass.reflection_far_scale);
+                lighting.pal5_water_reflection_scope = full_water_pass
+                    .as_ref()
+                    .map_or(radiance::scene::WaterReflectionScope::Full, |pass| {
+                        pass.reflection_scope
+                    });
                 lighting.fog = fog;
-                if harbor_lighting.is_some() && !use_fog {
-                    // The title's shadowed terrain and static gloss still use the
-                    // 5000-unit camera's range with general distance fog disabled.
-                    let start = env.fog_param_a * far as f32;
-                    let end = env.fog_param_b * far as f32;
-                    if end > start {
-                        let [r, g, b, _] = env.fog_color;
-                        lighting.pal5_shadowed_world_fog = Some(radiance::scene::Fog::new(
-                            [r, g, b].map(|channel| channel * (255.0 * 0.00392)),
-                            start,
-                            end,
-                        ));
-                    }
+                if prequel_lighting.is_some() {
+                    // Retail PAL5Q enables D3D9 linear fog for shadowed terrain and
+                    // static gloss whenever `fog_param_b > 0.01`, independent of
+                    // `MapInfo.ini` `UseFog`.
+                    lighting.pal5_shadowed_world_fog = prequel_shadowed_world_fog(
+                        env.fog_color,
+                        env.fog_param_a,
+                        env.fog_param_b,
+                        far,
+                        use_fog,
+                    );
                 }
-                if scene_name.eq_ignore_ascii_case("jiemian")
-                    && asset_loader.light_scatter_enabled()
+                if asset_loader.light_scatter_enabled()
                     && let Some(map) = &map_lighting
                     && map.scatter_exposure > 0.0
                 {
@@ -184,7 +359,7 @@ impl Pal5Scene {
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
                 if !bloom_disabled
-                    && (!prequel_harbor || asset_loader.harbor_glow_enabled())
+                    && asset_loader.glow_enabled()
                     && let Some(b) = env.bloom
                 {
                     lighting.bloom = Some(radiance::scene::Bloom::new(
@@ -243,7 +418,7 @@ impl Pal5Scene {
                     let water_entities = super::water::build_water_entities(
                         asset_loader,
                         &env.waters,
-                        scene_name.eq_ignore_ascii_case("jiemian"),
+                        full_water_pass,
                     );
                     let count = water_entities.len();
                     for entity in water_entities {
@@ -357,7 +532,7 @@ impl Pal5Scene {
                     node.position[1],
                     node.position[2],
                 ));
-            if let Err(error) = setup_prop(asset, &model) {
+            if let Err(error) = setup_socketed_map_prop(asset_loader, asset, &model) {
                 log::warn!(
                     "Pal5Scene '{scene_name}': could not initialize prop '{:?}' (role {}): {error:#}",
                     node.name,
@@ -434,6 +609,9 @@ impl Pal5Scene {
             lens_flare,
             weather: None,
             sprite_emitters,
+            fog: fog_controller,
+            prequel_light_scales,
+            prelight_enabled_mix,
         };
         if let Ok(kind_str) = std::env::var("PAL5_WEATHER") {
             if let Some(kind) = WeatherKind::from_env_str(&kind_str) {
@@ -477,6 +655,11 @@ impl Pal5Scene {
     }
 
     pub fn update_atmosphere(&mut self, dt: f32, focus: Vec3, cam_eye: Vec3, cam_target: Vec3) {
+        if self.fog.update(dt) {
+            let mut lighting = self.scene.lighting().clone();
+            self.fog.apply_to_lighting(&mut lighting);
+            self.scene.set_lighting(lighting);
+        }
         if let Some(weather) = &mut self.weather {
             weather.update(dt, focus, cam_eye, cam_target);
         }
@@ -549,5 +732,554 @@ impl Pal5Scene {
         let top = h(ix, iz) * (1.0 - tx) + h(x1, iz) * tx;
         let bottom = h(ix, z1) * (1.0 - tx) + h(x1, z1) * tx;
         Some(top * (1.0 - tz) + bottom * tz)
+    }
+}
+
+fn prequel_static_gloss_lift(ambient: [f32; 3], ambient_scale: f32) -> [f32; 3] {
+    ambient.map(|channel| channel * (1.0 - ambient_scale))
+}
+
+fn apply_ambient_color(
+    lighting: &mut radiance::scene::SceneLighting,
+    rgb: [i32; 3],
+    prequel_light_scales: Option<(f32, f32)>,
+) {
+    let raw = rgb.map(|channel| channel as f32 / 255.0);
+    if let Some((ambient_scale, _)) = prequel_light_scales {
+        lighting.ambient = raw.map(|channel| channel * ambient_scale);
+        if let Some((prelit_ambient, _)) = lighting.pal5_prelit_colors.as_mut() {
+            *prelit_ambient = raw;
+        }
+        lighting.pal5_static_gloss_lift = Some(prequel_static_gloss_lift(raw, ambient_scale));
+    } else {
+        lighting.ambient = raw;
+    }
+}
+
+fn apply_directional_color(
+    lighting: &mut radiance::scene::SceneLighting,
+    rgb: [i32; 3],
+    prequel_light_scales: Option<(f32, f32)>,
+) {
+    let raw = rgb.map(|channel| channel as f32 / 255.0);
+    let scaled =
+        prequel_light_scales.map_or(raw, |(_, sun_scale)| raw.map(|channel| channel * sun_scale));
+    if let Some(sun) = lighting.sun.as_mut() {
+        sun.color = scaled;
+    }
+    if prequel_light_scales.is_some()
+        && let Some((_, prelit_sun)) = lighting.pal5_prelit_colors.as_mut()
+    {
+        *prelit_sun = raw;
+    }
+}
+
+fn apply_enable_prelight(
+    lighting: &mut radiance::scene::SceneLighting,
+    enabled: bool,
+    enabled_mix: f32,
+) {
+    lighting.pal5_skin_ambient_mix = Some(if enabled { enabled_mix } else { 0.0 });
+}
+
+fn prequel_shadowed_world_fog(
+    fog_color: [f32; 4],
+    fog_param_a: f32,
+    fog_param_b: f32,
+    far: u32,
+    use_fog: bool,
+) -> Option<radiance::scene::Fog> {
+    if use_fog || fog_param_b <= 0.01 {
+        return None;
+    }
+    let start = fog_param_a * far as f32;
+    let end = fog_param_b * far as f32;
+    if end <= start {
+        return None;
+    }
+    let [r, g, b, _] = fog_color;
+    Some(radiance::scene::Fog::new(
+        [r, g, b].map(|channel| channel * (255.0 * 0.00392)),
+        start,
+        end,
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachmentMountTarget {
+    CarrierRoot,
+    Socket(char),
+}
+
+fn classify_attachment_mount(mount: u32) -> anyhow::Result<AttachmentMountTarget> {
+    if (mount as i32) < 0 {
+        Ok(AttachmentMountTarget::CarrierRoot)
+    } else {
+        Ok(AttachmentMountTarget::Socket(char::from(u8::try_from(
+            mount,
+        )?)))
+    }
+}
+
+const MAX_PROP_ATTACHMENT_DEPTH: usize = 8;
+
+fn setup_socketed_map_prop(
+    asset_loader: &AssetLoader,
+    definition: &AssetItem,
+    carrier: &ComRc<IEntity>,
+) -> anyhow::Result<()> {
+    let mut play = |entity: &ComRc<IEntity>, model: u32, clip: i32| -> anyhow::Result<()> {
+        let clip_path = asset_loader
+            .animation_path(model as i32, clip)
+            .with_context(|| format!("role {model} has no clip {clip}"))?;
+        let frames = load_anm(asset_loader.vfs(), format!("/Model/{clip_path}"))?;
+        anyhow::ensure!(!frames.is_empty(), "empty clip {clip} for role {model}");
+        let armature = entity
+            .get_component(IArmatureComponent::uuid())
+            .and_then(|component| component.query_interface::<IArmatureComponent>())
+            .with_context(|| format!("missing armature for role {model}"))?;
+        armature.set_animation(frames, vec![]);
+        armature.set_looping(true);
+        armature.play();
+        Ok(())
+    };
+    let mut has_clip = |model: u32, clip: i32| asset_loader.animation_path(model as i32, clip).is_some();
+    let mut load_child = |model: u32| -> anyhow::Result<(&AssetItem, ComRc<IEntity>)> {
+        let (child_role, _) = asset_loader.role_model_asset(model)?;
+        let child = asset_loader.load_attachment_model(model)?;
+        Ok((child_role, child))
+    };
+    setup_map_prop_with(
+        definition,
+        carrier,
+        true,
+        0,
+        &mut has_clip,
+        &mut play,
+        &mut load_child,
+    )
+}
+
+fn setup_map_prop_with<'a, FHas, FPlay, FLoad>(
+    definition: &AssetItem,
+    carrier: &ComRc<IEntity>,
+    play_root_clip0: bool,
+    depth: usize,
+    has_clip: &mut FHas,
+    play: &mut FPlay,
+    load_child: &mut FLoad,
+) -> anyhow::Result<()>
+where
+    FHas: FnMut(u32, i32) -> bool,
+    FPlay: FnMut(&ComRc<IEntity>, u32, i32) -> anyhow::Result<()>,
+    FLoad: FnMut(u32) -> anyhow::Result<(&'a AssetItem, ComRc<IEntity>)>,
+{
+    let role = definition.id;
+    let mut mounted = Vec::new();
+    if depth < MAX_PROP_ATTACHMENT_DEPTH {
+        for attachment in definition
+            .attachments
+            .iter()
+            .filter(|attachment| attachment.kind == 1)
+        {
+            let (locator, strip_locator_geometry) = match classify_attachment_mount(attachment.mount)?
+            {
+                AttachmentMountTarget::CarrierRoot => (carrier.clone(), false),
+                AttachmentMountTarget::Socket(slot) => {
+                    let tag = format!("[@{slot}]");
+                    let locator = find_tagged_entity(carrier, &tag)
+                        .with_context(|| format!("missing locator {tag} on role {role}"))?;
+                    (locator, true)
+                }
+            };
+            let (child_role, child) = load_child(attachment.resource_id)?;
+            child.transform().borrow_mut().set_position(&Vec3::new(
+                attachment.offset[0],
+                attachment.offset[1],
+                attachment.offset[2],
+            ));
+            if attachment.animation_id >= 0 && child_role.autoplays_attached_model() {
+                play(&child, attachment.resource_id, attachment.animation_id)?;
+            }
+            if child_role.attachments.iter().any(|att| att.kind == 1) {
+                setup_map_prop_with(
+                    child_role,
+                    &child,
+                    false,
+                    depth + 1,
+                    has_clip,
+                    play,
+                    load_child,
+                )?;
+            }
+            mounted.push((locator, strip_locator_geometry, child));
+        }
+    }
+    if play_root_clip0 && has_clip(role, 0) {
+        play(carrier, role, 0)?;
+    }
+    for (locator, strip_locator_geometry, _) in &mounted {
+        if *strip_locator_geometry {
+            remove_rendering_geometry(locator);
+        }
+    }
+    for (locator, _, child) in mounted {
+        locator.attach(child);
+    }
+    Ok(())
+}
+
+fn find_tagged_entity(entity: &ComRc<IEntity>, prefix: &str) -> Option<ComRc<IEntity>> {
+    if entity.tags().iter().any(|tag| tag.starts_with(prefix)) {
+        return Some(entity.clone());
+    }
+    entity
+        .children()
+        .into_iter()
+        .find_map(|child| find_tagged_entity(&child, prefix))
+}
+
+fn remove_rendering_geometry(entity: &ComRc<IEntity>) {
+    entity.remove_component(IStaticMeshComponent::uuid());
+    for child in entity.children() {
+        remove_rendering_geometry(&child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prequel_static_gloss_lift_recovers_unscaled_ambient_for_any_map() {
+        let lift = prequel_static_gloss_lift([0.5, 0.4, 0.3], 0.8);
+        assert!((lift[0] - 0.1).abs() < 1e-6);
+        assert!((lift[1] - 0.08).abs() < 1e-6);
+        assert!((lift[2] - 0.06).abs() < 1e-6);
+    }
+
+    #[test]
+    fn prequel_shadowed_world_fog_follows_env_end_threshold_when_general_fog_is_off() {
+        let color = [0.2, 0.4, 0.6, 1.0];
+        let fog = prequel_shadowed_world_fog(color, 0.22, 1.0, 5000, false).expect("enabled");
+        assert!((fog.start - 1100.0).abs() < 1e-4);
+        assert!((fog.end - 5000.0).abs() < 1e-4);
+        assert!((fog.color[0] - 0.2 * 255.0 * 0.00392).abs() < 1e-6);
+        assert!(prequel_shadowed_world_fog(color, 0.22, 1.0, 5000, true).is_none());
+        assert!(prequel_shadowed_world_fog(color, 0.0, 0.01, 5000, false).is_none());
+        assert!(prequel_shadowed_world_fog(color, 0.8, 0.5, 5000, false).is_none());
+    }
+
+    #[test]
+    fn fog_controller_zero_duration_snaps_immediately_for_general_and_prequel_fog() {
+        let mut fog = FogController::new(0.08, 0.82, [100, 110, 120], 3600.0, 5000, true, false);
+        fog.change(0, 76, [4, 6, 21], 0);
+        assert!(fog.transition.is_none());
+        assert_eq!(fog.color, [4, 6, 21]);
+        let mut lighting = radiance::scene::SceneLighting::new([1.0; 3], vec![]);
+        fog.apply_to_lighting(&mut lighting);
+        let applied = lighting.fog.expect("general fog enabled");
+        assert!((applied.start - 0.0).abs() < 1e-4);
+        assert!((applied.end - 0.76 * 3600.0).abs() < 1e-3);
+        assert!((applied.color[2] - 21.0 / 255.0).abs() < 1e-6);
+
+        let mut prequel = FogController::new(0.22, 1.0, [50, 100, 150], 3600.0, 5000, false, true);
+        prequel.change(5, 35, [20, 50, 106], 0);
+        let mut lighting = radiance::scene::SceneLighting::new([1.0; 3], vec![]);
+        prequel.apply_to_lighting(&mut lighting);
+        assert!(lighting.fog.is_none());
+        let shadowed = lighting
+            .pal5_shadowed_world_fog
+            .expect("prequel shadowed fog updated");
+        assert!((shadowed.start - 0.05 * 5000.0).abs() < 1e-3);
+        assert!((shadowed.end - 0.35 * 5000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn fog_controller_interpolates_over_duration_and_snaps_on_completion() {
+        let mut fog = FogController::new(0.05, 0.35, [0, 0, 25], 3600.0, 5000, true, false);
+        fog.change(15, 75, [20, 60, 125], 5000);
+        assert!(fog.transition.is_some());
+
+        // Halfway through 5.0s (accounting for the initial 0.001s tick inside change()).
+        assert!(fog.update(2.499));
+        assert!(fog.transition.is_some());
+        assert!((fog.start_frac - 0.10).abs() < 1e-4);
+        assert!((fog.end_frac - 0.55).abs() < 1e-4);
+        assert_eq!(fog.color, [10, 30, 75]);
+
+        // Mid-transition override snapshots current interpolated state as the new origin.
+        fog.change(10, 55, [10, 130, 75], 2000);
+        assert!(fog.update(0.999));
+        assert_eq!(fog.color, [10, 80, 75]);
+
+        // Advancing past duration completes and snaps exactly to target.
+        assert!(fog.update(1.0));
+        assert!(fog.update(0.016));
+        assert!(fog.transition.is_none());
+        assert!((fog.start_frac - 0.10).abs() < 1e-6);
+        assert!((fog.end_frac - 0.55).abs() < 1e-6);
+        assert_eq!(fog.color, [10, 130, 75]);
+        assert!(!fog.update(0.016));
+    }
+
+    #[test]
+    fn ambient_and_directional_color_setters_update_pal5_lighting_without_scaling() {
+        let sun = radiance::scene::DirectionalLight::new(Vec3::new(0.0, 1.0, 0.0), [1.0, 1.0, 1.0]);
+        let mut lighting = radiance::scene::SceneLighting::with_sun([0.2, 0.3, 0.4], vec![], sun);
+
+        apply_ambient_color(&mut lighting, [4, 0, 75], None);
+        apply_directional_color(&mut lighting, [69, 50, 255], None);
+
+        assert!((lighting.ambient[0] - 4.0 / 255.0).abs() < 1e-6);
+        assert!((lighting.ambient[1] - 0.0).abs() < 1e-6);
+        assert!((lighting.ambient[2] - 75.0 / 255.0).abs() < 1e-6);
+        let updated_sun = lighting.sun.expect("sun light present");
+        assert!((updated_sun.color[0] - 69.0 / 255.0).abs() < 1e-6);
+        assert!((updated_sun.color[1] - 50.0 / 255.0).abs() < 1e-6);
+        assert!((updated_sun.color[2] - 1.0).abs() < 1e-6);
+        assert!(lighting.pal5_prelit_colors.is_none());
+        assert!(lighting.pal5_static_gloss_lift.is_none());
+    }
+
+    #[test]
+    fn ambient_and_directional_color_setters_preserve_prequel_scales_and_prelit_colors() {
+        let sun = radiance::scene::DirectionalLight::new(Vec3::new(0.0, 1.0, 0.0), [0.5, 0.5, 0.5]);
+        let mut lighting = radiance::scene::SceneLighting::with_sun([0.4, 0.4, 0.4], vec![], sun);
+        lighting.pal5_prelit_colors = Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]));
+        lighting.pal5_static_gloss_lift = Some(prequel_static_gloss_lift([0.5, 0.5, 0.5], 0.8));
+
+        apply_ambient_color(&mut lighting, [80, 155, 255], Some((0.8, 0.6)));
+        apply_directional_color(&mut lighting, [216, 80, 0], Some((0.8, 0.6)));
+
+        assert!((lighting.ambient[0] - (80.0 / 255.0) * 0.8).abs() < 1e-6);
+        assert!((lighting.ambient[1] - (155.0 / 255.0) * 0.8).abs() < 1e-6);
+        assert!((lighting.ambient[2] - 0.8).abs() < 1e-6);
+        let updated_sun = lighting.sun.expect("sun light present");
+        assert!((updated_sun.color[0] - (216.0 / 255.0) * 0.6).abs() < 1e-6);
+        assert!((updated_sun.color[1] - (80.0 / 255.0) * 0.6).abs() < 1e-6);
+        assert!((updated_sun.color[2] - 0.0).abs() < 1e-6);
+
+        let (prelit_amb, prelit_sun) = lighting.pal5_prelit_colors.expect("prelit colors present");
+        assert!((prelit_amb[0] - 80.0 / 255.0).abs() < 1e-6);
+        assert!((prelit_sun[0] - 216.0 / 255.0).abs() < 1e-6);
+        let gloss_lift = lighting.pal5_static_gloss_lift.expect("gloss lift present");
+        assert!((gloss_lift[0] - (80.0 / 255.0) * 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn enable_prelight_toggles_between_zero_and_map_mix_without_touching_fog_or_prelit_colors() {
+        let sun = radiance::scene::DirectionalLight::new(Vec3::new(0.0, 1.0, 0.0), [0.5, 0.5, 0.5]);
+        let mut lighting = radiance::scene::SceneLighting::with_sun([0.4, 0.4, 0.4], vec![], sun);
+        lighting.pal5_prelit_colors = Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]));
+        lighting.fog = Some(radiance::scene::Fog::new([0.1, 0.2, 0.3], 100.0, 500.0));
+        lighting.pal5_skin_ambient_mix = Some(49.0);
+
+        apply_enable_prelight(&mut lighting, false, 0.65);
+        assert_eq!(lighting.pal5_skin_ambient_mix, Some(0.0));
+
+        apply_enable_prelight(&mut lighting, true, 0.65);
+        assert_eq!(lighting.pal5_skin_ambient_mix, Some(0.65));
+
+        assert_eq!(
+            lighting.pal5_prelit_colors,
+            Some(([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]))
+        );
+        assert!(lighting.fog.is_some());
+    }
+
+    fn make_role_item(
+        id: u32,
+        autoplay: bool,
+        attachments: Vec<fileformats::role_bin::RoleAttachment>,
+    ) -> AssetItem {
+        let mut unknown = [0u32; 17];
+        unknown[1] = 1;
+        unknown[7] = u32::from(autoplay);
+        AssetItem {
+            id,
+            unknown,
+            unknown_f32: [0.0; 2],
+            attachments,
+            file_path: Default::default(),
+            folder_folder: Default::default(),
+            empty_string: Default::default(),
+            uv_animation_path: Default::default(),
+        }
+    }
+
+    #[test]
+    fn map_prop_mounts_static_socket_child_without_parent_clip0_or_child_autoplay() {
+        // Mirrors PAL5Q shujuan_0_0.nod role 11109 (EXM_bangding, clip0=false)
+        // mounting role 11896 (EXY_huoyanjiguan01, anim=0, autoplay=false) on [@1].
+        let parent_def = make_role_item(
+            11109,
+            false,
+            vec![fileformats::role_bin::RoleAttachment {
+                mount: u32::from(b'1'),
+                resource_id: 11896,
+                animation_id: 0,
+                kind: 1,
+                offset: [0.0, 0.0, 0.0],
+            }],
+        );
+        let child_def = make_role_item(11896, false, vec![]);
+
+        let carrier = radiance::scene::CoreEntity::create("r11109".into(), true);
+        let locator = radiance::scene::CoreEntity::create("[@1]".into(), true);
+        locator.add_tag("[@1]");
+        carrier.attach(locator.clone());
+
+        let mut played = Vec::new();
+        setup_map_prop_with(
+            &parent_def,
+            &carrier,
+            true,
+            0,
+            &mut |_model, _clip| false,
+            &mut |_entity, model, clip| {
+                played.push((model, clip));
+                Ok(())
+            },
+            &mut |model| {
+                assert_eq!(model, 11896);
+                Ok((&child_def, radiance::scene::CoreEntity::create("r11896".into(), true)))
+            },
+        )
+        .expect("static socketed prop should mount without parent clip 0");
+
+        assert!(played.is_empty(), "neither parent nor non-autoplay child should play");
+        assert_eq!(locator.children().len(), 1);
+        assert_eq!(locator.children()[0].name(), "r11896");
+    }
+
+    #[test]
+    fn map_prop_mounts_negative_mount_attachment_to_carrier_root_and_plays_clip0() {
+        // Mirrors PAL5Q battlemap_mingzhouDLC_0_0.nod role 21312 (jz_mingzhou_chuan05, clip0=true)
+        // mounting role 12890 (EXL_MZCTKLH, anim=-1, offset=(0, 60, 70)) with mount=0xffffffff.
+        let parent_def = make_role_item(
+            21312,
+            true,
+            vec![fileformats::role_bin::RoleAttachment {
+                mount: u32::MAX,
+                resource_id: 12890,
+                animation_id: -1,
+                kind: 1,
+                offset: [0.0, 60.0, 70.0],
+            }],
+        );
+        let child_def = make_role_item(12890, true, vec![]);
+
+        let carrier = radiance::scene::CoreEntity::create("r21312".into(), true);
+        let mut played = Vec::new();
+        setup_map_prop_with(
+            &parent_def,
+            &carrier,
+            true,
+            0,
+            &mut |model, clip| model == 21312 && clip == 0,
+            &mut |_entity, model, clip| {
+                played.push((model, clip));
+                Ok(())
+            },
+            &mut |model| {
+                assert_eq!(model, 12890);
+                Ok((&child_def, radiance::scene::CoreEntity::create("r12890".into(), true)))
+            },
+        )
+        .expect("negative mount should attach to carrier root");
+
+        assert_eq!(played, vec![(21312, 0)]);
+        assert_eq!(carrier.children().len(), 1);
+        let attached = &carrier.children()[0];
+        assert_eq!(attached.name(), "r12890");
+        let pos = attached.transform().borrow().position();
+        assert!((pos.x - 0.0).abs() < 1e-6);
+        assert!((pos.y - 60.0).abs() < 1e-6);
+        assert!((pos.z - 70.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn map_prop_autoplays_standalone_clip0_and_mounts_recursive_child_attachments() {
+        // Standalone animated NOD prop (e.g. mingzhou_0_0.nod willow role 5160, no kind==1 attachments).
+        let willow = make_role_item(5160, true, vec![]);
+        let willow_entity = radiance::scene::CoreEntity::create("r5160".into(), true);
+        let mut played = Vec::new();
+        setup_map_prop_with(
+            &willow,
+            &willow_entity,
+            true,
+            0,
+            &mut |model, clip| model == 5160 && clip == 0,
+            &mut |_entity, model, clip| {
+                played.push((model, clip));
+                Ok(())
+            },
+            &mut |_| unreachable!("no child attachments"),
+        )
+        .expect("standalone animated prop should play clip 0");
+        assert_eq!(played, vec![(5160, 0)]);
+
+        // Recursive kind==1 attachment: root -> [@1] mid -> [@2] leaf (with autoplay on leaf).
+        let leaf_def = make_role_item(300, true, vec![]);
+        let mid_def = make_role_item(
+            200,
+            true,
+            vec![fileformats::role_bin::RoleAttachment {
+                mount: u32::from(b'2'),
+                resource_id: 300,
+                animation_id: 0,
+                kind: 1,
+                offset: [1.0, 2.0, 3.0],
+            }],
+        );
+        let root_def = make_role_item(
+            100,
+            true,
+            vec![fileformats::role_bin::RoleAttachment {
+                mount: u32::from(b'1'),
+                resource_id: 200,
+                animation_id: -1,
+                kind: 1,
+                offset: [0.0, 0.0, 0.0],
+            }],
+        );
+
+        let root = radiance::scene::CoreEntity::create("root".into(), true);
+        let root_slot = radiance::scene::CoreEntity::create("[@1]".into(), true);
+        root_slot.add_tag("[@1]");
+        root.attach(root_slot.clone());
+
+        let mut recursive_played = Vec::new();
+        setup_map_prop_with(
+            &root_def,
+            &root,
+            true,
+            0,
+            &mut |model, clip| model == 100 && clip == 0,
+            &mut |_entity, model, clip| {
+                recursive_played.push((model, clip));
+                Ok(())
+            },
+            &mut |model| match model {
+                200 => {
+                    let mid = radiance::scene::CoreEntity::create("mid".into(), true);
+                    let mid_slot = radiance::scene::CoreEntity::create("[@2]".into(), true);
+                    mid_slot.add_tag("[@2]");
+                    mid.attach(mid_slot);
+                    Ok((&mid_def, mid))
+                }
+                300 => Ok((&leaf_def, radiance::scene::CoreEntity::create("leaf".into(), true))),
+                other => anyhow::bail!("unexpected child {other}"),
+            },
+        )
+        .expect("recursive kind==1 attachments should mount");
+
+        assert_eq!(recursive_played, vec![(300, 0), (100, 0)]);
+        assert_eq!(root_slot.children().len(), 1);
+        let mid = &root_slot.children()[0];
+        let mid_slot = find_tagged_entity(mid, "[@2]").expect("mid socket");
+        assert_eq!(mid_slot.children().len(), 1);
+        assert_eq!(mid_slot.children()[0].name(), "leaf");
     }
 }

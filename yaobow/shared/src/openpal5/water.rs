@@ -62,14 +62,14 @@ fn local_water_bounds(water: &EnvWater) -> ([f32; 2], [f32; 2]) {
     ([-74.7, 74.7], [-69.6, 69.6])
 }
 
-struct HarborWaterMesh {
+struct PrequelWaterMesh {
     positions: Vec<Vec3>,
     colors: Vec<u32>,
     uvs: Vec<TexCoord>,
     indices: Vec<u32>,
 }
 
-fn load_harbor_water_mesh(loader: &AssetLoader, id: u32) -> Result<HarborWaterMesh> {
+fn load_prequel_water_mesh(loader: &AssetLoader, id: u32) -> Result<PrequelWaterMesh> {
     let asset = loader
         .index
         .get(&id)
@@ -105,7 +105,7 @@ fn load_harbor_water_mesh(loader: &AssetLoader, id: u32) -> Result<HarborWaterMe
                 .all(|&index| (index as usize) < vertices.len()),
         "water surface has invalid triangle indices"
     );
-    Ok(HarborWaterMesh {
+    Ok(PrequelWaterMesh {
         positions: vertices.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect(),
         colors: colors.clone(),
         uvs: uv.iter().map(|uv| TexCoord::new(uv.u, uv.v)).collect(),
@@ -113,11 +113,19 @@ fn load_harbor_water_mesh(loader: &AssetLoader, id: u32) -> Result<HarborWaterMe
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct FullWaterPass {
+    pub low_shader: bool,
+    pub refraction_mask: bool,
+    pub reflection_far_scale: f32,
+    pub reflection_scope: radiance::scene::WaterReflectionScope,
+}
+
 /// Build animated water-plane entities for all [`EnvWater`] records in a scene.
-pub fn build_water_entities(
+pub(super) fn build_water_entities(
     asset_loader: &AssetLoader,
     waters: &[EnvWater],
-    harbor_refraction: bool,
+    full_pass: Option<FullWaterPass>,
 ) -> Vec<ComRc<IEntity>> {
     if waters.is_empty() {
         return Vec::new();
@@ -158,21 +166,20 @@ pub fn build_water_entities(
         ];
 
         let profile = w.prequel.filter(|_| prequel);
-        let authored_mesh =
-            profile
-                .filter(|_| harbor_refraction)
-                .and_then(
-                    |profile| match load_harbor_water_mesh(asset_loader, profile.mesh_id) {
-                        Ok(mesh) => Some(mesh),
-                        Err(error) => {
-                            log::warn!(
-                                "Failed to load PAL5Q harbor water mesh {}: {error:#}",
-                                profile.mesh_id
-                            );
-                            None
-                        }
-                    },
-                );
+        let authored_mesh = profile
+            .filter(|profile| profile.mesh_id != 0)
+            .and_then(
+                |profile| match load_prequel_water_mesh(asset_loader, profile.mesh_id) {
+                    Ok(mesh) => Some(mesh),
+                    Err(error) => {
+                        log::warn!(
+                            "Failed to load PAL5Q water mesh {}: {error:#}",
+                            profile.mesh_id
+                        );
+                        None
+                    }
+                },
+            );
         let normal_path = match profile {
             Some(profile) => format!("/Texture/shader/wavesbump{}.tga", profile.wave_texture),
             None if prequel => PREQUEL_WAVES_BUMP_PATH.to_string(),
@@ -216,7 +223,17 @@ pub fn build_water_entities(
                 specular[1],
                 specular[2],
                 if authored_mesh.is_some() {
-                    3.0
+                    // 3 = waterX2 + refraction mask; 4 = waterX2 without mask;
+                    // 5 = waterX2Low (1 bump tap, c0 = WaterColor, alpha = 1, no mask).
+                    full_pass.as_ref().map_or(2.5, |pass| {
+                        if pass.low_shader {
+                            5.0
+                        } else if pass.refraction_mask {
+                            3.0
+                        } else {
+                            4.0
+                        }
+                    })
                 } else if profile.is_some() {
                     2.0
                 } else if prequel {
@@ -233,7 +250,7 @@ pub fn build_water_entities(
             .textures_with_samplers(
                 vec![bump_tex.clone(), mask.unwrap_or(bump_tex)],
                 if authored_mesh.is_some() {
-                    // The title's waterX2 uses linear min/mag without mip filtering.
+                    // The authored waterX2 uses linear min/mag without mip filtering.
                     vec![
                         SamplerDef {
                             anisotropy: false,

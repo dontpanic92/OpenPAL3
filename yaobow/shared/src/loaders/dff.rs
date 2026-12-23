@@ -1616,8 +1616,7 @@ impl Pal5AtomicState {
 
     #[cfg(not(vita))]
     fn apply_plain_skin(self, material: MaterialDef) -> MaterialDef {
-        let casts_shadow =
-            matches!(material.blend(), BlendMode::Opaque | BlendMode::AlphaTest);
+        let casts_shadow = matches!(material.blend(), BlendMode::Opaque | BlendMode::AlphaTest);
         let material = self.apply_single_pass(material);
         if self.split_plain_alpha {
             let mut params = *material.params();
@@ -1728,11 +1727,11 @@ pub(crate) fn create_geometry_internal(
     let rigid_state = atomic_state
         .filter(|_| skin_info.is_none())
         .map(|mut state| {
-            // Retail combines the material and frame flags on the atomic. Only
-            // feed frame flags into the rigid cull/alpha decisions for now.
+            // Retail combines the material and frame flags on the atomic.
             frame_state.include_flags(prt_flags(frame_prt));
             state.two_sided |= frame_state.two_sided;
             state.alpha_test |= frame_state.alpha_test;
+            state.use_first_material_ambient |= frame_state.use_first_material_ambient;
             state
         });
     let foliage_lighting = generated_foliage || legacy_foliage_lighting(frame_prt);
@@ -1744,6 +1743,10 @@ pub(crate) fn create_geometry_internal(
     #[cfg(not(vita))]
     let skin_ambient = atomic_state
         .filter(|_| pal5_skin && !pal5_skin_bump)
+        .and_then(|state| state.plain_ambient(materials));
+    #[cfg(not(vita))]
+    let rigid_ambient = rigid_state
+        .filter(|_| pal5_rigid_bump)
         .and_then(|state| state.plain_ambient(materials));
 
     struct MaterialGroupedIndices {
@@ -1990,6 +1993,7 @@ pub(crate) fn create_geometry_internal(
                         // MatFX callback uploads a different pair from the same material.
                         p.ambient[0] = (material.specular * 10.0).max(0.1);
                         p.ambient[1] = ((1.0 - material.ambient.min(0.99)) * 100.0).min(32.0);
+                        p.pal5_skin_ambient = rigid_ambient;
                         md =
                             md.with_program(radiance::rendering::ShaderProgram::Pal5RigidNormalLit);
                     }
@@ -3189,9 +3193,8 @@ mod harbor_skin_tests {
             .blend(BlendMode::Opaque)
             .cull(CullMode::Back)
             .build();
-        let blended =
-            pal5_atomic_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")])
-                .apply_single_pass(base.clone());
+        let blended = pal5_atomic_state(&[tag("[m("), tag("[m(]"), tag("[m*X$]")])
+            .apply_single_pass(base.clone());
         assert_eq!(blended.blend(), BlendMode::AlphaBlend);
         assert_eq!(blended.depth(), DepthMode::TestOnlyLessEqual);
         assert_eq!(blended.cull(), CullMode::None);
@@ -3212,8 +3215,7 @@ mod harbor_skin_tests {
         assert_eq!(additive.params().alpha_ref, 0.0);
 
         let untagged =
-            pal5_atomic_state(&[tag("name[m(*x$]"), tag("[m(*x$")])
-                .apply_single_pass(base.clone());
+            pal5_atomic_state(&[tag("name[m(*x$]"), tag("[m(*x$")]).apply_single_pass(base.clone());
         assert_eq!(untagged.key(), base.key());
     }
 
@@ -3539,6 +3541,10 @@ mod lightmap_cache_key_tests {
             (false, true, "[C$*]wake", "", Some(5), Pal4Effect),
             (true, true, "[C$*]wake", "", Some(5), Pal5PrelitLit),
             (true, true, "", "", Some(1), Pal5RigidNormalLit),
+            (true, true, "[M]", "", Some(1), Pal5RigidNormalLit),
+            (true, true, "", "[M]rigid", Some(1), Pal5RigidNormalLit),
+            (true, true, "[M]", "", None, StaticVertexGloss),
+            (false, true, "[M]", "", None, Pal5PrelitGloss),
             (true, true, "", "", None, StaticVertexGloss),
             (true, true, "[(]plant", "", None, StaticVertexGloss),
             (true, true, "", "[*(]effect", None, StaticVertexGloss),
@@ -3660,6 +3666,16 @@ mod lightmap_cache_key_tests {
                 assert_eq!(scale, 0.1);
                 assert!((power - 20.).abs() < 0.001);
                 assert_eq!([shadow_scale, shadow_power], [0.15, 32.]);
+                if tag.contains('M') || frame_tag.starts_with("[M]") {
+                    assert_eq!(
+                        mesh.material.params().pal5_skin_ambient,
+                        Some([1., 128. / 255., 64. / 255.])
+                    );
+                } else {
+                    assert_eq!(mesh.material.params().pal5_skin_ambient, None);
+                }
+            } else {
+                assert_eq!(mesh.material.params().pal5_skin_ambient, None);
             }
             if matches!(
                 expected_program,

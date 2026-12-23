@@ -1,4 +1,28 @@
-use crate::math::Vec3;
+use crate::math::{Mat44, Vec3};
+
+pub fn pal5_sun_frame(center: Vec3, eye: Vec3, scale: f32) -> Option<Mat44> {
+    let mut at = Vec3::sub(&center, &eye);
+    if at.norm2() <= f32::EPSILON {
+        return None;
+    }
+    at.normalize();
+    let mut right = Vec3::cross(&Vec3::UP, &at);
+    if right.norm2() < 1e-6 {
+        right = Vec3::new(1.0, 0.0, 0.0);
+    } else {
+        right.normalize();
+    }
+    // Retail's sun frame uses right × at, so local Y points down.
+    let up = Vec3::cross(&right, &at);
+    let mut matrix = Mat44::new_identity();
+    for (i, v) in [right, up, at, center].into_iter().enumerate() {
+        let scale = if i == 3 { 1.0 } else { scale };
+        matrix[0][i] = v.x * scale;
+        matrix[1][i] = v.y * scale;
+        matrix[2][i] = v.z * scale;
+    }
+    Some(matrix)
+}
 
 /// A scene light with world-space position, linear RGB and legacy range-based
 /// falloff. Native PAL3 shading uses the separate [`SceneLight::shading`]
@@ -173,6 +197,18 @@ pub struct Pal5UnshadowedLighting {
     pub skin_ambient_scale: f32,
 }
 
+/// Which world buckets PAL5Q's planar water reflection pass renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaterReflectionScope {
+    /// Sky only (`Reflection <= 1` in gameplay; `0x85d1d0`).
+    SkyOnly,
+    /// Sky and terrain only (`Reflection == 2` in gameplay; `0x85d2fd`).
+    TerrainOnly,
+    /// Full world: sky, terrain, props, effects, NPCs, players, and sun (`Reflection >= 3` or title state 4).
+    #[default]
+    Full,
+}
+
 /// Per-scene lighting environment consumed by the renderer when shading
 /// dynamically-lit objects (e.g. PAL3 actors and scenery).
 #[derive(Debug, Clone, Default)]
@@ -199,13 +235,19 @@ pub struct SceneLighting {
     /// blend their result toward [`Fog::color`] with view-space depth. `None`
     /// disables this general fog path.
     pub fog: Option<Fog>,
-    /// Shader-local fog for the Prequel harbor's shadowed terrain and static gloss.
+    /// Shader-local fog for PAL5Q shadowed terrain and static gloss.
     pub pal5_shadowed_world_fog: Option<Fog>,
     pub pal3_fog: Option<Pal3Fog>,
     /// Optional post-process bloom applied to the 3D scene before UI/ImGui.
     pub bloom: Option<Bloom>,
     /// World position of the scatter source and its additive exposure.
     pub light_scatter: Option<(Vec3, f32)>,
+    /// Authored world position for a PAL5 sun clump that does not follow the eye.
+    pub pal5_fixed_sun_position: Option<Vec3>,
+    /// Far-plane multiplier for PAL5Q planar water reflections (`0.50` at quality 2, `0.75` at quality 3, `1.0` at quality 4+ or title).
+    pub pal5_water_reflection_far_scale: f32,
+    /// World buckets rendered into PAL5Q's planar water reflection pass.
+    pub pal5_water_reflection_scope: WaterReflectionScope,
     /// Scene-wide grass tint; absent means the atlas colors are unmodified.
     pub grass_color: Option<[f32; 3]>,
     /// Fraction of grass color retained in full shadow, defaulting to one.
@@ -234,6 +276,9 @@ impl SceneLighting {
             pal3_fog: None,
             bloom: None,
             light_scatter: None,
+            pal5_fixed_sun_position: None,
+            pal5_water_reflection_far_scale: 1.0,
+            pal5_water_reflection_scope: WaterReflectionScope::Full,
             grass_color: None,
             grass_shadow_ambient: None,
             pal5_static_gloss_lift: None,
@@ -259,6 +304,9 @@ impl SceneLighting {
             pal3_fog: None,
             bloom: None,
             light_scatter: None,
+            pal5_fixed_sun_position: None,
+            pal5_water_reflection_far_scale: 1.0,
+            pal5_water_reflection_scope: WaterReflectionScope::Full,
             grass_color: None,
             grass_shadow_ambient: None,
             pal5_static_gloss_lift: None,

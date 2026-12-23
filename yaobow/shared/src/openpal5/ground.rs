@@ -14,7 +14,14 @@ use super::{
 const RAY_BOTTOM: f32 = -65535.0;
 const NPC_PLACEMENT_RAY_TOP: f32 = 10_000.0;
 const GROUND_MASK: u32 = 7;
+const WALL_MASK: u32 = 6;
 const DISABLED_FACE: u32 = 0x8000_0000;
+const DYNAMIC_FACE_MASK: u32 = 0x0ff0_0000;
+const GROUND_RAY_Y_OFFSET: f32 = 20.0;
+const MAX_STEP_DROP: f32 = 50.0;
+const WALL_SPHERE_Y_OFFSET: f32 = 20.0;
+const WALL_SPHERE_RADIUS: f32 = 5.0;
+const WALL_FACING_DOT_THRESHOLD: f32 = -0.01;
 
 pub struct GroundCollision {
     blocks: Vec<GroundBlock>,
@@ -29,6 +36,7 @@ struct GroundBlock {
 struct GroundLeaf {
     grid: Option<Grid>,
     faces: Vec<[[f32; 3]; 3]>,
+    wall_faces: Vec<[[f32; 3]; 3]>,
 }
 
 struct Grid {
@@ -79,6 +87,180 @@ impl GroundCollision {
             .filter_map(|block| block.height_at(x, z, ray_top))
             .reduce(f32::max)
     }
+
+    /// Nearest blocking wall-triangle normal (`flags & 6`) intersecting the sphere.
+    pub fn sphere_wall_hit(
+        &self,
+        center: [f32; 3],
+        radius: f32,
+        move_dir: [f32; 3],
+    ) -> Option<[f32; 3]> {
+        if !center.into_iter().all(f32::is_finite)
+            || !move_dir.into_iter().all(f32::is_finite)
+            || !radius.is_finite()
+            || radius <= 0.0
+        {
+            return None;
+        }
+        let mut best: Option<([f32; 3], f32)> = None;
+        for block in &self.blocks {
+            if let Some((normal, dist)) = block.sphere_wall_hit(center, radius, move_dir)
+                && best.is_none_or(|(_, prior)| dist < prior)
+            {
+                best = Some((normal, dist));
+            }
+        }
+        best.map(|(normal, _)| normal)
+    }
+
+    /// Retail NPC patrol step resolver with 3-retry off-axis collision recovery
+    /// (`Pal5Q 0x7c22b9..0x7c2470`, `0x7c6900`, `0x7c76d0`; `Pal5 0x7bac96`, `0x7bfbb0`).
+    pub fn resolve_npc_step(
+        &self,
+        current: [f32; 3],
+        target_xz: [f32; 2],
+        step_dist: f32,
+        side_pref: &mut bool,
+    ) -> Option<[f32; 3]> {
+        if !current.into_iter().all(f32::is_finite)
+            || !target_xz.into_iter().all(f32::is_finite)
+            || !step_dist.is_finite()
+            || step_dist <= 0.0
+        {
+            return None;
+        }
+        let dx = target_xz[0] - current[0];
+        let dz = target_xz[1] - current[2];
+        let len = dx.hypot(dz);
+        if len <= 1e-6 {
+            return None;
+        }
+        let move_dir = [dx / len, 0.0, dz / len];
+        let direct_xz = [
+            current[0] + move_dir[0] * step_dist,
+            current[2] + move_dir[2] * step_dist,
+        ];
+        let (mode, normal_or_dir) = match self.check_npc_step(current, direct_xz) {
+            StepCheck::Clear(y) => return Some([direct_xz[0], y, direct_xz[1]]),
+            StepCheck::DropBlocked => return None,
+            StepCheck::WallBlocked(normal) => (AltMode::WallSlide, normal),
+            StepCheck::EdgeBlocked(dir) => (AltMode::CardinalEdge, dir),
+        };
+
+        // Retry 1: slide along wall normal (mode 2) or ground-miss cardinal axis (mode 3).
+        match self.try_alt_step(current, move_dir, step_dist, normal_or_dir, mode) {
+            AltStepOutcome::Clear(pos) => return Some(pos),
+            AltStepOutcome::DropBlocked => return None,
+            AltStepOutcome::Retryable => {}
+        }
+
+        // Retry 2: perpendicular to move_dir using current side preference.
+        let perp_ref = if *side_pref {
+            move_dir
+        } else {
+            [-move_dir[0], 0.0, -move_dir[2]]
+        };
+        match self.try_alt_step(current, move_dir, step_dist, perp_ref, AltMode::WallSlide) {
+            AltStepOutcome::Clear(pos) => return Some(pos),
+            AltStepOutcome::DropBlocked => return None,
+            AltStepOutcome::Retryable => {}
+        }
+
+        // Retry 3: opposite perpendicular; flip side preference when this succeeds.
+        let opp_ref = [-perp_ref[0], 0.0, -perp_ref[2]];
+        match self.try_alt_step(current, move_dir, step_dist, opp_ref, AltMode::WallSlide) {
+            AltStepOutcome::Clear(pos) => {
+                *side_pref = !*side_pref;
+                Some(pos)
+            }
+            AltStepOutcome::DropBlocked | AltStepOutcome::Retryable => None,
+        }
+    }
+
+    fn check_npc_step(&self, current: [f32; 3], next_xz: [f32; 2]) -> StepCheck {
+        let dx = next_xz[0] - current[0];
+        let dz = next_xz[1] - current[2];
+        let len = dx.hypot(dz);
+        let step_dir = if len > 1e-6 {
+            [dx / len, 0.0, dz / len]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let Some(out_y) = self.height_at(next_xz[0], next_xz[1], current[1] + GROUND_RAY_Y_OFFSET)
+        else {
+            return StepCheck::EdgeBlocked(octant_cardinal(step_dir));
+        };
+        if current[1] - out_y >= MAX_STEP_DROP {
+            return StepCheck::DropBlocked;
+        }
+        let sphere_center = [next_xz[0], out_y + WALL_SPHERE_Y_OFFSET, next_xz[1]];
+        if let Some(normal) = self.sphere_wall_hit(sphere_center, WALL_SPHERE_RADIUS, step_dir) {
+            return StepCheck::WallBlocked(normal);
+        }
+        StepCheck::Clear(out_y)
+    }
+
+    fn try_alt_step(
+        &self,
+        current: [f32; 3],
+        move_dir: [f32; 3],
+        step_dist: f32,
+        ref_vec: [f32; 3],
+        mode: AltMode,
+    ) -> AltStepOutcome {
+        let (dir_x, dir_z, dot) = match mode {
+            AltMode::WallSlide => {
+                let n_len = ref_vec[0].hypot(ref_vec[2]);
+                if n_len <= 1e-6 {
+                    return AltStepOutcome::Retryable;
+                }
+                let nx = ref_vec[0] / n_len;
+                let nz = ref_vec[2] / n_len;
+                // (0, 1, 0) x (nx, 0, nz) = (nz, 0, -nx)
+                let (mut tx, mut tz) = (nz, -nx);
+                let mut dot = tx * move_dir[0] + tz * move_dir[2];
+                if dot < 0.0 {
+                    tx = -tx;
+                    tz = -tz;
+                    dot = -dot;
+                }
+                (tx, tz, dot)
+            }
+            AltMode::CardinalEdge => {
+                let dot = (ref_vec[0] * move_dir[0] + ref_vec[2] * move_dir[2]).abs();
+                (ref_vec[0], ref_vec[2], dot)
+            }
+        };
+        let scale = (dot * 0.9).max(0.2);
+        let alt_xz = [
+            current[0] + dir_x * scale * step_dist,
+            current[2] + dir_z * scale * step_dist,
+        ];
+        match self.check_npc_step(current, alt_xz) {
+            StepCheck::Clear(y) => AltStepOutcome::Clear([alt_xz[0], y, alt_xz[1]]),
+            StepCheck::DropBlocked => AltStepOutcome::DropBlocked,
+            StepCheck::WallBlocked(_) | StepCheck::EdgeBlocked(_) => AltStepOutcome::Retryable,
+        }
+    }
+}
+
+enum StepCheck {
+    Clear(f32),
+    DropBlocked,
+    WallBlocked([f32; 3]),
+    EdgeBlocked([f32; 3]),
+}
+
+#[derive(Clone, Copy)]
+enum AltMode {
+    WallSlide,
+    CardinalEdge,
+}
+
+enum AltStepOutcome {
+    Clear([f32; 3]),
+    DropBlocked,
+    Retryable,
 }
 
 impl GroundBlock {
@@ -97,6 +279,7 @@ impl GroundBlock {
             };
             let grid = Grid::new(&leaf, patch)?;
             let mut faces = Vec::new();
+            let mut wall_faces = Vec::new();
             for triangle in leaf.triangles {
                 let flags = (triangle.color & 0xff00_ffff) | ((triangle.color & 0x00ff_0000) >> 4);
                 if flags & GROUND_MASK == 0 || flags & DISABLED_FACE != 0 {
@@ -123,11 +306,18 @@ impl GroundBlock {
                     ])
                 };
                 let [a, b, c] = triangle.indices;
-                faces.push([vertex(a)?, vertex(b)?, vertex(c)?]);
+                let face = [vertex(a)?, vertex(b)?, vertex(c)?];
+                faces.push(face);
+                if flags & WALL_MASK != 0 && flags & DYNAMIC_FACE_MASK == 0 {
+                    wall_faces.push(face);
+                }
             }
             if grid.is_some() || !faces.is_empty() {
-                leaves[leaf.tile_z as usize * edge + leaf.tile_x as usize] =
-                    Some(GroundLeaf { grid, faces });
+                leaves[leaf.tile_z as usize * edge + leaf.tile_x as usize] = Some(GroundLeaf {
+                    grid,
+                    faces,
+                    wall_faces,
+                });
             }
         }
         Ok(Self {
@@ -161,6 +351,41 @@ impl GroundBlock {
                         && best.is_none_or(|prior| y > prior)
                     {
                         best = Some(y);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    fn sphere_wall_hit(
+        &self,
+        center: [f32; 3],
+        radius: f32,
+        move_dir: [f32; 3],
+    ) -> Option<([f32; 3], f32)> {
+        let span = BLOCK_WORLD_SIZE / self.edge as f32;
+        let last = self.edge as i32 - 1;
+        let range = |value: f32, origin: f32| {
+            let min = (((value - radius) - origin) / span).floor() as i32;
+            let max = (((value + radius) - origin) / span).floor() as i32;
+            min.max(0)..=max.min(last)
+        };
+        let mut best: Option<([f32; 3], f32)> = None;
+        for row in range(center[2], self.origin[1]) {
+            for col in range(center[0], self.origin[0]) {
+                let Some(leaf) = &self.leaves[row as usize * self.edge + col as usize] else {
+                    continue;
+                };
+                for &face in &leaf.wall_faces {
+                    let Some((normal, dist)) = sphere_triangle_hit(center, radius, face) else {
+                        continue;
+                    };
+                    if dot3(move_dir, normal) >= WALL_FACING_DOT_THRESHOLD {
+                        continue;
+                    }
+                    if best.is_none_or(|(_, prior)| dist < prior) {
+                        best = Some((normal, dist));
                     }
                 }
             }
@@ -246,6 +471,113 @@ fn face_height([a, b, c]: [[f32; 3]; 3], x: f32, z: f32) -> Option<f32> {
     // Retail expands the triangle edge tests by 1e-5 of the determinant.
     (u >= -1e-5 && v >= -1e-5 && u + v <= 1.0 + 1e-5)
         .then(|| a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]))
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn closest_point_on_triangle(p: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
+    let ab = sub3(b, a);
+    let ac = sub3(c, a);
+    let ap = sub3(p, a);
+    let d1 = dot3(ab, ap);
+    let d2 = dot3(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+
+    let bp = sub3(p, b);
+    let d3 = dot3(ab, bp);
+    let d4 = dot3(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2]];
+    }
+
+    let cp = sub3(p, c);
+    let d5 = dot3(ab, cp);
+    let d6 = dot3(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2]];
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let bc = sub3(c, b);
+        return [b[0] + w * bc[0], b[1] + w * bc[1], b[2] + w * bc[2]];
+    }
+
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    [
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ]
+}
+
+fn sphere_triangle_hit(
+    center: [f32; 3],
+    radius: f32,
+    [a, b, c]: [[f32; 3]; 3],
+) -> Option<([f32; 3], f32)> {
+    let raw_n = cross3(sub3(b, a), sub3(c, a));
+    let len_sq = dot3(raw_n, raw_n);
+    if len_sq <= 1e-12 {
+        return None;
+    }
+    let inv_len = len_sq.sqrt().recip();
+    let normal = [raw_n[0] * inv_len, raw_n[1] * inv_len, raw_n[2] * inv_len];
+    let signed_dist = dot3(sub3(center, a), normal);
+    if signed_dist.abs() > radius {
+        return None;
+    }
+    let closest = closest_point_on_triangle(center, [a, b, c]);
+    let delta = sub3(center, closest);
+    (dot3(delta, delta) <= radius * radius).then_some((normal, signed_dist))
+}
+
+fn octant_cardinal(dir: [f32; 3]) -> [f32; 3] {
+    let deg = dir[2].clamp(-1.0, 1.0).acos().to_degrees() as i32;
+    let mut angle = if dir[0] < 0.0 { 360 - deg } else { deg };
+    if angle >= 360 {
+        angle -= 360;
+    }
+    if angle < 0 {
+        angle += 360;
+    }
+    match angle / 45 {
+        0 | 7 => [0.0, 0.0, 1.0],
+        1 | 2 => [1.0, 0.0, 0.0],
+        3 | 4 => [0.0, 0.0, -1.0],
+        _ => [-1.0, 0.0, 0.0],
+    }
 }
 
 #[cfg(test)]
@@ -352,5 +684,117 @@ mod tests {
         assert_eq!(ground.height_at(x + 185., 5., 100.), Some(25.));
         assert_eq!(ground.height_at(x + 150., 10., 100.), None);
         assert_eq!(ground.height_at(x + 195., 15., 100.), None);
+    }
+
+    fn add_quad(leaf: &mut GrassLeaf, v: [[f32; 3]; 4], flags: u32) {
+        let base = leaf.vertices.len() as u16;
+        leaf.vertices.extend(v);
+        leaf.triangles.push(GrassTri {
+            indices: [base, base + 1, base + 2],
+            color: flags,
+        });
+        leaf.triangles.push(GrassTri {
+            indices: [base, base + 2, base + 3],
+            color: flags,
+        });
+    }
+
+    fn floor_leaf(min_x: f32, max_x: f32, min_z: f32, max_z: f32, y: f32) -> GrassLeaf {
+        let mut leaf = leaf();
+        // Front-facing upward floor: (v1 - v0) x (v2 - v0) has +Y.
+        add_quad(
+            &mut leaf,
+            [
+                [min_x, y, min_z],
+                [min_x, y, max_z],
+                [max_x, y, max_z],
+                [max_x, y, min_z],
+            ],
+            2,
+        );
+        leaf
+    }
+
+    #[test]
+    fn resolve_npc_step_blocks_drop_of_50_without_retrying() {
+        let mut leaf = floor_leaf(0., 30., 0., 30., 100.);
+        add_quad(
+            &mut leaf,
+            [
+                [30., 50., 0.],
+                [30., 50., 30.],
+                [60., 50., 30.],
+                [60., 50., 0.],
+            ],
+            2,
+        );
+        let ground = collision(leaf, [0., 0.], &[]);
+        let mut side_pref = false;
+        // Direct step lands on y=50 (drop == 50 >= MAX_STEP_DROP), so retail skips all retries.
+        let res = ground.resolve_npc_step([29., 100., 15.], [50., 15.], 5., &mut side_pref);
+        assert_eq!(res, None);
+    }
+
+    #[test]
+    fn resolve_npc_step_slides_along_blocking_wall_and_ignores_backface() {
+        let mut leaf = floor_leaf(0., 100., 0., 100., 0.);
+        // Wall at x = 25 with normal (-1, 0, 0), blocking +X movement.
+        add_quad(
+            &mut leaf,
+            [
+                [25., 0., 0.],
+                [25., 0., 100.],
+                [25., 40., 100.],
+                [25., 40., 0.],
+            ],
+            2,
+        );
+        let ground = collision(leaf, [0., 0.], &[]);
+        let mut side_pref = false;
+        // Moving diagonally (+X, +Z) hits wall at x=25 (sphere radius 5 at x=21) and slides along +Z.
+        let res = ground
+            .resolve_npc_step([18., 0., 20.], [48., 50.], 4., &mut side_pref)
+            .expect("should slide along wall");
+        assert!(
+            (res[0] - 18.).abs() < 1e-3,
+            "expected slide along Z, got {res:?}"
+        );
+        assert!(res[2] > 20., "expected +Z progress, got {res:?}");
+
+        // Moving away (-X) from the same wall ignores it because dot(move_dir, normal) > -0.01.
+        let away = ground
+            .resolve_npc_step([21., 0., 20.], [5., 20.], 4., &mut side_pref)
+            .expect("moving away from wall should be clear");
+        assert!((away[0] - 17.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn resolve_npc_step_recovers_on_ground_miss_via_octant_cardinal() {
+        // Floor covers x in [0, 30], z in [0, 100].
+        let ground = collision(floor_leaf(0., 30., 0., 100., 0.), [0., 0.], &[]);
+        let mut side_pref = false;
+        // At x=29, moving (+1, +2) crosses x=30 (ground miss); octant 0 picks (0, 0, +1).
+        let res = ground
+            .resolve_npc_step([29., 0., 20.], [39., 40.], 4., &mut side_pref)
+            .expect("should recover along +Z cardinal");
+        assert!((res[0] - 29.).abs() < 1e-3);
+        assert!(res[2] > 20.);
+    }
+
+    #[test]
+    fn resolve_npc_step_uses_retry3_and_flips_side_pref() {
+        // Floor covers x in [0, 40], z in [0, 20].
+        // Actor is at (39, 0, 19.5) walking +X (blocked by ground miss at x=40).
+        // Retry 1 tries +X (still misses).
+        // Retry 2 with side_pref=false tries (0,1,0) x (-1,0,0) = +Z (misses z > 20).
+        // Retry 3 tries -Z (clear!) and flips side_pref to true.
+        let ground = collision(floor_leaf(0., 40., 0., 20., 0.), [0., 0.], &[]);
+        let mut side_pref = false;
+        let res = ground
+            .resolve_npc_step([39., 0., 19.5], [60., 19.5], 5., &mut side_pref)
+            .expect("retry 3 should step into -Z");
+        assert!((res[0] - 39.).abs() < 1e-3);
+        assert!((res[2] - 18.5).abs() < 1e-3);
+        assert!(side_pref, "successful retry 3 must toggle side_pref");
     }
 }

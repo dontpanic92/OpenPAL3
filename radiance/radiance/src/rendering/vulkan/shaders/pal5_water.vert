@@ -72,7 +72,8 @@ void main() {
     // Match `waterX2.vsh`: world XZ * wave_uv_scale (e.g. 0.01 -> 1 tile per
     // 100 world units) with 4 scrolling octaves (1x, 2x, 4x, 8x).
     float t = perFrameUbo.waterTime.x * speed;
-    vec2 baseUv = (mat.emissive.w > 2.5 ? position.xz : world.xz) * uvScale;
+    bool authoredMesh = mat.emissive.w >= 2.5;
+    vec2 baseUv = (authoredMesh ? position.xz : world.xz) * uvScale;
     if (mat.emissive.w > 0.5) {
         // Retail scales seconds by 0.01, then multiplies by 200/400/200/100.
         // Fold those factors together; octaves 1 and 3 share the offset.

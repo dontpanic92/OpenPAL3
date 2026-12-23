@@ -97,6 +97,7 @@ pub(super) struct ReflectionCameras {
     pub world: PerFrameUniformBuffer,
     pub sky: PerFrameUniformBuffer,
     pub sun: Option<PerFrameUniformBuffer>,
+    pub scope: crate::scene::WaterReflectionScope,
 }
 
 pub(super) struct WaterCameraFrames {
@@ -155,6 +156,12 @@ impl Drop for WaterCameraFrames {
 
 pub(super) fn uses_harbor_refraction(object: &super::render_object::VulkanRenderObject) -> bool {
     is_harbor_water(object.material())
+}
+
+pub(super) fn writes_water_refraction_mask(
+    object: &super::render_object::VulkanRenderObject,
+) -> bool {
+    uses_harbor_refraction(object) && object.material().params().emissive[3] < 3.5
 }
 
 pub(super) fn is_harbor_deferred_skin(object: &super::render_object::VulkanRenderObject) -> bool {
@@ -525,16 +532,24 @@ pub(super) fn mirrored_view_matrix(cam: &Camera, water_y: f32) -> Mat44 {
     Mat44::inversed(refl_xform.matrix())
 }
 
-pub(super) fn harbor_sun_reflection_view(
+pub(super) fn water_sun_reflection_view(
     reflected_view: &Mat44,
-    eye_y: f32,
+    eye: Vec3,
     water_y: f32,
-) -> Mat44 {
-    // The harbor sun's offset and facing are unchanged; its entire clump
-    // follows the reflected eye. Move only this draw by the eye displacement.
+    fixed_position: Option<Vec3>,
+) -> Option<Mat44> {
+    let reflected_eye = Vec3::new(eye.x, 2.0 * water_y - eye.y, eye.z);
+    if let Some(position) = fixed_position {
+        let main = crate::scene::pal5_sun_frame(position, eye, 1.0)?;
+        let reflected = crate::scene::pal5_sun_frame(position, reflected_eye, 1.0)?;
+        // The submitted instance still has its main-view frame. Replace only
+        // that frame's placement and facing for this reflected draw.
+        let correction = Mat44::multiplied(&reflected, &Mat44::inversed(&main));
+        return Some(Mat44::multiplied(reflected_view, &correction));
+    }
     let mut follow_eye = Mat44::new_identity();
-    follow_eye[1][3] = 2.0 * (water_y - eye_y);
-    Mat44::multiplied(reflected_view, &follow_eye)
+    follow_eye[1][3] = 2.0 * (water_y - eye.y);
+    Some(Mat44::multiplied(reflected_view, &follow_eye))
 }
 
 #[cfg(test)]
@@ -572,12 +587,49 @@ mod tests {
             .set_position(&eye)
             .look_at(&Vec3::new(200.0, 20.0, 60.0));
         let view = mirrored_view_matrix(&camera, 10.0);
-        let sun_view = harbor_sun_reflection_view(&view, eye.y, 10.0);
+        let sun_view = water_sun_reflection_view(&view, eye, 10.0, None).unwrap();
         let main_sun = Vec3::add(&eye, &Vec3::new(340.0, 220.0, 75.0));
         let reflected_sun = Vec3::new(main_sun.x, main_sun.y - 200.0, main_sun.z);
         let expected = Vec3::crossed_mat(&reflected_sun, &view);
         let actual = Vec3::crossed_mat(&main_sun, &sun_view);
         assert!(Vec3::sub(&actual, &expected).norm2() < 1e-6);
         assert!(Vec3::sub(&Vec3::crossed_mat(&main_sun, &view), &expected).norm2() > 1e4);
+    }
+
+    #[test]
+    fn reflected_fixed_sun_keeps_its_center_and_refaces_the_mirrored_eye() {
+        let eye = Vec3::new(40.0, 110.0, -70.0);
+        let position = Vec3::new(80.0, 70.0, 150.0);
+        let mirrored_eye = Vec3::new(40.0, -90.0, -70.0);
+        let view = Mat44::new_identity();
+        let correction = water_sun_reflection_view(&view, eye, 10.0, Some(position)).unwrap();
+        let main = crate::scene::pal5_sun_frame(position, eye, 1.0).unwrap();
+        let actual = Mat44::multiplied(&correction, &main);
+        let expected = crate::scene::pal5_sun_frame(position, mirrored_eye, 1.0).unwrap();
+        for row in 0..3 {
+            for col in 0..4 {
+                assert!((actual[row][col] - expected[row][col]).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_reflection_frustum_clips_far_geometry_for_quality_three() {
+        let mut camera = Camera::new_with_params(0.7, 16.0 / 9.0, 10.0, 4_000.0);
+        camera
+            .transform_mut()
+            .set_position(&Vec3::new(0.0, 100.0, 0.0))
+            .look_at(&Vec3::new(0.0, 100.0, -100.0));
+        let view = mirrored_view_matrix(&camera, 0.0);
+        let full = camera.frustum_for_view(&view);
+        let q3_proj = camera.projection_with_far(camera.far_clip() * 0.75);
+        let q3 = camera.frustum_for_view_and_projection(&view, &q3_proj);
+        // Geometry at 3500 units is inside the 4000-unit full reflection but
+        // clipped by quality 3's 0.75x (3000-unit) far plane.
+        let far_box = ([-5.0, -105.0, -3505.0], [5.0, -95.0, -3495.0]);
+        let near_box = ([-5.0, -105.0, -2505.0], [5.0, -95.0, -2495.0]);
+        assert!(crate::math::aabb_visible(far_box.0, far_box.1, &full));
+        assert!(!crate::math::aabb_visible(far_box.0, far_box.1, &q3));
+        assert!(crate::math::aabb_visible(near_box.0, near_box.1, &q3));
     }
 }

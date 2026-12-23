@@ -37,6 +37,8 @@ pub struct MapSun {
     pub ambient_scale: f32,
     /// Scale of the environment directional light color (`DLit`).
     pub sun_scale: f32,
+    /// Per-map material-ambient blend weight (`PreLit`, `MapInfo + 0x394`, default `1.0`).
+    pub pre_lit: f32,
     /// Scale of sun RGB used for rigid gloss (`Reflection`).
     pub gloss_specular: f32,
     /// Fraction of grass tint retained in full shadow (`Ambient`, or 1 for `UnderWater`).
@@ -45,9 +47,11 @@ pub struct MapSun {
     pub vis_len_scale: u32,
     /// Explicit override of the environment's distance fog.
     pub use_fog: Option<bool>,
+    /// `Shadow=0` disables the map's directional shadow-map path.
+    pub use_shadows: bool,
     /// Sky rotation in tenths of a degree per second (`SkyRot`).
     pub sky_rotation: Option<i32>,
-    /// PAL5Q radial light scattering exposure, separate from distance fog and HDR.
+    /// Radial light scattering exposure, separate from distance fog and HDR.
     /// A nonpositive exposure disables the pass.
     pub scatter_exposure: f32,
 }
@@ -69,10 +73,12 @@ impl MapInfoFile {
         let mut center = (2560.0f32, 2560.0f32);
         let mut ambient_scale = 1.0;
         let mut sun_scale = 1.0;
+        let mut pre_lit = 1.0;
         let mut gloss_specular = 0.0;
         let mut underwater = false;
         let mut vis_len_scale = DEFAULT_VIS_LEN_SCALE;
         let mut use_fog = None;
+        let mut use_shadows = true;
         let mut scatter_exp = 0;
         let mut sky_rotation = None;
 
@@ -82,10 +88,12 @@ impl MapInfoFile {
                          center: (f32, f32),
                          ambient_scale,
                          sun_scale,
+                         pre_lit,
                          gloss_specular,
                          underwater,
                          vis_len_scale,
                          use_fog,
+                         use_shadows,
                          sky_rotation,
                          scatter_exp: i32| {
             if let (Some(id), Some(label)) = std::mem::take(display) {
@@ -119,10 +127,12 @@ impl MapInfoFile {
                         position,
                         ambient_scale,
                         sun_scale,
+                        pre_lit,
                         gloss_specular,
                         grass_shadow_ambient: if underwater { 1.0 } else { ambient_scale },
                         vis_len_scale,
                         use_fog,
+                        use_shadows,
                         sky_rotation,
                         scatter_exposure: if scatter_exp == 0 {
                             0.03
@@ -145,20 +155,24 @@ impl MapInfoFile {
                     center,
                     ambient_scale,
                     sun_scale,
+                    pre_lit,
                     gloss_specular,
                     underwater,
                     vis_len_scale,
                     use_fog,
+                    use_shadows,
                     sky_rotation,
                     scatter_exp,
                 );
                 center = (2560.0, 2560.0);
                 ambient_scale = 1.0;
                 sun_scale = 1.0;
+                pre_lit = 1.0;
                 gloss_specular = 0.0;
                 underwater = false;
                 vis_len_scale = DEFAULT_VIS_LEN_SCALE;
                 use_fog = None;
+                use_shadows = true;
                 scatter_exp = 0;
                 sky_rotation = None;
                 continue;
@@ -188,6 +202,13 @@ impl MapInfoFile {
                         sun_scale = value;
                     }
                 }
+                "PreLit" => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        pre_lit = value;
+                    }
+                }
                 "Reflection" => {
                     if let Ok(value) = v.parse::<f32>()
                         && value.is_finite()
@@ -197,6 +218,9 @@ impl MapInfoFile {
                 }
                 "UnderWater" => underwater = v.parse::<i32>().is_ok_and(|value| value != 0),
                 "UseFog" => use_fog = v.parse::<i32>().ok().map(|value| value != 0),
+                _ if k.eq_ignore_ascii_case("Shadow") => {
+                    use_shadows = v.parse::<i32>().map_or(true, |value| value != 0);
+                }
                 "SkyRot" => sky_rotation = v.parse().ok(),
                 _ if k.eq_ignore_ascii_case("ScatterExp") => {
                     scatter_exp = v.parse().unwrap_or_default();
@@ -224,10 +248,12 @@ impl MapInfoFile {
             center,
             ambient_scale,
             sun_scale,
+            pre_lit,
             gloss_specular,
             underwater,
             vis_len_scale,
             use_fog,
+            use_shadows,
             sky_rotation,
             scatter_exp,
         );
@@ -257,6 +283,16 @@ mod tests {
         assert_eq!(maps.sun("backward").unwrap().sky_rotation, Some(-7));
         assert_eq!(maps.sun("still").unwrap().sky_rotation, Some(0));
         assert_eq!(maps.sun("unset").unwrap().sky_rotation, None);
+    }
+
+    #[test]
+    fn pre_lit_defaults_to_one_and_parses_finite_floats() {
+        let maps = super::MapInfoFile::parse(
+            "[1]\nName=custom\nPreLit=0.4\n[2]\nName=unset\n[3]\nName=zero\nPreLit=0.0\n",
+        );
+        assert!((maps.sun("custom").unwrap().pre_lit - 0.4).abs() < 1e-6);
+        assert!((maps.sun("unset").unwrap().pre_lit - 1.0).abs() < 1e-6);
+        assert_eq!(maps.sun("zero").unwrap().pre_lit, 0.0);
     }
     use super::*;
 
@@ -299,7 +335,17 @@ mod tests {
     }
 
     #[test]
-    fn prequel_scatter_exposure_is_independent_of_fog_and_defaults_per_map() {
+    fn directional_shadow_setting_defaults_on_for_each_map() {
+        let maps = MapInfoFile::parse(
+            "[1]\nName=disabled\nShadow=0\n[2]\nName=default\n[3]\nName=enabled\nShadow=1\n",
+        );
+        assert!(!maps.sun("disabled").unwrap().use_shadows);
+        assert!(maps.sun("default").unwrap().use_shadows);
+        assert!(maps.sun("enabled").unwrap().use_shadows);
+    }
+
+    #[test]
+    fn scatter_exposure_is_independent_of_fog_and_defaults_per_map() {
         let maps = MapInfoFile::parse(
             "[9998]\nName=jiemian\nUseFog=0\nscatterExp=12\n\
              [1]\nName=default\n\

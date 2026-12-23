@@ -491,6 +491,12 @@ fn pal5_grass_gpu_tints_atlas_and_casts_shadows_from_wind_swept_cards() {
 }
 
 #[test]
+#[ignore = "requires a working Vulkan loader and ICD"]
+fn pal5_water_low_and_reflection_scope_gpu_matches_retail_gates() {
+    check_quad_gpu(None, Some(ShaderProgram::Pal5Water));
+}
+
+#[test]
 #[ignore = "requires PAL3_QUAD_AUTHORED_FRAMES and a working Vulkan loader/ICD"]
 fn original_authored_quad_frames_match_reference_pixels_with_shipped_textures() {
     let frames = serde_json::from_slice(
@@ -806,6 +812,17 @@ fn check_quad_gpu(authored: Option<AuthoredQuadFrames>, opacity: Option<ShaderPr
                 &mut target,
                 &shadow_map,
                 program,
+            );
+        } else if opacity == Some(ShaderProgram::Pal5Water) {
+            check_pal5_water_low(
+                &device,
+                &allocator,
+                &runner,
+                &descriptors,
+                &manager,
+                &shaders,
+                &mut textures,
+                &mut target,
             );
         } else if let Some(program) = opacity {
             if program == ShaderProgram::Pal3Actor {
@@ -1449,9 +1466,10 @@ fn check_pal4_effect(
     use CullMode::{Back, None as TwoSided};
     use DepthMode::{TestOnly, TestWriteLessEqual};
 
-    let texture = TextureStore::get_or_update_straight(&format!("test::{program:?}-straight"), || {
-        Some(image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap())
-    });
+    let texture =
+        TextureStore::get_or_update_straight(&format!("test::{program:?}-straight"), || {
+            Some(image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap())
+        });
     let lit = program == ShaderProgram::Pal5PrelitLit;
     for fog_enabled in [false, true] {
         let mut per_frame =
@@ -2317,7 +2335,15 @@ fn check_pal3_geometry(
 
             let mut scratch = super::super::culling::FrameScratch::new();
             let sun = Vec3::new(1., 1., 0.);
-            scratch.bucketize_visible(&[sprite], &camera, true, Some(sun), None);
+            scratch.bucketize_visible(
+                &[sprite],
+                &camera,
+                true,
+                Some(sun),
+                None,
+                1.0,
+                crate::scene::WaterReflectionScope::Full,
+            );
             let [(_, billboard)] = scratch.visible_for_prepare.as_slice() else {
                 panic!("visible flame did not reach draw preparation");
             };
@@ -3002,7 +3028,15 @@ fn check_grass(
         entity.set_rendering_component(Some(Rc::new(component)));
         let sun = Vec3::new(1.0, 0.0, 0.0);
         let mut scratch = super::super::culling::FrameScratch::new();
-        scratch.bucketize_visible(&[entity], &camera, true, Some(sun), None);
+        scratch.bucketize_visible(
+            &[entity],
+            &camera,
+            true,
+            Some(sun),
+            None,
+            1.0,
+            crate::scene::WaterReflectionScope::Full,
+        );
         assert!(scratch.visible_for_prepare.is_empty());
         let (_, _, volumes) = super::super::culling::compute_cascades(&camera, sun).unwrap();
         scratch.cull_shadow_casters(&volumes);
@@ -3333,7 +3367,15 @@ fn check_vertex_lighting(
         let (other, _) = entity(ShaderProgram::TexturedNoLight, behind_main, 0.0);
         let (water, _) = entity(ShaderProgram::Pal5Water, Vec3::new(0.0, 0.0, -6.0), 3.0);
         let mut frame = FrameScratch::new();
-        frame.bucketize_visible(&[npc, other, water], &camera, true, None, None);
+        frame.bucketize_visible(
+            &[npc.clone(), other.clone(), water.clone()],
+            &camera,
+            true,
+            None,
+            None,
+            1.0,
+            crate::scene::WaterReflectionScope::Full,
+        );
         assert_eq!(
             frame.transparent_ordered.len(),
             1,
@@ -3347,6 +3389,26 @@ fn check_vertex_lighting(
                 .iter()
                 .any(|(obj, _)| Rc::ptr_eq(obj, &npc_draw))
         );
+        // Gameplay Reflection 2 (TerrainOnly) and Reflection 0-1 (SkyOnly)
+        // must exclude non-terrain NPCs/props from reflection_only.
+        for (scope, far_scale) in [
+            (crate::scene::WaterReflectionScope::TerrainOnly, 0.50),
+            (crate::scene::WaterReflectionScope::SkyOnly, 1.0),
+        ] {
+            frame.bucketize_visible(
+                &[npc.clone(), other.clone(), water.clone()],
+                &camera,
+                true,
+                None,
+                None,
+                far_scale,
+                scope,
+            );
+            assert!(
+                frame.reflection_only.is_empty(),
+                "{scope:?} must exclude non-terrain NPC from reflection_only"
+            );
+        }
     }
     let solid_texture = |name, rgba| {
         TextureStore::get_or_update_raw(name, || {
@@ -4237,7 +4299,7 @@ fn check_title_lighting(
         component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
         entity.set_rendering_component(Some(Rc::new(component)));
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
-        frame.prepare(&[entity]);
+        frame.prepare(std::slice::from_ref(&entity));
         let draw = |target: &mut QuadReadback<'_>| {
             target.render_with(1., |device, cb, pipelines| {
                 let pipeline = pipelines.create_pipeline_if_not_exist(&material);
@@ -4371,6 +4433,121 @@ fn check_title_lighting(
                 );
             }
             assert_eq!(pixel[3], if case == 1 { 128 } else { 255 });
+        }
+        if program == ShaderProgram::Pal5RigidNormalLit {
+            let original = material.params();
+            let override_rgb = [0.6f32, 0.4, 0.2];
+            material.update_params(MaterialParams {
+                pal5_skin_ambient: Some(override_rgb),
+                ..original
+            });
+            let mut override_frame = DrawFrame::new(allocator, descriptors, manager);
+            override_frame.prepare(std::slice::from_ref(&entity));
+            let draw_override = |target: &mut QuadReadback<'_>| {
+                target.render_with(1., |device, cb, pipelines| {
+                    let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+                    device.cmd_bind_pipeline(
+                        cb,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipeline.vk_pipeline(),
+                    );
+                    device.cmd_bind_vertex_buffers(
+                        cb,
+                        0,
+                        &[override_frame.vertex_buffer(&object)],
+                        &[0],
+                    );
+                    device.cmd_bind_descriptor_sets(
+                        cb,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipeline.pipeline_layout().vk_pipeline_layout(),
+                        0,
+                        &[
+                            frame_sets[0],
+                            override_frame.descriptor_set(),
+                            object.vk_descriptor_set(),
+                            override_frame.material_descriptor_set(&material),
+                        ],
+                        &[override_frame.get_offset(object.dub_index()) as u32],
+                    );
+                    unsafe { device.vk_device().cmd_draw(cb, 6, 1, 0, 0) };
+                })
+            };
+            // mix = 0.0 (map.EnablePreLight(false)) must match the unoverridden draw.
+            per_frame.set_pal5_skin_ambient_mix(Some(0.0));
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            assert_eq!(draw_override(target), pixels);
+
+            // Unshadowed mix = 0.5 blends baseAmbient with override_rgb while keeping
+            // specular in mat.reflectance intact.
+            per_frame.set_pal5_skin_ambient_mix(Some(0.5));
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            let unshadowed = draw_override(target);
+            let delta = [0.6 - 0.1, 0.4 - 0.2, 0.2 - 0.3];
+            let albedo_rgb = [200.0, 120.0, 40.0];
+            for pixel in unshadowed.chunks_exact(4) {
+                for i in 0..3 {
+                    let want = expected[i] + 0.5 * delta[i] * albedo_rgb[i];
+                    assert!(
+                        (f64::from(pixel[i]) - want).abs() < 2.,
+                        "rigid bump unshadowed M-tag: {pixel:?} channel {i} != {want}"
+                    );
+                }
+            }
+
+            // Shadowed occluded draw uses 0.62 * blended baseAmbient (matching retail cb1
+            // where the 'M'-tag blend runs before the 0.62/0.38 shadow split).
+            let mut projected = Mat44::new_identity();
+            projected[2][2] = 0.0;
+            projected[2][3] = 0.5;
+            per_frame.set_shadow(Some((
+                [projected; 3],
+                [1800., 2000., 1.],
+                [1., 0., 0.25, 1.],
+            )));
+            per_frame.use_projected_shadow_regions();
+            per_frame.set_pal5_skin_ambient_mix(Some(1.5));
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            descriptors.write_shadow_map_binding(
+                &frame_sets,
+                shadow_map.image_view(),
+                shadow_map.sampler(),
+            );
+            runner
+                .run_commands_one_shot(|dev, cb| {
+                    let (_, scissor) = super::super::shadow_map::shadow_raster(4);
+                    let clear = [vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 0.0,
+                            stencil: 0,
+                        },
+                    }];
+                    for region in 0..super::super::shadow_map::CASCADE_COUNT {
+                        let begin = vk::RenderPassBeginInfo::default()
+                            .render_pass(shadow_map.render_pass())
+                            .framebuffer(shadow_map.framebuffer(region))
+                            .render_area(scissor)
+                            .clear_values(&clear);
+                        dev.cmd_begin_render_pass(*cb, &begin, vk::SubpassContents::INLINE);
+                        dev.cmd_end_render_pass(*cb);
+                    }
+                })
+                .unwrap();
+            let shadowed_occluded = draw_override(target);
+            for pixel in shadowed_occluded.chunks_exact(4) {
+                for i in 0..3 {
+                    // mix = 1.5 -> max(1.0 - 1.5, 0.0) = 0.0 -> baseAmbient = 1.5 * override_rgb
+                    let want = (1.5 * f64::from(override_rgb[i]) * 0.62) * albedo_rgb[i];
+                    assert!(
+                        (f64::from(pixel[i]) - want).abs() < 2.,
+                        "rigid bump shadowed M-tag: {pixel:?} channel {i} != {want}"
+                    );
+                }
+            }
+            per_frame.set_shadow(None);
+            per_frame.set_pal5_skin_ambient_mix(None);
+            ubos[0].copy_memory_from(std::slice::from_ref(&per_frame));
+            material.update_params(original);
         }
         descriptors.free_per_frame_descriptor_sets(&frame_sets);
     }
@@ -4741,7 +4918,8 @@ fn check_actor_alpha(
             .set_position(&Vec3::new(0., 0., -2.));
         entity.update_world_transform(&Transform::new());
         let mut scratch = super::super::culling::FrameScratch::new();
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
+        let full_scope = crate::scene::WaterReflectionScope::Full;
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
         assert_eq!(scratch.cutout.len(), 1);
         assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
         assert_eq!(scratch.transparent_ordered.len(), 1);
@@ -4752,7 +4930,7 @@ fn check_actor_alpha(
             radius: 1.,
         };
         component.set_deferred_atomic((0, 0), sphere);
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
         assert!(scratch.cutout.is_empty());
         assert!(scratch.transparent_ordered.is_empty());
 
@@ -4761,7 +4939,7 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-4., 0., -2.));
         entity.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
         assert_eq!(scratch.transparent_ordered.len(), 2);
         assert_eq!(scratch.transparent_entry_count(), 1);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
@@ -4788,15 +4966,15 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-3., 0., -2.));
         entity.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None);
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
         assert_eq!(scratch.transparent_ordered.len(), 2);
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp));
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp), 1.0, full_scope);
         assert!(scratch.transparent_ordered.is_empty());
 
         camera
             .transform_mut()
             .set_position(&Vec3::new(-0.75, 0., 0.));
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp));
+        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp), 1.0, full_scope);
         assert_eq!(scratch.transparent_ordered.len(), 2);
         assert_eq!(scratch.transparent_entry_count(), 1);
 
@@ -4824,14 +5002,14 @@ fn check_actor_alpha(
         }
         scene.sync_deferred_frames();
         let entities = [entity.clone(), other.clone()];
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
         assert_eq!(scratch.transparent_ordered.len(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &sibling));
 
         other.inner::<CoreEntity>().mark_deferred_frame();
         scene.sync_deferred_frames();
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
         assert_eq!(scratch.transparent_ordered.len(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
@@ -4842,7 +5020,7 @@ fn check_actor_alpha(
         for root in [&other, &entity] {
             root.inner::<CoreEntity>().mark_deferred_frame();
             scene.sync_deferred_frames();
-            scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
+            scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
             assert_eq!(scratch.transparent_entry_count(), 2);
             assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
             assert!(Rc::ptr_eq(&scratch.transparent_ordered[1], &fading));
@@ -4862,7 +5040,7 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(0., 0., -2.));
         untracked.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
         assert_eq!(scratch.transparent_entry_count(), 2);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &other_draw));
 
@@ -4871,7 +5049,7 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-3., 0., -2.));
         untracked.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp));
+        scratch.bucketize_visible(&entities, &camera, true, None, Some(&bsp), 1.0, full_scope);
         assert_eq!(scratch.transparent_entry_count(), 3);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[3], &untracked_draw));
@@ -4987,7 +5165,12 @@ fn check_actor_alpha(
             fading.material().params().tint,
             [fade, fade, fade, quarter * fade]
         );
-        render(&frames[1], &translucent, quarter * fade, [fade, fade, fade, 1.]);
+        render(
+            &frames[1],
+            &translucent,
+            quarter * fade,
+            [fade, fade, fade, 1.],
+        );
         update_clip(1200.);
         assert!(!fading.camera_clipped());
         assert_eq!(fading.material().params().tint, [0.; 4]);
@@ -5015,6 +5198,353 @@ fn check_actor_alpha(
     render(&frames[1], &material, 1., authored_tint);
     render(&frames[0], &translucent, half, [1.; 4]);
     descriptors.free_per_frame_descriptor_sets(&frame_sets);
+}
+
+fn check_pal5_water_low(
+    device: &Rc<Device>,
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &Rc<AdhocCommandRunner>,
+    descriptors: &Rc<DescriptorManager>,
+    manager: &Arc<DynamicUniformBufferManager>,
+    shaders: &VulkanShaderCache,
+    textures: &mut VulkanTextureStore,
+    target: &mut QuadReadback<'_>,
+) {
+    use crate::{
+        comdef::IEntityExt,
+        math::{Mat44, Transform, Vec3},
+        rendering::{MaterialParams, VertexComponents, vulkan::culling::FrameScratch},
+        scene::{Camera, CoreEntity, WaterReflectionScope},
+    };
+
+    // 1. GPU pixel verification for retail `Shader/waterX2Low.psh` (`emissive[3] = 5.0`)
+    //    vs. full `Shader/waterX2.psh` (`emissive[3] = 3.0`).
+    //    Bump = (0, 0, 255, 255) -> `bump = (0, 0) * 0.5 - 1.0 = (-1, -1)`, so
+    //    `distortedUv = screenUv + (-0.02, -0.02)`.
+    //    At pixel (2, 2) of the 4x4 target: `screenUv = (0.625, 0.625)` (texel 40 in 64x64)
+    //    and `distortedUv = (0.605, 0.605)` (texel 38 in 64x64).
+    let bump = TextureStore::get_or_update_straight("test::pal5-water-low-bump", || {
+        image::RgbaImage::from_raw(2, 2, [0, 0, 255, 255].repeat(4))
+    });
+    // Low-alpha coverage mask (r = 64/255 ≈ 0.251): waterX2Low must ignore it and
+    // output alpha = 1.0, whereas full waterX2 uses it for alpha blending.
+    let mask = TextureStore::get_or_update_straight("test::pal5-water-low-mask", || {
+        image::RgbaImage::from_raw(2, 2, [64, 64, 64, 255].repeat(4))
+    });
+    let refl_pixels: Vec<u8> = [160u8, 200, 100, 255].repeat(16);
+    let refl_tex =
+        VulkanTexture::from_buffer(&refl_pixels, 4, 4, 4, device, allocator, runner).unwrap();
+    let nearest_sampler = device
+        .create_sampler(
+            &vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::NEAREST)
+                .min_filter(vk::Filter::NEAREST)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+        )
+        .unwrap();
+
+    let tint = [0.5f32, 0.8, 0.4, 0.25];
+    let wave_color = [0.2f32, 0.3, 0.9, 0.08];
+    let base_rgb = [40u8, 180, 220];
+    let distorted_rgb = [200u8, 100, 40];
+    let refl_rgb = [160u8, 200, 100];
+
+    let mut quad_bytes = Vec::new();
+    let prelight_argb = 0x40FF_FFFFu32; // low vertex alpha (64/255) to verify waterX2Low ignores it
+    for (x, y) in [
+        (-1.0f32, -1.0f32),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (-1.0, 1.0),
+        (1.0, -1.0),
+        (1.0, 1.0),
+    ] {
+        for v in [x, y, 0.5] {
+            quad_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        quad_bytes.extend_from_slice(&prelight_argb.to_le_bytes());
+        for uv in [0.5f32, 0.5] {
+            quad_bytes.extend_from_slice(&uv.to_le_bytes());
+        }
+    }
+
+    let render_water = |profile: f32,
+                        distorted_a: u8,
+                        textures: &mut VulkanTextureStore,
+                        target: &mut QuadReadback<'_>|
+     -> [u8; 4] {
+        let mut refr_pixels = Vec::with_capacity(64 * 64 * 4);
+        for _y in 0..64 {
+            for x in 0..64 {
+                if x < 39 {
+                    refr_pixels.extend_from_slice(&[
+                        distorted_rgb[0],
+                        distorted_rgb[1],
+                        distorted_rgb[2],
+                        distorted_a,
+                    ]);
+                } else {
+                    refr_pixels.extend_from_slice(&[base_rgb[0], base_rgb[1], base_rgb[2], 255]);
+                }
+            }
+        }
+        let refr_tex =
+            VulkanTexture::from_buffer(&refr_pixels, 64, 64, 64, device, allocator, runner)
+                .unwrap();
+
+        let per_frame =
+            PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+        let ubos = [Buffer::new_dynamic_buffer_with_data(
+            allocator,
+            BufferType::Uniform,
+            &[per_frame],
+        )
+        .unwrap()];
+        let frame_sets = descriptors
+            .allocate_per_frame_descriptor_sets(&ubos)
+            .unwrap();
+        descriptors.write_water_reflection_binding(
+            frame_sets[0],
+            refl_tex.image_view().vk_image_view(),
+            nearest_sampler,
+        );
+        descriptors.write_water_refraction_binding(
+            frame_sets[0],
+            refr_tex.image_view().vk_image_view(),
+            nearest_sampler,
+        );
+
+        let definition = MaterialDef::builder(ShaderProgram::Pal5Water)
+            .textures(vec![bump.clone(), mask.clone()])
+            .blend(BlendMode::AlphaBlend)
+            .depth(DepthMode::TestOnlyLessEqual)
+            .cull(CullMode::None)
+            .params(MaterialParams {
+                tint,
+                ambient: wave_color,
+                alpha_ref: 1.0,
+                intensity: 100.0,
+                ambient_floor: 0.05,
+                uv_scale: [0.01, 0.0],
+                emissive: [1.0, 1.0, 1.0, profile],
+                ..Default::default()
+            })
+            .build();
+        let material = Rc::new(VulkanMaterial::new(
+            &definition,
+            device,
+            allocator,
+            runner,
+            textures,
+            shaders,
+            descriptors,
+        ));
+        let object = Rc::new(
+            VulkanRenderObject::new(
+                VertexBuffer::new_with_data_blob(
+                    VertexComponents::POSITION
+                        | VertexComponents::DIFFUSE_ARGB
+                        | VertexComponents::TEXCOORD,
+                    quad_bytes.clone(),
+                ),
+                (0..6).collect(),
+                material.clone(),
+                false,
+                allocator,
+                runner,
+                manager,
+                descriptors,
+            )
+            .unwrap(),
+        );
+        let entity = CoreEntity::create("pal5 water GPU".into(), true);
+        let mut component = RenderingComponent::new();
+        component.push_render_object(RenderObjectHandle::from_vulkan(object.clone()));
+        entity.set_rendering_component(Some(Rc::new(component)));
+        let mut frame = DrawFrame::new(allocator, descriptors, manager);
+        frame.prepare(&[entity]);
+        let pixels = target.render_with(1.0, |device, cb, pipelines| {
+            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
+            device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
+            device.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::GRAPHICS,
+                pipeline.pipeline_layout().vk_pipeline_layout(),
+                0,
+                &[
+                    frame_sets[0],
+                    frame.descriptor_set(),
+                    object.vk_descriptor_set(),
+                    frame.material_descriptor_set(&material),
+                ],
+                &[frame.get_offset(object.dub_index()) as u32],
+            );
+            unsafe {
+                device.vk_device().cmd_draw(cb, 6, 1, 0, 0);
+            }
+        });
+        descriptors.free_per_frame_descriptor_sets(&frame_sets);
+        // Sample pixel (x = 2, y = 2) on the 4x4 target.
+        let idx = (2 * 4 + 2) * 4;
+        [
+            pixels[idx],
+            pixels[idx + 1],
+            pixels[idx + 2],
+            pixels[idx + 3],
+        ]
+    };
+
+    for distorted_a in [0u8, 128, 255] {
+        let actual = render_water(5.0, distorted_a, textures, target);
+        let a = f64::from(distorted_a) / 255.0;
+        let expected: [u8; 4] = [
+            (0.5 * (f64::from(distorted_rgb[0]) * (1.0 - a) + f64::from(base_rgb[0]) * a)
+                + 0.5 * f64::from(refl_rgb[0]) * f64::from(tint[0]))
+            .round() as u8,
+            (0.5 * (f64::from(distorted_rgb[1]) * (1.0 - a) + f64::from(base_rgb[1]) * a)
+                + 0.5 * f64::from(refl_rgb[1]) * f64::from(tint[1]))
+            .round() as u8,
+            (0.5 * (f64::from(distorted_rgb[2]) * (1.0 - a) + f64::from(base_rgb[2]) * a)
+                + 0.5 * f64::from(refl_rgb[2]) * f64::from(tint[2]))
+            .round() as u8,
+            255,
+        ];
+        assert!(
+            actual.iter().zip(expected).all(|(&got, exp)| got.abs_diff(exp) <= 1),
+            "waterX2Low distorted_a={distorted_a}: actual={actual:?} expected={expected:?}"
+        );
+    }
+
+    // Control: full `waterX2.psh` (`emissive[3] = 3.0`, title/quality 2-4) uses mask.dds
+    // alpha (64/255) and WaveColor rather than outputting opaque alpha=255.
+    let full_actual = render_water(3.0, 0, textures, target);
+    assert!(
+        full_actual[3] < 200,
+        "full waterX2 path must use mask alpha instead of opaque 255: actual={full_actual:?}"
+    );
+
+    unsafe {
+        device.vk_device().destroy_sampler(nearest_sampler, None);
+    }
+
+    // 2. Reflection scope admission: Reflection 2 (`TerrainOnly`, 0.50x far) must admit
+    //    near `TerrainSplat` while excluding props, NPCs, and far terrain beyond 0.50x far;
+    //    Reflection 0-1 (`SkyOnly`) must exclude even near `TerrainSplat`.
+    let mut camera = Camera::new();
+    camera.set_fov43(std::f32::consts::FRAC_PI_2);
+    camera.set_aspect(1.0);
+    camera.set_clip_planes(1.0, 200.0);
+    camera
+        .transform_mut()
+        .set_position(&Vec3::new(0.0, 10.0, 0.0))
+        .look_at(&Vec3::new(0.0, 0.0, -10.0));
+    let near_behind = Vec3::new(0.0, 20.0, -10.0);
+    let far_behind = Vec3::new(0.0, 20.0, -140.0);
+    let mut make_entity = |program: ShaderProgram, pos: Vec3, emissive_w: f32| {
+        let material = Rc::new(VulkanMaterial::new(
+            &MaterialDef::builder(program)
+                .blend(if program == ShaderProgram::Pal5Water {
+                    BlendMode::AlphaBlend
+                } else {
+                    BlendMode::Opaque
+                })
+                .params(MaterialParams {
+                    emissive: [0.0, 0.0, 0.0, emissive_w],
+                    ..Default::default()
+                })
+                .build(),
+            device,
+            allocator,
+            runner,
+            textures,
+            shaders,
+            descriptors,
+        ));
+        let draw = Rc::new(
+            VulkanRenderObject::new(
+                vertices(0.0),
+                (0..6).collect(),
+                material,
+                false,
+                allocator,
+                runner,
+                manager,
+                descriptors,
+            )
+            .unwrap(),
+        );
+        let entity = CoreEntity::create(format!("water-scope-{program:?}"), true);
+        entity.transform().borrow_mut().set_position(&pos);
+        entity.update_world_transform(&Transform::new());
+        let mut comp = RenderingComponent::new();
+        comp.push_render_object(RenderObjectHandle::from_vulkan(draw.clone()));
+        entity.set_rendering_component(Some(Rc::new(comp)));
+        (entity, draw)
+    };
+    let (near_terrain, near_terrain_draw) =
+        make_entity(ShaderProgram::TerrainSplat, near_behind, 0.0);
+    let (far_terrain, _) = make_entity(ShaderProgram::TerrainSplat, far_behind, 0.0);
+    let (npc, _) = make_entity(ShaderProgram::Pal5SkinLit, near_behind, 0.0);
+    let (prop, _) = make_entity(ShaderProgram::TexturedDynamicLit, near_behind, 0.0);
+    let (water, _) = make_entity(ShaderProgram::Pal5Water, Vec3::new(0.0, 0.0, -6.0), 3.0);
+    let scene_entities = [
+        near_terrain,
+        far_terrain,
+        npc,
+        prop,
+        water,
+    ];
+    let mut frame = FrameScratch::new();
+
+    frame.bucketize_visible(
+        &scene_entities,
+        &camera,
+        true,
+        None,
+        None,
+        1.0,
+        WaterReflectionScope::Full,
+    );
+    assert_eq!(
+        frame.reflection_only.len(),
+        4,
+        "Full scope (1.0x far) must admit near/far terrain, NPC, and prop"
+    );
+
+    frame.bucketize_visible(
+        &scene_entities,
+        &camera,
+        true,
+        None,
+        None,
+        0.50,
+        WaterReflectionScope::TerrainOnly,
+    );
+    assert_eq!(
+        frame.reflection_only.len(),
+        1,
+        "TerrainOnly (0.50x far) must admit only near TerrainSplat"
+    );
+    assert!(
+        Rc::ptr_eq(&frame.reflection_only[0], &near_terrain_draw),
+        "TerrainOnly admitted object must be the near TerrainSplat"
+    );
+
+    frame.bucketize_visible(
+        &scene_entities,
+        &camera,
+        true,
+        None,
+        None,
+        1.0,
+        WaterReflectionScope::SkyOnly,
+    );
+    assert!(
+        frame.reflection_only.is_empty(),
+        "SkyOnly must exclude even TerrainSplat from reflection_only"
+    );
 }
 
 #[derive(serde::Deserialize)]

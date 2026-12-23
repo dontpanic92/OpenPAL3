@@ -26,6 +26,7 @@ enum ScenePendingChange {
 
 pub struct CoreScene {
     active: Cell<bool>,
+    time_scale: Cell<f32>,
     visible: bool,
     entities: RefCell<Vec<ComRc<IEntity>>>,
     camera: RefCell<Camera>,
@@ -46,6 +47,7 @@ impl CoreScene {
     pub fn new() -> Self {
         Self {
             active: Cell::new(true),
+            time_scale: Cell::new(1.0),
             visible: true,
             entities: RefCell::new(vec![]),
             camera: RefCell::new(Camera::new()),
@@ -148,6 +150,18 @@ impl CoreScene {
     /// [`set_active`](Self::set_active)).
     pub fn is_active(&self) -> bool {
         self.active.get()
+    }
+
+    pub fn set_time_scale(&self, scale: f32) {
+        self.time_scale.set(if scale.is_finite() {
+            scale.max(0.0)
+        } else {
+            1.0
+        });
+    }
+
+    pub fn time_scale(&self) -> f32 {
+        self.time_scale.get()
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -520,6 +534,7 @@ impl ISceneImpl for CoreScene {
         if !self.active.get() {
             return;
         }
+        let delta_sec = delta_sec * self.time_scale.get();
         let guard = self.mutations.iter_guard();
         let entities_len = self.entities.borrow().len();
         crate::perf::gauge("scene.root_entities", entities_len as u64);

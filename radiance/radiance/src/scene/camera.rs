@@ -156,8 +156,24 @@ impl Camera {
         self.frustum_for_view(&view)
     }
 
+    pub(crate) fn projection_with_far(&self, far_clip: f32) -> Mat44 {
+        let mut projection = self.projection;
+        let far = far_clip.max(self.near_clip + 1.0);
+        projection[2][2] = -(far + self.near_clip) / (far - self.near_clip);
+        projection[2][3] = -2.0 * self.near_clip * far / (far - self.near_clip);
+        projection
+    }
+
     pub(crate) fn frustum_for_view(&self, view: &Mat44) -> Frustum {
-        let m = Mat44::multiplied(&self.projection, view);
+        self.frustum_for_view_and_projection(view, &self.projection)
+    }
+
+    pub(crate) fn frustum_for_view_and_projection(
+        &self,
+        view: &Mat44,
+        projection: &Mat44,
+    ) -> Frustum {
+        let m = Mat44::multiplied(projection, view);
         let r = m.floats();
 
         // Row order: [left, right, bottom, top, near, far].

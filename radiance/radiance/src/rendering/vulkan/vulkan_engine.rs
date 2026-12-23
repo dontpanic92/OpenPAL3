@@ -409,6 +409,8 @@ impl VulkanRenderingEngine {
             scene.camera_distance_opt_enabled(),
             None,
             scene.inner::<CoreScene>().bsp_visibility().as_ref(),
+            scene.lighting().pal5_water_reflection_far_scale,
+            scene.lighting().pal5_water_reflection_scope,
         );
         let (
             ambient,
@@ -936,6 +938,12 @@ impl VulkanRenderingEngine {
         // Cull and bucketize visible render objects BEFORE preparing per-frame
         // UBOs so off-screen geometry skips matrix uploads and material/object
         // bookkeeping entirely.
+        let water_reflection_far_scale = scene
+            .map(|s| s.lighting().pal5_water_reflection_far_scale)
+            .unwrap_or(1.0);
+        let water_reflection_scope = scene
+            .map(|s| s.lighting().pal5_water_reflection_scope)
+            .unwrap_or_default();
         if let Some(cam) = camera {
             let bsp = scene.map(|scene| {
                 scene.sync_deferred_frames();
@@ -947,6 +955,8 @@ impl VulkanRenderingEngine {
                 camera_distance_opt_enabled,
                 shadow_sun,
                 bsp.as_ref().and_then(|tree| tree.as_ref()),
+                water_reflection_far_scale,
+                water_reflection_scope,
             );
         } else {
             self.scratch.clear_scene();
@@ -1080,16 +1090,26 @@ impl VulkanRenderingEngine {
 
                 let refl_ubo = self.scratch.primary_water.map(|(water_y, harbor)| {
                     let refl_view = super::water_reflection::mirrored_view_matrix(cam, water_y);
-                    let mut r = PerFrameUniformBuffer::new(&refl_view, proj);
+                    let refl_proj = if harbor && (water_reflection_far_scale - 1.0).abs() > 1e-4 {
+                        cam.projection_with_far(cam.far_clip() * water_reflection_far_scale)
+                    } else {
+                        *proj
+                    };
+                    let mut r = PerFrameUniformBuffer::new(&refl_view, &refl_proj);
                     r.set_lighting(lighting.0, &lighting.1);
                     r.set_sun(lighting.2);
                     r.set_pal5_prelit_colors(pal5_prelit_colors);
                     r.set_pal5_unshadowed(pal5_unshadowed);
                     r.set_fog(lighting.3);
+                    if let Some(fog) = pal5_shadowed_world_fog {
+                        r.set_pal5_shadowed_world_fog(fog);
+                    }
                     r.set_pal3_fog(lighting.8);
                     r.set_pal3_emissive_factor(lighting.7);
                     r.set_time(time_s);
                     r.set_grass_lighting(lighting.9);
+                    r.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
+                    r.set_pal5_skin_ambient_mix(pal5_skin_ambient_mix);
                     // The Prequel harbor reflection runs before retail publishes the shadow atlas.
                     if !harbor && let Some(s) = shadow_tuple {
                         r.set_shadow(Some(s));
@@ -1099,23 +1119,37 @@ impl VulkanRenderingEngine {
                     }
                     if harbor {
                         r.set_harbor_reflection_world_clip(water_y);
-                        r.set_pal5_static_gloss_lift(pal5_static_gloss_lift);
-                        r.set_pal5_skin_ambient_mix(pal5_skin_ambient_mix);
                     }
                     let sky = PerFrameUniformBuffer::for_harbor_reflection_sky(
                         &refl_view,
                         proj,
                         cam.near_clip(),
                     );
-                    let sun = (harbor && !self.scratch.reflection_sun.is_empty()).then(|| {
-                        let view = super::water_reflection::harbor_sun_reflection_view(
+                    let scope = if harbor {
+                        water_reflection_scope
+                    } else {
+                        crate::scene::WaterReflectionScope::Full
+                    };
+                    let sun = if harbor
+                        && scope == crate::scene::WaterReflectionScope::Full
+                        && !self.scratch.reflection_sun.is_empty()
+                    {
+                        super::water_reflection::water_sun_reflection_view(
                             &refl_view,
-                            cam.transform().position().y,
+                            cam.transform().position(),
                             water_y,
-                        );
-                        PerFrameUniformBuffer::new(&view, proj)
-                    });
-                    super::water_reflection::ReflectionCameras { world: r, sky, sun }
+                            scene.and_then(|s| s.lighting().pal5_fixed_sun_position),
+                        )
+                        .map(|view| PerFrameUniformBuffer::new(&view, &refl_proj))
+                    } else {
+                        None
+                    };
+                    super::water_reflection::ReflectionCameras {
+                        world: r,
+                        sky,
+                        sun,
+                        scope,
+                    }
                 });
 
                 (ubo, refl_ubo)

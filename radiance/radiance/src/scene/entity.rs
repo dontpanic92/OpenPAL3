@@ -33,6 +33,7 @@ pub struct CoreEntityProps {
     name: String,
     tags: HashSet<String>,
     world_transform: Transform,
+    world_parent_snapshot: Option<Box<Transform>>,
     world_translation_offset: Option<Vec3>,
     last_local_version: u64,
     children: Vec<ComRc<IEntity>>,
@@ -71,6 +72,7 @@ impl CoreEntity {
                 name,
                 tags: HashSet::new(),
                 world_transform: Transform::new(),
+                world_parent_snapshot: None,
                 world_translation_offset: None,
                 last_local_version: 0,
                 children: vec![],
@@ -92,6 +94,17 @@ impl CoreEntity {
     pub fn set_world_translation_offset(&self, offset: Option<Vec3>) {
         let mut props = self.props_mut();
         props.world_translation_offset = offset;
+        props.last_local_version = 0;
+    }
+
+    /// Compose with a sampled parent pose while keeping the live hierarchy for
+    /// visibility, updates, and ownership.
+    pub fn set_world_parent_snapshot(&self, snapshot: Transform) {
+        let mut props = self.props_mut();
+        match &mut props.world_parent_snapshot {
+            Some(parent) => **parent = snapshot,
+            None => props.world_parent_snapshot = Some(Box::new(snapshot)),
+        }
         props.last_local_version = 0;
     }
 
@@ -479,7 +492,11 @@ impl CoreEntity {
         let mut props = self.props_mut();
         let dirty = parent_dirty || props.last_local_version != local_version;
         if dirty {
-            let mut world = Mat44::multiplied(parent_transform.matrix(), local.matrix());
+            let parent = props
+                .world_parent_snapshot
+                .as_deref()
+                .unwrap_or(parent_transform);
+            let mut world = Mat44::multiplied(parent.matrix(), local.matrix());
             if let Some(offset) = props.world_translation_offset {
                 world[0][3] += offset.x;
                 world[1][3] += offset.y;

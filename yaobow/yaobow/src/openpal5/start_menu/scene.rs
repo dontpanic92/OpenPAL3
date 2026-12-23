@@ -16,7 +16,7 @@ use radiance::components::mesh::StaticMeshComponent;
 use radiance::components::mesh::skinned_mesh::{AnimKeyFrame, SkinnedMeshComponent};
 use radiance::components::skybox::SkyboxComponent;
 use radiance::math::{Mat44, Quaternion, Vec3};
-use radiance::rendering::{ComponentFactory, RenderingEngine};
+use radiance::rendering::ComponentFactory;
 use radiance::scene::{
     Bloom, CoreScene, DirectionalLight, Fog, ISceneExt, Pal5UnshadowedLighting, SceneLighting,
 };
@@ -43,7 +43,6 @@ pub struct TitleScene {
     lens_cues: [Vec<TitleLensCue>; 2],
     effect_clock: Option<(bool, f32)>,
     elapsed: f32,
-    pub(super) prequel_map: Option<Pal5Scene>,
 }
 
 struct TitleCamera {
@@ -200,13 +199,15 @@ impl TitleScene {
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
         game: GameType,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Option<Pal5Scene>)> {
         if game == GameType::PAL5Q {
             return Self::load_prequel(vfs, component_factory)
+                .map(|(title, map)| (title, Some(map)))
                 .map_err(|error| log::warn!("PAL5Q title scene unavailable: {error:#}"))
                 .ok();
         }
         Self::load_pal5(vfs, component_factory)
+            .map(|title| (title, None))
             .map_err(|error| log::warn!("PAL5 title scene unavailable: {error:#}"))
             .ok()
     }
@@ -364,14 +365,13 @@ impl TitleScene {
             lens_cues: [opening.lens_cues, main.lens_cues],
             effect_clock: None,
             elapsed: 0.0,
-            prequel_map: None,
         })
     }
 
     fn load_prequel(
         vfs: Rc<MiniFs>,
         component_factory: Rc<dyn ComponentFactory>,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<(Self, Pal5Scene)> {
         let loader = AssetLoader::new(component_factory, vfs.clone(), GameType::PAL5Q);
         let map_name = loader
             .map_name(9999)
@@ -385,17 +385,7 @@ impl TitleScene {
             camera_effect.camera_role,
             camera_effect.camera_clip,
         )?;
-        let map = Pal5Scene::load_with_ground_and_prop_setup(&loader, map_name, |role, prop| {
-            if loader.animation_path(role.id as i32, 0).is_some()
-                && role
-                    .attachments
-                    .iter()
-                    .any(|attachment| attachment.kind == 1)
-            {
-                animate_socketed_prop(&loader, prop, role, SocketedPropSource::Map)?;
-            }
-            Ok(())
-        })?;
+        let mut map = Pal5Scene::load_title(&loader, map_name)?;
         // The retail effect copies only the animated frame into the main camera.
         let scene = map.scene.clone();
         let skybox = scene
@@ -415,13 +405,10 @@ impl TitleScene {
             lens_cues: [opening.lens_cues, camera_effect.lens_cues],
             effect_clock: None,
             elapsed: 0.0,
-            prequel_map: Some(map),
         };
         title.update_camera(0.0);
         let eye = title.scene.camera().transform().position();
-        if let Some(map) = &mut title.prequel_map {
-            map.update_grass(0.0, eye);
-        }
+        map.update_grass(0.0, eye);
         let camera = title.scene.camera();
         log::info!(
             "PAL5Q title map 9999 ({map_name}): eye {:?}, vertical view window {:.4}, clip {:.2}..{:.2}, general fog off",
@@ -431,7 +418,7 @@ impl TitleScene {
             camera.far_clip(),
         );
         drop(camera);
-        Ok(title)
+        Ok((title, map))
     }
 
     pub fn update_camera(&mut self, delta_sec: f32) {
@@ -457,12 +444,6 @@ impl TitleScene {
         );
         for model in &mut self.model_effects {
             model.update(main, age, restarted);
-        }
-    }
-
-    pub fn update_fallback_view(&mut self, delta_sec: f32, engine: &mut dyn RenderingEngine) {
-        if let Some(map) = &mut self.prequel_map {
-            map.update_camera_view(delta_sec, engine);
         }
     }
 
@@ -704,7 +685,7 @@ fn load_backdrop_child(
             .iter()
             .any(|attachment| attachment.kind == 1)
     {
-        animate_socketed_prop(loader, &entity, definition, SocketedPropSource::Effect)?;
+        animate_socketed_prop(loader, &entity, definition)?;
     } else {
         let animation_path = loader
             .animation_path(role as i32, 0)
@@ -780,16 +761,10 @@ fn find_flight_locator(
         .find_map(|child| find_flight_locator(&child, matches_tag))
 }
 
-enum SocketedPropSource {
-    Map,
-    Effect,
-}
-
 fn animate_socketed_prop(
     loader: &AssetLoader,
     carrier: &ComRc<IEntity>,
     definition: &AssetItem,
-    source: SocketedPropSource,
 ) -> anyhow::Result<()> {
     let role = definition.id;
     let play = |entity: &ComRc<IEntity>, model: u32, clip: i32| -> anyhow::Result<()> {
@@ -819,29 +794,12 @@ fn animate_socketed_prop(
                 attachment.offset[1],
                 attachment.offset[2],
             ));
-            match source {
-                SocketedPropSource::Effect => play(&child, attachment.resource_id, 0)?,
-                SocketedPropSource::Map if attachment.animation_id >= 0 => {
-                    let (child_role, _) = loader.role_model_asset(attachment.resource_id)?;
-                    if child_role.autoplays_attached_model() {
-                        play(&child, attachment.resource_id, attachment.animation_id)?;
-                    }
-                }
-                SocketedPropSource::Map => {}
-            }
+            play(&child, attachment.resource_id, 0)?;
             Ok((locator, child))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     play(carrier, role, 0)?;
-    match source {
-        SocketedPropSource::Effect => remove_rendering_geometry(carrier),
-        SocketedPropSource::Map => {
-            // Hide the socket helpers, not any unrelated geometry on the prop.
-            for (locator, _) in &mounted {
-                remove_rendering_geometry(locator);
-            }
-        }
-    }
+    remove_rendering_geometry(carrier);
     for (locator, child) in mounted {
         locator.attach(child);
     }
