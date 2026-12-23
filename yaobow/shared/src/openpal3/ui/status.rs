@@ -13,13 +13,16 @@ use super::{
     hockshop_buy::BuyWindow,
     hockshop_notice::{HockShopNotice, SETTING_CHOICES, SETTING_GROUPS},
     hockshop_sale::SaleWindow,
-    loading::LoadingScreen,
     kill_flyer::KillFlyer,
+    loading::LoadingScreen,
     menu::{Menu, description_lines, resource_fraction, wrap_description},
     minimap::{MapInput, MapView, MinimapHud, MinimapStyle},
     save_font::SaveFont,
     save_load::BrowserKeys,
     smelting::{SmeltingView, SmeltingWindow},
+};
+use crate::openpal3::comdef::{
+    IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
 };
 use crate::openpal3::{
     hockshop_buy::{Action as BuyAction, BuyDraft, STRATEGY_CHOICE_ORDER},
@@ -27,16 +30,25 @@ use crate::openpal3::{
     loaders::stats::StatsData,
     states::inventory::InventoryState,
 };
-use crate::openpal3::comdef::{
-    IPal3MenuState, IPal3StatusRenderer, IPal3StatusRendererImpl, IPal3UiAtlas,
-};
 
 pub(crate) fn draw_row_hud(ui: &ComRc<IUiHost>, hp: i32) {
-    let Some(c) = Canvas::fitted(ui, None) else { return; };
+    let Some(c) = Canvas::fitted(ui, None) else {
+        return;
+    };
     c.fill([310., 322., 440., 350.], [0.1, 0.1, 0.1, 0.85]);
-    c.fill([310., 322., 310. + 130. * hp.clamp(0, 1000) as f64 / 1000., 350.], [0.15, 0.75, 0.2, 1.]);
+    c.fill(
+        [
+            310.,
+            322.,
+            310. + 130. * hp.clamp(0, 1000) as f64 / 1000.,
+            350.,
+        ],
+        [0.15, 0.75, 0.2, 1.],
+    );
     c.text(345., 326., 18., [1., 1., 1., 1.], &format!("{hp}/1000"));
-    if hp == 0 { c.text(320., 360., 18., [1., 1., 1., 1.], "Retry: Enter"); }
+    if hp == 0 {
+        c.text(320., 360., 18., [1., 1., 1., 1.], "Retry: Enter");
+    }
 }
 
 pub(crate) const HOCKSHOP_CHAT: i32 = 7;
@@ -60,7 +72,15 @@ pub struct Pal3StatusRenderer {
     faces: [Option<ComRc<ISprite>>; 15],
     menu: RefCell<Menu>,
     loading: RefCell<LoadingScreen>,
-    kill_flyer: RefCell<Option<(ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>, ComRc<ISprite>)>>,
+    kill_flyer: RefCell<
+        Option<(
+            ComRc<ISprite>,
+            ComRc<ISprite>,
+            ComRc<ISprite>,
+            ComRc<ISprite>,
+            ComRc<ISprite>,
+        )>,
+    >,
     kill_flyer_state: RefCell<KillFlyer>,
     kill_flyer_started: Cell<bool>,
     smelting: RefCell<SmeltingWindow>,
@@ -91,60 +111,143 @@ impl Pal3StatusRenderer {
 
     pub(crate) fn justice_book_open(&self) -> bool {
         self.menu_open.get()
-            && self.menu_page.get().map_or_else(
-                || self.menu.borrow().is_handbook(),
-                |page| page == 6,
-            )
+            && self
+                .menu_page
+                .get()
+                .map_or_else(|| self.menu.borrow().is_handbook(), |page| page == 6)
     }
 
     pub(crate) fn atlas(&self) -> &IPal3UiAtlas {
         &self.atlas
     }
 
+    pub(crate) fn note_sprites(&self) -> &[Option<ComRc<ISprite>>; 9] {
+        &self.notes
+    }
+
+    pub(crate) fn dialog_background(&self) -> Option<ComRc<ISprite>> {
+        if let Some(sprite) = self
+            .atlas
+            .sprite("ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga")
+        {
+            return Some(sprite);
+        }
+        let mut cache = self.hockshop.borrow_mut();
+        if cache.is_none() {
+            *cache = self
+                .sprites
+                .load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
+        }
+        cache.clone()
+    }
+
     pub(crate) fn prepare_raw_buttons(&self) {
         let mut buttons = self.raw_buttons.borrow_mut();
         if buttons.is_none() {
-            let load = |name| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/HockShop/Control/{name}.tga"));
-            if let (Some(normal), Some(hover), Some(pressed), Some(disabled)) =
-                (load("rawbtn0"), load("rawbtn1"), load("rawbtn2"), load("unrawbtn")) {
+            let load = |name| {
+                self.sprites.load_sprite(&format!(
+                    "/basedata/basedata/SubGame/HockShop/Control/{name}.tga"
+                ))
+            };
+            if let (Some(normal), Some(hover), Some(pressed), Some(disabled)) = (
+                load("rawbtn0"),
+                load("rawbtn1"),
+                load("rawbtn2"),
+                load("unrawbtn"),
+            ) {
                 *buttons = Some([normal, hover, pressed, disabled]);
             }
         }
     }
 
-    pub(crate) fn render_composition_cap_notice(&self, ui: &ComRc<IUiHost>, prompt: &str, roles: i32) -> bool {
+    pub(crate) fn render_composition_cap_notice(
+        &self,
+        ui: &ComRc<IUiHost>,
+        prompt: &str,
+        roles: i32,
+    ) -> bool {
         self.paint_composition(ui, prompt, roles, -1, false);
-        let Some(c) = Canvas::fitted(ui, None) else { return false; };
+        let Some(c) = Canvas::fitted(ui, None) else {
+            return false;
+        };
         paint_flex_frame(&c, &self.notes, [300., 200., 500., 300.]);
-        c.text(306., 206., 18., [18. / 255., 1., 28. / 255., 200. / 255.], "技能已满，无法增加");
+        c.text(
+            306.,
+            206.,
+            18.,
+            [18. / 255., 1., 28. / 255., 200. / 255.],
+            "技能已满，无法增加",
+        );
         ui.mouse_clicked(0)
     }
 
-    fn paint_composition(&self, ui: &ComRc<IUiHost>, text: &str, roles: i32, selected: i32, interactive: bool) -> i32 {
-        let Some(c) = Canvas::fitted(ui, None) else { return -1; };
+    fn paint_composition(
+        &self,
+        ui: &ComRc<IUiHost>,
+        text: &str,
+        roles: i32,
+        selected: i32,
+        interactive: bool,
+    ) -> i32 {
+        let Some(c) = Canvas::fitted(ui, None) else {
+            return -1;
+        };
         let role_count = (roles & 0x1f).count_ones();
-        paint_flex_frame(&c, &self.notes, [310., 170., 468., 330. + 20. * f64::from(role_count)]);
+        paint_flex_frame(
+            &c,
+            &self.notes,
+            [310., 170., 468., 330. + 20. * f64::from(role_count)],
+        );
         for (row, line) in wrap_description(text, 17).iter().enumerate() {
-            c.text(320., 180. + 20. * row as f64, 16., [1., 251. / 255., 31. / 255., 1.], line);
+            c.text(
+                320.,
+                180. + 20. * row as f64,
+                16.,
+                [1., 251. / 255., 31. / 255., 1.],
+                line,
+            );
         }
         let mx = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let my = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
         let art = self.raw_buttons.borrow();
         for (row, role) in (0..5).filter(|role| roles & (1 << role) != 0).enumerate() {
             let y = 268. + row as f64 * 26.;
-            let over = interactive && (346. .. 436.).contains(&mx) && (y .. y + 26.).contains(&my);
+            let over = interactive && (346. ..436.).contains(&mx) && (y..y + 26.).contains(&my);
             let rect = [346., y, 436., y + 26.];
             let active = over || selected == role;
             if let Some(art) = art.as_ref() {
-                let state = if over && ui.mouse_down(0) { 2 } else { usize::from(active) };
+                let state = if over && ui.mouse_down(0) {
+                    2
+                } else {
+                    usize::from(active)
+                };
                 c.sprite(Some(&art[state]), rect);
             } else {
-                c.fill(rect, if active { [0.28, 0.18, 0.08, 1.] } else { [0.15, 0.12, 0.08, 1.] });
+                c.fill(
+                    rect,
+                    if active {
+                        [0.28, 0.18, 0.08, 1.]
+                    } else {
+                        [0.15, 0.12, 0.08, 1.]
+                    },
+                );
             }
-            c.text(367., y + 4., 16., [1., 1., 1., 1.], ["景天", "雪见", "龙葵", "紫萱", "长卿"][role as usize]);
-            if over && ui.mouse_clicked(0) { return role; }
+            c.text(
+                367.,
+                y + 4.,
+                16.,
+                [1., 1., 1., 1.],
+                ["景天", "雪见", "龙葵", "紫萱", "长卿"][role as usize],
+            );
+            if over && ui.mouse_clicked(0) {
+                return role;
+            }
         }
-        if interactive && ui.mouse_clicked(1) { -2 } else { -1 }
+        if interactive && ui.mouse_clicked(1) {
+            -2
+        } else {
+            -1
+        }
     }
 
     pub(crate) fn reset_hockshop_investment_input(&self) {
@@ -161,7 +264,9 @@ impl Pal3StatusRenderer {
         notice: &mut HockShopNotice,
         enter: bool,
     ) -> bool {
-        let Some(c) = Canvas::fitted(ui, None) else { return false; };
+        let Some(c) = Canvas::fitted(ui, None) else {
+            return false;
+        };
         let (x, y, color) = if notice.over_shop {
             (246., 206., [31. / 255., 251. / 255., 1., 1.])
         } else {
@@ -189,7 +294,11 @@ impl Pal3StatusRenderer {
         let button = notice.button();
         let [x0, y0, x1, y1] = button;
         let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
-        let state = if notice.button_pressed() && pointer.down { 2 } else { usize::from(over) };
+        let state = if notice.button_pressed() && pointer.down {
+            2
+        } else {
+            usize::from(over)
+        };
         if let Some(sprite) = self.atlas.sprite(&format!("{art}/Yes{state}.tga")) {
             c.sprite(Some(&sprite), button);
         } else {
@@ -202,12 +311,16 @@ impl Pal3StatusRenderer {
     fn paint_hockshop_dialog(&self, c: &Canvas, frame: [f64; 4]) -> bool {
         let mut cache = self.hockshop.borrow_mut();
         if cache.is_none() {
-            *cache = self.sprites.load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
+            *cache = self
+                .sprites
+                .load_sprite("/basedata/basedata/UI/GameMainUI/MUIDialog/Normal/DlgBackground.tga");
         }
         if let Some(background) = cache.as_ref() {
             c.sprite(Some(background), frame);
         } else {
-            if self.hockshop_dialog.iter().any(Option::is_none) { return false; }
+            if self.hockshop_dialog.iter().any(Option::is_none) {
+                return false;
+            }
             paint_flex_frame(c, &self.hockshop_dialog, frame);
         }
         true
@@ -226,7 +339,9 @@ impl Pal3StatusRenderer {
         money: i32,
     ) -> Option<SaleAction> {
         let c = Canvas::fitted(ui, Some(&self.atlas))?;
-        self.hockshop_sale.borrow_mut().draw(&c, &self.sprites, draft, data, inventory, money)
+        self.hockshop_sale
+            .borrow_mut()
+            .draw(&c, &self.sprites, draft, data, inventory, money)
     }
 
     pub(crate) fn step_hockshop_sale_category(&self, step: i32) -> usize {
@@ -246,7 +361,9 @@ impl Pal3StatusRenderer {
         dt: f32,
     ) -> Option<BuyAction> {
         let c = Canvas::fitted(ui, Some(&self.atlas))?;
-        self.hockshop_buy.borrow_mut().draw(&c, &self.sprites, draft, data, money, dt)
+        self.hockshop_buy
+            .borrow_mut()
+            .draw(&c, &self.sprites, draft, data, money, dt)
     }
 
     pub fn create(
@@ -298,7 +415,9 @@ impl Pal3StatusRenderer {
             smelting: RefCell::default(),
             deal: RefCell::default(),
             hockshop: RefCell::new(None),
-            hockshop_dialog: std::array::from_fn(|i| sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))),
+            hockshop_dialog: std::array::from_fn(|i| {
+                sprites.load_sprite(&format!("/basedata/basedata/ui/flex/dlg{i}.tga"))
+            }),
             hockshop_invest: RefCell::new(None),
             hockshop_invest_input: Default::default(),
             raw_buttons: RefCell::new(None),
@@ -319,7 +438,9 @@ impl Pal3StatusRenderer {
     }
 
     pub(crate) fn prepare_deal(&self, pal3a: bool) {
-        self.deal.borrow_mut().prepare(&self.atlas, &self.sprites, pal3a);
+        self.deal
+            .borrow_mut()
+            .prepare(&self.atlas, &self.sprites, pal3a);
     }
 
     pub(crate) fn reset_smelting(&self) {
@@ -332,8 +453,14 @@ impl Pal3StatusRenderer {
         view: SmeltingView<'_>,
     ) -> Option<crate::openpal3::smelting::Action> {
         self.smelting.borrow_mut().paint(
-            ui, &self.atlas, &self.sprites, view,
-            self.input.as_ref().map(BrowserKeys::read).unwrap_or_default(),
+            ui,
+            &self.atlas,
+            &self.sprites,
+            view,
+            self.input
+                .as_ref()
+                .map(BrowserKeys::read)
+                .unwrap_or_default(),
         )
     }
 
@@ -347,7 +474,10 @@ impl Pal3StatusRenderer {
             ui,
             game,
             view,
-            self.input.as_ref().map(BrowserKeys::read).unwrap_or_default(),
+            self.input
+                .as_ref()
+                .map(BrowserKeys::read)
+                .unwrap_or_default(),
         )
     }
 
@@ -389,7 +519,10 @@ impl Pal3StatusRenderer {
             (scene.minimap_layers(), exploration),
             view,
             style,
-            MapInput { toggle, pointer_blocked },
+            MapInput {
+                toggle,
+                pointer_blocked,
+            },
             dt,
         )
     }
@@ -401,12 +534,21 @@ fn render_hockshop_panel(c: &Canvas, sale: i32, items: &str, mx: f64, my: f64) {
         let step = if count > 8 { 18. } else { 22. };
         for (index, item) in items.lines().take(10).enumerate() {
             let y = 320. + index as f64 * step;
-            let over = (250. .. 550.).contains(&mx) && (y .. y + 20.).contains(&my);
-            c.fill([250., y, 550., y + 20.], if over { [0.3, 0.2, 0.1, 1.] } else { [0.12, 0.1, 0.08, 1.] });
+            let over = (250. ..550.).contains(&mx) && (y..y + 20.).contains(&my);
+            c.fill(
+                [250., y, 550., y + 20.],
+                if over {
+                    [0.3, 0.2, 0.1, 1.]
+                } else {
+                    [0.12, 0.1, 0.08, 1.]
+                },
+            );
             c.text(260., y + 2., 15., [1., 1., 1., 1.], item);
         }
     }
-    if sale == 4 { c.text(265., 320., 15., [1., 1., 1., 1.], items); }
+    if sale == 4 {
+        c.text(265., 320., 15., [1., 1., 1., 1.], items);
+    }
 }
 
 fn render_hockshop_settings(
@@ -417,7 +559,10 @@ fn render_hockshop_settings(
 ) -> Option<i32> {
     let button = |x, y, label, selected| {
         if let Some(art) = art {
-            c.sprite(Some(&art[if selected { 2 } else { 0 }]), [x, y, x + 90., y + 26.]);
+            c.sprite(
+                Some(&art[if selected { 2 } else { 0 }]),
+                [x, y, x + 90., y + 26.],
+            );
         }
         c.text(x + 5., y + 3., 15., [1., 1., 1., 1.], label);
         pointer.press && pointer.over(x, y, 90., 26.)
@@ -425,14 +570,25 @@ fn render_hockshop_settings(
     let mut action = None;
     for (group, label) in SETTING_GROUPS.into_iter().enumerate() {
         let y = 162. + 28. * group as f64;
-        if button(264., y, label, open.is_some_and(|(active, _)| group == active)) {
+        if button(
+            264.,
+            y,
+            label,
+            open.is_some_and(|(active, _)| group == active),
+        ) {
             action = Some(504 + group as i32);
         }
     }
     if let Some((group, selected)) = open {
-        let Some(labels) = SETTING_CHOICES.get(group) else { return action; };
+        let Some(labels) = SETTING_CHOICES.get(group) else {
+            return action;
+        };
         for (choice, label) in labels.iter().enumerate() {
-            let value = if group == 3 { STRATEGY_CHOICE_ORDER[choice] } else { choice };
+            let value = if group == 3 {
+                STRATEGY_CHOICE_ORDER[choice]
+            } else {
+                choice
+            };
             let y = 162. + 28. * (group + choice) as f64;
             if button(356., y, label.trim(), value == selected) {
                 action = Some(508 + choice as i32);
@@ -443,7 +599,19 @@ fn render_hockshop_settings(
 }
 
 impl Pal3StatusRenderer {
-    pub(crate) fn paint_hockshop(&self, ui: &ComRc<IUiHost>, flags: i32, invest: bool, sale: i32, items: &str, total: i32, selected: i32, money: i32, settings: Option<(usize, usize)>, interactive: bool) -> i32 {
+    pub(crate) fn paint_hockshop(
+        &self,
+        ui: &ComRc<IUiHost>,
+        flags: i32,
+        invest: bool,
+        sale: i32,
+        items: &str,
+        total: i32,
+        selected: i32,
+        money: i32,
+        settings: Option<(usize, usize)>,
+        interactive: bool,
+    ) -> i32 {
         let Some(c) = Canvas::fitted(ui, Some(&self.atlas)) else {
             self.reset_hockshop_operating_input();
             return -1;
@@ -453,9 +621,15 @@ impl Pal3StatusRenderer {
             self.reset_hockshop_operating_input();
             let mut art = self.hockshop_invest.borrow_mut();
             if art.is_none() {
-                let frame = self.sprites.load_sprite("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga");
-                let bar = self.sprites.load_sprite("/basedata/basedata/SubGame/HockShop/Invest/DragBar_bk.tga");
-                if let (Some(frame), Some(bar)) = (frame, bar) { *art = Some((frame, bar)); }
+                let frame = self
+                    .sprites
+                    .load_sprite("/basedata/basedata/SubGame/HockShop/Invest/Invest_Frame.tga");
+                let bar = self
+                    .sprites
+                    .load_sprite("/basedata/basedata/SubGame/HockShop/Invest/DragBar_bk.tga");
+                if let (Some(frame), Some(bar)) = (frame, bar) {
+                    *art = Some((frame, bar));
+                }
             }
             if let Some((frame, bar)) = art.as_ref() {
                 c.sprite(Some(frame), [112., 84., 655., 318.]);
@@ -463,10 +637,15 @@ impl Pal3StatusRenderer {
             } else {
                 c.fill([186., 216., 589., 254.], [0.2, 0.2, 0.2, 1.]);
             }
-            return self.hockshop_invest_input.draw(&c, total, selected, money, art.is_some());
+            return self
+                .hockshop_invest_input
+                .draw(&c, total, selected, money, art.is_some());
         }
         let (mx, my) = if interactive {
-            ((f64::from(ui.mouse_pos_x()) - c.x) / c.scale, (f64::from(ui.mouse_pos_y()) - c.y) / c.scale)
+            (
+                (f64::from(ui.mouse_pos_x()) - c.x) / c.scale,
+                (f64::from(ui.mouse_pos_y()) - c.y) / c.scale,
+            )
         } else {
             self.reset_hockshop_operating_input();
             (-1., -1.)
@@ -479,24 +658,42 @@ impl Pal3StatusRenderer {
         let buttons = self.raw_buttons.borrow();
         let press = interactive && ui.mouse_clicked(0);
         let down = interactive && ui.mouse_down(0);
-        let pointer = Pointer { x: mx, y: my, press, down, release: !press && !down };
+        let pointer = Pointer {
+            x: mx,
+            y: my,
+            press,
+            down,
+            release: !press && !down,
+        };
         let [x0, y0, x1, y1] = HOCKSHOP_EXIT_RECT;
         let enabled = flags != 0;
         let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
-        let mut held = if enabled && !press { self.hockshop_operating_held.get() } else { -1 };
+        let mut held = if enabled && !press {
+            self.hockshop_operating_held.get()
+        } else {
+            -1
+        };
         let exit = enabled && pointer.button(&mut held, HOCKSHOP_EXIT, over);
         if pointer.release || press {
             self.reset_hockshop_operating_input();
         }
         if let Some(art) = buttons.as_ref() {
-            let state = if !enabled { 3 } else if held == HOCKSHOP_EXIT && down { 2 } else { usize::from(over) };
+            let state = if !enabled {
+                3
+            } else if held == HOCKSHOP_EXIT && down {
+                2
+            } else {
+                usize::from(over)
+            };
             c.sprite(Some(&art[state]), HOCKSHOP_EXIT_RECT);
         }
         c.text(x0 + 5., y0 + 3., 15., [1., 1., 1., 1.], HOCKSHOP_EXIT_LABEL);
         if exit {
             return HOCKSHOP_EXIT;
         }
-        if sale == 3 && let Some(action) = render_hockshop_settings(&c, buttons.as_ref(), pointer, settings) {
+        if sale == 3
+            && let Some(action) = render_hockshop_settings(&c, buttons.as_ref(), pointer, settings)
+        {
             return action;
         }
         const BUTTONS: [(i32, &str, [f64; 4]); 8] = [
@@ -518,15 +715,23 @@ impl Pal3StatusRenderer {
             let over = pointer.over(x0, y0, x1 - x0, y1 - y0);
             let old_x = 265. + f64::from(id / 4) * 130.;
             let old_y = 212. + f64::from(id % 4) * 18.;
-            let old_over = sale != 3 && matches!(id, 2 | 5 | 6) && pointer.over(old_x, old_y, 110., 18.);
-            let activated = enabled && if captured {
-                pointer.button(&mut held, id, over || old_over)
-            } else {
-                press && (over || old_over)
-            };
+            let old_over =
+                sale != 3 && matches!(id, 2 | 5 | 6) && pointer.over(old_x, old_y, 110., 18.);
+            let activated = enabled
+                && if captured {
+                    pointer.button(&mut held, id, over || old_over)
+                } else {
+                    press && (over || old_over)
+                };
             if let Some(art) = buttons.as_ref() {
                 let pressed = down && if captured { held == id } else { over };
-                let state = if !enabled { 3 } else if pressed { 2 } else { usize::from(over) };
+                let state = if !enabled {
+                    3
+                } else if pressed {
+                    2
+                } else {
+                    usize::from(over)
+                };
                 c.sprite(Some(&art[state]), rect);
             }
             if enabled {
@@ -536,39 +741,81 @@ impl Pal3StatusRenderer {
                 if pointer.release {
                     self.reset_hockshop_operating_input();
                 }
-                return if blocked { HOCKSHOP_SETTINGS_BLOCKED } else { id };
+                return if blocked {
+                    HOCKSHOP_SETTINGS_BLOCKED
+                } else {
+                    id
+                };
             }
         }
-        self.hockshop_operating_held.set(if pointer.release { -1 } else { held });
+        self.hockshop_operating_held
+            .set(if pointer.release { -1 } else { held });
         render_hockshop_panel(&c, sale, items, mx, my);
         -1
     }
 }
 
 impl IPal3StatusRendererImpl for Pal3StatusRenderer {
-    fn kill_flyer_score(&self) -> i32 { self.kill_flyer_state.borrow().score }
+    fn kill_flyer_score(&self) -> i32 {
+        self.kill_flyer_state.borrow().score
+    }
 
-    fn render_hockshop(&self, ui: ComRc<IUiHost>, flags: i32, invest: i32, sale: i32, items: &str, total: i32, selected: i32, money: i32) -> i32 {
-        self.paint_hockshop(&ui, flags, invest != 0, sale, items, total, selected, money, None, true)
+    fn render_hockshop(
+        &self,
+        ui: ComRc<IUiHost>,
+        flags: i32,
+        invest: i32,
+        sale: i32,
+        items: &str,
+        total: i32,
+        selected: i32,
+        money: i32,
+    ) -> i32 {
+        self.paint_hockshop(
+            &ui,
+            flags,
+            invest != 0,
+            sale,
+            items,
+            total,
+            selected,
+            money,
+            None,
+            true,
+        )
     }
 
     fn render_kill_flyer(&self, ui: ComRc<IUiHost>, started: bool) -> bool {
-        let Some(c) = Canvas::fitted(&ui, None) else { return false };
+        let Some(c) = Canvas::fitted(&ui, None) else {
+            return false;
+        };
         let mut cache = self.kill_flyer.borrow_mut();
         if cache.is_none() {
-            let load = |name| self.sprites.load_sprite(&format!("/basedata/basedata/SubGame/KillFlyer/{name}.tga"));
-            if let (Some(kill), Some(pressed), Some(gold), Some(normal), Some(die)) =
-                (load("Kill"), load("Kill_pa"), load("Flyer_gold"), load("Flyer_nor"), load("FlyerDie")) {
+            let load = |name| {
+                self.sprites
+                    .load_sprite(&format!("/basedata/basedata/SubGame/KillFlyer/{name}.tga"))
+            };
+            if let (Some(kill), Some(pressed), Some(gold), Some(normal), Some(die)) = (
+                load("Kill"),
+                load("Kill_pa"),
+                load("Flyer_gold"),
+                load("Flyer_nor"),
+                load("FlyerDie"),
+            ) {
                 *cache = Some((kill, pressed, gold, normal, die));
                 let mut random = rand::thread_rng();
                 use rand::Rng;
-                self.kill_flyer_state.borrow_mut().reset(&mut |limit| random.gen_range(0..limit));
+                self.kill_flyer_state
+                    .borrow_mut()
+                    .reset(&mut |limit| random.gen_range(0..limit));
             }
         }
-        let Some((kill, pressed, gold, normal, die)) = cache.as_ref() else { return false };
+        let Some((kill, pressed, gold, normal, die)) = cache.as_ref() else {
+            return false;
+        };
         let x = (f64::from(ui.mouse_pos_x()) - c.x) / c.scale;
         let y = (f64::from(ui.mouse_pos_y()) - c.y) / c.scale;
-        let over = (0. .. 64.).contains(&x) && (0. .. 58.).contains(&y);
+        let over = (0. ..64.).contains(&x) && (0. ..58.).contains(&y);
         c.fill([0., 0., 800., 600.], [0., 0., 0., 1.]);
         let mut state = self.kill_flyer_state.borrow_mut();
         if !started && self.kill_flyer_started.replace(false) {
@@ -579,7 +826,15 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         if !started {
             c.sprite(Some(if over { pressed } else { kill }), [0., 0., 64., 58.]);
             for fly in &state.flies {
-                c.sprite(Some(if fly.gold { gold } else { normal }), [fly.x as f64 - 16., fly.y as f64 - 16., fly.x as f64 + 16., fly.y as f64 + 16.]);
+                c.sprite(
+                    Some(if fly.gold { gold } else { normal }),
+                    [
+                        fly.x as f64 - 16.,
+                        fly.y as f64 - 16.,
+                        fly.x as f64 + 16.,
+                        fly.y as f64 + 16.,
+                    ],
+                );
             }
             return over && ui.mouse_clicked(0);
         }
@@ -587,13 +842,36 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
         let mut random = rand::thread_rng();
         use rand::Rng;
         state.step(&mut |limit| random.gen_range(0..limit));
-        if ui.mouse_clicked(0) { state.click(x as f32, y as f32); }
-        for fly in &state.flies {
-            if fly.gone { continue; }
-            c.sprite(Some(if fly.hit { die } else if fly.gold { gold } else { normal }),
-                [fly.x as f64 - 16., fly.y as f64 - 16., fly.x as f64 + 16., fly.y as f64 + 16.]);
+        if ui.mouse_clicked(0) {
+            state.click(x as f32, y as f32);
         }
-        c.text(300., 158., 24., [1., 1., 1., 1.], &format!("{} / {}", state.hits, state.score));
+        for fly in &state.flies {
+            if fly.gone {
+                continue;
+            }
+            c.sprite(
+                Some(if fly.hit {
+                    die
+                } else if fly.gold {
+                    gold
+                } else {
+                    normal
+                }),
+                [
+                    fly.x as f64 - 16.,
+                    fly.y as f64 - 16.,
+                    fly.x as f64 + 16.,
+                    fly.y as f64 + 16.,
+                ],
+            );
+        }
+        c.text(
+            300.,
+            158.,
+            24.,
+            [1., 1., 1., 1.],
+            &format!("{} / {}", state.hits, state.score),
+        );
         false
     }
 
@@ -618,16 +896,37 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             self.game_over_elapsed.set(Some(elapsed));
             let alpha = (elapsed * 0.2).clamp(0., 1.);
             ui.fill_rect(
-                0., 0., lw as f32, lh as f32, 243. / 255., 245. / 255., 253. / 255., alpha,
+                0.,
+                0.,
+                lw as f32,
+                lh as f32,
+                243. / 255.,
+                245. / 255.,
+                253. / 255.,
+                alpha,
             );
             if let Some(sprite) = self.game_over.borrow().as_ref() {
                 let x = ((lw - 256.) * 0.5) as f32;
-                let y = if game.is_pal3a() { ((lh - 600.) * 0.5) as f32 } else { 0. };
+                let y = if game.is_pal3a() {
+                    ((lh - 600.) * 0.5) as f32
+                } else {
+                    0.
+                };
                 let h = if game.is_pal3a() { 600. } else { lh as f32 };
                 ui.image_rect_tinted(
-                    sprite.com_id(), x, y, x + 256., y + h,
-                    sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1(),
-                    1., 1., 1., alpha,
+                    sprite.com_id(),
+                    x,
+                    y,
+                    x + 256.,
+                    y + h,
+                    sprite.u0(),
+                    sprite.v0(),
+                    sprite.u1(),
+                    sprite.v1(),
+                    1.,
+                    1.,
+                    1.,
+                    alpha,
                 );
             }
             if elapsed >= 4.5 && (ui.mouse_clicked(0) || ui.mouse_clicked(1)) {
@@ -870,8 +1169,9 @@ impl IPal3StatusRendererImpl for Pal3StatusRenderer {
             self.set_menu_open(false);
             self.game_over_elapsed.set(Some(0.));
             if self.game_over.borrow().is_none() {
-                *self.game_over.borrow_mut() =
-                    self.sprites.load_sprite("/basedata/basedata/ui/GameOver/di.tga");
+                *self.game_over.borrow_mut() = self
+                    .sprites
+                    .load_sprite("/basedata/basedata/ui/GameOver/di.tga");
             }
         } else {
             self.game_over_elapsed.set(None);

@@ -13,8 +13,8 @@ use crate::{
         },
         directors::SceneManagerExtensions,
         ghost_hunt::{
-            CLAMP_TOOL, CURSE_TOOL, FIRE_TOOL, GhostHuntArena, GhostHuntResult, GhostHuntWinPage,
-            PAPER_TOOL, SHADOW_TOOL, SHOP_TOOLS,
+            CLAMP_TOOL, CURSE_TOOL, FIRE_TOOL, GhostHuntArena, GhostHuntResult, PAPER_TOOL,
+            SHADOW_TOOL, SHOP_TOOLS,
         },
         loaders::stats::StatsData,
         minigames::{
@@ -1178,16 +1178,26 @@ impl AdventureDirectorProps {
             .get_key_state(Key::Escape)
             .pressed();
         if let Some(result) = arena.result() {
-            let banner = if arena.win_page() == Some(GhostHuntWinPage::Victory) {
-                let status = self.sce_vm.state().status_renderer();
-                let atlas = status.inner::<Pal3StatusRenderer>().atlas();
-                self.ui
-                    .with_ui_host(|host| ghost_hunt_result::draw_victory_banner(host, atlas))
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            let action = ghost_hunt_result::draw(ui, arena, result, banner, escape);
+            let input = ghost_hunt_result::ResultInput::from_imgui(ui, escape);
+            let status = self.sce_vm.state().status_renderer();
+            let status = status.inner::<Pal3StatusRenderer>();
+            let dialog_bg = status.dialog_background();
+            let action = self
+                .ui
+                .with_ui_host(|host| {
+                    ghost_hunt_result::update_and_draw(
+                        host,
+                        status.atlas(),
+                        dialog_bg.as_ref(),
+                        status.note_sprites(),
+                        arena,
+                        result,
+                        input,
+                        delta_sec,
+                        advance,
+                    )
+                })
+                .unwrap_or(ResultAction::Idle);
             if advance {
                 let stats = self.sce_vm.state().asset_mgr().stats_data();
                 let state = self.sce_vm.global_state_mut();

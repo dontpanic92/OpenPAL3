@@ -20,17 +20,24 @@ use rand::{Rng, seq::SliceRandom};
 use super::{
     asset_manager::AssetManager,
     combat::target_picking::PickRay,
-    loaders::stats::StatsData,
     comdef::IScnSceneComponent,
     directors::SceneManagerExtensions,
     loaders::scn_loader::ScnFile,
+    loaders::stats::StatsData,
     scene::{RoleAnimationRepeatMode, RoleController, ScnScene, cvd_entity},
     states::{inventory::InventoryState, persistent_state::PersistentState},
-    ui::{ghost_hunt_result::ResultText, minimap::MapView},
+    ui::{
+        ghost_hunt_result::{ResultPanelState, ResultText},
+        minimap::MapView,
+    },
 };
 
 pub const ARENA: (&str, &str) = ("y01", "1");
-const PREVIEW_CAMERA_OFFSET: Vec3 = Vec3 { x: 400., y: 400., z: 400. };
+const PREVIEW_CAMERA_OFFSET: Vec3 = Vec3 {
+    x: 400.,
+    y: 400.,
+    z: 400.,
+};
 
 // PAL3A 0x517126 and 0x517162 choose different layer-zero cells from 0x5f4338.
 const ROUND_SPAWNS: [(i32, i32); 6] = [
@@ -503,6 +510,7 @@ impl GhostHuntRound {
 
 pub(crate) struct GhostHuntArena {
     pub(crate) result_text: ResultText,
+    pub(crate) result_panel: ResultPanelState,
     scene: ComRc<IScene>,
     component: ComRc<IScnSceneComponent>,
     adventure: ComRc<IScene>,
@@ -540,6 +548,7 @@ impl GhostHuntArena {
         let component = scenes.scn_scene().unwrap();
         let arena = Self {
             result_text: ResultText::load(assets),
+            result_panel: ResultPanelState::default(),
             scene,
             component,
             adventure,
@@ -649,10 +658,20 @@ impl GhostHuntArena {
         if pose.is_some() {
             self.minimap_camera = None;
         }
-        let target = self.round.as_ref()
+        let target = self
+            .round
+            .as_ref()
             .and_then(|round| round.ghosts.iter().find(|ghost| ghost.boss))
             .map(|ghost| ghost.entity.transform().borrow().position());
-        (scn, MapView { center, facing, target, reveal_all: true })
+        (
+            scn,
+            MapView {
+                center,
+                facing,
+                target,
+                reveal_all: true,
+            },
+        )
     }
 
     pub(crate) fn round_counters(&self) -> Option<(u32, i32)> {
@@ -678,13 +697,23 @@ impl GhostHuntArena {
     }
 
     pub(crate) fn win_page(&self) -> Option<GhostHuntWinPage> {
-        self.round.as_ref().filter(|round| round.result() == Some(GhostHuntResult::Won))
+        self.round
+            .as_ref()
+            .filter(|round| round.result() == Some(GhostHuntResult::Won))
             .map(|round| round.win_page)
     }
 
     /// Returns true only when the final completion card has been dismissed.
-    pub(crate) fn acknowledge_result(&mut self, state: &mut PersistentState, data: &StatsData) -> bool {
-        let Some(round) = self.round.as_mut().filter(|round| round.result() == Some(GhostHuntResult::Won)) else {
+    pub(crate) fn acknowledge_result(
+        &mut self,
+        state: &mut PersistentState,
+        data: &StatsData,
+    ) -> bool {
+        let Some(round) = self
+            .round
+            .as_mut()
+            .filter(|round| round.result() == Some(GhostHuntResult::Won))
+        else {
             return false;
         };
         match round.win_page {
@@ -761,6 +790,7 @@ impl GhostHuntArena {
     }
 
     fn clear_round(&mut self) {
+        self.result_panel.reset();
         let round = self.round.take().unwrap();
         RoleController::get_role_controller(round.tools.role.clone())
             .unwrap()
@@ -2374,13 +2404,16 @@ mod tests {
         let reward = 36_000 - prep_cost - price + time * 40 + 700 + 6 * 5_000;
         assert_eq!(state.money(), budget - prep_cost - price);
         assert!(!arena.acknowledge_result(&mut state, &assets.stats_data()));
-        assert_eq!(arena.earnings(), Some(GhostHuntEarnings {
-            seconds_left: time as u32,
-            combo_links: 1,
-            costs: prep_cost + price,
-            subtotal: reward - 6 * 5_000,
-            payout: reward,
-        }));
+        assert_eq!(
+            arena.earnings(),
+            Some(GhostHuntEarnings {
+                seconds_left: time as u32,
+                combo_links: 1,
+                costs: prep_cost + price,
+                subtotal: reward - 6 * 5_000,
+                payout: reward,
+            })
+        );
         assert_eq!(state.money(), budget - prep_cost - price + reward);
         arena.leave(&scenes);
         scenes.unload_all_scenes();
@@ -2469,8 +2502,17 @@ mod tests {
         let player = arena.round.as_ref().unwrap().tools.role.clone();
         let boss = arena.round.as_ref().unwrap().ghosts[0].entity.clone();
         let (_, round_map) = arena.minimap_view();
-        assert!(Vec3::sub(&round_map.center, &player.transform().borrow().position()).norm() < 0.001);
-        assert!(Vec3::sub(&round_map.target.unwrap(), &boss.transform().borrow().position()).norm() < 0.001);
+        assert!(
+            Vec3::sub(&round_map.center, &player.transform().borrow().position()).norm() < 0.001
+        );
+        assert!(
+            Vec3::sub(
+                &round_map.target.unwrap(),
+                &boss.transform().borrow().position()
+            )
+            .norm()
+                < 0.001
+        );
         assert_eq!(arena.round_counters(), Some((300, 100)));
         assert!(!arena.tick_countdown(0.75));
         assert_eq!(arena.round_counters(), Some((300, 100)));
