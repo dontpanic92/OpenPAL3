@@ -17859,11 +17859,91 @@ the live fallback. There is no general equal-key tiebreaker to apply
 to an unproven queue: its partition permutation depends on all the
 members of that queue.
 
+**Late procedural material submissions.** A separate readback of both
+composed launch snapshots identifies all 168 procedural calls by
+following each submitted atomic's frame parents to its EFT root. All
+belong to 42 `H_008` owners. The native final list (`runtime+0xcc`,
+virtual call at `0x006318da`) submits two ordered blocks: each owner
+first submits its root `ggb` Billboard and `xlz` SequenceAnim, then
+the same owner order repeats for the embedded `ggb` and `ggb2`
+Billboards. Every call carries one material and a four-vertex,
+two-triangle geometry. The stock texture paths in that order are
+`HY\124.png`, `HY\XLZ\zhuhuo.png`, `HY\124.png`, and
+`HY\portal4.png`; the native 64x64, 256x256, and 32x32 raster
+dimensions match their stock DDS resources. The four native groups
+match across both dumps, including four white prelight vertices per
+quad and the material RGBA bytes (`FA 5F 32 E1`, `FF FF FF FE`, `FE DD 3F 4B`,
+`FE DD 3F 4B` respectively, in memory order).
+
+For all 168 calls, the native quad wrapper (`0x00647a50`) sets
+`SRC_ALPHA/ONE`, enables depth testing, disables depth writes, and
+sets RenderWare cull state `2` (`D3DCULL_CW`) before dispatch. The
+outer EFT draw disables fog. All 168 enter pipeline node `0x006c1af0` and reach
+the index-buffer allocation request at `0x00698cec`. The replay's
+device adapter rejects that allocation, so none reaches the
+downstream call at `0x006c1d75` to `0x006bb080`. These are
+material inputs and wrapper states, not final shader, sampler,
+alpha-test, or raster observations from the original device.
+
+At tick 5484, `PAL4_TRACE_Q09Y_PROCEDURAL=1` in the routed story
+fixture reports 96 non-deferred visible-scene `Pal4Effect` candidates,
+sorted by explicit pass and registration order. Their texture sequence
+contains 42 root-pattern pairs (`HY\124`, `HY\XLZ\zhuhuo`) followed by
+six embedded-pattern pairs (`HY\124`, `HY\portal4`), rather than the
+42 embedded pairs on retail. All 96 textures match the prefix of the
+native sequence, but the repeated names do not establish which
+embedded owners survived or that their owner order matches. The 72
+missing entries are already absent before Vulkan processing; they
+are separate from the 80 deferred atomic callbacks.
+
+All port candidates in that capture used pass 255, `Additive` (`SRC_ALPHA/ONE` for
+`Pal4Effect`), and `TestOnly` depth, agreeing with the native wrapper's
+blend and depth settings. That capture used `CullMode::None`, unlike
+the native `D3DCULL_CW`.
+The port material alpha reference is zero after `.blend()`, which
+does not establish the original device's effective alpha test. The
+census factory records material definitions without executing vertex
+updates. The condition suppressing the other 36 embedded pairs, the
+full port launch geometry and colors, and Vulkan AABB admission remain
+unverified.
+
+**Procedural quad winding.** Both retail snapshots agree on the
+positions, UVs, frame transforms and indices of all 168 entries.
+The quad has native corner order TL/BL/TR/BR and the RenderWare mesh
+uses the four-index strip `[3,2,1,0]`. The native pipeline selects
+`D3DPT_TRIANGLESTRIP` for that four-index mesh
+(`0x006bacdb..0x006bad95`); the alternate strip-to-list conversion
+does not trigger at four indices. The native camera path
+(`0x006975c0..0x00697708`) generates the actual D3D view and
+projection, including the first-column sign flip of the inverse
+camera transform. Applying those matrices and D3D's top-left
+viewport convention gives two counterclockwise faces for each
+quad, using either the strip or the source triangle list. After
+homogeneous frustum clipping, 33 quads per role retain both
+counterclockwise faces and nine per role are wholly outside. Thus
+`D3DCULL_CW` keeps the geometrically in-frame faces; this calculation
+does not measure pixels or later material state.
+
+Billboard and SequenceAnim both construct the native one-sided quad
+(`0x00604ec0` and `0x00615227` → `0x00641c40`, with the two-sided
+selector cleared). The old port indices used the opposite winding
+for TL/TR/BL/BR. The Vulkan `Pal4Effect` vertex shader flips clip Y,
+the viewport height is positive, and the scene pipeline treats
+counterclockwise as front. The port now translates the native
+winding to `(0,2,1)` and `(2,3,1)` and uses `CullMode::Back` together
+for both object types. Turning on back-face culling without adjusting
+the indices would reject the current eye-facing geometry instead.
+A stock `effect095` control uses the recorded launch camera and
+5468 effect updates; it executes the port vertex writers and checks
+the projected winding and cull mode of the root Billboard and
+SequenceAnim and both embedded Billboards. No eligibility or
+draw-order rule changes.
+
 The GOB eligibility guard remains unchanged. This one frame does not
 establish that the port tracks the first dirty write across later GOB
 reparenting, restart, or detach. The readback stops before Vulkan
 material checks and GPU submission; it also does not compare the
-original arena's GOB draw traversal or procedural output.
+original arena's GOB draw traversal or raster output.
 
 An offline control in both retail builds activated stock `effect092`
 (`H_008`) and captured the camera-begin sync, BSP enqueue, and saved

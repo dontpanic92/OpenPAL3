@@ -1303,7 +1303,7 @@ mod tests {
             .state_mut()
             .set_scene("Q09".into(), "Q09Y".into());
         let director = OpenPAL4Director::new(
-            factory,
+            factory.clone(),
             loader,
             scene_manager.clone(),
             Rc::new(UiManager::new(&mut platform)),
@@ -1545,11 +1545,24 @@ mod tests {
         let mut keyed = 0;
         let mut groups = std::collections::BTreeMap::new();
         let mut queue = Vec::new();
+        let trace_procedural = std::env::var_os("PAL4_TRACE_Q09Y_PROCEDURAL").is_some();
+        let mut procedural = Vec::new();
         for entity in core.visible_entities() {
             let Some(rendering) = entity.get_rendering_component() else {
                 continue;
             };
             let Some(((pass, order), local)) = rendering.deferred_atomic() else {
+                if trace_procedural {
+                    for (i, object) in rendering.render_objects().iter().enumerate() {
+                        if let Some(material) = factory.eft_material(object) {
+                            procedural.push((
+                                rendering.transparent_order(i),
+                                entity.name(),
+                                material,
+                            ));
+                        }
+                    }
+                }
                 continue;
             };
             atomics += 1;
@@ -1584,6 +1597,22 @@ mod tests {
                 *groups.entry(pass).or_insert(0) += 1;
                 queue.push((entity, sector, distance));
             }
+        }
+        procedural.sort_by_key(|row| row.0);
+        for (order, entity, material) in procedural {
+            eprintln!(
+                "Q09Y procedural {order:?} {entity} {:?} {:?} {:?} {:?} {} {:?}",
+                material.program(),
+                material.blend(),
+                material.depth(),
+                material.cull(),
+                material.params().alpha_ref,
+                material
+                    .textures()
+                    .iter()
+                    .map(|t| t.name())
+                    .collect::<Vec<_>>(),
+            );
         }
         assert_eq!((atomics, geometric, admitted), (1065, 688, 80));
         assert_eq!(

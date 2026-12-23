@@ -2631,8 +2631,8 @@ impl EftCombatPlayer {
                         &b.texture,
                         b.alpha_blend,
                         cap,
-                        false,
-                        CullMode::None,
+                        true,
+                        CullMode::Back,
                         true,
                     );
                     (ent, cap)
@@ -2745,9 +2745,15 @@ impl EftCombatPlayer {
                         );
                         #[cfg(not(vita))]
                         let entity = {
-                            let material = eft_quad_material(texture, sa.alpha_blend);
+                            let material = eft_quad_material(texture, sa.alpha_blend)
+                                .with_cull(CullMode::Back);
                             let factory = loader.component_factory();
-                            let rendering = eft_quad_rendering(factory.as_ref(), &material, 1);
+                            let rendering = eft_quad_rendering_with_winding(
+                                factory.as_ref(),
+                                &material,
+                                1,
+                                true,
+                            );
                             Some(create_eft_quad_entity(&sa.texture, rendering))
                         };
                         #[cfg(vita)]
@@ -17666,6 +17672,109 @@ mod tests {
                     .unwrap_or_else(|| panic!("{tag} retired with an indefinite Show"));
                 assert_eq!(inst.script_repeats, Some(1), "{tag}");
                 check_mx(inst, 16, 1800.0);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires original Q09Y GOB and H_008 assets; set PAL4_ASSET_ROOT"]
+    fn eft_stock_q09y_billboard_and_sequence_keep_the_retail_front_face() {
+        use crate::openpal4::object_blend::tests::{Factory, eft_fixture_loader_with_factory};
+        use fileformats::pal4::gob::{GobCommonProperties, GobProperty};
+
+        let data =
+            std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap()).join("gamedata");
+        let factory = Rc::new(Factory::capturing_eft_geometry());
+        let loader = eft_fixture_loader_with_factory(
+            mini_fs::MiniFs::new(false)
+                .mount(
+                    "/gamedata/scenedata",
+                    mini_fs::LocalFs::new(&data.join("scenedata/scenedata")),
+                )
+                .mount(
+                    "/gamedata/effect/Effect",
+                    mini_fs::LocalFs::new(&data.join("effect/Effect")),
+                ),
+            factory.clone(),
+        );
+        let gob = loader.load_gob("Q09", "Q09Y").unwrap();
+        let entry = gob
+            .entries
+            .iter()
+            .find(|entry| entry.name.to_string().unwrap() == "effect095")
+            .unwrap();
+        let owner = CoreEntity::create("effect095".into(), true);
+        let scale = entry
+            .get_common_property(GobCommonProperties::Scale)
+            .and_then(GobProperty::value_f32)
+            .unwrap_or(1.0);
+        owner
+            .transform()
+            .borrow_mut()
+            .scale_local(&Vec3::new(scale, scale, scale))
+            .rotate_axis_angle_local(&Vec3::BACK, entry.rotation[2].to_radians())
+            .rotate_axis_angle_local(&Vec3::UP, entry.rotation[1].to_radians())
+            .rotate_axis_angle_local(&Vec3::EAST, entry.rotation[0].to_radians())
+            .set_position(&Vec3::from(entry.position));
+
+        let right = Vec3::new(-0.5446391, 0.0, -0.8386705);
+        let up = Vec3::new(-0.17436941, 0.9781476, 0.113236845);
+        let forward = Vec3::new(-0.82034355, -0.2079117, 0.53273743);
+        let eye = Vec3::new(2036.9358, 698.8828, -1311.958);
+        let camera = EftCameraPose {
+            eye,
+            look_at: Vec3::add(&eye, &forward),
+            up: Some(up),
+        };
+        let scene = CoreScene::create();
+        let mut player = EftCombatPlayer::new();
+        assert!(player.play_gob_effect("effect095", "H_008", -1, true, &owner, &scene, &loader));
+        for _ in 0..5468 {
+            player.update_with_camera(1.0 / 60.0, right, up, Some(camera));
+        }
+
+        let root = &player.active[0];
+        let child = root
+            .objects
+            .iter()
+            .find_map(|object| object.sub_instance.as_deref())
+            .unwrap();
+        for (instance, label) in [
+            (root, "ggb"),
+            (root, "xlz"),
+            (child, "ggb"),
+            (child, "ggb2"),
+        ] {
+            let i = instance
+                .effect
+                .objects
+                .iter()
+                .position(|object| object.label == label)
+                .unwrap();
+            let entity = instance.objects[i].quad_entity.as_ref().unwrap();
+            assert!(entity.visible(), "{label}");
+            let rendering = entity.get_rendering_component().unwrap();
+            let draw = &rendering.render_objects()[0];
+            assert_eq!(factory.eft_material(draw).unwrap().cull(), CullMode::Back);
+            let (points, indices) = factory.eft_geometry(draw).unwrap();
+            assert_eq!(indices.len(), 6);
+            let screen = |i: u32| {
+                let offset = Vec3::sub(&points[i as usize], &eye);
+                let depth = Vec3::dot(&offset, &forward);
+                assert!(depth > 5.0, "{label}");
+                // Pal4Effect flips clip Y; the Vulkan viewport has positive height.
+                (
+                    2.0 * Vec3::dot(&offset, &right) / depth,
+                    -(8.0 / 3.0) * Vec3::dot(&offset, &up) / depth,
+                )
+            };
+            for triangle in indices.chunks_exact(3) {
+                let (ax, ay) = screen(triangle[0]);
+                let (bx, by) = screen(triangle[1]);
+                let (cx, cy) = screen(triangle[2]);
+                let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+                assert!(area < 0.0, "{label} is not CCW: {area}");
             }
         }
     }

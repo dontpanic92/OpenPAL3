@@ -341,16 +341,62 @@ pub(super) mod tests {
     use std::cell::{RefCell, RefMut};
 
     #[derive(Default)]
-    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<Draw>>>);
+    pub(in crate::openpal4) struct Factory(
+        RefCell<Vec<Rc<Draw>>>,
+        #[cfg(target_os = "windows")] bool,
+    );
 
     struct Draw {
         color: Cell<Option<[u8; 4]>>,
+        #[cfg(target_os = "windows")]
+        eft_material: Option<Box<MaterialDef>>,
+        #[cfg(target_os = "windows")]
+        eft_geometry: Option<Box<(RefCell<VertexBuffer>, Vec<u32>)>>,
         reject: bool,
         updates: Cell<usize>,
     }
 
+    #[cfg(target_os = "windows")]
+    impl Factory {
+        pub(in crate::openpal4) fn capturing_eft_geometry() -> Self {
+            Self(RefCell::default(), true)
+        }
+
+        fn find_draw(&self, handle: &RenderObjectHandle) -> Option<Rc<Draw>> {
+            self.0
+                .borrow()
+                .iter()
+                .find(|draw| std::ptr::addr_eq(draw.as_ref() as &dyn RenderObject, handle.as_dyn()))
+                .cloned()
+        }
+
+        pub(in crate::openpal4) fn eft_material(
+            &self,
+            handle: &RenderObjectHandle,
+        ) -> Option<MaterialDef> {
+            self.find_draw(handle)?.eft_material.as_deref().cloned()
+        }
+
+        pub(in crate::openpal4) fn eft_geometry(
+            &self,
+            handle: &RenderObjectHandle,
+        ) -> Option<(Vec<radiance::math::Vec3>, Vec<u32>)> {
+            let draw = self.find_draw(handle)?;
+            let (vertices, indices) = draw.eft_geometry.as_deref()?;
+            let vertices = vertices.borrow();
+            let points = (0..vertices.count())
+                .map(|index| vertices.position(index).cloned())
+                .collect::<Option<_>>()?;
+            Some((points, indices.clone()))
+        }
+    }
+
     impl RenderObject for Draw {
-        fn update_vertices(&self, _: &dyn Fn(RefMut<VertexBuffer>)) {
+        fn update_vertices(&self, _update: &dyn Fn(RefMut<VertexBuffer>)) {
+            #[cfg(target_os = "windows")]
+            if let Some((vertices, _)) = self.eft_geometry.as_deref() {
+                _update(vertices.borrow_mut());
+            }
             self.updates.set(self.updates.get() + 1);
         }
         fn set_color_override(&self, color: Option<[u8; 4]>) -> bool {
@@ -381,13 +427,19 @@ pub(super) mod tests {
         }
         fn create_render_object(
             &self,
-            _: VertexBuffer,
-            _: Vec<u32>,
+            _vertices: VertexBuffer,
+            _indices: Vec<u32>,
             material: &MaterialDef,
             _: bool,
         ) -> RenderObjectHandle {
             let draw = Rc::new(Draw {
                 color: Cell::new(None),
+                #[cfg(target_os = "windows")]
+                eft_material: (material.program() == ShaderProgram::Pal4Effect)
+                    .then(|| Box::new(material.clone())),
+                #[cfg(target_os = "windows")]
+                eft_geometry: (self.1 && material.program() == ShaderProgram::Pal4Effect)
+                    .then(|| Box::new((RefCell::new(_vertices), _indices))),
                 reject: material.debug_name() == "reject",
                 updates: Cell::new(0),
             });
@@ -742,6 +794,13 @@ pub(super) mod tests {
     pub(in crate::openpal4) fn eft_fixture_loader(
         vfs: mini_fs::MiniFs,
     ) -> Rc<crate::openpal4::asset_loader::AssetLoader> {
+        eft_fixture_loader_with_factory(vfs, Rc::new(Factory::default()))
+    }
+
+    pub(in crate::openpal4) fn eft_fixture_loader_with_factory(
+        vfs: mini_fs::MiniFs,
+        factory: Rc<Factory>,
+    ) -> Rc<crate::openpal4::asset_loader::AssetLoader> {
         use crate::openpal4::asset_loader::AssetLoader;
         use radiance::{
             audio::{AudioCustomDecoderSource, AudioEngine, AudioMemorySource},
@@ -767,7 +826,7 @@ pub(super) mod tests {
         }
 
         AssetLoader::new(
-            Rc::new(Factory::default()),
+            factory,
             Rc::new(UnusedServices),
             Rc::new(RefCell::new(UnusedServices)),
             vfs,
