@@ -10,7 +10,6 @@ use crosscom::ComRc;
 use fileformats::pal3::gdb::MagicDefinition;
 use fileformats::pal3::scene_names::SceneNames;
 
-use super::audio_mix::Pal3AudioMix;
 use super::{
     G_STORY,
     comdef::{IPal3MenuState, IPal3MenuStateImpl},
@@ -18,6 +17,7 @@ use super::{
     loaders::stats::StatsData,
     states::{global_state::GlobalState, persistent_state::PersistentState},
 };
+use radiance::audio::AudioMix;
 
 pub(crate) fn earth_pearl_proc(game: crate::GameType) -> u32 {
     if game == crate::GameType::PAL3A {
@@ -47,7 +47,7 @@ pub struct Pal3MenuState {
     mouse_available: Cell<bool>,
     pending_mouse: Cell<bool>,
     load_failed: Cell<bool>,
-    audio_mix: Arc<Pal3AudioMix>,
+    audio_mix: Arc<AudioMix>,
     audio_persistence: AudioPersistence,
     preview: RefCell<Option<super::menu_preview::MenuPreview>>,
     effects: RefCell<super::menu_effects::ItemEffects>,
@@ -86,7 +86,7 @@ impl Pal3MenuState {
             state,
             data,
             Rc::default(),
-            Arc::new(Pal3AudioMix::default()),
+            Arc::new(AudioMix::default()),
             AudioPersistence::Disabled,
             None,
         )
@@ -95,7 +95,7 @@ impl Pal3MenuState {
     pub fn create_with_audio(
         state: Rc<RefCell<PersistentState>>,
         data: Option<Rc<StatsData>>,
-        audio_mix: Arc<Pal3AudioMix>,
+        audio_mix: Arc<AudioMix>,
     ) -> ComRc<IPal3MenuState> {
         Self::create_internal(
             state,
@@ -110,7 +110,7 @@ impl Pal3MenuState {
     pub fn create_with_audio_config_path(
         state: Rc<RefCell<PersistentState>>,
         data: Option<Rc<StatsData>>,
-        audio_mix: Arc<Pal3AudioMix>,
+        audio_mix: Arc<AudioMix>,
         config_path: PathBuf,
     ) -> ComRc<IPal3MenuState> {
         Self::create_internal(
@@ -126,7 +126,7 @@ impl Pal3MenuState {
     pub(crate) fn create_with_persisted_audio(
         state: Rc<RefCell<PersistentState>>,
         data: Option<Rc<StatsData>>,
-        audio_mix: Arc<Pal3AudioMix>,
+        audio_mix: Arc<AudioMix>,
         scene_names: Rc<SceneNames>,
         adventure_rng: Rc<Cell<u32>>,
     ) -> ComRc<IPal3MenuState> {
@@ -144,7 +144,7 @@ impl Pal3MenuState {
         state: Rc<RefCell<PersistentState>>,
         data: Option<Rc<StatsData>>,
         scene_names: Rc<SceneNames>,
-        audio_mix: Arc<Pal3AudioMix>,
+        audio_mix: Arc<AudioMix>,
         audio_persistence: AudioPersistence,
         adventure_rng: Option<Rc<Cell<u32>>>,
     ) -> ComRc<IPal3MenuState> {
@@ -2184,7 +2184,7 @@ mod tests {
 
     #[test]
     fn injected_audio_mix_is_live_and_never_persists_user_config() {
-        let mix = Arc::new(Pal3AudioMix::new(0.2, 0.8));
+        let mix = Arc::new(AudioMix::new(0.2, 0.8));
         let ui = Pal3MenuState::create_with_audio(
             Rc::new(RefCell::new(PersistentState::new("test".into()))),
             None,
@@ -2211,7 +2211,7 @@ mod tests {
         config.set_theme("yaobow", "yaobow".into());
         config.save_to_path(&path).unwrap();
 
-        let mix = Arc::new(Pal3AudioMix::new(0.3, 0.7));
+        let mix = Arc::new(AudioMix::new(0.3, 0.7));
         let ui = Pal3MenuState::create_with_audio_config_path(
             Rc::new(RefCell::new(PersistentState::new("test".into()))),
             None,
@@ -2242,7 +2242,7 @@ mod tests {
         let ui = Pal3MenuState::create_with_audio_config_path(
             Rc::new(RefCell::new(PersistentState::new("test".into()))),
             None,
-            Arc::new(Pal3AudioMix::new(0.3, 0.7)),
+            Arc::new(AudioMix::new(0.3, 0.7)),
             blocker.join("yaobow.toml"),
         );
         assert!(!ui.save_audio_settings());

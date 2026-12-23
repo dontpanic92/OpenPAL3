@@ -43,7 +43,7 @@ pub struct Pal4MenuState {
         RefCell<Option<Option<ComRc<radiance_scripting::comdef::services::ISprite>>>>,
     pub(super) leap_hud: Cell<super::leap_hud::LeapHudState>,
     scratch: RefCell<String>,
-    audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
+    audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
     persist_audio: Cell<bool>,
     pending_leader: Cell<Option<usize>>,
 }
@@ -242,7 +242,7 @@ impl Pal4MenuState {
         Self::create_internal(
             session,
             Rc::new(Pal4CrtRandom::new()),
-            std::sync::Arc::new(crate::audio_mix::AudioMix::default()),
+            std::sync::Arc::new(radiance::audio::AudioMix::default()),
             false,
         )
     }
@@ -250,7 +250,7 @@ impl Pal4MenuState {
     fn create_internal(
         session: Rc<RefCell<Pal4Session>>,
         random: Rc<Pal4CrtRandom>,
-        audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
+        audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
         persist_audio: bool,
     ) -> ComRc<IPal4MenuState> {
         let catalog = session.borrow().catalog();
@@ -302,7 +302,7 @@ impl Pal4MenuState {
     pub(crate) fn create_with_audio(
         session: Rc<RefCell<Pal4Session>>,
         random: Rc<Pal4CrtRandom>,
-        audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
+        audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
     ) -> ComRc<IPal4MenuState> {
         Self::create_internal(session, random, audio_mix, true)
     }

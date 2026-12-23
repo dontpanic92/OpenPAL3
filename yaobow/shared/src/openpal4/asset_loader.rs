@@ -222,7 +222,7 @@ pub struct AssetLoader {
     field_effect_sources: RefCell<HashMap<String, Rc<EftFile>>>,
     pub(super) released_effect_roots: Rc<RefCell<super::effect_cache::ReleasedEffectRoots>>,
     combat_random: super::combat::rng::LiveCombatRandom,
-    audio_mix: std::sync::Arc<crate::audio_mix::AudioMix>,
+    audio_mix: std::sync::Arc<radiance::audio::AudioMix>,
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
     /// Engine audio backend, used to mint sources for entity-attached
@@ -248,20 +248,32 @@ pub(super) struct CombatPickAtomic {
 
 struct SoundEngine {
     engine: Rc<dyn AudioEngine>,
-    mix: std::sync::Arc<crate::audio_mix::AudioMix>,
+    mix: std::sync::Arc<radiance::audio::AudioMix>,
 }
 
 impl AudioEngine for SoundEngine {
     fn create_source(&self) -> Box<dyn radiance::audio::AudioMemorySource> {
-        crate::audio_mix::mixed_source(
-            self.engine.create_source(),
-            self.mix.clone(),
-            crate::audio_mix::AudioChannel::Sound,
+        radiance::audio::create_mixed_source(
+            self.engine.as_ref(),
+            &self.mix,
+            radiance::audio::AudioChannel::Sound,
         )
     }
 
     fn create_custom_decoder_source(&self) -> Box<dyn radiance::audio::AudioCustomDecoderSource> {
         self.engine.create_custom_decoder_source()
+    }
+
+    fn audio_mix(&self) -> Option<std::sync::Arc<radiance::audio::AudioMix>> {
+        Some(self.mix.clone())
+    }
+
+    fn set_channel_volume(&self, channel: radiance::audio::AudioChannel, volume: f32) -> bool {
+        self.mix.set_volume(channel, volume)
+    }
+
+    fn channel_volume(&self, channel: radiance::audio::AudioChannel) -> f32 {
+        self.mix.volume(channel)
     }
 }
 
@@ -274,6 +286,13 @@ impl AssetLoader {
     ) -> Rc<Self> {
         let portraits = load_portraits(&component_factory, &vfs);
         let vfs = Rc::new(vfs);
+        let audio_mix = audio_engine.audio_mix().unwrap_or_else(|| {
+            let cfg = crate::config::YaobowConfig::load();
+            std::sync::Arc::new(radiance::audio::AudioMix::new(
+                cfg.music_volume(),
+                cfg.sound_volume(),
+            ))
+        });
         Rc::new(Self {
             crt_random: Rc::new(super::random::Pal4CrtRandom::new()),
             eft_bias_random: Rc::new(super::random::EftBiasRandom::new()),
@@ -281,7 +300,7 @@ impl AssetLoader {
             field_effect_sources: Default::default(),
             released_effect_roots: Default::default(),
             combat_random: super::combat::rng::LiveCombatRandom::new(),
-            audio_mix: std::sync::Arc::new(crate::audio_mix::AudioMix::load()),
+            audio_mix,
             component_factory,
             audio_engine,
             input,
@@ -319,7 +338,7 @@ impl AssetLoader {
         })
     }
 
-    pub fn audio_mix(&self) -> std::sync::Arc<crate::audio_mix::AudioMix> {
+    pub fn audio_mix(&self) -> std::sync::Arc<radiance::audio::AudioMix> {
         self.audio_mix.clone()
     }
 

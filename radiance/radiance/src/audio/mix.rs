@@ -3,14 +3,19 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
-use radiance::audio::{AudioMemorySource, AudioSource, AudioSourceState, Codec};
+use super::{AudioEngine, AudioMemorySource, AudioSource, AudioSourceState, Codec};
 
-#[derive(Copy, Clone)]
+/// Logical output bus / channel for audio sources.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum AudioChannel {
+    /// Unattenuated by sub-channel gains (scaled only by master volume).
+    #[default]
+    Master,
     Music,
     Sound,
 }
 
+/// Thread-safe per-channel linear gain controls (`[0.0, 1.0]`).
 pub struct AudioMix {
     music: AtomicU32,
     sound: AtomicU32,
@@ -22,14 +27,6 @@ impl AudioMix {
             music: AtomicU32::new(sanitize_volume(music, 1.0).to_bits()),
             sound: AtomicU32::new(sanitize_volume(sound, 1.0).to_bits()),
         }
-    }
-
-    pub fn from_config(config: &crate::config::YaobowConfig) -> Self {
-        Self::new(config.music_volume(), config.sound_volume())
-    }
-
-    pub fn load() -> Self {
-        Self::from_config(&crate::config::YaobowConfig::load())
     }
 
     pub fn music(&self) -> f32 {
@@ -56,10 +53,19 @@ impl AudioMix {
         true
     }
 
-    fn volume(&self, channel: AudioChannel) -> f32 {
+    pub fn volume(&self, channel: AudioChannel) -> f32 {
         match channel {
+            AudioChannel::Master => 1.0,
             AudioChannel::Music => self.music(),
             AudioChannel::Sound => self.sound(),
+        }
+    }
+
+    pub fn set_volume(&self, channel: AudioChannel, volume: f32) -> bool {
+        match channel {
+            AudioChannel::Master => bounded_volume(volume).is_some(),
+            AudioChannel::Music => self.set_music(volume),
+            AudioChannel::Sound => self.set_sound(volume),
         }
     }
 }
@@ -70,12 +76,37 @@ impl Default for AudioMix {
     }
 }
 
+/// Wraps an [`AudioMemorySource`] so its gain is multiplied by `mix.volume(channel)`
+/// whenever the backend does not provide native channel mixing (e.g. stub/mock
+/// [`super::AudioEngine`] implementations in tests).
 pub fn mixed_source(
     source: Box<dyn AudioMemorySource>,
     mix: Arc<AudioMix>,
     channel: AudioChannel,
 ) -> Box<dyn AudioMemorySource> {
     Box::new(MixedAudioSource::new(source, mix, channel))
+}
+
+/// Create an [`AudioMemorySource`] routed through `channel` using `mix`.
+///
+/// When `engine` natively owns `mix` (`engine.audio_mix()` points to the same
+/// [`AudioMix`]), this returns a native source from
+/// [`AudioEngine::create_source_for_channel`] so channel gain is applied live
+/// on the audio thread with zero wrapper overhead. Otherwise it falls back to
+/// [`mixed_source`] so mock/custom backends still honour `mix`.
+pub fn create_mixed_source(
+    engine: &dyn AudioEngine,
+    mix: &Arc<AudioMix>,
+    channel: AudioChannel,
+) -> Box<dyn AudioMemorySource> {
+    if engine
+        .audio_mix()
+        .is_some_and(|engine_mix| Arc::ptr_eq(&engine_mix, mix))
+    {
+        engine.create_source_for_channel(channel)
+    } else {
+        mixed_source(engine.create_source(), mix.clone(), channel)
+    }
 }
 
 fn sanitize_volume(volume: f32, fallback: f32) -> f32 {
@@ -147,7 +178,6 @@ impl AudioSource for MixedAudioSource {
     }
 
     fn resume(&mut self) {
-        self.apply_gain();
         self.source.resume();
     }
 
@@ -157,6 +187,11 @@ impl AudioSource for MixedAudioSource {
 
     fn state(&self) -> AudioSourceState {
         self.source.state()
+    }
+
+    fn set_channel(&mut self, channel: AudioChannel) {
+        self.channel = channel;
+        self.apply_gain();
     }
 
     fn set_position(&mut self, position: [f32; 3]) {

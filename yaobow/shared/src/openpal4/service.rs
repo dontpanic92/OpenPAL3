@@ -1099,10 +1099,10 @@ impl IPal4ServiceImpl for Pal4Service {
         let audio_engine = engine_rc.borrow().audio_engine();
         drop(engine_rc);
 
-        let mut source = crate::audio_mix::mixed_source(
-            audio_engine.create_source(),
-            loader.audio_mix(),
-            crate::audio_mix::AudioChannel::Music,
+        let mut source = radiance::audio::create_mixed_source(
+            audio_engine.as_ref(),
+            &loader.audio_mix(),
+            radiance::audio::AudioChannel::Music,
         );
         source.set_data(decrypted, Codec::Mp3);
         Some(ScriptAudioSource::create(source))

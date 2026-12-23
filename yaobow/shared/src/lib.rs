@@ -1,6 +1,5 @@
 #[cfg(feature = "agent")]
 pub mod agent_common;
-pub mod audio_mix;
 pub mod config;
 #[macro_use]
 pub mod comdef {

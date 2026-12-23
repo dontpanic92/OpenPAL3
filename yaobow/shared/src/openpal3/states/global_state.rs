@@ -7,7 +7,6 @@ use std::{
 
 use crate::openpal3::{
     asset_manager::AssetManager,
-    audio_mix::{AudioChannel, Pal3AudioMix, mixed_source},
     combat::{
         audio_playback::CombatAudioBank,
         battle::BattleState,
@@ -80,7 +79,7 @@ pub struct GlobalState {
     current_bgm: Option<String>,
     pre_combat_bgm: Option<String>,
     video_player: Box<VideoPlayer>,
-    audio_mix: Arc<Pal3AudioMix>,
+    audio_mix: Arc<radiance::audio::AudioMix>,
     #[cfg(not(vita))]
     rendering_engine: Option<Rc<RefCell<dyn radiance::rendering::RenderingEngine>>>,
 
@@ -93,11 +92,17 @@ impl GlobalState {
         audio_engine: Rc<dyn AudioEngine>,
         persistent_state: Rc<RefCell<PersistentState>>,
     ) -> Self {
-        let audio_mix = Arc::new(Pal3AudioMix::load());
-        let bgm_source = mixed_source(
-            audio_engine.create_source(),
-            audio_mix.clone(),
-            AudioChannel::Music,
+        let audio_mix = audio_engine.audio_mix().unwrap_or_else(|| {
+            let cfg = crate::config::YaobowConfig::load();
+            Arc::new(radiance::audio::AudioMix::new(
+                cfg.music_volume(),
+                cfg.sound_volume(),
+            ))
+        });
+        let bgm_source = radiance::audio::create_mixed_source(
+            audio_engine.as_ref(),
+            &audio_mix,
+            radiance::audio::AudioChannel::Music,
         );
         let video_player = asset_mgr.component_factory().create_video_player();
         let sound_sources = vec![];
@@ -369,10 +374,10 @@ impl GlobalState {
             }
         };
         // PAL3A pauses the field stream instead of replacing its source.
-        let mut book = mixed_source(
-            self.audio_engine.create_source(),
-            self.audio_mix.clone(),
-            AudioChannel::Music,
+        let mut book = radiance::audio::create_mixed_source(
+            self.audio_engine.as_ref(),
+            &self.audio_mix,
+            radiance::audio::AudioChannel::Music,
         );
         book.set_data(data, AudioCodec::Mp3);
         let resume_field_music = self.bgm_source.state() == AudioSourceState::Playing;
@@ -589,10 +594,10 @@ impl GlobalState {
     }
 
     pub fn create_sound_source(&self) -> Box<dyn AudioMemorySource> {
-        mixed_source(
-            self.audio_engine.create_source(),
-            self.audio_mix.clone(),
-            AudioChannel::Sound,
+        radiance::audio::create_mixed_source(
+            self.audio_engine.as_ref(),
+            &self.audio_mix,
+            radiance::audio::AudioChannel::Sound,
         )
     }
 
@@ -616,7 +621,13 @@ impl GlobalState {
             name,
             count,
             |name| assets.load_snd_data(name),
-            || mixed_source(engine.create_source(), mix.clone(), AudioChannel::Sound),
+            || {
+                radiance::audio::create_mixed_source(
+                    engine.as_ref(),
+                    mix,
+                    radiance::audio::AudioChannel::Sound,
+                )
+            },
         )?;
         self.remove_stopped_sound_sources();
         if !self

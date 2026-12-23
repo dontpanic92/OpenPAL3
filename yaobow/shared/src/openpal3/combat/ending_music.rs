@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn ending_music_applies_to_music_streams_without_changing_user_volume_or_effects() {
-        use crate::audio_mix::{AudioChannel, AudioMix, mixed_source};
+        use radiance::audio::{AudioChannel, AudioMix, mixed_source};
         let mix = Arc::new(AudioMix::new(0.5, 0.8));
         let events = Arc::new(Mutex::new(Vec::new()));
         let source = |index, channel| {

@@ -61,11 +61,13 @@ fn main() {
     {
         let app2 = app.clone();
         let master_volume = cfg.master_volume();
+        let music_volume = cfg.music_volume();
+        let sound_volume = cfg.sound_volume();
         app.add_engine_ready_callback(Box::new(move || {
-            app2.engine()
-                .borrow()
-                .audio_engine()
-                .set_master_volume(master_volume);
+            let audio_engine = app2.engine().borrow().audio_engine();
+            audio_engine.set_master_volume(master_volume);
+            audio_engine.set_channel_volume(radiance::audio::AudioChannel::Music, music_volume);
+            audio_engine.set_channel_volume(radiance::audio::AudioChannel::Sound, sound_volume);
             config::init_imgui_ini(&app2);
             config::init_theme(&app2);
         }));

@@ -9,7 +9,7 @@ use std::{
 
 use common::store_ext::StoreExt2;
 use mini_fs::MiniFs;
-use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec};
+use radiance::audio::{AudioChannel, AudioEngine, AudioMemorySource, AudioSourceState, Codec};
 use shared::openpal5::asset_loader::load_path_list;
 
 pub struct Pal5AudioPlayer {
@@ -51,7 +51,7 @@ impl Pal5AudioPlayer {
             log::warn!("PAL5 audio: failed to load sound {id} at {path}");
             return None;
         };
-        let mut source = self.engine.create_source();
+        let mut source = self.engine.create_source_for_channel(AudioChannel::Sound);
         source.set_data(data, Codec::Wav);
         Some(source)
     }
@@ -70,7 +70,7 @@ impl Pal5AudioPlayer {
         } else {
             Codec::Mp3
         };
-        let mut source = self.engine.create_source();
+        let mut source = self.engine.create_source_for_channel(AudioChannel::Music);
         source.set_data(data, codec);
         source.play(true);
         *self.bgm.borrow_mut() = Some(source);

@@ -30,7 +30,6 @@ use shared::loaders::video_handle::VideoHandle;
 #[cfg(feature = "agent")]
 use shared::openpal3::agent::{Pal3DispatchCtx, dispatch_pal3_command};
 use shared::openpal3::asset_manager::AssetManager;
-use shared::openpal3::audio_mix::Pal3AudioMix;
 use shared::openpal3::comdef::{
     IAdventureDirector, IPal3DialogRenderer, IPal3Service, IPal3ServiceImpl, IPal3StatusRenderer,
     IPal3UiAtlas,
@@ -138,14 +137,13 @@ impl Pal3Service {
         let assets = self.asset_manager_for(asset_path);
         let font = self.build_save_font(&assets);
         let engine = self.app.engine().borrow().audio_engine();
-        let mix = Pal3AudioMix::load();
         let sounds = SaveBrowserSound::ALL.map(|cue| {
             let name = cue.asset();
             match assets.load_snd_data(name) {
                 Ok(data) => {
-                    let mut source = engine.create_source();
+                    let mut source =
+                        engine.create_source_for_channel(radiance::audio::AudioChannel::Sound);
                     source.set_data(data, AudioCodec::Wav);
-                    source.set_gain(mix.sound());
                     Some(source)
                 }
                 Err(error) => {
@@ -736,9 +734,9 @@ impl IPal3ServiceImpl for Pal3Service {
             asset_mgr.load_music_data(track)
         }))
         .ok()?;
-        let mut source = audio_engine.create_source();
+        let mut source =
+            audio_engine.create_source_for_channel(radiance::audio::AudioChannel::Music);
         source.set_data(data, AudioCodec::Mp3);
-        source.set_gain(Pal3AudioMix::load().music());
         Some(AudioSource::create(source))
     }
 

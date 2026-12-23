@@ -579,14 +579,16 @@ pub fn run_app(opts: BootOptions) {
     {
         let app2 = app.clone();
         app.add_engine_ready_callback(Box::new(move || {
-            // Apply the persisted master volume to the now-bootstrapped
-            // audio engine (OpenAL listener gain). Loaded fresh here so
-            // it reflects any edits since process start.
-            let volume = YaobowConfig::load().master_volume();
-            app2.engine()
-                .borrow()
-                .audio_engine()
-                .set_master_volume(volume);
+            // Apply the persisted master and per-channel volumes to the
+            // now-bootstrapped audio engine. Loaded fresh here so it
+            // reflects any edits since process start.
+            let cfg = YaobowConfig::load();
+            let audio_engine = app2.engine().borrow().audio_engine();
+            audio_engine.set_master_volume(cfg.master_volume());
+            audio_engine
+                .set_channel_volume(radiance::audio::AudioChannel::Music, cfg.music_volume());
+            audio_engine
+                .set_channel_volume(radiance::audio::AudioChannel::Sound, cfg.sound_volume());
 
             shared::theme_runtime::apply_runtime_theme(&app2);
         }));

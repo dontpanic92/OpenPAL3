@@ -2344,10 +2344,10 @@ impl Pal4VmContext {
         self.stop_bgm();
 
         let data = self.loader.load_music(&normalized)?;
-        let mut source = crate::audio_mix::mixed_source(
-            self.audio_engine.create_source(),
-            self.loader.audio_mix(),
-            crate::audio_mix::AudioChannel::Music,
+        let mut source = radiance::audio::create_mixed_source(
+            self.audio_engine.as_ref(),
+            &self.loader.audio_mix(),
+            radiance::audio::AudioChannel::Music,
         );
         source.set_data(data, radiance::audio::Codec::Mp3);
         source.play(true);
@@ -3493,10 +3493,10 @@ impl Pal4VmContext {
         };
 
         let data = self.loader.load_sound(name, ext)?;
-        let mut source = crate::audio_mix::mixed_source(
-            self.audio_engine.create_source(),
-            self.loader.audio_mix(),
-            crate::audio_mix::AudioChannel::Sound,
+        let mut source = radiance::audio::create_mixed_source(
+            self.audio_engine.as_ref(),
+            &self.loader.audio_mix(),
+            radiance::audio::AudioChannel::Sound,
         );
         source.set_data(data, codec);
         source.play(looping);

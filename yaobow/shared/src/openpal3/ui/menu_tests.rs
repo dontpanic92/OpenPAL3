@@ -6,7 +6,6 @@ use super::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crate::openpal3::{
-    audio_mix::Pal3AudioMix,
     comdef::{IPal3MenuState, IPal3StatusRenderer, IPal3UiAtlas, IPal3UiAtlasImpl},
     loaders::stats::StatsData,
     menu_state::Pal3MenuState,
@@ -14,6 +13,7 @@ use crate::openpal3::{
     ui::Pal3StatusRenderer,
 };
 use crosscom::ComRc;
+use radiance::audio::AudioMix as Pal3AudioMix;
 use radiance_scripting::{
     comdef::services::{IAtlasPage, ISprite, ISpriteImpl, ISpriteService, ISpriteServiceImpl},
     services::ui_host_recording::{RecordingUiHost, UiCall},

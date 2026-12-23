@@ -1,6 +1,7 @@
 use super::decoders::{Decoder, OggDecoder, Samples, SymphoniaDecoder, WavDecoder};
 use super::{
-    AudioCustomDecoderSource, AudioEngine, AudioMemorySource, AudioSource, AudioSourceState, Codec,
+    AudioChannel, AudioCustomDecoderSource, AudioEngine, AudioMemorySource, AudioMix, AudioSource,
+    AudioSourceState, Codec,
 };
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_4;
@@ -115,6 +116,7 @@ impl SpatialParams {
 
 struct PlaybackState {
     state: AudioSourceState,
+    channel: AudioChannel,
     spatial: SpatialParams,
     queue: VecDeque<Samples>,
     current: Option<Samples>,
@@ -130,6 +132,7 @@ impl Default for PlaybackState {
     fn default() -> Self {
         Self {
             state: AudioSourceState::Stopped,
+            channel: AudioChannel::Master,
             spatial: SpatialParams::default(),
             queue: VecDeque::new(),
             current: None,
@@ -155,7 +158,13 @@ impl PlaybackState {
 
     /// Mix `frames` stereo f32 frames into `out` (length `frames * 2`),
     /// resampling from each chunk's native sample rate to `output_rate`.
-    fn mix_into(&mut self, out: &mut [f32], output_rate: u32, listener: &ListenerState) {
+    fn mix_into(
+        &mut self,
+        out: &mut [f32],
+        output_rate: u32,
+        listener: &ListenerState,
+        channel_gain: f32,
+    ) {
         if self.state != AudioSourceState::Playing {
             return;
         }
@@ -191,6 +200,8 @@ impl PlaybackState {
 
             let step = (chunk.sample_rate as f64) / dst_rate;
             let (left_gain, right_gain) = self.spatial.channel_gains(listener, channels);
+            let left_gain = left_gain * channel_gain;
+            let right_gain = right_gain * channel_gain;
 
             while frame_idx < total_frames {
                 let idx = self.phase.floor() as usize;
@@ -430,6 +441,7 @@ impl SoftwareSourceInner {
 pub struct SoftwareMixer {
     sample_rate: u32,
     master_volume_bits: AtomicU32,
+    mix: Arc<AudioMix>,
     listener: Mutex<ListenerState>,
     sources: Mutex<Vec<Weak<SoftwareSourceInner>>>,
 }
@@ -439,6 +451,7 @@ impl SoftwareMixer {
         Self {
             sample_rate: sample_rate.max(1),
             master_volume_bits: AtomicU32::new(1.0f32.to_bits()),
+            mix: Arc::new(AudioMix::default()),
             listener: Mutex::new(ListenerState::default()),
             sources: Mutex::new(Vec::new()),
         }
@@ -446,6 +459,18 @@ impl SoftwareMixer {
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    pub fn mix(&self) -> Arc<AudioMix> {
+        self.mix.clone()
+    }
+
+    pub fn set_channel_volume(&self, channel: AudioChannel, volume: f32) -> bool {
+        self.mix.set_volume(channel, volume)
+    }
+
+    pub fn channel_volume(&self, channel: AudioChannel) -> f32 {
+        self.mix.volume(channel)
     }
 
     pub fn set_master_volume(&self, volume: f32) {
@@ -508,7 +533,8 @@ impl SoftwareMixer {
             for weak in sources.iter() {
                 if let Some(src) = weak.upgrade() {
                     if let Ok(mut pb) = src.playback.try_lock() {
-                        pb.mix_into(out, self.sample_rate, &listener);
+                        let channel_gain = self.channel_volume(pb.channel);
+                        pb.mix_into(out, self.sample_rate, &listener, channel_gain);
                     }
                 }
             }
@@ -615,6 +641,18 @@ impl AudioEngine for SoftwareAudioEngine {
     fn set_master_volume(&self, volume: f32) {
         self.mixer.set_master_volume(volume);
     }
+
+    fn audio_mix(&self) -> Option<Arc<AudioMix>> {
+        Some(self.mixer.mix())
+    }
+
+    fn set_channel_volume(&self, channel: AudioChannel, volume: f32) -> bool {
+        self.mixer.set_channel_volume(channel, volume)
+    }
+
+    fn channel_volume(&self, channel: AudioChannel) -> f32 {
+        self.mixer.channel_volume(channel)
+    }
 }
 
 struct SoftwareMemorySource {
@@ -663,6 +701,10 @@ macro_rules! impl_software_audio_source {
 
             fn state(&self) -> AudioSourceState {
                 self.inner.state()
+            }
+
+            fn set_channel(&mut self, channel: AudioChannel) {
+                self.inner.playback.lock().unwrap().channel = channel;
             }
 
             fn set_position(&mut self, position: [f32; 3]) {
@@ -970,5 +1012,50 @@ mod tests {
         engine.mixer().render_stereo_f32(&mut out);
         assert!((out[0] - 0.25).abs() < 1e-3, "got {}", out[0]);
         assert!((out[127] - 0.25).abs() < 1e-3, "got {}", out[127]);
+    }
+
+    #[test]
+    fn channel_volumes_scale_music_and_sound_independently_on_audio_thread() {
+        let engine = SoftwareAudioEngine::new_headless(48000);
+        engine.set_master_volume(1.0);
+        assert!(engine.set_channel_volume(AudioChannel::Music, 0.25));
+        assert!(engine.set_channel_volume(AudioChannel::Sound, 0.5));
+
+        let mut music = engine.create_custom_decoder_source();
+        music.set_channel(AudioChannel::Music);
+        music.set_decoder(Box::new(ConstantClip {
+            value: 16384, // 0.5
+            channels: 2,
+            sample_rate: 48000,
+            frames_per_chunk: 32,
+            chunks_left: 4,
+            total_chunks: 4,
+        }));
+        music.set_relative(true);
+        music.play(false);
+
+        let mut sound = engine.create_custom_decoder_source();
+        sound.set_channel(AudioChannel::Sound);
+        sound.set_decoder(Box::new(ConstantClip {
+            value: 16384, // 0.5
+            channels: 2,
+            sample_rate: 48000,
+            frames_per_chunk: 32,
+            chunks_left: 4,
+            total_chunks: 4,
+        }));
+        sound.set_relative(true);
+        sound.play(false);
+
+        // First render: 0.5 * 0.25 + 0.5 * 0.5 = 0.375
+        let mut out = vec![0.0f32; 16 * 2];
+        engine.mixer().render_stereo_f32(&mut out);
+        assert!((out[0] - 0.375).abs() < 1e-3, "got {}", out[0]);
+
+        // Live update without calling source.update(): mute music, sound -> 1.0 => 0.5
+        assert!(engine.set_channel_volume(AudioChannel::Music, 0.0));
+        assert!(engine.set_channel_volume(AudioChannel::Sound, 1.0));
+        engine.mixer().render_stereo_f32(&mut out);
+        assert!((out[0] - 0.5).abs() < 1e-3, "got {}", out[0]);
     }
 }
