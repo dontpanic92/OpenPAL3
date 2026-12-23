@@ -1235,8 +1235,8 @@ impl Pal4VmContext {
     }
 
     pub fn enable_object(&mut self, object: &str, enable: bool) {
-        let object = self.scene.borrow().enable_object(object, enable);
-        if let Some(object) = object {
+        let entity = self.scene.borrow().enable_object(object, enable);
+        if let Some(object) = entity {
             self.persist_object_motion(&object);
             self.persist_fixed_platform(&object);
             self.persist_traversal_controller(&object);
@@ -1245,6 +1245,8 @@ impl Pal4VmContext {
             self.persist_flag_activation(&object);
             self.persist_timer_activation(&object);
             self.persist_model_activation(&object);
+        } else {
+            self.scene.borrow().set_sound_gob_active(object, enable);
         }
     }
 

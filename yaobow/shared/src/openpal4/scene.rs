@@ -3601,6 +3601,24 @@ impl Pal4Scene {
         }
     }
 
+    pub(super) fn set_sound_gob_active(&self, name: &str, active: bool) {
+        use encoding::{EncoderTrap, Encoding, all::GBK};
+
+        let Ok(key) = GBK.encode(name, EncoderTrap::Strict) else {
+            return;
+        };
+        let Some((_, WorldGob::Sound(entity, sound))) = self
+            .world_gobs
+            .range((key.clone(), 0)..)
+            .next()
+            .filter(|((name, _), _)| *name == key)
+        else {
+            return;
+        };
+        sound.stop();
+        entity.set_enabled(active);
+    }
+
     pub(crate) fn enable_object(&self, name: &str, enable: bool) -> Option<ComRc<IEntity>> {
         let entity = self.get_object(name)?;
         self.clear_platform_rider_for(&entity);
@@ -6451,6 +6469,73 @@ mod tests {
                 assert!(scene.borrow().object_active(name));
                 assert!(entity.enabled() && entity.visible());
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 gameplay database; set PAL4_ASSET_ROOT"]
+    fn script_object_visibility_toggles_the_named_sound_gob() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting, vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let mut platform = Platform::new();
+        let factory = Rc::new(UnrenderedFactory(false));
+        let input = CoreInputEngine::new(&mut platform);
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
+        );
+        let mut field = Pal4Scene::new_empty();
+        let [target, neighbor] = ["sound004", "sound005"].map(|name| {
+            let entity = CoreEntity::create("sound:fixture".into(), false);
+            let sound = AudioSourceComponent::create_scheduled(
+                entity.clone(),
+                audio.clone(),
+                None,
+                Codec::Wav,
+                AudioNodeConfig::default(),
+                |_, _, _| None,
+            );
+            field.world_gobs.insert(
+                (name.as_bytes().to_vec(), 0),
+                WorldGob::Sound(entity.clone(), sound),
+            );
+            entity
+        });
+        let mut vm = scripting::create_script_vm(Pal4VmContext::new(
+            factory,
+            loader,
+            ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+            Rc::new(UiManager::new(&mut platform)),
+            input,
+            audio,
+            Rc::new(RefCell::new(Pal4Session::new())),
+            Rc::new(RefCell::new(field)),
+            Rc::default(),
+            Rc::default(),
+        ));
+        let bindings = scripting::create_context();
+        let toggle = bindings
+            .functions()
+            .iter()
+            .find(|f| f.name == "giSetObjectVisible")
+            .unwrap();
+        assert!(target.enabled() && neighbor.enabled());
+        for active in [false, true] {
+            let name = vm.push_object("sound004".to_owned()) as u32;
+            vm.stack_push(i32::from(active));
+            vm.stack_push(name);
+            (toggle.func)(&toggle.name, &mut vm);
+            assert_eq!(target.enabled(), active);
+            assert!(neighbor.enabled());
         }
     }
 

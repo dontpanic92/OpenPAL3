@@ -17676,6 +17676,17 @@ activation virtual at `0x005d37d5`; neither call proves mixer
 audibility. Codec decode, device output, audio, and movie-flag
 persistence are adapted.
 
+`sound004` is an authored SOUND GOB, not a model entity. Native
+`giSetObjectVisible` clears its active word on composed tick 5, before the
+first ready update, and keeps it out of the GOB visitor
+(`0x005a6498`–`0x005a64a8`) until the post-movie activation. The port
+previously looked up only model objects,
+so both calls missed the emitter. The script binding now resolves a SOUND
+by its authored GOB key when the model lookup misses, stops the previous
+voice, and toggles the existing enabled predicate. Re-enabling lets the
+normal scheduled update restart the emitter; it does not play it inline or
+change its distance test or the arena-ready gate.
+
 The two NPC hides occur on ticks 5461 and 5464, and the two model
 hides on 5467 and 5470. `giIMMBegin` ends the ordinary VM tick
 5474 at saved PC `0x1f72`. On tick 5475 the immediate-mode VM
@@ -17691,8 +17702,31 @@ The composed launch publishes the matching camera target
 `(1243.006958, 497.665802, -796.374512)`. Both dumps agree over
 5,468 admitted updates, ending with all four party actors active,
 both named NPCs hidden, 75 active roots, and no detached tails.
+Every admitted update from tick 17 through 5484 has the same root
+count and zero detached entries. Neither dump registers another EFT root
+after the 75 initial births, and the launch snapshots retain the
+original ordered keys and repeat counts (70 infinite, five single-run).
+The launch has 285 class objects across those roots. A zero-delta scan
+of a disposable snapshot copy identified the visited task records;
+reading those records from the untouched snapshots gives 1,035
+identical clock rows in the two dumps (735 phase 3, 150 phase 4,
+150 phase 2). The 285 direct root tasks have elapsed bits
+`0x42b646d2` (about 91.13832 s); the other 750 visits have elapsed bits
+`0x3d088889` (150) or `0x3f91110e` (600). In particular, stable root
+membership does not imply that every child clock is the age of its root.
 This update replay stops just before draw; the separate draw probe
 restores its exact tick-5484 memory in each dump.
+
+With the SOUND binding fixed, the routed OpenPAL4 replay matches the
+saved PCs and the party, named-NPC, model, and `sound004` visibility
+transitions on all 42 captured updates from movie EOF through the
+launch at `0x2268` (isolated suffix tick 64, composed tick 5484).
+All four party positions are within 0.000057 world units. The same
+75 root owners and repeat counts are present, with no detached tails,
+on all 62 sampled port ticks (1–20 and 5443–5484). Their ages are
+zero before ready, start advancing on tick 17, and reach the retail
+direct-root elapsed value `0x42b646d2` at launch. This compares the
+root update budget, not the port's individual child task clocks.
 
 The restored camera begins with eye `(2036.93579, 698.88281,
 -1311.95801)` and clips `5/11278.1767578125`. Both dumps complete
@@ -17707,8 +17741,11 @@ These are admitted callbacks, not a count of individual GPU draws.
 The draw starts and ends with all four queues empty. The three
 arena drains (`+0x10c`, `+0x12c`, `+0x11c`) are empty when visited;
 the EFT drain (`runtime+0x34`) takes 80 rows from five 16-atomic
-Clumps enqueued during BSP traversal. It invokes 80 saved callbacks
-in sorted order, then makes 168 separate procedural pipeline calls.
+Clumps enqueued during BSP traversal. Following each Clump's frame
+parents back to the captured live roots identifies `effect055`,
+`effect056`, `effect058`, `effect092`, and `effect095` in both dumps.
+The drain invokes 80 saved callbacks in sorted order, then makes 168
+separate procedural pipeline calls.
 Both dumps make 984 atomic sphere tests during traversal. All 688
 accepted atomics enter the same distance wrapper (`0x0063c1e0`);
 only 80 proceed to enqueue. The wrapper measures squared 3D distance
