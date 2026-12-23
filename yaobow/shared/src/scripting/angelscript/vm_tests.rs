@@ -170,7 +170,7 @@ fn string_members_consume_both_operands_and_preserve_self_assignment() {
                 .unwrap();
         vm.stack_push(value);
         vm.stack_push(destination);
-        vm.callsys(-(index as i32) - 1);
+        assert!(vm.callsys(-(index as i32) - 1).is_none());
         assert_eq!(vm.sp, sp);
         assert_eq!(vm.robj, destination as usize);
         vm.get_object(destination as usize).unwrap().clone()
@@ -185,7 +185,18 @@ fn string_members_consume_both_operands_and_preserve_self_assignment() {
 
 #[test]
 fn immediate_mode_skips_instruction_yields_but_preserves_blocking_continuations() {
-    use super::super::{ContinuationState, GlobalFunctionState, ScriptGlobalFunction};
+    check_immediate_waiter(false);
+}
+
+#[test]
+fn next_slice_waiter_allows_immediate_end_before_polling() {
+    check_immediate_waiter(true);
+}
+
+fn check_immediate_waiter(next_slice: bool) {
+    use super::super::{
+        ContinuationState, GlobalFunctionContinuation, GlobalFunctionState, ScriptGlobalFunction,
+    };
     let globals = Rc::new(RefCell::new(ScriptGlobalContext::<()>::new()));
     let first = -(globals.borrow().functions().len() as i32) - 1;
     for function in [
@@ -198,16 +209,21 @@ fn immediate_mode_skips_instruction_yields_but_preserves_blocking_continuations(
         ),
         ScriptGlobalFunction::new(
             "wait",
-            Box::new(|_, _| {
+            Box::new(move |_, _| {
                 let mut ticks = 0;
-                GlobalFunctionState::Yield(Box::new(move |_, _| {
+                let waiter: GlobalFunctionContinuation<()> = Box::new(move |_, _| {
                     ticks += 1;
                     if ticks == 2 {
                         ContinuationState::Completed
                     } else {
                         ContinuationState::Loop
                     }
-                }))
+                });
+                if next_slice {
+                    GlobalFunctionState::WaitNextSlice(waiter)
+                } else {
+                    GlobalFunctionState::Yield(waiter)
+                }
             }),
         ),
         ScriptGlobalFunction::new(
@@ -246,6 +262,21 @@ fn immediate_mode_skips_instruction_yields_but_preserves_blocking_continuations(
     assert_eq!(vm.context.as_ref().unwrap().pc, 8);
     assert_eq!(globals.borrow().get_global(0), 0);
     vm.execute(0.1);
+    if next_slice {
+        assert!(
+            !vm.imm,
+            "IMMEnd must run in the same slice as the waiter registration"
+        );
+        assert_eq!(globals.borrow().get_global(0), 7);
+        let end_pc = vm.test_pc();
+        vm.execute(0.1);
+        assert_eq!(vm.test_pc(), end_pc, "first waiter poll must hold the VM");
+        vm.execute(0.1);
+        assert!(!vm.is_idle(), "normal Suspend must still yield");
+        vm.execute(0.1);
+        assert!(vm.is_idle());
+        return;
+    }
     assert_eq!(vm.context.as_ref().unwrap().pc, 20);
     assert_eq!(globals.borrow().get_global(0), 0);
     vm.execute(0.1);

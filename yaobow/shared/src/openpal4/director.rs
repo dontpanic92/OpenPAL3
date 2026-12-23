@@ -1384,6 +1384,9 @@ mod tests {
         let mut walk_wait_start = None;
         let mut walk_arrival = None;
         let mut walk_wait_end = None;
+        let mut turn_wait_ticks = [0_u32; 2];
+        let mut immediate_end_ticks = [0_u32; 2];
+        let mut immediate_camera_stop_ticks = [0_u32; 2];
         for tick in 1..=12_000 {
             frame.set(tick);
             director.tick_moving_entities(dt);
@@ -1398,6 +1401,12 @@ mod tests {
             match pc {
                 Some(0x088c) => npc_end_action_ticks[0] += 1,
                 Some(0x108a) => npc_end_action_ticks[1] += 1,
+                Some(0x05e6) => turn_wait_ticks[0] += 1,
+                Some(0x06b2) => turn_wait_ticks[1] += 1,
+                Some(0x1408) => immediate_end_ticks[0] += 1,
+                Some(0x1a06) => immediate_end_ticks[1] += 1,
+                Some(0x13e4) => immediate_camera_stop_ticks[0] += 1,
+                Some(0x19e2) => immediate_camera_stop_ticks[1] += 1,
                 _ => {}
             }
             if trace_prefix && movie_start.get().is_none() && pc != previous_pc {
@@ -1432,6 +1441,11 @@ mod tests {
             }
         }
         let tick = launch_tick.expect("Q09Y did not reach shot 001");
+        assert_eq!(movie_start.get(), Some(2346));
+        assert_eq!(tick, 5484);
+        assert_eq!(turn_wait_ticks, [2, 3]);
+        assert_eq!(immediate_end_ticks, [3, 3]);
+        assert_eq!(immediate_camera_stop_ticks, [0, 0]);
         let walk_wait = walk_wait_end.unwrap() - walk_wait_start.unwrap();
         assert!(
             (186..=187).contains(&walk_wait),

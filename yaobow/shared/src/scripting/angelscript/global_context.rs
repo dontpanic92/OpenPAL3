@@ -5,6 +5,8 @@ pub type GlobalFunctionContinuation<TAppContext> =
 
 pub enum GlobalFunctionState<TAppContext: 'static> {
     Yield(GlobalFunctionContinuation<TAppContext>),
+    /// Blocks later slices without interrupting the current immediate slice.
+    WaitNextSlice(GlobalFunctionContinuation<TAppContext>),
     Completed,
 }
 

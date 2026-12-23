@@ -654,6 +654,18 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
     }
 
     pub fn execute(&mut self, delta_sec: f32) {
+        let mut next_slice = Vec::new();
+        self.execute_slice(delta_sec, &mut next_slice);
+        if self.context.is_some() {
+            self.yield_func.append(&mut next_slice);
+        }
+    }
+
+    fn execute_slice(
+        &mut self,
+        delta_sec: f32,
+        next_slice: &mut Vec<GlobalFunctionContinuation<TAppContext>>,
+    ) {
         loop {
             if self.context.is_none() {
                 return;
@@ -843,7 +855,11 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 96 => command!(cmpi: u32, rhs: u32),
                 97 => {
                     let was_immediate = self.imm;
-                    command!(callsys, function_index: i32);
+                    let function_index =
+                        data_read::i32(&function.inst, &mut self.context.as_mut().unwrap().pc);
+                    if let Some(waiter) = self.callsys(function_index) {
+                        next_slice.push(waiter);
+                    }
                     // Entering immediate mode does not extend an already ordinary tick.
                     if !was_immediate || !self.imm || !self.yield_func.is_empty() {
                         return;
@@ -1118,7 +1134,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.set4(data);
     }
 
-    fn callsys(&mut self, function: i32) {
+    fn callsys(&mut self, function: i32) -> Option<GlobalFunctionContinuation<TAppContext>> {
         let index = -function - 1;
         let trace_log = Self::as_trace_enabled();
         let trace_sink = self.trace_enabled();
@@ -1142,10 +1158,14 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         };
         let context = self.g.clone();
         let context = context.borrow();
-        match context.call_function(self, index as usize) {
-            super::GlobalFunctionState::Yield(cont) => self.yield_func.push(cont),
-            super::GlobalFunctionState::Completed => {}
-        }
+        let waiter = match context.call_function(self, index as usize) {
+            super::GlobalFunctionState::Yield(cont) => {
+                self.yield_func.push(cont);
+                None
+            }
+            super::GlobalFunctionState::WaitNextSlice(cont) => Some(cont),
+            super::GlobalFunctionState::Completed => None,
+        };
         drop(context);
         if trace_log {
             log::info!(
@@ -1172,6 +1192,7 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
                 r1_after,
             });
         }
+        waiter
     }
 
     /// `ALLOC` — constructs a heap object and stores its handle in the

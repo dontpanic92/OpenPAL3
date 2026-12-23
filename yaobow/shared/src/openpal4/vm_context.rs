@@ -826,6 +826,7 @@ impl Pal4VmContext {
                 current_deg,
                 target_deg,
                 gob_turn,
+                speed_deg_per_sec: if gob_turn { 21.0 } else { 180.0 },
             },
         );
     }
@@ -879,6 +880,8 @@ impl Pal4VmContext {
                 current_deg,
                 target_deg,
                 gob_turn: false,
+                // Native giNpcSetDir accrues 21 units/s against abs(degrees) / 21.
+                speed_deg_per_sec: 441.0,
             },
         );
     }
@@ -3346,11 +3349,12 @@ pub struct RotatingEntity {
     pub(crate) current_deg: f32,
     pub(crate) target_deg: f32,
     pub(crate) gob_turn: bool,
+    speed_deg_per_sec: f32,
 }
 
 impl RotatingEntity {
     pub(super) fn advance(&mut self, delta_sec: f32) -> bool {
-        let step = delta_sec * if self.gob_turn { 21.0 } else { 180.0 };
+        let step = delta_sec * self.speed_deg_per_sec;
         let delta = wrap_deg(self.target_deg - self.current_deg);
         if delta.abs() <= step.max(0.0001) {
             self.current_deg = self.target_deg;
@@ -4164,6 +4168,7 @@ mod tests {
             entity: radiance::scene::CoreEntity::create("player".into(), true),
             current_deg: 350.0,
             target_deg: 32.0,
+            speed_deg_per_sec: 21.0,
             gob_turn: true,
         };
         assert!(!turn.advance(1.0));
@@ -5075,8 +5080,10 @@ mod tests {
                 .iter()
                 .find(|f| f.name == syscall)
                 .unwrap();
-            let GlobalFunctionState::Yield(mut wait) = (binding.func)(syscall, &mut vm) else {
-                panic!("{syscall} did not yield for active camera playback");
+            let mut wait = match (syscall, (binding.func)(syscall, &mut vm)) {
+                ("giCameraRunSingle", GlobalFunctionState::WaitNextSlice(wait)) => wait,
+                ("giCameraWait" | "giCameraRunCircle", GlobalFunctionState::Yield(wait)) => wait,
+                _ => panic!("{syscall} did not register the expected camera waiter"),
             };
             assert!(matches!(wait(&mut vm, 0.01), ContinuationState::Loop));
             assert!(vm.vm_context.start_camera_run(&name));
@@ -5116,7 +5123,8 @@ mod tests {
             .iter()
             .find(|f| f.name == "giCameraRunSingle")
             .unwrap();
-        let GlobalFunctionState::Yield(mut wait) = (binding.func)("giCameraRunSingle", &mut vm)
+        let GlobalFunctionState::WaitNextSlice(mut wait) =
+            (binding.func)("giCameraRunSingle", &mut vm)
         else {
             panic!("synchronous instant shot must wait for the camera queue");
         };

@@ -16813,9 +16813,49 @@ OpenPAL4 now advances `giNpcWalkTo` in its post-script NPC phase:
 the first update arms the step without displacement, and the update
 after arrival clears the wait condition. The headless port reaches
 the raw destination on tick 210 and releases on 212, giving a
-186-tick wait instead of 108. It reaches the movie at 2352 and shot
-`001` at 5490, six ticks later than retail; the residual includes
-different synchronous NPC-turn and immediate-section timing.
+186-tick wait instead of 108. With only the walk fix, the movie
+started at tick 2352 and shot `001` launched at 5490, six ticks late.
+The synchronous scripted turns and the two immediate camera waits
+account for the remaining launch mismatch:
+
+| Saved PC span | Retail ticks | Port after walk fix | Port after turn and camera waiter fixes |
+|---|---:|---:|---:|
+| `0x05e6` to `0x05f8` (MN001 turn) | 2 | 4 | 2 |
+| `0x06b2` to `0x06c4` (MN002 turn) | 3 | 7 | 3 |
+| `0x129c` to `0x140c` (immediate camera `005`) | 4 | 5 | 4 |
+| `0x1862` to `0x1a0a` (immediate camera `002`) | 4 | 5 | 4 |
+
+`giNpcSetDir` (`0x005e2d30`) creates a turn task whose span is
+the absolute yaw displacement divided by 21 (`0x005e2f26`).
+The updater (`0x005e08b0`) accrues `21 * dt` against that span and
+clamps to its endpoint, so the turn rate is 441 degrees/s, not the
+port's generic 180 degrees/s. The fix is scoped to scripted NPC turns.
+An instrumented retail replay published `244.8454 -> 237.4954 -> 234`
+for MN001 and `246.4534 -> 253.8034 -> 261.1534 -> 267` for MN002.
+The first change was on the tick after registration; the scheduler
+released each waiter on the tick that published its final yaw.
+Using the same straight-walk entry yaw at both rates gives turn
+spans of 10.80 and 20.55 degrees for MN001 and MN002, respectively:
+4 and 7 ticks at 180 degrees/s versus 2 and 3 at 441 degrees/s.
+Advancing the first turn by two ticks exposes two more ticks of the
+already-running MN002 walk to its waiter; that absorbs two of the
+eight ticks saved across the four spans. The two walk waits, three
+action waits, and three ordinary waits still differ individually by
+one tick, but those offsets now cancel. The movie starts at 2346 and
+shot `001` launches at 5484 in both replays, without changing the
+movie clock, camera pose, actor roster, or the 80 admitted atomics.
+
+The synchronous `giCameraRunSingle` callback (`0x005e39a0`) registers
+a record-level block (`0x007dd0d0`), read by the scheduler before its
+next slice (`0x007dcca2`). The current `CallSys` checks a separate
+interpreter stop byte and slice status (`0x007ec885` onward), so the
+immediate slice still executes `giIMMEnd`. Both retail samples then
+hold for three ticks at the saved PC **after** `giIMMEnd`, not at
+the camera call. The replay's syscall adapter supplies arguments
+and stack consumption but leaves those native state writes and
+branches intact. OpenPAL4 defers only this binding's waiter to the
+next slice; the ordinary `IMMBegin` entry and other yields are
+unchanged.
 
 The five-point route does not mean five positional legs:
 the native controller selects the final node before the first

@@ -2,7 +2,7 @@ use radiance::{input::Key, utils::interp_value::InterpValue, video::VideoStreamS
 
 use crate::{
     as_params,
-    scripting::angelscript::{ContinuationState, ScriptVm},
+    scripting::angelscript::{ContinuationState, GlobalFunctionContinuation, ScriptVm},
     utils,
 };
 
@@ -138,7 +138,11 @@ pub(super) fn camera_run_single(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pa
     vm.set_ret_value(1);
 
     if sync & 0xff != 0 {
-        wait_for_camera_playback(vm.vm_context())
+        // The native camera task blocks the next scheduler slice, not the current immediate slice.
+        camera_playback_waiter(vm.vm_context()).map_or(
+            Pal4FunctionState::Completed,
+            Pal4FunctionState::WaitNextSlice,
+        )
     } else {
         Pal4FunctionState::Completed
     }
@@ -160,17 +164,22 @@ pub(super) fn camera_wait(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
 }
 
 fn wait_for_camera_playback(context: &Pal4VmContext) -> Pal4FunctionState {
-    if context.camera_running() {
-        Pal4FunctionState::Yield(Box::new(|vm, _| {
+    camera_playback_waiter(context).map_or(Pal4FunctionState::Completed, Pal4FunctionState::Yield)
+}
+
+fn camera_playback_waiter(
+    context: &Pal4VmContext,
+) -> Option<GlobalFunctionContinuation<Pal4VmContext>> {
+    context.camera_running().then(|| {
+        let waiter: GlobalFunctionContinuation<Pal4VmContext> = Box::new(|vm, _| {
             if vm.vm_context().camera_running() && !vm.vm_context().fast_forward() {
                 ContinuationState::Loop
             } else {
                 ContinuationState::Completed
             }
-        }))
-    } else {
-        Pal4FunctionState::Completed
-    }
+        });
+        waiter
+    })
 }
 
 pub(super) fn flash_out_black(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
