@@ -5990,11 +5990,11 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
             ),
             (
                 "/basedata/basedata/ui/Loading/loading_2.tga",
-                [210., 529., 387., 542.],
+                [212., 531., 389., 540.],
             ),
             (
                 "/basedata/basedata/ui/Loading/loading_3.tga",
-                [343., 483., 431., 547.],
+                [345., 483., 433., 547.],
             ),
         ] {
             assert!(recorder.calls.borrow().iter().any(|call| matches!(call,
@@ -6006,7 +6006,7 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
             recorder.calls.borrow().iter().any(|call| matches!(call,
             UiCall::ImageRect {texture_com_id,u0,u1,..}
             if *texture_com_id==sprite_id("/basedata/basedata/ui/Loading/loading_2.tga")
-            && (*u0,*u1)==(0.125,0.125+0.625*177.5/512.))),
+            && (*u0,*u1)==(0.125,0.125+0.625*177./512.))),
             "crop the fill UV rather than squeezing the whole texture"
         );
         for _ in 0..9 {
@@ -6029,7 +6029,7 @@ fn native_loading_screen_crops_progress_animates_and_resets_on_letterboxed_canva
                 recorder.calls.borrow().iter().any(|call| matches!(call,
                 UiCall::ImageRect {texture_com_id,x1,..}
                 if *texture_com_id==sprite_id("/basedata/basedata/ui/Loading/loading_2.tga")
-                && *x1==ox+(210.+283.)*scale)),
+                && *x1==ox+(212.+280.)*scale)),
                 "progress must stop at completed work, not keep filling with time"
             );
         }

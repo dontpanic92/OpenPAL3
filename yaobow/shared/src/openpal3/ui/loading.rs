@@ -47,8 +47,8 @@ impl LoadingScreen {
                 self.pixels = 0;
             } else {
                 self.width += 216. * step;
-                if self.width > 354. * target {
-                    self.width = 354. * target;
+                if self.width > 350. * target {
+                    self.width = 350. * target;
                 }
             }
             if self.elapsed >= 0.3 {
@@ -73,12 +73,14 @@ impl LoadingScreen {
         Self::blit(&c, &self.frame, [206., 520., 570., 548.]);
         let pixels = f64::from(self.pixels);
         if pixels > 0. {
-            Self::blit(&c, &self.fill, [210., 529., 210. + pixels, 542.]);
+            // Retail UIProgressBar (PAL3 0x4401de, PAL3A 0x448b26):
+            // m_radius = 2, l/t/b/r = 4/10/6/6 => fill [212, 531, 212 + px, 540], max 350.
+            Self::blit(&c, &self.fill, [212., 531., 212. + pixels, 540.]);
         }
         let fairy = &self.fairies[self.fairy];
         let fairy_height = fairy.as_ref().map_or(64, |s| s.height());
         Self::blit(&c, fairy, loading_fairy_rect(pixels, fairy_height));
-        self.width >= 354. * target
+        self.width >= 350. * target
     }
 
     fn blit(c: &Canvas, sprite: &Option<ComRc<ISprite>>, [x0, y0, x1, y1]: [f64; 4]) {
@@ -89,8 +91,8 @@ impl LoadingScreen {
                 f64::from(s.u1()),
                 f64::from(s.v1()),
             );
-            let u_frac = ((x1 - x0 + 0.5) / f64::from(s.width())).min(1.);
-            let v_frac = ((y1 - y0 + 0.5) / f64::from(s.height())).min(1.);
+            let u_frac = ((x1 - x0) / f64::from(s.width())).min(1.);
+            let v_frac = ((y1 - y0) / f64::from(s.height())).min(1.);
             c.sprite_uv(
                 s,
                 [x0, y0, x1, y1],
@@ -101,12 +103,16 @@ impl LoadingScreen {
 }
 
 pub(crate) fn loading_fairy_rect(pixels: f64, sprite_height: i32) -> [f64; 4] {
+    // Retail UIProgressBar::Render LTR (PAL3 0x44023f, PAL3A 0x448b88):
+    // decor.left = fill.right - decor_w / 2 = (212 + pixels) - decor_w / 2
+    // decor.top  = fill.top + (fill.bottom - fill.top) / 2 - decor_h / 2 + offset_y
+    //            = 531 + 4 - decor_h / 2 + offset_y
     if sprite_height >= 103 {
         // PAL3A SetDecorSize(128, 103), offset_y = -17 on 128x128 loading_{3,5}.tga.
-        [146. + pixels, 467., 274. + pixels, 570.]
+        [148. + pixels, 467., 276. + pixels, 570.]
     } else {
         // PAL3 SetDecorSize(88, 64), offset_y = -20.
-        [166. + pixels, 483., 254. + pixels, 547.]
+        [168. + pixels, 483., 256. + pixels, 547.]
     }
 }
 
@@ -116,7 +122,7 @@ mod tests {
 
     #[test]
     fn loading_fairy_rect_matches_pal3_and_pal3a_decor_dimensions() {
-        assert_eq!(loading_fairy_rect(10., 64), [176., 483., 264., 547.]);
-        assert_eq!(loading_fairy_rect(10., 128), [156., 467., 284., 570.]);
+        assert_eq!(loading_fairy_rect(10., 64), [178., 483., 266., 547.]);
+        assert_eq!(loading_fairy_rect(10., 128), [158., 467., 286., 570.]);
     }
 }

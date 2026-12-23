@@ -22,43 +22,55 @@ const READY: i32 = 2;
 const HOLDING: i32 = 3;
 const DONE: i32 = 4;
 const FAIRY_DT_CAP: f32 = 0.0333333;
-const FAIRY_FPS: f32 = 8.;
+/// Default frame durations from `gamedata/ui/sequence_images/juaner.seqimage`
+/// (`LoopCount="0"`, 4 frames: 0.15s, 0.15s, 0.10s, 0.10s).
+const DEFAULT_FAIRY_DURATIONS: [f32; 4] = [0.15, 0.15, 0.10, 0.10];
 const PAINT_TIMEOUT: f32 = 0.1;
 
 struct LoadingTree {
     tree: UiTree,
-    bar_range: Option<(f32, f32)>,
     mask_orig: Option<UiRect>,
     fairy_node_id: Option<u32>,
     fairy_orig_x: f32,
     fairy_frames: Vec<UiSprite>,
+    fairy_durations: Vec<f32>,
 }
 
 impl LoadingTree {
     fn from_layout(layout: &ComRc<IUiLayoutHandle>) -> Self {
         let mut tree = build_ui_tree(layout);
-        let bar_range = tree
-            .find("blanklightfull")
-            .map(|node| (node.rect.x, node.rect.width));
         let mask_orig = tree.find("ImgMask").map(|node| node.rect);
         let mut fairy_node_id = None;
         let mut fairy_orig_x = 0.0;
         let mut fairy_frames = Vec::new();
+        let mut fairy_durations = Vec::new();
         for root in tree.roots_mut() {
             if let UiVisual::Animated(seq) = &root.visual {
                 fairy_node_id = Some(root.id);
                 fairy_orig_x = root.rect.x;
                 fairy_frames = seq.frames.iter().map(|f| f.sprite).collect();
+                fairy_durations = seq
+                    .frames
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        if f.duration > 0.0 {
+                            f.duration
+                        } else {
+                            DEFAULT_FAIRY_DURATIONS[i % DEFAULT_FAIRY_DURATIONS.len()]
+                        }
+                    })
+                    .collect();
                 break;
             }
         }
         Self {
             tree,
-            bar_range,
             mask_orig,
             fairy_node_id,
             fairy_orig_x,
             fairy_frames,
+            fairy_durations,
         }
     }
 }
@@ -72,7 +84,6 @@ pub(crate) struct Pal4LoadingOverlay {
     target_progress: Cell<f32>,
     fairy_t: Cell<f32>,
     fairy_index: Cell<i32>,
-    fairy_dir: Cell<i32>,
 }
 
 ComObject_Pal4LoadingOverlay!(super::Pal4LoadingOverlay);
@@ -89,26 +100,33 @@ impl Pal4LoadingOverlay {
             target_progress: Cell::new(0.),
             fairy_t: Cell::new(0.),
             fairy_index: Cell::new(0),
-            fairy_dir: Cell::new(1),
         })
     }
 
     fn advance_fairy(&self, dt: f32) {
-        self.fairy_t.set(self.fairy_t.get() + dt.min(FAIRY_DT_CAP));
-        let period = 1. / FAIRY_FPS;
-        while self.fairy_t.get() >= period {
-            self.fairy_t.set(self.fairy_t.get() - period);
-            let index = self.fairy_index.get() + self.fairy_dir.get();
-            if index >= 3 {
-                self.fairy_index.set(3);
-                self.fairy_dir.set(-1);
-            } else if index <= 0 {
-                self.fairy_index.set(0);
-                self.fairy_dir.set(1);
-            } else {
-                self.fairy_index.set(index);
-            }
+        let dt = dt.clamp(0.0, FAIRY_DT_CAP);
+        if dt <= 0.0 {
+            return;
         }
+        let lt_ref = self.loading_tree.borrow();
+        let durations: &[f32] = lt_ref
+            .as_ref()
+            .filter(|lt| !lt.fairy_durations.is_empty())
+            .map(|lt| lt.fairy_durations.as_slice())
+            .unwrap_or(&DEFAULT_FAIRY_DURATIONS);
+        let frame_count = durations.len();
+        let mut elapsed = self.fairy_t.get() + dt;
+        let mut index = (self.fairy_index.get().max(0) as usize) % frame_count;
+        loop {
+            let period = durations[index].max(0.01);
+            if elapsed < period {
+                break;
+            }
+            elapsed -= period;
+            index = (index + 1) % frame_count;
+        }
+        self.fairy_t.set(elapsed);
+        self.fairy_index.set(index as i32);
     }
 }
 
@@ -120,7 +138,6 @@ impl IPal4LoadingOverlayImpl for Pal4LoadingOverlay {
         self.target_progress.set(0.);
         self.fairy_t.set(0.);
         self.fairy_index.set(0);
-        self.fairy_dir.set(1);
     }
 
     fn set_progress(&self, target: f32) {
@@ -135,7 +152,6 @@ impl IPal4LoadingOverlayImpl for Pal4LoadingOverlay {
             IDLE => return IDLE,
             _ => {}
         }
-        self.advance_fairy(dt);
         match self.phase.get() {
             PAINTING => {
                 self.paint_elapsed.set(self.paint_elapsed.get() + dt);
@@ -174,7 +190,6 @@ impl IPal4LoadingOverlayImpl for Pal4LoadingOverlay {
         self.target_progress.set(0.);
         self.fairy_t.set(0.);
         self.fairy_index.set(0);
-        self.fairy_dir.set(1);
     }
 
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
@@ -238,18 +253,24 @@ fn paint(
             .copied();
         if let Some(node) = lt.tree.node_mut(fairy_id) {
             node.visual = frame_sprite.map(UiVisual::Sprite).unwrap_or(UiVisual::None);
-            node.rect.x = if let Some((bar_x, bar_w)) = lt.bar_range {
-                if bar_w > 0.0 {
-                    bar_x + progress * bar_w - node.rect.width * 0.5
-                } else {
-                    lt.fairy_orig_x
-                }
-            } else {
-                lt.fairy_orig_x
-            };
+            node.rect.x = pal4_loading_fairy_x(lt.fairy_orig_x, lt.mask_orig, progress);
         }
     }
     lt.tree.render(ui, [x, y], scale, UiPointer::disabled());
+}
+
+/// In `loading.xml`, `ImgPoser` starts at `x = 241` (30px left of `ImgMask`'s
+/// left edge `271`) and advances across `ImgMask`'s 258px progress track
+/// (`241..499`) as `ImgMask` recedes from `271` to `529`.
+fn pal4_loading_fairy_x(fairy_orig_x: f32, mask_orig: Option<UiRect>, progress: f32) -> f32 {
+    let progress = progress.clamp(0.0, 1.0);
+    if let Some(mask) = mask_orig
+        && mask.width > 0.0
+    {
+        fairy_orig_x + progress * mask.width
+    } else {
+        fairy_orig_x
+    }
 }
 
 #[cfg(test)]
@@ -257,6 +278,44 @@ mod tests {
     use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
     use super::*;
+
+    #[test]
+    fn pal4_loading_fairy_tracks_img_mask_from_xml_origin() {
+        let mask = Some(UiRect::new(271.0, 514.0, 258.0, 12.0));
+        assert_eq!(pal4_loading_fairy_x(241.0, mask, 0.0), 241.0);
+        assert_eq!(pal4_loading_fairy_x(241.0, mask, 0.5), 370.0);
+        assert_eq!(pal4_loading_fairy_x(241.0, mask, 1.0), 499.0);
+    }
+
+    #[test]
+    fn pal4_loading_fairy_loops_forward_with_seqimage_durations() {
+        let overlay = Pal4LoadingOverlay::create(None);
+        overlay.request("scene", "block");
+        let inner = overlay.inner::<Pal4LoadingOverlay>();
+        assert_eq!(inner.fairy_index.get(), 0);
+        // Frame 0 lasts 0.15s (each step is under FAIRY_DT_CAP = 1/30s).
+        for _ in 0..4 {
+            inner.advance_fairy(0.031);
+        }
+        assert_eq!(inner.fairy_index.get(), 0);
+        inner.advance_fairy(0.031);
+        assert_eq!(inner.fairy_index.get(), 1);
+        // Frame 1 lasts 0.15s -> advances to frame 2.
+        for _ in 0..5 {
+            inner.advance_fairy(0.031);
+        }
+        assert_eq!(inner.fairy_index.get(), 2);
+        // Frame 2 lasts 0.10s -> advances to frame 3.
+        for _ in 0..3 {
+            inner.advance_fairy(0.031);
+        }
+        assert_eq!(inner.fairy_index.get(), 3);
+        // Frame 3 lasts 0.10s -> wraps to frame 0 (LoopCount="0").
+        for _ in 0..4 {
+            inner.advance_fairy(0.031);
+        }
+        assert_eq!(inner.fairy_index.get(), 0);
+    }
 
     #[test]
     fn native_loading_overlay_reports_real_progress_with_zero_hold() {
