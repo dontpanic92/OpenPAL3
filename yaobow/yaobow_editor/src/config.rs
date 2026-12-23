@@ -36,6 +36,7 @@ pub fn init_imgui_ini(app: &ComRc<IApplication>) {
 /// the default so subsequent runs and the in-app switcher see a populated
 /// value to start from.
 pub fn init_theme(app: &ComRc<IApplication>) {
+    shared::theme_runtime::register_yaobow_theme();
     let mut cfg = YaobowConfig::load();
     let name = cfg.theme_for("editor");
     let name = if name.is_empty() {

@@ -1,15 +1,30 @@
 use std::rc::Rc;
 
 use mini_fs::{LocalFs, MiniFs};
-use radiance_scripting::services::{GameRegistry, VfsService};
+use radiance_scripting::services::{GameRegistry, GameRegistryEntry, VfsService};
 
 #[test]
-fn game_registry_exposes_static_game_data() {
-    let games = GameRegistry::create();
-    assert!(games.count() >= 10);
+fn game_registry_exposes_host_supplied_game_data() {
+    let games = GameRegistry::from_entries([
+        GameRegistryEntry {
+            ordinal: 0,
+            full_name: "Sample RPG",
+            config_key: "sample",
+            default_asset_path: "/sample",
+        },
+        GameRegistryEntry {
+            ordinal: 5,
+            full_name: "Sample Sequel",
+            config_key: "sample2",
+            default_asset_path: "/sample2",
+        },
+    ]);
+    assert_eq!(games.count(), 2);
     assert_eq!(games.game_at(0), 0);
-    assert_eq!(games.config_key(0), "pal3");
-    assert!(!games.full_name(0).is_empty());
+    assert_eq!(games.game_at(1), 5);
+    assert_eq!(games.config_key(0), "sample");
+    assert_eq!(games.full_name(5), "Sample Sequel");
+    assert_eq!(games.default_asset_path(5), "/sample2");
 }
 
 #[test]

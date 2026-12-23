@@ -8,6 +8,15 @@ use yaobow_editor::config;
 use yaobow_editor::directors::ScriptedWelcomePage;
 
 fn main() {
+    shared::init_perf_from_env();
+    shared::theme_runtime::register_yaobow_theme();
+    radiance_scripting::services::perf_overlay::configure(
+        "perf (yaobow_editor)",
+        radiance_scripting::services::perf_overlay::env_flag_enabled("RADIANCE_PERF_OVERLAY")
+            || radiance_scripting::services::perf_overlay::env_flag_enabled(
+                "YAOBOW_EDITOR_PERF_OVERLAY",
+            ),
+    );
     let logger = simple_logger::SimpleLogger::new();
 
     // workaround panic on Linux for 'Could not determine the UTC offset on this system'
@@ -50,6 +59,7 @@ fn main() {
             shared::config::SceneScaleMode::Logical => radiance::rendering::SceneScaleMode::Logical,
         },
         logical_extent: None,
+        pipeline_cache_namespace: Some(shared::PIPELINE_CACHE_NAMESPACE),
     };
     let app = ComRc::<IApplication>::from_object(Application::with_options(engine_options));
 

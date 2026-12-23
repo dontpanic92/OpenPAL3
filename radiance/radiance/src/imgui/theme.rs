@@ -8,6 +8,7 @@
 
 use imgui::{Context, Direction};
 use std::cell::Cell;
+use std::sync::{OnceLock, RwLock};
 use toml::{Table, Value};
 
 thread_local! {
@@ -40,25 +41,44 @@ pub fn scale_menu_item_padding(scale: f32) {
     });
 }
 
-const YAOBOW: &str = include_str!("./themes/yaobow.toml");
 const BLENDER_DARK: &str = include_str!("./themes/blender_dark.toml");
 const BLENDER_LIGHT: &str = include_str!("./themes/blender_light.toml");
 
-/// (name, embedded TOML). Order is the order shown in pickers.
-/// The first entry is the fallback when an unknown name is requested.
-const THEMES: &[(&str, &str)] = &[
-    ("yaobow", YAOBOW),
+/// Built-in neutral themes bundled with `radiance`.
+const BUILTIN_THEMES: &[(&str, &str)] = &[
     ("blender_dark", BLENDER_DARK),
     ("blender_light", BLENDER_LIGHT),
 ];
 
-/// Default theme applied at `ImguiContext::new`. The game runtime relies on
-/// this matching the pre-multitheme behaviour.
-pub const DEFAULT_THEME: &str = "yaobow";
+/// Default neutral theme applied at `ImguiContext::new`.
+pub const DEFAULT_THEME: &str = "blender_dark";
 
-/// Names of every embedded theme, in display order.
+fn theme_registry() -> &'static RwLock<Vec<(&'static str, &'static str)>> {
+    static REGISTRY: OnceLock<RwLock<Vec<(&'static str, &'static str)>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(BUILTIN_THEMES.to_vec()))
+}
+
+/// Register a host-provided theme TOML by name before UI initialization.
+/// If a theme with the same `name` already exists, its TOML source is
+/// updated in place; otherwise it is appended to the registry.
+pub fn register_theme(name: &'static str, toml_source: &'static str) {
+    let mut registry = theme_registry().write().unwrap();
+    if let Some(entry) = registry.iter_mut().find(|(n, _)| *n == name) {
+        entry.1 = toml_source;
+    } else {
+        registry.push((name, toml_source));
+    }
+}
+
+/// Names of every registered theme, in display order.
 pub fn available_themes() -> impl Iterator<Item = &'static str> {
-    THEMES.iter().map(|(name, _)| *name)
+    let names: Vec<&'static str> = theme_registry()
+        .read()
+        .unwrap()
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    names.into_iter()
 }
 
 /// Resolve `name` to a `'static` theme name from the registry,
@@ -68,9 +88,14 @@ pub fn resolve_theme_name(name: &str) -> &'static str {
     theme_name_static(name).unwrap_or(DEFAULT_THEME)
 }
 
-/// Returns the embedded TOML source for `name`, or `None` if unknown.
+/// Returns the TOML source for `name`, or `None` if unknown.
 fn theme_source(name: &str) -> Option<&'static str> {
-    THEMES.iter().find(|(n, _)| *n == name).map(|(_, src)| *src)
+    theme_registry()
+        .read()
+        .unwrap()
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, src)| *src)
 }
 
 /// Apply the named theme to `context`. Falls back to [`DEFAULT_THEME`] if the
@@ -94,7 +119,7 @@ pub fn apply_theme(context: &mut Context, name: &str) -> &'static str {
     let value = match src.parse::<Table>() {
         Ok(v) => v,
         Err(e) => {
-            log::error!("failed to parse embedded theme '{}': {}", resolved, e);
+            log::error!("failed to parse theme '{}': {}", resolved, e);
             return resolved;
         }
     };
@@ -104,7 +129,12 @@ pub fn apply_theme(context: &mut Context, name: &str) -> &'static str {
 }
 
 fn theme_name_static(name: &str) -> Option<&'static str> {
-    THEMES.iter().find(|(n, _)| *n == name).map(|(n, _)| *n)
+    theme_registry()
+        .read()
+        .unwrap()
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(n, _)| *n)
 }
 
 fn apply_table(context: &mut Context, value: &Table) {
@@ -330,7 +360,7 @@ mod tests {
 
     #[test]
     fn every_embedded_theme_parses() {
-        for (name, src) in THEMES {
+        for (name, src) in BUILTIN_THEMES {
             src.parse::<Table>()
                 .unwrap_or_else(|e| panic!("theme '{}' failed to parse: {}", name, e));
         }
@@ -342,6 +372,13 @@ mod tests {
     }
 
     #[test]
+    fn register_theme_adds_host_theme() {
+        register_theme("test_custom_theme", "alpha = 0.9\nmenuItemPadding = [8.0, 2.0]\n");
+        assert!(available_themes().any(|n| n == "test_custom_theme"));
+        assert_eq!(resolve_theme_name("test_custom_theme"), "test_custom_theme");
+    }
+
+    #[test]
     fn parse_rgba_basic() {
         let v = Value::String("rgba(255, 128, 0, 1.0)".to_string());
         let c = parse_rgba(&v).unwrap();
@@ -349,15 +386,6 @@ mod tests {
         assert!((c[1] - 128.0 / 255.0).abs() < 1e-5);
         assert!((c[2] - 0.0).abs() < 1e-5);
         assert!((c[3] - 1.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn yaobow_defines_menu_item_padding() {
-        let table = YAOBOW.parse::<Table>().unwrap();
-        let pad = get_array2(&table, "menuItemPadding").expect("menuItemPadding present");
-        // `x` is the extra dropdown popup width; it must be positive to
-        // actually widen menu items.
-        assert!(pad[0] > 0.0);
     }
 
     #[test]

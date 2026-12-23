@@ -151,10 +151,7 @@ impl ISwd5ServiceImpl for Swd5Service {
         asset_path: &str,
         game_ordinal: std::os::raw::c_int,
     ) -> ComRc<IDirector> {
-        let game =
-            radiance_scripting::services::game_registry::ordinal_to_config_key(game_ordinal as i32)
-                .and_then(GameType::from_config_key)
-                .unwrap_or(GameType::SWDHC);
+        let game = GameType::from_ordinal(game_ordinal as i32).unwrap_or(GameType::SWDHC);
 
         let engine_rc = self.app.engine();
         let engine = engine_rc.borrow();

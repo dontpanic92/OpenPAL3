@@ -23,7 +23,7 @@ use radiance_scripting::comdef::services::{
     IRandomService, ITextureService, IVfsService,
 };
 use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
-use radiance_scripting::services::{GameRegistry, RandomService};
+use radiance_scripting::services::RandomService;
 use yaobow_editor::comdef::editor_services::{
     IEditorHostContext, IEditorHostContextImpl, IImportService, IPreviewerHub, IPreviewerHubImpl,
     IProjectService, IProjectServiceImpl,
@@ -241,7 +241,7 @@ impl IHostContextImpl for TestHostContext {
         panic!("input should not be called by the import wizard smoke test")
     }
     fn games(&self) -> ComRc<IGameRegistry> {
-        GameRegistry::create()
+        shared::game_registry::create_all()
     }
     fn app(&self) -> ComRc<IAppService> {
         panic!("app should not be called by the import wizard smoke test")

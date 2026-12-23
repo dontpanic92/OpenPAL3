@@ -50,8 +50,8 @@ use crate::openpal3::sce_proc_hooks::SceRestHooks;
 /// Map a script/registry game ordinal to the PAL3-family `GameType`.
 /// PAL3 and PAL3A share `Pal3Service`; anything else defaults to PAL3.
 fn game_from_ordinal(ordinal: i32) -> GameType {
-    match radiance_scripting::services::game_registry::ordinal_to_config_key(ordinal) {
-        Some("pal3a") => GameType::PAL3A,
+    match GameType::from_ordinal(ordinal) {
+        Some(GameType::PAL3A) => GameType::PAL3A,
         _ => GameType::PAL3,
     }
 }

@@ -38,6 +38,15 @@ impl Device {
         physical_device: PhysicalDevice,
         graphics_queue_family_index: u32,
     ) -> Self {
+        Self::new_with_cache_namespace(instance, physical_device, graphics_queue_family_index, None)
+    }
+
+    pub fn new_with_cache_namespace(
+        instance: Rc<Instance>,
+        physical_device: PhysicalDevice,
+        graphics_queue_family_index: u32,
+        cache_namespace: Option<&str>,
+    ) -> Self {
         let device = creation_helpers::create_device(
             &instance.vk_instance(),
             physical_device,
@@ -45,7 +54,10 @@ impl Device {
         )
         .unwrap();
 
-        let pipeline_cache_path = pipeline_cache_disk_path();
+        let namespace = cache_namespace
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PIPELINE_CACHE_NAMESPACE);
+        let pipeline_cache_path = pipeline_cache_disk_path(namespace);
         let initial_data = pipeline_cache_path
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
@@ -555,18 +567,20 @@ impl Drop for Device {
     }
 }
 
+const DEFAULT_PIPELINE_CACHE_NAMESPACE: &str = "radiance";
+
 /// Determine where to persist the on-disk `vk::PipelineCache` blob.
 ///
 /// Order of preference:
 /// 1. `RADIANCE_PIPELINE_CACHE_DIR` — explicit override for tests / CI.
-/// 2. Platform user cache dir:
-///    - Windows: `%LOCALAPPDATA%\openpal3\pipeline_cache.bin`
-///    - macOS:   `$HOME/Library/Caches/openpal3/pipeline_cache.bin`
-///    - Other:   `$XDG_CACHE_HOME/openpal3/pipeline_cache.bin`
-///              or `$HOME/.cache/openpal3/pipeline_cache.bin` as fallback.
+/// 2. Platform user cache dir under `namespace` (defaults to `"radiance"`):
+///    - Windows: `%LOCALAPPDATA%\<namespace>\pipeline_cache.bin`
+///    - macOS:   `$HOME/Library/Caches/<namespace>/pipeline_cache.bin`
+///    - Other:   `$XDG_CACHE_HOME/<namespace>/pipeline_cache.bin`
+///              or `$HOME/.cache/<namespace>/pipeline_cache.bin` as fallback.
 /// 3. Returns `None` if no sensible location can be derived; in that case
 ///    the cache is still used in-process but isn't persisted across runs.
-fn pipeline_cache_disk_path() -> Option<PathBuf> {
+fn pipeline_cache_disk_path(namespace: &str) -> Option<PathBuf> {
     if let Ok(override_dir) = std::env::var("RADIANCE_PIPELINE_CACHE_DIR") {
         return Some(PathBuf::from(override_dir).join("pipeline_cache.bin"));
     }
@@ -585,5 +599,23 @@ fn pipeline_cache_disk_path() -> Option<PathBuf> {
         }
     };
 
-    Some(base.join("openpal3").join("pipeline_cache.bin"))
+    Some(base.join(namespace).join("pipeline_cache.bin"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_cache_path_uses_requested_namespace() {
+        if std::env::var_os("RADIANCE_PIPELINE_CACHE_DIR").is_some() {
+            return;
+        }
+        let default_path = pipeline_cache_disk_path(DEFAULT_PIPELINE_CACHE_NAMESPACE)
+            .expect("default cache path");
+        assert!(default_path.ends_with(PathBuf::from("radiance").join("pipeline_cache.bin")));
+
+        let custom_path = pipeline_cache_disk_path("custom_host").expect("custom cache path");
+        assert!(custom_path.ends_with(PathBuf::from("custom_host").join("pipeline_cache.bin")));
+    }
 }

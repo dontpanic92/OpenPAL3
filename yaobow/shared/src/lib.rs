@@ -9,6 +9,7 @@ pub mod comdef {
     pub use radiance_scripting::comdef::services;
 }
 pub mod config_service;
+pub mod game_registry;
 #[cfg(feature = "tools")]
 pub mod exporters;
 #[cfg(feature = "tools")]
@@ -70,7 +71,22 @@ pub fn mount_scripts(assets: &radiance::asset::AssetManager) {
         .expect("shared_scripts.ypk must mount");
 }
 
-#[derive(Copy, Clone, PartialEq)]
+/// Default on-disk GPU pipeline cache directory namespace used by Yaobow
+/// executables (`yaobow` and `yaobow_editor`).
+pub const PIPELINE_CACHE_NAMESPACE: &str = "openpal3";
+
+/// Forward `RADIANCE_PERF*` (preferred) or legacy `OPENPAL3_PERF*`
+/// environment variables into `radiance::perf`. Call once at process
+/// startup before the engine initializes.
+pub fn init_perf_from_env() {
+    if let Some(cfg) = radiance::perf::config_from_env_prefix("RADIANCE_PERF")
+        .or_else(|| radiance::perf::config_from_env_prefix("OPENPAL3_PERF"))
+    {
+        radiance::perf::init(cfg);
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GameType {
     PAL3,
     PAL3A,

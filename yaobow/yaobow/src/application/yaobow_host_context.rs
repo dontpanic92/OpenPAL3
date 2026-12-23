@@ -7,7 +7,7 @@ use mini_fs::{LocalFs, MiniFs, ZipFs};
 use radiance::comdef::{IApplication, IApplicationExt, IDirector};
 use radiance_scripting::comdef::services::{IAppServiceImpl, IHostContext};
 use radiance_scripting::services::{
-    AudioService, GameRegistry, HostContext, InputService, TextureService, VfsService,
+    AudioService, HostContext, InputService, TextureService, VfsService,
 };
 use shared::GameType;
 use shared::config::YaobowConfig;
@@ -44,10 +44,9 @@ impl YaobowHostContext {
                 TextureService::create(engine.rendering_component_factory(), vfs.clone()),
                 VfsService::create(vfs),
                 InputService::create(engine.input_engine()),
-                GameRegistry::for_config_keys(
+                shared::game_registry::for_games(
                     GameType::enabled()
-                        .filter(|game| !matches!(game, GameType::Gujian | GameType::Gujian2))
-                        .map(|game| game.config_key()),
+                        .filter(|game| !matches!(game, GameType::Gujian | GameType::Gujian2)),
                 ),
                 app_service,
                 ConfigService::create_with_imgui(config, Some(engine.ui_manager().imgui_context())),
@@ -125,8 +124,7 @@ radiance_scripting::ComObject_AppService!(super::YaobowAppService);
 
 impl IAppServiceImpl for YaobowAppService {
     fn open_game(&self, ordinal: i32) -> Option<ComRc<IDirector>> {
-        let key = radiance_scripting::services::game_registry::ordinal_to_config_key(ordinal)?;
-        let game = GameType::from_config_key(key)?;
+        let game = GameType::from_ordinal(ordinal)?;
         let path = self.config.borrow().asset_path_for(game).to_owned();
         match self.services.upgrade()?.launch(game, &path) {
             Ok(director) => {

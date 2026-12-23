@@ -21,6 +21,8 @@ compile_error!("Enable at least one game feature, for example --features pal3");
 
 pub fn main() {
     radiance::application::Application::set_panic_hook();
+    shared::init_perf_from_env();
+    shared::theme_runtime::register_yaobow_theme();
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--test") {
         return;

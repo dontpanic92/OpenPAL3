@@ -138,10 +138,7 @@ impl IPal5ServiceImpl for Pal5Service {
         asset_path: &str,
         game_ordinal: std::os::raw::c_int,
     ) -> Option<ComRc<IDirector>> {
-        let game =
-            radiance_scripting::services::game_registry::ordinal_to_config_key(game_ordinal as i32)
-                .and_then(GameType::from_config_key)
-                .unwrap_or(GameType::PAL5);
+        let game = GameType::from_ordinal(game_ordinal as i32).unwrap_or(GameType::PAL5);
 
         #[cfg(feature = "agent")]
         if self.agent_bridge.borrow().is_none() {

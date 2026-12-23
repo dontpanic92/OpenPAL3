@@ -544,10 +544,11 @@ impl VulkanRenderingEngine {
             surface,
         )?;
 
-        let device = Rc::new(Device::new(
+        let device = Rc::new(Device::new_with_cache_namespace(
             instance.clone(),
             physical_device,
             graphics_queue_family_index,
+            options.pipeline_cache_namespace,
         ));
 
         let allocator = Rc::new({

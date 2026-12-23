@@ -72,4 +72,8 @@ pub struct RenderingEngineOptions {
     /// this from its windowing system (e.g.
     /// `window.inner_size() / scale_factor` on winit).
     pub logical_extent: Option<(u32, u32)>,
+    /// Optional cache directory namespace for persistent GPU caches
+    /// (such as Vulkan's on-disk `vk::PipelineCache`). Defaults to
+    /// `"radiance"` when `None`.
+    pub pipeline_cache_namespace: Option<&'static str>,
 }

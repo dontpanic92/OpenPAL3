@@ -71,6 +71,7 @@ impl HostContext {
         texture_factory: Rc<dyn ComponentFactory>,
         vfs: Rc<MiniFs>,
         input: Rc<RefCell<dyn InputEngine>>,
+        games: ComRc<IGameRegistry>,
         app: ComRc<IAppService>,
         config: ComRc<IConfigService>,
     ) -> ComRc<IHostContext> {
@@ -80,7 +81,7 @@ impl HostContext {
             TextureService::create(texture_factory, vfs.clone()),
             VfsService::create(vfs),
             InputService::create(input),
-            GameRegistry::create(),
+            games,
             app,
             config,
         )
@@ -118,7 +119,7 @@ impl IHostContextImpl for HostContext {
 }
 
 pub use audio::{AudioService, AudioSource};
-pub use game_registry::GameRegistry;
+pub use game_registry::{GameRegistry, GameRegistryEntry};
 pub use input::InputService;
 pub use perf_overlay::PerfOverlay;
 pub use random::RandomService;

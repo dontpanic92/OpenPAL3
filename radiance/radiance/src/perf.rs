@@ -4,16 +4,63 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Mode {
+pub enum PerfMode {
     Disabled,
     Debug,
     Trace,
 }
 
-#[derive(Debug)]
-struct Config {
-    mode: Mode,
-    interval_frames: u64,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PerfConfig {
+    pub mode: PerfMode,
+    pub interval_frames: u64,
+}
+
+impl Default for PerfConfig {
+    fn default() -> Self {
+        Self {
+            mode: PerfMode::Disabled,
+            interval_frames: 120,
+        }
+    }
+}
+
+/// Initialize the process-wide perf configuration before the first perf
+/// call. Returns `true` if this call installed the configuration, or
+/// `false` if perf was already initialized.
+pub fn init(config: PerfConfig) -> bool {
+    let config = PerfConfig {
+        mode: config.mode,
+        interval_frames: config.interval_frames.max(1),
+    };
+    CONFIG.set(config).is_ok()
+}
+
+/// Read a [`PerfConfig`] from environment variables sharing `prefix`:
+/// `<prefix>`, `<prefix>_LEVEL`, and `<prefix>_INTERVAL`.
+///
+/// Returns `None` when `<prefix>` is unset or does not enable perf.
+pub fn config_from_env_prefix(prefix: &str) -> Option<PerfConfig> {
+    let mode = match std::env::var(prefix) {
+        Ok(value) if is_truthy(&value) => mode_from_level_env(prefix, PerfMode::Debug),
+        Ok(value) if value.eq_ignore_ascii_case("trace") => PerfMode::Trace,
+        Ok(value) if value.eq_ignore_ascii_case("debug") => PerfMode::Debug,
+        _ => return None,
+    };
+    let interval_var = format!("{prefix}_INTERVAL");
+    let interval_frames = std::env::var(&interval_var)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(match mode {
+            PerfMode::Trace => 1,
+            PerfMode::Debug | PerfMode::Disabled => 120,
+        });
+
+    Some(PerfConfig {
+        mode,
+        interval_frames,
+    })
 }
 
 #[derive(Debug)]
@@ -81,10 +128,10 @@ thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
 }
 
-static CONFIG: OnceLock<Config> = OnceLock::new();
+static CONFIG: OnceLock<PerfConfig> = OnceLock::new();
 
 pub fn enabled() -> bool {
-    config().mode != Mode::Disabled
+    config().mode != PerfMode::Disabled
 }
 
 pub fn timer(name: &'static str) -> TimerGuard {
@@ -203,7 +250,7 @@ fn snapshot_metric(metric: &MetricStats) -> MetricSnapshot {
 
 pub fn flush_frame() {
     let config = config();
-    if config.mode == Mode::Disabled {
+    if config.mode == PerfMode::Disabled {
         return;
     }
 
@@ -237,8 +284,8 @@ pub fn flush_frame() {
 
     if should_log {
         match config.mode {
-            Mode::Trace | Mode::Debug => log::debug!("{}", line),
-            Mode::Disabled => {}
+            PerfMode::Trace | PerfMode::Debug => log::debug!("{}", line),
+            PerfMode::Disabled => {}
         }
     }
 }
@@ -251,35 +298,15 @@ impl Drop for TimerGuard {
     }
 }
 
-fn config() -> &'static Config {
-    CONFIG.get_or_init(|| {
-        let mode = match std::env::var("OPENPAL3_PERF") {
-            Ok(value) if is_truthy(&value) => mode_from_level_env(Mode::Debug),
-            Ok(value) if value.eq_ignore_ascii_case("trace") => Mode::Trace,
-            Ok(value) if value.eq_ignore_ascii_case("debug") => Mode::Debug,
-            _ => Mode::Disabled,
-        };
-        let interval_frames = std::env::var("OPENPAL3_PERF_INTERVAL")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value > 0)
-            .unwrap_or(match mode {
-                Mode::Trace => 1,
-                Mode::Debug => 120,
-                Mode::Disabled => 120,
-            });
-
-        Config {
-            mode,
-            interval_frames,
-        }
-    })
+fn config() -> &'static PerfConfig {
+    CONFIG.get_or_init(|| config_from_env_prefix("RADIANCE_PERF").unwrap_or_default())
 }
 
-fn mode_from_level_env(default: Mode) -> Mode {
-    match std::env::var("OPENPAL3_PERF_LEVEL") {
-        Ok(value) if value.eq_ignore_ascii_case("trace") => Mode::Trace,
-        Ok(value) if value.eq_ignore_ascii_case("debug") => Mode::Debug,
+fn mode_from_level_env(prefix: &str, default: PerfMode) -> PerfMode {
+    let level_var = format!("{prefix}_LEVEL");
+    match std::env::var(&level_var) {
+        Ok(value) if value.eq_ignore_ascii_case("trace") => PerfMode::Trace,
+        Ok(value) if value.eq_ignore_ascii_case("debug") => PerfMode::Debug,
         _ => default,
     }
 }

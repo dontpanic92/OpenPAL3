@@ -9,7 +9,7 @@ mod theme;
 
 pub use self::mouse::{MouseInput, SyntheticMouseInput};
 pub use self::texture_resolver::TextureResolver;
-pub use self::theme::{DEFAULT_THEME, available_themes, menu_item_padding};
+pub use self::theme::{DEFAULT_THEME, available_themes, menu_item_padding, register_theme};
 
 use self::theme::{apply_theme as apply_named_theme, resolve_theme_name, scale_menu_item_padding};
 

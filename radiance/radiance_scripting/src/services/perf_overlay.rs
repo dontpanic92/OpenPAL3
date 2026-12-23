@@ -1,31 +1,59 @@
 //! Env-gated imgui overlay that dumps `radiance::perf` counters once
-//! per frame, used to diagnose editor hot paths (notably the VFS tree
-//! renderer in `resource_tree.p7`).
+//! per frame.
 //!
-//! Enabled by setting `YAOBOW_EDITOR_PERF_OVERLAY=1` *and*
-//! `OPENPAL3_PERF=1` (the latter is required because `radiance::perf`
-//! itself is a no-op when disabled, so there would be nothing to
-//! display).
+//! Enabled by setting `RADIANCE_PERF_OVERLAY=1` *and*
+//! `RADIANCE_PERF=1` (or host-configured aliases via
+//! [`configure`]). `radiance::perf` itself is a no-op when disabled,
+//! so it must also be enabled for metrics to appear.
 //!
 //! The overlay computes per-frame counter deltas locally: it keeps the
 //! previous frame's `total` for each counter and subtracts. This means
 //! the underlying perf registry is unchanged — `radiance::perf` keeps
 //! its monotonic counters and the periodic `flush_frame` log line if
 //! callers wire it up.
-//!
-//! The overlay also displays its own per-frame frame-time
-//! (`editor.frame_us`) so callers can correlate tree cost with whole-
-//! frame cost.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use radiance::perf::{self, MetricSnapshot};
 
-const ENV_FLAG: &str = "YAOBOW_EDITOR_PERF_OVERLAY";
+const DEFAULT_ENV_FLAG: &str = "RADIANCE_PERF_OVERLAY";
+const DEFAULT_TITLE: &str = "perf";
+
+#[derive(Clone, Copy)]
+struct OverlayConfig {
+    title: &'static str,
+    enabled: bool,
+}
+
+static OVERLAY_CONFIG: OnceLock<OverlayConfig> = OnceLock::new();
+
+/// Check whether a truthy environment variable (`1`, `true`, `yes`, `on`)
+/// is set.
+pub fn env_flag_enabled(var_name: &str) -> bool {
+    std::env::var(var_name)
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Configure the process-wide default [`PerfOverlay`] title and enabled
+/// state before UI initialization. Hosts can use this to honor
+/// application-specific env var aliases.
+pub fn configure(title: &'static str, enabled: bool) -> bool {
+    OVERLAY_CONFIG
+        .set(OverlayConfig { title, enabled })
+        .is_ok()
+}
 
 pub struct PerfOverlay {
+    title: &'static str,
     enabled: bool,
     prev_counter_totals: RefCell<HashMap<&'static str, u64>>,
     last_frame_start: RefCell<Option<Instant>>,
@@ -40,16 +68,13 @@ impl Default for PerfOverlay {
 
 impl PerfOverlay {
     pub fn new() -> Self {
-        let enabled = std::env::var(ENV_FLAG)
-            .map(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-            .unwrap_or(false);
+        let cfg = OVERLAY_CONFIG.get().copied().unwrap_or_else(|| OverlayConfig {
+            title: DEFAULT_TITLE,
+            enabled: env_flag_enabled(DEFAULT_ENV_FLAG),
+        });
         Self {
-            enabled,
+            title: cfg.title,
+            enabled: cfg.enabled,
             prev_counter_totals: RefCell::new(HashMap::new()),
             last_frame_start: RefCell::new(None),
             last_copy: RefCell::new(None),
@@ -84,12 +109,13 @@ impl PerfOverlay {
         // the on-screen lines and the Copy button push to the
         // clipboard, so what the user sees is exactly what they get.
         let mut buf = String::with_capacity(64 * snapshot.len().max(1) + 64);
-        buf.push_str("perf (yaobow_editor)\n");
+        buf.push_str(self.title);
+        buf.push('\n');
         if let Some(us) = frame_us {
             buf.push_str(&format!("frame: {} us\n", us));
         }
         if snapshot.is_empty() {
-            buf.push_str("(no metrics - is OPENPAL3_PERF=1 set?)\n");
+            buf.push_str("(no metrics - is RADIANCE_PERF=1 set?)\n");
         } else {
             for (name, metric) in &snapshot {
                 match metric {

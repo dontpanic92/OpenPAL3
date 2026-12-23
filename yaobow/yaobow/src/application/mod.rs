@@ -505,29 +505,18 @@ impl YaobowApplicationLoader {
     }
 }
 
-/// Convert a `GameType` to the same ordinal the script side uses
-/// (via `radiance_scripting::services::game_registry`).
+/// Convert a `GameType` to the same ordinal the script side uses.
 fn ordinal_for_game(game: GameType) -> i32 {
-    for ord in 0..32 {
-        if radiance_scripting::services::game_registry::ordinal_to_config_key(ord)
-            == Some(game.config_key())
-        {
-            return ord;
-        }
-    }
-    -1
+    game.ordinal()
 }
 
 /// Dev-workflow default asset path for `game`, taken from the
-/// script-facing game registry so the CLI direct-boot path and the p7
+/// shared game registry so the CLI direct-boot path and the p7
 /// title selector agree on where each title's assets live.
 #[allow(dead_code)]
 fn registry_default_asset_path(game: GameType) -> Option<String> {
-    radiance_scripting::services::game_registry::default_asset_path_for_config_key(
-        game.config_key(),
-    )
-    .filter(|path| !path.is_empty())
-    .map(|path| path.to_string())
+    let path = game.default_asset_path();
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 pub fn create_application(opts: BootOptions) -> ComRc<IApplication> {
@@ -542,6 +531,7 @@ pub fn create_application(opts: BootOptions) -> ComRc<IApplication> {
             shared::config::SceneScaleMode::Logical => radiance::rendering::SceneScaleMode::Logical,
         },
         logical_extent: None,
+        pipeline_cache_namespace: Some(shared::PIPELINE_CACHE_NAMESPACE),
     };
     let app = ComRc::<IApplication>::from_object(Application::with_options(engine_options));
     let mut loader = match opts.initial_game {

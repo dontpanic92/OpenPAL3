@@ -188,6 +188,5 @@ impl IAppServiceImpl for AppService {
 }
 
 fn game_from_ordinal(ordinal: i32) -> Option<GameType> {
-    radiance_scripting::services::game_registry::ordinal_to_config_key(ordinal)
-        .and_then(GameType::from_config_key)
+    GameType::from_ordinal(ordinal)
 }

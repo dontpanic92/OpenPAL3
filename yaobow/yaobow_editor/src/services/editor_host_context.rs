@@ -19,8 +19,8 @@ use radiance_scripting::comdef::services::{
     IRandomService, IRenderTarget, ITextureService, IVfsService,
 };
 use radiance_scripting::services::{
-    AudioService, GameRegistry, ImguiTextureCache, InputService, RandomService,
-    ScriptedRenderTarget, TextureService, VfsService,
+    AudioService, ImguiTextureCache, InputService, RandomService, ScriptedRenderTarget,
+    TextureService, VfsService,
 };
 
 use crate::comdef::editor_services::{
@@ -208,7 +208,7 @@ impl EditorHostContext {
             textures: TextureService::create(factory.clone(), vfs.clone()),
             vfs: tree_vfs,
             input: InputService::create(input),
-            games: GameRegistry::create(),
+            games: shared::game_registry::create_all(),
             app,
             random: RandomService::create(),
             config,
