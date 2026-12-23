@@ -11,11 +11,18 @@ pub(crate) struct SceCommandEncampEntry {
 }
 
 impl SceCommandEncampEntry {
-    pub(crate) fn new(operand: i32) -> Self { Self { operand, requested: false } }
+    pub(crate) fn new(operand: i32) -> Self {
+        Self {
+            operand,
+            requested: false,
+        }
+    }
 }
 
 impl SceCommand for SceCommandEncampEntry {
-    fn blocks_script(&self) -> bool { true }
+    fn blocks_script(&self) -> bool {
+        true
+    }
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
         if !self.requested {
             self.requested = true;
@@ -36,7 +43,12 @@ pub(crate) struct SceCommandSpecifyCompos {
 
 impl SceCommandSpecifyCompos {
     pub(crate) fn new(operand: i32) -> Self {
-        Self { operand, started: false, selected: -1, cap_notice_elapsed: None }
+        Self {
+            operand,
+            started: false,
+            selected: -1,
+            cap_notice_elapsed: None,
+        }
     }
 
     fn advance_cap_notice(&mut self, dt: f32, acknowledge: bool) -> bool {
@@ -51,11 +63,16 @@ impl SceCommandSpecifyCompos {
 }
 
 impl SceCommand for SceCommandSpecifyCompos {
-    fn blocks_script(&self) -> bool { true }
+    fn blocks_script(&self) -> bool {
+        true
+    }
 
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, dt: f32) -> bool {
         if recipe_index(self.operand).is_none() {
-            log::warn!("Specify_Compos: unknown PAL3 composition operand {}", self.operand);
+            log::warn!(
+                "Specify_Compos: unknown PAL3 composition operand {}",
+                self.operand
+            );
             return true;
         }
         if !self.started {
@@ -63,15 +80,29 @@ impl SceCommand for SceCommandSpecifyCompos {
             state.global_state_mut().set_adv_input_enabled(false);
             state.start_composition(self.operand);
         }
-        let roles = state.global_state().persistent_state().party().members()
+        let roles = state
+            .global_state()
+            .persistent_state()
+            .party()
+            .members()
             .fold(0, |mask, role| mask | (1 << role));
         let text = state.composition_prompt().unwrap_or_default();
         if self.cap_notice_elapsed.is_some() {
             let mouse = state.render_composition_cap_notice(&text, roles);
             let keyboard = {
                 let keys = state.input();
-                [Key::Enter, Key::Space, Key::Escape, Key::Tab, Key::Up, Key::Down, Key::Left, Key::Right]
-                    .into_iter().any(|key| keys.get_key_state(key).pressed())
+                [
+                    Key::Enter,
+                    Key::Space,
+                    Key::Escape,
+                    Key::Tab,
+                    Key::Up,
+                    Key::Down,
+                    Key::Left,
+                    Key::Right,
+                ]
+                .into_iter()
+                .any(|key| keys.get_key_state(key).pressed())
             };
             if self.advance_cap_notice(dt, mouse || keyboard) {
                 state.finish_composition();
@@ -79,27 +110,47 @@ impl SceCommand for SceCommandSpecifyCompos {
             }
             return false;
         }
-        if roles == 0 { state.finish_composition(); return true; }
+        if roles == 0 {
+            state.finish_composition();
+            return true;
+        }
         let keys = state.input();
         let down = keys.get_key_state(Key::Down).pressed();
         let up = keys.get_key_state(Key::Up).pressed();
-        let confirm = keys.get_key_state(Key::Enter).pressed()
-            || keys.get_key_state(Key::Space).pressed();
+        let confirm =
+            keys.get_key_state(Key::Enter).pressed() || keys.get_key_state(Key::Space).pressed();
         let cancel = keys.get_key_state(Key::Escape).pressed();
         drop(keys);
-        if cancel { state.finish_composition(); return true; }
+        if cancel {
+            state.finish_composition();
+            return true;
+        }
         if self.selected < 0 || roles & (1 << self.selected) == 0 {
             self.selected = (0..5).find(|&i| roles & (1 << i) != 0).unwrap();
         } else if down || up {
             for step in 1..=5 {
                 let role = (self.selected + if down { step } else { 5 - step }) % 5;
-                if roles & (1 << role) != 0 { self.selected = role; break; }
+                if roles & (1 << role) != 0 {
+                    self.selected = role;
+                    break;
+                }
             }
         }
         let choice = state.render_composition(&text, roles, self.selected);
-        if choice == -2 { state.finish_composition(); return true; }
-        let role = if choice >= 0 { choice } else if confirm { self.selected } else { -1 };
-        if role < 0 { return false; }
+        if choice == -2 {
+            state.finish_composition();
+            return true;
+        }
+        let role = if choice >= 0 {
+            choice
+        } else if confirm {
+            self.selected
+        } else {
+            -1
+        };
+        if role < 0 {
+            return false;
+        }
         if state.choose_composition(self.operand, role) {
             state.finish_composition();
             return true;
@@ -109,10 +160,19 @@ impl SceCommand for SceCommandSpecifyCompos {
     }
 }
 
-pub(crate) fn select_composition(persistent: &mut PersistentState, operand: i32, role: i32) -> bool {
-    let Some(category) = recipe_index(operand) else { return false };
+pub(crate) fn select_composition(
+    persistent: &mut PersistentState,
+    operand: i32,
+    role: i32,
+) -> bool {
+    let Some(category) = recipe_index(operand) else {
+        return false;
+    };
     if !persistent.party().contains(role)
-        || (0..8).filter(|&i| persistent.composition_skill(role, i)).count() >= 6
+        || (0..8)
+            .filter(|&i| persistent.composition_skill(role, i))
+            .count()
+            >= 6
     {
         return false;
     }
@@ -172,23 +232,32 @@ mod tests {
             "SubGame/Encampment/Pointer.tga",
             "SubGame/Encampment/EncampFlag/WZ07/WZ07.pol",
         ] {
-            assert!(vfs.open(format!("/basedata/basedata/{path}")).is_ok(), "{path}");
+            assert!(
+                vfs.open(format!("/basedata/basedata/{path}")).is_ok(),
+                "{path}"
+            );
         }
     }
 
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_composition_operands_resolve_to_native_items() {
-        use common::store_ext::StoreExt2;
         use crate::openpal3::loaders::stats::StatsData;
+        use common::store_ext::StoreExt2;
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
         let data = StatsData::load_for_game(
-            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap(),
-            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap(),
+            &vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+                .unwrap(),
+            &vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+                .unwrap(),
             crate::GameType::PAL3,
-        ).unwrap();
+        )
+        .unwrap();
         for recipe in &crate::openpal3::composition::RECIPES {
-            for id in std::iter::once(recipe.product).chain(recipe.ingredients).filter(|&id| id != 0) {
+            for id in std::iter::once(recipe.product)
+                .chain(recipe.ingredients)
+                .filter(|&id| id != 0)
+            {
                 assert!(data.item(id as u32).is_some(), "{id:x}");
             }
         }

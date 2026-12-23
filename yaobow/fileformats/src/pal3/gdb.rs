@@ -389,9 +389,8 @@ pub fn read_items(bytes: &[u8]) -> io::Result<Vec<ItemDefinition>> {
                 smelt_input: u32::from_le_bytes(record[0x308..0x30c].try_into().unwrap()),
                 smelt_output: u32::from_le_bytes(record[0x30c..0x310].try_into().unwrap()),
                 compose_donate: (record[0x264] == 13).then(|| {
-                    let value = |offset| {
-                        u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap())
-                    };
+                    let value =
+                        |offset| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
                     ComposeDonateRecipe {
                         group: value(0x30c),
                         material: value(0x310),

@@ -332,7 +332,9 @@ impl ScnScene {
 
     #[cfg(not(vita))]
     pub(crate) fn queue_round_effect(&self, position: Vec3, effect: i32) {
-        self.emitters.borrow_mut().register_round_effect(position, effect);
+        self.emitters
+            .borrow_mut()
+            .register_round_effect(position, effect);
     }
 
     #[cfg(not(vita))]
@@ -377,7 +379,8 @@ impl ScnScene {
         self.sky_effects.borrow_mut().update(delta);
         {
             let persistent = state.persistent_state();
-            let position = self.get_role_entity(persistent.role_controlled())
+            let position = self
+                .get_role_entity(persistent.role_controlled())
                 .map(|entity| entity.transform().borrow().position());
             let mut emitters = self.emitters.borrow_mut();
             emitters.update_water_magic(
@@ -1160,7 +1163,11 @@ impl ScnScene {
     }
 
     fn mechanism_script_pose(&self, mechanism: &Mechanism) -> Option<(Vec3, f32)> {
-        let node = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)?;
+        let node = self
+            .scn_file
+            .nodes
+            .iter()
+            .find(|n| n.index == mechanism.id)?;
         match mechanism.kind {
             5 => {
                 let (path, state) = (mechanism.path()?, mechanism.transport()?);
@@ -1171,7 +1178,10 @@ impl ScnScene {
                 };
                 Some((position, node.rotation))
             }
-            7 => Some((mechanism.position, mechanism.state.native.as_ref()?.rotation)),
+            7 => Some((
+                mechanism.position,
+                mechanism.state.native.as_ref()?.rotation,
+            )),
             8 | 33 | 34 => Some((mechanism.state.action.as_ref()?.position, node.rotation)),
             _ => None,
         }
@@ -1246,7 +1256,12 @@ impl ScnScene {
                 return Ok((bounds, model_kind));
             }
             #[cfg(test)]
-            if let Some(cached) = self.script_object_models.borrow().get(slot).and_then(|m| m.as_ref()) {
+            if let Some(cached) = self
+                .script_object_models
+                .borrow()
+                .get(slot)
+                .and_then(|m| m.as_ref())
+            {
                 if matches!(cached.kind, 2 | 3) {
                     if let Some(bounds) = cached.bounds.clone() {
                         return Ok((bounds, cached.kind));
@@ -2106,7 +2121,12 @@ impl ScnScene {
                         |(player, _)| player.transform().borrow().position(),
                     );
                     self.initialize_player_camera(position);
-                    let rotation = self.adventure_camera.borrow().as_ref().unwrap().world_rotation();
+                    let rotation = self
+                        .adventure_camera
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .world_rotation();
                     if mechanism.start_switch_camera(rotation) {
                         self.start_camera_tween(
                             position,
@@ -2540,7 +2560,8 @@ impl ScnScene {
                     if self.asset_mgr.game() == crate::GameType::PAL3A {
                         reward.experience = 0;
                         if chest.attempts < 3
-                            && let Some(node) = self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)
+                            && let Some(node) =
+                                self.scn_file.nodes.iter().find(|n| n.index == mechanism.id)
                         {
                             let (percent, variant) = chest.pal3a_exp_percent(
                                 (node.nav_layer >> 8) as usize,
@@ -2606,10 +2627,8 @@ impl ScnScene {
         };
         if self.nav.native {
             let bounds = cvd_entity::script_model_box(&entity);
-            self.script_object_models.borrow_mut()[ordinal] = Some(ScriptLoadedModel {
-                kind: 3,
-                bounds,
-            });
+            self.script_object_models.borrow_mut()[ordinal] =
+                Some(ScriptLoadedModel { kind: 3, bounds });
         }
         Self::apply_position_rotation(
             entity.clone(),
@@ -3261,7 +3280,11 @@ impl ScnScene {
                 if let Some(entity) = self.get_root_object(i32::from(id)) {
                     return Some(entity.transform().borrow().position());
                 }
-                let slot = self.scn_file.nodes.iter().position(|node| node.index == id)?;
+                let slot = self
+                    .scn_file
+                    .nodes
+                    .iter()
+                    .position(|node| node.index == id)?;
                 self.script_object_pose(slot).map(|pose| pose.0)
             })
         {
@@ -3824,14 +3847,14 @@ impl ScnScene {
             if pal3_family && controller.uses_npc_interaction() {
                 return Some(WorldInteraction::Npc(entity, proc));
             }
-            if self.asset_mgr.game() == crate::GameType::PAL3A && controller.counts_as_npc_target() {
+            if self.asset_mgr.game() == crate::GameType::PAL3A && controller.counts_as_npc_target()
+            {
                 return Some(WorldInteraction::NpcProcedure(proc));
             }
             return Some(WorldInteraction::Procedure(proc));
         }
-        self.interact_mechanism(layer, position).map(|result| {
-            result.map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure)
-        })
+        self.interact_mechanism(layer, position)
+            .map(|result| result.map_or(WorldInteraction::Mechanism, WorldInteraction::Procedure))
     }
 
     pub(crate) fn begin_npc_interaction(
@@ -3859,11 +3882,7 @@ impl ScnScene {
                 // PAL3A 414445 subtracts the target radius from the stand-off instead.
                 (NPC_INTERACTION_REACH - radius).max(0.) / horizontal_distance
             };
-            let goal = Vec3::new(
-                end.x + delta.x * scale,
-                start.y,
-                end.z + delta.z * scale,
-            );
+            let goal = Vec3::new(end.x + delta.x * scale, start.y, end.z + delta.z * scale);
             let layer = npc.nav_layer();
             let (from, to) = self
                 .nav
@@ -4117,7 +4136,11 @@ impl ScnScene {
             return false;
         };
         let start = player.transform().borrow().position();
-        self.begin_jump(player, None, Some(Vec3::add(&start, &Vec3::scalar_mul(168., &facing))))
+        self.begin_jump(
+            player,
+            None,
+            Some(Vec3::add(&start, &Vec3::scalar_mul(168., &facing))),
+        )
     }
 
     fn begin_jump(
@@ -4156,15 +4179,21 @@ impl ScnScene {
         }
         let picked = if let Some((size, mouse)) = mouse {
             let camera = self.scene.camera();
-            let Some((picked_layer, picked)) = PickRay::from_screen(&camera, size, mouse).and_then(|ray| {
-                pick_world(
-                    &ray,
-                    &self.nav.nav_file.unknown2,
-                    camera.far_clip(),
-                    start.y,
-                )
-            }) else { return false; };
-            if picked_layer != layer { return false; }
+            let Some((picked_layer, picked)) =
+                PickRay::from_screen(&camera, size, mouse).and_then(|ray| {
+                    pick_world(
+                        &ray,
+                        &self.nav.nav_file.unknown2,
+                        camera.far_clip(),
+                        start.y,
+                    )
+                })
+            else {
+                return false;
+            };
+            if picked_layer != layer {
+                return false;
+            }
             picked
         } else if let Some(target) = keyboard_target {
             target
@@ -4439,7 +4468,9 @@ impl ScnScene {
                 position.y += if climb.ascending { 40. } else { -40. } * delta_sec;
                 transform.set_position(&position);
                 match climb.goal {
-                    ClimbGoal::Displacement { limit, .. } if (position.y - ground).abs() > limit => {
+                    ClimbGoal::Displacement { limit, .. }
+                        if (position.y - ground).abs() > limit =>
+                    {
                         drop(transform);
                         controller.sync_carried_position(position);
                         *work = None;
@@ -5254,9 +5285,9 @@ impl ScnScene {
         let player_layer = player_ctrl.nav_layer();
         let check_clearance = self.asset_mgr.game() == crate::GameType::PAL3A;
         let player_pos = player.transform().borrow().position();
-        let player_logical_height = player_ctrl.script_logical_height().unwrap_or_else(|| {
-            self.nav.role_ground_height(player_layer, &player_pos) + 1.0
-        });
+        let player_logical_height = player_ctrl
+            .script_logical_height()
+            .unwrap_or_else(|| self.nav.role_ground_height(player_layer, &player_pos) + 1.0);
         let player_actor = ContactActor {
             position: [player_pos.x, player_pos.y, player_pos.z],
             forward: player_ctrl.forward_vector(),
@@ -6210,11 +6241,7 @@ impl ScnScene {
     }
 
     pub(crate) fn nav_origin(&self, layer: usize) -> Option<Vec3> {
-        self.nav
-            .nav_file
-            .maps
-            .get(layer)
-            .map(|map| map.min_coord)
+        self.nav.nav_file.maps.get(layer).map(|map| map.min_coord)
     }
 
     pub(crate) fn find_script_route(

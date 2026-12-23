@@ -291,7 +291,10 @@ impl AssetManager {
             .vfs
             .read_to_end_from_gbk(self.basedata_path.join("datascript/scene.txt"))
             .unwrap_or_default();
-        Ok((GhostHuntData::from_scene(catalog, &arena, &scene_config), arena))
+        Ok((
+            GhostHuntData::from_scene(catalog, &arena, &scene_config),
+            arena,
+        ))
     }
 
     pub(crate) fn load_ghost_hunt_arena(
@@ -457,7 +460,9 @@ impl AssetManager {
     pub fn load_big_map_sce(&self) -> anyhow::Result<SceFile> {
         let path = self.basedata_path.join("ui/bigmap/bigmap.sce");
         let mut reader = self.vfs.open(path)?;
-        Ok(super::loaders::sce_loader::sce_load_from_reader(&mut reader))
+        Ok(super::loaders::sce_loader::sce_load_from_reader(
+            &mut reader,
+        ))
     }
 
     /// PAL3 stores each scene's `.scn` next to its cpk
@@ -631,7 +636,12 @@ impl AssetManager {
         let path = self.basedata_path.join(path);
         let file = self.vfs.open(&path)?;
         create_pol_entity_from_open_file(
-            &self.factory, self.texture_source(), &path, file, path.to_string_lossy().into(), true,
+            &self.factory,
+            self.texture_source(),
+            &path,
+            file,
+            path.to_string_lossy().into(),
+            true,
         )
     }
 

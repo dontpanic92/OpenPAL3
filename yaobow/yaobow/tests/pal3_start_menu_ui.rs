@@ -361,9 +361,17 @@ impl shared::openpal3::comdef::IPal3ServiceImpl for TestPal3Service {
     fn has_completion_save(&self) -> bool {
         self.0.completion_available.get()
     }
-    fn create_adventure_with_completion(&self, _: &str) -> Option<ComRc<radiance::comdef::IDirector>> {
-        self.0.completion_attempts.set(self.0.completion_attempts.get() + 1);
-        self.0.completion_loaded.get().then(|| ComRc::from_object(NextDirector))
+    fn create_adventure_with_completion(
+        &self,
+        _: &str,
+    ) -> Option<ComRc<radiance::comdef::IDirector>> {
+        self.0
+            .completion_attempts
+            .set(self.0.completion_attempts.get() + 1);
+        self.0
+            .completion_loaded
+            .get()
+            .then(|| ComRc::from_object(NextDirector))
     }
     fn load_adventure_director(
         &self,

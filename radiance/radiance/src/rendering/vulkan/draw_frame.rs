@@ -351,12 +351,16 @@ impl DrawFrame {
                 }
             }
             let model_slot = required + index;
-            self.instances
-                .push((model_slot, PerInstanceUniformBuffer::_new(&matrix)
-                    .with_pal3_quad_eye_depth(draw.eye_depth)));
+            self.instances.push((
+                model_slot,
+                PerInstanceUniformBuffer::_new(&matrix).with_pal3_quad_eye_depth(draw.eye_depth),
+            ));
             #[cfg(test)]
             self.check_quad_failure(QuadPrepareFailure::Descriptor(index))?;
-            if matches!(material.key().program, ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad) {
+            if matches!(
+                material.key().program,
+                ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad
+            ) {
                 self.try_prepare_material(material)?;
             }
             self.quads.push(FrameQuad {
@@ -535,7 +539,10 @@ impl DrawFrame {
                 &[self.descriptor_set, quad.descriptor_set],
                 &[self.get_offset(quad.model_slot) as u32],
             );
-            if matches!(quad.material.key().program, ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad) {
+            if matches!(
+                quad.material.key().program,
+                ShaderProgram::Pal3Particle | ShaderProgram::Pal3Quad
+            ) {
                 device.cmd_bind_descriptor_sets(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,

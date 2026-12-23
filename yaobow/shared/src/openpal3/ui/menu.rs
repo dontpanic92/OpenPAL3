@@ -1111,10 +1111,11 @@ impl Menu {
         let stat_deltas = if (self.from_bag && self.item != 0 || !self.from_bag)
             && game.can_equip_item(self.role, self.equipment_slot, candidate)
         {
-            Some(
-                game.inner::<Pal3MenuState>()
-                    .equip_stat_deltas(self.role, self.equipment_slot, candidate),
-            )
+            Some(game.inner::<Pal3MenuState>().equip_stat_deltas(
+                self.role,
+                self.equipment_slot,
+                candidate,
+            ))
         } else {
             None
         };
@@ -1261,14 +1262,17 @@ impl Menu {
             1 => indices.sort_by(|a, b| {
                 let ia = game.inventory_item(*a);
                 let ib = game.inventory_item(*b);
-                game.item_price(ib).cmp(&game.item_price(ia)).then(ia.cmp(&ib))
+                game.item_price(ib)
+                    .cmp(&game.item_price(ia))
+                    .then(ia.cmp(&ib))
             }),
             2 => {
                 let host = game.inner::<Pal3MenuState>();
                 indices.sort_by(|a, b| {
                     let ia = game.inventory_item(*a);
                     let ib = game.inventory_item(*b);
-                    host.item_func_sort_key(ib).cmp(&host.item_func_sort_key(ia))
+                    host.item_func_sort_key(ib)
+                        .cmp(&host.item_func_sort_key(ia))
                 });
             }
             _ => {}
@@ -2064,7 +2068,12 @@ impl Menu {
                     62.,
                     30.,
                 );
-                c.menu_text(x + 8., 452., &format!("阵位 {target}"), slot == target || over);
+                c.menu_text(
+                    x + 8.,
+                    452.,
+                    &format!("阵位 {target}"),
+                    slot == target || over,
+                );
                 if self.button(480 + target, over, p) {
                     game.set_formation_slot(self.role, target);
                 }
@@ -2256,7 +2265,13 @@ impl Menu {
             for row in 0..count.min(10) {
                 let id = game.sword_stock_item(self.sword_stock_category, row);
                 let y = 150. + row as f64 * 22.;
-                c.blit(&format!("{ROOT}Sword/List_Grid.tga"), 276., y - 2., 212., 22.);
+                c.blit(
+                    &format!("{ROOT}Sword/List_Grid.tga"),
+                    276.,
+                    y - 2.,
+                    212.,
+                    22.,
+                );
                 c.menu_text(280., y, &game.item_name(id), false);
                 c.menu_text(
                     415.,

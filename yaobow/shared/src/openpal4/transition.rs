@@ -359,9 +359,9 @@ impl Pal4SceneSwap {
                         .inner::<super::game_context::Pal4GameContext>()
                         .set_session(Rc::downgrade(&session));
                 }
-                scene.scene.set_camera_distance_opt_enabled(
-                    session.borrow().camera_dist_opt_enabled(),
-                );
+                scene
+                    .scene
+                    .set_camera_distance_opt_enabled(session.borrow().camera_dist_opt_enabled());
                 install_field_scene(&scene_manager, &scene_cell, scene);
 
                 session.borrow_mut().state_mut().set_scene_with_sub_block(

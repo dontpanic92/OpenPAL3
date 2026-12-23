@@ -69,7 +69,11 @@ impl ProtagonistSmoke {
         self.enabled = enabled;
     }
 
-    fn prepare_draws(&self, camera: &Camera, origin: [f32; 3]) -> anyhow::Result<Vec<Pal3QuadDraw>> {
+    fn prepare_draws(
+        &self,
+        camera: &Camera,
+        origin: [f32; 3],
+    ) -> anyhow::Result<Vec<Pal3QuadDraw>> {
         let mut draws = Vec::new();
         self.particles
             .prepare_draws(
@@ -447,7 +451,10 @@ mod tests {
         let paused = prepare(&emitters);
         assert_eq!(first[0].vertices().data(), paused[0].vertices().data());
         emitters.advance_protagonist_smoke(0.1, 0);
-        assert_ne!(first[0].vertices().data(), prepare(&emitters)[0].vertices().data());
+        assert_ne!(
+            first[0].vertices().data(),
+            prepare(&emitters)[0].vertices().data()
+        );
         emitters.set_protagonist_smoke(&assets, false).unwrap();
         assert!(prepare(&emitters).is_empty());
         assert!(!emitters.protagonist_smoke.as_ref().unwrap().active_for(0));
@@ -480,7 +487,8 @@ mod tests {
             ));
             let assets = AssetManager::new_for_game(Rc::new(UnusedFactory), vfs, game);
             let particle = crate::openpal3::combat::particle_playback::ParticleAsset::load(
-                assets.vfs(), "effect/gbparticle/slht.par",
+                assets.vfs(),
+                "effect/gbparticle/slht.par",
             );
             let scene = CoreScene::create();
             let mut emitters = SceneEmitters::default();
@@ -499,12 +507,28 @@ mod tests {
             assert!(!emitters.water_magic_failed);
             let group = emitters.water_magic.unwrap();
             emitters.update(&assets, &scene, 0.1);
-            assert!(emitters.playback.as_ref().unwrap().world.group_active(group).unwrap());
+            assert!(
+                emitters
+                    .playback
+                    .as_ref()
+                    .unwrap()
+                    .world
+                    .group_active(group)
+                    .unwrap()
+            );
             emitters.update_water_magic(&assets, &scene, true, Some(Vec3::new(50., 60., 70.)));
             assert_eq!(emitters.water_magic, Some(group));
             emitters.update_water_magic(&assets, &scene, false, None);
             assert!(emitters.water_magic.is_none());
-            assert!(!emitters.playback.as_ref().unwrap().world.group_active(group).unwrap());
+            assert!(
+                !emitters
+                    .playback
+                    .as_ref()
+                    .unwrap()
+                    .world
+                    .group_active(group)
+                    .unwrap()
+            );
         }
     }
 

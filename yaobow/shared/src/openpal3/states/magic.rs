@@ -310,10 +310,17 @@ mod tests {
         use common::store_ext::StoreExt2;
 
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
-        let database = vfs.read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb").unwrap();
-        let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
-        let mut data = StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
-        let names = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt").unwrap();
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let mut data =
+            StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
+        let names = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt")
+            .unwrap();
         data.load_status_title_thresholds(&names).unwrap();
         let mut state = PersistentState::new(crate::GameType::PAL3A.app_name().into());
         let magic = state.magic_mut();

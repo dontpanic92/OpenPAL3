@@ -205,7 +205,11 @@ impl Mesh {
         }
     }
 
-    pub(super) fn cast_aaray_hit(&self, origin: &Vec3, direction: AARayDirection) -> Option<RayHit> {
+    pub(super) fn cast_aaray_hit(
+        &self,
+        origin: &Vec3,
+        direction: AARayDirection,
+    ) -> Option<RayHit> {
         self.nearest_triangle(|triangle| triangle.cast_aaray(origin, direction, &self.vertices))
     }
 

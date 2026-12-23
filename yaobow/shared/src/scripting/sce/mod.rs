@@ -7,7 +7,6 @@ use std::{
 
 use crosscom::ComRc;
 use imgui::Ui;
-use rand::Rng;
 use radiance::{
     audio::AudioEngine,
     comdef::{IEntityExt, ISceneExt, ISceneManager, IUiHost},
@@ -17,34 +16,44 @@ use radiance::{
     scene::Pal3Fog,
 };
 use radiance_scripting::UiManagerImmediateExt;
+use rand::Rng;
 
 use crate::openpal3::{
     asset_manager::AssetManager,
     comdef::{IPal3DialogRenderer, IPal3StatusRenderer},
     directors::SceneManagerExtensions,
-    hockshop_buy::{Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer, Transition as BuyTransition},
-    hockshop_sale::{SaleDraft, SaleKeys, SaleShortcut, Transition as SaleTransition, TRANSITION_SOUND as SALE_TRANSITION_SOUND},
+    hockshop_buy::{
+        Action as BuyAction, BuyDraft, BuyKeys, HockShopSnapshot, Offer as BuyOffer,
+        Transition as BuyTransition,
+    },
+    hockshop_sale::{
+        SaleDraft, SaleKeys, SaleShortcut, TRANSITION_SOUND as SALE_TRANSITION_SOUND,
+        Transition as SaleTransition,
+    },
     loaders::sce_loader::SceFile,
     smelting::{Action as SmeltingAction, Phase as SmeltingPhase, Smelting},
     states::global_state::{FopState, GlobalState},
     ui::{
         Pal3StatusRenderer,
-        deal::{DealAction, DealCartMode, DealCartView, DealEquipmentRole, DealRow, DealView, SaleCategory},
+        deal::{
+            DealAction, DealCartMode, DealCartView, DealEquipmentRole, DealRow, DealView,
+            SaleCategory,
+        },
         hockshop_notice::HockShopNotice,
     },
 };
 
 use self::vm::{SceExecutionContext, SceExecutionOptions};
 
-pub mod commands;
 mod caption;
+pub mod commands;
 mod emote;
+pub mod fade;
 mod screen_effect;
+pub mod vm;
 mod weather;
 mod world_map;
 mod xj_pic;
-pub mod fade;
-pub mod vm;
 
 pub trait SceCommandDebug {
     fn debug(&self) -> String;
@@ -144,7 +153,12 @@ mod native_feedback_tests {
         use HockShopChatEvent::{Close, Invoke, Sound};
 
         for (operating, settings_open, operand, expected) in [
-            (true, false, Some((7, 47)), &[Close, Invoke(47), Sound("wa001")][..]),
+            (
+                true,
+                false,
+                Some((7, 47)),
+                &[Close, Invoke(47), Sound("wa001")][..],
+            ),
             (true, false, Some((7, 0)), &[Close, Sound("wa001")][..]),
             (true, false, Some((7, -1)), &[Close, Sound("wa001")][..]),
             (true, false, Some((2, 47)), &[Close, Sound("wa001")][..]),
@@ -153,15 +167,17 @@ mod native_feedback_tests {
             (false, false, Some((7, 47)), &[][..]),
         ] {
             let mut events = Vec::new();
-            dispatch_hockshop_chat(operating, settings_open, operand, |event| events.push(event));
+            dispatch_hockshop_chat(operating, settings_open, operand, |event| {
+                events.push(event)
+            });
             assert_eq!(events, expected);
         }
     }
 
     #[test]
     fn hockshop_dividend_requests_sound_once_after_the_notice() {
-        use HockShopDividendEvent::{Notice, Sound};
         use crate::openpal3::states::persistent_state::PersistentState;
+        use HockShopDividendEvent::{Notice, Sound};
 
         let levels = commands::HockShopLevels::parse("HL_D\nBaseDividend $0.2&\n#");
         let mut state = PersistentState::new("PAL3".into());
@@ -169,13 +185,18 @@ mod native_feedback_tests {
         assert!(state.invest_hockshop(125_000));
         let collect = |levels: &commands::HockShopLevels, state: &mut PersistentState| {
             let mut events = Vec::new();
-            dispatch_hockshop_dividend(levels.claim_payout(state, 0, 0, 0, 0), |event| events.push(event));
+            dispatch_hockshop_dividend(levels.claim_payout(state, 0, 0, 0, 0), |event| {
+                events.push(event)
+            });
             events
         };
         assert!(collect(&levels, &mut state).is_empty());
         state.set_global(-32719, 1);
         assert!(collect(&commands::HockShopLevels::default(), &mut state).is_empty());
-        assert_eq!(collect(&levels, &mut state), [Notice(25_000), Sound("wa003")]);
+        assert_eq!(
+            collect(&levels, &mut state),
+            [Notice(25_000), Sound("wa003")]
+        );
         assert!(collect(&levels, &mut state).is_empty());
     }
 
@@ -581,15 +602,20 @@ impl SceState {
         }
     }
 
-    pub(crate) fn set_switch_loading(&mut self, active: bool) { self.switch_loading = active; }
-    pub(crate) fn switch_loading(&self) -> bool { self.switch_loading }
+    pub(crate) fn set_switch_loading(&mut self, active: bool) {
+        self.switch_loading = active;
+    }
+    pub(crate) fn switch_loading(&self) -> bool {
+        self.switch_loading
+    }
 
     pub(crate) fn set_smelting(&mut self, active: bool) {
         if active != self.smelting() {
             if active {
                 self.smelting.open(self.asset_mgr.vfs(), None);
             } else {
-                self.smelting.close(self.global_state.persistent_state_mut().inventory_mut());
+                self.smelting
+                    .close(self.global_state.persistent_state_mut().inventory_mut());
             }
         }
     }
@@ -600,14 +626,26 @@ impl SceState {
         if active != self.deal {
             self.deal_offer_floor = None;
             self.deal_offer_dialogue = None;
-            self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .reset_deal();
         }
         if active && !self.deal {
-            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("begintalk")).map(str::to_owned) {
+            if let Some(text) = self
+                .deal_config
+                .as_ref()
+                .and_then(|config| config.dialogue("begintalk"))
+                .map(str::to_owned)
+            {
                 self.show_mechanism_notice(text);
             }
         } else if !active && self.deal {
-            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("leave")).map(str::to_owned) {
+            if let Some(text) = self
+                .deal_config
+                .as_ref()
+                .and_then(|config| config.dialogue("leave"))
+                .map(str::to_owned)
+            {
                 self.show_mechanism_notice(text);
             }
         }
@@ -621,9 +659,13 @@ impl SceState {
         }
         self.deal = active;
     }
-    pub(crate) fn deal(&self) -> bool { self.deal }
+    pub(crate) fn deal(&self) -> bool {
+        self.deal
+    }
     pub(crate) fn set_hockshop(&mut self, active: bool) {
-        self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_operating_input();
+        self.status_renderer
+            .inner::<Pal3StatusRenderer>()
+            .reset_hockshop_operating_input();
         if active && self.hockshop_levels.is_none() {
             match commands::HockShopLevels::load(self.asset_mgr.vfs()) {
                 Ok(levels) => self.hockshop_levels = Some(levels),
@@ -633,7 +675,8 @@ impl SceState {
         if !active {
             if self.hockshop {
                 // Retail captures the operating child's stock and settings when leaving mode 7.
-                self.global_state.persistent_state_mut()
+                self.global_state
+                    .persistent_state_mut()
                     .set_hockshop_snapshot(std::mem::take(&mut self.hockshop_working));
             }
             self.hockshop_invest = false;
@@ -658,9 +701,12 @@ impl SceState {
                 HockShopDividendEvent::Notice(amount) => {
                     match commands::HockShopLevels::payout_notice(self.asset_mgr.vfs()) {
                         Ok(notice) => {
-                            self.hockshop_notice = Some(HockShopNotice::dividend(format!("{notice}: {amount}")));
+                            self.hockshop_notice =
+                                Some(HockShopNotice::dividend(format!("{notice}: {amount}")));
                         }
-                        Err(error) => log::warn!("Cannot load PAL3 HockShop payout notice: {error:#}"),
+                        Err(error) => {
+                            log::warn!("Cannot load PAL3 HockShop payout notice: {error:#}")
+                        }
                     }
                 }
                 HockShopDividendEvent::Sound(sound) => {
@@ -671,16 +717,28 @@ impl SceState {
             });
         }
     }
-    pub(crate) fn hockshop(&self) -> bool { self.hockshop }
+    pub(crate) fn hockshop(&self) -> bool {
+        self.hockshop
+    }
     pub(crate) fn update_hockshop_notice(&mut self, dt: f32, enter: bool) -> bool {
-        if self.hockshop_notice.as_ref().is_some_and(|notice| notice.over_shop) {
+        if self
+            .hockshop_notice
+            .as_ref()
+            .is_some_and(|notice| notice.over_shop)
+        {
             self.render_hockshop();
         }
-        let Some(notice) = self.hockshop_notice.as_mut() else { return false; };
-        let confirmed = self.ui.with_ui_host(|ui| {
-            self.status_renderer.inner::<Pal3StatusRenderer>()
-                .render_hockshop_notice(ui, notice, enter)
-        }).unwrap_or(false);
+        let Some(notice) = self.hockshop_notice.as_mut() else {
+            return false;
+        };
+        let confirmed = self
+            .ui
+            .with_ui_host(|ui| {
+                self.status_renderer
+                    .inner::<Pal3StatusRenderer>()
+                    .render_hockshop_notice(ui, notice, enter)
+            })
+            .unwrap_or(false);
         if confirmed {
             if let Err(error) = self.global_state.play_sound_with_count("wa001", 1) {
                 log::warn!("Cannot play PAL3 HockShop notice acknowledgment: {error}");
@@ -703,14 +761,19 @@ impl SceState {
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
         let money = state.money();
         drop(state);
-        let Some(levels) = &self.hockshop_levels else { return; };
+        let Some(levels) = &self.hockshop_levels else {
+            return;
+        };
         let sound = match levels.investment_entry(grade, money) {
             InvestmentEntry::Open => {
                 self.open_hockshop_investment();
                 "wa001"
             }
             InvestmentEntry::NoCash(balance) => {
-                match commands::HockShopLevels::no_investment_cash_notice(self.asset_mgr.vfs(), balance) {
+                match commands::HockShopLevels::no_investment_cash_notice(
+                    self.asset_mgr.vfs(),
+                    balance,
+                ) {
                     Ok(text) => self.hockshop_notice = Some(HockShopNotice::operating(text)),
                     Err(error) => {
                         log::warn!("Cannot load PAL3 HockShop investment warning: {error:#}");
@@ -727,7 +790,9 @@ impl SceState {
     }
 
     fn open_hockshop_investment(&mut self) {
-        self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_investment_input();
+        self.status_renderer
+            .inner::<Pal3StatusRenderer>()
+            .reset_hockshop_investment_input();
         self.hockshop_invest = true;
         self.hockshop_invest_selected = 0;
         self.hockshop_sale = None;
@@ -771,9 +836,19 @@ impl SceState {
 
     fn confirm_hockshop_investment(&mut self) -> bool {
         let amount = self.hockshop_invest_selected;
-        let before = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if !self.global_state.persistent_state_mut().invest_hockshop(amount) { return false; }
-        let after = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
+        let before = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        if !self
+            .global_state
+            .persistent_state_mut()
+            .invest_hockshop(amount)
+        {
+            return false;
+        }
+        let after = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
         if after > before {
             self.ensure_hockshop_buy_stock(after, &mut rand::thread_rng());
         }
@@ -782,19 +857,33 @@ impl SceState {
         true
     }
     fn cancel_hockshop_investment(&mut self) {
-        if !self.hockshop_invest { return; }
+        if !self.hockshop_invest {
+            return;
+        }
         self.hockshop_invest = false;
         self.hockshop_invest_selected = 0;
-        if self.global_state.persistent_state().hockshop_investment() <= 0 { self.set_hockshop(false); }
+        if self.global_state.persistent_state().hockshop_investment() <= 0 {
+            self.set_hockshop(false);
+        }
     }
     pub(crate) fn close_hockshop_screen(&mut self) {
-        if self.hockshop_invest { self.cancel_hockshop_investment(); }
-        else if self.hockshop_sale.is_some() { self.hockshop_sale = None; }
-        else { self.set_hockshop(false); }
+        if self.hockshop_invest {
+            self.cancel_hockshop_investment();
+        } else if self.hockshop_sale.is_some() {
+            self.hockshop_sale = None;
+        } else {
+            self.set_hockshop(false);
+        }
     }
     pub(crate) fn enter_hockshop_sale(&mut self) {
-        if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[0].flags & 1 != 0) {
-            self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_sale_input();
+        if self
+            .hockshop_levels
+            .as_ref()
+            .is_some_and(|levels| levels.0[0].flags & 1 != 0)
+        {
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .reset_hockshop_sale_input();
             self.hockshop_sale = Some(SaleDraft::new(
                 self.global_state.persistent_state().inventory(),
                 &self.asset_mgr.stats_data(),
@@ -809,14 +898,18 @@ impl SceState {
         }
     }
     pub(crate) fn update_hockshop_sale(&mut self, escape: bool, keys: SaleKeys) -> bool {
-        let Some(draft) = self.hockshop_sale.as_mut() else { return false; };
+        let Some(draft) = self.hockshop_sale.as_mut() else {
+            return false;
+        };
         let data = self.asset_mgr.stats_data();
         let mut shortcut_sound = None;
         let action = keys.action_for_frame(escape, || {
             let state = self.global_state.persistent_state();
             let renderer = self.status_renderer.inner::<Pal3StatusRenderer>();
             shortcut_sound = match keys.shortcut() {
-                Some(SaleShortcut::Quantity(action)) => draft.adjust_quantity(state.inventory(), action),
+                Some(SaleShortcut::Quantity(action)) => {
+                    draft.adjust_quantity(state.inventory(), action)
+                }
                 Some(SaleShortcut::CategoryStep(step)) => {
                     let tab = renderer.step_hockshop_sale_category(step);
                     draft.select_category(state.inventory(), &data, tab);
@@ -824,9 +917,17 @@ impl SceState {
                 }
                 None => None,
             };
-            self.ui.with_ui_host(|ui| {
-                renderer.render_hockshop_sale(ui, draft, &data, state.inventory(), state.money())
-            }).flatten()
+            self.ui
+                .with_ui_host(|ui| {
+                    renderer.render_hockshop_sale(
+                        ui,
+                        draft,
+                        &data,
+                        state.inventory(),
+                        state.money(),
+                    )
+                })
+                .flatten()
         });
         if let Some(sound) = shortcut_sound
             && let Err(error) = self.global_state.play_sound_with_count(sound, 1)
@@ -845,7 +946,9 @@ impl SceState {
             if transition == SaleTransition::ReturnToShop {
                 self.hockshop_sale = None;
             }
-            if !keys.escape_requested(escape) && let Some(sound) = sound {
+            if !keys.escape_requested(escape)
+                && let Some(sound) = sound
+            {
                 self.play_hockshop_sale_sound(sound);
             }
         }
@@ -857,16 +960,32 @@ impl SceState {
         }
     }
     pub(crate) fn enter_hockshop_buy(&mut self) {
-        if !self.prepare_hockshop_display() { return; }
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        let Some(levels) = self.hockshop_levels.as_ref() else { return; };
+        if !self.prepare_hockshop_display() {
+            return;
+        }
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        let Some(levels) = self.hockshop_levels.as_ref() else {
+            return;
+        };
         let data = self.asset_mgr.stats_data();
-        let offers = self.hockshop_display.iter().filter_map(|&id| {
-            let price = data.item(id).and_then(|item| levels.buy_price(grade, item.price));
-            if price.is_none() { log::error!("HockShop Buy offer {id} has no valid price"); }
-            Some(BuyOffer { id, price: price? })
-        }).collect();
-        self.status_renderer.inner::<Pal3StatusRenderer>().reset_hockshop_buy_input();
+        let offers = self
+            .hockshop_display
+            .iter()
+            .filter_map(|&id| {
+                let price = data
+                    .item(id)
+                    .and_then(|item| levels.buy_price(grade, item.price));
+                if price.is_none() {
+                    log::error!("HockShop Buy offer {id} has no valid price");
+                }
+                Some(BuyOffer { id, price: price? })
+            })
+            .collect();
+        self.status_renderer
+            .inner::<Pal3StatusRenderer>()
+            .reset_hockshop_buy_input();
         self.hockshop_buy = Some(BuyDraft::new(offers));
         self.hockshop_sale = None;
         self.hockshop_invest = false;
@@ -876,24 +995,46 @@ impl SceState {
         self.play_hockshop_buy_sound(crate::openpal3::hockshop_buy::TRANSITION_SOUND);
     }
     fn ensure_hockshop_buy_stock(&mut self, grade: usize, rng: &mut impl Rng) {
-        let Some(levels) = self.hockshop_levels.as_ref() else { return; };
+        let Some(levels) = self.hockshop_levels.as_ref() else {
+            return;
+        };
         self.hockshop_working.stock.ensure_grade(grade, |strategy| {
             let data = self.asset_mgr.stats_data();
             let items = data.items_in_database_order().collect::<Vec<_>>();
-            levels.buy_items(grade, strategy, &items, self.global_state.persistent_state().inventory(), rng)
+            levels.buy_items(
+                grade,
+                strategy,
+                &items,
+                self.global_state.persistent_state().inventory(),
+                rng,
+            )
         });
     }
     fn prepare_hockshop_display(&mut self) -> bool {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if !self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 1) != 0) { return false; }
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        if !self
+            .hockshop_levels
+            .as_ref()
+            .is_some_and(|levels| levels.0[grade].flags & (1 << 1) != 0)
+        {
+            return false;
+        }
         let mut rng = rand::thread_rng();
         self.ensure_hockshop_buy_stock(grade, &mut rng);
-        let (Some(levels), Some(stock)) = (self.hockshop_levels.as_ref(), self.hockshop_working.stock.get(self.hockshop_working.strategy)) else {
+        let (Some(levels), Some(stock)) = (
+            self.hockshop_levels.as_ref(),
+            self.hockshop_working
+                .stock
+                .get(self.hockshop_working.strategy),
+        ) else {
             log::error!("HockShop Buy display opened without a stock list");
             return false;
         };
         let count = levels.display_count(grade, &mut rng);
-        self.hockshop_display = crate::openpal3::hockshop_buy::display_offers(stock, count, || rng.r#gen());
+        self.hockshop_display =
+            crate::openpal3::hockshop_buy::display_offers(stock, count, || rng.r#gen());
         true
     }
     pub(crate) fn update_hockshop_buy(&mut self, dt: f32, escape: bool, keys: BuyKeys) -> bool {
@@ -905,7 +1046,10 @@ impl SceState {
             return true;
         }
         for action in keys.actions() {
-            let sound = self.hockshop_buy.as_ref().and_then(|draft| draft.keyboard_sound(action));
+            let sound = self
+                .hockshop_buy
+                .as_ref()
+                .and_then(|draft| draft.keyboard_sound(action));
             if !self.apply_hockshop_buy_action(action, sound) {
                 return true;
             }
@@ -913,10 +1057,14 @@ impl SceState {
         if let Some(draft) = self.hockshop_buy.as_ref() {
             let data = self.asset_mgr.stats_data();
             let money = self.global_state.persistent_state().money();
-            let action = self.ui.with_ui_host(|ui| {
-                self.status_renderer.inner::<Pal3StatusRenderer>()
-                    .render_hockshop_buy(ui, draft, &data, money, dt)
-            }).flatten();
+            let action = self
+                .ui
+                .with_ui_host(|ui| {
+                    self.status_renderer
+                        .inner::<Pal3StatusRenderer>()
+                        .render_hockshop_buy(ui, draft, &data, money, dt)
+                })
+                .flatten();
             if let Some(action) = action {
                 let sound = draft.button_sound(action);
                 self.apply_hockshop_buy_action(action, sound);
@@ -925,23 +1073,31 @@ impl SceState {
         true
     }
     fn apply_hockshop_buy_action(&mut self, action: BuyAction, sound: Option<&str>) -> bool {
-        let Some(draft) = self.hockshop_buy.as_mut() else { return false; };
-        let Some(stock) = self.hockshop_working.stock.get_mut(self.hockshop_working.strategy) else {
+        let Some(draft) = self.hockshop_buy.as_mut() else {
+            return false;
+        };
+        let Some(stock) = self
+            .hockshop_working
+            .stock
+            .get_mut(self.hockshop_working.strategy)
+        else {
             log::error!("HockShop Buy opened without a stock list");
             return false;
         };
-        let stays_in_buy = match draft.apply(action, &mut self.global_state.persistent_state_mut(), stock) {
-            Ok(BuyTransition::ReturnToShop) => {
-                self.hockshop_display.retain(|&id| stock.contains(&Some(id)));
-                self.hockshop_buy = None;
-                false
-            }
-            Ok(BuyTransition::Stay) => true,
-            Err(err) => {
-                log::error!("HockShop Buy action failed: {err:#}");
-                return false;
-            }
-        };
+        let stays_in_buy =
+            match draft.apply(action, &mut self.global_state.persistent_state_mut(), stock) {
+                Ok(BuyTransition::ReturnToShop) => {
+                    self.hockshop_display
+                        .retain(|&id| stock.contains(&Some(id)));
+                    self.hockshop_buy = None;
+                    false
+                }
+                Ok(BuyTransition::Stay) => true,
+                Err(err) => {
+                    log::error!("HockShop Buy action failed: {err:#}");
+                    return false;
+                }
+            };
         if let Some(sound) = sound {
             self.play_hockshop_buy_sound(sound);
         }
@@ -953,8 +1109,16 @@ impl SceState {
         }
     }
     pub(crate) fn enter_hockshop_exhibit(&mut self) {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if !self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 6) != 0) { return; }
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        if !self
+            .hockshop_levels
+            .as_ref()
+            .is_some_and(|levels| levels.0[grade].flags & (1 << 6) != 0)
+        {
+            return;
+        }
         if self.prepare_hockshop_display() {
             self.hockshop_sale = None;
             self.hockshop_invest = false;
@@ -965,14 +1129,27 @@ impl SceState {
         self.hockshop_exhibit = true;
     }
     pub(crate) fn enter_hockshop_rest(&mut self) {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 5) != 0) {
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        if self
+            .hockshop_levels
+            .as_ref()
+            .is_some_and(|levels| levels.0[grade].flags & (1 << 5) != 0)
+        {
             self.set_hockshop(false);
         }
     }
     pub(crate) fn toggle_hockshop_dealin(&mut self) {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if self.hockshop_operating() && self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 3) != 0) {
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        if self.hockshop_operating()
+            && self
+                .hockshop_levels
+                .as_ref()
+                .is_some_and(|levels| levels.0[grade].flags & (1 << 3) != 0)
+        {
             self.hockshop_dealin = !self.hockshop_dealin;
             self.hockshop_settings_group = None;
             self.hockshop_melon = false;
@@ -981,17 +1158,23 @@ impl SceState {
         }
     }
     fn hockshop_operating(&self) -> bool {
-        self.hockshop && self.hockshop_notice.is_none()
-            && !self.hockshop_invest && self.hockshop_sale.is_none() && self.hockshop_buy.is_none()
+        self.hockshop
+            && self.hockshop_notice.is_none()
+            && !self.hockshop_invest
+            && self.hockshop_sale.is_none()
+            && self.hockshop_buy.is_none()
     }
     pub(crate) fn toggle_hockshop_settings_group(&mut self, group: usize) {
         if self.hockshop_operating() && self.hockshop_dealin && group < 4 {
-            self.hockshop_settings_group = (self.hockshop_settings_group != Some(group)).then_some(group);
+            self.hockshop_settings_group =
+                (self.hockshop_settings_group != Some(group)).then_some(group);
             self.play_hockshop_settings_sound();
         }
     }
     pub(crate) fn select_hockshop_setting(&mut self, choice: usize) {
-        let Some(group) = self.hockshop_settings_group else { return; };
+        let Some(group) = self.hockshop_settings_group else {
+            return;
+        };
         if !self.hockshop_operating() || !self.hockshop_dealin {
             return;
         }
@@ -1050,8 +1233,14 @@ impl SceState {
         }
     }
     pub(crate) fn enter_hockshop_melon(&mut self) {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        if self.hockshop_levels.as_ref().is_some_and(|levels| levels.0[grade].flags & (1 << 2) != 0) {
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        if self
+            .hockshop_levels
+            .as_ref()
+            .is_some_and(|levels| levels.0[grade].flags & (1 << 2) != 0)
+        {
             self.hockshop_melon = true;
             self.hockshop_dealin = false;
             self.hockshop_buy = None;
@@ -1059,14 +1248,29 @@ impl SceState {
             self.hockshop_invest = false;
         }
     }
-    pub fn hockshop_dividend(&self, strategy: usize, period: usize, interest: usize, redemption: usize, principal: i32) -> Option<i32> {
-        let grade = commands::HockShopLevels::investment_grade(self.global_state.persistent_state().hockshop_investment());
-        self.hockshop_levels.as_ref()?.dividend(grade, strategy, period, interest, redemption, principal)
+    pub fn hockshop_dividend(
+        &self,
+        strategy: usize,
+        period: usize,
+        interest: usize,
+        redemption: usize,
+        principal: i32,
+    ) -> Option<i32> {
+        let grade = commands::HockShopLevels::investment_grade(
+            self.global_state.persistent_state().hockshop_investment(),
+        );
+        self.hockshop_levels
+            .as_ref()?
+            .dividend(grade, strategy, period, interest, redemption, principal)
     }
     pub(crate) fn claim_hockshop_dividend(&mut self) -> Option<i32> {
         let shop = &self.hockshop_working;
         self.hockshop_levels.as_ref()?.claim_payout(
-            &mut self.global_state.persistent_state_mut(), shop.strategy, shop.period, shop.interest, shop.redemption,
+            &mut self.global_state.persistent_state_mut(),
+            shop.strategy,
+            shop.period,
+            shop.interest,
+            shop.redemption,
         )
     }
 
@@ -1076,14 +1280,17 @@ impl SceState {
             2 => self.set_deal(true),
             3 => {
                 self.set_smelting(false);
-                self.smelting.open(self.asset_mgr.vfs(), u32::try_from(operand).ok());
+                self.smelting
+                    .open(self.asset_mgr.vfs(), u32::try_from(operand).ok());
             }
             7 => self.set_hockshop(true),
             _ => {}
         }
     }
     pub(crate) fn set_deal_entry(&mut self, config: commands::DealConfig) {
-        self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
+        self.status_renderer
+            .inner::<Pal3StatusRenderer>()
+            .reset_deal();
         self.clear_deal_cart();
         self.deal_config = Some(config);
         self.deal_refusals = 0;
@@ -1097,8 +1304,15 @@ impl SceState {
     pub(crate) fn enter_deal_sale(&mut self) {
         self.clear_deal_cart();
         if !self.deal_sale {
-            self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
-            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("entrysale")).map(str::to_owned) {
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .reset_deal();
+            if let Some(text) = self
+                .deal_config
+                .as_ref()
+                .and_then(|config| config.dialogue("entrysale"))
+                .map(str::to_owned)
+            {
                 self.show_mechanism_notice(text);
             }
         }
@@ -1109,8 +1323,15 @@ impl SceState {
     }
     pub(crate) fn enter_deal_buy(&mut self) {
         if self.deal_sale {
-            self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
-            if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("entrybuy")).map(str::to_owned) {
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .reset_deal();
+            if let Some(text) = self
+                .deal_config
+                .as_ref()
+                .and_then(|config| config.dialogue("entrybuy"))
+                .map(str::to_owned)
+            {
                 self.show_mechanism_notice(text);
             }
         }
@@ -1119,36 +1340,104 @@ impl SceState {
         self.deal_quantity = 1;
     }
     pub(crate) fn cancel_deal(&mut self) {
-        if let Some(text) = self.deal_config.as_ref().and_then(|config| config.dialogue("normalcnsltalk")).map(str::to_owned) {
+        if let Some(text) = self
+            .deal_config
+            .as_ref()
+            .and_then(|config| config.dialogue("normalcnsltalk"))
+            .map(str::to_owned)
+        {
             self.show_mechanism_notice(text);
         }
         self.deal_selected = None;
         self.deal_quantity = 1;
     }
     pub(crate) fn assistant_active(&self, mode: i32) -> bool {
-        match mode { 2 => self.deal, 3 => self.smelting(), 7 => self.hockshop, _ => false }
+        match mode {
+            2 => self.deal,
+            3 => self.smelting(),
+            7 => self.hockshop,
+            _ => false,
+        }
     }
     pub(crate) fn render_hockshop(&self) -> i32 {
         let state = self.global_state.persistent_state();
         let shop = &self.hockshop_working;
         let grade = commands::HockShopLevels::investment_grade(state.hockshop_investment());
-        let flags = self.hockshop_levels.as_ref().map(|levels| levels.0[grade].flags).unwrap_or(0);
+        let flags = self
+            .hockshop_levels
+            .as_ref()
+            .map(|levels| levels.0[grade].flags)
+            .unwrap_or(0);
         let data = self.asset_mgr.stats_data();
         let items = if self.hockshop_exhibit {
-            self.hockshop_display.iter().filter_map(|id| data.item(*id).map(|item| format!("{}  {}", item.name, self.hockshop_levels.as_ref().and_then(|levels| levels.buy_price(grade, item.price)).unwrap_or(item.price)))).collect::<Vec<_>>().join("\n")
+            self.hockshop_display
+                .iter()
+                .filter_map(|id| {
+                    data.item(*id).map(|item| {
+                        format!(
+                            "{}  {}",
+                            item.name,
+                            self.hockshop_levels
+                                .as_ref()
+                                .and_then(|levels| levels.buy_price(grade, item.price))
+                                .unwrap_or(item.price)
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         } else if self.hockshop_melon {
             let principal = state.hockshop_investment();
-            let total = self.hockshop_dividend(shop.strategy, shop.period, shop.interest, shop.redemption, principal).unwrap_or(0);
+            let total = self
+                .hockshop_dividend(
+                    shop.strategy,
+                    shop.period,
+                    shop.interest,
+                    shop.redemption,
+                    principal,
+                )
+                .unwrap_or(0);
             format!("Dividend: {}  Principal: {}", total, principal)
-        } else { String::new() };
-        let sale = if self.hockshop_dealin { 3 } else if self.hockshop_melon { 4 } else if self.hockshop_exhibit { 5 } else { 0 };
+        } else {
+            String::new()
+        };
+        let sale = if self.hockshop_dealin {
+            3
+        } else if self.hockshop_melon {
+            4
+        } else if self.hockshop_exhibit {
+            5
+        } else {
+            0
+        };
         let settings = self.hockshop_settings_group.map(|group| {
-            (group, if group == 3 { shop.strategy } else { shop.modifiers()[group] })
+            (
+                group,
+                if group == 3 {
+                    shop.strategy
+                } else {
+                    shop.modifiers()[group]
+                },
+            )
         });
-        self.ui.with_ui_host(|ui| self.status_renderer.inner::<Pal3StatusRenderer>().paint_hockshop(
-            ui, i32::from(flags), self.hockshop_invest, sale, &items, state.hockshop_investment(),
-            self.hockshop_invest_selected, state.money(), settings, self.hockshop_notice.is_none(),
-        )).unwrap_or(-1)
+        self.ui
+            .with_ui_host(|ui| {
+                self.status_renderer
+                    .inner::<Pal3StatusRenderer>()
+                    .paint_hockshop(
+                        ui,
+                        i32::from(flags),
+                        self.hockshop_invest,
+                        sale,
+                        &items,
+                        state.hockshop_investment(),
+                        self.hockshop_invest_selected,
+                        state.money(),
+                        settings,
+                        self.hockshop_notice.is_none(),
+                    )
+            })
+            .unwrap_or(-1)
     }
     fn render_deal(&self) -> Option<DealAction> {
         let config = self.deal_config.as_ref();
@@ -1156,33 +1445,54 @@ impl SceState {
         let data = self.asset_mgr.stats_data();
         let state = self.global_state.persistent_state();
         let ids: Vec<_> = if self.deal_sale {
-            state.inventory().stacks().iter().filter_map(|stack| {
-                let item = data.item(stack.id)?;
-                (stack.count > 0 && self.deal_category.contains(item, pal3a)).then_some(stack.id)
-            }).collect()
+            state
+                .inventory()
+                .stacks()
+                .iter()
+                .filter_map(|stack| {
+                    let item = data.item(stack.id)?;
+                    (stack.count > 0 && self.deal_category.contains(item, pal3a))
+                        .then_some(stack.id)
+                })
+                .collect()
         } else {
-            config.into_iter().flat_map(|config| config.equip.iter().chain(&config.prop))
-                .filter_map(|&id| u32::try_from(id).ok()).collect()
+            config
+                .into_iter()
+                .flat_map(|config| config.equip.iter().chain(&config.prop))
+                .filter_map(|&id| u32::try_from(id).ok())
+                .collect()
         };
         let mut rows = Vec::with_capacity(ids.len());
         let mut seen = HashSet::with_capacity(ids.len());
         for id in ids {
-            let Some(item) = data.item(id).filter(|item| item.price >= 0 && seen.insert(id)) else {
+            let Some(item) = data
+                .item(id)
+                .filter(|item| item.price >= 0 && seen.insert(id))
+            else {
                 continue;
             };
             let owned = state.inventory().quantity(id);
-            let equipment_stock = !self.deal_sale && config.is_some_and(|config| config.equip.contains(&(id as i32)));
+            let equipment_stock =
+                !self.deal_sale && config.is_some_and(|config| config.equip.contains(&(id as i32)));
             let reserved = owned.saturating_add(self.deal_cart.quantity(id));
             let buy_limit = commands::DealConfig::buy_limit(state.money(), item.price, reserved);
             rows.push(DealRow {
                 item,
                 owned,
                 equipment_stock,
-                price: if self.deal_sale { item.price / 2 } else { item.price },
+                price: if self.deal_sale {
+                    item.price / 2
+                } else {
+                    item.price
+                },
                 limit: if self.deal_sale {
                     commands::DealConfig::sell_limit(state.money(), item.price / 2, owned)
                 } else if !pal3a && equipment_stock && config.is_some_and(|config| config.dk != 0) {
-                    buy_limit.max(commands::DealConfig::equipment_offer_limit(state.money(), item.price, reserved))
+                    buy_limit.max(commands::DealConfig::equipment_offer_limit(
+                        state.money(),
+                        item.price,
+                        reserved,
+                    ))
                 } else {
                     buy_limit
                 },
@@ -1199,7 +1509,8 @@ impl SceState {
                     Some(DealEquipmentRole {
                         role: role as usize,
                         worn: std::array::from_fn(|slot| {
-                            self.deal_cart.staged(role as usize, slot)
+                            self.deal_cart
+                                .staged(role as usize, slot)
                                 .or(character.equipment()[slot])
                                 .and_then(|id| data.item(id))
                         }),
@@ -1216,7 +1527,10 @@ impl SceState {
             category: self.deal_category,
             can_bargain: config.is_some_and(|config| config.dk != 0),
             offer_floor: self.deal_offer_floor,
-            offer_dialogue: self.deal_offer_dialogue.as_ref().and_then(commands::DealOfferDialogue::page),
+            offer_dialogue: self
+                .deal_offer_dialogue
+                .as_ref()
+                .and_then(commands::DealOfferDialogue::page),
             merchant: config.map_or("", |config| config.merchant_name.as_str()),
             money: state.money(),
             cart: (!self.deal_sale).then(|| DealCartView {
@@ -1224,7 +1538,9 @@ impl SceState {
                 total: self.deal_cart.total(&data),
                 mode: self.deal_cart_mode,
                 equip_available: match self.deal_cart_mode {
-                    DealCartMode::Prompt(id) | DealCartMode::Targets(id) => self.deal_cart.unassigned(id) > 0,
+                    DealCartMode::Prompt(id) | DealCartMode::Targets(id) => {
+                        self.deal_cart.unassigned(id) > 0
+                    }
                     _ => false,
                 },
             }),
@@ -1261,11 +1577,21 @@ impl SceState {
                 if self.deal_sale {
                     if self.sell_selected_deal_item(quantity).is_some() {
                         self.deal_quantity = 1;
-                        if self.global_state.persistent_state().inventory().quantity(id) == 0 {
+                        if self
+                            .global_state
+                            .persistent_state()
+                            .inventory()
+                            .quantity(id)
+                            == 0
+                        {
                             self.deal_selected = None;
                         }
                     }
-                } else if self.deal_config.as_ref().is_some_and(|config| config.equip.contains(&(id as i32))) {
+                } else if self
+                    .deal_config
+                    .as_ref()
+                    .is_some_and(|config| config.equip.contains(&(id as i32)))
+                {
                     self.stage_deal_item(id, quantity);
                 } else if self.buy_selected_deal_item(-1, quantity).is_some() {
                     self.deal_quantity = 1;
@@ -1289,7 +1615,13 @@ impl SceState {
             Some(DealAction::CartRemove(id)) => self.deal_cart.remove(id),
             Some(DealAction::CartEquip(role, slot, id)) => {
                 let data = self.asset_mgr.stats_data();
-                if self.deal_cart.equip(&self.global_state.persistent_state(), &data, role, slot, id) {
+                if self.deal_cart.equip(
+                    &self.global_state.persistent_state(),
+                    &data,
+                    role,
+                    slot,
+                    id,
+                ) {
                     self.deal_cart_mode = DealCartMode::Cart;
                 } else {
                     self.show_mechanism_notice("无法装备此物品。".to_owned());
@@ -1306,11 +1638,15 @@ impl SceState {
                 }
             }
             Some(DealAction::CartCancel) => self.clear_deal_cart(),
-            Some(DealAction::SaleTab(category)) if self.deal_sale && category != self.deal_category => {
+            Some(DealAction::SaleTab(category))
+                if self.deal_sale && category != self.deal_category =>
+            {
                 self.deal_category = category;
                 self.deal_selected = None;
                 self.deal_quantity = 1;
-                self.status_renderer.inner::<Pal3StatusRenderer>().reset_deal();
+                self.status_renderer
+                    .inner::<Pal3StatusRenderer>()
+                    .reset_deal();
             }
             Some(DealAction::SaleTab(_)) => {}
             Some(DealAction::SwitchSide) if self.deal_sale => self.enter_deal_buy(),
@@ -1330,7 +1666,12 @@ impl SceState {
     }
 
     fn open_deal_offer(&mut self) {
-        if self.menu_state.is_pal3a() || self.deal_config.as_ref().is_none_or(|config| config.dk == 0) {
+        if self.menu_state.is_pal3a()
+            || self
+                .deal_config
+                .as_ref()
+                .is_none_or(|config| config.dk == 0)
+        {
             return;
         }
         match commands::DealOfferDialogue::intro(self.asset_mgr.vfs()) {
@@ -1343,7 +1684,13 @@ impl SceState {
     }
 
     fn advance_deal_offer_dialogue(&mut self) {
-        let Some(after) = self.deal_offer_dialogue.as_mut().and_then(commands::DealOfferDialogue::advance) else { return };
+        let Some(after) = self
+            .deal_offer_dialogue
+            .as_mut()
+            .and_then(commands::DealOfferDialogue::advance)
+        else {
+            return;
+        };
         self.deal_offer_dialogue = None;
         match after {
             commands::DealOfferAfter::Close => {}
@@ -1353,8 +1700,17 @@ impl SceState {
     }
 
     fn stage_deal_item(&mut self, id: u32, count: i32) {
-        let owned = self.global_state.persistent_state().inventory().quantity(id);
-        if !(1..=99 - owned.saturating_add(self.deal_cart.quantity(id)).clamp(0, 99)).contains(&count) {
+        let owned = self
+            .global_state
+            .persistent_state()
+            .inventory()
+            .quantity(id);
+        if !(1..=99
+            - owned
+                .saturating_add(self.deal_cart.quantity(id))
+                .clamp(0, 99))
+            .contains(&count)
+        {
             self.show_mechanism_notice("无法加入购物清单。".to_owned());
             return;
         }
@@ -1373,17 +1729,32 @@ impl SceState {
     }
 
     fn settle_deal_cart(&mut self, discount: i32, normal_notice: bool) -> bool {
-        let Some(config) = self.deal_config.as_ref() else { return false };
+        let Some(config) = self.deal_config.as_ref() else {
+            return false;
+        };
         let data = self.asset_mgr.stats_data();
-        let paid = self.deal_cart.settle(config, &mut self.global_state.persistent_state_mut(), &data, discount).is_some();
+        let paid = self
+            .deal_cart
+            .settle(
+                config,
+                &mut self.global_state.persistent_state_mut(),
+                &data,
+                discount,
+            )
+            .is_some();
         let text = if !normal_notice {
             None
         } else if !paid {
             Some(config.dialogue("noenoughmoney").unwrap_or("无法完成交易。"))
         } else {
-            let key = if self.deal_harsh { "harshtalkbuy" } else { "normalacpttalk" };
+            let key = if self.deal_harsh {
+                "harshtalkbuy"
+            } else {
+                "normalacpttalk"
+            };
             config.dialogue(key)
-        }.map(str::to_owned);
+        }
+        .map(str::to_owned);
         if paid {
             self.clear_deal_cart();
             self.deal_quantity = 1;
@@ -1396,7 +1767,9 @@ impl SceState {
     }
 
     fn select_deal_item(&mut self, item: i32) {
-        if self.deal_selected != Some(item) { self.deal_quantity = 1; }
+        if self.deal_selected != Some(item) {
+            self.deal_quantity = 1;
+        }
         self.deal_selected = Some(item);
     }
 
@@ -1408,16 +1781,31 @@ impl SceState {
         let success = notice("normalacpttalk");
         let failure = notice("noenoughmoney");
         let harsh = self.deal_harsh.then(|| notice("harshtalkbuy")).flatten();
-        let price = config.buy(&mut self.global_state.persistent_state_mut(), &data, item, discount, quantity);
-        if let Some(text) = harsh.or_else(|| if price.is_some() { success } else { failure }) { self.show_mechanism_notice(text); }
-        if price.is_some() { self.deal_harsh = false; }
+        let price = config.buy(
+            &mut self.global_state.persistent_state_mut(),
+            &data,
+            item,
+            discount,
+            quantity,
+        );
+        if let Some(text) = harsh.or_else(|| if price.is_some() { success } else { failure }) {
+            self.show_mechanism_notice(text);
+        }
+        if price.is_some() {
+            self.deal_harsh = false;
+        }
         price
     }
 
     fn sell_selected_deal_item(&mut self, quantity: i32) -> Option<i32> {
         let item = self.deal_selected?;
         let data = self.asset_mgr.stats_data();
-        commands::DealConfig::sell(&mut self.global_state.persistent_state_mut(), &data, item, quantity)
+        commands::DealConfig::sell(
+            &mut self.global_state.persistent_state_mut(),
+            &data,
+            item,
+            quantity,
+        )
     }
 
     fn bargain_deal(&mut self, discount: i32) -> Option<commands::BargainOutcome> {
@@ -1425,25 +1813,44 @@ impl SceState {
             return self.bargain_equipment_offer(discount, floor);
         }
         let config = self.deal_config.as_ref()?.clone();
-        let outcome = config.bargain(discount, self.deal_refusals, &mut self.deal_rng,
-            &mut || i32::from(self.global_state.next_chest_rng()))?;
-        if outcome == commands::BargainOutcome::Refused || outcome == commands::BargainOutcome::Forced {
+        let outcome = config.bargain(
+            discount,
+            self.deal_refusals,
+            &mut self.deal_rng,
+            &mut || i32::from(self.global_state.next_chest_rng()),
+        )?;
+        if outcome == commands::BargainOutcome::Refused
+            || outcome == commands::BargainOutcome::Forced
+        {
             self.deal_refusals += 1;
         }
-        if outcome == commands::BargainOutcome::Harsh { self.deal_harsh = true; }
+        if outcome == commands::BargainOutcome::Harsh {
+            self.deal_harsh = true;
+        }
         let variant = (self.global_state.next_chest_rng() % 2) as usize;
-        let text = config.harsh.get(discount as usize).and_then(|harsh| match outcome {
-            commands::BargainOutcome::Accepted => Some(harsh.accept_talk[variant].clone()),
-            commands::BargainOutcome::Refused => Some(harsh.refuse_talk[variant].clone()),
-            commands::BargainOutcome::Forced => Some(harsh.force_accept_to[variant].clone()),
-            commands::BargainOutcome::Harsh => Some(harsh.harsh_talk[variant].clone()),
-        });
-        if let Some(text) = text.filter(|text| !text.is_empty()) { self.show_mechanism_notice(text); }
-        if outcome == commands::BargainOutcome::Accepted { self.buy_selected_deal_item(discount, 1); }
+        let text = config
+            .harsh
+            .get(discount as usize)
+            .and_then(|harsh| match outcome {
+                commands::BargainOutcome::Accepted => Some(harsh.accept_talk[variant].clone()),
+                commands::BargainOutcome::Refused => Some(harsh.refuse_talk[variant].clone()),
+                commands::BargainOutcome::Forced => Some(harsh.force_accept_to[variant].clone()),
+                commands::BargainOutcome::Harsh => Some(harsh.harsh_talk[variant].clone()),
+            });
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.show_mechanism_notice(text);
+        }
+        if outcome == commands::BargainOutcome::Accepted {
+            self.buy_selected_deal_item(discount, 1);
+        }
         Some(outcome)
     }
 
-    fn bargain_equipment_offer(&mut self, tier: i32, floor: i32) -> Option<commands::BargainOutcome> {
+    fn bargain_equipment_offer(
+        &mut self,
+        tier: i32,
+        floor: i32,
+    ) -> Option<commands::BargainOutcome> {
         use commands::{BargainOutcome, DealOfferResult};
         if self.menu_state.is_pal3a() || !(floor..5).contains(&tier) {
             return None;
@@ -1452,17 +1859,29 @@ impl SceState {
         let id = u32::try_from(self.deal_selected?).ok()?;
         let data = self.asset_mgr.stats_data();
         let cart = self.deal_cart_mode == DealCartMode::Cart;
-        let total = if cart { self.deal_cart.total(&data)? } else { data.item(id)?.price.checked_mul(self.deal_quantity)? };
+        let total = if cart {
+            self.deal_cart.total(&data)?
+        } else {
+            data.item(id)?.price.checked_mul(self.deal_quantity)?
+        };
         let money = self.global_state.persistent_state().money();
-        let result = config.roll_equipment_offer(total, money, tier, self.deal_refusals, &mut self.deal_rng,
-            &mut || i32::from(self.global_state.next_chest_rng()))?;
+        let result = config.roll_equipment_offer(
+            total,
+            money,
+            tier,
+            self.deal_refusals,
+            &mut self.deal_rng,
+            &mut || i32::from(self.global_state.next_chest_rng()),
+        )?;
         let outcome = match result {
             DealOfferResult::Unaffordable => None,
             DealOfferResult::Rolled(outcome) => {
                 if matches!(outcome, BargainOutcome::Refused | BargainOutcome::Forced) {
                     self.deal_refusals += 1;
                 }
-                if outcome == BargainOutcome::Harsh { self.deal_harsh = true; }
+                if outcome == BargainOutcome::Harsh {
+                    self.deal_harsh = true;
+                }
                 Some(outcome)
             }
         };
@@ -1475,23 +1894,37 @@ impl SceState {
             if cart {
                 self.settle_deal_cart(discount, false)
             } else {
-                config.buy_equipment_offer(
-                    &mut self.global_state.persistent_state_mut(), &data, id, discount, self.deal_quantity,
-                ).is_some()
+                config
+                    .buy_equipment_offer(
+                        &mut self.global_state.persistent_state_mut(),
+                        &data,
+                        id,
+                        discount,
+                        self.deal_quantity,
+                    )
+                    .is_some()
             }
         });
         if paid {
             self.deal_quantity = 1;
             self.deal_harsh = false;
         }
-        let variant = if paid || matches!(outcome, Some(BargainOutcome::Refused | BargainOutcome::Harsh)) {
+        let variant = if paid
+            || matches!(
+                outcome,
+                Some(BargainOutcome::Refused | BargainOutcome::Harsh)
+            ) {
             (self.global_state.next_chest_rng() % 2) as usize
         } else {
             0
         };
         self.deal_offer_floor = None;
         self.deal_offer_dialogue = config.equipment_offer_reply(result, tier, variant, paid, floor);
-        if self.deal_offer_dialogue.as_ref().is_some_and(|reply| reply.page().is_none()) {
+        if self
+            .deal_offer_dialogue
+            .as_ref()
+            .is_some_and(|reply| reply.page().is_none())
+        {
             self.advance_deal_offer_dialogue();
         }
         outcome
@@ -1500,24 +1933,34 @@ impl SceState {
         use crate::openpal3::ui::smelting::SmeltingView;
         let data = self.asset_mgr.stats_data();
         let preview = match self.smelting.phase {
-            SmeltingPhase::Result { recipe, .. } => {
-                self.menu_state.item_preview_texture(recipe.output as i32, false)
-            }
+            SmeltingPhase::Result { recipe, .. } => self
+                .menu_state
+                .item_preview_texture(recipe.output as i32, false),
             _ => 0,
         };
         let action = {
             let state = self.global_state.persistent_state();
-            self.ui.with_ui_host(|ui| {
-                self.status_renderer.inner::<Pal3StatusRenderer>()
-                    .render_smelting(ui, SmeltingView {
-                        session: &self.smelting,
-                        data: &data,
-                        inventory: state.inventory(),
-                        preview,
-                    })
-            }).flatten()
+            self.ui
+                .with_ui_host(|ui| {
+                    self.status_renderer
+                        .inner::<Pal3StatusRenderer>()
+                        .render_smelting(
+                            ui,
+                            SmeltingView {
+                                session: &self.smelting,
+                                data: &data,
+                                inventory: state.inventory(),
+                                preview,
+                            },
+                        )
+                })
+                .flatten()
         };
-        let action = if escape { Some(SmeltingAction::Exit) } else { action };
+        let action = if escape {
+            Some(SmeltingAction::Exit)
+        } else {
+            action
+        };
         let mut state = self.global_state.persistent_state_mut();
         if matches!(self.smelting.phase, SmeltingPhase::Heating { .. }) {
             self.smelting.advance(dt, state.inventory_mut());
@@ -1525,37 +1968,59 @@ impl SceState {
         }
         let action = action?;
         if action == SmeltingAction::OpenList {
-            self.status_renderer.inner::<Pal3StatusRenderer>().reset_smelting();
+            self.status_renderer
+                .inner::<Pal3StatusRenderer>()
+                .reset_smelting();
         }
         self.smelting.apply(action, &data, state.inventory_mut())
     }
 
     pub(crate) fn set_kill_flyer(&mut self, active: bool) {
         if active && self.kill_flyer.is_none() {
-            let hp = self.global_state.persistent_state().stats().character(0)
-                .map(|character| character.current().hp).unwrap_or(0);
+            let hp = self
+                .global_state
+                .persistent_state()
+                .stats()
+                .character(0)
+                .map(|character| character.current().hp)
+                .unwrap_or(0);
             self.kill_flyer_cost = crate::openpal3::states::stats::kill_flyer_cost(hp);
         }
         self.kill_flyer = active.then_some(false);
     }
-    pub(crate) fn kill_flyer(&self) -> Option<bool> { self.kill_flyer }
+    pub(crate) fn kill_flyer(&self) -> Option<bool> {
+        self.kill_flyer
+    }
     pub(crate) fn start_kill_flyer(&mut self) {
-        if self.kill_flyer == Some(false) { self.kill_flyer = Some(true); }
+        if self.kill_flyer == Some(false) {
+            self.kill_flyer = Some(true);
+        }
     }
     pub(crate) fn render_kill_flyer(&self, started: bool) -> bool {
-        self.ui.with_ui_host(|ui| self.status_renderer.render_kill_flyer(ui.clone(), started))
+        self.ui
+            .with_ui_host(|ui| self.status_renderer.render_kill_flyer(ui.clone(), started))
             .unwrap_or(false)
     }
 
     pub(crate) fn settle_kill_flyer(&mut self) {
-        if self.kill_flyer.is_none() { return; }
+        if self.kill_flyer.is_none() {
+            return;
+        }
         let score = self.status_renderer.kill_flyer_score();
         let data = self.asset_mgr.stats_data();
         let mut persistent = self.global_state.persistent_state_mut();
         persistent.add_money(score);
         if let Some(character) = persistent.stats().character(0) {
-            let hp = crate::openpal3::states::stats::kill_flyer_remaining_hp(character.current().hp, self.kill_flyer_cost);
-            persistent.stats_mut().set_resource(0, crate::openpal3::states::stats::Resource::Hp, hp, &data);
+            let hp = crate::openpal3::states::stats::kill_flyer_remaining_hp(
+                character.current().hp,
+                self.kill_flyer_cost,
+            );
+            persistent.stats_mut().set_resource(
+                0,
+                crate::openpal3::states::stats::Resource::Hp,
+                hp,
+                &data,
+            );
         }
         self.kill_flyer = None;
     }
@@ -1564,22 +2029,46 @@ impl SceState {
         self.pending_hide_and_seek_entry = true;
     }
 
-    pub(crate) fn request_encampment(&mut self, operand: i32) { self.pending_encampment = Some(operand); }
-    pub(crate) fn take_encampment(&mut self) -> Option<i32> { self.pending_encampment.take() }
-    pub(crate) fn encampment_pending(&self) -> bool { self.pending_encampment.is_some() }
-    pub(crate) fn set_encampment_active(&mut self, active: bool) { self.encampment_active = active; }
-    pub(crate) fn encampment_active(&self) -> bool { self.encampment_active }
+    pub(crate) fn request_encampment(&mut self, operand: i32) {
+        self.pending_encampment = Some(operand);
+    }
+    pub(crate) fn take_encampment(&mut self) -> Option<i32> {
+        self.pending_encampment.take()
+    }
+    pub(crate) fn encampment_pending(&self) -> bool {
+        self.pending_encampment.is_some()
+    }
+    pub(crate) fn set_encampment_active(&mut self, active: bool) {
+        self.encampment_active = active;
+    }
+    pub(crate) fn encampment_active(&self) -> bool {
+        self.encampment_active
+    }
     pub(crate) fn request_row(&mut self, id: i32, proc: i32) {
-        if matches!(id, 0 | 1) { self.row_stage = id; }
+        if matches!(id, 0 | 1) {
+            self.row_stage = id;
+        }
         self.pending_row = Some((self.row_stage, proc));
     }
-    pub(crate) fn request_row_screen(&mut self) { self.pending_row = Some((self.row_stage, 0)); }
-    pub(crate) fn take_row(&mut self) -> Option<(i32, i32)> { self.pending_row.take() }
-    pub(crate) fn set_row_active(&mut self, active: bool, proc: i32) { self.row_active = active; self.row_proc = active.then_some(proc); }
-    pub(crate) fn row_active(&self) -> bool { self.row_active }
-    pub(crate) fn row_proc(&self) -> Option<i32> { self.row_proc }
+    pub(crate) fn request_row_screen(&mut self) {
+        self.pending_row = Some((self.row_stage, 0));
+    }
+    pub(crate) fn take_row(&mut self) -> Option<(i32, i32)> {
+        self.pending_row.take()
+    }
+    pub(crate) fn set_row_active(&mut self, active: bool, proc: i32) {
+        self.row_active = active;
+        self.row_proc = active.then_some(proc);
+    }
+    pub(crate) fn row_active(&self) -> bool {
+        self.row_active
+    }
+    pub(crate) fn row_proc(&self) -> Option<i32> {
+        self.row_proc
+    }
     pub(crate) fn render_row_hp(&self, hp: i32) {
-        self.ui.with_ui_host(|ui| crate::openpal3::ui::draw_row_hud(ui, hp));
+        self.ui
+            .with_ui_host(|ui| crate::openpal3::ui::draw_row_hud(ui, hp));
     }
 
     pub(crate) fn start_chat_rest(&mut self, rest: commands::ChatRestState) {
@@ -1684,7 +2173,9 @@ impl SceState {
     }
 
     pub(crate) fn update_compose_donate(&mut self) -> bool {
-        let Some(session) = &mut self.compose_donate else { return false };
+        let Some(session) = &mut self.compose_donate else {
+            return false;
+        };
         let data = self.asset_mgr.stats_data();
         let ui = self.ui.ui();
         draw_inn_curtain(ui, 129. / 255.);
@@ -1702,11 +2193,7 @@ impl SceState {
             self.compose_donate = None;
             return true;
         }
-        let frame = session.update(
-            ui,
-            &data,
-            &mut self.global_state.persistent_state_mut(),
-        );
+        let frame = session.update(ui, &data, &mut self.global_state.persistent_state_mut());
         if let Some(cue) = frame.cue {
             self.play_compose_donate_cue(cue);
         }
@@ -1724,7 +2211,10 @@ impl SceState {
 
     pub(crate) fn draw_pal3a_inn_transition(&self) -> bool {
         if self.asset_mgr.game() == crate::GameType::PAL3A
-            && let Some(alpha) = self.chat_rest.as_ref().and_then(commands::ChatRestState::pal3a_curtain)
+            && let Some(alpha) = self
+                .chat_rest
+                .as_ref()
+                .and_then(commands::ChatRestState::pal3a_curtain)
         {
             draw_inn_curtain(self.ui.ui(), alpha);
             return true;
@@ -1733,10 +2223,13 @@ impl SceState {
     }
 
     pub(crate) fn update_chat_rest(&mut self, delta: f32) {
-        let Some(rest) = &mut self.chat_rest else { return };
+        let Some(rest) = &mut self.chat_rest else {
+            return;
+        };
         if let Some(text) = rest.rest_dialogue() {
             let renderer = &self.dialog_renderer;
-            self.ui.with_ui_host(|host| renderer.render_dialog(host.clone(), text, delta));
+            self.ui
+                .with_ui_host(|host| renderer.render_dialog(host.clone(), text, delta));
             rest.advance_rest_dialogue(self.ui.ui(), || renderer.advance_page());
             return;
         }
@@ -1766,24 +2259,33 @@ impl SceState {
                     .and_then(|rest| rest.rest_dialogue())
                     .unwrap();
                 let renderer = &self.dialog_renderer;
-                self.ui.with_ui_host(|host| renderer.render_dialog(host.clone(), text, 0.));
+                self.ui
+                    .with_ui_host(|host| renderer.render_dialog(host.clone(), text, 0.));
             }
             ChatRestEvent::Close | ChatRestEvent::Declined => self.chat_rest = None,
             ChatRestEvent::Chat(proc) | ChatRestEvent::NotEnough(proc) => {
                 if proc != 0 {
-                    self.context.spawn_instance(proc, false, &mut self.global_state);
+                    self.context
+                        .spawn_instance(proc, false, &mut self.global_state);
                 }
                 self.chat_rest = None;
             }
             ChatRestEvent::ScriptedRest(proc) => {
-                if self.context.spawn_instance(proc, false, &mut self.global_state).is_none() {
+                if self
+                    .context
+                    .spawn_instance(proc, false, &mut self.global_state)
+                    .is_none()
+                {
                     log::warn!("PAL3A scripted inn rest procedure {proc} unavailable");
                 }
                 self.chat_rest = None;
             }
             ChatRestEvent::Enough(proc) => {
                 let id = (proc != 0)
-                    .then(|| self.context.spawn_instance(proc, false, &mut self.global_state))
+                    .then(|| {
+                        self.context
+                            .spawn_instance(proc, false, &mut self.global_state)
+                    })
                     .flatten();
                 self.chat_rest.as_mut().unwrap().set_wait(id);
             }
@@ -1796,7 +2298,9 @@ impl SceState {
                 );
                 match result {
                     Ok(mut session) => {
-                        let status = self.status_renderer.inner::<crate::openpal3::ui::Pal3StatusRenderer>();
+                        let status = self
+                            .status_renderer
+                            .inner::<crate::openpal3::ui::Pal3StatusRenderer>();
                         session.load_art(
                             self.asset_mgr.vfs(),
                             status.atlas(),
@@ -1811,19 +2315,25 @@ impl SceState {
             }
             ChatRestEvent::Settle(price) => {
                 let data = self.asset_mgr.stats_data();
-                self.global_state.persistent_state_mut().settle_inn_rest(&data, price);
+                self.global_state
+                    .persistent_state_mut()
+                    .settle_inn_rest(&data, price);
             }
             ChatRestEvent::AfterReveal(proc) => {
                 if proc != 0 {
-                    self.context.spawn_instance(proc, false, &mut self.global_state);
+                    self.context
+                        .spawn_instance(proc, false, &mut self.global_state);
                 }
                 self.chat_rest = None;
             }
             ChatRestEvent::Finish(proc, price) => {
                 let data = self.asset_mgr.stats_data();
-                self.global_state.persistent_state_mut().settle_inn_rest(&data, price);
+                self.global_state
+                    .persistent_state_mut()
+                    .settle_inn_rest(&data, price);
                 if proc != 0 {
-                    self.context.spawn_instance(proc, false, &mut self.global_state);
+                    self.context
+                        .spawn_instance(proc, false, &mut self.global_state);
                 }
                 self.chat_rest = None;
             }
@@ -2183,7 +2693,11 @@ impl SceState {
         let minimap = game.is_pal3_family()
             && role_pose.is_some()
             && scn_scene.as_ref().is_some_and(|scene| {
-                scene.inner::<crate::openpal3::scene::ScnScene>().nav().layer_count() > 0
+                scene
+                    .inner::<crate::openpal3::scene::ScnScene>()
+                    .nav()
+                    .layer_count()
+                    > 0
             });
         let status = minimap.then(|| renderer.inner::<crate::openpal3::ui::Pal3StatusRenderer>());
         if let Some(status) = status {
@@ -2263,7 +2777,9 @@ impl SceState {
                     MapView {
                         center: position,
                         facing,
-                        target: ghost_hunt.then(|| scene.minimap_first_role_position()).flatten(),
+                        target: ghost_hunt
+                            .then(|| scene.minimap_first_role_position())
+                            .flatten(),
                         // Both originals reveal type-0 outdoor blocks on scene entry.
                         reveal_all: scene.scene_type() == 0 || ghost_hunt,
                     },
@@ -2376,7 +2892,11 @@ impl SceState {
             self.ui
                 .with_ui_host(|ui| renderer.render_notice(ui.clone(), text));
         }
-        if self.reward_notices.iter().any(|notice| notice.during_script) {
+        if self
+            .reward_notices
+            .iter()
+            .any(|notice| notice.during_script)
+        {
             self.ui.with_ui_host(|ui| {
                 Self::draw_reward_notices(&self.reward_notices, &self.status_renderer, ui, true);
             });
@@ -2458,7 +2978,9 @@ impl SceState {
 
     pub(crate) fn render_composition(&self, text: &str, roles: i32, selected: i32) -> i32 {
         let renderer = self.status_renderer.clone();
-        self.ui.with_ui_host(|ui| renderer.render_composition(ui.clone(), text, roles, selected)).unwrap_or(-1)
+        self.ui
+            .with_ui_host(|ui| renderer.render_composition(ui.clone(), text, roles, selected))
+            .unwrap_or(-1)
     }
 
     pub(crate) fn composition_prompt(&self) -> Option<String> {
@@ -2466,11 +2988,13 @@ impl SceState {
     }
 
     pub(crate) fn render_composition_cap_notice(&self, prompt: &str, roles: i32) -> bool {
-        self.ui.with_ui_host(|ui| {
-            self.status_renderer
-                .inner::<Pal3StatusRenderer>()
-                .render_composition_cap_notice(ui, prompt, roles)
-        }).unwrap_or(false)
+        self.ui
+            .with_ui_host(|ui| {
+                self.status_renderer
+                    .inner::<Pal3StatusRenderer>()
+                    .render_composition_cap_notice(ui, prompt, roles)
+            })
+            .unwrap_or(false)
     }
 
     pub(crate) fn finish_composition(&mut self) {
@@ -2478,7 +3002,11 @@ impl SceState {
     }
 
     pub(crate) fn choose_composition(&mut self, operand: i32, role: i32) -> bool {
-        if !commands::select_composition(&mut self.global_state.persistent_state_mut(), operand, role) {
+        if !commands::select_composition(
+            &mut self.global_state.persistent_state_mut(),
+            operand,
+            role,
+        ) {
             return false;
         }
         if let Some(text) = commands::composition_result(self, operand, role) {
@@ -2550,7 +3078,8 @@ impl SceState {
 
     fn justice_book_open(&self) -> bool {
         self.asset_mgr.game() == crate::GameType::PAL3A
-            && self.status_renderer
+            && self
+                .status_renderer
                 .inner::<crate::openpal3::ui::Pal3StatusRenderer>()
                 .justice_book_open()
     }
@@ -2579,9 +3108,10 @@ impl SceState {
             ));
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
-            .install_sword_visuals(&self.asset_mgr, radiance_scripting::services::sprite::SpriteUploader::new(
-                &cache.borrow(),
-            ));
+            .install_sword_visuals(
+                &self.asset_mgr,
+                radiance_scripting::services::sprite::SpriteUploader::new(&cache.borrow()),
+            );
         self.menu_state
             .inner::<crate::openpal3::menu_state::Pal3MenuState>()
             .install_preview(crate::openpal3::menu_preview::MenuPreview::new(
@@ -2611,7 +3141,10 @@ impl SceState {
     }
 
     pub fn take_menu_exit(&mut self) -> bool {
-        if matches!(self.ending_prompt, Some(crate::openpal3::completion::EndingPrompt::ReturnToTitle)) {
+        if matches!(
+            self.ending_prompt,
+            Some(crate::openpal3::completion::EndingPrompt::ReturnToTitle)
+        ) {
             self.ending_prompt = None;
             return true;
         }
@@ -2679,7 +3212,8 @@ impl SceState {
                 return;
             }
             next = Some(prompt.choose(accept && !decline, || {
-                self.global_state.persistent_state()
+                self.global_state
+                    .persistent_state()
                     .completion_save(&self.asset_mgr.stats_data())?
                     .write()
             }));

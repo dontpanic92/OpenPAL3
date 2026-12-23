@@ -10,8 +10,8 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal3::gdb::ItemDefinition;
 use imgui::Ui;
-use rand::Rng;
 use radiance::comdef::ISceneManager;
+use rand::Rng;
 
 // init.scs record 49; native 0x523bc1 checks it on parent activation.
 const HOCKSHOP_GUT: i16 = -32719;
@@ -100,7 +100,12 @@ impl SceCommand for SceCommandGetHockShopSetting {
         let value = if state.hockshop {
             self.0.read(Some(&state.hockshop_working))
         } else {
-            self.0.read(state.global_state.persistent_state().saved_hockshop_snapshot())
+            self.0.read(
+                state
+                    .global_state
+                    .persistent_state()
+                    .saved_hockshop_snapshot(),
+            )
         };
         self.apply(
             value,
@@ -125,7 +130,16 @@ pub(crate) struct HockShopLevel {
 
 impl Default for HockShopLevel {
     fn default() -> Self {
-        Self { flags: 0, buy_discount: 1., prop_num: 0, display_min: 0, display_max: 0, item_weights: [[0.; 3]; 4], base_dividend: 0., dividend: [[0.; 9]; 4] }
+        Self {
+            flags: 0,
+            buy_discount: 1.,
+            prop_num: 0,
+            display_min: 0,
+            display_max: 0,
+            item_weights: [[0.; 3]; 4],
+            base_dividend: 0.,
+            dividend: [[0.; 9]; 4],
+        }
     }
 }
 
@@ -142,14 +156,19 @@ fn buy_category_quotas(weights: [f32; 3], count: i32, mut roll: impl FnMut() -> 
     let mut quotas = [0; 3];
     if cutoffs == [0; 3] {
         if count > 0 {
-            log::warn!("HockShop cannot allocate {count} stock slots with no positive category chances");
+            log::warn!(
+                "HockShop cannot allocate {count} stock slots with no positive category chances"
+            );
         }
         return quotas;
     }
 
     let mut remaining = count;
     while remaining > 0 {
-        if let Some(category) = cutoffs.iter().position(|&cutoff| cutoff > 0 && roll() < cutoff) {
+        if let Some(category) = cutoffs
+            .iter()
+            .position(|&cutoff| cutoff > 0 && roll() < cutoff)
+        {
             quotas[category] += 1;
             remaining -= 1;
         }
@@ -210,7 +229,11 @@ pub(crate) enum InvestmentEntry {
 
 fn assistant_caption(text: &str, id: &str) -> anyhow::Result<String> {
     text.lines()
-        .find_map(|line| line.trim().strip_prefix(id).and_then(|line| line.trim().strip_prefix('$')))
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix(id)
+                .and_then(|line| line.trim().strip_prefix('$'))
+        })
         .and_then(|value| value.split('&').next())
         .map(|value| value.trim().to_owned())
         .ok_or_else(|| anyhow::anyhow!("missing HockShop caption {id}"))
@@ -223,7 +246,9 @@ impl HockShopLevels {
     }
 
     pub fn investment_max(total: i32, money: i32) -> i32 {
-        money.max(0).min((crate::openpal3::states::persistent_state::HOCKSHOP_MAX - total.max(0)).max(0))
+        money
+            .max(0)
+            .min((crate::openpal3::states::persistent_state::HOCKSHOP_MAX - total.max(0)).max(0))
     }
 
     pub(crate) fn investment_entry(&self, level: usize, money: i32) -> InvestmentEntry {
@@ -237,17 +262,25 @@ impl HockShopLevels {
     }
 
     pub fn buy_price(&self, level: usize, price: i32) -> Option<i32> {
-        if price < 0 { return None; }
+        if price < 0 {
+            return None;
+        }
         let discount = self.0.get(level)?.buy_discount;
         Some((price as f32 * discount) as i32)
     }
 
     pub fn display_count(&self, level: usize, rng: &mut impl Rng) -> usize {
-        let Some(level) = self.0.get(level) else { return 0; };
-        if level.display_max <= 0 { return 0; }
+        let Some(level) = self.0.get(level) else {
+            return 0;
+        };
+        if level.display_max <= 0 {
+            return 0;
+        }
         let min = level.display_min.max(0);
         let max = level.display_max;
-        if max <= min { return min as usize; }
+        if max <= min {
+            return min as usize;
+        }
         // Retail Buy samples DisMinNum + rand() % (DisMaxNum - DisMinNum).
         rng.gen_range(min..max) as usize
     }
@@ -260,47 +293,103 @@ impl HockShopLevels {
         bag: &InventoryState,
         rng: &mut impl Rng,
     ) -> Vec<u32> {
-        let Some(level) = self.0.get(level) else { return vec![]; };
-        if level.flags & (1 << 1) == 0 { return vec![]; }
-        let Some(weights) = level.item_weights.get(strategy) else { return vec![]; };
-        let [supplies, equipment, curios] = buy_category_quotas(*weights, level.prop_num, || rng.r#gen::<u32>() & 0x3ff);
+        let Some(level) = self.0.get(level) else {
+            return vec![];
+        };
+        if level.flags & (1 << 1) == 0 {
+            return vec![];
+        }
+        let Some(weights) = level.item_weights.get(strategy) else {
+            return vec![];
+        };
+        let [supplies, equipment, curios] =
+            buy_category_quotas(*weights, level.prop_num, || rng.r#gen::<u32>() & 0x3ff);
         let mut selected = Vec::new();
         let positive_price = |item: &ItemDefinition| item.price > 0;
-        append_buy_stock_rows(items, supplies, |item| item.category == 1, positive_price, &mut selected, || rng.r#gen());
-        append_buy_stock_rows(items, equipment, is_buy_equipment, positive_price, &mut selected, || rng.r#gen());
+        append_buy_stock_rows(
+            items,
+            supplies,
+            |item| item.category == 1,
+            positive_price,
+            &mut selected,
+            || rng.r#gen(),
+        );
+        append_buy_stock_rows(
+            items,
+            equipment,
+            is_buy_equipment,
+            positive_price,
+            &mut selected,
+            || rng.r#gen(),
+        );
         append_buy_curio_rows(items, curios, bag, &mut selected, || rng.r#gen());
         selected
     }
 
-    pub fn dividend(&self, level: usize, strategy: usize, period: usize, interest: usize, redemption: usize, principal: i32) -> Option<i32> {
+    pub fn dividend(
+        &self,
+        level: usize,
+        strategy: usize,
+        period: usize,
+        interest: usize,
+        redemption: usize,
+        principal: i32,
+    ) -> Option<i32> {
         let level = self.0.get(level)?;
         let weights = level.dividend.get(strategy)?;
-        if period > 2 || interest > 2 || redemption > 2 { return None; }
+        if period > 2 || interest > 2 || redemption > 2 {
+            return None;
+        }
         let factor = weights[period] + weights[3 + interest] + weights[6 + redemption];
         let base = (principal as f32 * level.base_dividend) as i32;
         Some((base as f32 * (1. + factor)) as i32)
     }
 
     pub fn payout_notice(vfs: &mini_fs::MiniFs) -> anyhow::Result<String> {
-        let text = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+        let text = vfs
+            .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         assistant_caption(&text, "Lang075")
     }
 
-    pub(crate) fn no_investment_cash_notice(vfs: &mini_fs::MiniFs, money: i32) -> anyhow::Result<String> {
-        let text = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+    pub(crate) fn no_investment_cash_notice(
+        vfs: &mini_fs::MiniFs,
+        money: i32,
+    ) -> anyhow::Result<String> {
+        let text = vfs
+            .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         let wallet = assistant_caption(&text, "Lang069")?;
         let warning = assistant_caption(&text, "Lang260")?;
         Ok(format!("\n        {wallet}: {money}, {warning}"))
     }
 
-    pub fn claim_payout(&self, state: &mut PersistentState, strategy: usize, period: usize, interest: usize, redemption: usize) -> Option<i32> {
-        if state.get_global(HOCKSHOP_GUT).unwrap_or(0) <= 0 { return None; }
+    pub fn claim_payout(
+        &self,
+        state: &mut PersistentState,
+        strategy: usize,
+        period: usize,
+        interest: usize,
+        redemption: usize,
+    ) -> Option<i32> {
+        if state.get_global(HOCKSHOP_GUT).unwrap_or(0) <= 0 {
+            return None;
+        }
         let principal = state.hockshop_investment();
-        if principal <= 0 { return None; }
-        let amount = self.dividend(Self::investment_grade(principal), strategy, period, interest, redemption, principal)?;
-        if amount <= 0 { return None; }
+        if principal <= 0 {
+            return None;
+        }
+        let amount = self.dividend(
+            Self::investment_grade(principal),
+            strategy,
+            period,
+            interest,
+            redemption,
+            principal,
+        )?;
+        if amount <= 0 {
+            return None;
+        }
         state.add_money(amount);
         state.set_global(HOCKSHOP_GUT, 0);
         Some(amount)
@@ -313,42 +402,118 @@ impl HockShopLevels {
         let mut dividend = None;
         for raw in text.lines() {
             let line = raw.split(';').next().unwrap_or("").trim();
-            if line.is_empty() { continue; }
-            let (key, value) = line.split_once('$').map(|(key, value)| (key.trim(), value.split('&').next().unwrap_or("").trim())).unwrap_or((line, ""));
+            if line.is_empty() {
+                continue;
+            }
+            let (key, value) = line
+                .split_once('$')
+                .map(|(key, value)| (key.trim(), value.split('&').next().unwrap_or("").trim()))
+                .unwrap_or((line, ""));
             match key.to_ascii_lowercase().as_str() {
-                "hl_e" => { level = Some(0); category = None; dividend = None; }
-                "hl_d" => { level = Some(1); category = None; dividend = None; }
-                "hl_c" => { level = Some(2); category = None; dividend = None; }
-                "hl_b" => { level = Some(3); category = None; dividend = None; }
-                "hl_a" => { level = Some(4); category = None; dividend = None; }
-                "catholicon" => { category = Some(0); }
-                "chandlery" => { category = Some(1); }
-                "jewellery" => { category = Some(2); }
-                "any" => { category = Some(3); }
-                "dividend_catholicon" => { dividend = Some(0); }
-                "dividend_chandlery" => { dividend = Some(1); }
-                "dividend_jewellery" => { dividend = Some(2); }
-                "dividend_any" => { dividend = Some(3); }
-                "#" => { level = None; category = None; dividend = None; }
-                "&" => { category = None; }
-                "*" => { dividend = None; }
+                "hl_e" => {
+                    level = Some(0);
+                    category = None;
+                    dividend = None;
+                }
+                "hl_d" => {
+                    level = Some(1);
+                    category = None;
+                    dividend = None;
+                }
+                "hl_c" => {
+                    level = Some(2);
+                    category = None;
+                    dividend = None;
+                }
+                "hl_b" => {
+                    level = Some(3);
+                    category = None;
+                    dividend = None;
+                }
+                "hl_a" => {
+                    level = Some(4);
+                    category = None;
+                    dividend = None;
+                }
+                "catholicon" => {
+                    category = Some(0);
+                }
+                "chandlery" => {
+                    category = Some(1);
+                }
+                "jewellery" => {
+                    category = Some(2);
+                }
+                "any" => {
+                    category = Some(3);
+                }
+                "dividend_catholicon" => {
+                    dividend = Some(0);
+                }
+                "dividend_chandlery" => {
+                    dividend = Some(1);
+                }
+                "dividend_jewellery" => {
+                    dividend = Some(2);
+                }
+                "dividend_any" => {
+                    dividend = Some(3);
+                }
+                "#" => {
+                    level = None;
+                    category = None;
+                    dividend = None;
+                }
+                "&" => {
+                    category = None;
+                }
+                "*" => {
+                    dividend = None;
+                }
                 _ => {
                     let Some(index) = level else { continue };
                     let level = &mut levels.0[index];
                     let key = key.to_ascii_lowercase();
-                    let flag = match key.as_str() { "sale" => Some(0), "buy" => Some(1), "meloncutting" => Some(2), "dealin" => Some(3), "invest" => Some(4), "rest" => Some(5), "exhibit" => Some(6), _ => None };
+                    let flag = match key.as_str() {
+                        "sale" => Some(0),
+                        "buy" => Some(1),
+                        "meloncutting" => Some(2),
+                        "dealin" => Some(3),
+                        "invest" => Some(4),
+                        "rest" => Some(5),
+                        "exhibit" => Some(6),
+                        _ => None,
+                    };
                     if let Some(flag) = flag {
-                        if value.parse::<i32>().unwrap_or(0) != 0 { level.flags |= 1 << flag; }
+                        if value.parse::<i32>().unwrap_or(0) != 0 {
+                            level.flags |= 1 << flag;
+                        }
                     } else if let Some(index) = category {
-                        let slot = match key.as_str() { "resume" => Some(0), "attack" => Some(1), "ancient" => Some(2), _ => None };
-                        if let Some(slot) = slot { level.item_weights[index][slot] = value.parse().unwrap_or(0.); }
+                        let slot = match key.as_str() {
+                            "resume" => Some(0),
+                            "attack" => Some(1),
+                            "ancient" => Some(2),
+                            _ => None,
+                        };
+                        if let Some(slot) = slot {
+                            level.item_weights[index][slot] = value.parse().unwrap_or(0.);
+                        }
                     } else if let Some(index) = dividend {
                         let slot = match key.as_str() {
-                            "lo_periodplus" => Some(0), "mi_periodplus" => Some(1), "hi_periodplus" => Some(2),
-                            "lo_accrualplus" => Some(3), "mi_accrualplus" => Some(4), "hi_accrualplus" => Some(5),
-                            "lo_unhockplus" => Some(6), "mi_unhockplus" => Some(7), "hi_unhockplus" => Some(8), _ => None
+                            "lo_periodplus" => Some(0),
+                            "mi_periodplus" => Some(1),
+                            "hi_periodplus" => Some(2),
+                            "lo_accrualplus" => Some(3),
+                            "mi_accrualplus" => Some(4),
+                            "hi_accrualplus" => Some(5),
+                            "lo_unhockplus" => Some(6),
+                            "mi_unhockplus" => Some(7),
+                            "hi_unhockplus" => Some(8),
+                            _ => None,
                         };
-                        if let Some(slot) = slot { level.dividend[index][slot] = value.parse().unwrap_or(0.); }
+                        if let Some(slot) = slot {
+                            level.dividend[index][slot] = value.parse().unwrap_or(0.);
+                        }
                     } else {
                         match key.as_str() {
                             "buydiscount" => level.buy_discount = value.parse().unwrap_or(0.),
@@ -366,9 +531,13 @@ impl HockShopLevels {
     }
 
     pub fn load(vfs: &mini_fs::MiniFs) -> anyhow::Result<Self> {
-        let text = vfs.read_to_end_from_gbk("/basedata/basedata/SubGame/HockShop/Data/HockShopLevel.hsl")
+        let text = vfs
+            .read_to_end_from_gbk("/basedata/basedata/SubGame/HockShop/Data/HockShopLevel.hsl")
             .map_err(|error| anyhow::anyhow!("{error}"))?;
-        anyhow::ensure!(text.contains("HL_E") && text.contains("HL_A"), "missing HockShop levels");
+        anyhow::ensure!(
+            text.contains("HL_E") && text.contains("HL_A"),
+            "missing HockShop levels"
+        );
         Ok(Self::parse(&text))
     }
 }
@@ -383,13 +552,20 @@ mod tests {
 
         let sce = Rc::new(SceFile {
             proc_num: 1,
-            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "test".into() }],
-            procs: HashMap::from([(1, SceProc {
+            proc_headers: vec![SceProcHeader {
                 id: 1,
+                offset: 0,
                 name: "test".into(),
-                local_vars: vec![],
-                inst: vec![],
-            })]),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc {
+                    id: 1,
+                    name: "test".into(),
+                    local_vars: vec![],
+                    inst: vec![],
+                },
+            )]),
         });
         SceProcContext::new_from_id(sce, 1)
     }
@@ -446,9 +622,21 @@ mod tests {
         assert_eq!(persistent.get_global(-32767), Some(2));
         assert_eq!(local.get_local(4), Some(3));
 
-        let invalid = HockShopSnapshot { strategy: 4, period: 3, ..HockShopSnapshot::default() };
-        strategy_query.apply(Strategy.read(Some(&invalid)), Some(&mut local), &mut persistent);
-        period_query.apply(Period.read(Some(&invalid)), Some(&mut local), &mut persistent);
+        let invalid = HockShopSnapshot {
+            strategy: 4,
+            period: 3,
+            ..HockShopSnapshot::default()
+        };
+        strategy_query.apply(
+            Strategy.read(Some(&invalid)),
+            Some(&mut local),
+            &mut persistent,
+        );
+        period_query.apply(
+            Period.read(Some(&invalid)),
+            Some(&mut local),
+            &mut persistent,
+        );
         assert_eq!(local.get_local(4), Some(3));
         assert_eq!(persistent.get_global(-32767), Some(2));
         let snapshot = persistent.saved_hockshop_snapshot().unwrap();
@@ -461,8 +649,14 @@ mod tests {
         let redemption = SceCommandGetHockShopSetting(HockShopSetting::Redemption, 3);
         let mut local = query_context();
         let mut persistent = PersistentState::new("OpenPAL3".into());
-        assert_eq!(interest.0.read(persistent.saved_hockshop_snapshot()), Some(1));
-        assert_eq!(redemption.0.read(persistent.saved_hockshop_snapshot()), Some(1));
+        assert_eq!(
+            interest.0.read(persistent.saved_hockshop_snapshot()),
+            Some(1)
+        );
+        assert_eq!(
+            redemption.0.read(persistent.saved_hockshop_snapshot()),
+            Some(1)
+        );
         persistent.set_hockshop_snapshot(HockShopSnapshot {
             strategy: 3,
             period: 1,
@@ -479,9 +673,17 @@ mod tests {
         assert_eq!(local.get_local(3), Some(0));
         assert_eq!(local.get_local(1), Some(42));
 
-        let invalid = HockShopSnapshot { interest: 3, redemption: 3, ..HockShopSnapshot::default() };
+        let invalid = HockShopSnapshot {
+            interest: 3,
+            redemption: 3,
+            ..HockShopSnapshot::default()
+        };
         for query in [interest, redemption] {
-            query.apply(query.0.read(Some(&invalid)), Some(&mut local), &mut persistent);
+            query.apply(
+                query.0.read(Some(&invalid)),
+                Some(&mut local),
+                &mut persistent,
+            );
         }
         assert_eq!(local.get_local(2), Some(2));
         assert_eq!(local.get_local(3), Some(0));
@@ -491,7 +693,9 @@ mod tests {
 
     #[test]
     fn native_hockshop_level_flags_and_nested_values() {
-        let levels = HockShopLevels::parse("Begin,sec1\nHL_E\nSale $1&\nInvest $1&\nBuyDiscount $1&\nCATHOLICON\nRESUME $0.88&\n&\nDIVIDEND_CATHOLICON\nhi_UnHockPlus $-0.1&\n*\n#\nHL_A\nSale $1&\nBuyDiscount $0.7&\nEnd");
+        let levels = HockShopLevels::parse(
+            "Begin,sec1\nHL_E\nSale $1&\nInvest $1&\nBuyDiscount $1&\nCATHOLICON\nRESUME $0.88&\n&\nDIVIDEND_CATHOLICON\nhi_UnHockPlus $-0.1&\n*\n#\nHL_A\nSale $1&\nBuyDiscount $0.7&\nEnd",
+        );
         assert_eq!(levels.0[0].flags, 0x11);
         assert_eq!(levels.0[0].buy_discount, 1.);
         assert_eq!(levels.0[0].item_weights[0][0], 0.88);
@@ -516,26 +720,55 @@ mod tests {
 
     #[test]
     fn native_hockshop_buy_uses_level_weights_and_exclusions() {
-        let levels = HockShopLevels::parse("HL_D\nBuy $1&\nBuyDiscount $0.7&\nPropNum $3&\nCATHOLICON\nRESUME $1&\nATTACK $0&\nANCIENT $0&\n&\n#");
+        let levels = HockShopLevels::parse(
+            "HL_D\nBuy $1&\nBuyDiscount $0.7&\nPropNum $3&\nCATHOLICON\nRESUME $1&\nATTACK $0&\nANCIENT $0&\n&\n#",
+        );
         assert_eq!(levels.buy_price(1, 100), Some(70));
         assert_eq!(levels.buy_price(1, -1), None);
         assert_eq!(levels.buy_price(0, 100), Some(100));
-        assert_eq!(levels.display_count(0, &mut rand::rngs::mock::StepRng::new(0, 1)), 0);
-        let make = |id, category| ItemDefinition { id, category, price: 100, ..ItemDefinition::default() };
-        let items = [make(6119, 3), make(6409, 3), make(1, 1), make(2, 1), make(3, 1), make(4, 1)];
+        assert_eq!(
+            levels.display_count(0, &mut rand::rngs::mock::StepRng::new(0, 1)),
+            0
+        );
+        let make = |id, category| ItemDefinition {
+            id,
+            category,
+            price: 100,
+            ..ItemDefinition::default()
+        };
+        let items = [
+            make(6119, 3),
+            make(6409, 3),
+            make(1, 1),
+            make(2, 1),
+            make(3, 1),
+            make(4, 1),
+        ];
         let items = items.iter().collect::<Vec<_>>();
         let bag = InventoryState::default();
         let mut rng = rand::rngs::mock::StepRng::new(3, 1);
         assert_eq!(levels.buy_items(1, 0, &items, &bag, &mut rng), [1, 2, 3]);
-        let levels = HockShopLevels::parse("HL_D\nBuy $1&\nPropNum $2&\nCATHOLICON\nRESUME $0&\nATTACK $1&\nANCIENT $0&\n&\n#");
+        let levels = HockShopLevels::parse(
+            "HL_D\nBuy $1&\nPropNum $2&\nCATHOLICON\nRESUME $0&\nATTACK $1&\nANCIENT $0&\n&\n#",
+        );
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
         assert_eq!(levels.buy_items(1, 0, &items, &bag, &mut rng), [1]);
     }
 
     #[test]
     fn hockshop_buy_supply_draws_have_a_catalog_sized_attempt_budget() {
-        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
-        let items = [make(101, 1, 100), make(102, 2, 100), make(103, 1, 0), make(104, 1, 100)];
+        let make = |id, category, price| ItemDefinition {
+            id,
+            category,
+            price,
+            ..Default::default()
+        };
+        let items = [
+            make(101, 1, 100),
+            make(102, 2, 100),
+            make(103, 1, 0),
+            make(104, 1, 100),
+        ];
         let items = items.iter().collect::<Vec<_>>();
         for (quota, scripted, expected) in [
             (2, &[0, 0, 1, 2][..], &[101][..]),
@@ -545,7 +778,14 @@ mod tests {
         ] {
             let mut rolls = scripted.iter().copied();
             let mut selected = Vec::new();
-            append_buy_stock_rows(&items, quota, |item| item.category == 1, |item| item.price > 0, &mut selected, || rolls.next().unwrap());
+            append_buy_stock_rows(
+                &items,
+                quota,
+                |item| item.category == 1,
+                |item| item.price > 0,
+                &mut selected,
+                || rolls.next().unwrap(),
+            );
             assert_eq!(selected, expected);
             assert_eq!(rolls.next(), None);
         }
@@ -553,10 +793,20 @@ mod tests {
 
     #[test]
     fn hockshop_buy_equipment_draws_spend_attempts_on_rejected_rows() {
-        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
+        let make = |id, category, price| ItemDefinition {
+            id,
+            category,
+            price,
+            ..Default::default()
+        };
         let items = [
-            make(101, 1, 100), make(6119, 3, 100), make(6200, 2, 0), make(6201, 2, 100),
-            make(6202, 3, 100), make(6002, 4, 100), make(6203, 3, -5),
+            make(101, 1, 100),
+            make(6119, 3, 100),
+            make(6200, 2, 0),
+            make(6201, 2, 100),
+            make(6202, 3, 100),
+            make(6002, 4, 100),
+            make(6203, 3, -5),
         ];
         let items = items.iter().collect::<Vec<_>>();
         for (quota, scripted, expected) in [
@@ -567,19 +817,44 @@ mod tests {
         ] {
             let mut rolls = scripted.iter().copied();
             let mut selected = vec![101];
-            append_buy_stock_rows(&items, quota, is_buy_equipment, |item| item.price > 0, &mut selected, || rolls.next().unwrap());
+            append_buy_stock_rows(
+                &items,
+                quota,
+                is_buy_equipment,
+                |item| item.price > 0,
+                &mut selected,
+                || rolls.next().unwrap(),
+            );
             assert_eq!(selected, expected);
             assert_eq!(rolls.next(), None);
         }
-        append_buy_stock_rows(&[], 2, is_buy_equipment, |item| item.price > 0, &mut Vec::new(), || unreachable!());
+        append_buy_stock_rows(
+            &[],
+            2,
+            is_buy_equipment,
+            |item| item.price > 0,
+            &mut Vec::new(),
+            || unreachable!(),
+        );
     }
 
     #[test]
     fn hockshop_buy_curio_cap_counts_catalog_rows_but_draws_reject_bag_records() {
-        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
+        let make = |id, category, price| ItemDefinition {
+            id,
+            category,
+            price,
+            ..Default::default()
+        };
         let items = [
-            make(101, 1, 100), make(6001, 4, 100), make(6002, 4, 100), make(6003, 4, 100),
-            make(6004, 4, 0), make(6005, 4, -5), make(6201, 3, 100), make(6006, 4, 100),
+            make(101, 1, 100),
+            make(6001, 4, 100),
+            make(6002, 4, 100),
+            make(6003, 4, 100),
+            make(6004, 4, 0),
+            make(6005, 4, -5),
+            make(6201, 3, 100),
+            make(6006, 4, 100),
         ];
         let items = items.iter().collect::<Vec<_>>();
         let mut bag = InventoryState::default();
@@ -588,7 +863,11 @@ mod tests {
         }
         for (quota, scripted, expected) in [
             (8, &[0, 1, 2, 3, 4, 4, 5, 6][..], &[101, 6004, 6005][..]),
-            (8, &[4, 5, 7, 0, 2, 3, 6, 1][..], &[101, 6004, 6005, 6006][..]),
+            (
+                8,
+                &[4, 5, 7, 0, 2, 3, 6, 1][..],
+                &[101, 6004, 6005, 6006][..],
+            ),
             (2, &[2, 3, 5, 12][..], &[101, 6005, 6004][..]),
             (0, &[1, 7][..], &[101, 6006][..]),
         ] {
@@ -606,7 +885,12 @@ mod tests {
         let levels = HockShopLevels::parse(
             "HL_D\nBuy $1&\nPropNum $4&\nANY\nRESUME $0.75&\nATTACK $0.25&\n&\n#",
         );
-        let make = |id, category| ItemDefinition { id, category, price: 100, ..Default::default() };
+        let make = |id, category| ItemDefinition {
+            id,
+            category,
+            price: 100,
+            ..Default::default()
+        };
         let items = [make(5001, 1), make(6201, 2), make(6202, 2), make(6203, 3)];
         let items = items.iter().collect::<Vec<_>>();
         let bag = InventoryState::default();
@@ -646,23 +930,36 @@ mod tests {
             [0, 0, 1]
         );
         assert_eq!(rolls.next(), None);
-        assert_eq!(buy_category_quotas([0., 0.001, -1.], 1, || unreachable!()), [0; 3]);
+        assert_eq!(
+            buy_category_quotas([0., 0.001, -1.], 1, || unreachable!()),
+            [0; 3]
+        );
     }
 
     #[test]
     fn hockshop_buy_requires_positive_prices_for_supplies_and_equipment_but_not_curios() {
-        let levels = HockShopLevels::parse(
-            "HL_D\nBuy $1&\nPropNum $3&\nJEWELLERY\nANCIENT $1&\n&\n#",
-        );
-        let make = |id, category, price| ItemDefinition { id, category, price, ..Default::default() };
+        let levels =
+            HockShopLevels::parse("HL_D\nBuy $1&\nPropNum $3&\nJEWELLERY\nANCIENT $1&\n&\n#");
+        let make = |id, category, price| ItemDefinition {
+            id,
+            category,
+            price,
+            ..Default::default()
+        };
         let items = [
-            make(1, 1, 0), make(2, 1, 1),
-            make(3, 2, 0), make(4, 3, 1),
-            make(6001, 4, 1), make(6002, 4, 0),
+            make(1, 1, 0),
+            make(2, 1, 1),
+            make(3, 2, 0),
+            make(4, 3, 1),
+            make(6001, 4, 1),
+            make(6002, 4, 0),
         ];
         let items = items.iter().collect::<Vec<_>>();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-        assert_eq!(levels.buy_items(1, 2, &items, &InventoryState::default(), &mut rng), [2, 4, 6002]);
+        assert_eq!(
+            levels.buy_items(1, 2, &items, &InventoryState::default(), &mut rng),
+            [2, 4, 6002]
+        );
     }
 
     #[test]
@@ -672,8 +969,19 @@ mod tests {
              JEWELLERY\nANCIENT $1&\n&\n\
              ANY\nATTACK $0.5&\nANCIENT $0.5&\n&\n#",
         );
-        let make = |id, category| ItemDefinition { id, category, price: 100, ..Default::default() };
-        let items = [make(6002, 4), make(6003, 4), make(6004, 4), make(6005, 4), make(6414, 3)];
+        let make = |id, category| ItemDefinition {
+            id,
+            category,
+            price: 100,
+            ..Default::default()
+        };
+        let items = [
+            make(6002, 4),
+            make(6003, 4),
+            make(6004, 4),
+            make(6005, 4),
+            make(6414, 3),
+        ];
         let items = items.iter().collect::<Vec<_>>();
         let mut bag = InventoryState::default();
         let mut stock = crate::openpal3::hockshop_buy::BuyStock::default();
@@ -712,7 +1020,9 @@ mod tests {
 
     #[test]
     fn native_hockshop_payout_consumes_gut_once_and_keeps_principal() {
-        let levels = HockShopLevels::parse("HL_D\nBaseDividend $0.2&\nDIVIDEND_CATHOLICON\nlo_PeriodPlus $0.1&\nmi_PeriodPlus $0.05&\nlo_UnHockPlus $0.1&\n*\n#");
+        let levels = HockShopLevels::parse(
+            "HL_D\nBaseDividend $0.2&\nDIVIDEND_CATHOLICON\nlo_PeriodPlus $0.1&\nmi_PeriodPlus $0.05&\nlo_UnHockPlus $0.1&\n*\n#",
+        );
         let mut state = PersistentState::new("test".to_owned());
         state.add_money(125_000);
         assert!(state.invest_hockshop(125_000));
@@ -732,7 +1042,10 @@ mod tests {
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_hockshop_levels() {
-        let vfs = std::rc::Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None));
+        let vfs = std::rc::Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        ));
         let levels = HockShopLevels::load(&vfs).unwrap();
         assert_eq!(levels.0[0].flags, 0x11);
         assert_eq!(levels.0[1].flags, 0x57);
@@ -744,15 +1057,30 @@ mod tests {
         assert_eq!((levels.0[4].display_min, levels.0[4].display_max), (6, 10));
         assert_eq!(levels.0[4].item_weights[0][0], 0.92);
         assert_eq!(levels.0[4].dividend[0][8], -0.25);
-        assert_eq!(levels.display_count(1, &mut rand::rngs::mock::StepRng::new(0, 1)), 2);
-        assert_eq!(levels.display_count(4, &mut rand::rngs::mock::StepRng::new(0, 1)), 6);
+        assert_eq!(
+            levels.display_count(1, &mut rand::rngs::mock::StepRng::new(0, 1)),
+            2
+        );
+        assert_eq!(
+            levels.display_count(4, &mut rand::rngs::mock::StepRng::new(0, 1)),
+            6
+        );
         assert_eq!(levels.dividend(1, 0, 0, 0, 0, 100), Some(24));
         assert_eq!(levels.dividend(1, 0, 0, 0, 2, 100), Some(20));
         assert_eq!(levels.dividend(4, 0, 0, 0, 0, 100), Some(37));
         assert_eq!(levels.dividend(1, 0, 3, 0, 0, 100), None);
-        assert_eq!(HockShopLevels::payout_notice(&vfs).unwrap(), "您巳得到当铺的分红");
-        assert_eq!(HockShopLevels::no_investment_cash_notice(&vfs, 0).unwrap(), "\n        持有金钱: 0, 无法增资");
-        assert_eq!(HockShopLevels::no_investment_cash_notice(&vfs, -1).unwrap(), "\n        持有金钱: -1, 无法增资");
+        assert_eq!(
+            HockShopLevels::payout_notice(&vfs).unwrap(),
+            "您巳得到当铺的分红"
+        );
+        assert_eq!(
+            HockShopLevels::no_investment_cash_notice(&vfs, 0).unwrap(),
+            "\n        持有金钱: 0, 无法增资"
+        );
+        assert_eq!(
+            HockShopLevels::no_investment_cash_notice(&vfs, -1).unwrap(),
+            "\n        持有金钱: -1, 无法增资"
+        );
         for cue in ["/snd/wa003.wav", "/snd/wa001.wav"] {
             let cue = vfs.read_to_end(cue).unwrap();
             assert_eq!(&cue[..4], b"RIFF");
@@ -760,18 +1088,37 @@ mod tests {
         }
         let scs = vfs.read_to_end("/basedata/basedata/init.scs").unwrap();
         assert!(scs[7 + 23 * 49..].starts_with(b"HockShop_Gut"));
-        let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(crate::openpal3::scene::alpha_test_factory(), vfs, crate::GameType::PAL3);
+        let assets = crate::openpal3::asset_manager::AssetManager::new_for_game(
+            crate::openpal3::scene::alpha_test_factory(),
+            vfs,
+            crate::GameType::PAL3,
+        );
         let data = assets.stats_data();
         let items = data.items_in_database_order().collect::<Vec<_>>();
-        let database = assets.vfs().read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
+        let database = assets
+            .vfs()
+            .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+            .unwrap();
         let records = fileformats::pal3::gdb::read_items(&database).unwrap();
-        assert!(items.iter().map(|item| item.id).eq(records.iter().map(|item| item.id)));
+        assert!(
+            items
+                .iter()
+                .map(|item| item.id)
+                .eq(records.iter().map(|item| item.id))
+        );
         let bag = InventoryState::default();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
         let buy = levels.buy_items(1, 0, &items, &bag, &mut rng);
         assert_eq!(buy.len(), 12);
-        assert_eq!(buy.iter().collect::<std::collections::HashSet<_>>().len(), 12);
-        assert!(buy[..10].iter().all(|id| data.item(*id).is_some_and(|item| item.category == 1)));
+        assert_eq!(
+            buy.iter().collect::<std::collections::HashSet<_>>().len(),
+            12
+        );
+        assert!(
+            buy[..10]
+                .iter()
+                .all(|id| data.item(*id).is_some_and(|item| item.category == 1))
+        );
         assert!(data.item(buy[10]).is_some_and(is_buy_equipment));
         assert!(data.item(buy[11]).is_some_and(|item| item.category == 4));
 
@@ -784,20 +1131,39 @@ mod tests {
             (1, 3, &[6408][..]),
             (2, 4, &[6001, 6010, 6021, 6023, 6025, 6026][..]),
         ] {
-            let mut candidates = excluded.iter().map(|id| data.item(*id).unwrap()).collect::<Vec<_>>();
-            assert!(candidates.iter().all(|item| item.category == category && item.price > 0));
-            let control = items.iter().copied().find(|item| {
-                item.category == category && item.price > 0
-                    && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427)
-                    && !excluded.contains(&item.id)
-            }).unwrap();
+            let mut candidates = excluded
+                .iter()
+                .map(|id| data.item(*id).unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                candidates
+                    .iter()
+                    .all(|item| item.category == category && item.price > 0)
+            );
+            let control = items
+                .iter()
+                .copied()
+                .find(|item| {
+                    item.category == category
+                        && item.price > 0
+                        && !matches!(item.id, 6119..=6125 | 6408..=6413 | 6427)
+                        && !excluded.contains(&item.id)
+                })
+                .unwrap();
             candidates.push(control);
             let mut rng = rand::rngs::mock::StepRng::new(0, 1);
-            assert_eq!(stock_filters.buy_items(1, strategy, &candidates, &bag, &mut rng), [control.id]);
+            assert_eq!(
+                stock_filters.buy_items(1, strategy, &candidates, &bag, &mut rng),
+                [control.id]
+            );
             if category == 4 {
                 let mut bag = InventoryState::default();
                 bag.add_stack(control.id, 1);
-                assert!(stock_filters.buy_items(1, strategy, &candidates, &bag, &mut rng).is_empty());
+                assert!(
+                    stock_filters
+                        .buy_items(1, strategy, &candidates, &bag, &mut rng)
+                        .is_empty()
+                );
             }
         }
     }

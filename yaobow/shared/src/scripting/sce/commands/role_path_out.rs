@@ -1,5 +1,5 @@
-use super::role_show_action::RoleActionWait;
 use super::SceCommandRolePathTo;
+use super::role_show_action::RoleActionWait;
 use crate::openpal3::directors::SceneManagerExtensions;
 use crate::openpal3::scene::{RoleController, ScnScene};
 use crate::scripting::sce::{SceCommand, SceState};

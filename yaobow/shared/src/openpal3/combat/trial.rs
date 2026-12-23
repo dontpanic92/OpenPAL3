@@ -218,7 +218,9 @@ impl ActiveTrial {
             }
             .map_err(|error| anyhow::anyhow!("Unsupported combat setup: {error:?}"))?;
             if data.game() == crate::GameType::PAL3 {
-                setup.battle.set_magic_sword_cultivation(persistent.sword_cultivation_count());
+                setup
+                    .battle
+                    .set_magic_sword_cultivation(persistent.sword_cultivation_count());
             }
             let favor = persistent.battle_fields().favor;
             for (role, value) in favor.into_iter().enumerate() {
@@ -465,11 +467,15 @@ impl ActiveTrial {
                 .record_nimbus_casts(step.nimbus_casts);
         }
         for &id in &step.combined_actions {
-            state.persistent_state_mut().record_combined_action_title(id);
+            state
+                .persistent_state_mut()
+                .record_combined_action_title(id);
         }
         if let Some(event) = step.wheel_title_event {
             let data = state.asset_mgr().stats_data();
-            state.persistent_state_mut().record_wheel_title(event, &data);
+            state
+                .persistent_state_mut()
+                .record_wheel_title(event, &data);
         }
         if !step.steal_outcomes.is_empty() {
             let data = state.asset_mgr().stats_data();

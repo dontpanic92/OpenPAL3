@@ -45,7 +45,9 @@ impl SceCommand for SceCommandRoleSetHeight {
             .get_resolved_role(state, role)
             .and_then(RoleController::get_role_controller)
         {
-            controller.inner::<RoleController>().set_script_height(height);
+            controller
+                .inner::<RoleController>()
+                .set_script_height(height);
         } else {
             log::warn!("SCE 178: role {role} has no controller");
         }

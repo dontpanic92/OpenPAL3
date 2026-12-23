@@ -1534,8 +1534,7 @@ impl BattleState {
     /// Native 0x4eed60 (`CanProtectRole`): slot `0` is alive in formation `6` with HP >= 50%
     /// and `target` is the designated alive heroine with HP <= 10%.
     pub fn can_protect_role(&self, target: usize) -> bool {
-        self.has_protect_eligibility(target)
-            && self.actor(0).is_some_and(|hero| !hero.cannot_evade)
+        self.has_protect_eligibility(target) && self.actor(0).is_some_and(|hero| !hero.cannot_evade)
     }
 
     // The PAL3A presentation separately checks actor-task idleness and rest positions.
@@ -2716,7 +2715,8 @@ impl BattleState {
                 });
                 continue;
             }
-            if item.use_kind == 28 && target < 5
+            if item.use_kind == 28
+                && target < 5
                 && let Some(stolen) = self.steal_player_inventory_item(inventory, data)
             {
                 report.stolen_player_items.push(stolen);
@@ -3496,7 +3496,10 @@ impl BattleState {
             5 => {
                 let actor = self.actors[source].as_mut().unwrap();
                 let before = actor.favor;
-                actor.favor = actor.favor.wrapping_sub(def.prerequisite_value).clamp(0, 999);
+                actor.favor = actor
+                    .favor
+                    .wrapping_sub(def.prerequisite_value)
+                    .clamp(0, 999);
                 self.favor_deltas[source] =
                     self.favor_deltas[source].wrapping_add(actor.favor.wrapping_sub(before));
             }
@@ -3507,7 +3510,8 @@ impl BattleState {
             }
             7 => {
                 let actor = self.actors[source].as_mut().unwrap();
-                actor.attributes.speed = actor.attributes.speed.wrapping_sub(def.prerequisite_value);
+                actor.attributes.speed =
+                    actor.attributes.speed.wrapping_sub(def.prerequisite_value);
                 let speed = actor.effective_speed();
                 self.timeline.update_speed(source, speed);
             }

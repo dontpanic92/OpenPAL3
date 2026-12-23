@@ -152,7 +152,9 @@ impl CombatVitals {
                 });
             }
         }
-        if delta < 0 && let Some(losses) = &mut self.party_losses {
+        if delta < 0
+            && let Some(losses) = &mut self.party_losses
+        {
             losses.hp = losses.hp.wrapping_sub(delta);
         }
         let before = self.current.hp;
@@ -238,7 +240,9 @@ impl CombatVitals {
             return 0;
         }
         let delta = discounted_cost(delta, self.mp_discount_percent);
-        if delta < 0 && let Some(losses) = &mut self.party_losses {
+        if delta < 0
+            && let Some(losses) = &mut self.party_losses
+        {
             losses.mp = losses.mp.wrapping_sub(delta);
         }
         let before = self.current.mp;

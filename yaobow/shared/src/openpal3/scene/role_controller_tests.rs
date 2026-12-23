@@ -967,7 +967,11 @@ fn hy_mode_updates_role5_native_presence_movement_and_work_for_both_titles() {
         let role = controller.inner::<RoleController>();
         assert_eq!(
             hy_texture(game),
-            if game == crate::GameType::PAL3A { "106" } else { "109" }
+            if game == crate::GameType::PAL3A {
+                "106"
+            } else {
+                "109"
+            }
         );
         role.apply_hy_mode(1);
         assert_eq!(role.presence(), 1);
@@ -993,7 +997,8 @@ fn scripted_load_act_prepares_cached_clip_without_switching_playback_in_both_tit
     use crate::scripting::sce::commands::SceCommandLoadAct;
 
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
-        let (controller, clip) = fixture_for_game(CoreEntity::create("load-act".into(), true), game);
+        let (controller, clip) =
+            fixture_for_game(CoreEntity::create("load-act".into(), true), game);
         let role = controller.inner::<RoleController>();
         role.animations.insert("z04".into(), clip);
         let playback = role.playback_id();

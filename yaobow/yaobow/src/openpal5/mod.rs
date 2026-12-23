@@ -60,8 +60,8 @@ fn register_ui_font(ui: &UiManager, vfs: &MiniFs, game: GameType) {
         Ok(font) if game == GameType::PAL5Q => {
             // ImGui's full Chinese range skips Bopomofo, used by the Prequel credits.
             const RANGES: &[u32] = &[
-                0x20, 0xff, 0x2000, 0x206f, 0x3000, 0x312f, 0x31f0, 0x31ff, 0x4e00, 0x9faf,
-                0xff00, 0xffef, 0xfffd, 0xfffd, 0,
+                0x20, 0xff, 0x2000, 0x206f, 0x3000, 0x312f, 0x31f0, 0x31ff, 0x4e00, 0x9faf, 0xff00,
+                0xffef, 0xfffd, 0xfffd, 0,
             ];
             ui.imgui_context()
                 .add_native_game_font_with_ranges(&font, 25.0, RANGES);

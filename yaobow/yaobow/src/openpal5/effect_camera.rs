@@ -48,7 +48,13 @@ impl EffectCamera {
                     .is_some_and(|frame| frame.ts == 0.0),
                 "camera action has no initial keyframe"
             );
-            Self::bind(clump, frame, origin, action.duration, load_anm_action(action))
+            Self::bind(
+                clump,
+                frame,
+                origin,
+                action.duration,
+                load_anm_action(action),
+            )
         })();
         match rig {
             Err(error) if fallback_to_rest => {

@@ -25,17 +25,36 @@ impl KillFlyer {
     pub fn reset(&mut self, draw: &mut impl FnMut(i32) -> i32) {
         self.hits = 0;
         self.score = 0;
-        self.flies = (0..3).map(|i| {
-            let speed = 0.8 + (draw(12) - 6) as f32 * 0.1;
-            Fly { x: 400., y: 300., target: [400., 300.], speed, fast: i == 0,
-                gold: i == 0, value: if i == 0 { 100 + draw(100) } else { 1 + draw(20) },
-                hit: false, fall_speed: 0.3, gone: false, boundary_hits: 0, new_target: true }
-        }).collect();
+        self.flies = (0..3)
+            .map(|i| {
+                let speed = 0.8 + (draw(12) - 6) as f32 * 0.1;
+                Fly {
+                    x: 400.,
+                    y: 300.,
+                    target: [400., 300.],
+                    speed,
+                    fast: i == 0,
+                    gold: i == 0,
+                    value: if i == 0 {
+                        100 + draw(100)
+                    } else {
+                        1 + draw(20)
+                    },
+                    hit: false,
+                    fall_speed: 0.3,
+                    gone: false,
+                    boundary_hits: 0,
+                    new_target: true,
+                }
+            })
+            .collect();
     }
 
     pub fn step(&mut self, draw: &mut impl FnMut(i32) -> i32) {
         for fly in &mut self.flies {
-            if fly.gone { continue; }
+            if fly.gone {
+                continue;
+            }
             if fly.hit {
                 fly.y += fly.fall_speed;
                 fly.fall_speed += 0.01;
@@ -54,20 +73,24 @@ impl KillFlyer {
             let mut reached_y = false;
             if fly.x != fly.target[0] {
                 let x = fly.x;
-                fly.x = (fly.x + (fly.target[0] - fly.x).signum() * speed).clamp(
-                    fly.x.min(fly.target[0]), fly.x.max(fly.target[0]));
+                fly.x = (fly.x + (fly.target[0] - fly.x).signum() * speed)
+                    .clamp(fly.x.min(fly.target[0]), fly.x.max(fly.target[0]));
                 reached_x = fly.x == fly.target[0] && x != fly.target[0];
             }
             if !reached_x && fly.y != fly.target[1] {
                 let y = fly.y;
-                fly.y = (fly.y + (fly.target[1] - fly.y).signum() * speed).clamp(
-                    fly.y.min(fly.target[1]), fly.y.max(fly.target[1]));
+                fly.y = (fly.y + (fly.target[1] - fly.y).signum() * speed)
+                    .clamp(fly.y.min(fly.target[1]), fly.y.max(fly.target[1]));
                 reached_y = fly.y == fly.target[1] && y != fly.target[1];
             }
-            if reached_x || reached_y { fly.new_target = true; }
+            if reached_x || reached_y {
+                fly.new_target = true;
+            }
             if fly.x <= 28. || fly.x >= 772. || fly.y <= 28. || fly.y >= 572. {
                 fly.boundary_hits += 1;
-                if fly.boundary_hits >= 2 { fly.gone = true; }
+                if fly.boundary_hits >= 2 {
+                    fly.gone = true;
+                }
                 fly.new_target = true;
             }
         }
@@ -75,9 +98,14 @@ impl KillFlyer {
 
     pub fn click(&mut self, x: f32, y: f32) {
         for fly in &mut self.flies {
-            if fly.hit || fly.gone { continue; }
-            if x - 32. < fly.x + 16. && x + 13. > fly.x - 16.
-                && y - 29. < fly.y + 16. && y + 16. > fly.y - 16. {
+            if fly.hit || fly.gone {
+                continue;
+            }
+            if x - 32. < fly.x + 16.
+                && x + 13. > fly.x - 16.
+                && y - 29. < fly.y + 16.
+                && y + 16. > fly.y - 16.
+            {
                 fly.hit = true;
                 fly.fall_speed = 0.3;
                 self.hits += 1;
@@ -105,7 +133,9 @@ mod tests {
         assert!((state.flies[0].x - 401.28).abs() < 0.001);
         state.click(400., 300.);
         assert!(state.flies[0].hit);
-        for _ in 0..200 { state.step(&mut |_| 400); }
+        for _ in 0..200 {
+            state.step(&mut |_| 400);
+        }
         assert_eq!(state.hits, 1);
         assert_eq!(state.score, 100);
     }

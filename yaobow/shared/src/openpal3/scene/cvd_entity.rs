@@ -1654,8 +1654,7 @@ mod animation_tests {
             2.
         );
         assert_eq!(
-            long
-                .get_component(ICvdModel::uuid())
+            long.get_component(ICvdModel::uuid())
                 .unwrap()
                 .inner::<CvdModelComponent>()
                 .playback_time

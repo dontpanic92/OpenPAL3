@@ -738,7 +738,9 @@ impl EffectWorld {
                         .instantiate(origin, group, clock)
                         .map_err(|_| InstanceError::Initialization)?
                 };
-                if plan.defer_explosive_start && let Playback::Explosive(explosive) = &mut playback {
+                if plan.defer_explosive_start
+                    && let Playback::Explosive(explosive) = &mut playback
+                {
                     explosive.defer_task_start();
                 }
                 #[cfg(not(vita))]
@@ -1382,15 +1384,19 @@ mod tests {
             Err(EffectWorldError::Playback(PlaybackError::InvalidParameters))
         ));
         resources.insert(b.into(), quad_resource(b));
-        assert!(world.prepare_quads(
-                &resources,
-                &camera,
-                &projection,
-                QuadRenderContext {
-                    fog_enabled: true,
-                    ..context
-                }
-            ).is_ok());
+        assert!(
+            world
+                .prepare_quads(
+                    &resources,
+                    &camera,
+                    &projection,
+                    QuadRenderContext {
+                        fog_enabled: true,
+                        ..context
+                    }
+                )
+                .is_ok()
+        );
         assert_eq!(world.group_active(group), Ok(true));
         let batch = world
             .prepare_quads(&resources, &camera, &projection, context)

@@ -395,8 +395,7 @@ impl SpriteEmitter {
                     &Vec3::scalar_mul(0.5 * p.age * p.age, &acceleration),
                 );
                 let [width, height] = p.size_at(&template.size_keys, t);
-                let (rotated_right, rotated_up) =
-                    rotate_billboard_axes(right, up, p.angle_at(t));
+                let (rotated_right, rotated_up) = rotate_billboard_axes(right, up, p.angle_at(t));
                 let right = Vec3::scalar_mul(0.5 * width, &rotated_right);
                 let up = Vec3::scalar_mul(0.5 * height, &rotated_up);
                 let [u0, u1, v0, v1] = template.frames[p.frame];

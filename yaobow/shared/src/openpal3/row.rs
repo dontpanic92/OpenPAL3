@@ -601,18 +601,22 @@ mod tests {
         assert!(arena.owns_current_scene(&scenes));
         assert!(!field.is_active());
         assert!(!scenes.scene().unwrap().entities().is_empty());
-        assert!(arena
-            .grid
-            .map
-            .iter()
-            .flatten()
-            .any(|p| (p.distance_to_border >> 8) as u8 == 3));
-        assert!(arena
-            .grid
-            .map
-            .iter()
-            .flatten()
-            .any(|p| (p.distance_to_border >> 8) as u8 == 4));
+        assert!(
+            arena
+                .grid
+                .map
+                .iter()
+                .flatten()
+                .any(|p| (p.distance_to_border >> 8) as u8 == 3)
+        );
+        assert!(
+            arena
+                .grid
+                .map
+                .iter()
+                .flatten()
+                .any(|p| (p.distance_to_border >> 8) as u8 == 4)
+        );
         assert!(grid_flag(&arena.grid, &Vec3::new(-10000., 0., -10000.)).is_none());
         assert_eq!(
             blocked_corner(&arena.grid, &Vec3::new(-10000., 0., -10000.), (0., 0.)),
@@ -637,11 +641,13 @@ mod tests {
         assert!(!arena.update(&assets, &scenes, 0., false, false).unwrap());
         assert_eq!(arena.stage, 2);
         assert!(arena.owns_current_scene(&scenes));
-        assert!(arena
-            .scene
-            .entities()
-            .iter()
-            .any(|entity| std::ptr::eq(&**entity, &*arena.ship)));
+        assert!(
+            arena
+                .scene
+                .entities()
+                .iter()
+                .any(|entity| std::ptr::eq(&**entity, &*arena.ship))
+        );
         arena.motion.position = position_for_flag(&arena.grid, 5);
         assert!(arena.update(&assets, &scenes, 0., false, false).unwrap());
         arena.health.hp = 0;
@@ -653,12 +659,14 @@ mod tests {
         assert!(std::ptr::eq(&*scenes.scene().unwrap(), &*field));
         let mut arena = RowArena::enter(&assets, &scenes, 1).unwrap();
         assert_eq!(arena.stage, 3);
-        assert!(arena
-            .grid
-            .map
-            .iter()
-            .flatten()
-            .any(|p| (p.distance_to_border >> 8) as u8 == 3));
+        assert!(
+            arena
+                .grid
+                .map
+                .iter()
+                .flatten()
+                .any(|p| (p.distance_to_border >> 8) as u8 == 3)
+        );
         arena.motion.position = position_for_flag(&arena.grid, 3);
         assert!(!arena.update(&assets, &scenes, 0., false, false).unwrap());
         assert_eq!(arena.stage, 4);

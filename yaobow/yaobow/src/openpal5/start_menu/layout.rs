@@ -215,11 +215,14 @@ pub fn parse_load_confirmation(bytes: &[u8]) -> anyhow::Result<MenuPanel> {
         .find(|node| node.has_tag_name("Plane"))
         .ok_or_else(|| anyhow!("AskBox has no plane"))?;
     let panel = parse_panel(node, PanelKind::LoadConfirm, &root)?;
-    if ["LabelInfo", "ButtonOK", "ButtonCancel"].iter().any(|name| {
-        !panel.controls.iter().any(|control| {
-            control.name == *name && (*name == "LabelInfo" || control.pictures.is_some())
+    if ["LabelInfo", "ButtonOK", "ButtonCancel"]
+        .iter()
+        .any(|name| {
+            !panel.controls.iter().any(|control| {
+                control.name == *name && (*name == "LabelInfo" || control.pictures.is_some())
+            })
         })
-    }) {
+    {
         bail!("AskBox is missing a label or button");
     }
     Ok(panel)
@@ -243,9 +246,7 @@ fn parse_panel(
             let music_row = if kind == PanelKind::Music
                 && matches!(child.tag_name().name(), "ListBoxlLeft" | "ListBoxlRight")
             {
-                let color = |attribute| {
-                    required_attr::<i32>(&child, attribute).map(argb_color)
-                };
+                let color = |attribute| required_attr::<i32>(&child, attribute).map(argb_color);
                 Some(MusicRowStyle {
                     highlight: panel_picture_id(required_u32(&child, "InBPic")?),
                     color: color("NormalCapFontFColor")?,

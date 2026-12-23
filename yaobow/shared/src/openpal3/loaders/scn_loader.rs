@@ -543,17 +543,18 @@ mod tests {
     fn open_door_sounds_use_native_title_variants_and_authored_override() {
         for game in [GameType::PAL3, GameType::PAL3A] {
             assert_eq!(
-                navigation_node(4, 0, 0, 0, 0).open_door_sound(game).as_deref(),
+                navigation_node(4, 0, 0, 0, 0)
+                    .open_door_sound(game)
+                    .as_deref(),
                 Some("wg006")
             );
             assert_eq!(
-                navigation_node(28, 0, 0, 0, 0).open_door_sound(game).as_deref(),
+                navigation_node(28, 0, 0, 0, 0)
+                    .open_door_sound(game)
+                    .as_deref(),
                 Some("wg010")
             );
-            assert_eq!(
-                navigation_node(99, 0, 0, 0, 0).open_door_sound(game),
-                None
-            );
+            assert_eq!(navigation_node(99, 0, 0, 0, 0).open_door_sound(game), None);
             let mut node = navigation_node(4, 0, 0, 0, 0);
             node.dw184[1] = u32::from_le_bytes(*b"test");
             node.dw184[2] = u32::from_le_bytes(*b"123\0");

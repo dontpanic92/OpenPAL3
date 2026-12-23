@@ -272,7 +272,10 @@ mod tests {
         assert!(error.to_string().contains("completion slot"));
         assert!(is_completion_slot(app, PAL3A_COMPLETION_SLOT));
         assert!(!is_completion_slot(app, PAL3A_COMPLETION_SLOT - 1));
-        assert!(!is_completion_slot(crate::GameType::PAL3.app_name(), PAL3A_COMPLETION_SLOT));
+        assert!(!is_completion_slot(
+            crate::GameType::PAL3.app_name(),
+            PAL3A_COMPLETION_SLOT
+        ));
     }
 
     #[test]

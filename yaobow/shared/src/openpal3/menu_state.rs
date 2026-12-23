@@ -488,11 +488,7 @@ impl Pal3MenuState {
     }
 
     pub(crate) fn item_func_sort_key(&self, id: i32) -> (i32, i32) {
-        let Some(item) = self
-            .data
-            .as_deref()
-            .and_then(|data| data.item(id as u32))
-        else {
+        let Some(item) = self.data.as_deref().and_then(|data| data.item(id as u32)) else {
             return (0, id);
         };
         let magnitude: i32 = item.amounts.iter().map(|&v| i32::from(v)).sum();

@@ -390,7 +390,8 @@ impl WalkInput {
         }
 
         let lx = f32::from(i8::from(right) - i8::from(left)) + if x_active { stick_x } else { 0. };
-        let lz = f32::from(i8::from(back) - i8::from(forward)) - if y_active { stick_y } else { 0. };
+        let lz =
+            f32::from(i8::from(back) - i8::from(forward)) - if y_active { stick_y } else { 0. };
         Self::Requested([lx, lz])
     }
 }
@@ -712,14 +713,20 @@ mod tests {
         game.apply_obstacle_slow(10.);
         controller.lock_control(true);
         controller.on_updating(1.);
-        assert_eq!((actor.position_x(), actor.position_z()), (slowed.x, slowed.z));
+        assert_eq!(
+            (actor.position_x(), actor.position_z()),
+            (slowed.x, slowed.z)
+        );
         controller.lock_control(false);
         let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
         game.set_session(Rc::downgrade(&session));
         let camera_input = Rc::new(Cell::new(true));
         session.borrow().bind_camera_input(&camera_input);
         controller.on_updating(1.);
-        assert_eq!((actor.position_x(), actor.position_z()), (slowed.x, slowed.z));
+        assert_eq!(
+            (actor.position_x(), actor.position_z()),
+            (slowed.x, slowed.z)
+        );
         camera_input.set(false);
         controller.on_updating(0.2);
         let resumed = actor.transform().borrow().position();

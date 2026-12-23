@@ -493,19 +493,25 @@ impl SceCommandSetRoleResource {
     fn apply(&self, local: Option<&SceProcContext>, persistent: &mut PersistentState) {
         let resolve = |operand| match operand {
             ScalarOperand::Literal(value) => Some(value),
-            ScalarOperand::Variable(var) if var < 0 => Some(persistent.get_global(var).unwrap_or(0)),
+            ScalarOperand::Variable(var) if var < 0 => {
+                Some(persistent.get_global(var).unwrap_or(0))
+            }
             ScalarOperand::Variable(var) => local.and_then(|local| local.get_local(var)),
         };
-        let (Some(role), Some(attribute), Some(value)) =
-            (resolve(self.role), resolve(self.attribute), resolve(self.value))
-        else {
+        let (Some(role), Some(attribute), Some(value)) = (
+            resolve(self.role),
+            resolve(self.attribute),
+            resolve(self.value),
+        ) else {
             log::warn!("SCE SetRoleResource could not resolve a scalar operand: {self:?}");
             return;
         };
         let role = i32::from(role as u16);
-        if !Resource::try_from(attribute)
-            .is_ok_and(|resource| persistent.stats_mut().write_script_resource(role, resource, value))
-        {
+        if !Resource::try_from(attribute).is_ok_and(|resource| {
+            persistent
+                .stats_mut()
+                .write_script_resource(role, resource, value)
+        }) {
             log::warn!("SCE SetRoleResource: unsupported role/attribute {role}/{attribute}");
         }
     }

@@ -290,14 +290,13 @@ impl Pal4Session {
     }
 
     pub(super) fn record_mechanism_minimap_position(&self, position: Vec3) {
-        self.transient
-            .pending_minimap_updates
-            .borrow_mut()
-            .push(MinimapUpdate::MechanismPosition {
+        self.transient.pending_minimap_updates.borrow_mut().push(
+            MinimapUpdate::MechanismPosition {
                 x: position.x,
                 z: position.z,
                 exploring: self.minimap_exploring(),
-            });
+            },
+        );
     }
 
     pub(super) fn clear_mechanism_minimap_positions(&self) {

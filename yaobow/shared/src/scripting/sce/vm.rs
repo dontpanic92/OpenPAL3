@@ -159,9 +159,8 @@ impl SceVm {
         }
         if !self.active_commands.is_empty() {
             let state = &mut self.state;
-            self.active_commands.retain_mut(|cmd| {
-                !cmd.update(self.scene_manager.clone(), ui, state, delta_sec)
-            });
+            self.active_commands
+                .retain_mut(|cmd| !cmd.update(self.scene_manager.clone(), ui, state, delta_sec));
         }
         if !self.state.context().is_running() {
             self.render_family_effects(delta_sec);
@@ -513,16 +512,21 @@ mod camera_tests {
             let mut inst = Vec::new();
             inst.extend(181_u16.to_le_bytes());
             inst.extend(flags.to_le_bytes());
-            let args = [(8, 702.7_f32, 2_i16), (4, -588.62, -3), (2, 806.15, 4), (1, -586.85, -5)]
-                .map(|(bit, value, reference)| {
-                    if flags & bit != 0 {
-                        inst.extend(reference.to_le_bytes());
-                        ScalarOperand::Variable(reference)
-                    } else {
-                        inst.extend(value.to_le_bytes());
-                        ScalarOperand::Literal(value.to_bits() as i32)
-                    }
-                });
+            let args = [
+                (8, 702.7_f32, 2_i16),
+                (4, -588.62, -3),
+                (2, 806.15, 4),
+                (1, -586.85, -5),
+            ]
+            .map(|(bit, value, reference)| {
+                if flags & bit != 0 {
+                    inst.extend(reference.to_le_bytes());
+                    ScalarOperand::Variable(reference)
+                } else {
+                    inst.extend(value.to_le_bytes());
+                    ScalarOperand::Literal(value.to_bits() as i32)
+                }
+            });
             let end = inst.len();
             inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
             let mut context = pal3_context(inst);
@@ -1025,7 +1029,9 @@ impl SceProcContext {
                         ScalarOperand::Literal(data_read::i32(self))
                     }
                 });
-                Some(Box::new(SceCommandSetRoleResource::new(role, attribute, value)))
+                Some(Box::new(SceCommandSetRoleResource::new(
+                    role, attribute, value,
+                )))
             }
             42 => {
                 // LK_Ghost
@@ -1080,7 +1086,9 @@ impl SceProcContext {
             }
             53 if !pal3a => {
                 if access_local_var & 1 != 0 {
-                    Some(Box::new(SceCommandGetLeastFavorite::new(data_read::i16(self))))
+                    Some(Box::new(SceCommandGetLeastFavorite::new(data_read::i16(
+                        self,
+                    ))))
                 } else {
                     // A literal destination only changes the native argument temporary.
                     let _ = data_read::i32(self);
@@ -1180,7 +1188,11 @@ impl SceProcContext {
                 command!(self, SceCommandObjectActive, object_id: i32, active: i32)
             }
             86 => {
-                let wait = if pal3a { data_read::i32(self) <= 0 } else { true };
+                let wait = if pal3a {
+                    data_read::i32(self) <= 0
+                } else {
+                    true
+                };
                 let rows = data_read::i32(self);
                 let name = data_read::string(self);
                 Some(Box::new(SceCommandCaption::new(name, rows, wait)))
@@ -1213,8 +1225,13 @@ impl SceProcContext {
                 // FadeInWhite
                 command!(self, SceCommandFadeInWhite)
             }
-            100 => Some(Box::new(SceCommandAssistantEntry::deal(data_read::string(self)))),
-            101 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
+            100 => Some(Box::new(SceCommandAssistantEntry::deal(data_read::string(
+                self,
+            )))),
+            101 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             101 => {
                 if access_local_var & 1 != 0 {
                     Some(Box::new(SceCommandGetHockShopGrade(data_read::i16(self))))
@@ -1238,8 +1255,14 @@ impl SceProcContext {
             }
             105 if !pal3a => Some(Box::new(SceCommandKillFlyer::new())),
             105 if pal3a => Some(Box::new(SceCommandNop::new())),
-            103 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(7, data_read::i32(self)))),
-            103 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
+            103 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(
+                7,
+                data_read::i32(self),
+            ))),
+            103 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             106 if pal3a => {
                 let _ = data_read::i32(self);
                 Some(Box::new(SceCommandNop::new()))
@@ -1248,12 +1271,18 @@ impl SceProcContext {
                 // ENCAMP_Entry
                 Some(Box::new(SceCommandEncampEntry::new(data_read::i32(self))))
             }
-            107 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
+            107 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             107 => {
                 // SKEE_Entry (`0x436f40`)
                 command!(self, SceCommandSkeeEntry, after_proc_id: i32)
             }
-            108 if pal3a => { let _ = data_read::i16(self); Some(Box::new(SceCommandNop::new())) }
+            108 if pal3a => {
+                let _ = data_read::i16(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             108 => {
                 // Get Appr
                 command!(self, SceCommandGetAppr, var: i16)
@@ -1347,7 +1376,10 @@ impl SceProcContext {
                         122 => HockShopSetting::Interest,
                         _ => HockShopSetting::Redemption,
                     };
-                    Some(Box::new(SceCommandGetHockShopSetting(setting, data_read::i16(self))))
+                    Some(Box::new(SceCommandGetHockShopSetting(
+                        setting,
+                        data_read::i16(self),
+                    )))
                 } else {
                     let _ = data_read::i32(self);
                     Some(Box::new(SceCommandNop::new()))
@@ -1368,7 +1400,9 @@ impl SceProcContext {
                 } else {
                     ScalarOperand::Literal(data_read::i32(self))
                 };
-                Some(Box::new(SceCommandSetBigMapElement::from_operands(id, option)))
+                Some(Box::new(SceCommandSetBigMapElement::from_operands(
+                    id, option,
+                )))
             }
             126 => {
                 // GetSwitch
@@ -1390,7 +1424,10 @@ impl SceProcContext {
                     x as f32, y as f32, z as f32,
                 ))))
             }
-            129 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
+            129 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             129 => {
                 // SKEE_Entry alias (`0x436f40` registered at both 107 and 129)
                 command!(self, SceCommandSkeeEntry, after_proc_id: i32)
@@ -1479,20 +1516,26 @@ impl SceProcContext {
                 // CEft_Role
                 Some(Box::new(SceCommandSceneEffect::role(data_read::i32(self))))
             }
-            146 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(3, data_read::i32(self)))),
-            146 if pal3a => { let _ = data_read::i32(self); Some(Box::new(SceCommandNop::new())) }
+            146 if !pal3a => Some(Box::new(SceCommandAssistantEntry::new(
+                3,
+                data_read::i32(self),
+            ))),
+            146 if pal3a => {
+                let _ = data_read::i32(self);
+                Some(Box::new(SceCommandNop::new()))
+            }
             145 => {
                 // AverageLv
                 if pal3a {
                     // PAL3A 0x440c3a consumes only the role; the native offset is zero.
-                    Some(Box::new(SceCommandAverageLv::new_pal3a(data_read::i32(self))))
+                    Some(Box::new(SceCommandAverageLv::new_pal3a(data_read::i32(
+                        self,
+                    ))))
                 } else {
                     command!(self, SceCommandAverageLv, role_id: i32, offset: i32)
                 }
             }
-            147 => {
-                Some(Box::new(SceCommandSwitch2Menu))
-            }
+            147 => Some(Box::new(SceCommandSwitch2Menu)),
             148 => {
                 // CEft_Load
                 Some(Box::new(SceCommandSceneEffect::load(data_read::i32(self))))
@@ -1535,9 +1578,7 @@ impl SceProcContext {
                 // CameraYaw
                 Some(Box::new(SceCommandCameraControl::Yaw(data_read::f32(self))))
             }
-            156 => {
-                Some(Box::new(SceCommandXjPic))
-            }
+            156 => Some(Box::new(SceCommandXjPic)),
             157 if !pal3a && access_local_var == 0 => {
                 command!(self, SceCommandFieldNotice, text: string)
             }
@@ -1549,9 +1590,7 @@ impl SceProcContext {
                 };
                 Some(Box::new(SceCommandObjNotLoad::new(id)))
             }
-            159 => {
-                Some(Box::new(SceCommandInitFlower))
-            }
+            159 => Some(Box::new(SceCommandInitFlower)),
             160 if pal3a => Some(Box::new(SceCommandGhostHuntEntry::default())),
             162 => {
                 let alpha = data_read::f32(self);
@@ -2054,7 +2093,8 @@ mod assignment_tests {
                     format!("/scene/{scene}/{block}.scn"),
                     crate::GameType::PAL3,
                 );
-                let node = scn.nodes
+                let node = scn
+                    .nodes
                     .iter()
                     .find(|node| node.index == object)
                     .unwrap_or_else(|| panic!("Missing tent {object} in {scene}/{block}"));
@@ -2081,14 +2121,20 @@ mod assignment_tests {
             ("Q12", 107, 2593, 6210),
             ("Q14", 1301, 1496, 6206),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/{scene}/{scene}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                format!("/scene/{scene}/{scene}.sce"),
+            ));
             let mut context = SceProcContext::new_from_id(sce, proc);
             while context.program_counter < offset {
                 assert!(context.decode_next_cmd(false).is_some(), "{scene}/{proc}");
             }
             assert_eq!(context.program_counter, offset, "{scene}/{proc}");
             let command = context.decode_next_cmd(false).unwrap();
-            assert_eq!(command.debug(), SceCommandSpecifyCompos::new(product).debug());
+            assert_eq!(
+                command.debug(),
+                SceCommandSpecifyCompos::new(product).debug()
+            );
             assert!(command.blocks_script());
             assert_eq!(context.program_counter, offset + 8);
             assert!(context.decode_next_cmd(false).is_some());
@@ -2108,14 +2154,32 @@ mod assignment_tests {
             inst.extend_from_slice(&0u16.to_le_bytes());
             let sce = Rc::new(SceFile {
                 proc_num: 1,
-                proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "rest".into() }],
-                procs: HashMap::from([(1, SceProc { id: 1, name: "rest".into(), local_vars: vec![], inst })]),
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "rest".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "rest".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
             let command = context.decode_next_cmd(pal3a).unwrap();
-            assert_eq!(command.debug(), "SceCommandShowChatRest { config_file: \"rest.txt\", enough_money_proc: 10, not_enough_money_proc: 11, after_rest_proc: 12 }");
+            assert_eq!(
+                command.debug(),
+                "SceCommandShowChatRest { config_file: \"rest.txt\", enough_money_proc: 10, not_enough_money_proc: 11, after_rest_proc: 12 }"
+            );
             assert!(!command.blocks_script());
-            assert_eq!(context.decode_next_cmd(pal3a).unwrap().debug(), "SceCommandXjPic");
+            assert_eq!(
+                context.decode_next_cmd(pal3a).unwrap().debug(),
+                "SceCommandXjPic"
+            );
             assert!(context.proc_completed());
         }
     }
@@ -2123,24 +2187,45 @@ mod assignment_tests {
     #[test]
     fn pal3a_native_stubs_consume_operands_without_blocking_or_loading() {
         let mut inst = vec![];
-        for (opcode, operands) in [(101, vec![1i32]), (103, vec![23]), (104, vec![]), (105, vec![]), (106, vec![7]), (107, vec![9]), (108, vec![]), (111, vec![-1]), (127, vec![99, 1234]), (129, vec![8]), (146, vec![31])] {
+        for (opcode, operands) in [
+            (101, vec![1i32]),
+            (103, vec![23]),
+            (104, vec![]),
+            (105, vec![]),
+            (106, vec![7]),
+            (107, vec![9]),
+            (108, vec![]),
+            (111, vec![-1]),
+            (127, vec![99, 1234]),
+            (129, vec![8]),
+            (146, vec![31]),
+        ] {
             inst.extend_from_slice(&(opcode as u16).to_le_bytes());
             inst.extend_from_slice(&0u16.to_le_bytes());
             for operand in operands {
                 inst.extend_from_slice(&operand.to_le_bytes());
             }
-            if opcode == 108 { inst.extend_from_slice(&(-1i16).to_le_bytes()); }
+            if opcode == 108 {
+                inst.extend_from_slice(&(-1i16).to_le_bytes());
+            }
         }
         inst.extend_from_slice(&156u16.to_le_bytes());
         inst.extend_from_slice(&0u16.to_le_bytes());
         let sce = Rc::new(SceFile {
             proc_num: 1,
             proc_headers: vec![SceProcHeader {
-                id: 1, offset: 0, name: "stubs".into(),
+                id: 1,
+                offset: 0,
+                name: "stubs".into(),
             }],
             procs: HashMap::from([(
                 1,
-                SceProc { id: 1, name: "stubs".into(), local_vars: vec![], inst },
+                SceProc {
+                    id: 1,
+                    name: "stubs".into(),
+                    local_vars: vec![],
+                    inst,
+                },
             )]),
         });
         let mut context = SceProcContext::new_from_id(sce, 1);
@@ -2175,11 +2260,18 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "combat".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "combat".into(),
                 }],
                 procs: HashMap::from([(
                     1,
-                    SceProc { id: 1, name: "combat".into(), local_vars: vec![], inst },
+                    SceProc {
+                        id: 1,
+                        name: "combat".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
@@ -2247,8 +2339,20 @@ mod assignment_tests {
         inst.extend_from_slice(&0u16.to_le_bytes());
         let sce = Rc::new(SceFile {
             proc_num: 1,
-            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "assistant".into() }],
-            procs: HashMap::from([(1, SceProc { id: 1, name: "assistant".into(), local_vars: vec![], inst })]),
+            proc_headers: vec![SceProcHeader {
+                id: 1,
+                offset: 0,
+                name: "assistant".into(),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc {
+                    id: 1,
+                    name: "assistant".into(),
+                    local_vars: vec![],
+                    inst,
+                },
+            )]),
         });
         let mut context = SceProcContext::new_from_id(sce.clone(), 1);
         for expected in [
@@ -2260,11 +2364,17 @@ mod assignment_tests {
             assert_eq!(command.debug(), expected);
             assert!(command.blocks_script());
         }
-        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandXjPic");
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandXjPic"
+        );
         assert!(context.proc_completed());
         let mut pal3a = SceProcContext::new_from_id(sce, 1);
         let command = pal3a.decode_next_cmd(true).unwrap();
-        assert_eq!(command.debug(), "SceCommandAssistantEntry { mode: 2, operand: 0, path: Some(\"deal!\"), requested: false }");
+        assert_eq!(
+            command.debug(),
+            "SceCommandAssistantEntry { mode: 2, operand: 0, path: Some(\"deal!\"), requested: false }"
+        );
         assert!(command.blocks_script());
     }
 
@@ -2293,14 +2403,29 @@ mod assignment_tests {
         inst.extend_from_slice(&0u16.to_le_bytes());
         let sce = Rc::new(SceFile {
             proc_num: 1,
-            proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "flyer".into() }],
-            procs: HashMap::from([(1, SceProc { id: 1, name: "flyer".into(), local_vars: vec![], inst })]),
+            proc_headers: vec![SceProcHeader {
+                id: 1,
+                offset: 0,
+                name: "flyer".into(),
+            }],
+            procs: HashMap::from([(
+                1,
+                SceProc {
+                    id: 1,
+                    name: "flyer".into(),
+                    local_vars: vec![],
+                    inst,
+                },
+            )]),
         });
         let mut context = SceProcContext::new_from_id(sce.clone(), 1);
         let command = context.decode_next_cmd(false).unwrap();
         assert_eq!(command.debug(), "SceCommandKillFlyer { requested: false }");
         assert!(command.blocks_script());
-        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandXjPic");
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandXjPic"
+        );
         assert!(context.proc_completed());
     }
 
@@ -2322,11 +2447,18 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "switch".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "switch".into(),
                 }],
                 procs: HashMap::from([(
                     1,
-                    SceProc { id: 1, name: "switch".into(), local_vars: vec![], inst },
+                    SceProc {
+                        id: 1,
+                        name: "switch".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
@@ -2370,11 +2502,18 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "map".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "map".into(),
                 }],
                 procs: HashMap::from([(
                     1,
-                    SceProc { id: 1, name: "map".into(), local_vars: vec![], inst },
+                    SceProc {
+                        id: 1,
+                        name: "map".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
@@ -2412,11 +2551,18 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "sword".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "sword".into(),
                 }],
                 procs: HashMap::from([(
                     1,
-                    SceProc { id: 1, name: "sword".into(), local_vars: vec![], inst },
+                    SceProc {
+                        id: 1,
+                        name: "sword".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
@@ -2441,9 +2587,7 @@ mod assignment_tests {
     fn menu_feature_commands_decode_in_both_titles_without_consuming_the_next_opcode() {
         for pal3a in [false, true] {
             let mut inst = vec![];
-            for (cmd, flag, operand) in [
-                (109, 0, -2i32), (110, 1, -1), (109, 1, 7), (110, 0, 0),
-            ] {
+            for (cmd, flag, operand) in [(109, 0, -2i32), (110, 1, -1), (109, 1, 7), (110, 0, 0)] {
                 inst.extend_from_slice(&(cmd as u16).to_le_bytes());
                 inst.extend_from_slice(&(flag as u16).to_le_bytes());
                 if flag == 0 {
@@ -2457,11 +2601,18 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "menu".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "menu".into(),
                 }],
                 procs: HashMap::from([(
                     1,
-                    SceProc { id: 1, name: "menu".into(), local_vars: vec![], inst },
+                    SceProc {
+                        id: 1,
+                        name: "menu".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
@@ -2501,12 +2652,17 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "screen".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "screen".into(),
                 }],
                 procs: HashMap::from([(
                     1,
                     SceProc {
-                        id: 1, name: "screen".into(), local_vars: vec![], inst,
+                        id: 1,
+                        name: "screen".into(),
+                        local_vars: vec![],
+                        inst,
                     },
                 )]),
             });
@@ -2546,12 +2702,17 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "hy".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "hy".into(),
                 }],
                 procs: HashMap::from([(
                     1,
                     SceProc {
-                        id: 1, name: "hy".into(), local_vars: vec![], inst,
+                        id: 1,
+                        name: "hy".into(),
+                        local_vars: vec![],
+                        inst,
                     },
                 )]),
             });
@@ -2591,12 +2752,17 @@ mod assignment_tests {
             let sce = Rc::new(SceFile {
                 proc_num: 1,
                 proc_headers: vec![SceProcHeader {
-                    id: 1, offset: 0, name: "water".into(),
+                    id: 1,
+                    offset: 0,
+                    name: "water".into(),
                 }],
                 procs: HashMap::from([(
                     1,
                     SceProc {
-                        id: 1, name: "water".into(), local_vars: vec![], inst,
+                        id: 1,
+                        name: "water".into(),
+                        local_vars: vec![],
+                        inst,
                     },
                 )]),
             });
@@ -2622,12 +2788,7 @@ mod assignment_tests {
     fn weather_decodes_literal_and_variable_operands_and_keeps_alignment_in_both_titles() {
         for pal3a in [false, true] {
             let mut inst = vec![];
-            for (cmd, flag, operand) in [
-                (140, 0, -2i32),
-                (151, 1, -1),
-                (140, 1, 7),
-                (151, 0, 0),
-            ] {
+            for (cmd, flag, operand) in [(140, 0, -2i32), (151, 1, -1), (140, 1, 7), (151, 0, 0)] {
                 inst.extend_from_slice(&(cmd as u16).to_le_bytes());
                 inst.extend_from_slice(&(flag as u16).to_le_bytes());
                 if flag == 0 {
@@ -2756,8 +2917,24 @@ mod assignment_tests {
     fn shipped_caption_decodes_for_both_titles() {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         for (variable, pal3a, path, proc, offset, name, rows) in [
-            ("PAL3_ASSET_PATH", false, "/scene/m22/m22.sce", 1004, 283, "13E", 17),
-            ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/m19.sce", 2002, 11221, "s14", 17),
+            (
+                "PAL3_ASSET_PATH",
+                false,
+                "/scene/m22/m22.sce",
+                1004,
+                283,
+                "13E",
+                17,
+            ),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/m19.sce",
+                2002,
+                11221,
+                "s14",
+                17,
+            ),
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
@@ -2975,7 +3152,10 @@ mod assignment_tests {
             let mut context = SceProcContext::new_from_id(sce, 1);
             for id in ["Literal(-1)", "Literal(9)", "Variable(-1)"] {
                 let command = context.decode_next_cmd(pal3a).unwrap();
-                assert_eq!(command.debug(), format!("SceCommandObjNotLoad {{ id: {id} }}"));
+                assert_eq!(
+                    command.debug(),
+                    format!("SceCommandObjNotLoad {{ id: {id} }}")
+                );
                 assert!(!command.blocks_script());
             }
             assert_eq!(
@@ -3045,7 +3225,10 @@ mod assignment_tests {
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
             let command = context.decode_next_cmd(pal3a).unwrap();
-            assert_eq!(command.debug(), "SceCommandOpenDoor { id: 3, attached: false }");
+            assert_eq!(
+                command.debug(),
+                "SceCommandOpenDoor { id: 3, attached: false }"
+            );
             assert!(!command.blocks_script());
             assert_eq!(context.program_counter, 8);
             assert_eq!(
@@ -3062,7 +3245,14 @@ mod assignment_tests {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         for (variable, pal3a, path, proc, offset, id) in [
             ("PAL3_ASSET_PATH", false, "/scene/q01/Q01.sce", 369, 32, 4),
-            ("PAL3A_ASSET_PATH", true, "/scene/sce/Sce/q10.sce", 1001, 70, 1),
+            (
+                "PAL3A_ASSET_PATH",
+                true,
+                "/scene/sce/Sce/q10.sce",
+                1001,
+                70,
+                1,
+            ),
         ] {
             let vfs = packfs::init_virtual_fs(std::env::var(variable).unwrap(), None);
             let sce = Rc::new(sce_load_from_file(&vfs, path));
@@ -3088,7 +3278,10 @@ mod assignment_tests {
             assert_eq!(completion.debug(), SceCommandCompletionSave.debug());
             assert!(!completion.blocks_script());
             assert_eq!(context.program_counter, offset + 4);
-            assert_eq!(context.decode_next_cmd(true).unwrap().debug(), SceCommandSwitch2Menu.debug());
+            assert_eq!(
+                context.decode_next_cmd(true).unwrap().debug(),
+                SceCommandSwitch2Menu.debug()
+            );
             assert_eq!(context.program_counter, offset + 8);
         }
     }
@@ -4233,15 +4426,26 @@ mod gameplay_tests {
             ("q06", &[(3001, 1122, 5, 3, 0)][..]),
             (
                 "q07",
-                &[(1015, 733, 0, 5, 0), (3001, 1261, 5, 1, 0), (3002, 1273, 5, 1, 0)][..],
+                &[
+                    (1015, 733, 0, 5, 0),
+                    (3001, 1261, 5, 1, 0),
+                    (3002, 1273, 5, 1, 0),
+                ][..],
             ),
             (
                 "q09",
-                &[(3005, 2218, 4, 0, 0), (3008, 2700, 0, 4, 1), (3013, 3349, 5, 0, 0)][..],
+                &[
+                    (3005, 2218, 4, 0, 0),
+                    (3008, 2700, 0, 4, 1),
+                    (3013, 3349, 5, 0, 0),
+                ][..],
             ),
             ("q10", &[(1027, 4820, 3, 5, 0)][..]),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             for &(procedure, offset, right, left, local) in records {
                 let mut context = SceProcContext::new_from_id(sce.clone(), procedure);
                 context.program_counter = offset;
@@ -4285,7 +4489,12 @@ mod gameplay_tests {
         for (file, calls) in [
             (
                 "q01",
-                &[(2008, 2055, 3), (2016, 6059, 3), (3001, 3107, 8), (3002, 686, 8)][..],
+                &[
+                    (2008, 2055, 3),
+                    (2016, 6059, 3),
+                    (3001, 3107, 8),
+                    (3002, 686, 8),
+                ][..],
             ),
             ("q02", &[(2004, 2203, 4)][..]),
             ("q03", &[(1005, 16096, 4)][..]),
@@ -4294,10 +4503,18 @@ mod gameplay_tests {
             ("q07", &[(2002, 1942, 2), (3003, 1002, 16)][..]),
             (
                 "q09",
-                &[(3002, 331, 47), (3020, 4093, 60), (3020, 4141, 60), (3020, 4446, 60)][..],
+                &[
+                    (3002, 331, 47),
+                    (3020, 4093, 60),
+                    (3020, 4141, 60),
+                    (3020, 4446, 60),
+                ][..],
             ),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             for &(procedure, offset, id) in calls {
                 let mut context = SceProcContext::new_from_id(sce.clone(), procedure);
                 context.program_counter = offset;
@@ -4329,7 +4546,9 @@ mod gameplay_tests {
             battle,
             [
                 b"\xc3\0\0\0\x04\0P55\0".as_slice(),
-                &[705_i32, 0, 0, 0, 0, 0].map(i32::to_le_bytes).as_flattened(),
+                &[705_i32, 0, 0, 0, 0, 0]
+                    .map(i32::to_le_bytes)
+                    .as_flattened(),
             ]
             .concat()
         );
@@ -4372,12 +4591,20 @@ mod gameplay_tests {
                     }],
                     procs: HashMap::from([(
                         1,
-                        SceProc { id: 1, name: "test".into(), local_vars: vec![], inst },
+                        SceProc {
+                            id: 1,
+                            name: "test".into(),
+                            local_vars: vec![],
+                            inst,
+                        },
                     )]),
                 });
                 let mut context = SceProcContext::new_from_id(sce, 1);
                 let command = context.decode_next_cmd(true).unwrap();
-                let expected = SceCommandBattleRequestFlag { second: opcode == 177, value };
+                let expected = SceCommandBattleRequestFlag {
+                    second: opcode == 177,
+                    value,
+                };
                 assert_eq!(command.debug(), expected.debug());
                 assert_eq!(context.program_counter, end);
                 let command = context.decode_next_cmd(true).unwrap();
@@ -4393,13 +4620,20 @@ mod gameplay_tests {
         use crate::openpal3::loaders::sce_loader::sce_load_from_file;
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
         for (file, offset, second) in [("m05", 7327, false), ("m17", 2021, true)] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             let mut context = SceProcContext::new_from_id(sce, 2001);
             context.program_counter = offset;
             let command = context.decode_next_cmd(true).unwrap();
             assert_eq!(
                 command.debug(),
-                SceCommandBattleRequestFlag { second, value: ScalarOperand::Literal(1) }.debug(),
+                SceCommandBattleRequestFlag {
+                    second,
+                    value: ScalarOperand::Literal(1)
+                }
+                .debug(),
             );
             assert!(!command.blocks_script());
             assert_eq!(context.program_counter, offset + 8);
@@ -4417,7 +4651,8 @@ mod gameplay_tests {
             SceCommandCombatBoss::with_music(
                 [0, 0, 0, 0, 0, 719].map(ScalarOperand::Literal),
                 "P31".into(),
-            ).debug(),
+            )
+            .debug(),
         );
     }
 
@@ -4454,7 +4689,10 @@ mod gameplay_tests {
             ("q08", 2001, 2075, "P55", [0, 0, 0, 710, 710, 711]),
             ("q09", 3005, 2682, "P30", [0, 0, 0, 7373, 7809, 0]),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             let mut context = SceProcContext::new_from_id(sce, procedure);
             context.program_counter = offset;
             let battle = context.decode_next_cmd(true).unwrap();
@@ -4473,8 +4711,8 @@ mod gameplay_tests {
         for flags in 0..4_u16 {
             let mut inst = Vec::from(197_u16.to_le_bytes());
             inst.extend(flags.to_le_bytes());
-            let [value, role] = [(2, -17_i32, -32767_i16), (1, 0x7123_ffff, 2)].map(
-                |(bit, literal, reference)| {
+            let [value, role] =
+                [(2, -17_i32, -32767_i16), (1, 0x7123_ffff, 2)].map(|(bit, literal, reference)| {
                     if flags & bit != 0 {
                         inst.extend(reference.to_le_bytes());
                         ScalarOperand::Variable(reference)
@@ -4482,17 +4720,31 @@ mod gameplay_tests {
                         inst.extend(literal.to_le_bytes());
                         ScalarOperand::Literal(literal)
                     }
-                },
-            );
+                });
             let end = inst.len();
             let sce = Rc::new(SceFile {
                 proc_num: 1,
-                proc_headers: vec![SceProcHeader { id: 1, offset: 0, name: "test".into() }],
-                procs: HashMap::from([(1, SceProc { id: 1, name: "test".into(), local_vars: vec![], inst })]),
+                proc_headers: vec![SceProcHeader {
+                    id: 1,
+                    offset: 0,
+                    name: "test".into(),
+                }],
+                procs: HashMap::from([(
+                    1,
+                    SceProc {
+                        id: 1,
+                        name: "test".into(),
+                        local_vars: vec![],
+                        inst,
+                    },
+                )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
             let command = context.decode_next_cmd(true).unwrap();
-            assert_eq!(command.debug(), SceCommandRoleInteractionFacing(value, role).debug());
+            assert_eq!(
+                command.debug(),
+                SceCommandRoleInteractionFacing(value, role).debug()
+            );
             assert!(!command.blocks_script());
             assert_eq!(context.program_counter, end);
         }
@@ -4510,7 +4762,11 @@ mod gameplay_tests {
             let command = context.decode_next_cmd(true).unwrap();
             assert_eq!(
                 command.debug(),
-                SceCommandRoleInteractionFacing(ScalarOperand::Literal(value), ScalarOperand::Literal(4)).debug(),
+                SceCommandRoleInteractionFacing(
+                    ScalarOperand::Literal(value),
+                    ScalarOperand::Literal(4)
+                )
+                .debug(),
             );
             assert!(!command.blocks_script());
             assert_eq!(context.program_counter, offset + 12);
@@ -4625,7 +4881,9 @@ mod gameplay_tests {
                 let command = context.decode_next_cmd(true).unwrap();
                 assert_eq!(
                     command.debug(),
-                    format!("SceCommandRoleSetHeight {{ height: {height_bits}, role: {role_bits} }}")
+                    format!(
+                        "SceCommandRoleSetHeight {{ height: {height_bits}, role: {role_bits} }}"
+                    )
                 );
                 assert!(!command.blocks_script());
                 assert_eq!(context.program_counter, len);
@@ -4651,7 +4909,10 @@ mod gameplay_tests {
                 ][..],
             ),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             for &(procedure, offset, height, role) in records {
                 let mut context = SceProcContext::new_from_id(sce.clone(), procedure);
                 context.program_counter = offset;
@@ -4754,8 +5015,8 @@ mod gameplay_tests {
             } else {
                 inst.extend(3_i16.to_le_bytes());
             }
-            let args = [(4, 140_i32, -2_i16), (2, 365, 4), (1, 33, -5)].map(
-                |(bit, value, reference)| {
+            let args =
+                [(4, 140_i32, -2_i16), (2, 365, 4), (1, 33, -5)].map(|(bit, value, reference)| {
                     if flags & bit == 0 {
                         inst.extend(value.to_le_bytes());
                         ScalarOperand::Literal(value)
@@ -4763,8 +5024,7 @@ mod gameplay_tests {
                         inst.extend(reference.to_le_bytes());
                         ScalarOperand::Variable(reference)
                     }
-                },
-            );
+                });
             let end = inst.len();
             inst.extend([2, 0, 0, 0, 1, 0, 0, 0]);
             let sce = Rc::new(SceFile {
@@ -4808,14 +5068,20 @@ mod gameplay_tests {
             ("q06", 2011, 4105, "j05", 195, 194, 24),
             ("m15", 2002, 2977, "j06", 23, 166, 17),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             let mut context = SceProcContext::new_from_id(sce, procedure);
             context.program_counter = offset;
             let command = context.decode_next_cmd(true).unwrap();
             assert_eq!(
                 command.debug(),
-                SceCommandRolePathWithClip::new(clip.into(), [z, x, role].map(ScalarOperand::Literal))
-                    .debug()
+                SceCommandRolePathWithClip::new(
+                    clip.into(),
+                    [z, x, role].map(ScalarOperand::Literal)
+                )
+                .debug()
             );
             assert_eq!(context.program_counter, offset + 22);
         }
@@ -4831,13 +5097,18 @@ mod gameplay_tests {
             ("m14", 1006, 7461, [27.63, 96.32, 27.41, -96.75]),
             ("m14", 6002, 186, [27.63, 96.32, 27.41, -96.75]),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, &format!("/scene/sce/Sce/{file}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                &format!("/scene/sce/Sce/{file}.sce"),
+            ));
             let mut context = SceProcContext::new_from_id(sce, procedure);
             context.program_counter = offset;
             assert_eq!(
                 context.decode_next_cmd(true).unwrap().debug(),
-                SceCommandCameraDirection(points.map(|v| ScalarOperand::Literal(v.to_bits() as i32)))
-                    .debug()
+                SceCommandCameraDirection(
+                    points.map(|v| ScalarOperand::Literal(v.to_bits() as i32))
+                )
+                .debug()
             );
             assert_eq!(context.program_counter, offset + 20);
         }
@@ -5038,7 +5309,10 @@ mod gameplay_tests {
                 [1, 1, 1084227584, 1141374976, -1041356554, 1111608525],
             ),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/sce/Sce/{map}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                format!("/scene/sce/Sce/{map}.sce"),
+            ));
             assert_eq!(
                 sce.procs[&proc].inst[offset..offset + 2],
                 opcode.to_le_bytes()
@@ -5125,7 +5399,10 @@ mod gameplay_tests {
             ("q10", 1027, 4988, 0, 2),
             ("q10", 1401, 5979, 1, 0),
         ] {
-            let sce = Rc::new(sce_load_from_file(&vfs, format!("/scene/sce/Sce/{map}.sce")));
+            let sce = Rc::new(sce_load_from_file(
+                &vfs,
+                format!("/scene/sce/Sce/{map}.sce"),
+            ));
             let mut context = SceProcContext::new_from_id(sce, proc);
             context.program_counter = offset;
             let command = context.decode_next_cmd(true).unwrap();
@@ -5271,7 +5548,9 @@ mod gameplay_tests {
             let grade = if proc == 369 { 4 } else { 0 };
             assert_eq!(
                 context.decode_next_cmd(false).unwrap().debug(),
-                format!("SceCommandNativeCmp {{ opcode: 8, lhs: Variable(0), rhs: Literal({grade}) }}")
+                format!(
+                    "SceCommandNativeCmp {{ opcode: 8, lhs: Variable(0), rhs: Literal({grade}) }}"
+                )
             );
             assert_eq!(context.program_counter, 24);
         }
@@ -5284,11 +5563,18 @@ mod gameplay_tests {
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
         let sce = Rc::new(sce_load_from_file(&vfs, "/scene/Q01/Q01.sce"));
         for (proc, offset) in [(1294, 1068), (1295, 1076), (1306, 870)] {
-            assert_eq!(&sce.procs[&proc].inst[offset..offset + 6], &[120, 0, 1, 0, 4, 0]);
+            assert_eq!(
+                &sce.procs[&proc].inst[offset..offset + 6],
+                &[120, 0, 1, 0, 4, 0]
+            );
             let mut context = SceProcContext::new_from_id(sce.clone(), proc);
             context.program_counter = offset;
             let command = context.decode_next_cmd(false).unwrap();
-            assert_eq!(command.debug(), "SceCommandGetHockShopSetting(Strategy, 4)", "{proc}");
+            assert_eq!(
+                command.debug(),
+                "SceCommandGetHockShopSetting(Strategy, 4)",
+                "{proc}"
+            );
             assert!(!command.blocks_script());
             assert_eq!(context.program_counter, offset + 6);
             assert!(context.decode_next_cmd(false).is_some());
@@ -5315,7 +5601,11 @@ mod gameplay_tests {
             }
             assert_eq!(context.program_counter, 36);
             let command = context.decode_next_cmd(false).unwrap();
-            assert_eq!(command.debug(), "SceCommandGetHockShopSetting(Period, 1)", "{proc}");
+            assert_eq!(
+                command.debug(),
+                "SceCommandGetHockShopSetting(Period, 1)",
+                "{proc}"
+            );
             assert!(!command.blocks_script());
             assert_eq!(context.program_counter, 42);
             assert!(context.decode_next_cmd(false).is_some());
@@ -5355,7 +5645,9 @@ mod gameplay_tests {
             assert_eq!(context.program_counter, offset + 14);
             assert_eq!(
                 context.decode_next_cmd(false).unwrap().debug(),
-                format!("SceCommandNativeCmp {{ opcode: 8, lhs: Variable({variable}), rhs: Literal(0) }}")
+                format!(
+                    "SceCommandNativeCmp {{ opcode: 8, lhs: Variable({variable}), rhs: Literal(0) }}"
+                )
             );
             assert_eq!(context.program_counter, offset + 24);
         }
@@ -5368,7 +5660,14 @@ mod gameplay_tests {
             122,
             2,
             "SceCommandGetHockShopSetting(Interest, 2)",
-            &[(1291, 336), (1292, 418), (1293, 398), (1294, 358), (1295, 380), (1306, 328)],
+            &[
+                (1291, 336),
+                (1292, 418),
+                (1293, 398),
+                (1294, 358),
+                (1295, 380),
+                (1306, 328),
+            ],
         );
     }
 
@@ -5379,7 +5678,14 @@ mod gameplay_tests {
             123,
             3,
             "SceCommandGetHockShopSetting(Redemption, 3)",
-            &[(1291, 664), (1292, 746), (1293, 766), (1294, 722), (1295, 718), (1306, 600)],
+            &[
+                (1291, 664),
+                (1292, 746),
+                (1293, 766),
+                (1294, 722),
+                (1295, 718),
+                (1306, 600),
+            ],
         );
     }
 
@@ -5410,7 +5716,10 @@ mod gameplay_tests {
                 )]),
             });
             let mut context = SceProcContext::new_from_id(sce, 1);
-            assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandNop");
+            assert_eq!(
+                context.decode_next_cmd(false).unwrap().debug(),
+                "SceCommandNop"
+            );
             assert_eq!(context.program_counter, 8);
             assert_eq!(context.decode_next_cmd(false).unwrap().debug(), expected);
             assert!(context.proc_completed());
@@ -5437,7 +5746,10 @@ mod gameplay_tests {
         let mut context = SceProcContext::new_from_id(sce, 124);
         context.program_counter = 352;
         let command = context.decode_next_cmd(false).unwrap();
-        assert_eq!(command.debug(), "SceCommandGetLeastFavorite { variable: 0 }");
+        assert_eq!(
+            command.debug(),
+            "SceCommandGetLeastFavorite { variable: 0 }"
+        );
         assert!(!command.blocks_script());
         assert_eq!(context.program_counter, 358);
         assert!(context.decode_next_cmd(false).is_some());
@@ -5474,7 +5786,10 @@ mod gameplay_tests {
             )]),
         });
         let mut context = SceProcContext::new_from_id(sce, 1);
-        assert_eq!(context.decode_next_cmd(false).unwrap().debug(), "SceCommandNop");
+        assert_eq!(
+            context.decode_next_cmd(false).unwrap().debug(),
+            "SceCommandNop"
+        );
         assert_eq!(context.program_counter, 8);
         assert_eq!(
             context.decode_next_cmd(false).unwrap().debug(),
@@ -5506,7 +5821,9 @@ mod gameplay_tests {
                 let command = context.decode_next_cmd(false).unwrap();
                 assert_eq!(
                     command.debug(),
-                    format!("SceCommandSetRoleResource {{ role: Literal(0), attribute: Literal({attribute}), value: Literal(1) }}")
+                    format!(
+                        "SceCommandSetRoleResource {{ role: Literal(0), attribute: Literal({attribute}), value: Literal(1) }}"
+                    )
                 );
                 assert!(!command.blocks_script());
                 assert_eq!(context.program_counter, start + (index + 1) * 16);
@@ -5687,7 +6004,8 @@ mod gameplay_tests {
         );
         assert!(boss.blocks_script());
         assert!(!boss.loads_scene());
-        let loader = Box::new(SceCommandLoadScene::new("q01".into(), "x".into())) as Box<dyn SceCommand>;
+        let loader =
+            Box::new(SceCommandLoadScene::new("q01".into(), "x".into())) as Box<dyn SceCommand>;
         assert!(loader.blocks_script());
         assert!(loader.loads_scene());
         let row = SceCommandEntryRow::new(0, 1000);
@@ -5879,11 +6197,7 @@ fn sce_has_proc(sce: &SceFile, proc_id: u32) -> bool {
 }
 
 impl SceExecutionContext {
-    pub fn new(
-        sce: Rc<SceFile>,
-        sce_name: String,
-        options: Option<SceExecutionOptions>,
-    ) -> Self {
+    pub fn new(sce: Rc<SceFile>, sce_name: String, options: Option<SceExecutionOptions>) -> Self {
         Self {
             init_sce: sce.clone(),
             sce,
@@ -5930,7 +6244,10 @@ impl SceExecutionContext {
         {
             return source.clone();
         }
-        if proc_id < 100 && !sce_has_proc(&self.sce, proc_id) && sce_has_proc(&self.init_sce, proc_id) {
+        if proc_id < 100
+            && !sce_has_proc(&self.sce, proc_id)
+            && sce_has_proc(&self.init_sce, proc_id)
+        {
             self.init_sce.clone()
         } else {
             self.sce.clone()
@@ -6133,7 +6450,9 @@ impl SceExecutionContext {
     }
 
     pub fn set_local(&mut self, var: i16, value: i32) {
-        self.active_proc_context_mut().unwrap().set_local(var, value);
+        self.active_proc_context_mut()
+            .unwrap()
+            .set_local(var, value);
     }
 
     pub(super) fn run_mode(&self) -> i32 {
@@ -6218,7 +6537,11 @@ impl SceExecutionContext {
             .iter()
             .find(|instance| instance.id == id)
             .is_some_and(|instance| {
-                instance.context.pal3a_camera_tasks.iter().any(|(_, wait)| *wait)
+                instance
+                    .context
+                    .pal3a_camera_tasks
+                    .iter()
+                    .any(|(_, wait)| *wait)
             })
     }
 
@@ -6496,10 +6819,16 @@ mod module_lifetime_tests {
         struct TraceHooks(Arc<Mutex<Vec<String>>>);
         impl SceProcHooks for TraceHooks {
             fn proc_begin(&self, sce_name: &str, proc_id: u32, _global_state: &mut GlobalState) {
-                self.0.lock().unwrap().push(format!("begin:{sce_name}:{proc_id}"));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("begin:{sce_name}:{proc_id}"));
             }
             fn proc_end(&self, sce_name: &str, proc_id: u32, _global_state: &mut GlobalState) {
-                self.0.lock().unwrap().push(format!("end:{sce_name}:{proc_id}"));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("end:{sce_name}:{proc_id}"));
             }
         }
 
@@ -6528,9 +6857,21 @@ mod module_lifetime_tests {
         let sce = Rc::new(SceFile {
             proc_num: 3,
             proc_headers: vec![
-                SceProcHeader { id: 100, offset: 0, name: "parent".into() },
-                SceProcHeader { id: 200, offset: 0, name: "child_a".into() },
-                SceProcHeader { id: 201, offset: 0, name: "child_b".into() },
+                SceProcHeader {
+                    id: 100,
+                    offset: 0,
+                    name: "parent".into(),
+                },
+                SceProcHeader {
+                    id: 200,
+                    offset: 0,
+                    name: "child_a".into(),
+                },
+                SceProcHeader {
+                    id: 201,
+                    offset: 0,
+                    name: "child_b".into(),
+                },
             ],
             procs: HashMap::from([
                 (100, make_proc(100, "parent", parent_inst)),
@@ -6581,10 +6922,9 @@ mod module_lifetime_tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let temp_dir = TempDir(std::env::temp_dir().join(format!(
-            "openpal3_sce_vm_test_{}",
-            std::process::id()
-        )));
+        let temp_dir = TempDir(
+            std::env::temp_dir().join(format!("openpal3_sce_vm_test_{}", std::process::id())),
+        );
         std::fs::create_dir_all(&temp_dir.0).unwrap();
         std::fs::write(temp_dir.0.join("music.txt"), b"").unwrap();
         let vfs = mini_fs::MiniFs::new(true).mount(
@@ -6616,22 +6956,36 @@ mod module_lifetime_tests {
         assert_eq!(snapshot1, vec![ScriptInstanceId(1), ScriptInstanceId(2)]);
 
         context.set_active_instance(Some(parent_id));
-        let cmd1 = context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap();
+        let cmd1 = context
+            .get_next_cmd_for_instance(parent_id, &mut gs)
+            .unwrap();
         assert_eq!(cmd1.debug(), "SceCommandCall { proc_id: 200 }");
         context.call_proc(200, &mut gs);
-        let cmd2 = context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap();
+        let cmd2 = context
+            .get_next_cmd_for_instance(parent_id, &mut gs)
+            .unwrap();
         assert_eq!(cmd2.debug(), "SceCommandCall { proc_id: 201 }");
         context.call_proc(201, &mut gs);
         assert_eq!(
-            context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap().debug(),
+            context
+                .get_next_cmd_for_instance(parent_id, &mut gs)
+                .unwrap()
+                .debug(),
             "SceCommandAverageLv { role_id: 1, offset: 0 }"
         );
         assert_eq!(
-            context.get_next_cmd_for_instance(parent_id, &mut gs).unwrap().debug(),
+            context
+                .get_next_cmd_for_instance(parent_id, &mut gs)
+                .unwrap()
+                .debug(),
             "SceCommandScriptRunMode { mode: Literal(1) }"
         );
         // Parent finishes on the same frame!
-        assert!(context.get_next_cmd_for_instance(parent_id, &mut gs).is_none());
+        assert!(
+            context
+                .get_next_cmd_for_instance(parent_id, &mut gs)
+                .is_none()
+        );
         context.set_active_instance(None);
 
         assert!(!context.is_instance_alive(parent_id));
@@ -6658,7 +7012,11 @@ mod module_lifetime_tests {
         // Frame 2 snapshot has [2, 3, 4] in stable insertion order.
         assert_eq!(
             context.snapshot_instance_ids(),
-            vec![ScriptInstanceId(2), ScriptInstanceId(3), ScriptInstanceId(4)]
+            vec![
+                ScriptInstanceId(2),
+                ScriptInstanceId(3),
+                ScriptInstanceId(4)
+            ]
         );
         // Reset clears instances without reusing generation IDs.
         context.reset_instances();

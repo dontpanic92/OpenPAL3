@@ -226,7 +226,7 @@ impl SkinnedMeshComponent {
     fn update_vertex_buffer(
         &self,
         mut vertex_buffer: RefMut<VertexBuffer>,
-       geometry: &Geometry,
+        geometry: &Geometry,
         skin_mats: &[SkinMatrix],
     ) {
         let source = &geometry.vertices;

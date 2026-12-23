@@ -247,7 +247,10 @@ mod tests {
         assert_eq!(data.orbit_target().unwrap().cached_eye, target.cached_eye);
         data.coordinate_mode = 0;
         assert!(data.orbit_target().is_none());
-        assert_eq!(data.eye_orbit_target().unwrap().cached_eye, target.cached_eye);
+        assert_eq!(
+            data.eye_orbit_target().unwrap().cached_eye,
+            target.cached_eye
+        );
         data.coordinate_mode = 1;
         assert!(data.eye_orbit_target().is_none());
         data.is_instant = 1;

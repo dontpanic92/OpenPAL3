@@ -6538,15 +6538,30 @@ fn kind_three_revive_spells_admit_dead_allies_in_every_ui_target_path() {
             assert!(magic.learn(0, id, &data));
             let mut actors = std::array::from_fn(|_| None);
             actors[0] = Some(PhysicalActor::new(
-                10, Attributes { hp: 200, mp: 100, speed: 5, ..Default::default() },
-                Resources { hp: 200, mp: 100, ..Default::default() },
+                10,
+                Attributes {
+                    hp: 200,
+                    mp: 100,
+                    speed: 5,
+                    ..Default::default()
+                },
+                Resources {
+                    hp: 200,
+                    mp: 100,
+                    ..Default::default()
+                },
             ));
             actors[1] = Some(PhysicalActor::new(
-                10, Attributes { hp: 200, speed: 5, ..Default::default() },
+                10,
+                Attributes {
+                    hp: 200,
+                    speed: 5,
+                    ..Default::default()
+                },
                 Resources::default(),
             ));
-            let mut battle = BattleState::new(actors, Opening::PartyReady, 1, 0)
-                .with_party_magic(magic);
+            let mut battle =
+                BattleState::new(actors, Opening::PartyReady, 1, 0).with_party_magic(magic);
             battle.set_game(game);
             let mut commands = BattleCommands::new(battle);
             commands.set_running(true);
@@ -6563,12 +6578,30 @@ fn kind_three_revive_spells_admit_dead_allies_in_every_ui_target_path() {
             assert_eq!(ui.cycle_target_keyboard(&commands), Some(0));
             assert_eq!(ui.cycle_target_keyboard(&commands), Some(1));
             assert!(ui.choose_target(&commands, 1));
-            assert_eq!(ui.take_pending(), Some(BattleUiCommand::Spell {
-                source: 0, spell: id, targets: SpellTargets::Single(1),
-            }));
-            assert!(BattleUi::validate_spell_packet(&commands, 0, id, SpellTargets::Single(1), &data).is_ok());
-            assert!(BattleUi::validate_spell_selection(&commands, 0, id, SpellTargets::Single(1), &data).is_ok());
-            let report = commands.battle_mut_for_test()
+            assert_eq!(
+                ui.take_pending(),
+                Some(BattleUiCommand::Spell {
+                    source: 0,
+                    spell: id,
+                    targets: SpellTargets::Single(1),
+                })
+            );
+            assert!(
+                BattleUi::validate_spell_packet(&commands, 0, id, SpellTargets::Single(1), &data)
+                    .is_ok()
+            );
+            assert!(
+                BattleUi::validate_spell_selection(
+                    &commands,
+                    0,
+                    id,
+                    SpellTargets::Single(1),
+                    &data
+                )
+                .is_ok()
+            );
+            let report = commands
+                .battle_mut_for_test()
                 .resolve_player_spell(0, id, SpellTargets::Single(1), [true; ACTOR_SLOTS], &data)
                 .unwrap();
             assert!(report.targets[0].hp_change > 0);

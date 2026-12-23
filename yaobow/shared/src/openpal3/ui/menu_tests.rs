@@ -5917,7 +5917,8 @@ fn top_right_time_money_and_frame_parity_across_pal3_and_pal3a_tabs() {
             ..Menu::default()
         };
         if tab == 7 {
-            menu.browser.begin_adventure(pal3.game.save_slots(), false, true);
+            menu.browser
+                .begin_adventure(pal3.game.save_slots(), false, true);
         }
         pal3.recorder.calls.borrow_mut().clear();
         menu.paint(&c3, &pal3.game, pointer);
@@ -5954,16 +5955,20 @@ fn top_right_time_money_and_frame_parity_across_pal3_and_pal3a_tabs() {
         pal3a.recorder.calls.borrow_mut().clear();
         menu.paint(&c3a, &pal3a.game, pointer);
         let calls = pal3a.recorder.calls.borrow();
-        let frame_idx = calls.iter().position(|call| matches!(call,
-            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
-            if *texture_com_id == sprite_id("ui/GameMainUI/Communal/Frame.tga")
-                && [*x0, *y0, *x1, *y1] == [597., 0., 800., 549.]
-        ));
-        let tm_idx = calls.iter().position(|call| matches!(call,
-            UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
-            if *texture_com_id == sprite_id("ui/GameMainUI/Communal/TimeMoney.tga")
-                && [*x0, *y0, *x1, *y1] == [597., 0., 800., 41.]
-        ));
+        let frame_idx = calls.iter().position(|call| {
+            matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id("ui/GameMainUI/Communal/Frame.tga")
+                    && [*x0, *y0, *x1, *y1] == [597., 0., 800., 549.]
+            )
+        });
+        let tm_idx = calls.iter().position(|call| {
+            matches!(call,
+                UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, .. }
+                if *texture_com_id == sprite_id("ui/GameMainUI/Communal/TimeMoney.tga")
+                    && [*x0, *y0, *x1, *y1] == [597., 0., 800., 41.]
+            )
+        });
         assert!(
             matches!((frame_idx, tm_idx), (Some(f), Some(t)) if f < t),
             "PAL3A tab {tab} must draw Communal/Frame.tga before 203x41 TimeMoney.tga"

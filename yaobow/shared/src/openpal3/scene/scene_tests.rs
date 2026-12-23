@@ -140,11 +140,18 @@ fn scripted_role_overlap_reenables_native_separation_in_both_titles() {
             let role = owner.inner::<RoleController>();
             role.set_script_height_navigation(scene.nav.clone());
             role.set_native_presence(1);
-            entity.transform().borrow_mut().set_position(&Vec3::new(60., 1., 60.));
+            entity
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(60., 1., 60.));
         }
         let (first, owner) = &actors[0];
         let role = owner.inner::<RoleController>();
-        actors[1].0.transform().borrow_mut().set_position(&Vec3::new(65., 1., 60.));
+        actors[1]
+            .0
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(65., 1., 60.));
         scene.step_role_overlap();
         assert_eq!(first.transform().borrow().position().x, 60.);
         role.set_script_overlap(1);
@@ -1284,7 +1291,12 @@ fn player_movement_slides_at_live_nav_walls_in_both_titles() {
                 Some(role.inner::<RoleController>()),
             )
             .unwrap();
-        assert_eq!((slide.x, slide.y, slide.z), (30., 1., 38.), "{}", game.app_name());
+        assert_eq!(
+            (slide.x, slide.y, slide.z),
+            (30., 1., 38.),
+            "{}",
+            game.app_name()
+        );
     }
 }
 
@@ -1797,7 +1809,9 @@ fn pal3a_world_encounter_checks_monster_cell_on_leader_layer() {
         set_position(&actors[0].0, 500.);
         set_position(player, 6.);
         set_position(monster, 12.);
-        monster_controller.inner::<RoleController>().set_nav_layer(1);
+        monster_controller
+            .inner::<RoleController>()
+            .set_nav_layer(1);
         let admitted = || scene.poll_world_encounter(player, 1, 0).is_some();
         let pal3 = game == crate::GameType::PAL3;
         assert_eq!(admitted(), pal3, "byte 4 is 1 despite a nonzero byte 5");
@@ -1810,13 +1824,18 @@ fn pal3a_world_encounter_checks_monster_cell_on_leader_layer() {
         scene.nav.set_script_group_passable(255, false);
         assert_eq!(admitted(), pal3, "the current clearance is now zero");
 
-        monster_controller.inner::<RoleController>().set_nav_layer(0);
+        monster_controller
+            .inner::<RoleController>()
+            .set_nav_layer(0);
         player_controller.inner::<RoleController>().set_nav_layer(1);
         assert!(admitted(), "use the leader's layer, not the monster's");
 
         set_position(player, 0.);
         set_position(monster, -11.99);
-        assert!(admitted(), "truncate a negative fractional cell toward zero");
+        assert!(
+            admitted(),
+            "truncate a negative fractional cell toward zero"
+        );
         set_position(monster, -12.);
         assert_eq!(admitted(), pal3, "the monster cell is now out of bounds");
     }

@@ -491,10 +491,21 @@ mod tests {
         resource.authored_name = "effect/partexture/wrong.jpg".into();
         assert!(packet.gpu_draw(&projection, &resource, context).is_err());
         resource.authored_name = "effect/partexture/foo.jpg".into();
-        assert!(!packet.gpu_draw(&projection, &resource, ParticleRenderContext {
-            fog_enabled: true,
-            ..context
-        }).unwrap().material().params().fog_exempt);
+        assert!(
+            !packet
+                .gpu_draw(
+                    &projection,
+                    &resource,
+                    ParticleRenderContext {
+                        fog_enabled: true,
+                        ..context
+                    }
+                )
+                .unwrap()
+                .material()
+                .params()
+                .fog_exempt
+        );
         for invalid in [
             ParticleRenderContext {
                 alpha_operation: 1,

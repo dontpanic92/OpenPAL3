@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
-use common::store_ext::StoreExt2;
 use crate::openpal3::{loaders::stats::StatsData, states::persistent_state::PersistentState};
+use common::store_ext::StoreExt2;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct DealHarsh {
@@ -16,7 +16,12 @@ pub(crate) struct DealHarsh {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BargainOutcome { Accepted, Refused, Forced, Harsh }
+pub(crate) enum BargainOutcome {
+    Accepted,
+    Refused,
+    Forced,
+    Harsh,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DealOfferResult {
@@ -39,23 +44,38 @@ pub(crate) struct DealOfferDialogue {
 impl DealOfferDialogue {
     fn new(pages: impl IntoIterator<Item = String>, after: DealOfferAfter) -> Self {
         Self {
-            pages: pages.into_iter().filter(|page| !page.trim().is_empty())
-                .map(|page| page.replace("\\n", "\n")).collect(),
+            pages: pages
+                .into_iter()
+                .filter(|page| !page.trim().is_empty())
+                .map(|page| page.replace("\\n", "\n"))
+                .collect(),
             after,
         }
     }
 
     pub fn intro(vfs: &mini_fs::MiniFs) -> anyhow::Result<Self> {
-        let text = vfs.read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
+        let text = vfs
+            .read_to_end_from_gbk("/basedata/basedata/AssisLang.lang")
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         // PAL3 0x45ac81 copies the first two language records into the shop.
-        let page = |key| text.lines().find_map(|line| {
-            let (label, value) = line.split_once('$')?;
-            if label.trim() != key { return None; }
-            value.split_once('&').map(|(value, _)| value.trim().to_owned())
-        }).filter(|page| !page.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("missing AssisLang {key}"));
-        Ok(Self::new([page("Lang000")?, page("Lang001")?], DealOfferAfter::Resume(0)))
+        let page = |key| {
+            text.lines()
+                .find_map(|line| {
+                    let (label, value) = line.split_once('$')?;
+                    if label.trim() != key {
+                        return None;
+                    }
+                    value
+                        .split_once('&')
+                        .map(|(value, _)| value.trim().to_owned())
+                })
+                .filter(|page| !page.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("missing AssisLang {key}"))
+        };
+        Ok(Self::new(
+            [page("Lang000")?, page("Lang001")?],
+            DealOfferAfter::Resume(0),
+        ))
     }
 
     pub fn page(&self) -> Option<&str> {
@@ -69,7 +89,9 @@ impl DealOfferDialogue {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct DealRng { seed: u32 }
+pub(crate) struct DealRng {
+    seed: u32,
+}
 
 impl DealRng {
     pub fn draw(&mut self) -> i32 {
@@ -79,7 +101,9 @@ impl DealRng {
 
     pub fn chance(&mut self, probability: f32) -> bool {
         let percent = (probability * 100.).round_ties_even() as i32;
-        if percent <= 0 { return false; }
+        if percent <= 0 {
+            return false;
+        }
         let threshold = (percent as f32 * 10.24f32) as i32;
         self.draw() < threshold
     }
@@ -111,7 +135,10 @@ impl DealCart {
     }
 
     pub fn quantity(&self, id: u32) -> i32 {
-        self.lines.iter().find(|line| line.0 == id).map_or(0, |line| line.1)
+        self.lines
+            .iter()
+            .find(|line| line.0 == id)
+            .map_or(0, |line| line.1)
     }
 
     pub fn add(&mut self, id: u32, count: i32) {
@@ -128,7 +155,9 @@ impl DealCart {
     }
 
     pub fn remove_one(&mut self, id: u32) {
-        let Some(index) = self.lines.iter().position(|line| line.0 == id) else { return };
+        let Some(index) = self.lines.iter().position(|line| line.0 == id) else {
+            return;
+        };
         if self.lines[index].1 == 1 {
             self.remove(id);
             return;
@@ -136,7 +165,10 @@ impl DealCart {
         // PAL3 0x46c118 / PAL3A 0x46deff restore the first role/slot only
         // if the decrement would leave more copies equipped than purchased.
         if self.unassigned(id) == 0
-            && let Some((index, _)) = self.equips.iter().enumerate()
+            && let Some((index, _)) = self
+                .equips
+                .iter()
+                .enumerate()
                 .filter(|(_, entry)| entry.2 == id)
                 .min_by_key(|(_, entry)| (entry.0, entry.1))
         {
@@ -146,15 +178,27 @@ impl DealCart {
     }
 
     pub fn staged(&self, role: usize, slot: usize) -> Option<u32> {
-        self.equips.iter().find(|entry| (entry.0, entry.1) == (role, slot)).map(|entry| entry.2)
+        self.equips
+            .iter()
+            .find(|entry| (entry.0, entry.1) == (role, slot))
+            .map(|entry| entry.2)
     }
 
     pub fn unassigned(&self, id: u32) -> i32 {
         self.quantity(id) - self.equips.iter().filter(|entry| entry.2 == id).count() as i32
     }
 
-    pub fn equip(&mut self, state: &PersistentState, data: &StatsData, role: usize, slot: usize, id: u32) -> bool {
-        let Some(item) = data.item(id) else { return false };
+    pub fn equip(
+        &mut self,
+        state: &PersistentState,
+        data: &StatsData,
+        role: usize,
+        slot: usize,
+        id: u32,
+    ) -> bool {
+        let Some(item) = data.item(id) else {
+            return false;
+        };
         if self.unassigned(id) <= 0
             || !state.party().contains(role as i32)
             || item.usable_by.get(role) != Some(&true)
@@ -163,12 +207,15 @@ impl DealCart {
         {
             return false;
         }
-        let Some(stats) = state.stats().character(role as i32) else { return false };
+        let Some(stats) = state.stats().character(role as i32) else {
+            return false;
+        };
         let reverting = stats.equipment()[slot] == Some(id);
         if reverting && self.staged(role, slot).is_none() {
             return false;
         }
-        self.equips.retain(|entry| (entry.0, entry.1) != (role, slot));
+        self.equips
+            .retain(|entry| (entry.0, entry.1) != (role, slot));
         if !reverting {
             self.equips.push((role, slot, id));
         }
@@ -183,9 +230,16 @@ impl DealCart {
         })
     }
 
-    pub fn settle(&self, config: &DealConfig, state: &mut PersistentState, data: &StatsData, discount: i32) -> Option<i32> {
+    pub fn settle(
+        &self,
+        config: &DealConfig,
+        state: &mut PersistentState,
+        data: &StatsData,
+        discount: i32,
+    ) -> Option<i32> {
         let price = DealConfig::discounted_price(self.total(data)?, discount)?;
-        if self.lines.is_empty() || !(1..=state.money()).contains(&price)
+        if self.lines.is_empty()
+            || !(1..=state.money()).contains(&price)
             || (discount != -1 && config.dk == 0)
         {
             return None;
@@ -203,7 +257,12 @@ impl DealCart {
         let mut returned = Vec::with_capacity(self.equips.len());
         for &(role, slot, id) in &self.equips {
             let role = i32::try_from(role).ok()?;
-            if !next.can_equip_item(role, i32::try_from(slot).ok()?, i32::try_from(id).ok()?, data) {
+            if !next.can_equip_item(
+                role,
+                i32::try_from(slot).ok()?,
+                i32::try_from(id).ok()?,
+                data,
+            ) {
                 return None;
             }
             if let Some(old) = next.stats().character(role)?.equipment()[slot] {
@@ -231,73 +290,157 @@ impl DealCart {
 
 impl DealConfig {
     pub fn dialogue(&self, key: &str) -> Option<&str> {
-        self.fields.get(key).map(String::as_str).filter(|text| !text.is_empty())
+        self.fields
+            .get(key)
+            .map(String::as_str)
+            .filter(|text| !text.is_empty())
     }
 
-    pub fn bargain(&self, discount: i32, refusals: i32, rng: &mut DealRng, fallback: &mut impl FnMut() -> i32) -> Option<BargainOutcome> {
-        if self.dk == 0 { return None; }
+    pub fn bargain(
+        &self,
+        discount: i32,
+        refusals: i32,
+        rng: &mut DealRng,
+        fallback: &mut impl FnMut() -> i32,
+    ) -> Option<BargainOutcome> {
+        if self.dk == 0 {
+            return None;
+        }
         let harsh = self.harsh.get(usize::try_from(discount).ok()?)?;
-        let accept = if harsh.accept_quantum == 0. { (fallback() % 100) as f32 * 0.01 } else { harsh.accept_quantum };
-        if rng.chance(accept) { return Some(BargainOutcome::Accepted); }
-        let refuse = if harsh.refuse_quantum == 0. { (fallback() % 100) as f32 * 0.01 } else { harsh.refuse_quantum };
+        let accept = if harsh.accept_quantum == 0. {
+            (fallback() % 100) as f32 * 0.01
+        } else {
+            harsh.accept_quantum
+        };
+        if rng.chance(accept) {
+            return Some(BargainOutcome::Accepted);
+        }
+        let refuse = if harsh.refuse_quantum == 0. {
+            (fallback() % 100) as f32 * 0.01
+        } else {
+            harsh.refuse_quantum
+        };
         if rng.chance(refuse) {
-            return Some(if refusals + 1 >= self.patience { BargainOutcome::Forced } else { BargainOutcome::Refused });
+            return Some(if refusals + 1 >= self.patience {
+                BargainOutcome::Forced
+            } else {
+                BargainOutcome::Refused
+            });
         }
         Some(BargainOutcome::Harsh)
     }
 
-    pub fn roll_equipment_offer(&self, total: i32, money: i32, tier: i32, refusals: i32, rng: &mut DealRng, fallback: &mut impl FnMut() -> i32) -> Option<DealOfferResult> {
-        if self.dk == 0 || !(0..5).contains(&tier) { return None; }
+    pub fn roll_equipment_offer(
+        &self,
+        total: i32,
+        money: i32,
+        tier: i32,
+        refusals: i32,
+        rng: &mut DealRng,
+        fallback: &mut impl FnMut() -> i32,
+    ) -> Option<DealOfferResult> {
+        if self.dk == 0 || !(0..5).contains(&tier) {
+            return None;
+        }
         let price = Self::discounted_price(total, tier)?;
         // PAL3 0x461c75 checks the offered price before either probability draw.
         if !(1..=money).contains(&price) {
             return Some(DealOfferResult::Unaffordable);
         }
-        self.bargain(tier, refusals, rng, fallback).map(DealOfferResult::Rolled)
+        self.bargain(tier, refusals, rng, fallback)
+            .map(DealOfferResult::Rolled)
     }
 
-    pub fn equipment_offer_reply(&self, result: DealOfferResult, tier: i32, variant: usize, paid: bool, floor: i32) -> Option<DealOfferDialogue> {
+    pub fn equipment_offer_reply(
+        &self,
+        result: DealOfferResult,
+        tier: i32,
+        variant: usize,
+        paid: bool,
+        floor: i32,
+    ) -> Option<DealOfferDialogue> {
         use BargainOutcome::*;
         use DealOfferAfter::*;
         let data = self.harsh.get(usize::try_from(tier).ok()?)?;
-        let no_money = || self.dialogue("noenoughmoney").unwrap_or("无法完成交易。").to_owned();
+        let no_money = || {
+            self.dialogue("noenoughmoney")
+                .unwrap_or("无法完成交易。")
+                .to_owned()
+        };
         let (first, second, after) = match result {
             DealOfferResult::Unaffordable => (no_money(), String::new(), Close),
-            DealOfferResult::Rolled(Accepted) if paid =>
-                (data.accept_talk.get(variant)?.clone(), String::new(), Close),
-            DealOfferResult::Rolled(Forced) if paid =>
-                (data.force_accept_to.get(variant)?.clone(), data.force_accept_back.clone(), Close),
-            DealOfferResult::Rolled(Accepted | Forced) => (no_money(), String::new(), Resume(floor)),
-            DealOfferResult::Rolled(Refused) =>
-                (data.refuse_talk.get(variant)?.clone(), String::new(), Resume(floor.max(tier))),
-            DealOfferResult::Rolled(Harsh) =>
-                (data.harsh_talk.get(variant)?.clone(), String::new(), CancelCart),
+            DealOfferResult::Rolled(Accepted) if paid => {
+                (data.accept_talk.get(variant)?.clone(), String::new(), Close)
+            }
+            DealOfferResult::Rolled(Forced) if paid => (
+                data.force_accept_to.get(variant)?.clone(),
+                data.force_accept_back.clone(),
+                Close,
+            ),
+            DealOfferResult::Rolled(Accepted | Forced) => {
+                (no_money(), String::new(), Resume(floor))
+            }
+            DealOfferResult::Rolled(Refused) => (
+                data.refuse_talk.get(variant)?.clone(),
+                String::new(),
+                Resume(floor.max(tier)),
+            ),
+            DealOfferResult::Rolled(Harsh) => (
+                data.harsh_talk.get(variant)?.clone(),
+                String::new(),
+                CancelCart,
+            ),
         };
         Some(DealOfferDialogue::new([first, second], after))
     }
 
     pub fn discounted_price(price: i32, discount: i32) -> Option<i32> {
-        if price < 0 { return None; }
-        if discount == -1 { return Some(price); }
-        if !(0..5).contains(&discount) { return None; }
+        if price < 0 {
+            return None;
+        }
+        if discount == -1 {
+            return Some(price);
+        }
+        if !(0..5).contains(&discount) {
+            return None;
+        }
         Some((i64::from(price) * i64::from(discount + 5) / 10) as i32)
     }
 
     pub fn buy_limit(money: i32, unit_price: i32, owned: i32) -> i32 {
         let room = 99 - owned.clamp(0, 99);
-        if unit_price == 0 { room } else { room.min(money / unit_price) }
+        if unit_price == 0 {
+            room
+        } else {
+            room.min(money / unit_price)
+        }
     }
 
     pub fn sell_limit(money: i32, unit_price: i32, owned: i32) -> i32 {
         let stock = owned.min(99);
-        if unit_price == 0 { stock } else { stock.min((i32::MAX - money.max(0)) / unit_price) }
+        if unit_price == 0 {
+            stock
+        } else {
+            stock.min((i32::MAX - money.max(0)) / unit_price)
+        }
     }
 
-    pub fn buy(&self, state: &mut PersistentState, data: &StatsData, item: i32, discount: i32, count: i32) -> Option<i32> {
-        if !self.equip.contains(&item) && !self.prop.contains(&item) { return None; }
+    pub fn buy(
+        &self,
+        state: &mut PersistentState,
+        data: &StatsData,
+        item: i32,
+        discount: i32,
+        count: i32,
+    ) -> Option<i32> {
+        if !self.equip.contains(&item) && !self.prop.contains(&item) {
+            return None;
+        }
         let id = u32::try_from(item).ok()?;
         let unit = Self::discounted_price(data.item(id)?.price, discount)?;
-        if !(1..=Self::buy_limit(state.money(), unit, state.inventory().quantity(id))).contains(&count) {
+        if !(1..=Self::buy_limit(state.money(), unit, state.inventory().quantity(id)))
+            .contains(&count)
+        {
             return None;
         }
         let price = unit.checked_mul(count)?;
@@ -325,7 +468,8 @@ impl DealConfig {
         discount: i32,
         count: i32,
     ) -> Option<i32> {
-        if self.dk == 0 || !self.equip.contains(&i32::try_from(id).ok()?)
+        if self.dk == 0
+            || !self.equip.contains(&i32::try_from(id).ok()?)
             || !(1..=99 - state.inventory().quantity(id).clamp(0, 99)).contains(&count)
         {
             return None;
@@ -341,12 +485,21 @@ impl DealConfig {
         Some(price)
     }
 
-    pub fn sell(state: &mut PersistentState, data: &StatsData, item: i32, count: i32) -> Option<i32> {
+    pub fn sell(
+        state: &mut PersistentState,
+        data: &StatsData,
+        item: i32,
+        count: i32,
+    ) -> Option<i32> {
         let id = u32::try_from(item).ok()?;
         let base = data.item(id)?.price;
-        if base < 0 { return None; }
+        if base < 0 {
+            return None;
+        }
         let unit = base / 2;
-        if !(1..=Self::sell_limit(state.money(), unit, state.inventory().quantity(id))).contains(&count) {
+        if !(1..=Self::sell_limit(state.money(), unit, state.inventory().quantity(id)))
+            .contains(&count)
+        {
             return None;
         }
         let price = unit * count;
@@ -368,43 +521,85 @@ impl DealConfig {
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
             if ch == ';' {
-                for ch in chars.by_ref() { if ch == '\n' { break; } }
+                for ch in chars.by_ref() {
+                    if ch == '\n' {
+                        break;
+                    }
+                }
                 continue;
             }
-            if ch.is_whitespace() || ch == ',' { continue; }
+            if ch.is_whitespace() || ch == ',' {
+                continue;
+            }
             if ch == '$' {
-                for ch in chars.by_ref() { if ch == '&' { break; } }
+                for ch in chars.by_ref() {
+                    if ch == '&' {
+                        break;
+                    }
+                }
                 continue;
             }
             let mut key = String::from(ch);
             while let Some(&next) = chars.peek() {
-                if next.is_whitespace() || next == ',' || next == '$' || next == ';' { break; }
+                if next.is_whitespace() || next == ',' || next == '$' || next == ';' {
+                    break;
+                }
                 key.push(chars.next().unwrap());
             }
-            if key.eq_ignore_ascii_case("begin") { begin = true; continue; }
+            if key.eq_ignore_ascii_case("begin") {
+                begin = true;
+                continue;
+            }
             if begin {
-                if key.eq_ignore_ascii_case("sec1") { section = true; }
+                if key.eq_ignore_ascii_case("sec1") {
+                    section = true;
+                }
                 begin = false;
                 continue;
             }
-            if key.eq_ignore_ascii_case("end") { if section { break; } continue; }
-            if !section { continue; }
-            if key == "#" { group = None; continue; }
-            if let Some(index) = ["five", "six", "seven", "eight", "nine"].iter()
-                .position(|name| key.eq_ignore_ascii_case(name)) {
+            if key.eq_ignore_ascii_case("end") {
+                if section {
+                    break;
+                }
+                continue;
+            }
+            if !section {
+                continue;
+            }
+            if key == "#" {
+                group = None;
+                continue;
+            }
+            if let Some(index) = ["five", "six", "seven", "eight", "nine"]
+                .iter()
+                .position(|name| key.eq_ignore_ascii_case(name))
+            {
                 group = Some(index);
                 continue;
             }
-            if key.eq_ignore_ascii_case("equip") { group = Some(5); continue; }
-            if key.eq_ignore_ascii_case("prop") { group = Some(6); continue; }
+            if key.eq_ignore_ascii_case("equip") {
+                group = Some(5);
+                continue;
+            }
+            if key.eq_ignore_ascii_case("prop") {
+                group = Some(6);
+                continue;
+            }
             let mut value = String::new();
             while let Some(&next) = chars.peek() {
                 if next == '$' {
                     chars.next();
-                    for ch in chars.by_ref() { if ch == '&' { break; } value.push(ch); }
+                    for ch in chars.by_ref() {
+                        if ch == '&' {
+                            break;
+                        }
+                        value.push(ch);
+                    }
                     break;
                 }
-                if next == ';' || next == '\n' { break; }
+                if next == ';' || next == '\n' {
+                    break;
+                }
                 chars.next();
             }
             let key = key.to_ascii_lowercase();
@@ -454,9 +649,17 @@ impl DealConfig {
 
     pub fn load(vfs: &mini_fs::MiniFs, path: &str) -> anyhow::Result<Self> {
         let path = path.replace('\\', "/");
-        anyhow::ensure!(!path.is_empty() && !path.split('/').any(|part| part == ".." || part.contains(':')), "invalid Deal config path");
+        anyhow::ensure!(
+            !path.is_empty()
+                && !path
+                    .split('/')
+                    .any(|part| part == ".." || part.contains(':')),
+            "invalid Deal config path"
+        );
         let path = format!("/basedata/basedata/{}", path.trim_start_matches('/'));
-        let text = vfs.read_to_end_from_gbk(path).map_err(|error| anyhow::anyhow!("{error}"))?;
+        let text = vfs
+            .read_to_end_from_gbk(path)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok(Self::parse(&text))
     }
 }
@@ -467,7 +670,9 @@ mod tests {
 
     #[test]
     fn native_deal_sec1_st_fields_and_quoted_text() {
-        let config = DealConfig::parse("Begin,sec1\nST $1&\nDK $2&\nM_ID $42&\nM_Name $Merchant, name&\nMC $3&\nPatience $7&\nBeginTalk $hello; world&\nEnd");
+        let config = DealConfig::parse(
+            "Begin,sec1\nST $1&\nDK $2&\nM_ID $42&\nM_Name $Merchant, name&\nMC $3&\nPatience $7&\nBeginTalk $hello; world&\nEnd",
+        );
         assert_eq!(config.st, 1);
         assert_eq!(config.dk, 2);
         assert_eq!(config.merchant_id, 42);
@@ -481,7 +686,9 @@ mod tests {
 
     #[test]
     fn native_deal_nested_harsh_and_item_lists() {
-        let config = DealConfig::parse("Begin,sec1\nFIVE\nAcptQuantum $0.1&\nAcptTalk1 $yes&\nRfusQuantum $0.7&\nHarshTalk2 $no&\n#\nNINE\nAcptQuantum $0.95&\n#\nEquip\nItem_ID $80001&\nItem_ID $80002&\n#\nProp\nItem_ID $42&\n#\nEnd");
+        let config = DealConfig::parse(
+            "Begin,sec1\nFIVE\nAcptQuantum $0.1&\nAcptTalk1 $yes&\nRfusQuantum $0.7&\nHarshTalk2 $no&\n#\nNINE\nAcptQuantum $0.95&\n#\nEquip\nItem_ID $80001&\nItem_ID $80002&\n#\nProp\nItem_ID $42&\n#\nEnd",
+        );
         assert_eq!(config.harsh[0].accept_quantum, 0.1);
         assert_eq!(config.harsh[0].accept_talk[0], "yes");
         assert_eq!(config.harsh[0].refuse_quantum, 0.7);
@@ -498,10 +705,17 @@ mod tests {
         assert_eq!(DealConfig::discounted_price(101, -1), Some(101));
         assert_eq!(DealConfig::discounted_price(101, 5), None);
         let data = crate::openpal3::loaders::stats::test_data_with_items(&[
-            fileformats::pal3::gdb::ItemDefinition { id: 42, price: 100, ..Default::default() }
+            fileformats::pal3::gdb::ItemDefinition {
+                id: 42,
+                price: 100,
+                ..Default::default()
+            },
         ]);
         let mut state = PersistentState::new("deal-test".into());
-        let config = DealConfig { prop: vec![42], ..Default::default() };
+        let config = DealConfig {
+            prop: vec![42],
+            ..Default::default()
+        };
         assert_eq!(config.buy(&mut state, &data, 43, -1, 1), None);
         assert_eq!(config.buy(&mut state, &data, 42, -1, 1), None);
         state.add_money(100);
@@ -518,13 +732,23 @@ mod tests {
         let mut rng = DealRng::default();
         assert_eq!(rng.draw(), 38);
         assert_eq!(rng.draw(), 551);
-        let mut config = DealConfig { dk: 1, patience: 2, ..Default::default() };
+        let mut config = DealConfig {
+            dk: 1,
+            patience: 2,
+            ..Default::default()
+        };
         config.harsh[0].accept_quantum = 1.;
         config.harsh[0].refuse_quantum = 1.;
-        assert_eq!(config.bargain(0, 0, &mut DealRng::default(), &mut || 0), Some(BargainOutcome::Accepted));
+        assert_eq!(
+            config.bargain(0, 0, &mut DealRng::default(), &mut || 0),
+            Some(BargainOutcome::Accepted)
+        );
         config.harsh[0].accept_quantum = 0.01;
         config.harsh[0].refuse_quantum = 1.;
-        assert_eq!(config.bargain(0, 1, &mut DealRng::default(), &mut || 0), Some(BargainOutcome::Forced));
+        assert_eq!(
+            config.bargain(0, 1, &mut DealRng::default(), &mut || 0),
+            Some(BargainOutcome::Forced)
+        );
     }
 
     #[test]
@@ -532,8 +756,14 @@ mod tests {
         use BargainOutcome::*;
         use DealOfferAfter::*;
         use DealOfferResult::*;
-        let mut config = DealConfig { dk: 1, patience: 2, ..Default::default() };
-        config.fields.insert("noenoughmoney".into(), "Insufficient funds".into());
+        let mut config = DealConfig {
+            dk: 1,
+            patience: 2,
+            ..Default::default()
+        };
+        config
+            .fields
+            .insert("noenoughmoney".into(), "Insufficient funds".into());
         config.harsh[2] = DealHarsh {
             accept_quantum: 0.01,
             refuse_quantum: 1.,
@@ -544,31 +774,51 @@ mod tests {
             ..Default::default()
         };
         let mut rng = DealRng::default();
-        let result = config.roll_equipment_offer(100, 69, 2, 1, &mut rng, &mut || panic!("must not roll"));
+        let result =
+            config.roll_equipment_offer(100, 69, 2, 1, &mut rng, &mut || panic!("must not roll"));
         assert_eq!(result, Some(Unaffordable));
         assert_eq!(rng.draw(), DealRng::default().draw());
-        let mut reply = config.equipment_offer_reply(Unaffordable, 2, 0, false, 1).unwrap();
+        let mut reply = config
+            .equipment_offer_reply(Unaffordable, 2, 0, false, 1)
+            .unwrap();
         assert_eq!(reply.page(), Some("Insufficient funds"));
         assert_eq!(reply.advance(), Some(Close));
 
-        assert_eq!(config.roll_equipment_offer(100, 70, 2, 0, &mut DealRng::default(), &mut || 0), Some(Rolled(Refused)));
-        let mut reply = config.equipment_offer_reply(Rolled(Refused), 2, 0, false, 1).unwrap();
+        assert_eq!(
+            config.roll_equipment_offer(100, 70, 2, 0, &mut DealRng::default(), &mut || 0),
+            Some(Rolled(Refused))
+        );
+        let mut reply = config
+            .equipment_offer_reply(Rolled(Refused), 2, 0, false, 1)
+            .unwrap();
         assert_eq!(reply.page(), Some("Try again"));
         assert_eq!(reply.advance(), Some(Resume(2)));
 
-        assert_eq!(config.roll_equipment_offer(100, 70, 2, 1, &mut DealRng::default(), &mut || 0), Some(Rolled(Forced)));
-        let mut reply = config.equipment_offer_reply(Rolled(Forced), 2, 0, false, 1).unwrap();
+        assert_eq!(
+            config.roll_equipment_offer(100, 70, 2, 1, &mut DealRng::default(), &mut || 0),
+            Some(Rolled(Forced))
+        );
+        let mut reply = config
+            .equipment_offer_reply(Rolled(Forced), 2, 0, false, 1)
+            .unwrap();
         assert_eq!(reply.page(), Some("Insufficient funds"));
         assert_eq!(reply.advance(), Some(Resume(1)));
-        let mut reply = config.equipment_offer_reply(Rolled(Forced), 2, 0, true, 1).unwrap();
+        let mut reply = config
+            .equipment_offer_reply(Rolled(Forced), 2, 0, true, 1)
+            .unwrap();
         assert_eq!(reply.page(), Some("List price"));
         assert_eq!(reply.advance(), None);
         assert_eq!(reply.page(), Some("Understood"));
         assert_eq!(reply.advance(), Some(Close));
 
         config.harsh[2].accept_quantum = 1.;
-        assert_eq!(config.roll_equipment_offer(100, 70, 2, 0, &mut DealRng::default(), &mut || 0), Some(Rolled(Accepted)));
-        let mut reply = config.equipment_offer_reply(Rolled(Accepted), 2, 0, true, 1).unwrap();
+        assert_eq!(
+            config.roll_equipment_offer(100, 70, 2, 0, &mut DealRng::default(), &mut || 0),
+            Some(Rolled(Accepted))
+        );
+        let mut reply = config
+            .equipment_offer_reply(Rolled(Accepted), 2, 0, true, 1)
+            .unwrap();
         assert_eq!(reply.page(), Some("Accepted"));
         assert_eq!(reply.advance(), Some(Close));
     }
@@ -576,17 +826,34 @@ mod tests {
     #[test]
     fn deal_equipment_offer_discounts_the_stack_total_and_does_not_overdraw() {
         let data = crate::openpal3::loaders::stats::test_data_with_items(&[
-            fileformats::pal3::gdb::ItemDefinition { id: 42, price: 101, ..Default::default() },
+            fileformats::pal3::gdb::ItemDefinition {
+                id: 42,
+                price: 101,
+                ..Default::default()
+            },
         ]);
         let mut state = PersistentState::new("deal-offer-test".into());
         state.add_money(101);
-        let config = DealConfig { dk: 1, equip: vec![42], ..Default::default() };
+        let config = DealConfig {
+            dk: 1,
+            equip: vec![42],
+            ..Default::default()
+        };
         assert_eq!(DealConfig::equipment_offer_limit(state.money(), 101, 0), 2);
-        assert_eq!(config.buy_equipment_offer(&mut state, &data, 42, -1, 2), None);
-        assert_eq!(config.buy_equipment_offer(&mut state, &data, 42, 0, 3), None);
+        assert_eq!(
+            config.buy_equipment_offer(&mut state, &data, 42, -1, 2),
+            None
+        );
+        assert_eq!(
+            config.buy_equipment_offer(&mut state, &data, 42, 0, 3),
+            None
+        );
         assert_eq!(state.money(), 101);
         assert_eq!(state.inventory().quantity(42), 0);
-        assert_eq!(config.buy_equipment_offer(&mut state, &data, 42, 0, 2), Some(101));
+        assert_eq!(
+            config.buy_equipment_offer(&mut state, &data, 42, 0, 2),
+            Some(101)
+        );
         assert_eq!(state.money(), 0);
         assert_eq!(state.inventory().quantity(42), 2);
     }
@@ -594,12 +861,22 @@ mod tests {
     #[test]
     fn deal_cart_keeps_equipment_provisional_and_commits_only_final_slot_choices() {
         let item = |id, category| fileformats::pal3::gdb::ItemDefinition {
-            id, category, price: 21, usable_by: [true; 5], ..Default::default()
+            id,
+            category,
+            price: 21,
+            usable_by: [true; 5],
+            ..Default::default()
         };
         let data = crate::openpal3::loaders::stats::test_data_with_items(&[
-            item(42, 10), item(43, 10), item(44, 10),
+            item(42, 10),
+            item(43, 10),
+            item(44, 10),
         ]);
-        let config = DealConfig { dk: 1, equip: vec![43, 44], ..Default::default() };
+        let config = DealConfig {
+            dk: 1,
+            equip: vec![43, 44],
+            ..Default::default()
+        };
         let mut state = PersistentState::new("deal-cart-test".into());
         state.add_money(100);
         state.inventory_mut().add_stack(42, 1);
@@ -654,7 +931,11 @@ mod tests {
     fn deal_cart_decrement_restores_only_the_first_slot_when_all_copies_are_assigned() {
         let data = crate::openpal3::loaders::stats::test_data_with_items(&[
             fileformats::pal3::gdb::ItemDefinition {
-                id: 43, category: 10, price: 21, usable_by: [true; 5], ..Default::default()
+                id: 43,
+                category: 10,
+                price: 21,
+                usable_by: [true; 5],
+                ..Default::default()
             },
         ]);
         let mut state = PersistentState::new("deal-decrement-test".into());
@@ -678,12 +959,19 @@ mod tests {
 
     #[test]
     fn deal_cart_checkout_reserves_equipped_copies_before_returning_displaced_gear() {
-        let data = crate::openpal3::loaders::stats::test_data_with_items(
-            &[42, 43].map(|id| fileformats::pal3::gdb::ItemDefinition {
-                id, category: 10, price: 21, usable_by: [true; 5], ..Default::default()
-            }),
-        );
-        let config = DealConfig { equip: vec![42, 43], ..Default::default() };
+        let data = crate::openpal3::loaders::stats::test_data_with_items(&[42, 43].map(|id| {
+            fileformats::pal3::gdb::ItemDefinition {
+                id,
+                category: 10,
+                price: 21,
+                usable_by: [true; 5],
+                ..Default::default()
+            }
+        }));
+        let config = DealConfig {
+            equip: vec![42, 43],
+            ..Default::default()
+        };
         let mut state = PersistentState::new("deal-capacity-test".into());
         state.add_money(100);
         state.inventory_mut().add_stack(42, 99);
@@ -696,18 +984,28 @@ mod tests {
         assert_eq!(cart.settle(&config, &mut state, &data, -1), Some(42));
         assert_eq!(state.money(), 58);
         assert_eq!(state.inventory().quantity(42), 99);
-        assert_eq!(&state.stats().character(0).unwrap().equipment()[3..5], &[Some(43), Some(42)]);
+        assert_eq!(
+            &state.stats().character(0).unwrap().equipment()[3..5],
+            &[Some(43), Some(42)]
+        );
     }
 
     #[test]
     fn deal_bulk_trades_reject_invalid_totals_without_mutating_either_balance() {
         let data = crate::openpal3::loaders::stats::test_data_with_items(&[
-            fileformats::pal3::gdb::ItemDefinition { id: 42, price: 101, ..Default::default() }
+            fileformats::pal3::gdb::ItemDefinition {
+                id: 42,
+                price: 101,
+                ..Default::default()
+            },
         ]);
         let mut state = PersistentState::new("deal-bulk-test".into());
         state.add_money(250);
         state.inventory_mut().add_stack(42, 97);
-        let config = DealConfig { prop: vec![42], ..Default::default() };
+        let config = DealConfig {
+            prop: vec![42],
+            ..Default::default()
+        };
         assert_eq!(config.buy(&mut state, &data, 42, 0, 3), None);
         assert_eq!(config.buy(&mut state, &data, 42, -1, 2), Some(202));
         assert_eq!(config.buy(&mut state, &data, 42, 0, 1), None);
@@ -717,7 +1015,10 @@ mod tests {
         assert_eq!((state.money(), state.inventory().quantity(42)), (148, 97));
         state.add_money(i32::MAX - 148);
         assert_eq!(DealConfig::sell(&mut state, &data, 42, 1), None);
-        assert_eq!((state.money(), state.inventory().quantity(42)), (i32::MAX, 97));
+        assert_eq!(
+            (state.money(), state.inventory().quantity(42)),
+            (i32::MAX, 97)
+        );
     }
 
     #[test]
@@ -726,16 +1027,24 @@ mod tests {
         use mini_fs::{EntryKind, Store};
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
         fn walk(vfs: &mini_fs::MiniFs, path: &str, found: &mut Vec<String>) {
-            let Ok(entries) = vfs.entries_path(std::path::Path::new(path)) else { return };
+            let Ok(entries) = vfs.entries_path(std::path::Path::new(path)) else {
+                return;
+            };
             for entry in entries.flatten() {
-                let name = std::path::Path::new(&entry.name).file_name().unwrap().to_string_lossy();
+                let name = std::path::Path::new(&entry.name)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy();
                 let child = format!("{path}/{name}");
-                if entry.kind == EntryKind::Dir { walk(vfs, &child, found); }
-                else if name.to_ascii_lowercase().ends_with(".txt") {
+                if entry.kind == EntryKind::Dir {
+                    walk(vfs, &child, found);
+                } else if name.to_ascii_lowercase().ends_with(".txt") {
                     if let Ok(text) = vfs.read_to_end_from_gbk(&child) {
                         if text.contains("M_Name") && text.contains("ST") {
                             let config = DealConfig::parse(&text);
-                            if !config.merchant_name.is_empty() { found.push(child); }
+                            if !config.merchant_name.is_empty() {
+                                found.push(child);
+                            }
                         }
                     }
                 }
@@ -743,14 +1052,26 @@ mod tests {
         }
         let mut found = vec![];
         walk(&vfs, "/basedata/basedata/DealScript", &mut found);
-        assert!(!found.is_empty(), "shipped DealScript must contain a sec1 merchant config");
+        assert!(
+            !found.is_empty(),
+            "shipped DealScript must contain a sec1 merchant config"
+        );
         let config = DealConfig::load(&vfs, "DealScript/AnyShop/q01any.txt").unwrap();
         assert!(!config.merchant_name.is_empty());
         assert_eq!(config.harsh[0].accept_quantum, 0.1);
         assert_eq!(config.harsh[4].accept_quantum, 0.95);
         assert!(config.equip.contains(&80001));
         assert!(config.equip.contains(&84104));
-        for key in ["begintalk", "entrybuy", "entrysale", "leave", "normalcnsltalk", "harshtalkbuy"] { assert!(config.dialogue(key).is_some(), "{key}"); }
+        for key in [
+            "begintalk",
+            "entrybuy",
+            "entrysale",
+            "leave",
+            "normalcnsltalk",
+            "harshtalkbuy",
+        ] {
+            assert!(config.dialogue(key).is_some(), "{key}");
+        }
         assert!(found.len() >= 36);
         let mut intro = DealOfferDialogue::intro(&vfs).unwrap();
         let first = intro.page().unwrap().to_owned();
@@ -774,7 +1095,10 @@ mod tests {
         while let Some(dir) = dirs.pop() {
             for entry in vfs.entries_path(std::path::Path::new(&dir)).unwrap() {
                 let entry = entry.unwrap();
-                let name = std::path::Path::new(&entry.name).file_name().unwrap().to_string_lossy();
+                let name = std::path::Path::new(&entry.name)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy();
                 let path = format!("{dir}/{name}");
                 if entry.kind == EntryKind::Dir {
                     dirs.push(path);

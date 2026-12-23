@@ -755,7 +755,16 @@ impl Pal4ForgingMenu {
                     ox + (body.x + body.w) * scale,
                     oy + (body.y + body.h) * scale,
                     ui_action(move || {
-                        Self::dividers(&paint_ui, &sprites, eq_list, body, [0.50, 0.395, 0.], ox, oy, scale);
+                        Self::dividers(
+                            &paint_ui,
+                            &sprites,
+                            eq_list,
+                            body,
+                            [0.50, 0.395, 0.],
+                            ox,
+                            oy,
+                            scale,
+                        );
                         for slot in 0..6 {
                             let id = game.equipped_item(role, slot);
                             if id <= 0 {

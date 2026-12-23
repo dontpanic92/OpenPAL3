@@ -94,8 +94,15 @@ impl SceCommand for SceCommandSkyEffect {
             ScalarOperand::Variable(var) if var < 0 => persistent.get_global(var),
             ScalarOperand::Variable(var) => state.context().get_local(var),
         };
-        let [Some(phase), Some(interval), Some(fps), Some(scale), Some(v), Some(u), Some(face)] =
-            self.args.map(scalar)
+        let [
+            Some(phase),
+            Some(interval),
+            Some(fps),
+            Some(scale),
+            Some(v),
+            Some(u),
+            Some(face),
+        ] = self.args.map(scalar)
         else {
             log::warn!("SCE 167: unresolved sky effect operands: {self:?}");
             return true;

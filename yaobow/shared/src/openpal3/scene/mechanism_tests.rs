@@ -5837,7 +5837,10 @@ fn shipped_pal3a_collapse_trigger_dispatches_its_floor_chain_once() {
     assert!(height(2) < second);
     let mut saved = PersistentState::new("OpenPAL3A".into());
     scene.snapshot_mechanisms(&mut saved);
-    assert_eq!(saved.mechanism_states("m06", "2").unwrap()[&11].remaining, 0);
+    assert_eq!(
+        saved.mechanism_states("m06", "2").unwrap()[&11].remaining,
+        0
+    );
 }
 
 #[test]
@@ -6899,7 +6902,11 @@ fn pal3_switch_special_camera_eases_world_rotation_and_starts_native_quake() {
         let scene = scene_with_nav(
             vec![switch],
             "m17",
-            NavFile { version: 1, maps: vec![], unknown2: vec![] },
+            NavFile {
+                version: 1,
+                maps: vec![],
+                unknown2: vec![],
+            },
             game,
         );
         let origin = Vec3::new(10., 20., 30.);
@@ -6912,7 +6919,12 @@ fn pal3_switch_special_camera_eases_world_rotation_and_starts_native_quake() {
         scene.snapshot_mechanisms(&mut saved);
         let state = &saved.mechanism_states("m17", "7").unwrap()[&9];
         assert_eq!(state.switch_camera.is_some(), game == PAL3);
-        assert!(serde_json::to_value(state).unwrap().get("switch_camera").is_none());
+        assert!(
+            serde_json::to_value(state)
+                .unwrap()
+                .get("switch_camera")
+                .is_none()
+        );
         scene.update_mechanisms(2.5);
         let midpoint = if game == PAL3 {
             Vec3::new(27.5, 0., 0.)
@@ -6923,7 +6935,11 @@ fn pal3_switch_special_camera_eases_world_rotation_and_starts_native_quake() {
         assert!((scene.world_rotation().unwrap().y - midpoint.y).abs() < 0.001);
         assert!((scene.world_rotation().unwrap().z - midpoint.z).abs() < 0.001);
         scene.update_mechanisms(2.5);
-        let target = if game == PAL3 { Vec3::new(45., -20., -30.) } else { origin };
+        let target = if game == PAL3 {
+            Vec3::new(45., -20., -30.)
+        } else {
+            origin
+        };
         assert!((scene.world_rotation().unwrap().x - target.x).abs() < 0.001);
         assert!((scene.world_rotation().unwrap().y - target.y).abs() < 0.001);
         assert!((scene.world_rotation().unwrap().z - target.z).abs() < 0.001);
@@ -6932,7 +6948,11 @@ fn pal3_switch_special_camera_eases_world_rotation_and_starts_native_quake() {
             assert!(!scene.step_camera_tween(0.));
         }
         scene.snapshot_mechanisms(&mut saved);
-        assert!(saved.mechanism_states("m17", "7").unwrap()[&9].switch_camera.is_none());
+        assert!(
+            saved.mechanism_states("m17", "7").unwrap()[&9]
+                .switch_camera
+                .is_none()
+        );
     }
 }
 
@@ -7457,11 +7477,7 @@ fn shipped_pal3a_scene_navigation_keeps_native_platform_and_gate_footprints() {
         PAL3A,
     ));
     for (map, kind) in [("m09", 22), ("m15", 23)] {
-        let scn = scn_load_from_file(
-            &vfs,
-            format!("/scene/scn/Scn/{map}/{map}_2.scn"),
-            PAL3A,
-        );
+        let scn = scn_load_from_file(&vfs, format!("/scene/scn/Scn/{map}/{map}_2.scn"), PAL3A);
         let root = assets.load_scn(map, "2");
         let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
         component.on_loading();
@@ -9219,7 +9235,10 @@ fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
     use crate::openpal3::comdef::IScnSceneComponent;
     let assets = Rc::new(AssetManager::new_for_game(
         Rc::new(UnusedFactory),
-        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
         crate::GameType::PAL3,
     ));
     let root = assets.load_scn("m01", "1");
@@ -9229,32 +9248,71 @@ fn shipped_pal3_slot5_jump_zone_and_nearby_interactions() {
     let scene = scene.inner::<ScnScene>();
     let position = Vec3::new(497.05197, 121.000046, -934.40186);
     let origin = scene.nav_origin(0).unwrap();
-    let cell = (((position.x - origin.x) / 12.) as i32, ((position.z - origin.z) / 12.) as i32);
+    let cell = (
+        ((position.x - origin.x) / 12.) as i32,
+        ((position.z - origin.z) / 12.) as i32,
+    );
     let nav = scene.script_mutable_navigation().unwrap();
-    let kind = |cell| nav.grid(0).and_then(|grid| grid.object_at(cell))
-        .and_then(|slot| nav.object(usize::from(slot))).map(|object| object.predicate.kind);
+    let kind = |cell| {
+        nav.grid(0)
+            .and_then(|grid| grid.object_at(cell))
+            .and_then(|slot| nav.object(usize::from(slot)))
+            .map(|object| object.predicate.kind)
+    };
     let scn = crate::openpal3::loaders::scn_loader::scn_load_from_file(
-        assets.vfs(), "/scene/m01/1.scn", crate::GameType::PAL3);
-    let mut nearby = scn.nodes.iter().filter_map(|node| {
-        let distance = (node.position.x - position.x).hypot(node.position.z - position.z);
-        (distance < 250.).then_some((distance, node.index, node.node_type, node.name.clone(), node.sce_proc_id))
-    }).collect::<Vec<_>>();
-    nearby.sort_by(|a,b| a.0.total_cmp(&b.0));
+        assets.vfs(),
+        "/scene/m01/1.scn",
+        crate::GameType::PAL3,
+    );
+    let mut nearby = scn
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let distance = (node.position.x - position.x).hypot(node.position.z - position.z);
+            (distance < 250.).then_some((
+                distance,
+                node.index,
+                node.node_type,
+                node.name.clone(),
+                node.sce_proc_id,
+            ))
+        })
+        .collect::<Vec<_>>();
+    nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut zones = Vec::new();
-    for x in 0..320 { for z in 0..320 {
-        if kind((x,z)) == Some(44) {
-            if let Some(point) = scene.nav().role_grid_position(0,(x,z)) {
-                zones.push(((point.x-position.x).hypot(point.z-position.z),(x,z)));
+    for x in 0..320 {
+        for z in 0..320 {
+            if kind((x, z)) == Some(44) {
+                if let Some(point) = scene.nav().role_grid_position(0, (x, z)) {
+                    zones.push(((point.x - position.x).hypot(point.z - position.z), (x, z)));
+                }
             }
         }
-    } }
-    zones.sort_by(|a,b| a.0.total_cmp(&b.0));
+    }
+    zones.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(cell, (194, 68));
-    assert!(nearby.iter().any(|(distance, index, kind, _, _)| *distance < 100. && *index == 10 && *kind == 29));
-    assert!(zones.first().is_some_and(|(distance, _)| (550. ..560.).contains(distance)));
+    assert!(
+        nearby
+            .iter()
+            .any(|(distance, index, kind, _, _)| *distance < 100. && *index == 10 && *kind == 29)
+    );
+    assert!(
+        zones
+            .first()
+            .is_some_and(|(distance, _)| (550. ..560.).contains(distance))
+    );
     let xa = scn.nodes.iter().find(|node| node.index == 15).unwrap();
-    assert_eq!((xa.node_type, xa.name.as_str(), xa.sce_proc_id, xa.active, xa.remaining_triggers), (24, "XA", 0, 1, 1));
-    let point = scene.nav().role_grid_position(0, (213,110)).unwrap();
+    assert_eq!(
+        (
+            xa.node_type,
+            xa.name.as_str(),
+            xa.sce_proc_id,
+            xa.active,
+            xa.remaining_triggers
+        ),
+        (24, "XA", 0, 1, 1)
+    );
+    let point = scene.nav().role_grid_position(0, (213, 110)).unwrap();
     assert!((xa.position.x - point.x).hypot(xa.position.z - point.z) < 200.);
     assert!(scene.get_root_object(15).is_some());
 }
@@ -9416,7 +9474,12 @@ fn shipped_pal3_slot5_loot_settles_when_authored_target_is_off_walkable_terrain(
             ((target.z - origin.z) / 12.) as i32,
         );
         assert!(
-            scene.nav().get(0, cell.0, cell.1).unwrap().distance_to_border <= 1,
+            scene
+                .nav()
+                .get(0, cell.0, cell.1)
+                .unwrap()
+                .distance_to_border
+                <= 1,
             "{id}"
         );
         player.transform().borrow_mut().set_position(&start);
@@ -9482,9 +9545,14 @@ fn shipped_pal3_f_near_jump_zone_rejects_distant_xa_without_walking() {
 #[ignore = "requires PAL3_ASSET_PATH"]
 fn shipped_pal3_keyboard_jump_uses_role_facing_and_releases_control() {
     use crate::openpal3::comdef::IScnSceneComponent;
-    let assets = Rc::new(AssetManager::new_for_game(Rc::new(UnusedFactory),
-        Rc::new(packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None)),
-        crate::GameType::PAL3));
+    let assets = Rc::new(AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3_ASSET_PATH").unwrap(),
+            None,
+        )),
+        crate::GameType::PAL3,
+    ));
     let root = assets.load_scn("m01", "1");
     let component = root.get_component(IScnSceneComponent::uuid()).unwrap();
     component.on_loading();
@@ -9498,13 +9566,19 @@ fn shipped_pal3_keyboard_jump_uses_role_facing_and_releases_control() {
     let mut start = scene.nav().role_grid_position(0, (241, 160)).unwrap();
     start.y += 1.;
     let target = scene.nav().role_grid_position(0, (239, 170)).unwrap();
-    player.transform().borrow_mut().set_position(&start).look_at(&Vec3::new(target.x, start.y, target.z));
+    player
+        .transform()
+        .borrow_mut()
+        .set_position(&start)
+        .look_at(&Vec3::new(target.x, start.y, target.z));
     controller.sync_external_position(start);
     assert!(scene.begin_keyboard_jump(player.clone()));
     for _ in 0..180 {
         scene.update_mechanisms(1. / 60.);
         player.update(1. / 60.);
-        if !scene.traversal_in_progress() { break; }
+        if !scene.traversal_in_progress() {
+            break;
+        }
     }
     assert!(!scene.mechanism_input_locked());
     let end = player.transform().borrow().position();
@@ -10061,9 +10135,7 @@ fn shipped_pal3a_opcode_164_models_follow_lei_yuange_and_clear() {
     let position = transform.position();
     assert_eq!((position.x, position.z), (8., -5.));
     assert!((position.y - (13. + top + 6.)).abs() < 0.001);
-    assert!(
-        (transform.matrix()[0][2] - anchor.transform().borrow().matrix()[0][2]).abs() < 0.001
-    );
+    assert!((transform.matrix()[0][2] - anchor.transform().borrow().matrix()[0][2]).abs() < 0.001);
     drop(transform);
 
     scene.set_paper_spirit(2, 3);
@@ -10198,7 +10270,11 @@ fn flower_switch_toggles_only_the_raw_state_live_and_in_saved_scene_data() {
         let scene = scene_with_nav(
             vec![node(22, 23, u16::MAX)],
             "m16",
-            NavFile { version: 1, maps: vec![], unknown2: vec![] },
+            NavFile {
+                version: 1,
+                maps: vec![],
+                unknown2: vec![],
+            },
             game,
         );
         assert_eq!(scene.toggle_flower_switch(22), Some(1));
@@ -10207,12 +10283,18 @@ fn flower_switch_toggles_only_the_raw_state_live_and_in_saved_scene_data() {
         assert_eq!(scene.switch_state(22), 0);
         let mut state = PersistentState::new(game.app_name().into());
         scene.snapshot_mechanisms(&mut state);
-        assert_eq!(state.mechanism_states("m16", "7").unwrap()[&22].remaining, 255);
+        assert_eq!(
+            state.mechanism_states("m16", "7").unwrap()[&22].remaining,
+            255
+        );
         assert_eq!(state.toggle_scene_switch("m16", "7", 22), Some(1));
         assert_eq!(state.toggle_scene_switch("m16", "7", 22), Some(0));
         assert_eq!(state.toggle_scene_switch("m16", "7", 99), None);
         assert_eq!(state.toggle_scene_switch("m16", "8", 22), None);
-        assert_eq!(state.mechanism_states("m16", "7").unwrap()[&22].remaining, 255);
+        assert_eq!(
+            state.mechanism_states("m16", "7").unwrap()[&22].remaining,
+            255
+        );
     }
 }
 
@@ -10227,7 +10309,10 @@ fn shipped_flower_switch_exists_only_in_pal3_m16_4() {
     ] {
         let assets = Rc::new(AssetManager::new_for_game(
             Rc::new(UnusedFactory),
-            Rc::new(packfs::init_virtual_fs(std::env::var(variable).unwrap(), None)),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var(variable).unwrap(),
+                None,
+            )),
             game,
         ));
         let root = assets.load_scn("m16", "4");
@@ -10534,13 +10619,8 @@ fn m09_group2_gate_syncs_live_mutable_navigation_across_active_restore_and_updat
     let scene = scene_with_nav(nodes.clone(), "m09", corridor_nav(), crate::GameType::PAL3);
     scene.load_objects_for_test();
     let planner = scene.script_follow_planner().unwrap();
-    let live_clearance = |scene: &ScnScene| {
-        scene
-            .script_live_cell(0, 2, 0)
-            .unwrap()
-            .unwrap()
-            .clearance
-    };
+    let live_clearance =
+        |scene: &ScnScene| scene.script_live_cell(0, 2, 0).unwrap().unwrap().clearance;
 
     // Initial m09 group-2 gate closes clearance to 0 in live mutable navigation.
     assert_eq!(live_clearance(&scene), 0);
@@ -10573,7 +10653,11 @@ fn m09_group2_gate_syncs_live_mutable_navigation_across_active_restore_and_updat
     assert_eq!(live_clearance(&restored), 0);
     restored.restore_mechanisms(&saved);
     assert_eq!(live_clearance(&restored), 2);
-    assert!(restored.script_live_line_visible(0, (0, 0), (3, 0)).unwrap());
+    assert!(
+        restored
+            .script_live_line_visible(0, (0, 0), (3, 0))
+            .unwrap()
+    );
 }
 
 #[test]
@@ -10637,9 +10721,17 @@ fn kind22_platform_syncs_pass_state_to_live_mutable_navigation_across_raise_lowe
         let restored = scene_with_nav(nodes.clone(), "m01", chasm_nav(), game);
         restored.set_script_object_model_for_test(0, model.clone());
         restored.finish_script_initial_navigation_for_test();
-        assert!(!restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(
+            !restored
+                .script_live_line_visible(0, (0, 0), (2, 0))
+                .unwrap()
+        );
         restored.restore_mechanisms(&saved);
-        assert!(restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(
+            restored
+                .script_live_line_visible(0, (0, 0), (2, 0))
+                .unwrap()
+        );
 
         // Lowering the platform syncs `PassState(0)` and closes the chasm cell again.
         scene.trigger_mechanism(22);
@@ -10710,7 +10802,11 @@ fn type37_global_switch_owner_binds_initial_pass_state_and_restores_from_type23(
         disabled.set_script_object_model_for_test(0, model.clone());
         disabled.set_script_object_model_for_test(1, model.clone());
         disabled.finish_script_initial_navigation_for_test();
-        assert!(!disabled.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(
+            !disabled
+                .script_live_line_visible(0, (0, 0), (2, 0))
+                .unwrap()
+        );
 
         // Bound global switch `Some(true)` initializes pass_state=true (chasm passable).
         let enabled = scene_with_nav(nodes.clone(), "m22", chasm_nav(), game);
@@ -10742,22 +10838,35 @@ fn type37_global_switch_owner_binds_initial_pass_state_and_restores_from_type23(
         restored.set_script_object_model_for_test(0, model.clone());
         restored.set_script_object_model_for_test(1, model.clone());
         restored.finish_script_initial_navigation_for_test();
-        assert!(restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(
+            restored
+                .script_live_line_visible(0, (0, 0), (2, 0))
+                .unwrap()
+        );
         restored.restore_mechanisms(&saved);
         assert_eq!(restored.type37_global_switch(), Some(false));
-        assert!(!restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(
+            !restored
+                .script_live_line_visible(0, (0, 0), (2, 0))
+                .unwrap()
+        );
 
         // Toggling the type23 switch back to `switched == 0` re-enables type37 and reopens chasm.
         restored.trigger_mechanism(23);
         restored.update_mechanisms(1.);
         assert_eq!(restored.switch_state(23), 0);
         assert_eq!(restored.type37_global_switch(), Some(true));
-        assert!(restored.script_live_line_visible(0, (0, 0), (2, 0)).unwrap());
+        assert!(
+            restored
+                .script_live_line_visible(0, (0, 0), (2, 0))
+                .unwrap()
+        );
     }
 }
 
 #[test]
-fn kind7_rotating_bridge_syncs_footprint_pose_to_live_mutable_navigation_across_rotate_and_restore() {
+fn kind7_rotating_bridge_syncs_footprint_pose_to_live_mutable_navigation_across_rotate_and_restore()
+{
     let chasm_nav = || NavFile {
         version: 1,
         maps: vec![NavMap {
@@ -10818,13 +10927,49 @@ fn kind7_rotating_bridge_syncs_footprint_pose_to_live_mutable_navigation_across_
         let restored = scene_with_nav(nodes.clone(), "m01", chasm_nav(), game);
         restored.set_script_object_model_for_test(0, model.clone());
         restored.finish_script_initial_navigation_for_test();
-        assert!(restored.script_live_cell(0, 1, 6).unwrap().unwrap().walkable);
-        assert!(!restored.script_live_cell(0, 6, 1).unwrap().unwrap().walkable);
+        assert!(
+            restored
+                .script_live_cell(0, 1, 6)
+                .unwrap()
+                .unwrap()
+                .walkable
+        );
+        assert!(
+            !restored
+                .script_live_cell(0, 6, 1)
+                .unwrap()
+                .unwrap()
+                .walkable
+        );
         restored.restore_mechanisms(&saved);
-        assert!(!restored.script_live_cell(0, 1, 6).unwrap().unwrap().walkable);
-        assert!(!restored.script_live_cell(0, 11, 6).unwrap().unwrap().walkable);
-        assert!(restored.script_live_cell(0, 6, 1).unwrap().unwrap().walkable);
-        assert!(restored.script_live_cell(0, 6, 11).unwrap().unwrap().walkable);
+        assert!(
+            !restored
+                .script_live_cell(0, 1, 6)
+                .unwrap()
+                .unwrap()
+                .walkable
+        );
+        assert!(
+            !restored
+                .script_live_cell(0, 11, 6)
+                .unwrap()
+                .unwrap()
+                .walkable
+        );
+        assert!(
+            restored
+                .script_live_cell(0, 6, 1)
+                .unwrap()
+                .unwrap()
+                .walkable
+        );
+        assert!(
+            restored
+                .script_live_cell(0, 6, 11)
+                .unwrap()
+                .unwrap()
+                .walkable
+        );
     }
 }
 
@@ -11072,7 +11217,9 @@ fn step_monsters_uses_scene_follow_planner_to_chase_around_wall_and_cancel_on_pa
         let mut crossed_wall_cell = false;
         for _ in 0..40 {
             scn.step_monsters_with_helpers(0.05, &player, 1, helpers);
-            rc.query_interface::<IComponent>().unwrap().on_updating(0.05);
+            rc.query_interface::<IComponent>()
+                .unwrap()
+                .on_updating(0.05);
             let pos = monster.transform().borrow().position();
             if pos.z > 30. {
                 saw_detour_south = true;
@@ -11094,7 +11241,9 @@ fn step_monsters_uses_scene_follow_planner_to_chase_around_wall_and_cancel_on_pa
         scn.step_monsters_with_helpers(0.05, &player, 0, helpers);
         assert_eq!(controller.monster_ai().unwrap().1, MonsterAiState::Paused);
         let paused_pos = monster.transform().borrow().position();
-        rc.query_interface::<IComponent>().unwrap().on_updating(0.05);
+        rc.query_interface::<IComponent>()
+            .unwrap()
+            .on_updating(0.05);
         let after_pause = monster.transform().borrow().position();
         assert!(
             Vec3::sub(&after_pause, &paused_pos).norm2() < 1e-6,
@@ -11105,8 +11254,8 @@ fn step_monsters_uses_scene_follow_planner_to_chase_around_wall_and_cancel_on_pa
 
 #[test]
 fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_and_unload() {
-    use crate::openpal3::scene::script_movement::ScriptMotionPose;
     use crate::openpal3::scene::RoleController;
+    use crate::openpal3::scene::script_movement::ScriptMotionPose;
     use radiance::comdef::IComponent;
 
     let wall_nav = || {
@@ -11228,10 +11377,22 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
                 break;
             }
         }
-        assert!(saw_detour_south, "RolePathTo should detour south around wall");
-        assert!(!crossed_wall, "RolePathTo must not cross blocked wall cells");
-        assert!(!role.script_task_active(), "RolePathTo should retire on arrival");
-        assert!(role.is_active(), "RolePathTo must leave actor active on arrival");
+        assert!(
+            saw_detour_south,
+            "RolePathTo should detour south around wall"
+        );
+        assert!(
+            !crossed_wall,
+            "RolePathTo must not cross blocked wall cells"
+        );
+        assert!(
+            !role.script_task_active(),
+            "RolePathTo should retire on arrival"
+        );
+        assert!(
+            role.is_active(),
+            "RolePathTo must leave actor active on arrival"
+        );
 
         if game == crate::GameType::PAL3A {
             use super::{RoleAnimationRepeatMode, RoleState};
@@ -11302,7 +11463,10 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
                 break;
             }
         }
-        assert!(!role.script_task_active(), "RoleMoveTo should retire on arrival");
+        assert!(
+            !role.script_task_active(),
+            "RoleMoveTo should retire on arrival"
+        );
 
         // Mode 3 is the native backward-walking mode; movement must advance
         // while the model continues to face opposite the velocity.
@@ -11324,7 +11488,10 @@ fn actor_owned_script_path_and_grid_movement_handles_detour_removal_same_cell_an
                 break;
             }
         }
-        assert!(!role.script_task_active(), "backward RoleMoveTo should retire");
+        assert!(
+            !role.script_task_active(),
+            "backward RoleMoveTo should retire"
+        );
 
         // SCE 201 (RolePathOut): pending removal deactivates actor automatically on arrival.
         role.start_script_path_move(&scn, (5, 1), 1, true);
@@ -12263,7 +12430,8 @@ fn world_mechanism_f_rejects_distant_reachable_targets_but_walks_to_nearby_targe
 
 #[test]
 fn world_mechanism_f_uses_native_facing_cone_only_outside_96_units() {
-    for (distance, toward, accepted) in [(95., false, true), (98., true, true), (98., false, false)] {
+    for (distance, toward, accepted) in [(95., false, true), (98., true, true), (98., false, false)]
+    {
         let mut pickup = node(24, 24, u16::MAX);
         pickup.position = Vec3::new(distance, 10., 0.);
         pickup.ladder_nav_coord1.0 = 6201;
@@ -12271,8 +12439,16 @@ fn world_mechanism_f_uses_native_facing_cone_only_outside_96_units() {
         let position = Vec3::new(0., 10., 0.);
         bind_player(&scene, position, 0, true).unwrap();
         let player = scene.get_role_entity(0).unwrap();
-        player.transform().borrow_mut().look_at(&Vec3::new(if toward { 100. } else { -100. }, 10., 0.));
-        assert_eq!(scene.interact_mechanism(0, &position), accepted.then_some(None), "{distance} {toward}");
+        player.transform().borrow_mut().look_at(&Vec3::new(
+            if toward { 100. } else { -100. },
+            10.,
+            0.,
+        ));
+        assert_eq!(
+            scene.interact_mechanism(0, &position),
+            accepted.then_some(None),
+            "{distance} {toward}"
+        );
         assert_eq!(scene.mechanism_input_locked(), accepted);
     }
 }
@@ -12674,21 +12850,30 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         let mut map = vec![vec![open; 16]; 3];
         if blocked {
             for row in &mut map {
-                row[2] = NavMapPoint { height: 0., distance_to_border: 0 };
+                row[2] = NavMapPoint {
+                    height: 0.,
+                    distance_to_border: 0,
+                };
             }
         }
-        scene_with_nav_on(core, vec![], "q05", NavFile {
-            version: 1,
-            maps: vec![NavMap {
-                layer_triggers: None,
-                min_coord: Vec3::new_zeros(),
-                max_coord: Vec3::new(192., 0., 36.),
-                width: 16,
-                height: 3,
-                map,
-            }],
-            unknown2: vec![],
-        }, game)
+        scene_with_nav_on(
+            core,
+            vec![],
+            "q05",
+            NavFile {
+                version: 1,
+                maps: vec![NavMap {
+                    layer_triggers: None,
+                    min_coord: Vec3::new_zeros(),
+                    max_coord: Vec3::new(192., 0., 36.),
+                    width: 16,
+                    height: 3,
+                    map,
+                }],
+                unknown2: vec![],
+            },
+            game,
+        )
     };
     let cases = [GameType::PAL3, GameType::PAL3A]
         .into_iter()
@@ -12701,9 +12886,15 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         let npc = CoreEntity::create("ROLE_4".into(), true);
         core.add_entity(npc.clone());
         for (actor, x) in [(&leader, 18.), (&npc, 114.)] {
-            actor.transform().borrow_mut().set_position(&Vec3::new(x, 1., 18.));
+            actor
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(x, 1., 18.));
             let (role, _) = super::role_action_fixture_for_game(actor.clone(), game);
-            actor.add_component(crate::openpal3::comdef::IRoleController::uuid(), role.query_interface::<IComponent>().unwrap());
+            actor.add_component(
+                crate::openpal3::comdef::IRoleController::uuid(),
+                role.query_interface::<IComponent>().unwrap(),
+            );
         }
         let owner = super::RoleController::get_role_controller(npc.clone()).unwrap();
         let role = owner.inner::<super::RoleController>();
@@ -12730,7 +12921,9 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         let original_yaw = role.native_yaw();
         let start = leader.transform().borrow().position();
         let radius = role.encounter_radius();
-        let Some(WorldInteraction::Npc(target, proc)) = scene.select_world_interaction(0, &start, 0) else {
+        let Some(WorldInteraction::Npc(target, proc)) =
+            scene.select_world_interaction(0, &start, 0)
+        else {
             panic!("expected an NPC interaction");
         };
         assert_eq!(target.ptr_value(), npc.ptr_value());
@@ -12746,40 +12939,68 @@ fn pal3_family_npc_interaction_approaches_and_restores_facing_without_moving_the
         assert!(role.interaction_pauses_patrol());
         assert!(!role.script_task_active());
         assert!(role.forward_vector()[0] < -0.99);
-        assert!(matches!(scene.step_npc_approach(&mut interaction, 0.1), NpcApproach::Moving));
+        assert!(matches!(
+            scene.step_npc_approach(&mut interaction, 0.1),
+            NpcApproach::Moving
+        ));
         assert!(leader.transform().borrow().position().x > start.x);
-        assert!(matches!(scene.step_npc_approach(&mut interaction, 0.4), NpcApproach::Ready));
+        assert!(matches!(
+            scene.step_npc_approach(&mut interaction, 0.4),
+            NpcApproach::Ready
+        ));
         let expected_x = match game {
             GameType::PAL3 => 114. - 96. * 50. / (96. - radius),
             _ => 114. - (60. - radius),
         };
         assert!((leader.transform().borrow().position().x - expected_x).abs() < 0.01);
         let leader_owner = super::RoleController::get_role_controller(leader.clone()).unwrap();
-        assert!(leader_owner.inner::<super::RoleController>().forward_vector()[0] > 0.99);
+        assert!(
+            leader_owner
+                .inner::<super::RoleController>()
+                .forward_vector()[0]
+                > 0.99
+        );
         let scripted_position = Vec3::new(127., 1., 18.);
-        npc.transform().borrow_mut().set_position(&scripted_position);
+        npc.transform()
+            .borrow_mut()
+            .set_position(&scripted_position);
         interaction.finish(true);
         assert!(!role.interaction_pauses_patrol());
         assert!(role.script_task_active());
         assert!((role.native_yaw() - original_yaw).abs() < 0.001);
-        assert!(Vec3::sub(&npc.transform().borrow().position(), &scripted_position).norm2() < 0.001);
+        assert!(
+            Vec3::sub(&npc.transform().borrow().position(), &scripted_position).norm2() < 0.001
+        );
         role.stop_script_work();
 
         if game == GameType::PAL3 {
-            let mut close = scene.begin_npc_interaction(leader.clone(), npc.clone(), proc).unwrap();
-            assert!(matches!(scene.step_npc_approach(&mut close, 0.), NpcApproach::Ready));
+            let mut close = scene
+                .begin_npc_interaction(leader.clone(), npc.clone(), proc)
+                .unwrap();
+            assert!(matches!(
+                scene.step_npc_approach(&mut close, 0.),
+                NpcApproach::Ready
+            ));
             close.finish(true);
             assert!((role.native_yaw() - original_yaw).abs() < 0.001);
             continue;
         }
 
         for suppression in [-17, 0] {
-            leader.transform().borrow_mut().set_position(&Vec3::new(100., 1., 18.));
+            leader
+                .transform()
+                .borrow_mut()
+                .set_position(&Vec3::new(100., 1., 18.));
             role.set_native_yaw(30.);
             role.set_interaction_facing(suppression);
-            let mut interaction = scene.begin_npc_interaction(leader.clone(), npc.clone(), proc).unwrap();
+            let mut interaction = scene
+                .begin_npc_interaction(leader.clone(), npc.clone(), proc)
+                .unwrap();
             assert_eq!(role.interaction_pauses_patrol(), suppression == 0);
-            assert!(matches!(scene.step_npc_approach(&mut interaction, 0.), NpcApproach::Ready));
+            assert!(matches!(
+                scene.step_npc_approach(&mut interaction, 0.),
+                NpcApproach::Ready
+            ));
             if suppression != 0 {
                 assert_eq!(role.native_yaw(), original_yaw);
             }

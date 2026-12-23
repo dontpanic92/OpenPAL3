@@ -21,7 +21,8 @@ use shared::openpal4::{
     menu_state::Pal4MenuState,
     session::Pal4Session,
 };
-#[path = "fixtures/mod.rs"] mod fixtures;
+#[path = "fixtures/mod.rs"]
+mod fixtures;
 use fixtures::assets as install_script_assets;
 
 mod comdef {

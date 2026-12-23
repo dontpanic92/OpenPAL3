@@ -350,8 +350,14 @@ mod tests {
                 transform: IDENTITY,
                 quads: &quads,
             };
-            assert!(!submission.gpu_draw(&projection, texture.clone(), context(true))
-                .unwrap().material().params().fog_exempt);
+            assert!(
+                !submission
+                    .gpu_draw(&projection, texture.clone(), context(true))
+                    .unwrap()
+                    .material()
+                    .params()
+                    .fog_exempt
+            );
             submission.material_slot = 4;
             assert!(matches!(
                 submission.gpu_draw(&projection, texture.clone(), context(false)),
@@ -368,7 +374,9 @@ mod tests {
             submission.transform[1][2] = 3.;
             submission.transform[2][2] = -4.;
             submission.transform[3][2] = -10.;
-            let fogged = submission.gpu_draw(&projection, texture.clone(), context(true)).unwrap();
+            let fogged = submission
+                .gpu_draw(&projection, texture.clone(), context(true))
+                .unwrap();
             assert_eq!(*fogged.eye_depth(), [-2., -3., 4., 10.]);
             submission.transform = IDENTITY;
             submission
@@ -803,8 +811,10 @@ mod tests {
             ));
             let mut fog = context();
             fog.fog_enabled = true;
-            assert!(QuadRenderBatch::prepare([(&mut first, &resource)], &camera, &projection, fog)
-                .is_ok());
+            assert!(
+                QuadRenderBatch::prepare([(&mut first, &resource)], &camera, &projection, fog)
+                    .is_ok()
+            );
             assert!(
                 QuadRenderBatch::prepare(
                     [(&mut first, &resource)],

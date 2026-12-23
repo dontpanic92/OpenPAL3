@@ -164,13 +164,17 @@ impl Pal4GameContext {
                 duration,
                 elapsed: 0.,
             }));
-            self.foot_visuals.borrow_mut().set_controller_mode_zero(true);
+            self.foot_visuals
+                .borrow_mut()
+                .set_controller_mode_zero(true);
         }
     }
 
     pub(super) fn clear_obstacle_slow(&self) {
         self.obstacle_slow.set(None);
-        self.foot_visuals.borrow_mut().set_controller_mode_zero(false);
+        self.foot_visuals
+            .borrow_mut()
+            .set_controller_mode_zero(false);
     }
 
     pub(super) fn scan_obstacle_slow(&self, fallback_dt: f32) -> bool {
@@ -305,12 +309,7 @@ impl Pal4GameContext {
         }
     }
 
-    pub(super) fn leap_needs_walls(
-        &self,
-        floating_support: bool,
-        end: Vec3,
-        height: f32,
-    ) -> bool {
+    pub(super) fn leap_needs_walls(&self, floating_support: bool, end: Vec3, height: f32) -> bool {
         let world = self.scene.collision_world();
         let world = world.inner::<CollisionWorldComponent>();
         let origin = Vec3::new(end.x, end.y + 100., end.z);
@@ -997,7 +996,11 @@ mod tests {
         game.set_player_diameters([80.; 4]);
         let from = Vec3::new(-24., 0., 0.);
         for (attempt, expected, events) in [
-            (Vec3::new(12., 0., 20.), Vec3::new(6., 0., 20.), &["far"][..]),
+            (
+                Vec3::new(12., 0., 20.),
+                Vec3::new(6., 0., 20.),
+                &["far"][..],
+            ),
             (Vec3::new(30., 0., 10.), Vec3::new_zeros(), &[][..]),
             (Vec3::new(12., 0., 1.), Vec3::new_zeros(), &["near"][..]),
         ] {

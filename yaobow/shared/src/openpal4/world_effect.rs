@@ -3304,7 +3304,11 @@ pub(super) mod tests {
                 far_view
             },
         );
-        assert_eq!(rng_after_birth.get(), 0xc8d0f32f, "retail first H_187 update");
+        assert_eq!(
+            rng_after_birth.get(),
+            0xc8d0f32f,
+            "retail first H_187 update"
+        );
         assert_eq!(*random.state(), rng_after_birth.get());
         let mut effect = effect_cell.into_inner();
         assert!(

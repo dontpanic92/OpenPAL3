@@ -203,7 +203,9 @@ impl GlobalState {
         }
         let restore_input = self.adv_input_enabled();
         let flags = self.persistent_state().battle_request_flags();
-        let id = self.story_battle.request_with_music(enemies, restore_input, music, flags)?;
+        let id = self
+            .story_battle
+            .request_with_music(enemies, restore_input, music, flags)?;
         self.encounter_owner = owner.map(|owner| (id, owner));
         self.adv_input.enabled = false;
         Ok(id)
@@ -218,8 +220,12 @@ impl GlobalState {
         } else {
             trigger.count
         };
-        let id =
-            self.request_ordinary_encounter(count, trigger.palette, trigger.approach, trigger.owner)?;
+        let id = self.request_ordinary_encounter(
+            count,
+            trigger.palette,
+            trigger.approach,
+            trigger.owner,
+        )?;
         // PAL3 0x4177b1 / PAL3A 0x415174 stop the field leader before arena
         // setup. Do not disturb the leader if the host rejects the request.
         trigger.player.inner::<RoleController>().stop_script_work();
@@ -313,9 +319,10 @@ impl GlobalState {
         plan: BattleSettlement,
     ) -> Result<BattleReturn, lifecycle::SettlementError<SettlementFailure>> {
         let persistent = self.persistent_state.clone();
-        self.story_battle.settle_with_losses(id, plan.party_losses(), || {
-            plan.commit(&mut persistent.borrow_mut()).map(|_| ())
-        })
+        self.story_battle
+            .settle_with_losses(id, plan.party_losses(), || {
+                plan.commit(&mut persistent.borrow_mut()).map(|_| ())
+            })
     }
 
     pub fn set_adv_input_enabled(&mut self, adv_input_enabled: bool) {
@@ -776,7 +783,11 @@ mod tests {
                 let mut log = self.0.lock().unwrap();
                 let id = log.iter().filter(|(_, event)| *event == "create").count();
                 log.push((id, "create"));
-                Box::new(Source { log: self.0.clone(), id, state: AudioSourceState::Stopped })
+                Box::new(Source {
+                    log: self.0.clone(),
+                    id,
+                    state: AudioSourceState::Stopped,
+                })
             }
             fn create_custom_decoder_source(&self) -> Box<dyn AudioCustomDecoderSource> {
                 unreachable!()
@@ -823,7 +834,10 @@ mod tests {
         let game = crate::GameType::PAL3A;
         let assets = Rc::new(AssetManager::new_for_game(
             Rc::new(crate::openpal3::scene::mechanism_tests::UnusedFactory),
-            Rc::new(packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None)),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("PAL3A_ASSET_PATH").unwrap(),
+                None,
+            )),
             game,
         ));
         let persistent = Rc::new(RefCell::new(PersistentState::new(game.app_name().into())));
@@ -840,11 +854,24 @@ mod tests {
         global.start_justice_book_music();
         global.stop_justice_book_music();
         assert_eq!(global.bgm_source.state(), AudioSourceState::Paused);
-        assert_eq!(*audio.0.lock().unwrap(), [
-            (0, "create"), (0, "play"), (1, "create"), (1, "P58"),
-            (0, "pause"), (1, "play"), (1, "stop"), (0, "resume"),
-            (0, "pause"), (2, "create"), (2, "P58"), (2, "play"), (2, "stop"),
-        ]);
+        assert_eq!(
+            *audio.0.lock().unwrap(),
+            [
+                (0, "create"),
+                (0, "play"),
+                (1, "create"),
+                (1, "P58"),
+                (0, "pause"),
+                (1, "play"),
+                (1, "stop"),
+                (0, "resume"),
+                (0, "pause"),
+                (2, "create"),
+                (2, "P58"),
+                (2, "play"),
+                (2, "stop"),
+            ]
+        );
     }
 
     #[test]
@@ -1057,11 +1084,7 @@ END
                 if let Some(value) = step.argument {
                     input.role_input(value);
                 }
-                assert_eq!(
-                    input.role_input_counter,
-                    step.count,
-                    "counter {index}"
-                );
+                assert_eq!(input.role_input_counter, step.count, "counter {index}");
                 assert_eq!(input.enabled(), step.count > 0, "input {index}");
             }
         }

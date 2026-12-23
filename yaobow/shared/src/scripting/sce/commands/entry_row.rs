@@ -18,13 +18,7 @@ impl SceCommand for SceCommandEntryRow {
         false
     }
 
-    fn update(
-        &mut self,
-        _: ComRc<ISceneManager>,
-        _: &Ui,
-        state: &mut SceState,
-        _: f32,
-    ) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
         state.request_row(self.id, self.proc_id);
         true
     }

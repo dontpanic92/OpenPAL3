@@ -539,12 +539,13 @@ impl DealWindow {
                     } else {
                         [[511., 492., 595., 542.], [635., 492., 719., 542.]]
                     };
-                    let can_equip = cart.equip_available && view.party.iter().any(|member| {
-                        row.item.usable_by[member.role]
-                            && comparison_slots(row.item.category).iter().any(|&slot| {
-                                member.worn[slot].is_none_or(|item| item.id != id)
-                            })
-                    });
+                    let can_equip = cart.equip_available
+                        && view.party.iter().any(|member| {
+                            row.item.usable_by[member.role]
+                                && comparison_slots(row.item.category)
+                                    .iter()
+                                    .any(|&slot| member.worn[slot].is_none_or(|item| item.id != id))
+                        });
                     for (index, rect) in rects.into_iter().enumerate() {
                         let (label, mode, enabled) = if index == 0 {
                             ("装备", DealCartMode::Targets(id), can_equip)
@@ -552,7 +553,15 @@ impl DealWindow {
                             ("不装备", DealCartMode::Cart, true)
                         };
                         let over = enabled && target(rect, DealAction::CartMode(mode));
-                        paint_skinned_button(&c, &art.equip_choice[index], rect, label, over, p.down, enabled);
+                        paint_skinned_button(
+                            &c,
+                            &art.equip_choice[index],
+                            rect,
+                            label,
+                            over,
+                            p.down,
+                            enabled,
+                        );
                     }
                 } else {
                     for (index, member) in view.party.iter().enumerate() {
@@ -609,7 +618,12 @@ impl DealWindow {
                     };
                     let y = 114. + i as f64 * 33.;
                     c.menu_text(208., y, &format!("{} ×{quantity}", row.item.name), true);
-                    button([475., y, 515., y + 31.], "-", true, DealAction::CartReduce(id));
+                    button(
+                        [475., y, 515., y + 31.],
+                        "-",
+                        true,
+                        DealAction::CartReduce(id),
+                    );
                     button(
                         [525., y, 621., y + 31.],
                         "移除",

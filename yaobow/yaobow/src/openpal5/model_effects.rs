@@ -847,9 +847,7 @@ impl TimedModelEffect {
     }
 
     pub(crate) fn update(&mut self, active: bool, age: f32, restarted: bool) {
-        let start = active
-            .then(|| self.timing.active_start(age))
-            .flatten();
+        let start = active.then(|| self.timing.active_start(age)).flatten();
         if restarted || start != self.active_start {
             self.entity.set_enabled(start.is_some());
             self.entity.set_visible(start.is_some());

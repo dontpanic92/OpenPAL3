@@ -98,9 +98,10 @@ impl BuyWindow {
                 [[676., y, 700., y + 40.], [676., y + 60., 700., y + 100.]]
             });
         let hits_quantity = quantity.is_some_and(|rects| rects.into_iter().any(|r| inside(p, r)));
-        if self.held.is_some_and(|(_, row)| {
-            row.is_some() && (row != draft.selected || quantity.is_none())
-        }) {
+        if self
+            .held
+            .is_some_and(|(_, row)| row.is_some() && (row != draft.selected || quantity.is_none()))
+        {
             self.held = None;
         }
         if p.press || !p.down || !hits_quantity || self.held.is_none() {
@@ -159,7 +160,10 @@ impl BuyWindow {
                 self.warning_elapsed = 0.;
                 self.warning_page ^= 1;
             }
-            if !art(&format!("ui/scene/page{}.tga", self.warning_page), WARNING_PAGE) {
+            if !art(
+                &format!("ui/scene/page{}.tga", self.warning_page),
+                WARNING_PAGE,
+            ) {
                 c.small_text(WARNING_PAGE[0], WARNING_PAGE[1], "▼");
             }
         }

@@ -35,8 +35,6 @@ pub use cvd_entity::{
 };
 pub use effect::build_effect;
 pub use mechanism::MechanismState;
-#[cfg(not(vita))]
-pub(crate) use sky_effect::SkyEffectSpec;
 pub(crate) use msh_actor::create_animation_from_msh;
 #[cfg(test)]
 pub(crate) use role_controller::actor_animation_tests::{
@@ -50,8 +48,8 @@ pub use role_controller::{
 };
 #[cfg(test)]
 pub(crate) use scene::encounter_owner_tests::fixture as encounter_owner_fixture;
-pub(crate) use scene::{NpcApproach, NpcInteraction, WorldEncounterTrigger, WorldInteraction};
 pub use scene::{LadderTestResult, ScnScene};
+pub(crate) use scene::{NpcApproach, NpcInteraction, WorldEncounterTrigger, WorldInteraction};
 pub use script_footprint::{
     ScriptMeshBounds, ScriptPathBox, ScriptPathFootprint, ScriptPathFootprintShape,
 };
@@ -80,3 +78,5 @@ pub use shadow::build_role_shadow;
 pub(crate) use shadow::{
     ROLE_SHADOW_ENTITY_NAME, fit_battle_role_shadow, place_battle_role_shadow,
 };
+#[cfg(not(vita))]
+pub(crate) use sky_effect::SkyEffectSpec;

@@ -6,7 +6,8 @@ use super::{
     bloom::BloomPass, descriptor_managers::DescriptorManager, device::Device,
     draw_frame::DrawFrame, image::Image, image_view::ImageView, pipeline_manager::PipelineManager,
     render_object::VulkanRenderObject, render_pass::RenderPass, shadow_map::ShadowMap,
-    swapchain::SwapChain, uniform_buffers::PerFrameUniformBuffer, water_reflection::WaterCameraFrames,
+    swapchain::SwapChain, uniform_buffers::PerFrameUniformBuffer,
+    water_reflection::WaterCameraFrames,
 };
 use crate::{
     math::{Rect, Vec3},
@@ -41,10 +42,13 @@ pub(super) fn scatter_constants(
         let y = Vec3::dot(&offset, &axis(1)) * projection[1][1] / depth;
         let in_front = depth.trunc() > 0.0;
         let sign = if in_front { 1.0 } else { -1.0 };
-        (in_front, [
-            (rect.width * (0.5 + 0.5 * x)).trunc() * sign,
-            (rect.height * (0.5 - 0.5 * y)).trunc() * sign,
-        ])
+        (
+            in_front,
+            [
+                (rect.width * (0.5 + 0.5 * x)).trunc() * sign,
+                (rect.height * (0.5 - 0.5 * y)).trunc() * sign,
+            ],
+        )
     };
     let [min_x, min_y, max_x, max_y] = [
         rect.x / extent.width as f32,
@@ -279,8 +283,13 @@ impl LightScatterPass {
             .src_access_mask(depth_access)
             .dst_access_mask(depth_access);
         self.device.cmd_pipeline_barrier(
-            cmd, depth_stages, depth_stages, vk::DependencyFlags::BY_REGION,
-            &[depth_barrier], &[], &[],
+            cmd,
+            depth_stages,
+            depth_stages,
+            vk::DependencyFlags::BY_REGION,
+            &[depth_barrier],
+            &[],
+            &[],
         );
         self.device.cmd_begin_render_pass(
             cmd,
@@ -314,8 +323,13 @@ impl LightScatterPass {
         }
         self.device.cmd_end_render_pass(cmd);
         self.device.cmd_pipeline_barrier(
-            cmd, depth_stages, depth_stages, vk::DependencyFlags::BY_REGION,
-            &[depth_barrier], &[], &[],
+            cmd,
+            depth_stages,
+            depth_stages,
+            vk::DependencyFlags::BY_REGION,
+            &[depth_barrier],
+            &[],
+            &[],
         );
         self.device.cmd_begin_render_pass(
             cmd,
@@ -398,10 +412,16 @@ mod tests {
     #[test]
     fn scatter_retries_behind_camera_sun_and_clamps_offscreen_anchors() {
         let mut camera = Camera::new();
-        camera.transform_mut().set_position(&Vec3::new(1.0, 0.0, 1.0));
+        camera
+            .transform_mut()
+            .set_position(&Vec3::new(1.0, 0.0, 1.0));
         let rect = Rect::new(7.0, 9.0, 101.0, 81.0);
-        let extent = vk::Extent2D { width: 120, height: 100 };
-        let constants = |position| scatter_constants(&camera, position, 0.12, rect, extent).unwrap();
+        let extent = vk::Extent2D {
+            width: 120,
+            height: 100,
+        };
+        let constants =
+            |position| scatter_constants(&camera, position, 0.12, rect, extent).unwrap();
         let front = constants(Vec3::new(0.0, 0.0, -100.0));
         let retry = constants(Vec3::new(0.0, 0.0, 100.0));
         assert_eq!(retry[..2], front[..2]);
@@ -409,9 +429,11 @@ mod tests {
         assert_eq!(constants(Vec3::new(1000.0, 0.0, -20.0))[0], 108.0 / 120.0);
         assert_eq!(front[1], 49.0 / 100.0);
 
-        camera.transform_mut().set_position(&Vec3::new(0.0, 0.0, -100.0));
-        let missed = scatter_constants(&camera, Vec3::new(0.0, 0.0, 10.0), 0.12, rect, extent)
-            .unwrap();
+        camera
+            .transform_mut()
+            .set_position(&Vec3::new(0.0, 0.0, -100.0));
+        let missed =
+            scatter_constants(&camera, Vec3::new(0.0, 0.0, 10.0), 0.12, rect, extent).unwrap();
         assert_eq!(missed[..3], [7.0 / 120.0, 9.0 / 100.0, 0.9]);
     }
 }

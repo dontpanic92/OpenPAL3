@@ -4919,7 +4919,15 @@ fn check_actor_alpha(
         entity.update_world_transform(&Transform::new());
         let mut scratch = super::super::culling::FrameScratch::new();
         let full_scope = crate::scene::WaterReflectionScope::Full;
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
+        scratch.bucketize_visible(
+            &[entity.clone()],
+            &camera,
+            true,
+            None,
+            None,
+            1.0,
+            full_scope,
+        );
         assert_eq!(scratch.cutout.len(), 1);
         assert!(Rc::ptr_eq(&scratch.cutout[0], &sibling));
         assert_eq!(scratch.transparent_ordered.len(), 1);
@@ -4930,7 +4938,15 @@ fn check_actor_alpha(
             radius: 1.,
         };
         component.set_deferred_atomic((0, 0), sphere);
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
+        scratch.bucketize_visible(
+            &[entity.clone()],
+            &camera,
+            true,
+            None,
+            None,
+            1.0,
+            full_scope,
+        );
         assert!(scratch.cutout.is_empty());
         assert!(scratch.transparent_ordered.is_empty());
 
@@ -4939,7 +4955,15 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-4., 0., -2.));
         entity.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
+        scratch.bucketize_visible(
+            &[entity.clone()],
+            &camera,
+            true,
+            None,
+            None,
+            1.0,
+            full_scope,
+        );
         assert_eq!(scratch.transparent_ordered.len(), 2);
         assert_eq!(scratch.transparent_entry_count(), 1);
         assert!(Rc::ptr_eq(&scratch.transparent_ordered[0], &fading));
@@ -4966,15 +4990,39 @@ fn check_actor_alpha(
             .borrow_mut()
             .set_position(&Vec3::new(-3., 0., -2.));
         entity.update_world_transform(&Transform::new());
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, None, 1.0, full_scope);
+        scratch.bucketize_visible(
+            &[entity.clone()],
+            &camera,
+            true,
+            None,
+            None,
+            1.0,
+            full_scope,
+        );
         assert_eq!(scratch.transparent_ordered.len(), 2);
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp), 1.0, full_scope);
+        scratch.bucketize_visible(
+            &[entity.clone()],
+            &camera,
+            true,
+            None,
+            Some(&bsp),
+            1.0,
+            full_scope,
+        );
         assert!(scratch.transparent_ordered.is_empty());
 
         camera
             .transform_mut()
             .set_position(&Vec3::new(-0.75, 0., 0.));
-        scratch.bucketize_visible(&[entity.clone()], &camera, true, None, Some(&bsp), 1.0, full_scope);
+        scratch.bucketize_visible(
+            &[entity.clone()],
+            &camera,
+            true,
+            None,
+            Some(&bsp),
+            1.0,
+            full_scope,
+        );
         assert_eq!(scratch.transparent_ordered.len(), 2);
         assert_eq!(scratch.transparent_entry_count(), 1);
 
@@ -5293,14 +5341,12 @@ fn check_pal5_water_low(
             VulkanTexture::from_buffer(&refr_pixels, 64, 64, 64, device, allocator, runner)
                 .unwrap();
 
-        let per_frame =
-            PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
-        let ubos = [Buffer::new_dynamic_buffer_with_data(
-            allocator,
-            BufferType::Uniform,
-            &[per_frame],
-        )
-        .unwrap()];
+        let per_frame = PerFrameUniformBuffer::new(&Mat44::new_identity(), &Mat44::new_identity());
+        let ubos =
+            [
+                Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Uniform, &[per_frame])
+                    .unwrap(),
+            ];
         let frame_sets = descriptors
             .allocate_per_frame_descriptor_sets(&ubos)
             .unwrap();
@@ -5412,7 +5458,10 @@ fn check_pal5_water_low(
             255,
         ];
         assert!(
-            actual.iter().zip(expected).all(|(&got, exp)| got.abs_diff(exp) <= 1),
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&got, exp)| got.abs_diff(exp) <= 1),
             "waterX2Low distorted_a={distorted_a}: actual={actual:?} expected={expected:?}"
         );
     }
@@ -5489,13 +5538,7 @@ fn check_pal5_water_low(
     let (npc, _) = make_entity(ShaderProgram::Pal5SkinLit, near_behind, 0.0);
     let (prop, _) = make_entity(ShaderProgram::TexturedDynamicLit, near_behind, 0.0);
     let (water, _) = make_entity(ShaderProgram::Pal5Water, Vec3::new(0.0, 0.0, -6.0), 3.0);
-    let scene_entities = [
-        near_terrain,
-        far_terrain,
-        npc,
-        prop,
-        water,
-    ];
+    let scene_entities = [near_terrain, far_terrain, npc, prop, water];
     let mut frame = FrameScratch::new();
 
     frame.bucketize_visible(

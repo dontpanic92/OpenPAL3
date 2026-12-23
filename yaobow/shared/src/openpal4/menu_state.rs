@@ -165,13 +165,7 @@ fn minimap_def_records(bytes: &[u8]) -> Option<impl Iterator<Item = Option<MiniM
     }))
 }
 
-fn minimap_texel(
-    def: &MiniMapDef,
-    width: u32,
-    height: u32,
-    x: f32,
-    z: f32,
-) -> Option<(u32, u32)> {
+fn minimap_texel(def: &MiniMapDef, width: u32, height: u32, x: f32, z: f32) -> Option<(u32, u32)> {
     let px = (x - def.min_x) / def.scale;
     let py = (z - def.min_z) / def.scale;
     ((0.0..width as f32).contains(&px) && (0.0..height as f32).contains(&py))
@@ -192,7 +186,8 @@ pub fn compute_minimap_viewport(
     if tex_w == 0 || tex_h == 0 || view_w <= 0.0 || view_h <= 0.0 {
         return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
     }
-    let Some((px, py)) = def.and_then(|def| minimap_texel(def, tex_w, tex_h, world_x, world_z)) else {
+    let Some((px, py)) = def.and_then(|def| minimap_texel(def, tex_w, tex_h, world_x, world_z))
+    else {
         return [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
     };
     let w = tex_w as f32;
@@ -1809,7 +1804,9 @@ mod tests {
     fn minimap_reveals_accepted_intermediate_obstacle_positions() {
         use crate::openpal4::platforms::tests::UnrenderedFactory;
         use radiance::math::Vec3;
-        use radiance_scripting::services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache};
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+        };
 
         let cache = ImguiTextureCache::new(Rc::new(UnrenderedFactory(false)));
         let uploader = SpriteUploader::new(&cache);
@@ -1851,18 +1848,27 @@ mod tests {
         assert_eq!(pixels.get_pixel(20, 40)[3], 254);
         assert_eq!(pixels.get_pixel(60, 40)[3], 0);
         assert_eq!(pixels.get_pixel(100, 40)[3], 254);
-        assert_eq!(layer.view.borrow().as_ref().unwrap().center, Some((100, 40)));
+        assert_eq!(
+            layer.view.borrow().as_ref().unwrap().center,
+            Some((100, 40))
+        );
     }
 
     #[test]
     fn minimap_mode_redraws_the_held_crop_without_revealing_an_invalid_position() {
         use crate::openpal4::platforms::tests::UnrenderedFactory;
-        use radiance_scripting::services::{sprite::SpriteUploader, texture_cache::ImguiTextureCache};
+        use radiance_scripting::services::{
+            sprite::SpriteUploader, texture_cache::ImguiTextureCache,
+        };
 
         let cache = ImguiTextureCache::new(Rc::new(UnrenderedFactory(false)));
         let uploader = SpriteUploader::new(&cache);
         let layer = MiniMapLayer {
-            pixels: RefCell::new(image::RgbaImage::from_pixel(80, 80, image::Rgba([1, 2, 3, 0]))),
+            pixels: RefCell::new(image::RgbaImage::from_pixel(
+                80,
+                80,
+                image::Rgba([1, 2, 3, 0]),
+            )),
             def: Some(MiniMapDef {
                 scale: 1.,
                 min_x: 0.,

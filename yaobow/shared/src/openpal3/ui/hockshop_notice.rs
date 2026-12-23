@@ -17,22 +17,40 @@ pub(crate) struct HockShopNotice {
 
 impl HockShopNotice {
     pub(crate) fn dividend(text: String) -> Self {
-        Self { text, over_shop: false, elapsed: None, held: -1 }
+        Self {
+            text,
+            over_shop: false,
+            elapsed: None,
+            held: -1,
+        }
     }
 
     pub(crate) fn operating(text: String) -> Self {
-        Self { text, over_shop: true, elapsed: None, held: -1 }
+        Self {
+            text,
+            over_shop: true,
+            elapsed: None,
+            held: -1,
+        }
     }
 
     pub(crate) fn settings(group: usize, choice: usize) -> Option<Self> {
         let label = SETTING_GROUPS.get(group)?;
         let choice = SETTING_CHOICES[group].get(choice)?;
-        let indent = if group == 3 { "        " } else { "            " };
+        let indent = if group == 3 {
+            "        "
+        } else {
+            "            "
+        };
         Some(Self::operating(format!("\n{indent}{label}: {choice}")))
     }
 
     pub(super) fn button(&self) -> [f64; 4] {
-        if self.over_shop { [355., 277., 445., 303.] } else { [359., 277., 449., 303.] }
+        if self.over_shop {
+            [355., 277., 445., 303.]
+        } else {
+            [359., 277., 449., 303.]
+        }
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -67,7 +85,13 @@ mod tests {
     use super::*;
 
     fn pointer(x: f64, press: bool, release: bool, down: bool) -> Pointer {
-        Pointer { x, y: 280., press, release, down }
+        Pointer {
+            x,
+            y: 280.,
+            press,
+            release,
+            down,
+        }
     }
 
     #[test]

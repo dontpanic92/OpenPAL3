@@ -91,8 +91,19 @@ impl BattleSettlement {
         let mut staged = state.clone();
         repair_missing_weapons(&mut staged, data)?;
         let handbook = if data.game().is_pal3_family() {
-            (5..11).filter_map(|slot| battle.actor(slot)).filter(|actor| actor.role_id.is_some() && !actor.vitals.removed && actor.vitals.current.hp <= 0 && !actor.escaped).filter_map(|actor| actor.role_id).collect()
-        } else { Vec::new() };
+            (5..11)
+                .filter_map(|slot| battle.actor(slot))
+                .filter(|actor| {
+                    actor.role_id.is_some()
+                        && !actor.vitals.removed
+                        && actor.vitals.current.hp <= 0
+                        && !actor.escaped
+                })
+                .filter_map(|actor| actor.role_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut report = SettlementReport {
             pending_experience: [0; 5],
             applied_experience: [0; 5],
@@ -216,7 +227,9 @@ impl BattleSettlement {
             state.record_victory_streak_title(credit.outcome, credit.thresholds);
             state.record_imbibe_victory_title(credit.imbibed_enemies, credit.thresholds);
         }
-        for id in self.handbook { state.unlock_handbook(id); }
+        for id in self.handbook {
+            state.unlock_handbook(id);
+        }
         Ok(self.report)
     }
 }
@@ -837,8 +850,8 @@ mod tests {
     fn shipped_pal3a_critical_and_normal_rewards_stack_in_retail_order_after_reload() {
         use crate::openpal3::completion::{
             AttackTitleEvent::{
-                LeiYuangeCritical, NangongHuangCritical, Normal, WangPengxuCritical, WenHuiCritical,
-                XingXuanCritical,
+                LeiYuangeCritical, NangongHuangCritical, Normal, WangPengxuCritical,
+                WenHuiCritical, XingXuanCritical,
             },
             NormalAttackTitleSource::{LeiYuange, NangongHuang, WangPengxu, WenHui, XingXuan},
         };
@@ -1123,9 +1136,17 @@ mod tests {
         for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
             let (mut state, battle, _) = fixture();
             let data = crate::openpal3::loaders::stats::test_data_with_combat_for_game(
-                game, &[RoleDefinition { id: 706, ..Default::default() }], &[], &[],
+                game,
+                &[RoleDefinition {
+                    id: 706,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
             );
-            let plan = BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Defeat, false).unwrap();
+            let plan =
+                BattleSettlement::prepare(&battle, &state, &data, BattleOutcome::Defeat, false)
+                    .unwrap();
             plan.commit(&mut state).unwrap();
             assert_eq!(state.handbook_records(), &[706]);
             assert!(!state.unlock_handbook(706));

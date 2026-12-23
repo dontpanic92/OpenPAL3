@@ -698,7 +698,10 @@ mod tests {
         );
         assert_eq!(state.update(&obstacle, &axes, (0, 100.), true, 0.1), 100.);
         let shortened = f32::from_bits(0x422a_d257);
-        assert_eq!(state.update(&obstacle, &axes, (0, 100.), true, 0.1), shortened);
+        assert_eq!(
+            state.update(&obstacle, &axes, (0, 100.), true, 0.1),
+            shortened
+        );
         axes.target.x = 2.; // The old hit is inside the box despite all four probe misses.
         assert!((state.update(&obstacle, &axes, (0, 100.), true, 0.1) - shortened).abs() < 0.001);
         axes.target.x = 20.;
@@ -733,14 +736,20 @@ mod tests {
     fn unobstructed_recovery_matches_retail_single_rounding_and_radius_cap() {
         let geometry = CameraCollision::default();
         let axes = axes();
-        for (dt, expected) in [(1. / 60., 0x41a6_40db), (0.05, 0x41c2_c28f), (0.8, 0x42c8_0000)] {
+        for (dt, expected) in [
+            (1. / 60., 0x41a6_40db),
+            (0.05, 0x41c2_c28f),
+            (0.8, 0x42c8_0000),
+        ] {
             let mut state = FollowCameraCollision {
                 orbit: Some((0, 100.)),
                 radius: PRIMARY_MIN,
                 hit: None,
             };
             assert_eq!(
-                state.update(&geometry, &axes, (0, 100.), true, dt).to_bits(),
+                state
+                    .update(&geometry, &axes, (0, 100.), true, dt)
+                    .to_bits(),
                 expected
             );
         }
@@ -901,7 +910,10 @@ mod tests {
         ] {
             let origin = Vec3::new(-0.1, -0.1, start);
             let delta = Vec3::new(0., 0., end - start);
-            assert_eq!(world.cast_segment(origin, delta).map(f32::to_bits), expected);
+            assert_eq!(
+                world.cast_segment(origin, delta).map(f32::to_bits),
+                expected
+            );
         }
 
         for (x, y, expected) in [
@@ -948,7 +960,10 @@ mod tests {
             world
                 .add_mesh(vec![a, b, c], vec![[0, 1, 2]], true, None)
                 .unwrap();
-            assert_eq!(world.cast_segment(origin, delta).map(f32::to_bits), expected);
+            assert_eq!(
+                world.cast_segment(origin, delta).map(f32::to_bits),
+                expected
+            );
         }
     }
 }

@@ -55,7 +55,9 @@ pub(crate) struct Sprite {
 }
 
 impl Sprite {
-    pub fn texture(&self) -> i32 { self.texture }
+    pub fn texture(&self) -> i32 {
+        self.texture
+    }
 
     pub fn from_parts(texture: i32, uv: [f32; 4]) -> Self {
         Self { texture, uv }
@@ -77,19 +79,55 @@ impl Sprite {
         }
     }
 
-    pub fn draw_tinted(&self, ui: &ComRc<IUiHost>, r: Rect, ox: f32, oy: f32, scale: f32, color: [f32; 3]) {
+    pub fn draw_tinted(
+        &self,
+        ui: &ComRc<IUiHost>,
+        r: Rect,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        color: [f32; 3],
+    ) {
         if self.texture != 0 {
-            ui.image_rect_tinted(self.texture, ox + r.x * scale, oy + r.y * scale,
-                ox + (r.x + r.w) * scale, oy + (r.y + r.h) * scale,
-                self.uv[0], self.uv[1], self.uv[2], self.uv[3], color[0], color[1], color[2], 1.);
+            ui.image_rect_tinted(
+                self.texture,
+                ox + r.x * scale,
+                oy + r.y * scale,
+                ox + (r.x + r.w) * scale,
+                oy + (r.y + r.h) * scale,
+                self.uv[0],
+                self.uv[1],
+                self.uv[2],
+                self.uv[3],
+                color[0],
+                color[1],
+                color[2],
+                1.,
+            );
         }
     }
 
-    pub fn draw_fraction(&self, ui: &ComRc<IUiHost>, r: Rect, ox: f32, oy: f32, scale: f32, fraction: f32) {
+    pub fn draw_fraction(
+        &self,
+        ui: &ComRc<IUiHost>,
+        r: Rect,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        fraction: f32,
+    ) {
         if self.texture != 0 {
-            ui.image_rect(self.texture, ox + r.x * scale, oy + r.y * scale,
-                ox + (r.x + r.w * fraction) * scale, oy + (r.y + r.h) * scale,
-                self.uv[0], self.uv[1], self.uv[0] + (self.uv[2] - self.uv[0]) * fraction, self.uv[3]);
+            ui.image_rect(
+                self.texture,
+                ox + r.x * scale,
+                oy + r.y * scale,
+                ox + (r.x + r.w * fraction) * scale,
+                oy + (r.y + r.h) * scale,
+                self.uv[0],
+                self.uv[1],
+                self.uv[0] + (self.uv[2] - self.uv[0]) * fraction,
+                self.uv[3],
+            );
         }
     }
 }
@@ -133,33 +171,87 @@ impl NativeLayout {
     }
 
     pub fn window_rect(&self, id: i32) -> Rect {
-        let Some(handle) = &self.0 else { return Rect::default() };
-        Rect { x: handle.window_rect(id, 0), y: handle.window_rect(id, 1),
-            w: handle.window_rect(id, 2), h: handle.window_rect(id, 3) }
+        let Some(handle) = &self.0 else {
+            return Rect::default();
+        };
+        Rect {
+            x: handle.window_rect(id, 0),
+            y: handle.window_rect(id, 1),
+            w: handle.window_rect(id, 2),
+            h: handle.window_rect(id, 3),
+        }
     }
 
     pub fn property(&self, name: &str, property: &str) -> String {
-        let Some(id) = self.find(name) else { return String::new() };
-        self.0.as_ref().map_or_else(String::new, |handle| handle.window_property(id, property).to_owned())
+        let Some(id) = self.find(name) else {
+            return String::new();
+        };
+        self.0.as_ref().map_or_else(String::new, |handle| {
+            handle.window_property(id, property).to_owned()
+        })
     }
 
     pub fn color(&self, name: &str, component: i32) -> f32 {
-        let Some(id) = self.find(name) else { return if component == 3 { 1. } else { 0. }; };
-        self.0.as_ref().map_or(if component == 3 { 1. } else { 0. }, |handle| handle.window_text_color(id, component))
+        let Some(id) = self.find(name) else {
+            return if component == 3 { 1. } else { 0. };
+        };
+        self.0
+            .as_ref()
+            .map_or(if component == 3 { 1. } else { 0. }, |handle| {
+                handle.window_text_color(id, component)
+            })
     }
 
     pub fn draw_sprite(&self, i: i32, state: i32) -> Sprite {
-        let Some(handle) = &self.0 else { return Sprite::default() };
+        let Some(handle) = &self.0 else {
+            return Sprite::default();
+        };
         let (texture, uv) = match state {
-            4 if handle.draw_selected_texture_com_id(i) != 0 => (handle.draw_selected_texture_com_id(i),
-                [handle.draw_selected_u0(i), handle.draw_selected_v0(i), handle.draw_selected_u1(i), handle.draw_selected_v1(i)]),
-            3 if handle.draw_disabled_texture_com_id(i) != 0 => (handle.draw_disabled_texture_com_id(i),
-                [handle.draw_disabled_u0(i), handle.draw_disabled_v0(i), handle.draw_disabled_u1(i), handle.draw_disabled_v1(i)]),
-            2 if handle.draw_pressed_texture_com_id(i) != 0 => (handle.draw_pressed_texture_com_id(i),
-                [handle.draw_pressed_u0(i), handle.draw_pressed_v0(i), handle.draw_pressed_u1(i), handle.draw_pressed_v1(i)]),
-            1 if handle.draw_hover_texture_com_id(i) != 0 => (handle.draw_hover_texture_com_id(i),
-                [handle.draw_hover_u0(i), handle.draw_hover_v0(i), handle.draw_hover_u1(i), handle.draw_hover_v1(i)]),
-            _ => (handle.draw_texture_com_id(i), [handle.draw_u0(i), handle.draw_v0(i), handle.draw_u1(i), handle.draw_v1(i)]),
+            4 if handle.draw_selected_texture_com_id(i) != 0 => (
+                handle.draw_selected_texture_com_id(i),
+                [
+                    handle.draw_selected_u0(i),
+                    handle.draw_selected_v0(i),
+                    handle.draw_selected_u1(i),
+                    handle.draw_selected_v1(i),
+                ],
+            ),
+            3 if handle.draw_disabled_texture_com_id(i) != 0 => (
+                handle.draw_disabled_texture_com_id(i),
+                [
+                    handle.draw_disabled_u0(i),
+                    handle.draw_disabled_v0(i),
+                    handle.draw_disabled_u1(i),
+                    handle.draw_disabled_v1(i),
+                ],
+            ),
+            2 if handle.draw_pressed_texture_com_id(i) != 0 => (
+                handle.draw_pressed_texture_com_id(i),
+                [
+                    handle.draw_pressed_u0(i),
+                    handle.draw_pressed_v0(i),
+                    handle.draw_pressed_u1(i),
+                    handle.draw_pressed_v1(i),
+                ],
+            ),
+            1 if handle.draw_hover_texture_com_id(i) != 0 => (
+                handle.draw_hover_texture_com_id(i),
+                [
+                    handle.draw_hover_u0(i),
+                    handle.draw_hover_v0(i),
+                    handle.draw_hover_u1(i),
+                    handle.draw_hover_v1(i),
+                ],
+            ),
+            _ => (
+                handle.draw_texture_com_id(i),
+                [
+                    handle.draw_u0(i),
+                    handle.draw_v0(i),
+                    handle.draw_u1(i),
+                    handle.draw_v1(i),
+                ],
+            ),
         };
         Sprite::from_parts(texture, uv)
     }
@@ -197,34 +289,83 @@ impl NativeLayout {
     }
 
     pub fn bitmap_font(&self, name: &str) -> Vec<(Sprite, f32, f32)> {
-        let Some(handle) = &self.0 else { return Vec::new() };
+        let Some(handle) = &self.0 else {
+            return Vec::new();
+        };
         let texture = handle.bitmap_font_texture(name);
-        if texture == 0 { return Vec::new(); }
+        if texture == 0 {
+            return Vec::new();
+        }
         let mut glyphs = Vec::new();
         for digit in 0..10 {
             let codepoint = 48 + digit;
             let w = handle.bitmap_font_glyph(name, codepoint, 0);
             let h = handle.bitmap_font_glyph(name, codepoint, 1);
-            if w <= 0. || h <= 0. { return Vec::new(); }
-            glyphs.push((Sprite::from_parts(texture, [handle.bitmap_font_glyph(name, codepoint, 2),
-                handle.bitmap_font_glyph(name, codepoint, 3), handle.bitmap_font_glyph(name, codepoint, 4),
-                handle.bitmap_font_glyph(name, codepoint, 5)]), w, h));
+            if w <= 0. || h <= 0. {
+                return Vec::new();
+            }
+            glyphs.push((
+                Sprite::from_parts(
+                    texture,
+                    [
+                        handle.bitmap_font_glyph(name, codepoint, 2),
+                        handle.bitmap_font_glyph(name, codepoint, 3),
+                        handle.bitmap_font_glyph(name, codepoint, 4),
+                        handle.bitmap_font_glyph(name, codepoint, 5),
+                    ],
+                ),
+                w,
+                h,
+            ));
         }
         glyphs
     }
 }
 
-pub(crate) fn bitmap_level(glyphs: &[(Sprite, f32, f32)], ui: &ComRc<IUiHost>, value: i32, rect: Rect, ox: f32, oy: f32, scale: f32) -> bool {
-    if glyphs.len() != 10 || rect.w <= 0. || rect.h <= 0. { return false; }
-    let rows = if value <= 0 || value >= 100 { vec![0] } else if value < 10 { vec![value, -1, -1] } else {
-        vec![value / 10, if value % 10 == 0 { -1 } else { 0 }, if value % 10 == 0 { 0 } else { value % 10 }, -1, -1]
+pub(crate) fn bitmap_level(
+    glyphs: &[(Sprite, f32, f32)],
+    ui: &ComRc<IUiHost>,
+    value: i32,
+    rect: Rect,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) -> bool {
+    if glyphs.len() != 10 || rect.w <= 0. || rect.h <= 0. {
+        return false;
+    }
+    let rows = if value <= 0 || value >= 100 {
+        vec![0]
+    } else if value < 10 {
+        vec![value, -1, -1]
+    } else {
+        vec![
+            value / 10,
+            if value % 10 == 0 { -1 } else { 0 },
+            if value % 10 == 0 { 0 } else { value % 10 },
+            -1,
+            -1,
+        ]
     };
     let height = glyphs.iter().map(|(_, _, h)| *h).fold(0_f32, f32::max);
     let y = rect.y + (rect.h - height * rows.len() as f32) / 2.;
     for (row, digit) in rows.iter().enumerate() {
-        if *digit < 0 { continue; }
+        if *digit < 0 {
+            continue;
+        }
         let (sprite, w, h) = &glyphs[*digit as usize];
-        sprite.draw(ui, Rect { x: rect.x + (rect.w - w) / 2., y: y + row as f32 * height, w: *w, h: *h }, ox, oy, scale);
+        sprite.draw(
+            ui,
+            Rect {
+                x: rect.x + (rect.w - w) / 2.,
+                y: y + row as f32 * height,
+                w: *w,
+                h: *h,
+            },
+            ox,
+            oy,
+            scale,
+        );
     }
     true
 }
@@ -252,13 +393,29 @@ pub(crate) fn end_press(ui: &ComRc<IUiHost>) {
     }
 }
 
-pub(crate) fn confirmation_text(ui: &ComRc<IUiHost>, r: Rect, prefix: &str, name: &str, ox: f32, oy: f32, scale: f32) {
-    if r.w <= 0. || r.h <= 0. || scale <= 0. { return; }
+pub(crate) fn confirmation_text(
+    ui: &ComRc<IUiHost>,
+    r: Rect,
+    prefix: &str,
+    name: &str,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) {
+    if r.w <= 0. || r.h <= 0. || scale <= 0. {
+        return;
+    }
     let line_height = ui.text_line_height_native(0, 13.);
-    if line_height <= 0. { return; }
+    if line_height <= 0. {
+        return;
+    }
     let segments = [prefix.to_owned(), name.to_owned(), "吗？".to_owned()];
     let paint_ui = ui.clone();
-    ui.clip_rect(ox + r.x * scale, oy + r.y * scale, ox + (r.x + r.w) * scale, oy + (r.y + r.h) * scale,
+    ui.clip_rect(
+        ox + r.x * scale,
+        oy + r.y * scale,
+        ox + (r.x + r.w) * scale,
+        oy + (r.y + r.h) * scale,
         ui_action(move || {
             let (mut x, mut y) = (0., 0.);
             for (index, value) in segments.iter().enumerate() {
@@ -268,20 +425,53 @@ pub(crate) fn confirmation_text(ui: &ComRc<IUiHost>, r: Rect, prefix: &str, name
                     if ch == '\n' || (x + width > 0. && x + width + advance > r.w) {
                         if !run.is_empty() {
                             let color = if index == 1 { 187. / 255. } else { 1. };
-                            paint_ui.text_at_native(0, ox + (r.x + x) * scale, oy + (r.y + y) * scale, 13. * scale, 0., 0., 1., color, if index == 1 { 0. } else { 1. }, 1., &run);
+                            paint_ui.text_at_native(
+                                0,
+                                ox + (r.x + x) * scale,
+                                oy + (r.y + y) * scale,
+                                13. * scale,
+                                0.,
+                                0.,
+                                1.,
+                                color,
+                                if index == 1 { 0. } else { 1. },
+                                1.,
+                                &run,
+                            );
                         }
-                        x = 0.; y += line_height; run.clear(); width = 0.;
+                        x = 0.;
+                        y += line_height;
+                        run.clear();
+                        width = 0.;
                     }
-                    if y >= r.h { break; }
-                    if ch != '\n' { run.push(ch); width += advance; }
+                    if y >= r.h {
+                        break;
+                    }
+                    if ch != '\n' {
+                        run.push(ch);
+                        width += advance;
+                    }
                 }
                 if !run.is_empty() {
                     let color = if index == 1 { 187. / 255. } else { 1. };
-                    paint_ui.text_at_native(0, ox + (r.x + x) * scale, oy + (r.y + y) * scale, 13. * scale, 0., 0., 1., color, if index == 1 { 0. } else { 1. }, 1., &run);
+                    paint_ui.text_at_native(
+                        0,
+                        ox + (r.x + x) * scale,
+                        oy + (r.y + y) * scale,
+                        13. * scale,
+                        0.,
+                        0.,
+                        1.,
+                        color,
+                        if index == 1 { 0. } else { 1. },
+                        1.,
+                        &run,
+                    );
                 }
                 x += width;
             }
-        }));
+        }),
+    );
 }
 
 #[derive(Clone, Default)]

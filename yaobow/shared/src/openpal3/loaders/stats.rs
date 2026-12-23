@@ -228,11 +228,19 @@ pub(crate) fn test_data_with_items(items: &[ItemDefinition]) -> StatsData {
 fn shipped_pal3_smelting_recipes_use_native_item_fields() {
     use common::store_ext::StoreExt2;
     let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
-    let bytes = vfs.read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb").unwrap();
+    let bytes = vfs
+        .read_to_end("/basedata/basedata/cbdata/PAL3_Softstar.gdb")
+        .unwrap();
     let items = read_items(&bytes).unwrap();
-    let recipes = items.iter().filter(|item| item.category == 12 && item.smelt_input != 0 && item.smelt_output != 0).collect::<Vec<_>>();
+    let recipes = items
+        .iter()
+        .filter(|item| item.category == 12 && item.smelt_input != 0 && item.smelt_output != 0)
+        .collect::<Vec<_>>();
     assert!(!recipes.is_empty());
-    assert!(recipes.iter().all(|recipe| items.iter().any(|item| item.id == recipe.smelt_input) && items.iter().any(|item| item.id == recipe.smelt_output)));
+    assert!(recipes.iter().all(
+        |recipe| items.iter().any(|item| item.id == recipe.smelt_input)
+            && items.iter().any(|item| item.id == recipe.smelt_output)
+    ));
 }
 
 #[cfg(test)]
@@ -353,15 +361,30 @@ mod tests {
         use common::store_ext::StoreExt2;
 
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3A_ASSET_PATH").unwrap(), None);
-        let database = vfs.read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb").unwrap();
-        let combat = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini").unwrap();
-        let mut data = StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
-        let names = vfs.read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt").unwrap();
+        let database = vfs
+            .read_to_end("/basedata/basedata/cbdata/PAL3A_Softstar.gdb")
+            .unwrap();
+        let combat = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/combat.ini")
+            .unwrap();
+        let mut data =
+            StatsData::load_for_game(&database, &combat, crate::GameType::PAL3A).unwrap();
+        let names = vfs
+            .read_to_end_from_gbk("/basedata/basedata/datascript/NameSys.txt")
+            .unwrap();
         data.load_status_title_thresholds(&names).unwrap();
         let thresholds = data.status_title_thresholds().unwrap();
-        assert_eq!((thresholds.level, thresholds.money, thresholds.hours), (99, 9_999_999, 100));
+        assert_eq!(
+            (thresholds.level, thresholds.money, thresholds.hours),
+            (99, 9_999_999, 100)
+        );
         assert_eq!(data.item(6621).unwrap().category, 6);
-        assert_eq!(data.item(StatusTitleThresholds::EMPLOYEE_CARD).unwrap().category, 10);
+        assert_eq!(
+            data.item(StatusTitleThresholds::EMPLOYEE_CARD)
+                .unwrap()
+                .category,
+            10
+        );
     }
 
     #[test]

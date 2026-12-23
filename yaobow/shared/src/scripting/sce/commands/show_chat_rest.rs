@@ -363,7 +363,8 @@ impl ChatRestState {
             }
             Phase::Resting if game == GameType::PAL3A => {
                 self.elapsed += delta;
-                if (fast_forward || self.elapsed >= PAL3A_REST_FADE * 0.5) && !self.compose_checked {
+                if (fast_forward || self.elapsed >= PAL3A_REST_FADE * 0.5) && !self.compose_checked
+                {
                     self.compose_checked = true;
                     if crate::openpal3::compose_donate::Session::eligible(state) {
                         self.elapsed = PAL3A_REST_FADE * 0.5;
@@ -424,30 +425,52 @@ mod tests {
         imgui.io_mut().display_size = [800., 600.];
         imgui.fonts().build_rgba32_texture();
         let ui = imgui.frame();
-        assert!(rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false).is_none());
+        assert!(
+            rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false)
+                .is_none()
+        );
         assert_eq!(rest.pal3a_curtain(), Some(0.4));
-        assert!(matches!(rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::ComposeDonate)));
+        assert!(matches!(
+            rest.advance(ui, 0.25, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::ComposeDonate)
+        ));
         assert_eq!(rest.pal3a_curtain(), Some(0.5));
-        assert!(rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false).is_none());
+        assert!(
+            rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false)
+                .is_none()
+        );
         assert_eq!(rest.pal3a_curtain(), Some(1.));
-        assert!(rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false).is_none());
-        assert!(matches!(rest.advance(ui, 0.01, false, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::Settle(0))));
+        assert!(
+            rest.advance(ui, 1., false, GameType::PAL3A, &state, |_| false)
+                .is_none()
+        );
+        assert!(matches!(
+            rest.advance(ui, 0.01, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::Settle(0))
+        ));
         assert_eq!(rest.pal3a_curtain(), Some(1.));
-        assert!(rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false).is_none());
+        assert!(
+            rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false)
+                .is_none()
+        );
         assert_eq!(rest.pal3a_curtain(), Some(0.5));
-        assert!(matches!(rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::AfterReveal(12))));
+        assert!(matches!(
+            rest.advance(ui, 1.25, false, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::AfterReveal(12))
+        ));
 
         state.party_mut().set_in_team(1, false);
         assert!(!Session::eligible(&state));
         let mut rest = ChatRestState::new(ChatRestConfig::default(), 0, 0, 12, String::new());
         rest.set_wait(None);
-        assert!(matches!(rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::Settle(0))));
-        assert!(matches!(rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
-            Some(ChatRestEvent::AfterReveal(12))));
+        assert!(matches!(
+            rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::Settle(0))
+        ));
+        assert!(matches!(
+            rest.advance(ui, 0., true, GameType::PAL3A, &state, |_| false),
+            Some(ChatRestEvent::AfterReveal(12))
+        ));
 
         let mut pal3 = PersistentState::new(GameType::PAL3.app_name().into());
         pal3.party_mut().set_in_team(1, true);
@@ -771,7 +794,10 @@ mod tests {
                 &G_STORY.to_le_bytes(),
             ]
             .concat();
-            assert!(body.windows(comparison.len()).any(|bytes| bytes == comparison));
+            assert!(
+                body.windows(comparison.len())
+                    .any(|bytes| bytes == comparison)
+            );
             assert!(body.windows(4).any(|bytes| bytes == [62, 0, 0, 0]));
 
             let cue = vfs.read_to_end("/snd/wa001.wav").unwrap();

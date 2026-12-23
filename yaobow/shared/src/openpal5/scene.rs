@@ -334,7 +334,8 @@ impl Pal5Scene {
                     env.shadow_direction().map(|[x, y, z]| Vec3::new(x, y, z));
                 lighting.projected_sun_shadows =
                     sun_shadows.then(|| asset_loader.projected_sun_shadows());
-                let full_water_pass = asset_loader.prequel_full_water_pass(options.force_full_water);
+                let full_water_pass =
+                    asset_loader.prequel_full_water_pass(options.force_full_water);
                 lighting.pal5_fixed_sun_position = map_lighting
                     .as_ref()
                     .and_then(|map| map.position)
@@ -677,9 +678,8 @@ impl Pal5Scene {
                 .map(|[x, y, z]| Vec3::new(x, y, z))
                 .unwrap_or_else(|| sun_dir(env.sun_azimuth_deg, env.sun_elevation_deg));
             let sun = radiance::scene::DirectionalLight::new(dir, env.sun_color);
-            let mut lighting =
-                radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
-                    .with_sun_shadows(false);
+            let mut lighting = radiance::scene::SceneLighting::with_sun(env.ambient, vec![], sun)
+                .with_sun_shadows(false);
             lighting.pal5_unshadowed = Some(radiance::scene::Pal5UnshadowedLighting {
                 gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
                 skin_ambient_scale: 0.8,
@@ -721,19 +721,14 @@ impl Pal5Scene {
                 sun_dir(192.0, 37.0),
                 [0.729412, 0.694118, 0.717647],
             );
-            let mut lighting =
-                radiance::scene::SceneLighting::with_sun([0.470588; 3], vec![], sun)
-                    .with_sun_shadows(false);
+            let mut lighting = radiance::scene::SceneLighting::with_sun([0.470588; 3], vec![], sun)
+                .with_sun_shadows(false);
             lighting.pal5_unshadowed = Some(radiance::scene::Pal5UnshadowedLighting {
                 gloss_specular: map_lighting.as_ref().map_or(0.0, |map| map.gloss_specular),
                 skin_ambient_scale: 0.8,
             });
             if asset_loader.glow_enabled() {
-                lighting.bloom = Some(radiance::scene::Bloom::new(
-                    [0.12549; 3],
-                    [0.05098; 3],
-                    1,
-                ));
+                lighting.bloom = Some(radiance::scene::Bloom::new([0.12549; 3], [0.05098; 3], 1));
             }
             scene.set_lighting(lighting);
             FogController::new(0.0, 1.0, [0, 0, 15], fog_far, far, false, false)
@@ -1009,7 +1004,8 @@ fn setup_socketed_map_prop(
         armature.play();
         Ok(())
     };
-    let mut has_clip = |model: u32, clip: i32| asset_loader.animation_path(model as i32, clip).is_some();
+    let mut has_clip =
+        |model: u32, clip: i32| asset_loader.animation_path(model as i32, clip).is_some();
     let mut load_child = |model: u32| -> anyhow::Result<(&AssetItem, ComRc<IEntity>)> {
         let (child_role, _) = asset_loader.role_model_asset(model)?;
         let child = asset_loader.load_attachment_model(model)?;
@@ -1048,16 +1044,16 @@ where
             .iter()
             .filter(|attachment| attachment.kind == 1)
         {
-            let (locator, strip_locator_geometry) = match classify_attachment_mount(attachment.mount)?
-            {
-                AttachmentMountTarget::CarrierRoot => (carrier.clone(), false),
-                AttachmentMountTarget::Socket(slot) => {
-                    let tag = format!("[@{slot}]");
-                    let locator = find_tagged_entity(carrier, &tag)
-                        .with_context(|| format!("missing locator {tag} on role {role}"))?;
-                    (locator, true)
-                }
-            };
+            let (locator, strip_locator_geometry) =
+                match classify_attachment_mount(attachment.mount)? {
+                    AttachmentMountTarget::CarrierRoot => (carrier.clone(), false),
+                    AttachmentMountTarget::Socket(slot) => {
+                        let tag = format!("[@{slot}]");
+                        let locator = find_tagged_entity(carrier, &tag)
+                            .with_context(|| format!("missing locator {tag} on role {role}"))?;
+                        (locator, true)
+                    }
+                };
             let (child_role, child) = load_child(attachment.resource_id)?;
             child.transform().borrow_mut().set_position(&Vec3::new(
                 attachment.offset[0],
@@ -1315,12 +1311,18 @@ mod tests {
             },
             &mut |model| {
                 assert_eq!(model, 11896);
-                Ok((&child_def, radiance::scene::CoreEntity::create("r11896".into(), true)))
+                Ok((
+                    &child_def,
+                    radiance::scene::CoreEntity::create("r11896".into(), true),
+                ))
             },
         )
         .expect("static socketed prop should mount without parent clip 0");
 
-        assert!(played.is_empty(), "neither parent nor non-autoplay child should play");
+        assert!(
+            played.is_empty(),
+            "neither parent nor non-autoplay child should play"
+        );
         assert_eq!(locator.children().len(), 1);
         assert_eq!(locator.children()[0].name(), "r11896");
     }
@@ -1356,7 +1358,10 @@ mod tests {
             },
             &mut |model| {
                 assert_eq!(model, 12890);
-                Ok((&child_def, radiance::scene::CoreEntity::create("r12890".into(), true)))
+                Ok((
+                    &child_def,
+                    radiance::scene::CoreEntity::create("r12890".into(), true),
+                ))
             },
         )
         .expect("negative mount should attach to carrier root");
@@ -1441,7 +1446,10 @@ mod tests {
                     mid.attach(mid_slot);
                     Ok((&mid_def, mid))
                 }
-                300 => Ok((&leaf_def, radiance::scene::CoreEntity::create("leaf".into(), true))),
+                300 => Ok((
+                    &leaf_def,
+                    radiance::scene::CoreEntity::create("leaf".into(), true),
+                )),
                 other => anyhow::bail!("unexpected child {other}"),
             },
         )

@@ -388,7 +388,9 @@ impl CastingPresentation {
     ) -> Result<()> {
         if self.acquired && !self.released {
             self.tasks.clear(self.owner).map_err(|error| {
-                anyhow::anyhow!("Cannot clear transforming caster's previous model tasks: {error:?}")
+                anyhow::anyhow!(
+                    "Cannot clear transforming caster's previous model tasks: {error:?}"
+                )
             })?;
         } else {
             self.tasks = ActorTaskQueue::default();

@@ -7,7 +7,8 @@
 //! loads the script through the production VFS module provider.
 
 use radiance_scripting::ScriptHost;
-#[path = "fixtures/mod.rs"] mod fixtures;
+#[path = "fixtures/mod.rs"]
+mod fixtures;
 
 #[test]
 fn pal4_start_menu_compiles_on_ui_framework() {

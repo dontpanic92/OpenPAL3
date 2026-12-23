@@ -34,11 +34,7 @@ pub(super) enum StoryStepOutcome {
     RestartRequested,
 }
 
-pub(super) fn load_story_entry<T>(
-    vm: &Lua51Vm<T>,
-    name: &str,
-    source: &[u8],
-) -> Result<()> {
+pub(super) fn load_story_entry<T>(vm: &Lua51Vm<T>, name: &str, source: &[u8]) -> Result<()> {
     ensure!(
         name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),

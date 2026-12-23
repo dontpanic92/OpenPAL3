@@ -26,7 +26,11 @@ impl SceCommand for SceCommandApprEntry {
         _delta_sec: f32,
     ) -> bool {
         if !self.requested {
-            if state.global_state().persistent_state().appraisal_attempted() {
+            if state
+                .global_state()
+                .persistent_state()
+                .appraisal_attempted()
+            {
                 return true;
             }
             state.request_appraisal_entry();

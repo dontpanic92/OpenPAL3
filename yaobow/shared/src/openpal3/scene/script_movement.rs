@@ -456,7 +456,9 @@ impl ScriptStraightMotion {
         self.route
             .as_ref()
             .and_then(|route| route.points().last().copied())
-            .or_else(|| (self.work.is_some() || self.back_step.is_some()).then_some(self.follow.target))
+            .or_else(|| {
+                (self.work.is_some() || self.back_step.is_some()).then_some(self.follow.target)
+            })
     }
 
     pub(super) fn final_direction(&self) -> Option<Vec3> {

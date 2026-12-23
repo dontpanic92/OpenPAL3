@@ -532,7 +532,10 @@ impl BloomPass {
             self.pal3_pipeline_layout,
             vk::ShaderStageFlags::FRAGMENT,
             0,
-            as_bytes(&[u32::from(pal3_seed.is_some()), pal3_seed.unwrap_or_default()]),
+            as_bytes(&[
+                u32::from(pal3_seed.is_some()),
+                pal3_seed.unwrap_or_default(),
+            ]),
         );
         unsafe {
             self.device.vk_device().cmd_draw(command_buffer, 3, 1, 0, 0);

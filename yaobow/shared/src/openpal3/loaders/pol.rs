@@ -501,10 +501,7 @@ pub(in crate::openpal3) fn create_menu_preview(
     if let Some(bounds) = model_bounds(&pol) {
         mesh.set_model_bounds(bounds);
     }
-    entity.add_component(
-        IStaticMeshComponent::uuid(),
-        ComRc::from_object(mesh),
-    );
+    entity.add_component(IStaticMeshComponent::uuid(), ComRc::from_object(mesh));
     Ok(entity)
 }
 

@@ -115,7 +115,11 @@ impl SaleDraft {
         }
     }
 
-    pub fn first_in_category(inventory: &InventoryState, data: &StatsData, tab: usize) -> Option<u32> {
+    pub fn first_in_category(
+        inventory: &InventoryState,
+        data: &StatsData,
+        tab: usize,
+    ) -> Option<u32> {
         Self::items(inventory, data)
             .find(|(item, _)| CATEGORIES[tab].contains(item, false))
             .map(|(item, _)| item.id)
@@ -139,11 +143,20 @@ impl SaleDraft {
         self.quantities.get(&id).copied().unwrap_or(0)
     }
 
-    pub(crate) fn select_category(&mut self, inventory: &InventoryState, data: &StatsData, tab: usize) {
+    pub(crate) fn select_category(
+        &mut self,
+        inventory: &InventoryState,
+        data: &StatsData,
+        tab: usize,
+    ) {
         self.selected = Self::first_in_category(inventory, data, tab);
     }
 
-    pub(crate) fn adjust_quantity(&mut self, inventory: &InventoryState, action: Action) -> Option<&'static str> {
+    pub(crate) fn adjust_quantity(
+        &mut self,
+        inventory: &InventoryState,
+        action: Action,
+    ) -> Option<&'static str> {
         let id = self.selected?;
         let owned = inventory.quantity(id).max(0);
         let delta = match action {
@@ -157,7 +170,11 @@ impl SaleDraft {
         } else {
             self.quantities.remove(&id);
         }
-        let endpoint = if delta > 0 { count == owned } else { count == 0 };
+        let endpoint = if delta > 0 {
+            count == owned
+        } else {
+            count == 0
+        };
         Some(if endpoint { "wa004" } else { "wa005" })
     }
 
@@ -325,9 +342,19 @@ mod tests {
         let mut draft = SaleDraft::new(state.inventory(), &data);
 
         let keys = SaleKeys::default();
-        assert_eq!(keys.action_for_frame(false, || Some(Action::Clear)), Some(Action::Clear));
-        assert_eq!(keys.action_for_frame(true, || unreachable!()), Some(Action::Exit));
-        let keys = SaleKeys { enter: true, space: true, ..Default::default() };
+        assert_eq!(
+            keys.action_for_frame(false, || Some(Action::Clear)),
+            Some(Action::Clear)
+        );
+        assert_eq!(
+            keys.action_for_frame(true, || unreachable!()),
+            Some(Action::Exit)
+        );
+        let keys = SaleKeys {
+            enter: true,
+            space: true,
+            ..Default::default()
+        };
         assert!(!keys.escape_requested(true));
         let checkout = keys.action_for_frame(true, || unreachable!()).unwrap();
         assert_eq!(
@@ -351,7 +378,10 @@ mod tests {
         assert_eq!(keys.shortcut(), Some(SaleShortcut::Quantity(Action::Add)));
         assert!(!keys.escape_requested(true));
         keys.page_up = false;
-        assert_eq!(keys.shortcut(), Some(SaleShortcut::Quantity(Action::Subtract)));
+        assert_eq!(
+            keys.shortcut(),
+            Some(SaleShortcut::Quantity(Action::Subtract))
+        );
         keys.page_down = false;
         assert_eq!(keys.shortcut(), None);
         keys.space = false;
@@ -382,7 +412,10 @@ mod tests {
 
         assert!(!keys.escape_requested(true));
         let action = keys.action_for_frame(true, || Some(Action::Clear)).unwrap();
-        assert_eq!(draft.apply(action, &mut state, &data).unwrap().0, Transition::Stay);
+        assert_eq!(
+            draft.apply(action, &mut state, &data).unwrap().0,
+            Transition::Stay
+        );
         assert_eq!(draft.selected(), None);
         assert_eq!(draft.quantity(1), 0);
     }
@@ -399,14 +432,20 @@ mod tests {
             (Action::Add, 3, "wa004"),
             (Action::Subtract, 2, "wa005"),
         ] {
-            assert_eq!(draft.adjust_quantity(state.inventory(), action), Some(sound));
+            assert_eq!(
+                draft.adjust_quantity(state.inventory(), action),
+                Some(sound)
+            );
             assert_eq!(draft.quantity(1), count);
         }
         draft.select_category(state.inventory(), &data, 5);
         assert_eq!(draft.selected(), Some(2));
         draft.select_category(state.inventory(), &data, 4);
         assert_eq!(draft.selected(), None);
-        assert_eq!(draft.adjust_quantity(state.inventory(), Action::Subtract), None);
+        assert_eq!(
+            draft.adjust_quantity(state.inventory(), Action::Subtract),
+            None
+        );
         draft.select_category(state.inventory(), &data, 0);
         assert_eq!(draft.selected(), Some(1));
         assert_eq!(draft.quantity(1), 2);

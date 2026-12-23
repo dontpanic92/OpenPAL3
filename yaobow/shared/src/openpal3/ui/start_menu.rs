@@ -270,7 +270,9 @@ impl IDirectorImpl for Pal3StartMenuDirector {
                 return Some(self.service.create_adventure_director(&self.asset_path));
             }
             Intent::StartGame(true) => {
-                let director = self.service.create_adventure_with_completion(&self.asset_path);
+                let director = self
+                    .service
+                    .create_adventure_with_completion(&self.asset_path);
                 if director.is_none() {
                     self.state.borrow_mut().carryover_failed = true;
                 }

@@ -1719,7 +1719,10 @@ impl AssetLoader {
     }
 
     pub fn load_scene_floor(&self, scene_name: &str, block_name: &str) -> Option<ComRc<IEntity>> {
-        self.try_load_dff(Self::scene_floor_path(scene_name, block_name), "floor".into())
+        self.try_load_dff(
+            Self::scene_floor_path(scene_name, block_name),
+            "floor".into(),
+        )
     }
 
     fn scene_floor_path(scene_name: &str, block_name: &str) -> String {

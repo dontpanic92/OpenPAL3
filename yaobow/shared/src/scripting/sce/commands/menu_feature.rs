@@ -30,7 +30,6 @@ impl SceCommandMenuFeature {
             sword_page: Some(6),
             operand,
         }
-
     }
 
     fn apply(self, features: &mut MenuFeatures, value: i32) {

@@ -1292,7 +1292,10 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         .set_position(&Vec3::new(0., 7., 0.));
     assert_eq!(context.movement_ground(0, Vec3::new(0., 0., 0.)), Some(10.));
     let just_below = Vec3::new(0., -2. * f32::EPSILON, 0.);
-    assert_eq!(ground_hit(world, just_below, 28., 42.4).unwrap().height, 10.);
+    assert_eq!(
+        ground_hit(world, just_below, 28., 42.4).unwrap().height,
+        10.
+    );
     assert_eq!(context.movement_ground(0, just_below), None);
     // The highest candidate is the deck, but at eleven units the native
     // static-to-floating handoff rejects it rather than falling back.
@@ -1319,7 +1322,11 @@ fn support_prefers_static_floor_then_selects_an_eligible_higher_deck() {
         Some(17.)
     );
     platform.set_visible(false);
-    assert!(context.leap_preview_ground(Vec3::new(0., 108., 0.)).is_none());
+    assert!(
+        context
+            .leap_preview_ground(Vec3::new(0., 108., 0.))
+            .is_none()
+    );
     platform.set_visible(true);
     platform
         .transform()
@@ -1562,7 +1569,9 @@ fn floating_support_uses_only_class_zero_collision() {
     game.set_player_diameters([80.; 4]);
     let world = scene.scene.collision_world();
     let wall = radiance::debug::create_box_entity(Rc::new(UnrenderedFactory(false)));
-    world.inner::<CollisionWorldComponent>().attach_collider(&wall);
+    world
+        .inner::<CollisionWorldComponent>()
+        .attach_collider(&wall);
     let attach = |id, kind| {
         game.attach_movement_evf(
             id,
@@ -1579,7 +1588,10 @@ fn floating_support_uses_only_class_zero_collision() {
     attach(0, MovementEvfKind::Script("entry".into()));
     let approach = Vec3::new(-24., -30., 0.);
     let crossing = Vec3::new(82., 0., 0.);
-    assert_eq!(game.resolve_movement_step(0, approach, crossing).norm2(), 0.);
+    assert_eq!(
+        game.resolve_movement_step(0, approach, crossing).norm2(),
+        0.
+    );
     assert!(game.take_pending_events().is_empty());
 
     let ride = game.platform_rider();
@@ -1590,10 +1602,16 @@ fn floating_support_uses_only_class_zero_collision() {
         yaw: 0.,
         rider_position: approach,
     });
-    assert_eq!(game.resolve_movement_step(0, approach, crossing).x, crossing.x);
+    assert_eq!(
+        game.resolve_movement_step(0, approach, crossing).x,
+        crossing.x
+    );
     assert!(game.take_pending_events().is_empty());
     attach(1, MovementEvfKind::Barrier);
-    assert_eq!(game.resolve_movement_step(0, approach, crossing).norm2(), 0.);
+    assert_eq!(
+        game.resolve_movement_step(0, approach, crossing).norm2(),
+        0.
+    );
     assert!(game.take_pending_events().is_empty());
 
     ride.borrow_mut().take();

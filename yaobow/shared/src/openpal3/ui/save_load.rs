@@ -888,13 +888,7 @@ pub(super) fn paint_confirmation_text(c: &Canvas, p: Pointer, text: &str) {
         90.,
         26.,
     );
-    c.text(
-        256.,
-        206.,
-        18.,
-        [219. / 255., 219. / 255., 0., 1.],
-        text,
-    );
+    c.text(256., 206., 18., [219. / 255., 219. / 255., 0., 1.], text);
 }
 
 pub(super) fn confirmation_yes(p: Pointer) -> bool {

@@ -13,18 +13,41 @@ use super::ScalarOperand;
 pub(crate) struct SceCommandSwitchRs(pub(crate) ScalarOperand);
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SceCommandKillFlyer { requested: bool }
+pub(crate) struct SceCommandKillFlyer {
+    requested: bool,
+}
 
 #[derive(Debug, Clone)]
-pub(crate) struct SceCommandAssistantEntry { mode: i32, operand: i32, path: Option<String>, requested: bool }
+pub(crate) struct SceCommandAssistantEntry {
+    mode: i32,
+    operand: i32,
+    path: Option<String>,
+    requested: bool,
+}
 
 impl SceCommandAssistantEntry {
-    pub(crate) fn new(mode: i32, operand: i32) -> Self { Self { mode, operand, path: None, requested: false } }
-    pub(crate) fn deal(path: String) -> Self { Self { mode: 2, operand: 0, path: Some(path), requested: false } }
+    pub(crate) fn new(mode: i32, operand: i32) -> Self {
+        Self {
+            mode,
+            operand,
+            path: None,
+            requested: false,
+        }
+    }
+    pub(crate) fn deal(path: String) -> Self {
+        Self {
+            mode: 2,
+            operand: 0,
+            path: Some(path),
+            requested: false,
+        }
+    }
 }
 
 impl SceCommand for SceCommandAssistantEntry {
-    fn blocks_script(&self) -> bool { true }
+    fn blocks_script(&self) -> bool {
+        true
+    }
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
         if !self.requested {
             self.requested = true;
@@ -46,11 +69,15 @@ impl SceCommand for SceCommandAssistantEntry {
 }
 
 impl SceCommandKillFlyer {
-    pub(crate) fn new() -> Self { Self { requested: false } }
+    pub(crate) fn new() -> Self {
+        Self { requested: false }
+    }
 }
 
 impl SceCommand for SceCommandKillFlyer {
-    fn blocks_script(&self) -> bool { true }
+    fn blocks_script(&self) -> bool {
+        true
+    }
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
         if !self.requested {
             self.requested = true;
@@ -87,7 +114,9 @@ enum SwitchAction {
 fn action(game: GameType, mode: i32) -> SwitchAction {
     if mode == 0 {
         SwitchAction::Adventure
-    } else if (game == GameType::PAL3 && mode == 4) || (game == GameType::PAL3A && matches!(mode, 3 | 4)) {
+    } else if (game == GameType::PAL3 && mode == 4)
+        || (game == GameType::PAL3A && matches!(mode, 3 | 4))
+    {
         SwitchAction::Menu
     } else if game == GameType::PAL3 && mode == 5 {
         SwitchAction::Sword
@@ -105,7 +134,9 @@ fn action(game: GameType, mode: i32) -> SwitchAction {
         SwitchAction::WorldMap
     } else if game.is_pal3_family() && mode == 14 {
         SwitchAction::Loading
-    } else if (game == GameType::PAL3 && mode == 1) || (game == GameType::PAL3A && (mode == 1 || (7..=12).contains(&mode) || mode == 16)) {
+    } else if (game == GameType::PAL3 && mode == 1)
+        || (game == GameType::PAL3A && (mode == 1 || (7..=12).contains(&mode) || mode == 16))
+    {
         SwitchAction::NoScreen
     } else if (game == GameType::PAL3 && mode == 6) || (game == GameType::PAL3A && mode == 5) {
         SwitchAction::Combat
@@ -156,7 +187,18 @@ impl SceCommandSwitchRs {
                 true
             }
             SwitchAction::NoScreen | SwitchAction::Combat => true,
-            SwitchAction::Appraisal | SwitchAction::Skiing | SwitchAction::Encampment | SwitchAction::WorldMap | SwitchAction::Loading | SwitchAction::KillFlyer | SwitchAction::Smelting | SwitchAction::Deal | SwitchAction::HockShop | SwitchAction::Row | SwitchAction::GhostHunt | SwitchAction::Unsupported => false,
+            SwitchAction::Appraisal
+            | SwitchAction::Skiing
+            | SwitchAction::Encampment
+            | SwitchAction::WorldMap
+            | SwitchAction::Loading
+            | SwitchAction::KillFlyer
+            | SwitchAction::Smelting
+            | SwitchAction::Deal
+            | SwitchAction::HockShop
+            | SwitchAction::Row
+            | SwitchAction::GhostHunt
+            | SwitchAction::Unsupported => false,
         }
     }
 }
@@ -196,7 +238,9 @@ impl SceCommand for SceCommandSwitchRs {
         state.set_smelting(action(game, mode) == SwitchAction::Smelting);
         state.set_deal(action(game, mode) == SwitchAction::Deal);
         state.set_hockshop(action(game, mode) == SwitchAction::HockShop);
-        if action(game, mode) != SwitchAction::KillFlyer { state.set_kill_flyer(false); }
+        if action(game, mode) != SwitchAction::KillFlyer {
+            state.set_kill_flyer(false);
+        }
         if action(game, mode) == SwitchAction::Loading {
             if !state.switch_loading() {
                 state.render_loading(0., 0.);
@@ -205,11 +249,19 @@ impl SceCommand for SceCommandSwitchRs {
             return true;
         }
         state.set_switch_loading(false);
-        if action(game, mode) == SwitchAction::Smelting { return true; }
-        if action(game, mode) == SwitchAction::Deal { return true; }
-        if action(game, mode) == SwitchAction::HockShop { return true; }
+        if action(game, mode) == SwitchAction::Smelting {
+            return true;
+        }
+        if action(game, mode) == SwitchAction::Deal {
+            return true;
+        }
+        if action(game, mode) == SwitchAction::HockShop {
+            return true;
+        }
         if action(game, mode) == SwitchAction::Row {
-            if !state.row_active() { state.request_row_screen(); }
+            if !state.row_active() {
+                state.request_row_screen();
+            }
             return true;
         }
         if action(game, mode) == SwitchAction::GhostHunt {
@@ -217,7 +269,9 @@ impl SceCommand for SceCommandSwitchRs {
             return true;
         }
         if action(game, mode) == SwitchAction::KillFlyer {
-            if state.kill_flyer().is_none() { state.set_kill_flyer(true); }
+            if state.kill_flyer().is_none() {
+                state.set_kill_flyer(true);
+            }
             return true;
         }
         if action(game, mode) == SwitchAction::Combat {
@@ -229,7 +283,11 @@ impl SceCommand for SceCommandSwitchRs {
             return true;
         }
         if action(game, mode) == SwitchAction::Appraisal {
-            if !state.global_state().persistent_state().appraisal_attempted() {
+            if !state
+                .global_state()
+                .persistent_state()
+                .appraisal_attempted()
+            {
                 state.request_appraisal_entry();
             }
             return true;
@@ -247,7 +305,13 @@ impl SceCommand for SceCommandSwitchRs {
         if action(game, mode) == SwitchAction::Adventure {
             state.close_world_map();
         }
-        if matches!(action(game, mode), SwitchAction::Menu | SwitchAction::Sword | SwitchAction::Handbook | SwitchAction::GameOver) {
+        if matches!(
+            action(game, mode),
+            SwitchAction::Menu
+                | SwitchAction::Sword
+                | SwitchAction::Handbook
+                | SwitchAction::GameOver
+        ) {
             state.close_world_map();
         }
         if !Self::apply(&state.status_renderer(), game, mode) {

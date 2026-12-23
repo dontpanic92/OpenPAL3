@@ -109,7 +109,10 @@ pub(crate) struct SceCommandArmM19Carryover;
 
 impl SceCommand for SceCommandArmM19Carryover {
     fn initialize(&mut self, _: ComRc<ISceneManager>, state: &mut SceState) {
-        state.global_state_mut().story_battle_mut().arm_m19_carryover();
+        state
+            .global_state_mut()
+            .story_battle_mut()
+            .arm_m19_carryover();
     }
 
     fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
@@ -128,10 +131,9 @@ impl SceCommand for SceCommandCombatBoss {
             for (slot, operand) in enemies.iter_mut().zip(self.enemies) {
                 let value = match operand {
                     ScalarOperand::Literal(value) => Some(value),
-                    ScalarOperand::Variable(var) if var < 0 => state
-                        .global_state()
-                        .persistent_state()
-                        .get_global(var),
+                    ScalarOperand::Variable(var) if var < 0 => {
+                        state.global_state().persistent_state().get_global(var)
+                    }
                     ScalarOperand::Variable(var) => state.context().get_local(var),
                 };
                 let Some(value) = value else {

@@ -451,7 +451,11 @@ impl StoryBattleLifecycle {
     }
 
     fn check(&self, id: BattleId) -> Result<(), LifecycleError> {
-        if self.request.as_ref().is_some_and(|request| request.id == id) {
+        if self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.id == id)
+        {
             Ok(())
         } else {
             Err(LifecycleError::UnknownBattle)
@@ -509,7 +513,9 @@ mod tests {
             .finish_presentation(earlier, BattleOutcome::Victory)
             .unwrap();
         lifecycle
-            .settle_with_losses(earlier, PartyResourceLosses { hp: 5, mp: 3 }, || Ok::<_, ()>(()))
+            .settle_with_losses(earlier, PartyResourceLosses { hp: 5, mp: 3 }, || {
+                Ok::<_, ()>(())
+            })
             .unwrap();
         lifecycle.take_return(earlier).unwrap();
 
@@ -594,7 +600,10 @@ mod tests {
             ),
             Err(LifecycleError::Busy)
         );
-        assert_eq!(lifecycle.current().unwrap().battle_request_flags, [true, false]);
+        assert_eq!(
+            lifecycle.current().unwrap().battle_request_flags,
+            [true, false]
+        );
     }
 
     fn signals() -> TerminalSignals {

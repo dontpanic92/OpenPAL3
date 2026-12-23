@@ -202,7 +202,8 @@ impl HAnimBoneProps {
                 from -= 1;
                 weight = 1.0;
             }
-            let mut matrix = renderware_type_one_matrix(&self.frames[from], &self.frames[to], weight);
+            let mut matrix =
+                renderware_type_one_matrix(&self.frames[from], &self.frames[to], weight);
             if let Some(offset) = &self.local_rotation_offset {
                 matrix.multiply(offset);
             }

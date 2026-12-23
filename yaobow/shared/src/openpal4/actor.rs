@@ -236,7 +236,8 @@ impl Pal4ActorAnimationController {
             self.armature
                 .inner::<ArmatureComponent>()
                 .set_renderware_script_cycles(flag as u32);
-            self.finite_script_action.set(Some(FiniteScriptAction::Playing));
+            self.finite_script_action
+                .set(Some(FiniteScriptAction::Playing));
         }
         Ok(())
     }
@@ -608,9 +609,14 @@ impl IComponentImpl for Pal4ActorAnimationController {
         }
         match self.finite_script_action.get() {
             Some(FiniteScriptAction::Playing)
-                if self.armature.inner::<ArmatureComponent>().animation_repeat_count() == 0 =>
+                if self
+                    .armature
+                    .inner::<ArmatureComponent>()
+                    .animation_repeat_count()
+                    == 0 =>
             {
-                self.finite_script_action.set(Some(FiniteScriptAction::Counted));
+                self.finite_script_action
+                    .set(Some(FiniteScriptAction::Counted));
             }
             Some(FiniteScriptAction::Counted) => {
                 match self
@@ -630,7 +636,9 @@ impl IComponentImpl for Pal4ActorAnimationController {
                         );
                         self.current.replace(Pal4ActorAnimation::Idle);
                         self.field_monster_clip.set(Some(name));
-                        self.armature.inner::<ArmatureComponent>().publish_start_pose();
+                        self.armature
+                            .inner::<ArmatureComponent>()
+                            .publish_start_pose();
                     }
                     Err(error) => {
                         log::warn!(

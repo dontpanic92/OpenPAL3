@@ -323,7 +323,8 @@ impl Pipeline {
                 (vk::BlendFactor::ONE, vk::BlendFactor::ONE)
             }
             (_, BlendMode::AlphaBlend)
-                if depth_writing_blend || matches!(skin_alpha_pass, SkinAlphaPass::DepthRead(_)) =>
+                if depth_writing_blend
+                    || matches!(skin_alpha_pass, SkinAlphaPass::DepthRead(_)) =>
             {
                 (src_color, vk::BlendFactor::SRC_ALPHA)
             }

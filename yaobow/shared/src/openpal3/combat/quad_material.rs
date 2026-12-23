@@ -78,7 +78,9 @@ impl QuadMaterial {
         texture: std::sync::Arc<radiance::rendering::TextureDef>,
         context: QuadRenderContext,
     ) -> Result<radiance::rendering::MaterialDef, PlaybackError> {
-        use radiance::rendering::{BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram};
+        use radiance::rendering::{
+            BlendMode, CullMode, DepthMode, MaterialDef, MaterialParams, ShaderProgram,
+        };
         Ok(MaterialDef::builder(ShaderProgram::Pal3Quad)
             .debug_name(self.resource_name)
             .textures_with_samplers(vec![texture], vec![context.sampler])
@@ -968,14 +970,18 @@ mod tests {
                 assert!(bound.params().fog_exempt);
                 assert!(std::sync::Arc::ptr_eq(&bound.textures()[0], &texture));
                 assert!(
-                    !material.bind(
-                        texture.clone(),
-                        QuadRenderContext {
-                            depth_test,
-                            fog_enabled: true,
-                            sampler,
-                        }
-                    ).unwrap().params().fog_exempt
+                    !material
+                        .bind(
+                            texture.clone(),
+                            QuadRenderContext {
+                                depth_test,
+                                fog_enabled: true,
+                                sampler,
+                            }
+                        )
+                        .unwrap()
+                        .params()
+                        .fog_exempt
                 );
             }
         }

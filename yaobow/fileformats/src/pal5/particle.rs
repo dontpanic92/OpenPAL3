@@ -292,10 +292,12 @@ mod tests {
 
         // Non-finite values are rejected.
         let bytes_nan = make_table([0.0, f32::NAN, 1.0, 0.0]);
-        assert!(ParticleTable::read(&bytes_nan)
-            .unwrap()
-            .sprite_rotation(12)
-            .is_none());
+        assert!(
+            ParticleTable::read(&bytes_nan)
+                .unwrap()
+                .sprite_rotation(12)
+                .is_none()
+        );
     }
 
     #[test]
@@ -339,21 +341,27 @@ mod tests {
 
         // Invalid boolean byte or non-finite floats are rejected.
         let bad_flag = make_record(2, 8.0, 1.0, 2);
-        assert!(ParticleTable::read(&bad_flag)
-            .unwrap()
-            .sprite_emitter_shape(3)
-            .is_none());
+        assert!(
+            ParticleTable::read(&bad_flag)
+                .unwrap()
+                .sprite_emitter_shape(3)
+                .is_none()
+        );
         let bad_nan = make_record(2, f32::NAN, 1.0, 1);
-        assert!(ParticleTable::read(&bad_nan)
-            .unwrap()
-            .sprite_emitter_shape(3)
-            .is_none());
+        assert!(
+            ParticleTable::read(&bad_nan)
+                .unwrap()
+                .sprite_emitter_shape(3)
+                .is_none()
+        );
 
         // Type 3 (`.rws` spline pointlist) remains rejected.
         let type3 = make_record(3, 8.0, 1.0, 1);
-        assert!(ParticleTable::read(&type3)
-            .unwrap()
-            .sprite_emitter_shape(3)
-            .is_none());
+        assert!(
+            ParticleTable::read(&type3)
+                .unwrap()
+                .sprite_emitter_shape(3)
+                .is_none()
+        );
     }
 }

@@ -618,7 +618,9 @@ mod tests {
             assert!(camera.step_tween(2., || 0));
             let pose = camera.pose();
             assert!((pose.yaw - (initial.yaw + (0.8 - initial.yaw) * progress)).abs() < 1e-5);
-            assert!((pose.pitch - (initial.pitch + (-0.5 - initial.pitch) * progress)).abs() < 1e-5);
+            assert!(
+                (pose.pitch - (initial.pitch + (-0.5 - initial.pitch) * progress)).abs() < 1e-5
+            );
             assert!(
                 (pose.distance - (initial.distance + (780. - initial.distance) * progress)).abs()
                     < 0.001

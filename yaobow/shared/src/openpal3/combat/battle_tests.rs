@@ -55,13 +55,9 @@ fn skill_prerequisites_admit_effective_stats_and_apply_native_costs() {
         source.battle_experience = 100;
         actors[1] = Some(source);
         actors[5] = Some(actor());
-        let mut battle =
-            BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
         assert!(super::super::spell_selection::skill_row_enabled(
-            &battle,
-            1,
-            &skill,
-            None
+            &battle, 1, &skill, None
         ));
         assert_eq!(
             battle.validate_player_skill(1, skill.id, SpellTargets::Single(5), None, &data),
@@ -76,9 +72,16 @@ fn skill_prerequisites_admit_effective_stats_and_apply_native_costs() {
             &unavailable,
             None
         ));
-        let data_high = crate::openpal3::loaders::stats::test_data_with_magic(&[unavailable.clone()]);
+        let data_high =
+            crate::openpal3::loaders::stats::test_data_with_magic(&[unavailable.clone()]);
         assert_eq!(
-            battle.resolve_player_skill(1, unavailable.id, SpellTargets::Single(5), None, &data_high),
+            battle.resolve_player_skill(
+                1,
+                unavailable.id,
+                SpellTargets::Single(5),
+                None,
+                &data_high
+            ),
             Err(SpellError::InsufficientMp)
         );
         assert_eq!(*battle.rng(), before);
@@ -142,8 +145,7 @@ fn skill_prerequisite_favor_cost_honors_title_exclusions_and_clamps() {
         caster.favor = 3;
         actors[source] = Some(caster);
         actors[5] = Some(actor());
-        let mut battle =
-            BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
+        let mut battle = BattleState::new(actors, Opening::Normal, 1, 0).with_party_magic(magic);
         battle.set_game(game);
         assert_eq!(
             battle.validate_player_skill(source, 5005, SpellTargets::Single(5), None, &data),
@@ -153,7 +155,10 @@ fn skill_prerequisite_favor_cost_honors_title_exclusions_and_clamps() {
         battle
             .resolve_player_skill(source, 5005, SpellTargets::Single(5), None, &data)
             .unwrap();
-        assert_eq!(battle.actor(source).unwrap().favor, if excluded { 10 } else { 0 });
+        assert_eq!(
+            battle.actor(source).unwrap().favor,
+            if excluded { 10 } else { 0 }
+        );
         assert_eq!(battle.favor_delta(source), if excluded { 0 } else { -10 });
     }
 }
@@ -175,7 +180,11 @@ fn special_items_27_and_28_preserve_native_noop_and_inventory_theft() {
         make(6001, 0),
         make(6002, 27),
         make(6003, 28),
-        ItemDefinition { id: 6004, category: 2, ..Default::default() },
+        ItemDefinition {
+            id: 6004,
+            category: 2,
+            ..Default::default()
+        },
     ]);
     for game in [crate::GameType::PAL3, crate::GameType::PAL3A] {
         let mut actors = std::array::from_fn(|_| None);
@@ -202,7 +211,10 @@ fn special_items_27_and_28_preserve_native_noop_and_inventory_theft() {
             .resolve_player_item(0, 6003, SpellTargets::Single(0), &mut bag, &data)
             .unwrap();
         assert_eq!(report.stolen_player_items, [6004]);
-        assert_eq!(bag.quantity(6004), if game == crate::GameType::PAL3A { 3 } else { 0 });
+        assert_eq!(
+            bag.quantity(6004),
+            if game == crate::GameType::PAL3A { 3 } else { 0 }
+        );
         assert_eq!(bag.quantity(6001), 3);
         assert_eq!(battle.rng().draws(), 3);
         let mut empty = InventoryState::default();

@@ -51,11 +51,7 @@ impl SceCommandLet {
         }
     }
 
-    fn apply(
-        &self,
-        local: Option<&mut SceProcContext>,
-        persistent: &mut PersistentState,
-    ) {
+    fn apply(&self, local: Option<&mut SceProcContext>, persistent: &mut PersistentState) {
         let value = match self.value {
             AssignmentValue::Literal(value) => value,
             AssignmentValue::Variable(var) if var < 0 => persistent.get_global(var).unwrap_or(0),

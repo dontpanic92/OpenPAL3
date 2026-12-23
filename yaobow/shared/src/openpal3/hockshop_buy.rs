@@ -66,7 +66,13 @@ pub(crate) struct HockShopSnapshot {
 
 impl Default for HockShopSnapshot {
     fn default() -> Self {
-        Self { stock: BuyStock::default(), strategy: 0, period: 1, interest: 1, redemption: 1 }
+        Self {
+            stock: BuyStock::default(),
+            strategy: 0,
+            period: 1,
+            interest: 1,
+            redemption: 1,
+        }
     }
 }
 
@@ -75,7 +81,11 @@ impl HockShopSnapshot {
         let Some(&strategy) = STRATEGY_CHOICE_ORDER.get(choice) else {
             return false;
         };
-        self.strategy = if self.strategy == strategy { 0 } else { strategy };
+        self.strategy = if self.strategy == strategy {
+            0
+        } else {
+            strategy
+        };
         true
     }
 
@@ -106,11 +116,20 @@ impl HockShopSnapshot {
 pub(crate) struct BuyStock(Option<(usize, [Vec<Option<u32>>; 4])>);
 
 impl BuyStock {
-    pub(crate) fn ensure_grade(&mut self, grade: usize, mut generate: impl FnMut(usize) -> Vec<u32>) {
-        if self.0.as_ref().is_none_or(|(stocked_grade, _)| *stocked_grade != grade) {
-            self.0 = Some((grade, std::array::from_fn(|strategy| {
-                generate(strategy).into_iter().map(Some).collect()
-            })));
+    pub(crate) fn ensure_grade(
+        &mut self,
+        grade: usize,
+        mut generate: impl FnMut(usize) -> Vec<u32>,
+    ) {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|(stocked_grade, _)| *stocked_grade != grade)
+        {
+            self.0 = Some((
+                grade,
+                std::array::from_fn(|strategy| generate(strategy).into_iter().map(Some).collect()),
+            ));
         }
     }
 
@@ -119,7 +138,9 @@ impl BuyStock {
     }
 
     pub(crate) fn get_mut(&mut self, strategy: usize) -> Option<&mut [Option<u32>]> {
-        self.0.as_mut().map(|(_, lists)| lists[strategy].as_mut_slice())
+        self.0
+            .as_mut()
+            .map(|(_, lists)| lists[strategy].as_mut_slice())
     }
 }
 
@@ -273,7 +294,12 @@ impl BuyDraft {
 mod tests {
     use super::*;
 
-    fn stage(draft: &mut BuyDraft, state: &mut PersistentState, stock: &mut [Option<u32>], id: u32) {
+    fn stage(
+        draft: &mut BuyDraft,
+        state: &mut PersistentState,
+        stock: &mut [Option<u32>],
+        id: u32,
+    ) {
         draft.apply(Action::Select(id), state, stock).unwrap();
         draft.apply(Action::Add, state, stock).unwrap();
     }
@@ -282,7 +308,13 @@ mod tests {
     fn hockshop_modifier_choices_are_direct_and_reselecting_restores_the_middle_value() {
         for group in 0..3 {
             for choice in 0..3 {
-                let mut shop = HockShopSnapshot { period: 0, interest: 2, redemption: 0, strategy: 3, ..Default::default() };
+                let mut shop = HockShopSnapshot {
+                    period: 0,
+                    interest: 2,
+                    redemption: 0,
+                    strategy: 3,
+                    ..Default::default()
+                };
                 assert!(shop.select_modifier(group, (choice + 1) % 3));
                 let mut expected = shop.modifiers();
                 assert!(shop.select_modifier(group, choice));
@@ -301,14 +333,24 @@ mod tests {
 
     #[test]
     fn hockshop_strategy_selection_uses_display_order_without_mutating_stock() {
-        let mut shop = HockShopSnapshot { period: 0, interest: 2, redemption: 1, ..Default::default() };
-        shop.stock.ensure_grade(2, |strategy| vec![300 + strategy as u32, 500 + strategy as u32]);
+        let mut shop = HockShopSnapshot {
+            period: 0,
+            interest: 2,
+            redemption: 1,
+            ..Default::default()
+        };
+        shop.stock.ensure_grade(2, |strategy| {
+            vec![300 + strategy as u32, 500 + strategy as u32]
+        });
         shop.stock.get_mut(2).unwrap()[0] = None;
         for (row, value) in [1, 2, 3, 0].into_iter().enumerate() {
             shop.strategy = (value + 1) % 4;
             assert!(shop.select_strategy_option(row));
             assert_eq!(shop.strategy, value);
-            assert_eq!(shop.stock.get(shop.strategy).unwrap()[1], Some(500 + value as u32));
+            assert_eq!(
+                shop.stock.get(shop.strategy).unwrap()[1],
+                Some(500 + value as u32)
+            );
             assert!(shop.select_strategy_option(row));
             assert_eq!(shop.strategy, 0);
         }
@@ -322,13 +364,30 @@ mod tests {
         let app = crate::GameType::PAL3.app_name();
         let mut state = PersistentState::new(app.into());
         state.set_scene_name("Q10".into(), "Q10".into());
-        let path = std::env::temp_dir().join(format!("openpal3-hockshop-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("openpal3-hockshop-{}.json", std::process::id()));
         state.save_to_path(&path).unwrap();
-        let legacy = PersistentState::load_from_path(app, &path).unwrap().hockshop_snapshot();
+        let legacy = PersistentState::load_from_path(app, &path)
+            .unwrap()
+            .hockshop_snapshot();
         assert!(legacy.stock.get(0).is_none());
-        assert_eq!([legacy.strategy, legacy.period, legacy.interest, legacy.redemption], [0, 1, 1, 1]);
+        assert_eq!(
+            [
+                legacy.strategy,
+                legacy.period,
+                legacy.interest,
+                legacy.redemption
+            ],
+            [0, 1, 1, 1]
+        );
 
-        let mut shop = HockShopSnapshot { strategy: 3, period: 1, interest: 2, redemption: 0, ..legacy };
+        let mut shop = HockShopSnapshot {
+            strategy: 3,
+            period: 1,
+            interest: 2,
+            redemption: 0,
+            ..legacy
+        };
         shop.stock.ensure_grade(2, |strategy| match strategy {
             0 => vec![6000, 6001, 6002],
             1 => vec![],
@@ -342,9 +401,22 @@ mod tests {
         let loaded = PersistentState::load_from_path(app, &path);
         std::fs::remove_file(&path).unwrap();
         let mut reopened = loaded.unwrap().hockshop_snapshot();
-        reopened.stock.ensure_grade(2, |_| panic!("restored stock must not be rerolled"));
-        assert_eq!([reopened.strategy, reopened.period, reopened.interest, reopened.redemption], [3, 1, 2, 0]);
-        assert_eq!(reopened.stock.get(0).unwrap(), [Some(6000), None, Some(6002)]);
+        reopened
+            .stock
+            .ensure_grade(2, |_| panic!("restored stock must not be rerolled"));
+        assert_eq!(
+            [
+                reopened.strategy,
+                reopened.period,
+                reopened.interest,
+                reopened.redemption
+            ],
+            [3, 1, 2, 0]
+        );
+        assert_eq!(
+            reopened.stock.get(0).unwrap(),
+            [Some(6000), None, Some(6002)]
+        );
         assert_eq!(reopened.stock.get(1).unwrap(), []);
         assert_eq!(reopened.stock.get(2).unwrap(), [Some(6020), Some(6021)]);
         assert_eq!(reopened.stock.get(3).unwrap(), [Some(6030)]);
@@ -354,7 +426,10 @@ mod tests {
     fn hockshop_buy_display_retries_sold_and_already_selected_slots() {
         let stock = [None, Some(101), Some(102), Some(103)];
         let mut rolls = [4, 3, 3, 1].into_iter();
-        assert_eq!(display_offers(&stock, 2, || rolls.next().unwrap()), [103, 101]);
+        assert_eq!(
+            display_offers(&stock, 2, || rolls.next().unwrap()),
+            [103, 101]
+        );
         assert_eq!(rolls.next(), None);
     }
 
@@ -362,7 +437,10 @@ mod tests {
     fn hockshop_buy_display_keeps_stock_order_when_all_unsold_rows_fit() {
         let stock = [None, Some(101), None, Some(103)];
         let mut rolls = [3].into_iter();
-        assert_eq!(display_offers(&stock, 2, || rolls.next().unwrap()), [101, 103]);
+        assert_eq!(
+            display_offers(&stock, 2, || rolls.next().unwrap()),
+            [101, 103]
+        );
         assert_eq!(rolls.next(), None);
         assert!(display_offers(&[None; 4], 2, || unreachable!()).is_empty());
         assert!(display_offers(&stock, 0, || unreachable!()).is_empty());
@@ -384,7 +462,9 @@ mod tests {
             Transition::ReturnToShop
         );
 
-        stock.ensure_grade(2, |_| panic!("same-grade investment should not reroll stock"));
+        stock.ensure_grade(2, |_| {
+            panic!("same-grade investment should not reroll stock")
+        });
         assert_eq!(stock.get(1), Some([Some(1), Some(3)].as_slice()));
         assert_eq!(stock.get(0), Some([None, Some(2)].as_slice()));
 
@@ -412,7 +492,12 @@ mod tests {
         assert_eq!(draft.button_sound(Action::Checkout), Some("wa001"));
         assert_eq!(draft.button_sound(Action::Clear), Some("wa001"));
         stage(&mut draft, &mut state, &mut stock, 1);
-        assert_eq!(draft.apply(Action::Checkout, &mut state, &mut stock).unwrap(), Transition::Stay);
+        assert_eq!(
+            draft
+                .apply(Action::Checkout, &mut state, &mut stock)
+                .unwrap(),
+            Transition::Stay
+        );
         assert!(draft.insufficient_funds);
         assert_eq!(draft.button_sound(Action::Checkout), Some("wa001"));
     }
@@ -456,12 +541,23 @@ mod tests {
         let mut state = PersistentState::new("pal3".to_owned());
         let money = state.money();
         let mut stock = [Some(1), Some(2)];
-        let mut draft = BuyDraft::new(vec![Offer { id: 1, price: money + 1 }]);
+        let mut draft = BuyDraft::new(vec![Offer {
+            id: 1,
+            price: money + 1,
+        }]);
         draft.apply(Action::Add, &mut state, &mut stock).unwrap();
-        assert_eq!(draft.apply(Action::Checkout, &mut state, &mut stock).unwrap(), Transition::Stay);
+        assert_eq!(
+            draft
+                .apply(Action::Checkout, &mut state, &mut stock)
+                .unwrap(),
+            Transition::Stay
+        );
         assert!(draft.insufficient_funds);
 
-        let keys = BuyKeys { space: true, ..Default::default() };
+        let keys = BuyKeys {
+            space: true,
+            ..Default::default()
+        };
         for action in keys.actions() {
             assert_eq!(draft.keyboard_sound(action), None);
             draft.apply(action, &mut state, &mut stock).unwrap();
@@ -471,7 +567,10 @@ mod tests {
         assert_eq!(draft.total(), Some(0));
         assert_eq!(stock, [Some(1), Some(2)]);
 
-        assert_eq!(draft.apply(Action::Exit, &mut state, &mut stock).unwrap(), Transition::ReturnToShop);
+        assert_eq!(
+            draft.apply(Action::Exit, &mut state, &mut stock).unwrap(),
+            Transition::ReturnToShop
+        );
         assert_eq!(stock, [None, Some(2)]);
         assert_eq!(state.money(), money);
         assert!(state.inventory().stacks().is_empty());
@@ -481,24 +580,47 @@ mod tests {
     fn hockshop_buy_keys_checkout_before_quantity_and_prefer_page_up() {
         let mut state = PersistentState::new("pal3".to_owned());
         let mut stock = [Some(1)];
-        let mut draft = BuyDraft::new(vec![Offer { id: 1, price: state.money() + 1 }]);
+        let mut draft = BuyDraft::new(vec![Offer {
+            id: 1,
+            price: state.money() + 1,
+        }]);
         draft.apply(Action::Add, &mut state, &mut stock).unwrap();
 
-        for (page_up, expected, quantity) in [(true, Action::Add, 1), (false, Action::Subtract, 0)] {
-            let keys = BuyKeys { enter: true, page_up, page_down: true, space: true };
+        for (page_up, expected, quantity) in [(true, Action::Add, 1), (false, Action::Subtract, 0)]
+        {
+            let keys = BuyKeys {
+                enter: true,
+                page_up,
+                page_down: true,
+                space: true,
+            };
             let mut cues = Vec::new();
             for action in keys.actions() {
                 cues.push((action, draft.keyboard_sound(action)));
-                assert_eq!(draft.apply(action, &mut state, &mut stock).unwrap(), Transition::Stay);
+                assert_eq!(
+                    draft.apply(action, &mut state, &mut stock).unwrap(),
+                    Transition::Stay
+                );
             }
-            assert_eq!(cues, [(Action::Checkout, Some("wa001")), (expected, Some("wa004"))]);
+            assert_eq!(
+                cues,
+                [(Action::Checkout, Some("wa001")), (expected, Some("wa004"))]
+            );
             assert_eq!(i32::from(draft.staged(1)), quantity);
             assert!(!draft.insufficient_funds);
         }
 
-        assert_eq!(draft.keyboard_sound(Action::Subtract), Some("wa004"), "PageDown at zero still requests a cue");
+        assert_eq!(
+            draft.keyboard_sound(Action::Subtract),
+            Some("wa004"),
+            "PageDown at zero still requests a cue"
+        );
         draft.apply(Action::Exit, &mut state, &mut stock).unwrap();
-        assert_eq!(stock, [None], "checkout marked the item before PageDown removed it");
+        assert_eq!(
+            stock,
+            [None],
+            "checkout marked the item before PageDown removed it"
+        );
     }
 
     #[test]
@@ -602,7 +724,13 @@ mod tests {
         let items = read_items(&bytes).unwrap();
         let mut rng = rand::rngs::mock::StepRng::new(0, 1);
         let state = PersistentState::new("pal3".to_owned());
-        let initial_stock = levels.buy_items(4, 0, &items.iter().collect::<Vec<_>>(), state.inventory(), &mut rng);
+        let initial_stock = levels.buy_items(
+            4,
+            0,
+            &items.iter().collect::<Vec<_>>(),
+            state.inventory(),
+            &mut rng,
+        );
         let offers = initial_stock
             .iter()
             .filter_map(|&id| {
@@ -692,7 +820,10 @@ mod tests {
                 initial_stock
                     .iter()
                     .copied()
-                    .map(|id| (!(sold[0] && id == first.id || sold[1] && id == second.id)).then_some(id))
+                    .map(
+                        |id| (!(sold[0] && id == first.id || sold[1] && id == second.id))
+                            .then_some(id)
+                    )
                     .collect::<Vec<_>>(),
                 "{actions:?}"
             );

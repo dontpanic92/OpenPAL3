@@ -353,7 +353,15 @@ impl IPal4GameHudImpl for Pal4GameHud {
         let mut state = self.state.borrow_mut();
         let portrait = self.portrait();
         if portrait.0.is_some()
-            && Self::hit(&mut state, 2004, portrait.rect("BtnRun"), x, y, press, release)
+            && Self::hit(
+                &mut state,
+                2004,
+                portrait.rect("BtnRun"),
+                x,
+                y,
+                press,
+                release,
+            )
         {
             self.game.cycle_field_locomotion();
         }

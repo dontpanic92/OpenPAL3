@@ -26,7 +26,8 @@ use radiance_scripting::{
 use yaobow_lib::comdef::yaobow_services::IYaobowScriptApp;
 use yaobow_lib::script_bridges::yaobow_services::wrap_yaobow_script_app;
 use yaobow_lib::script_source::{install_script_assets, precompiled_artifact};
-#[path = "fixtures/mod.rs"] mod fixtures;
+#[path = "fixtures/mod.rs"]
+mod fixtures;
 
 /// Helper: build a fresh `ScriptHost` with the dedicated script
 /// `AssetManager` already installed, then load `/yaobow/app.p7` via

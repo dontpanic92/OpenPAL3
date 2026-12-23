@@ -1,22 +1,22 @@
 mod _let;
 mod between;
 mod call;
-mod caption;
 mod camera_control;
 mod camera_default;
 mod camera_set;
 mod camera_tween;
+mod caption;
 mod climb;
 mod cmp;
 mod combat;
+mod composition;
+mod deal;
+mod dist;
 mod dlg;
 mod dlg_face;
 mod dlg_sel;
 mod dlg_time;
-mod dist;
 mod entry_row;
-mod composition;
-mod deal;
 mod hockshop;
 mod pal3a_task;
 mod portrait_choice;
@@ -69,18 +69,18 @@ mod role_move_back;
 mod role_move_to;
 mod role_path_out;
 mod role_path_to;
-mod role_script;
 mod role_scale;
-mod role_texture;
+mod role_script;
 mod role_set_face;
 mod role_set_layer;
 mod role_set_pos;
 mod role_show_action;
 mod role_stop;
+mod role_texture;
 mod role_turn_face;
-mod script_run_mode;
 mod scene_effect;
 mod screen_effect;
+mod script_run_mode;
 mod set_bigmap_element;
 mod show_chat_rest;
 mod skee_entry;
@@ -100,18 +100,18 @@ pub(crate) use _let::SceCommandAdd;
 pub use _let::SceCommandLet;
 pub use between::SceCommandBetween;
 pub use call::SceCommandCall;
-pub(crate) use caption::{SceCommandCaption, SceCommandCaptionContinuation};
 pub use camera_control::SceCommandCameraControl;
 pub(crate) use camera_control::SceCommandCameraDirection;
 pub use camera_default::SceCommandCameraDefault;
 pub use camera_set::SceCommandCameraSet;
 pub(crate) use camera_tween::{SceCommandCameraTween, SceCommandCameraWagAndZoom};
+pub(crate) use caption::{SceCommandCaption, SceCommandCaptionContinuation};
 pub(crate) use climb::SceCommandClimb;
 pub(crate) use object_move::SceCommandObjectMove;
-pub(crate) use world_rotation::SceCommandWorldRotation;
-pub(crate) use weather::SceCommandWeather;
-pub(crate) use water_magic::SceCommandWaterMagic;
 pub(crate) use screen_effect::SceCommandScreenEffect;
+pub(crate) use water_magic::SceCommandWaterMagic;
+pub(crate) use weather::SceCommandWeather;
+pub(crate) use world_rotation::SceCommandWorldRotation;
 pub(crate) use xj_pic::SceCommandXjPic;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScalarOperand {
@@ -125,14 +125,20 @@ pub(crate) use combat::{
     SceCommandCombatStartWolfForm,
 };
 pub use combat::{SceCommandCombatBoss, SceCommandCombatSetting};
+pub(crate) use composition::{
+    SceCommandEncampEntry, SceCommandSpecifyCompos, composition_notice, composition_result,
+    select_composition,
+};
+pub(crate) use deal::{
+    BargainOutcome, DealCart, DealConfig, DealOfferAfter, DealOfferDialogue, DealOfferResult,
+    DealRng,
+};
+pub(crate) use dist::SceCommandDist;
 pub use dlg::SceCommandDlg;
 pub use dlg_face::SceCommandDlgFace;
 pub use dlg_sel::SceCommandDlgSel;
 pub use dlg_time::SceCommandDlgTime;
-pub(crate) use portrait_choice::{SceCommandGetPortraitChoice, SceCommandPortraitChoice};
-pub(crate) use dist::SceCommandDist;
 pub use entry_row::SceCommandEntryRow;
-pub(crate) use composition::{SceCommandEncampEntry, SceCommandSpecifyCompos, select_composition, composition_notice, composition_result};
 pub use fade_in::SceCommandFadeIn;
 pub use fade_in_white::SceCommandFadeInWhite;
 pub use fade_out::SceCommandFadeOut;
@@ -148,14 +154,18 @@ pub(crate) use gameplay::{
 };
 pub use get_appr::{SceCommandApprEntry, SceCommandGetAppr};
 pub use get_combat::SceCommandGetCombat;
-pub(crate) use get_nimbus_casts::SceCommandGetNimbusCasts;
 pub use get_dlg_sel::SceCommandGetDlgSel;
 pub use get_money::SceCommandGetMoney;
+pub(crate) use get_nimbus_casts::SceCommandGetNimbusCasts;
 pub use get_time_sel::SceCommandGetTimeSel;
 pub(crate) use ghost_hunt_entry::SceCommandGhostHuntEntry;
 pub use goto::SceCommandGoto;
 pub use guide_bee::SceCommandGuideBee;
 pub use have_item::SceCommandHaveItem;
+pub(crate) use hockshop::{
+    HockShopLevels, HockShopSetting, InvestmentEntry, SceCommandGetHockShopGrade,
+    SceCommandGetHockShopSetting,
+};
 pub use hy_fly::SceCommandHyFly;
 pub(crate) use hy_mode::SceCommandHyMode;
 pub use idle::SceCommandIdle;
@@ -176,6 +186,7 @@ pub(crate) use object_not_load::SceCommandObjNotLoad;
 pub(crate) use open_door::{SceCommandOpenDoor, SceCommandResetAnimatedDoor};
 pub use pal3_fog::SceCommandPal3Fog;
 pub use play_sound::SceCommandPlaySound;
+pub(crate) use portrait_choice::{SceCommandGetPortraitChoice, SceCommandPortraitChoice};
 pub use rnd::SceCommandRnd;
 pub use role_act_auto_stand::SceCommandRoleActAutoStand;
 pub use role_active::SceCommandRoleActive;
@@ -191,20 +202,22 @@ pub use role_move_to::SceCommandRoleMoveTo;
 pub use role_path_out::SceCommandRolePathOut;
 pub use role_path_to::SceCommandRolePathTo;
 pub(crate) use role_path_to::SceCommandRolePathWithClip;
-pub use role_script::SceCommandRoleScript;
 pub use role_scale::{SceCommandRoleOverlap, SceCommandRoleScale};
-pub use role_texture::SceCommandSetRoleTexture;
+pub use role_script::SceCommandRoleScript;
 pub use role_set_face::SceCommandRoleSetFace;
 pub use role_set_layer::SceCommandRoleSetLayer;
-pub use role_set_pos::SceCommandRoleSetPos;
 pub(crate) use role_set_pos::SceCommandRoleSetHeight;
+pub use role_set_pos::SceCommandRoleSetPos;
 pub use role_show_action::SceCommandRoleShowAction;
 pub(crate) use role_show_action::SceCommandRoleWeaponAction;
 pub use role_stop::SceCommandRoleStop;
+pub use role_texture::SceCommandSetRoleTexture;
 pub use role_turn_face::SceCommandRoleTurnFace;
-pub use script_run_mode::SceCommandScriptRunMode;
 pub use scene_effect::SceCommandSceneEffect;
-pub(crate) use scene_effect::{SceCommandPaperSpirit, SceCommandProtagonistSmoke, SceCommandSkyEffect};
+pub(crate) use scene_effect::{
+    SceCommandPaperSpirit, SceCommandProtagonistSmoke, SceCommandSkyEffect,
+};
+pub use script_run_mode::SceCommandScriptRunMode;
 pub use set_bigmap_element::SceCommandSetBigMapElement;
 pub use show_chat_rest::SceCommandShowChatRest;
 pub(crate) use show_chat_rest::{ChatRestEvent, ChatRestState};
@@ -213,11 +226,6 @@ pub use start_hidefight::{SceCommandEntryHideAndSeek, SceCommandStartHideFight};
 pub use stop_music::SceCommandStopMusic;
 pub(crate) use switch_menu::{SceCommandCompletionSave, SceCommandSwitch2Menu};
 pub(crate) use switch_rs::{SceCommandAssistantEntry, SceCommandKillFlyer, SceCommandSwitchRs};
-pub(crate) use deal::{BargainOutcome, DealCart, DealConfig, DealOfferAfter, DealOfferDialogue, DealOfferResult, DealRng};
-pub(crate) use hockshop::{
-    HockShopLevels, HockShopSetting, InvestmentEntry, SceCommandGetHockShopGrade,
-    SceCommandGetHockShopSetting,
-};
 pub(crate) use sword_skill::SceCommandSwordSkill;
 pub use team::SceCommandTeam;
 pub use testgoto::SceCommandTestGoto;

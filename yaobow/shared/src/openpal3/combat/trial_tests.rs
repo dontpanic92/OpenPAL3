@@ -1056,7 +1056,10 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     let mut snapshot = serde_json::to_value(&persistent).unwrap();
     let mut persistent: PersistentState = serde_json::from_value(snapshot.clone()).unwrap();
     assert_eq!(persistent.battle_request_flags(), [false, true]);
-    snapshot.as_object_mut().unwrap().remove("battle_request_flags");
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .remove("battle_request_flags");
     let old: PersistentState = serde_json::from_value(snapshot).unwrap();
     assert_eq!(old.battle_request_flags(), [false, false]);
     persistent.set_battle_request_flag(false, true);
@@ -1075,7 +1078,9 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     context.io_mut().display_size = [800., 600.];
     context.fonts().build_rgba32_texture();
 
-    state.story_battle_mut().set_peach_beast_form_at_battle_start();
+    state
+        .story_battle_mut()
+        .set_peach_beast_form_at_battle_start();
     let id = state
         .request_story_battle_with_music([0, 0, 0, 0, 0, 719], "P31".into())
         .unwrap();
@@ -1090,10 +1095,19 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     assert_eq!(actor.vitals.maximum.hp, 400);
     assert_eq!(actor.transform_rounds_remaining, 5);
     assert_eq!(trial.names[2], "106");
-    assert!(battle.actor(10).is_some_and(|actor| actor.role_id == Some(719)));
+    assert!(
+        battle
+            .actor(10)
+            .is_some_and(|actor| actor.role_id == Some(719))
+    );
     let sound = assets.load_snd_data("wd014").unwrap();
     assert_eq!(
-        tracks.lock().unwrap().iter().filter(|data| **data == sound).count(),
+        tracks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|data| **data == sound)
+            .count(),
         1,
     );
     let beast = trial.host.arena().actor(2).unwrap();
@@ -1106,7 +1120,18 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     let human = human.inner::<RoleController>();
     assert_eq!(human.model_name(), "103");
     assert!(human.prepare_anim("z15"));
-    assert_eq!(trial.host.commands().battle().actor(2).unwrap().vitals.current.hp, saved_hp);
+    assert_eq!(
+        trial
+            .host
+            .commands()
+            .battle()
+            .actor(2)
+            .unwrap()
+            .vitals
+            .current
+            .hp,
+        saved_hp
+    );
     trial.host.arena().scene.unload();
 
     let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
@@ -1119,7 +1144,9 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     battle.mutate_hp_for_test(2, -350);
     assert_eq!(
         super::super::reaction_presentation::idle_clip_with(
-            battle.action_clips(), 2, battle.actor(2).unwrap(),
+            battle.action_clips(),
+            2,
+            battle.actor(2).unwrap(),
         ),
         "z03",
     );
@@ -1134,7 +1161,18 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     trial.apply_fighting_step(&mut state, &step).unwrap();
     let human = RoleController::get_role_controller(trial.host.arena().actor(2).unwrap()).unwrap();
     assert_eq!(human.inner::<RoleController>().model_name(), "103");
-    assert_eq!(trial.host.commands().battle().actor(2).unwrap().vitals.current.hp, 0);
+    assert_eq!(
+        trial
+            .host
+            .commands()
+            .battle()
+            .actor(2)
+            .unwrap()
+            .vitals
+            .current
+            .hp,
+        0
+    );
     trial.host.advance_trial(0., &mut trial.terminal).unwrap();
     assert!(human.inner::<RoleController>().prepare_anim("z13"));
     trial.host.arena().scene.unload();
@@ -1144,11 +1182,23 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
         .story_battle_mut()
         .finish_presentation(id, BattleOutcome::Victory)
         .unwrap();
-    state.story_battle_mut().settle::<()>(id, || Ok(())).unwrap();
+    state
+        .story_battle_mut()
+        .settle::<()>(id, || Ok(()))
+        .unwrap();
     state.take_battle_return(id).unwrap();
     state.request_story_battle([719, 0, 0, 0, 0, 0]).unwrap();
-    assert!(!state.story_battle().current().unwrap().starts_in_peach_beast_form);
-    assert_eq!(state.story_battle().current().unwrap().battle_request_flags, [true, false]);
+    assert!(
+        !state
+            .story_battle()
+            .current()
+            .unwrap()
+            .starts_in_peach_beast_form
+    );
+    assert_eq!(
+        state.story_battle().current().unwrap().battle_request_flags,
+        [true, false]
+    );
 }
 
 #[test]
@@ -1549,7 +1599,10 @@ fn run_shipped_ordinary_world_encounter_trial(
         let yaw = matrix[0][2].atan2(matrix[2][2]).to_degrees();
         let expected = super::super::arena::spawn_yaw(slot, opening);
         let delta = (yaw - expected + 180.).rem_euclid(360.) - 180.;
-        assert!(delta.abs() < 0.01, "{game_name} slot {slot} opening {opening:?}: {yaw} vs {expected}");
+        assert!(
+            delta.abs() < 0.01,
+            "{game_name} slot {slot} opening {opening:?}: {yaw} vs {expected}"
+        );
     }
 
     // Drive battle to Victory via melee attacks.
@@ -1756,7 +1809,11 @@ fn shipped_pal3a_ambush_titles_award_at_battle_admission() {
     for (approach, opening, expected) in [
         (EncounterApproach::Normal, Opening::Normal, [0, 0]),
         (EncounterApproach::PartyBehind, Opening::PartyReady, [1, 0]),
-        (EncounterApproach::EnemiesBehind, Opening::EnemiesReady, [0, 1]),
+        (
+            EncounterApproach::EnemiesBehind,
+            Opening::EnemiesReady,
+            [0, 1],
+        ),
     ] {
         let persistent = Rc::new(RefCell::new(serde_json::from_str(&saved).unwrap()));
         let mut state = GlobalState::new(assets.clone(), Rc::new(SilentAudio), persistent);
@@ -1777,7 +1834,14 @@ fn shipped_pal3a_ambush_titles_award_at_battle_admission() {
         context.render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         assert_eq!(
-            driver.active.as_ref().unwrap().host.commands().battle().opening(),
+            driver
+                .active
+                .as_ref()
+                .unwrap()
+                .host
+                .commands()
+                .battle()
+                .opening(),
             opening
         );
         assert_eq!(reward_counts(&state.persistent_state()), expected);

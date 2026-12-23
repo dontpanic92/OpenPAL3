@@ -9,7 +9,8 @@
 
 use p7::interpreter::context::Data;
 use radiance_scripting::ScriptHost;
-#[path = "fixtures/mod.rs"] mod fixtures;
+#[path = "fixtures/mod.rs"]
+mod fixtures;
 
 #[test]
 fn pal4_loading_overlay_compiles_on_ui_framework() {

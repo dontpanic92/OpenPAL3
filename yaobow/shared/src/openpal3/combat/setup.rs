@@ -429,7 +429,9 @@ mod tests {
     #[test]
     #[ignore = "requires PAL3_ASSET_PATH"]
     fn shipped_pal3_sword_purification_changes_saved_stats_and_battle_release() {
-        use crate::openpal3::{menu_state::Pal3MenuState, states::persistent_state::PersistentState};
+        use crate::openpal3::{
+            menu_state::Pal3MenuState, states::persistent_state::PersistentState,
+        };
         use std::{cell::RefCell, rc::Rc};
 
         let vfs = packfs::init_virtual_fs(std::env::var("PAL3_ASSET_PATH").unwrap(), None);
@@ -485,7 +487,10 @@ mod tests {
             host.sword_purification_preview().as_deref(),
             Some("      属性   雷\n同步率 9\n      攻     88\n      武器技 残影剑")
         );
-        assert_eq!(state.borrow().stats().magic_sword_charge_config(), (2224, 10));
+        assert_eq!(
+            state.borrow().stats().magic_sword_charge_config(),
+            (2224, 10)
+        );
         assert_eq!(menu.sword_purify_result(2, true, 0), 0);
         {
             let state = state.borrow();
@@ -520,14 +525,20 @@ mod tests {
             "      属性   雷\n同步率 10\n      攻     70\n      武器技 {}",
             data.magic(2202).unwrap().name
         );
-        assert_eq!(host.sword_purification_preview().as_deref(), Some(preview.as_str()));
+        assert_eq!(
+            host.sword_purification_preview().as_deref(),
+            Some(preview.as_str())
+        );
         assert_eq!(menu.sword_purify_result(2, false, 1), 1);
         assert_eq!(
             state.borrow().stats().magic_sword_charge_config(),
             (2224, 9)
         );
         assert!(menu.sword_purify_confirm());
-        assert_eq!(host.sword_purification_preview().as_deref(), Some(preview.as_str()));
+        assert_eq!(
+            host.sword_purification_preview().as_deref(),
+            Some(preview.as_str())
+        );
         assert_eq!(menu.sword_purify_result(2, false, 0), 0);
         assert!(state.borrow().sword_cultivation(2, 0));
         assert_eq!(state.borrow().inventory().quantity(6408), 1);

@@ -729,13 +729,16 @@ impl Pal4VmContext {
                 .get_or_insert_with(|| EftCombatPlayer::new_field(scene.scene.clone()));
             for request in requests {
                 if !effects.play_field_foot_effect(
-                   request.name,
-                   request.origin,
-                   request.rotation,
-                   &scene.scene,
-                   &self.loader,
+                    request.name,
+                    request.origin,
+                    request.rotation,
+                    &scene.scene,
+                    &self.loader,
                 ) {
-                   log::warn!("PAL4 field foot effect {} could not be loaded", request.name);
+                    log::warn!(
+                        "PAL4 field foot effect {} could not be loaded",
+                        request.name
+                    );
                 }
             }
         }
@@ -776,11 +779,7 @@ impl Pal4VmContext {
         }
     }
 
-    pub(super) fn update_obstacle_effect(
-        &mut self,
-        tag: &str,
-        entity: &ComRc<IEntity>,
-    ) -> bool {
+    pub(super) fn update_obstacle_effect(&mut self, tag: &str, entity: &ComRc<IEntity>) -> bool {
         self.field_effects.as_mut().is_some_and(|effects| {
             effects.update_field_obstacle_effect(tag, &entity.transform().borrow())
         })
@@ -1135,7 +1134,8 @@ impl Pal4VmContext {
         if correction == 0. {
             return;
         }
-        if let Some((offset, _)) = turn_target_camera_yaw(transform, target, correction.to_degrees())
+        if let Some((offset, _)) =
+            turn_target_camera_yaw(transform, target, correction.to_degrees())
         {
             let mut state = self.persistent_state_mut();
             let [_, height, distance] = state.camera_orbit();
@@ -3287,16 +3287,12 @@ impl Pal4VmContext {
         if let Some(scene) = self.scene_manager.scene() {
             let mut camera = scene.camera_mut();
             let transform = camera.transform_mut();
-            if let Some((orbit, roll)) = run
-                .orbit
-                .as_ref()
-                .and_then(|orbit| {
-                    orbit
-                        .scripted_roll
-                        .filter(|&roll| roll != 0.)
-                        .map(|roll| (orbit, roll))
-                })
-            {
+            if let Some((orbit, roll)) = run.orbit.as_ref().and_then(|orbit| {
+                orbit
+                    .scripted_roll
+                    .filter(|&roll| roll != 0.)
+                    .map(|roll| (orbit, roll))
+            }) {
                 let (yaw, pitch) = orbit.angles_at(run.elapsed / run.duration);
                 transform.set_matrix(camera_matrix_from_ypr(yaw, pitch, roll, position).0);
             } else {
@@ -3400,7 +3396,10 @@ impl MovingEntity {
     fn publish_route_step(&self, position: Vec3, heading: Vec3) {
         let transform = self.entity.transform();
         let facing = Vec3::new(position.x - heading.x, position.y, position.z - heading.z);
-        transform.borrow_mut().set_position(&position).look_at(&facing);
+        transform
+            .borrow_mut()
+            .set_position(&position)
+            .look_at(&facing);
     }
 
     pub(super) fn is_scripted_npc_walk(&self) -> bool {
@@ -4139,9 +4138,7 @@ mod tests {
         use super::*;
         use crate::openpal4::{object_blend::tests::Factory, scripting};
         use radiance::{
-            application::Platform,
-            audio::SoftwareAudioEngine,
-            input::CoreInputEngine,
+            application::Platform, audio::SoftwareAudioEngine, input::CoreInputEngine,
             scene::DefaultSceneManager,
         };
 
@@ -4647,9 +4644,11 @@ mod tests {
             .transform_mut()
             .set_position(&Vec3::new(10., 79.999 + bounds.y + 20., 100.));
         let session = Rc::new(RefCell::new(Pal4Session::new()));
-        session.borrow().set_texture_cache(Rc::new(RefCell::new(
-            ImguiTextureCache::new(factory.clone()),
-        )));
+        session
+            .borrow()
+            .set_texture_cache(Rc::new(RefCell::new(ImguiTextureCache::new(
+                factory.clone(),
+            ))));
         let mut observed_hp = Vec::new();
         for name in ["a-probe", "z-probe"] {
             let value = Rc::new(Cell::new(0));
@@ -4666,9 +4665,10 @@ mod tests {
                     None
                 },
             );
-            scene
-                .world_gobs
-                .insert((name.as_bytes().to_vec(), 0), WorldGob::Sound(observer, sound));
+            scene.world_gobs.insert(
+                (name.as_bytes().to_vec(), 0),
+                WorldGob::Sound(observer, sound),
+            );
             observed_hp.push(value);
         }
         let ctx = Pal4VmContext::new(
@@ -4738,15 +4738,23 @@ mod tests {
         {
             let calls = recorder.calls.borrow();
             assert_eq!(calls.len(), 3);
-            for ((call, glyph), left) in calls.iter().zip(["-", "2", "0"]).zip([
-                353.6875, 384.5625, 415.4375,
-            ]) {
-                let UiCall::TintedImageRect { rect, uv, color, .. } = call else {
+            for ((call, glyph), left) in calls
+                .iter()
+                .zip(["-", "2", "0"])
+                .zip([353.6875, 384.5625, 415.4375])
+            {
+                let UiCall::TintedImageRect {
+                    rect, uv, color, ..
+                } = call
+                else {
                     panic!("expected an atlas glyph, got {call:?}");
                 };
                 let bounds = &font_atlas.images[glyph];
                 assert_eq!((uv[0] * font_image.width() as f32).floor() as u32, bounds.x);
-                assert_eq!((uv[1] * font_image.height() as f32).floor() as u32, bounds.y);
+                assert_eq!(
+                    (uv[1] * font_image.height() as f32).floor() as u32,
+                    bounds.y
+                );
                 assert_eq!(*rect, [left, 269.6875, left + 30.875, 310.3125]);
                 assert_eq!(*color, [1.; 4]);
             }
@@ -4864,9 +4872,11 @@ mod tests {
             .obstacle
             .as_ref()
             .unwrap();
-        assert!(obstacle
-            .borrow_mut()
-            .start(&launcher, &vm.vm_context().loader.crt_random()));
+        assert!(
+            obstacle
+                .borrow_mut()
+                .start(&launcher, &vm.vm_context().loader.crt_random())
+        );
         vm.tick_world_gobs(1. / 60., 0., 0., true);
         let start = launcher.transform().borrow().position();
         for _ in 0..15 {
@@ -4876,10 +4886,7 @@ mod tests {
         assert!(Vec3::sub(&position, &start).norm() > 1.);
         let scene = vm.vm_context().scene.clone();
         let frame = scene.borrow().test_field_effect_frame(&tag).unwrap();
-        assert_eq!(
-            frame.floats(),
-            gob_effect_frame(&launcher).floats()
-        );
+        assert_eq!(frame.floats(), gob_effect_frame(&launcher).floats());
         assert!(!projectile.enabled());
 
         for _ in 0..180 {
@@ -4887,7 +4894,10 @@ mod tests {
         }
         assert!(scene.borrow().test_field_effect_frame(&tag).is_none());
         vm.tick_world_gobs(0., 0., 0., true);
-        assert!(!projectile.enabled(), "a retired warning cannot release while locked");
+        assert!(
+            !projectile.enabled(),
+            "a retired warning cannot release while locked"
+        );
         vm.vm_context_mut().lock_player(false);
         vm.tick_world_gobs(0., 0., 0., false);
         assert!(projectile.enabled());
@@ -5211,7 +5221,10 @@ mod tests {
         });
         assert!(ctx.poll_time_script(0.25, true).is_none());
         assert!(ctx.poll_time_script(0., false).is_none());
-        assert_eq!(ctx.poll_time_script(0.25, false).as_deref(), Some("periodic"));
+        assert_eq!(
+            ctx.poll_time_script(0.25, false).as_deref(),
+            Some("periodic")
+        );
 
         let module = ctx.loader.load_script_module("script").unwrap();
         let function = module.borrow().functions[0].name.clone();
@@ -5230,7 +5243,10 @@ mod tests {
         ctx = scan(ctx, 0.);
         assert!(!ctx.object_camera_running());
         assert_eq!(ctx.persistent_state().player(0).unwrap().hp, 4);
-        assert_eq!(ctx.poll_time_script(0.25, true).as_deref(), Some("periodic"));
+        assert_eq!(
+            ctx.poll_time_script(0.25, true).as_deref(),
+            Some("periodic")
+        );
         let mut vm = create_script_vm(ctx);
         assert!(vm.start_gob_task_script(module.clone(), &function, true));
         assert!(vm.task_script_running(&module, &function));
@@ -5472,8 +5488,7 @@ mod tests {
             assert!(Vec3::sub(&vm.vm_context.camera_euler_deg(), &angles).norm() < 0.02);
             let target = Vec3::from(current_target(&vm.vm_context).unwrap());
             assert!(
-                Vec3::sub(&Vec3::normalized(&Vec3::sub(&target, &eye)), &forward).norm()
-                    < 0.0001
+                Vec3::sub(&Vec3::normalized(&Vec3::sub(&target, &eye)), &forward).norm() < 0.0001
             );
             if step == 0 {
                 let elapsed = vm.vm_context.camera_run.as_ref().unwrap().elapsed;
@@ -5535,7 +5550,8 @@ mod tests {
             (2, -1, 0x101, [12., 34., 56.]),
             (5, 6, 0x100, [12., 34., 56.]),
         ] {
-            vm.vm_context.set_camera_mode(prior_mode, auto_seek & 1 == 0);
+            vm.vm_context
+                .set_camera_mode(prior_mode, auto_seek & 1 == 0);
             vm.vm_context
                 .persistent_state_mut()
                 .set_camera_orbit(0.25, 30., 80.);
@@ -5817,9 +5833,9 @@ mod tests {
         let factory = Rc::new(UnrenderedFactory(false));
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let mut platform = Platform::new();
-        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(CoreInputEngine::new(
-            &mut platform,
-        ))));
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(
+            CoreInputEngine::new(&mut platform),
+        )));
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
         let ui = Rc::new(UiManager::new(&mut platform));
         {
@@ -6160,17 +6176,19 @@ mod tests {
         state.set_camera_target(Some(target));
 
         // Additive YPR keeping target preserves distance & target, wraps yaw across 360.
-        assert!(adjust_camera_yprd(
-            &mut transform,
-            &mut state,
-            Vec3::new(999., 999., 999.),
-            -45.,
-            10.,
-            12.,
-            None,
-            true,
-        )
-        .is_some());
+        assert!(
+            adjust_camera_yprd(
+                &mut transform,
+                &mut state,
+                Vec3::new(999., 999., 999.),
+                -45.,
+                10.,
+                12.,
+                None,
+                true,
+            )
+            .is_some()
+        );
         assert!(Vec3::sub(&state.camera_target().unwrap(), &target).norm() < 0.001);
         assert!((Vec3::sub(&transform.position(), &target).norm() - initial_dist).abs() < 0.02);
         let (yaw1, pitch1, roll1) = camera_ypr_deg(&transform);
@@ -6182,17 +6200,19 @@ mod tests {
 
         // Additive YPRD keeping eye moves target and clamps distance to [5, 45000].
         let eye_before = transform.position();
-        assert!(adjust_camera_yprd(
-            &mut transform,
-            &mut state,
-            Vec3::new(999., 999., 999.),
-            15.,
-            -5.,
-            -12.,
-            Some(-100000.),
-            false,
-        )
-        .is_some());
+        assert!(
+            adjust_camera_yprd(
+                &mut transform,
+                &mut state,
+                Vec3::new(999., 999., 999.),
+                15.,
+                -5.,
+                -12.,
+                Some(-100000.),
+                false,
+            )
+            .is_some()
+        );
         assert!(Vec3::sub(&transform.position(), &eye_before).norm() < 0.001);
         assert!(
             (Vec3::sub(&transform.position(), &state.camera_target().unwrap()).norm() - 5.).abs()
@@ -6208,34 +6228,29 @@ mod tests {
             (0., 0., f32::NEG_INFINITY, None),
             (0., 0., 0., Some(f32::NAN)),
         ] {
-            assert!(adjust_camera_yprd(
-                &mut transform,
-                &mut state,
-                target,
-                dy,
-                dp,
-                dr,
-                dd,
-                true,
-            )
-            .is_none());
+            assert!(
+                adjust_camera_yprd(&mut transform, &mut state, target, dy, dp, dr, dd, true,)
+                    .is_none()
+            );
             assert_eq!(serde_json::to_string(&state).unwrap(), before_state);
             for r in 0..4 {
                 assert_eq!(transform.matrix()[r], before_matrix[r]);
             }
         }
         transform.set_position(&state.camera_target().unwrap());
-        assert!(adjust_camera_yprd(
-            &mut transform,
-            &mut state,
-            target,
-            10.,
-            0.,
-            0.,
-            Some(10.),
-            true,
-        )
-        .is_none());
+        assert!(
+            adjust_camera_yprd(
+                &mut transform,
+                &mut state,
+                target,
+                10.,
+                0.,
+                0.,
+                Some(10.),
+                true,
+            )
+            .is_none()
+        );
         assert_eq!(serde_json::to_string(&state).unwrap(), before_state);
     }
 
@@ -6266,17 +6281,19 @@ mod tests {
                     state.set_camera_mode(5);
                     state.set_camera_auto_seek(false);
                     state.set_camera_target(Some(target));
-                    assert!(adjust_camera_yprd(
-                        &mut transform,
-                        &mut state,
-                        Vec3::new(40000., 40000., 40000.),
-                        22.5,
-                        -6.0,
-                        0.0,
-                        Some(45.0),
-                        keep_target,
-                    )
-                    .is_some());
+                    assert!(
+                        adjust_camera_yprd(
+                            &mut transform,
+                            &mut state,
+                            Vec3::new(40000., 40000., 40000.),
+                            22.5,
+                            -6.0,
+                            0.0,
+                            Some(45.0),
+                            keep_target,
+                        )
+                        .is_some()
+                    );
                     let (yaw1, pitch1, roll1) = camera_ypr_deg(&transform);
                     assert!((yaw1 - (yaw0 + 22.5).rem_euclid(360.)).abs() < 0.05);
                     assert!((pitch1 - (pitch0 - 6.0).rem_euclid(360.)).abs() < 0.05);
