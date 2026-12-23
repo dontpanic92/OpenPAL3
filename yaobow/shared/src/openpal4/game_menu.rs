@@ -168,13 +168,13 @@ impl Pal4GameMenu {
             "juqing",
         ]
         .iter()
-        .map(|image| properties.capture("PropertyText", "zi0", image))
+        .map(|image| properties.sprite("zi0", image))
         .collect();
         properties.image("PropertyClassImage", 0, "zi0", "wupin");
         equipment.image("PropertyClassImage", 0, "zi0", "zhuangbei");
         let role_names = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"]
             .iter()
-            .map(|image| equipment.capture("StaticRoleName", "zi0", image))
+            .map(|image| equipment.sprite("zi0", image))
             .collect();
         ComRc::from_object(Self {
             game,

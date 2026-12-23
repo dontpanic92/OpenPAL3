@@ -19,6 +19,7 @@ use radiance_scripting::{
 };
 
 use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+use crate::openpal4::native_ui::NativeLayout;
 
 /// Scaled screen-space rectangle `(x, y, w, h)` in pixels.
 #[derive(Debug, Clone, Copy)]
@@ -222,56 +223,15 @@ fn draw_cmd_with_state(
     state: CeguiButtonState,
     fill_ratio: f32,
 ) {
-    let (tex, u0, v0, u1, v1) = match state {
-        CeguiButtonState::Disabled if layout.draw_disabled_texture_com_id(i) != 0 => (
-            layout.draw_disabled_texture_com_id(i),
-            layout.draw_disabled_u0(i),
-            layout.draw_disabled_v0(i),
-            layout.draw_disabled_u1(i),
-            layout.draw_disabled_v1(i),
-        ),
-        CeguiButtonState::Pressed if layout.draw_pressed_texture_com_id(i) != 0 => (
-            layout.draw_pressed_texture_com_id(i),
-            layout.draw_pressed_u0(i),
-            layout.draw_pressed_v0(i),
-            layout.draw_pressed_u1(i),
-            layout.draw_pressed_v1(i),
-        ),
-        CeguiButtonState::Hover if layout.draw_hover_texture_com_id(i) != 0 => (
-            layout.draw_hover_texture_com_id(i),
-            layout.draw_hover_u0(i),
-            layout.draw_hover_v0(i),
-            layout.draw_hover_u1(i),
-            layout.draw_hover_v1(i),
-        ),
-        _ => (
-            layout.draw_texture_com_id(i),
-            layout.draw_u0(i),
-            layout.draw_v0(i),
-            layout.draw_u1(i),
-            layout.draw_v1(i),
-        ),
+    let state_id = match state {
+        CeguiButtonState::Normal => 0,
+        CeguiButtonState::Hover => 1,
+        CeguiButtonState::Pressed => 2,
+        CeguiButtonState::Disabled => 3,
     };
-    if tex == 0 {
-        return;
-    }
-    let ratio = fill_ratio.clamp(0.0, 1.0);
-    if ratio <= 0.001 {
-        return;
-    }
-    let clipped_w = rect.w * ratio;
-    let clipped_u1 = u0 + (u1 - u0) * ratio;
-    ui.image_rect(
-        tex as i32,
-        rect.x,
-        rect.y,
-        rect.x + clipped_w,
-        rect.y + rect.h,
-        u0,
-        v0,
-        clipped_u1,
-        v1,
-    );
+    NativeLayout(Some(layout.clone()))
+        .draw_sprite(i, state_id)
+        .draw_screen_fraction(ui, rect.x, rect.y, rect.w, rect.h, fill_ratio);
 }
 
 #[cfg(test)]

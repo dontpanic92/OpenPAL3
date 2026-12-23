@@ -6,28 +6,11 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
-    native_ui::{NativeLayout, Rect, Sprite},
+    native_ui::{ListChrome, NativeLayout, Rect, Sprite},
     ui_action::ui_action,
 };
 
-const IMAGES: [&str; 22] = [
-    "xian",
-    "MultiListSelectionBrush",
-    "xuanzhekuang",
-    "tiao",
-    "fangjiao",
-    "fangjiao1",
-    "fangjiao2",
-    "fangjiaob",
-    "fangjiaob1",
-    "fangjiaob2",
-    "hk1",
-    "hk2",
-    "hk3",
-    "hkl1",
-    "hkl2",
-    "hkl3",
-    "xian2",
+const HEADER_LABELS: [&str; 5] = [
     "mingcheng",
     "leibie",
     "dengji",
@@ -69,7 +52,8 @@ pub(crate) struct Pal4ForgingMenu {
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     dialog: RefCell<Option<ComRc<IUiLayoutHandle>>>,
-    sprites: RefCell<Vec<Sprite>>,
+    chrome: RefCell<ListChrome>,
+    headers: RefCell<[Sprite; 5]>,
     state: RefCell<State>,
 }
 
@@ -85,7 +69,8 @@ impl Pal4ForgingMenu {
             input,
             layout: RefCell::new(None),
             dialog: RefCell::new(None),
-            sprites: RefCell::new(Vec::new()),
+            chrome: RefCell::new(ListChrome::default()),
+            headers: RefCell::new(std::array::from_fn(|_| Sprite::default())),
             state: RefCell::new(State::default()),
         })
     }
@@ -278,10 +263,8 @@ impl Pal4ForgingMenu {
         oy: f32,
         scale: f32,
     ) {
-        let sprites = self.sprites.borrow();
-        if sprites.len() < 22 {
-            return;
-        }
+        let chrome = self.chrome.borrow();
+        let headers = self.headers.borrow();
         let header = Rect {
             x: list.x + 2.,
             y: list.y + 2.,
@@ -297,7 +280,7 @@ impl Pal4ForgingMenu {
             if widths[i] <= 0. {
                 continue;
             }
-            sprites[16].draw(
+            chrome.col_sep.draw(
                 ui,
                 Rect {
                     x: x + w - 2.,
@@ -309,7 +292,7 @@ impl Pal4ForgingMenu {
                 oy,
                 scale,
             );
-            sprites[labels[i]].draw(
+            headers[labels[i]].draw(
                 ui,
                 Rect {
                     x: x + (w - label_widths[i] - 5.) * 0.5,
@@ -323,7 +306,7 @@ impl Pal4ForgingMenu {
             );
             x += w;
         }
-        sprites[0].draw(
+        chrome.row_sep.draw(
             ui,
             Rect {
                 x: list.x + 2.,
@@ -339,7 +322,7 @@ impl Pal4ForgingMenu {
 
     fn dividers(
         ui: &ComRc<IUiHost>,
-        sprites: &[Sprite],
+        chrome: &ListChrome,
         list: Rect,
         body: Rect,
         widths: [f32; 3],
@@ -347,16 +330,13 @@ impl Pal4ForgingMenu {
         oy: f32,
         scale: f32,
     ) {
-        if sprites.len() < 17 {
-            return;
-        }
         let mut x = body.x;
         for width in widths {
             if width <= 0. {
                 continue;
             }
             x += width * list.w;
-            sprites[16].draw(
+            chrome.col_sep.draw(
                 ui,
                 Rect {
                     x: x - 2.,
@@ -384,10 +364,6 @@ impl Pal4ForgingMenu {
         y: f32,
         down: bool,
     ) {
-        let sprites = self.sprites.borrow();
-        if sprites.len() < 16 {
-            return;
-        }
         let bar_x = list.x + list.w - 34.;
         let up = Rect {
             x: bar_x,
@@ -407,57 +383,23 @@ impl Pal4ForgingMenu {
             w: 5.,
             h: (list.h - 58.).max(0.),
         };
-        sprites[3].draw(ui, track, ox, oy, scale);
-        sprites[if up.contains(x, y) {
-            if down { 6 } else { 5 }
-        } else {
-            4
-        }]
-        .draw(ui, up, ox, oy, scale);
-        sprites[if dn.contains(x, y) {
-            if down { 9 } else { 8 }
-        } else {
-            7
-        }]
-        .draw(ui, dn, ox, oy, scale);
-        let page = (list.h - 26.).max(1.);
-        let limit = (content - page).max(0.);
-        if limit <= 0. || track.h < 22. {
-            return;
-        }
-        let h = 22_f32.max(track.h.min(track.h * page / page.max(content)));
-        let thumb = Rect {
-            x: bar_x + 11.,
-            y: track.y + (track.h - h) * scroll / limit,
-            w: 12.,
-            h,
-        };
-        let base = if thumb.contains(x, y) { 13 } else { 10 };
-        sprites[base].draw(ui, Rect { h: 11., ..thumb }, ox, oy, scale);
-        let mid = (thumb.h - 22.).max(0.);
-        if mid > 0. {
-            sprites[base + 1].draw(
-                ui,
-                Rect {
-                    y: thumb.y + 11.,
-                    h: mid,
-                    ..thumb
-                },
-                ox,
-                oy,
-                scale,
-            );
-        }
-        sprites[base + 2].draw(
+        self.chrome.borrow().draw_scrollbar(
             ui,
-            Rect {
-                y: thumb.y + thumb.h - 11.,
-                h: 11.,
-                ..thumb
-            },
+            up,
+            dn,
+            track,
+            bar_x + 11.,
+            12.,
+            11.,
+            (list.h - 26.).max(1.),
+            content,
+            scroll,
             ox,
             oy,
             scale,
+            x,
+            y,
+            down,
         );
     }
 
@@ -704,7 +646,7 @@ impl Pal4ForgingMenu {
                 ui,
                 eq_list,
                 [0.50, 0.395, 0.],
-                [17, 19, 0],
+                [0, 2, 0],
                 [37., 37., 0.],
                 ox,
                 oy,
@@ -747,7 +689,7 @@ impl Pal4ForgingMenu {
                 }
                 let paint_ui = ui.clone();
                 let game = self.game.clone();
-                let sprites = self.sprites.borrow().clone();
+                let chrome = self.chrome.borrow().clone();
                 let (selected, hovered) = (state.equip, state.hovered_eq);
                 ui.clip_rect(
                     ox + body.x * scale,
@@ -757,7 +699,7 @@ impl Pal4ForgingMenu {
                     ui_action(move || {
                         Self::dividers(
                             &paint_ui,
-                            &sprites,
+                            &chrome,
                             eq_list,
                             body,
                             [0.50, 0.395, 0.],
@@ -777,26 +719,24 @@ impl Pal4ForgingMenu {
                                 w: body.w,
                                 h: 24.,
                             };
-                            if slot == selected && sprites.len() > 1 {
-                                sprites[1].draw(&paint_ui, brush, ox, oy, scale);
+                            if slot == selected {
+                                chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
                             }
-                            if slot == hovered && sprites.len() > 2 {
-                                sprites[2].draw(&paint_ui, brush, ox, oy, scale);
+                            if slot == hovered {
+                                chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
                             }
-                            if !sprites.is_empty() {
-                                sprites[0].draw(
-                                    &paint_ui,
-                                    Rect {
-                                        x: body.x,
-                                        y: row_y + 25.,
-                                        w: body.w,
-                                        h: 4.,
-                                    },
-                                    ox,
-                                    oy,
-                                    scale,
-                                );
-                            }
+                            chrome.row_sep.draw(
+                                &paint_ui,
+                                Rect {
+                                    x: body.x,
+                                    y: row_y + 25.,
+                                    w: body.w,
+                                    h: 4.,
+                                },
+                                ox,
+                                oy,
+                                scale,
+                            );
                             paint_ui.text_at_native(
                                 1,
                                 ox + (body.x + 7.) * scale,
@@ -860,17 +800,17 @@ impl Pal4ForgingMenu {
             if state.mode == 0 { 0.197 } else { 0. },
         ];
         let label = if state.mode == 0 {
-            18
+            1
         } else if state.mode == 1 {
-            20
+            3
         } else {
-            21
+            4
         };
         self.header(
             ui,
             list,
             widths,
-            [17, label, 19],
+            [0, label, 2],
             [37., if state.mode == 0 { 37. } else { 73. }, 37.],
             ox,
             oy,
@@ -924,7 +864,7 @@ impl Pal4ForgingMenu {
             }
             let paint_ui = ui.clone();
             let game = self.game.clone();
-            let sprites = self.sprites.borrow().clone();
+            let chrome = self.chrome.borrow().clone();
             let (mode, selected, hovered, scroll) =
                 (state.mode, state.selected, state.hovered_rx, state.scroll);
             ui.clip_rect(
@@ -933,7 +873,7 @@ impl Pal4ForgingMenu {
                 ox + (body.x + body.w) * scale,
                 oy + (body.y + body.h) * scale,
                 ui_action(move || {
-                    Self::dividers(&paint_ui, &sprites, list, body, widths, ox, oy, scale);
+                    Self::dividers(&paint_ui, &chrome, list, body, widths, ox, oy, scale);
                     for index in 0..count {
                         let row_y = body.y + index as f32 * 27. - scroll;
                         if row_y + 27. < body.y || row_y > body.y + body.h {
@@ -945,26 +885,24 @@ impl Pal4ForgingMenu {
                             w: body.w,
                             h: 24.,
                         };
-                        if index == selected && sprites.len() > 1 {
-                            sprites[1].draw(&paint_ui, brush, ox, oy, scale);
+                        if index == selected {
+                            chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
                         }
-                        if index == hovered && sprites.len() > 2 {
-                            sprites[2].draw(&paint_ui, brush, ox, oy, scale);
+                        if index == hovered {
+                            chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
                         }
-                        if !sprites.is_empty() {
-                            sprites[0].draw(
-                                &paint_ui,
-                                Rect {
-                                    x: body.x,
-                                    y: row_y + 25.,
-                                    w: body.w,
-                                    h: 4.,
-                                },
-                                ox,
-                                oy,
-                                scale,
-                            );
-                        }
+                        chrome.row_sep.draw(
+                            &paint_ui,
+                            Rect {
+                                x: body.x,
+                                y: row_y + 25.,
+                                w: body.w,
+                                h: 4.,
+                            },
+                            ox,
+                            oy,
+                            scale,
+                        );
                         let id = game.prescription_id(mode, index);
                         let gray = if mode == 0 && !game.can_forge(id) {
                             0.5
@@ -1153,24 +1091,8 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
     ) {
         let art = NativeLayout(layout.clone());
         art.image("zuozi", 0, "zi0", "zhuzao");
-        let sprites = IMAGES
-            .iter()
-            .enumerate()
-            .map(|(i, image)| {
-                let set = if i == 1 {
-                    "OiramLook"
-                } else if i >= 17 {
-                    "zi0"
-                } else if i < 3 || i == 16 {
-                    "gy0"
-                } else {
-                    "MultiList0"
-                };
-                art.capture("StaticPrescriptionCaption", set, image)
-            })
-            .collect();
-        art.image("StaticPrescriptionCaption", 0, "zi0", "rongzhutupu");
-        *self.sprites.borrow_mut() = sprites;
+        *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
+        *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
         *self.layout.borrow_mut() = layout;
         *self.dialog.borrow_mut() = dialog;
     }

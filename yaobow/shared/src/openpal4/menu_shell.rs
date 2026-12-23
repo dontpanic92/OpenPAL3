@@ -6,7 +6,7 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
     comdef::{IPal4MenuShell, IPal4MenuShellImpl, IPal4MenuState},
-    native_ui::{NativeLayout, Rect, Sprite, bitmap_level},
+    native_ui::{ListChrome, NativeLayout, Rect, Sprite, bitmap_level},
     ui_action::ui_action,
 };
 
@@ -40,8 +40,8 @@ pub(crate) struct Pal4MenuShell {
     glows: RefCell<Vec<Sprite>>,
     names: RefCell<Vec<Sprite>>,
     held: Cell<i32>,
-    property_rows: RefCell<Vec<Sprite>>,
-    equipment_rows: RefCell<Vec<Sprite>>,
+    property_rows: RefCell<(ListChrome, [Sprite; 2])>,
+    equipment_rows: RefCell<(ListChrome, [Sprite; 2])>,
     property_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     equipment_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     equipment_portraits: RefCell<Vec<Sprite>>,
@@ -62,8 +62,14 @@ impl Pal4MenuShell {
             glows: RefCell::new(Vec::new()),
             names: RefCell::new(Vec::new()),
             held: Cell::new(-1),
-            property_rows: RefCell::new(Vec::new()),
-            equipment_rows: RefCell::new(Vec::new()),
+            property_rows: RefCell::new((
+                ListChrome::default(),
+                [Sprite::default(), Sprite::default()],
+            )),
+            equipment_rows: RefCell::new((
+                ListChrome::default(),
+                [Sprite::default(), Sprite::default()],
+            )),
             property_list: RefCell::new(None),
             equipment_list: RefCell::new(None),
             equipment_portraits: RefCell::new(Vec::new()),
@@ -80,46 +86,6 @@ impl Pal4MenuShell {
 
     fn art(&self) -> NativeLayout {
         NativeLayout(self.status.borrow().clone())
-    }
-
-    fn list_art(art: &NativeLayout, template: &str, second: &str) -> Vec<Sprite> {
-        let images = [
-            "xian",
-            "MultiListSelectionBrush",
-            "xuanzhekuang",
-            "tiao",
-            "fangjiao",
-            "fangjiao1",
-            "fangjiao2",
-            "fangjiaob",
-            "fangjiaob1",
-            "fangjiaob2",
-            "hk1",
-            "hk2",
-            "hk3",
-            "hkl1",
-            "hkl2",
-            "hkl3",
-            "xian2",
-            "mingcheng",
-            second,
-        ];
-        images
-            .iter()
-            .enumerate()
-            .map(|(i, image)| {
-                let set = if i == 1 {
-                    "OiramLook"
-                } else if i >= 17 {
-                    "zi0"
-                } else if i < 3 || i == 16 {
-                    "gy0"
-                } else {
-                    "MultiList0"
-                };
-                art.capture(template, set, image)
-            })
-            .collect()
     }
 
     fn label(&self, ui: &ComRc<IUiHost>, name: &str, text: &str, ox: f32, oy: f32, scale: f32) {
@@ -264,7 +230,7 @@ impl Pal4MenuShell {
         hovered: i32,
         dragging: bool,
     ) {
-        let (layout, sprites) = if tab == 1 {
+        let (layout, (chrome, headers)) = if tab == 1 {
             (
                 self.property_list.borrow().clone(),
                 self.property_rows.borrow().clone(),
@@ -275,9 +241,6 @@ impl Pal4MenuShell {
                 self.equipment_rows.borrow().clone(),
             )
         };
-        if sprites.len() < 19 {
-            return;
-        }
         let art = NativeLayout(layout);
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
         let (header, hit, body, up, bottom) = Self::list_geometry(list);
@@ -286,7 +249,7 @@ impl Pal4MenuShell {
         let column1 =
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.4 } else { 0.35 }) / scale;
         let paint_ui = ui.clone();
-        let header_sprites = sprites.clone();
+        let header_col_sep = chrome.col_sep.clone();
         ui.clip_rect(
             ox + header.x * scale,
             oy + header.y * scale,
@@ -295,7 +258,7 @@ impl Pal4MenuShell {
             ui_action(move || {
                 let mut seg = header.x;
                 for (i, width) in [column0, column1].iter().enumerate() {
-                    header_sprites[16].draw(
+                    header_col_sep.draw(
                         &paint_ui,
                         Rect {
                             x: seg + width - 2.,
@@ -307,7 +270,7 @@ impl Pal4MenuShell {
                         oy,
                         scale,
                     );
-                    header_sprites[17 + i].draw(
+                    headers[i].draw(
                         &paint_ui,
                         Rect {
                             x: seg + (width - 42.) * 0.5,
@@ -323,7 +286,7 @@ impl Pal4MenuShell {
                 }
             }),
         );
-        sprites[0].draw(
+        chrome.row_sep.draw(
             ui,
             Rect {
                 x: body.x,
@@ -336,7 +299,7 @@ impl Pal4MenuShell {
             scale,
         );
         let paint_ui = ui.clone();
-        let body_sprites = sprites.clone();
+        let body_chrome = chrome.clone();
         ui.clip_rect(
             ox + body.x * scale,
             oy + body.y * scale,
@@ -346,7 +309,7 @@ impl Pal4MenuShell {
                 let mut edge = body.x - 2.;
                 for width in [column0, column1] {
                     edge += width;
-                    body_sprites[16].draw(
+                    body_chrome.col_sep.draw(
                         &paint_ui,
                         Rect {
                             x: edge,
@@ -364,7 +327,7 @@ impl Pal4MenuShell {
                         continue;
                     }
                     let sep = body.y + (first + row + 1) as f32 * 27. - offset - 4.;
-                    body_sprites[0].draw(
+                    body_chrome.row_sep.draw(
                         &paint_ui,
                         Rect {
                             x: body.x,
@@ -388,10 +351,10 @@ impl Pal4MenuShell {
                         h: 27.,
                     };
                     if selected == first + row {
-                        body_sprites[1].draw(&paint_ui, r, ox, oy, scale);
+                        body_chrome.selection.draw(&paint_ui, r, ox, oy, scale);
                     }
                     if hovered == first + row {
-                        body_sprites[2].draw(&paint_ui, r, ox, oy, scale);
+                        body_chrome.hover.draw(&paint_ui, r, ox, oy, scale);
                     }
                 }
             }),
@@ -402,17 +365,17 @@ impl Pal4MenuShell {
             w: 32.,
             h: (list.h - 47.).max(0.),
         };
-        sprites[3].draw(ui, track, ox, oy, scale);
-        sprites[if up.contains(x, y) {
-            if down { 6 } else { 5 }
+        chrome.track.draw(ui, track, ox, oy, scale);
+        chrome.up[if up.contains(x, y) {
+            if down { 2 } else { 1 }
         } else {
-            4
+            0
         }]
         .draw(ui, up, ox, oy, scale);
-        sprites[if bottom.contains(x, y) {
-            if down { 9 } else { 8 }
+        chrome.down[if bottom.contains(x, y) {
+            if down { 2 } else { 1 }
         } else {
-            7
+            0
         }]
         .draw(ui, bottom, ox, oy, scale);
         let limit = (count as f32 * 27. - hit.h).max(0.);
@@ -425,30 +388,11 @@ impl Pal4MenuShell {
             w: 24.,
             h: height,
         };
-        let base = if dragging || thumb.contains(x, y) {
-            13
-        } else {
-            10
-        };
-        sprites[base].draw(ui, Rect { h: 2., ..thumb }, ox, oy, scale);
-        sprites[base + 1].draw(
+        chrome.draw_thumb(
             ui,
-            Rect {
-                y: thumb.y + 2.,
-                h: thumb.h - 4.,
-                ..thumb
-            },
-            ox,
-            oy,
-            scale,
-        );
-        sprites[base + 2].draw(
-            ui,
-            Rect {
-                y: thumb.y + thumb.h - 2.,
-                h: 2.,
-                ..thumb
-            },
+            thumb,
+            2.,
+            dragging || thumb.contains(x, y),
             ox,
             oy,
             scale,
@@ -1336,25 +1280,34 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         let art = NativeLayout(status.clone());
         let property_art = NativeLayout(properties.clone());
         let equipment_art = NativeLayout(equipment.clone());
-        *self.property_rows.borrow_mut() =
-            Self::list_art(&property_art, "PropertyText", "shuliang");
-        *self.equipment_rows.borrow_mut() =
-            Self::list_art(&equipment_art, "StaticRoleName", "dengji");
+        *self.property_rows.borrow_mut() = (
+            ListChrome::from_window(&property_art, "PropertyList"),
+            [
+                property_art.sprite("zi0", "mingcheng"),
+                property_art.sprite("zi0", "shuliang"),
+            ],
+        );
+        *self.equipment_rows.borrow_mut() = (
+            ListChrome::from_window(&equipment_art, "List"),
+            [
+                equipment_art.sprite("zi0", "mingcheng"),
+                equipment_art.sprite("zi0", "dengji"),
+            ],
+        );
         *self.property_list.borrow_mut() = properties;
         *self.equipment_list.borrow_mut() = equipment;
         let portraits = ["tou1", "tou2", "tou4", "tou3"]
             .iter()
-            .enumerate()
-            .map(|(i, image)| equipment_art.capture(&format!("ImgRole{i}"), "gy0", image))
+            .map(|image| equipment_art.sprite("gy0", image))
             .collect();
         *self.equipment_portraits.borrow_mut() = portraits;
         let glows = ["huangse", "huose"]
             .iter()
-            .map(|image| art.capture("RolePanel1", "kuang0", image))
+            .map(|image| art.sprite("kuang0", image))
             .collect();
         let names = STATUS_NAMES
             .iter()
-            .map(|image| art.capture("RolePanel1", "kuang0", image))
+            .map(|image| art.sprite("kuang0", image))
             .collect();
         for (i, image) in ROLES.iter().enumerate() {
             art.image(&format!("RolePanel{}", i + 1), 0, "kuang0", image);

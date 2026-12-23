@@ -538,26 +538,16 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 } else {
                     "wentikuangb"
                 };
-                art.panels.push(dialog_art.capture(
-                    "FrameMessage",
-                    "duihuakuang0",
-                    &format!("{prefix}{}", i + 1),
-                ));
+                art.panels
+                    .push(dialog_art.sprite("duihuakuang0", &format!("{prefix}{}", i + 1)));
             }
         }
         art.buttons = (0..3)
-            .map(|i| {
-                dialog_art.capture(
-                    "FrameMessage",
-                    "duihuakuang0",
-                    &format!("wentikuanganniu{}b", i + 1),
-                )
-            })
+            .map(|i| dialog_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
-        art.thumb = main.capture("Savewindowblanknew", "gy0", "huakuai");
-        art.thumb_highlight = main.capture("Savewindowblanknew", "gy0", "huakuai2");
-        art.marker = main.capture("ImgDataMask", "jingquedianji0", "huali");
-        main.image("Savewindowblanknew", 0, "kuang20", "kuang11new");
+        art.thumb = main.sprite("gy0", "huakuai");
+        art.thumb_highlight = main.sprite("gy0", "huakuai2");
+        art.marker = main.sprite("jingquedianji0", "huali");
         art.rows = SaveRows::new(layout.clone(), "ImgDataMask");
         art.layout = layout;
         art.dialog = dialog;
@@ -566,7 +556,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
     fn install_portable(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let mut art = self.art.borrow_mut();
         let portable = NativeLayout(layout.clone());
-        art.portable_marker = portable.capture("ImgSelectMask", "jingquedianji0", "huali");
+        art.portable_marker = portable.sprite("jingquedianji0", "huali");
         art.portable_rows = SaveRows::new(layout.clone(), "ImgSelectMask");
         art.portable = layout;
     }

@@ -6,28 +6,9 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
-    native_ui::{NativeLayout, Rect, Sprite},
+    native_ui::{ListChrome, NativeLayout, Rect},
     ui_action::ui_action,
 };
-
-const IMAGES: [&str; 16] = [
-    "xian",
-    "MultiListSelectionBrush",
-    "xuanzhekuang",
-    "tiao",
-    "fangjiao",
-    "fangjiao1",
-    "fangjiao2",
-    "fangjiaob",
-    "fangjiaob1",
-    "fangjiaob2",
-    "hk1",
-    "hk2",
-    "hk3",
-    "hkl1",
-    "hkl2",
-    "hkl3",
-];
 
 struct State {
     mode: i32,
@@ -53,7 +34,7 @@ pub(crate) struct Pal4MissionMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
-    sprites: RefCell<Vec<Sprite>>,
+    chrome: RefCell<ListChrome>,
     state: RefCell<State>,
 }
 
@@ -68,7 +49,7 @@ impl Pal4MissionMenu {
             game,
             input,
             layout: RefCell::new(None),
-            sprites: RefCell::new(Vec::new()),
+            chrome: RefCell::new(ListChrome::default()),
             state: RefCell::new(State::default()),
         })
     }
@@ -177,10 +158,6 @@ impl Pal4MissionMenu {
         y: f32,
         down: bool,
     ) {
-        let sprites = self.sprites.borrow();
-        if sprites.len() < 16 {
-            return;
-        }
         let bar_x = list.x + list.w - 34.;
         let up = Rect {
             x: bar_x,
@@ -200,71 +177,23 @@ impl Pal4MissionMenu {
             w: 5.,
             h: (list.h - 58.).max(0.),
         };
-        sprites[3].draw(ui, track, ox, oy, scale);
-        let up_s = if up.contains(x, y) {
-            if down { 6 } else { 5 }
-        } else {
-            4
-        };
-        let dn_s = if dn.contains(x, y) {
-            if down { 9 } else { 8 }
-        } else {
-            7
-        };
-        sprites[up_s].draw(ui, up, ox, oy, scale);
-        sprites[dn_s].draw(ui, dn, ox, oy, scale);
-        let page = (list.h - 6.).max(1.);
-        let max_scroll = (content_h - page).max(0.);
-        if max_scroll <= 0. || track.h < 22. {
-            return;
-        }
-        let thumb_h = 22_f32.max(track.h.min(track.h * (page / page.max(content_h))));
-        let thumb_y = track.y + (track.h - thumb_h) * (scroll / max_scroll);
-        let thumb = Rect {
-            x: bar_x + 11.,
-            y: thumb_y,
-            w: 12.,
-            h: thumb_h,
-        };
-        let base = if thumb.contains(x, y) { 13 } else { 10 };
-        let mid = (thumb.h - 22.).max(0.);
-        sprites[base].draw(
+        self.chrome.borrow().draw_scrollbar(
             ui,
-            Rect {
-                x: thumb.x,
-                y: thumb.y,
-                w: 12.,
-                h: 11.,
-            },
+            up,
+            dn,
+            track,
+            bar_x + 11.,
+            12.,
+            11.,
+            (list.h - 6.).max(1.),
+            content_h,
+            scroll,
             ox,
             oy,
             scale,
-        );
-        if mid > 0. {
-            sprites[base + 1].draw(
-                ui,
-                Rect {
-                    x: thumb.x,
-                    y: thumb.y + 11.,
-                    w: 12.,
-                    h: mid,
-                },
-                ox,
-                oy,
-                scale,
-            );
-        }
-        sprites[base + 2].draw(
-            ui,
-            Rect {
-                x: thumb.x,
-                y: thumb.y + thumb.h - 11.,
-                w: 12.,
-                h: 11.,
-            },
-            ox,
-            oy,
-            scale,
+            x,
+            y,
+            down,
         );
     }
 
@@ -301,25 +230,7 @@ impl Pal4MissionMenu {
 impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
-        let sprites = IMAGES
-            .iter()
-            .enumerate()
-            .map(|(i, image)| {
-                art.capture(
-                    "ImageLabel",
-                    if i == 1 {
-                        "OiramLook"
-                    } else if i < 3 {
-                        "gy0"
-                    } else {
-                        "MultiList0"
-                    },
-                    image,
-                )
-            })
-            .collect();
-        art.image("ImageLabel", 0, "zi0", "renwubiaoti");
-        *self.sprites.borrow_mut() = sprites;
+        *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List");
         *self.layout.borrow_mut() = layout;
     }
 
@@ -459,7 +370,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
             }
             let paint_ui = ui.clone();
             let game = self.game.clone();
-            let sprites = self.sprites.borrow().clone();
+            let chrome = self.chrome.borrow().clone();
             let (mode, selected, hovered, scroll) =
                 (state.mode, state.selected, state.hovered, state.scroll);
             ui.clip_rect(
@@ -479,26 +390,24 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                             w: body.w,
                             h: 24.,
                         };
-                        if index == selected && sprites.len() > 1 {
-                            sprites[1].draw(&paint_ui, brush, ox, oy, scale);
+                        if index == selected {
+                            chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
                         }
-                        if index == hovered && sprites.len() > 2 {
-                            sprites[2].draw(&paint_ui, brush, ox, oy, scale);
+                        if index == hovered {
+                            chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
                         }
-                        if !sprites.is_empty() {
-                            sprites[0].draw(
-                                &paint_ui,
-                                Rect {
-                                    x: body.x,
-                                    y: row_y + 25.,
-                                    w: body.w,
-                                    h: 4.,
-                                },
-                                ox,
-                                oy,
-                                scale,
-                            );
-                        }
+                        chrome.row_sep.draw(
+                            &paint_ui,
+                            Rect {
+                                x: body.x,
+                                y: row_y + 25.,
+                                w: body.w,
+                                h: 4.,
+                            },
+                            ox,
+                            oy,
+                            scale,
+                        );
                         let title = if mode == 0 {
                             game.mission_name(index)
                         } else {

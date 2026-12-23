@@ -435,21 +435,12 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 } else {
                     "wentikuangb"
                 };
-                art.panels.push(dialog_art.capture(
-                    "FrameMessage",
-                    "duihuakuang0",
-                    &format!("{prefix}{}", i + 1),
-                ));
+                art.panels
+                    .push(dialog_art.sprite("duihuakuang0", &format!("{prefix}{}", i + 1)));
             }
         }
         art.buttons = (0..3)
-            .map(|i| {
-                popup_art.capture(
-                    "BtnModel",
-                    "duihuakuang0",
-                    &format!("wentikuanganniu{}b", i + 1),
-                )
-            })
+            .map(|i| popup_art.sprite("duihuakuang0", &format!("wentikuanganniu{}b", i + 1)))
             .collect();
         art.popup = popup;
         art.targets = targets;

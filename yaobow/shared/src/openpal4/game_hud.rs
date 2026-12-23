@@ -330,9 +330,8 @@ impl IPal4GameHudImpl for Pal4GameHud {
     fn install_minimap(&self, minimap: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(minimap.clone());
         let frames = (1..=8)
-            .map(|i| art.capture("zuoxia1", "zhujiemian0", &format!("zyixiakuang{i}")))
+            .map(|i| art.sprite("zhujiemian0", &format!("zyixiakuang{i}")))
             .collect();
-        art.image("zuoxia1", 0, "zhujiemian0", "dikuang");
         *self.frames.borrow_mut() = frames;
         *self.minimap.borrow_mut() = minimap;
         self.state.borrow_mut().map_role = -1;

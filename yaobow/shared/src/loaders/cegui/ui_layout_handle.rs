@@ -758,6 +758,32 @@ impl IUiLayoutHandleImpl for UiLayoutHandle {
         }
         true
     }
+
+    fn image_texture(&self, imageset: &str, image: &str) -> i32 {
+        let reference = cegui_layout::ImageRef {
+            set: imageset.to_string(),
+            image: image.to_string(),
+        };
+        resolve_state_image(&reference, &self.resolved_sets)
+            .map_or(0, |resolved| resolved.texture_com_id as i32)
+    }
+
+    fn image_uv(&self, imageset: &str, image: &str, component: i32) -> f32 {
+        let reference = cegui_layout::ImageRef {
+            set: imageset.to_string(),
+            image: image.to_string(),
+        };
+        let Some(resolved) = resolve_state_image(&reference, &self.resolved_sets) else {
+            return 0.0;
+        };
+        match component {
+            0 => resolved.u0,
+            1 => resolved.v0,
+            2 => resolved.u1,
+            3 => resolved.v1,
+            _ => 0.0,
+        }
+    }
     fn window_name(&self, i: i32) -> &str {
         let mut buf = self.name_scratch.borrow_mut();
         *buf = self
@@ -933,11 +959,23 @@ mod tests {
         assert_eq!(handle.draw_hover_u0(index as i32), normal_u0);
         assert!(handle.draw_selected_u0(index as i32) > handle.draw_pressed_u0(index as i32));
         handle.set_animation_time(0.2);
-        assert!(handle.draw_hover_u0(index as i32) > normal_u0);
+        let hover_uv = [
+            handle.draw_hover_u0(index as i32),
+            handle.draw_hover_v0(index as i32),
+            handle.draw_hover_u1(index as i32),
+            handle.draw_hover_v1(index as i32),
+        ];
+        assert!(hover_uv[0] > normal_u0);
         handle.set_animation_time(0.5);
         assert_eq!(handle.draw_hover_u0(index as i32), normal_u0);
         assert!(!handle.set_window_image(2, 0, "test", "missing"));
         assert_eq!(handle.draw_u0(index as i32), normal_u0);
+        assert_eq!(handle.image_texture("test", "hover"), -1);
+        for (c, expected) in hover_uv.into_iter().enumerate() {
+            assert_eq!(handle.image_uv("test", "hover", c as i32), expected);
+        }
+        assert_eq!(handle.image_texture("test", "missing"), 0);
+        assert_eq!(handle.image_uv("test", "missing", 0), 0.0);
     }
 
     #[test]

@@ -441,6 +441,11 @@ interface IUiLayoutHandle: IUnknown {
     float window_text_color(int i, int component);
     // Replace uploaded imagery. State: normal/hover/pressed/disabled/selected=0..4.
     bool set_window_image(int i, int state, &str imageset, &str image);
+    // Resolve an uploaded imageset entry directly (no widget mutation).
+    // Returns 0 if the imageset or image is not loaded in this layout.
+    int image_texture(&str imageset, &str image);
+    // UV component for a resolved imageset entry: 0=u0, 1=v0, 2=u1, 3=v1.
+    float image_uv(&str imageset, &str image, int component);
     // Static-font atlas owned by this layout; zero means unavailable.
     int bitmap_font_texture(&str font);
     // Glyph components: width, height, u0, v0, u1, v1 (0..5).

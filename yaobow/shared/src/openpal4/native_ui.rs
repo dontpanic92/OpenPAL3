@@ -2,6 +2,8 @@ use crosscom::ComRc;
 use radiance::comdef::IUiHost;
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
+use crate::loaders::cegui::layout::parse_image_ref;
+
 use super::{comdef::IPal4SaveSlots, ui_action::ui_action};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -105,6 +107,35 @@ impl Sprite {
                 1.,
             );
         }
+    }
+
+    pub fn draw_screen_fraction(
+        &self,
+        ui: &ComRc<IUiHost>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fraction: f32,
+    ) {
+        if self.texture == 0 {
+            return;
+        }
+        let ratio = fraction.clamp(0.0, 1.0);
+        if ratio <= 0.001 {
+            return;
+        }
+        ui.image_rect(
+            self.texture,
+            x,
+            y,
+            x + w * ratio,
+            y + h,
+            self.uv[0],
+            self.uv[1],
+            self.uv[0] + (self.uv[2] - self.uv[0]) * ratio,
+            self.uv[3],
+        );
     }
 
     pub fn draw_fraction(
@@ -262,30 +293,31 @@ impl NativeLayout {
         }
     }
 
-    pub fn capture(&self, name: &str, set: &str, image: &str) -> Sprite {
+    pub fn sprite(&self, set: &str, image: &str) -> Sprite {
         let Some(handle) = &self.0 else {
             return Sprite::default();
         };
-        let Some(id) = self.find(name) else {
+        let texture = handle.image_texture(set, image);
+        if texture == 0 {
+            return Sprite::default();
+        }
+        Sprite {
+            texture,
+            uv: [
+                handle.image_uv(set, image, 0),
+                handle.image_uv(set, image, 1),
+                handle.image_uv(set, image, 2),
+                handle.image_uv(set, image, 3),
+            ],
+        }
+    }
+
+    pub fn property_sprite(&self, name: &str, property: &str) -> Sprite {
+        let value = self.property(name, property);
+        let Some(refr) = parse_image_ref(&value) else {
             return Sprite::default();
         };
-        if !handle.set_window_image(id, 0, set, image) {
-            return Sprite::default();
-        }
-        for i in 0..handle.draw_count() {
-            if handle.draw_window_id(i) == id {
-                return Sprite {
-                    texture: handle.draw_texture_com_id(i),
-                    uv: [
-                        handle.draw_u0(i),
-                        handle.draw_v0(i),
-                        handle.draw_u1(i),
-                        handle.draw_v1(i),
-                    ],
-                };
-            }
-        }
-        Sprite::default()
+        self.sprite(&refr.set, &refr.image)
     }
 
     pub fn bitmap_font(&self, name: &str) -> Vec<(Sprite, f32, f32)> {
@@ -475,6 +507,143 @@ pub(crate) fn confirmation_text(
 }
 
 #[derive(Clone, Default)]
+pub(crate) struct ListChrome {
+    pub row_sep: Sprite,
+    pub selection: Sprite,
+    pub hover: Sprite,
+    pub col_sep: Sprite,
+    pub track: Sprite,
+    pub up: [Sprite; 3],
+    pub down: [Sprite; 3],
+    pub thumb: [Sprite; 3],
+    pub thumb_hover: [Sprite; 3],
+}
+
+impl ListChrome {
+    /// Resolves all list & vertical-scrollbar sprites from an
+    /// `OiramLook/MultiColumnList` window's declared XML `ol*` properties.
+    pub fn from_window(art: &NativeLayout, window: &str) -> Self {
+        let prop = |name: &str| art.property_sprite(window, name);
+        Self {
+            row_sep: prop("olRowSegImage"),
+            selection: prop("olSelectionBrushImage"),
+            hover: prop("olHoverRowImage"),
+            col_sep: prop("olColumnSegImage"),
+            track: prop("olxVertScrollbarBodyImage"),
+            up: [
+                prop("olxVertScrollbarxUpButtonNormalImage"),
+                prop("olxVertScrollbarxUpButtonHighlightImage"),
+                prop("olxVertScrollbarxUpButtonPushedImage"),
+            ],
+            down: [
+                prop("olxVertScrollbarxDownButtonNormalImage"),
+                prop("olxVertScrollbarxDownButtonHighlightImage"),
+                prop("olxVertScrollbarxDownButtonPushedImage"),
+            ],
+            thumb: [
+                prop("olxVertScrollbarxThumbNormalTopImage"),
+                prop("olxVertScrollbarxThumbNormalMiddleImage"),
+                prop("olxVertScrollbarxThumbNormalBottomImage"),
+            ],
+            thumb_hover: [
+                prop("olxVertScrollbarxThumbHighlightTopImage"),
+                prop("olxVertScrollbarxThumbHighlightMiddleImage"),
+                prop("olxVertScrollbarxThumbHighlightBottomImage"),
+            ],
+        }
+    }
+
+    pub fn draw_thumb(
+        &self,
+        ui: &ComRc<IUiHost>,
+        thumb: Rect,
+        cap_h: f32,
+        hovered: bool,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+    ) {
+        let parts = if hovered {
+            &self.thumb_hover
+        } else {
+            &self.thumb
+        };
+        let mid_h = (thumb.h - cap_h * 2.).max(0.);
+        parts[0].draw(ui, Rect { h: cap_h, ..thumb }, ox, oy, scale);
+        if mid_h > 0. {
+            parts[1].draw(
+                ui,
+                Rect {
+                    y: thumb.y + cap_h,
+                    h: mid_h,
+                    ..thumb
+                },
+                ox,
+                oy,
+                scale,
+            );
+        }
+        parts[2].draw(
+            ui,
+            Rect {
+                y: thumb.y + thumb.h - cap_h,
+                h: cap_h,
+                ..thumb
+            },
+            ox,
+            oy,
+            scale,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_scrollbar(
+        &self,
+        ui: &ComRc<IUiHost>,
+        up: Rect,
+        down_btn: Rect,
+        track: Rect,
+        thumb_x: f32,
+        thumb_w: f32,
+        cap_h: f32,
+        page: f32,
+        content: f32,
+        scroll: f32,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        mouse_down: bool,
+    ) {
+        self.track.draw(ui, track, ox, oy, scale);
+        let btn_state = |r: Rect| {
+            if r.contains(x, y) {
+                if mouse_down { 2 } else { 1 }
+            } else {
+                0
+            }
+        };
+        self.up[btn_state(up)].draw(ui, up, ox, oy, scale);
+        self.down[btn_state(down_btn)].draw(ui, down_btn, ox, oy, scale);
+        let min_thumb = cap_h * 2.;
+        let max_scroll = (content - page).max(0.);
+        if max_scroll <= 0. || track.h < min_thumb {
+            return;
+        }
+        let thumb_h = min_thumb.max(track.h.min(track.h * (page / page.max(content))));
+        let thumb_y = track.y + (track.h - thumb_h) * (scroll / max_scroll).clamp(0., 1.);
+        let thumb = Rect {
+            x: thumb_x,
+            y: thumb_y,
+            w: thumb_w,
+            h: thumb_h,
+        };
+        self.draw_thumb(ui, thumb, cap_h, thumb.contains(x, y), ox, oy, scale);
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct SaveRows {
     frames: Vec<Sprite>,
     portraits: Vec<Sprite>,
@@ -485,16 +654,16 @@ impl SaveRows {
     pub fn new(handle: Option<ComRc<IUiLayoutHandle>>, mask: &str) -> Self {
         let art = NativeLayout(handle);
         let frames = vec![
-            art.capture(mask, "kuang0", "kuang21"),
-            art.capture(mask, "kuang20", "kuang21"),
-            art.capture(mask, "gy0", "xuanzhekuang2"),
+            art.sprite("kuang0", "kuang21"),
+            art.sprite("kuang20", "kuang21"),
+            art.sprite("gy0", "xuanzhekuang2"),
         ];
         let portraits = (1..=4)
-            .map(|role| art.capture(mask, "gy0", &format!("tou{role}")))
+            .map(|role| art.sprite("gy0", &format!("tou{role}")))
             .collect();
         let arrows = vec![
-            art.capture(mask, "gy0", "fangjiao"),
-            art.capture(mask, "gy0", "fangjiaob"),
+            art.sprite("gy0", "fangjiao"),
+            art.sprite("gy0", "fangjiaob"),
         ];
         art.image(mask, 0, "gy0", "touming");
         Self {

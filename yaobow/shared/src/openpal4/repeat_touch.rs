@@ -57,20 +57,11 @@ impl ClickButton {
         let sequence = SequenceAnimation::parse(&vfs.read_to_end(&path)?)
             .with_context(|| format!("loading {path}"))?;
         anyhow::ensure!(sequence.loops == 0, "expected a looping click button");
-        let base = art.property(CLICK_BUTTON, "Image");
-        let base = crate::loaders::cegui::layout::parse_image_ref(&base)
-            .context("missing click button base image")?;
         let frames: Vec<_> = sequence
             .frames
             .into_iter()
-            .map(|(image, duration)| {
-                (
-                    art.capture(CLICK_BUTTON, &image.set, &image.image),
-                    duration,
-                )
-            })
+            .map(|(image, duration)| (art.sprite(&image.set, &image.image), duration))
             .collect();
-        art.image(CLICK_BUTTON, 0, &base.set, &base.image);
         anyhow::ensure!(
             frames.iter().all(|(sprite, _)| sprite.texture() != 0),
             "unresolved click button frame in {path}"
@@ -153,9 +144,8 @@ impl RepeatTouch {
 
     pub(super) fn set_art(&mut self, mode: Mode, art: NativeLayout, vfs: &MiniFs) {
         if mode == Mode::Click {
-            // ImgBar is frame-only; capture its authored fill from the shared atlas.
-            self.click_fill = art.capture("di", "youshang0", "nenliangtiao");
-            art.image("di", 0, "youshang0", "nenliangditiao");
+            // ImgBar is frame-only; resolve its authored fill from the shared atlas.
+            self.click_fill = art.sprite("youshang0", "nenliangtiao");
             match ClickButton::load(&art, vfs) {
                 Ok(button) => self.click_button = Some(button),
                 Err(error) => log::warn!("PAL4 click-game button animation: {error:#}"),

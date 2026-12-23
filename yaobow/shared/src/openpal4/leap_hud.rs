@@ -27,7 +27,7 @@ impl LeapHud {
     pub fn new(portrait: &NativeLayout, charge: NativeLayout) -> Self {
         Self {
             hint: ["tiaoyuetishi1", "tiaoyuetishi2", "tiaoyuetishi3"]
-                .map(|name| portrait.capture("ImgJumpHint", "gy0", name)),
+                .map(|name| portrait.sprite("gy0", name)),
             hint_rect: portrait.rect("ImgJumpHint"),
             hint_elapsed: Cell::new(0.),
             charge_sprites: [
@@ -35,12 +35,7 @@ impl LeapHud {
                 ("ImgProgess", "tiaoyueheitiao"),
                 ("tiaoyue", "tiaoyuekuang"),
             ]
-            .map(|(widget, image)| {
-                (
-                    charge.rect(widget),
-                    charge.capture(widget, "zhujiemian0", image),
-                )
-            }),
+            .map(|(widget, image)| (charge.rect(widget), charge.sprite("zhujiemian0", image))),
             _charge_layout: charge,
         }
     }

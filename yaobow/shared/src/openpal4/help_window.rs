@@ -6,29 +6,9 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
     comdef::{IPal4HelpWindow, IPal4HelpWindowImpl, IPal4MenuState},
-    native_ui::{NativeLayout, Rect, Sprite},
+    native_ui::{ListChrome, NativeLayout, Rect, Sprite},
     ui_action::ui_action,
 };
-
-const IMAGES: [&str; 17] = [
-    "xian",
-    "MultiListSelectionBrush",
-    "xuanzhekuang",
-    "tiao",
-    "fangjiao",
-    "fangjiao1",
-    "fangjiao2",
-    "fangjiaob",
-    "fangjiaob1",
-    "fangjiaob2",
-    "hk1",
-    "hk2",
-    "hk3",
-    "hkl1",
-    "hkl2",
-    "hkl3",
-    "equiped",
-];
 
 #[derive(Default)]
 struct State {
@@ -48,7 +28,8 @@ pub(crate) struct Pal4HelpWindow {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
-    sprites: RefCell<Vec<Sprite>>,
+    chrome: RefCell<ListChrome>,
+    unread_icon: RefCell<Sprite>,
     state: RefCell<State>,
 }
 
@@ -63,7 +44,8 @@ impl Pal4HelpWindow {
             game,
             input,
             layout: RefCell::new(None),
-            sprites: RefCell::new(Vec::new()),
+            chrome: RefCell::new(ListChrome::default()),
+            unread_icon: RefCell::new(Sprite::default()),
             state: RefCell::new(State {
                 hovered_cat: -1,
                 hovered_tip: -1,
@@ -133,53 +115,17 @@ impl Pal4HelpWindow {
         down: bool,
         focus: i32,
     ) {
-        let Some(layout) = self.layout.borrow().clone() else {
-            return;
-        };
+        let art = NativeLayout(self.layout.borrow().clone());
+        let Some(layout) = &art.0 else { return };
         for i in 0..layout.draw_count() {
             let id = layout.draw_window_id(i);
             if layout.window_name(id) == "ImgDisusedMask" && focus != 1 {
                 continue;
             }
-            let rect = Rect {
-                x: layout.window_rect(id, 0),
-                y: layout.window_rect(id, 1),
-                w: layout.window_rect(id, 2),
-                h: layout.window_rect(id, 3),
-            };
+            let rect = art.window_rect(id);
             let over = rect.contains(x, y) && layout.draw_is_interactive(i);
-            let (texture, uv) = if over && down && layout.draw_pressed_texture_com_id(i) != 0 {
-                (
-                    layout.draw_pressed_texture_com_id(i),
-                    [
-                        layout.draw_pressed_u0(i),
-                        layout.draw_pressed_v0(i),
-                        layout.draw_pressed_u1(i),
-                        layout.draw_pressed_v1(i),
-                    ],
-                )
-            } else if over && layout.draw_hover_texture_com_id(i) != 0 {
-                (
-                    layout.draw_hover_texture_com_id(i),
-                    [
-                        layout.draw_hover_u0(i),
-                        layout.draw_hover_v0(i),
-                        layout.draw_hover_u1(i),
-                        layout.draw_hover_v1(i),
-                    ],
-                )
-            } else {
-                (
-                    layout.draw_texture_com_id(i),
-                    [
-                        layout.draw_u0(i),
-                        layout.draw_v0(i),
-                        layout.draw_u1(i),
-                        layout.draw_v1(i),
-                    ],
-                )
-            };
-            Sprite::from_parts(texture, uv).draw(ui, rect, ox, oy, scale);
+            let state = if over { if down { 2 } else { 1 } } else { 0 };
+            art.draw_sprite(i, state).draw(ui, rect, ox, oy, scale);
         }
     }
 
@@ -196,8 +142,7 @@ impl Pal4HelpWindow {
         y: f32,
         down: bool,
     ) {
-        let sprites = self.sprites.borrow();
-        if sprites.len() < 16 || list.w <= 20. || list.h <= 40. {
+        if list.w <= 20. || list.h <= 40. {
             return;
         }
         let bar = Rect {
@@ -224,71 +169,23 @@ impl Pal4HelpWindow {
             w: 12.,
             h: (bar.h - 28.).max(0.),
         };
-        sprites[3].draw(ui, track, ox, oy, scale);
-        let up_state = if up.contains(x, y) {
-            if down { 2 } else { 1 }
-        } else {
-            0
-        };
-        let down_state = if bottom.contains(x, y) {
-            if down { 2 } else { 1 }
-        } else {
-            0
-        };
-        sprites[4 + up_state].draw(ui, up, ox, oy, scale);
-        sprites[7 + down_state].draw(ui, bottom, ox, oy, scale);
-        let page = (list.h - 6.).max(1.);
-        if total <= page || track.h < 22. {
-            return;
-        }
-        let limit = total - page;
-        let thumb_h = 22_f32.max(track.h.min(track.h * page / total));
-        let thumb_y = track.y + (scroll / limit).clamp(0., 1.) * (track.h - thumb_h);
-        let thumb = Rect {
-            x: track.x,
-            y: thumb_y,
-            w: 12.,
-            h: thumb_h,
-        };
-        let base = if thumb.contains(x, y) { 13 } else { 10 };
-        let mid_h = (thumb.h - 22.).max(0.);
-        sprites[base].draw(
+        self.chrome.borrow().draw_scrollbar(
             ui,
-            Rect {
-                x: thumb.x,
-                y: thumb.y,
-                w: 12.,
-                h: 11.,
-            },
+            up,
+            bottom,
+            track,
+            track.x,
+            12.,
+            11.,
+            (list.h - 6.).max(1.),
+            total,
+            scroll,
             ox,
             oy,
             scale,
-        );
-        if mid_h > 0. {
-            sprites[base + 1].draw(
-                ui,
-                Rect {
-                    x: thumb.x,
-                    y: thumb.y + 11.,
-                    w: 12.,
-                    h: mid_h,
-                },
-                ox,
-                oy,
-                scale,
-            );
-        }
-        sprites[base + 2].draw(
-            ui,
-            Rect {
-                x: thumb.x,
-                y: thumb.y + thumb.h - 11.,
-                w: 12.,
-                h: 11.,
-            },
-            ox,
-            oy,
-            scale,
+            x,
+            y,
+            down,
         );
     }
 
@@ -325,7 +222,8 @@ fn clip(ui: &ComRc<IUiHost>, r: Rect, ox: f32, oy: f32, scale: f32, body: impl F
 fn paint_list(
     ui: &ComRc<IUiHost>,
     game: &ComRc<IPal4MenuState>,
-    sprites: &[Sprite],
+    chrome: &ListChrome,
+    unread_icon: &Sprite,
     body: Rect,
     category: bool,
     category_id: i32,
@@ -342,7 +240,8 @@ fn paint_list(
     }
     let ui = ui.clone();
     let game = game.clone();
-    let sprites = sprites.to_vec();
+    let chrome = chrome.clone();
+    let unread_icon = unread_icon.clone();
     clip(&ui.clone(), body, ox, oy, scale, move || {
         for i in 0..count {
             let row_y = body.y + i as f32 * 24. - scroll;
@@ -355,30 +254,28 @@ fn paint_list(
                 w: body.w,
                 h: 22.,
             };
-            if (i == selected || i == hovered) && sprites.len() > 2 {
-                sprites[2].draw(&ui, brush, ox, oy, scale);
+            if i == selected || i == hovered {
+                chrome.hover.draw(&ui, brush, ox, oy, scale);
             }
-            if !sprites.is_empty() {
-                sprites[0].draw(
-                    &ui,
-                    Rect {
-                        x: body.x,
-                        y: row_y + 22.,
-                        w: body.w,
-                        h: 4.,
-                    },
-                    ox,
-                    oy,
-                    scale,
-                );
-            }
+            chrome.row_sep.draw(
+                &ui,
+                Rect {
+                    x: body.x,
+                    y: row_y + 22.,
+                    w: body.w,
+                    h: 4.,
+                },
+                ox,
+                oy,
+                scale,
+            );
             let unread = if category {
                 game.help_category_unread(i)
             } else {
                 game.help_tip_unread(category_id, i)
             };
-            if unread && sprites.len() > 16 {
-                sprites[16].draw(
+            if unread {
+                unread_icon.draw(
                     &ui,
                     Rect {
                         x: body.x + 4.,
@@ -417,22 +314,8 @@ fn paint_list(
 impl IPal4HelpWindowImpl for Pal4HelpWindow {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
-        let sprites = IMAGES
-            .iter()
-            .enumerate()
-            .map(|(i, image)| {
-                let set = if i == 1 {
-                    "OiramLook"
-                } else if i == 0 || i == 2 || i == 16 {
-                    "gy0"
-                } else {
-                    "MultiList0"
-                };
-                art.capture("biaotouxiao", set, image)
-            })
-            .collect();
-        art.image("biaotouxiao", 0, "maimai0", "bangzhuzhong2c6");
-        *self.sprites.borrow_mut() = sprites;
+        *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List1");
+        *self.unread_icon.borrow_mut() = art.sprite("gy0", "equiped");
         *self.layout.borrow_mut() = layout;
     }
 
@@ -629,7 +512,8 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         paint_list(
             &ui,
             &self.game,
-            &self.sprites.borrow(),
+            &self.chrome.borrow(),
+            &self.unread_icon.borrow(),
             body1,
             true,
             -1,
@@ -707,7 +591,8 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         paint_list(
             &ui,
             &self.game,
-            &self.sprites.borrow(),
+            &self.chrome.borrow(),
+            &self.unread_icon.borrow(),
             body2,
             false,
             cat_id,
