@@ -64,6 +64,8 @@ impl ISpriteServiceImpl for TestSprites {
             (77, if path.contains("EMPTY") { 0 } else { 256 }, 512)
         } else if path.contains("/page") {
             (if path.ends_with("page0.tga") { 89 } else { 88 }, 32, 32)
+        } else if path.contains("/flex/dlg.tga") {
+            (sprite_id(path), 1024, 128)
         } else if path.contains("/flex/dlg") {
             (sprite_id(path), 32, 32)
         } else {
@@ -514,7 +516,7 @@ fn explicit_dialog_pages_preserve_color_wrapping_and_reset_without_reopening() {
         let capacity = if game == shared::GameType::PAL3 {
             180
         } else {
-            136
+            144
         };
         let text = format!("{}\\p尾", "一".repeat(capacity + 1));
         renderer.render_dialog(ui.clone(), &text, 1.);
@@ -843,4 +845,109 @@ fn assert_dialog_behavior(renderer: ComRc<IPal3DialogRenderer>) {
         })
         .collect();
     assert_eq!(text, [(36.0, 500.0, Some(24.0)), (36.0, 526.0, Some(20.0))]);
+}
+
+#[test]
+fn pal3a_dialog_layout_timed_capacity_and_tab_stops() {
+    let renderer = Pal3DialogRenderer::create_for_game(
+        ComRc::from_object(TestSprites::default()),
+        shared::GameType::PAL3A,
+    );
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(800, 600);
+    renderer.begin_dialog();
+    renderer.render_dialog(ui.clone(), "", 1.);
+
+    // No avatar: x = 36, y = 486, width = 720 (36 CJK chars/line).
+    recorder.calls.borrow_mut().clear();
+    renderer.render_dialog(ui.clone(), &"一".repeat(37), 0.);
+    let positions: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|c| match c {
+            UiCall::TextAt { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positions[0], (36.0, 486.0));
+    assert_eq!(positions[35], (736.0, 486.0));
+    assert_eq!(positions[36], (36.0, 508.0));
+
+    // Left avatar: x = 248, y = 486, width = 508 (25 CJK chars/line).
+    recorder.calls.borrow_mut().clear();
+    renderer.set_avatar("NH", "NH00", 0);
+    renderer.render_dialog(ui.clone(), &"一".repeat(26), 0.);
+    let positions: Vec<_> = recorder
+        .calls
+        .borrow()
+        .iter()
+        .filter_map(|c| match c {
+            UiCall::TextAt { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positions[0], (248.0, 486.0));
+    assert_eq!(positions[24], (728.0, 486.0));
+    assert_eq!(positions[25], (248.0, 508.0));
+
+    // Right avatar: x = 36, y = 486, width = 508 (25 CJK chars/line) and page indicator at x = 548.
+    recorder.calls.borrow_mut().clear();
+    renderer.set_avatar("NH", "NH00", 1);
+    renderer.render_dialog(ui.clone(), &"一".repeat(26), 0.);
+    let calls = recorder.calls.borrow();
+    let positions: Vec<_> = calls
+        .iter()
+        .filter_map(|c| match c {
+            UiCall::TextAt { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positions[0], (36.0, 486.0));
+    assert_eq!(positions[24], (516.0, 486.0));
+    assert_eq!(positions[25], (36.0, 508.0));
+    assert!(
+        calls.iter().any(|c| matches!(
+            c,
+            UiCall::ImageRect {
+                x0, y0, x1, y1, u0, u1, ..
+            } if (*x0, *y0, *x1, *y1) == (0.0, 472.0, 800.0, 600.0)
+                && (*u0 - 0.125).abs() < 1e-5
+                && (*u1 - (0.125 + 0.625 * (800.0 / 1024.0))).abs() < 1e-5
+        )),
+        "PAL3A 1024x128 dlg.tga background should crop u1 by 800/1024"
+    );
+    assert!(
+        calls.iter().any(|c| matches!(
+            c,
+            UiCall::ImageRect { x0, y0, x1, y1, .. }
+                if (*x0, *y0, *x1, *y1) == (548.0, 552.0, 580.0, 584.0)
+        )),
+        "PAL3A right-avatar page indicator should be at [548, 552, 580, 584]"
+    );
+    drop(calls);
+
+    // Timed dialog: height = 74 fits 3 lines (y = 486, 508, 530), paginating only on the 4th line.
+    renderer.clear_avatar();
+    renderer.begin_timed_dialog();
+    renderer.render_timed_dialog(ui.clone(), "", 1., false);
+    recorder.calls.borrow_mut().clear();
+    renderer.render_timed_dialog(ui.clone(), "第一行\\n第二行\\n第三行", 0., false);
+    assert_eq!(recorded_text(&recorder), "第一行第二行第三行");
+    assert!(!renderer.advance_page());
+
+    // Tab escape (\t): advances to the next multiple of 8 half-width columns (4 * 20 = 80px).
+    renderer.begin_dialog();
+    renderer.render_dialog(ui.clone(), "", 1.);
+    recorder.calls.borrow_mut().clear();
+    renderer.render_dialog(ui, "A\\tB", 0.);
+    let calls = recorder.calls.borrow();
+    let tab_pos: Vec<_> = calls
+        .iter()
+        .filter_map(|c| match c {
+            UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tab_pos, [(36.0, 486.0, "A"), (116.0, 486.0, "B")]);
 }

@@ -166,28 +166,48 @@ impl Pal3DialogRenderer {
         })
     }
 
+    fn paint_pal3a_background(&self, ui: &ComRc<IUiHost>, canvas: DialogCanvas, rect: [f64; 4]) {
+        let Some(sprite) = self.pal3a_background.as_ref() else {
+            return;
+        };
+        let quad = canvas.rect(rect);
+        let w = (rect[2] - rect[0]).abs() as f32;
+        let h = (rect[3] - rect[1]).abs() as f32;
+        let u_frac = if sprite.width() > 0 && w < sprite.width() as f32 {
+            w / sprite.width() as f32
+        } else {
+            1.
+        };
+        let v_frac = if sprite.height() > 0 && h < sprite.height() as f32 {
+            h / sprite.height() as f32
+        } else {
+            1.
+        };
+        ui.image_rect(
+            sprite.com_id(),
+            quad[0],
+            quad[1],
+            quad[2],
+            quad[3],
+            sprite.u0(),
+            sprite.v0(),
+            sprite.u0() + (sprite.u1() - sprite.u0()) * u_frac,
+            sprite.v0() + (sprite.v1() - sprite.v0()) * v_frac,
+        );
+    }
+
     fn paint_dialog(&self, ui: &ComRc<IUiHost>, canvas: DialogCanvas, text: &str) {
         let opening = self.opening.get();
         if !opening.ready {
             if self.pal3a {
-                canvas.sprite(
-                    ui,
-                    self.pal3a_background.as_ref(),
-                    opening.rect(true),
-                    false,
-                );
+                self.paint_pal3a_background(ui, canvas, opening.rect(true));
             } else {
                 self.paint_panel(ui, canvas, &self.chrome, opening.rect(false));
             }
             return;
         }
         if self.pal3a {
-            canvas.sprite(
-                ui,
-                self.pal3a_background.as_ref(),
-                [0., 472., 800., 600.],
-                false,
-            );
+            self.paint_pal3a_background(ui, canvas, [0., 472., 800., 600.]);
         } else {
             self.paint_panel(ui, canvas, &self.chrome, [0., 458., 800., 594.]);
         }
@@ -239,7 +259,7 @@ impl Pal3DialogRenderer {
             1
         };
         let x = if avatar.is_some() && at_right {
-            18.
+            if self.pal3a { 548. } else { 18. }
         } else {
             760.
         };
@@ -250,12 +270,11 @@ impl Pal3DialogRenderer {
             false,
         );
         let (text_x, text_width) = if avatar.is_none() {
-            (
-                if self.pal3a { 40. } else { 36. },
-                if self.pal3a { 690. } else { 720. },
-            )
+            (36., 720.)
         } else if at_right {
-            (54., 480.)
+            if self.pal3a { (36., 508.) } else { (54., 480.) }
+        } else if self.pal3a {
+            (248., 508.)
         } else {
             (276., 480.)
         };
@@ -395,7 +414,11 @@ impl Pal3DialogRenderer {
         let mut blue = 1.;
         let mut chars = text.chars().peekable();
         let text_height = if self.pal3a {
-            if self.timed.borrow().active { 58. } else { 92. }
+            if self.timed.borrow().active {
+                74.
+            } else {
+                100.
+            }
         } else {
             120.
         };
@@ -436,6 +459,14 @@ impl Pal3DialogRenderer {
                         chars.next();
                         continue;
                     }
+                    Some('t') => {
+                        chars.next();
+                        let half = font_size * 0.5;
+                        let col = (x / half).round() as i32;
+                        let next_col = ((col + 8) / 8) * 8;
+                        x = f64::from(next_col) * half;
+                        continue;
+                    }
                     _ => {}
                 }
             }
@@ -460,7 +491,7 @@ impl Pal3DialogRenderer {
             if page == self.page.get() {
                 ui.text_at_size(
                     (canvas.x + text_x * canvas.scale + x) as f32,
-                    (canvas.y + if self.pal3a { 502. } else { 474. } * canvas.scale + y) as f32,
+                    (canvas.y + if self.pal3a { 486. } else { 474. } * canvas.scale + y) as f32,
                     font_size as f32,
                     1.,
                     1.,
