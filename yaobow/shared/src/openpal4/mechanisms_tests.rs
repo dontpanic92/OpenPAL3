@@ -914,7 +914,7 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
             target_scene.scene.add_entity(entity);
             assert_eq!(
                 links.targets_supported(&target_scene.scene),
-                matches!(name, "autoexe" | "autoLava") && target_idx == last_index,
+                matches!(name, "autoexe" | "autoLava" | "ctrlr") && target_idx == last_index,
                 "{scene}/{block}/{name}: all dependencies must be present and supported"
             );
         }
@@ -945,20 +945,7 @@ fn original_link_controllers_dispatch_once_in_order_and_require_complete_targets
                 );
             }
         }
-        if scene == "M17" && name != "autoexe" {
-            links.render_ready = true;
-            let prepared = serde_json::to_value(&links.clocks).unwrap();
-            for _ in 0..40 {
-                assert!(
-                    links
-                        .advance_supported(&target_scene.scene, 0.125)
-                        .is_empty()
-                );
-            }
-            assert_eq!(serde_json::to_value(&links.clocks).unwrap(), prepared);
-            continue;
-        }
-        if scene == "M14" {
+        if matches!(name, "autoLava" | "antoLava" | "ctrlr") {
             links.render_ready = true;
             links.prepare_loader_start();
             let mut dispatched = Vec::new();

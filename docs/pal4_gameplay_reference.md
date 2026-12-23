@@ -11759,15 +11759,18 @@ match in scan and owner order. M17/1 first warns on scan 20 for
 `cookie08_1`, before `ctrlr` touches it on scan 16. The countdowns
 therefore start independently of the link touches.
 
-The port registers `ctrlr`, but `ObjectLinks::targets_supported`
-rejects the compound task-22 launcher targets. Their task programs
-stay idle and their positions stay fixed even though their warning
-clocks run. Matching warning times do not establish matching moving
-warning positions or controller admission. The native fixture uses
-decoded obstacle fields and adapted task construction, substitutes
-unrelated callbacks, and holds the first warnings live; it does not
-replay the full arena load, projectile release, or terrain contact.
-No runtime gate changed.
+The port now admits `compound_scan` targets in
+`ObjectObstacle::linked_task_program_supported()` and prepares
+`("M17", "1", "ctrlr")` and `("M17", "3", "ctrlr")` at load time via
+`ObjectLinks::prepare_loader_start()`, matching native `0x005998cf`.
+`stock_m17_sibling_effect_lifecycle_matches_retail` runs without
+injected touches (retaining `ctrlr` in `world_gobs`) and reproduces
+all 11 M17/1 and 9 M17/3 warning starts, trail starts, retirements,
+CRT transitions, HP hits (`100 -> 94 -> 88`), and status expirations;
+`stock_m17_full_scene_ctrlr_and_all_sibling_contacts` verifies
+unpruned M17/1 and M17/3 scenes where every launcher moves under
+natural `ctrlr` admission and every sibling projectile delivers
+contact damage on overlap.
 
 #### M17 compound task startup after a launcher touch
 

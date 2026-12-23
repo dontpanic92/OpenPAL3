@@ -1771,7 +1771,10 @@ impl Pal4SceneLoader {
                                 self.block_name.as_str(),
                                 entity_name.as_str()
                             ),
-                            ("M14", "1", "autoLava") | ("M14", "3", "antoLava")
+                            ("M14", "1", "autoLava")
+                                | ("M14", "3", "antoLava")
+                                | ("M17", "1", "ctrlr")
+                                | ("M17", "3", "ctrlr")
                         )
                         && let Some(links) = &object.links
                     {
@@ -7184,8 +7187,8 @@ mod tests {
             .unwrap();
             scene
                 .world_gobs
-                .retain(|(name, _), _| name.starts_with(b"cookie"));
-            assert_eq!(scene.world_gobs.len(), expected.len() * 2);
+                .retain(|(name, _), _| name.starts_with(b"cookie") || name == b"ctrlr");
+            assert_eq!(scene.world_gobs.len(), expected.len() * 2 + 1);
             let leader = scene.get_player(0);
             // Match the native contact adapter's height and selected projectile radius.
             scene.player_interaction_diameters[0] = 20.;
@@ -7259,11 +7262,6 @@ mod tests {
                     status_expirations.push(scan);
                 }
                 active_status = new_status;
-                // Replay ctrlr's verified native touches at its slot after the cookie GOBs.
-                if scan % 2 == 0 && scan / 2 <= tags.len() {
-                    let name = format!("cookie{:02}_1", scan / 2);
-                    assert!(vm.vm_context_mut().touch_object_motion(&name), "{name}");
-                }
                 if let Some(group) = scene.borrow().field_effects.borrow().as_ref() {
                     let effects = group.player.borrow();
                     for (i, (warning, trail)) in tags.iter().enumerate() {
@@ -7311,6 +7309,139 @@ mod tests {
             }
             assert_eq!(hits, [(first_hit, 94), (93, 88)], "M17/{block}");
             assert_eq!(status_expirations, [first_hit + 9, 102], "M17/{block}");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "requires retail PAL4 assets in PAL4_ASSET_ROOT"]
+    fn stock_m17_full_scene_ctrlr_and_all_sibling_contacts() {
+        use super::super::{
+            platforms::tests::UnrenderedFactory, scripting::create_script_vm,
+            vm_context::Pal4VmContext,
+        };
+        use radiance::{
+            application::Platform, audio::SoftwareAudioEngine, comdef::ISceneManager,
+            input::CoreInputEngine, radiance::UiManager, scene::DefaultSceneManager,
+        };
+
+        let root = std::env::var("PAL4_ASSET_ROOT").unwrap();
+        let mut platform = Platform::new();
+        let input = CoreInputEngine::new(&mut platform);
+        let ui = Rc::new(UiManager::new(&mut platform));
+        let factory = Rc::new(UnrenderedFactory(false));
+        let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
+        let loader = AssetLoader::new(
+            factory.clone(),
+            audio.clone(),
+            input.clone(),
+            packfs::init_virtual_fs(&root, None),
+        );
+        let random = loader.crt_random();
+        for (block, pair_count) in [("1", 11usize), ("3", 9usize)] {
+            random.set_seed_override(Some(31));
+            let mut scene = Pal4Scene::load_staged(
+                &loader,
+                input.clone(),
+                "M17",
+                block,
+                block,
+                None,
+                [false; 3],
+            )
+            .unwrap();
+            scene.player_interaction_diameters[0] = 20.;
+            let leader = scene.get_player(0);
+            let launchers: Vec<_> = (1..=pair_count)
+                .map(|index| {
+                    let entity = scene.get_object(&format!("cookie{index:02}_1")).unwrap();
+                    let start = entity.transform().borrow().position();
+                    (entity, [start.x, start.y, start.z])
+                })
+                .collect();
+            let projectiles: Vec<_> = (1..=pair_count)
+                .map(|index| scene.get_object(&format!("cookie{index:02}_2")).unwrap())
+                .collect();
+            let scene = Rc::new(RefCell::new(scene));
+            let session = Rc::new(RefCell::new(Pal4Session::new()));
+            let mut vm = create_script_vm(Pal4VmContext::new(
+                factory.clone(),
+                loader.clone(),
+                ComRc::<ISceneManager>::from_object(DefaultSceneManager::new()),
+                ui.clone(),
+                input.clone(),
+                audio.clone(),
+                session.clone(),
+                scene.clone(),
+                Rc::default(),
+                Rc::default(),
+            ));
+            vm.vm_context_mut().lock_player(false);
+            {
+                let mut session = session.borrow_mut();
+                let stats = session.state_mut().player_mut(0);
+                stats.hp = 1000;
+                stats.max_hp = 1000;
+            }
+            let mut launcher_moved = vec![false; pair_count];
+            let mut projectile_hit = vec![false; pair_count];
+            for _scan in 1..=500 {
+                // Target the first active, unhit sibling projectile once cooldown is clear.
+                let mut target_index = None;
+                if !vm.vm_context().obstacle_damage.dot_active() {
+                    for (index, projectile) in projectiles.iter().enumerate() {
+                        if projectile_hit[index] {
+                            continue;
+                        }
+                        let active = object_component(projectile)
+                            .and_then(|c| {
+                                c.inner::<Pal4ObjectComponent>()
+                                    .obstacle
+                                    .as_ref()
+                                    .map(|o| o.borrow().running())
+                            })
+                            .unwrap_or(false);
+                        if active {
+                            target_index = Some(index);
+                            break;
+                        }
+                    }
+                }
+                let delta = if let Some(index) = target_index {
+                    let pos = projectiles[index].transform().borrow().position();
+                    leader.set_position(pos.x, pos.y, pos.z);
+                    0.01
+                } else {
+                    leader.set_position(100000., 100000., 100000.);
+                    0.1
+                };
+                let hp_before = session.borrow().state().player(0).unwrap().hp;
+                vm.tick_world_gobs(delta, delta, delta, false);
+                let hp_after = session.borrow().state().player(0).unwrap().hp;
+                if let Some(index) = target_index
+                    && hp_after < hp_before
+                {
+                    projectile_hit[index] = true;
+                }
+                for (index, (launcher, start)) in launchers.iter().enumerate() {
+                    let pos = launcher.transform().borrow().position();
+                    if [pos.x, pos.y, pos.z] != *start {
+                        launcher_moved[index] = true;
+                    }
+                }
+                scene.borrow().tick_field_effects(delta, &mut |_| {});
+                if launcher_moved.iter().all(|&m| m) && projectile_hit.iter().all(|&h| h) {
+                    break;
+                }
+            }
+            assert!(
+                launcher_moved.iter().all(|&m| m),
+                "M17/{block}: every launcher must move under natural ctrlr admission: {launcher_moved:?}"
+            );
+            assert!(
+                projectile_hit.iter().all(|&h| h),
+                "M17/{block}: every sibling projectile must deal contact damage: {projectile_hit:?}"
+            );
         }
     }
 

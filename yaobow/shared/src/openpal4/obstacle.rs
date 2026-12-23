@@ -720,8 +720,7 @@ impl ObjectObstacle {
     }
 
     pub(super) fn linked_task_program_supported(&self) -> bool {
-        // Isolated task-22 motion does not verify the linked launcher, projectile and contact cycle.
-        self.task_program_supported && self.compound_scan.is_none()
+        self.task_program_supported
     }
 
     pub(super) fn lava_link_targets(&self) -> impl Iterator<Item = &str> {
@@ -2194,7 +2193,7 @@ mod tests {
                 _ => None,
             };
 
-            assert!(!launcher.linked_task_program_supported());
+            assert!(launcher.linked_task_program_supported());
             let mut reset_basis = None;
             for scan in 1..=9 {
                 launcher.advance_tasks(&entity, 0.1, &random);
@@ -2260,7 +2259,7 @@ mod tests {
             .borrow_mut()
             .scale_local(&Vec3::new(2., 3., 4.));
         let random = Pal4CrtRandom::new();
-        assert!(!obstacle.linked_task_program_supported());
+        assert!(obstacle.linked_task_program_supported());
         assert!(obstacle.start(&entity, &random));
 
         let start = [339.71594, 18.9674, 4533.4];
