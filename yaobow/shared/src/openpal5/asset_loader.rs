@@ -1160,7 +1160,7 @@ fn load_strings(vfs: &MiniFs) -> HashMap<i32, String> {
         .collect()
 }
 
-fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
+pub fn load_path_list(vfs: &MiniFs, path: &str) -> HashMap<i32, String> {
     let Ok(raw) = vfs.read_to_end(path) else {
         return HashMap::new();
     };

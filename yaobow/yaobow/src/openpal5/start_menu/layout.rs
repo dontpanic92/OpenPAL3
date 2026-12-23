@@ -82,6 +82,7 @@ pub struct MusicRowStyle {
     pub color: [f32; 4],
     pub hover_color: [f32; 4],
     pub sound: u32,
+    pub visible_rows: usize,
 }
 
 impl MenuLayout {
@@ -252,6 +253,11 @@ fn parse_panel(
                     color: color("NormalCapFontFColor")?,
                     hover_color: color("MouseInCapFontFColor")?,
                     sound: required_u32(&child, "MouseDownSound")?,
+                    visible_rows: child
+                        .attribute("ShowPic")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .filter(|&rows| rows > 0)
+                        .unwrap_or(5),
                 })
             } else {
                 None

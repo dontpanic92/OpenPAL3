@@ -1,11 +1,15 @@
 use super::*;
+use crate::openpal5::ui_widgets::{
+    Pointer as GenericPointer, caption_pixel_size, caption_scroll_range, draw_panel_text,
+    draw_panel_text_lines, panel_text_height, text_bounds, wrap_caption,
+};
 use encoding::{DecoderTrap, Encoding};
 use layout::{MenuPanel, PictureStates, Scrollbar};
 use shared::openpal5::script::ScriptIndex;
 
 pub(super) mod music;
 
-const DLC_PAGE_SIZE: usize = 3;
+const DEFAULT_DLC_PAGE_SIZE: usize = 3;
 const SAVE_ROWS: usize = 10;
 const LOCKED_CG_PICTURE: u32 = 2822;
 pub(super) const PREQUEL_CG_FRAME: u32 = 2654;
@@ -185,85 +189,27 @@ impl PanelState {
     }
 }
 
-struct Pointer {
-    x: f32,
-    y: f32,
-    clicked: bool,
-    down: bool,
-    pressed: Option<Target>,
-    activated: Option<(Target, u32)>,
-}
+type Pointer = GenericPointer<Target>;
 
-impl Pointer {
-    fn new(ui: &ComRc<IUiHost>, pressed: Option<Target>) -> Self {
-        Self {
-            x: ui.mouse_pos_x(),
-            y: ui.mouse_pos_y(),
-            clicked: ui.mouse_clicked(0),
-            down: ui.mouse_down(0),
-            pressed,
-            activated: None,
-        }
-    }
-
-    fn over(&self, rect: Rect) -> bool {
-        rect.contains(self.x, self.y)
-    }
-
-    fn press(&mut self, rect: Rect, target: Target, enabled: bool) -> bool {
-        let hovered = enabled && self.over(rect);
-        if hovered && self.clicked {
-            self.pressed = Some(target);
-        }
+fn scrollbar_picture(
+    pointer: &Pointer,
+    pictures: PictureStates,
+    enabled: bool,
+    hovered: bool,
+    target: Target,
+    prequel: bool,
+) -> u32 {
+    let hovered = if prequel
+        && pointer.down
+        && matches!(
+            pointer.pressed,
+            Some(Target::ScrollThumb | Target::ScrollBy(_) | Target::ScrollPage(_))
+        ) {
+        pointer.pressed == Some(target)
+    } else {
         hovered
-    }
-
-    fn button(&mut self, rect: Rect, target: Target, enabled: bool, sound: u32) -> bool {
-        let hovered = self.press(rect, target, enabled);
-        if hovered && !self.down && self.pressed == Some(target) {
-            self.activated = Some((target, sound));
-        }
-        hovered
-    }
-
-    fn picture(
-        &self,
-        pictures: PictureStates,
-        enabled: bool,
-        hovered: bool,
-        target: Target,
-    ) -> u32 {
-        if !enabled {
-            pictures.disabled
-        } else if hovered && self.down && self.pressed == Some(target) {
-            pictures.down
-        } else if hovered {
-            pictures.hover
-        } else {
-            pictures.normal
-        }
-    }
-
-    fn scrollbar_picture(
-        &self,
-        pictures: PictureStates,
-        enabled: bool,
-        hovered: bool,
-        target: Target,
-        prequel: bool,
-    ) -> u32 {
-        let hovered = if prequel
-            && self.down
-            && matches!(
-                self.pressed,
-                Some(Target::ScrollThumb | Target::ScrollBy(_) | Target::ScrollPage(_))
-            ) {
-            self.pressed == Some(target)
-        } else {
-            hovered
-        };
-        self.picture(pictures, enabled, hovered, target)
-    }
+    };
+    pointer.picture(pictures, enabled, hovered, target)
 }
 
 impl Pal5StartMenuDirector {
@@ -372,9 +318,10 @@ impl Pal5StartMenuDirector {
             }
         }
 
+        let dlc_page_size = dlc_page_size(panel);
         let dlc = self
             .dlc_chapters
-            .chunks(DLC_PAGE_SIZE)
+            .chunks(dlc_page_size)
             .nth(state.dlc_page)
             .unwrap_or_default();
         for control in &panel.controls {
@@ -388,7 +335,7 @@ impl Pal5StartMenuDirector {
                     .parse::<usize>()
                     .ok()?
                     .checked_sub(1)
-                    .filter(|&index| index < DLC_PAGE_SIZE)
+                    .filter(|&index| index < dlc_page_size)
             };
             if let Some(chapter) = numbered("LabelINDLC").and_then(|i| dlc.get(i)) {
                 self.draw_panel_text(
@@ -462,7 +409,13 @@ impl Pal5StartMenuDirector {
             } else if matches!(name, "ButtonMinus" | "ButtonPlus") {
                 let step = if name == "ButtonMinus" { -1 } else { 1 };
                 let enabled = control.enabled
-                    && dlc_page(state.dlc_page, step, self.dlc_chapters.len()).is_some();
+                    && dlc_page(
+                        state.dlc_page,
+                        step,
+                        self.dlc_chapters.len(),
+                        dlc_page_size,
+                    )
+                    .is_some();
                 let target = Target::DlcPage(step);
                 let hovered = pointer.button(rect, target, enabled, control.down_sound);
                 if enabled && ((step < 0 && left) || (step > 0 && right)) {
@@ -617,7 +570,12 @@ impl Pal5StartMenuDirector {
                 Target::Load(slot) => self.pending_load_slot.set(Some(slot)),
                 Target::Dlc(script) => self.pending_dlc.set(Some(script)),
                 Target::DlcPage(step) => {
-                    if let Some(page) = dlc_page(state.dlc_page, step, self.dlc_chapters.len()) {
+                    if let Some(page) = dlc_page(
+                        state.dlc_page,
+                        step,
+                        self.dlc_chapters.len(),
+                        dlc_page_size,
+                    ) {
                         state.dlc_page = page;
                     }
                 }
@@ -778,7 +736,8 @@ impl Pal5StartMenuDirector {
             }
             self.draw_sprite_id(
                 ui,
-                pointer.scrollbar_picture(
+                scrollbar_picture(
+                    pointer,
                     pictures,
                     enabled,
                     hovered,
@@ -809,7 +768,8 @@ impl Pal5StartMenuDirector {
         }
         self.draw_sprite_id(
             ui,
-            pointer.scrollbar_picture(
+            scrollbar_picture(
+                pointer,
                 bar.thumb,
                 enabled,
                 hovered,
@@ -828,12 +788,7 @@ impl Pal5StartMenuDirector {
     }
 
     fn panel_text_height(&self, lines: &[&str], width: f32, size: f32) -> f32 {
-        let raw = self.ui.ui();
-        let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
-        lines
-            .iter()
-            .map(|line| text_bounds(line, size, width).y.max(size))
-            .sum()
+        panel_text_height(&self.ui, lines, width, size)
     }
 
     fn prequel_caption_lines<'a>(
@@ -914,15 +869,7 @@ impl Pal5StartMenuDirector {
         scroll: f32,
         color: Option<[f32; 4]>,
     ) {
-        self.draw_panel_text_lines(
-            rect,
-            text.split('\n'),
-            size,
-            centered,
-            scroll,
-            color,
-            rect.width,
-        );
+        draw_panel_text(&self.ui, rect, text, size, centered, scroll, color);
     }
 
     fn draw_panel_text_lines<'a>(
@@ -935,55 +882,10 @@ impl Pal5StartMenuDirector {
         color: Option<[f32; 4]>,
         wrap_width: f32,
     ) {
-        let raw = self.ui.ui();
-        let _font = radiance::imgui::native_game_font().map(|(id, _)| raw.push_font(id));
-        let dpi = self.ui.dpi_scale();
-        let clip = imgui::sys::ImVec4 {
-            x: rect.x * dpi,
-            y: rect.y * dpi,
-            z: (rect.x + rect.width) * dpi,
-            w: (rect.y + rect.height) * dpi,
-        };
-        let [r, g, b, a] = color.unwrap_or([0.03, 0.03, 0.03, 1.0]);
-        let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
-        let mut y = rect.y - scroll;
-        for line in lines {
-            if y >= rect.y + rect.height {
-                break;
-            }
-            let bounds = text_bounds(line, size, wrap_width);
-            let height = bounds.y.max(size);
-            if !line.is_empty() && y + height > rect.y {
-                let x = if centered {
-                    rect.x + ((rect.width - bounds.x) * 0.5).max(0.0)
-                } else {
-                    rect.x
-                };
-                unsafe {
-                    imgui::sys::ImDrawList_AddText_FontPtr(
-                        imgui::sys::igGetBackgroundDrawList_Nil(),
-                        imgui::sys::igGetFont(),
-                        size * dpi,
-                        imgui::sys::ImVec2 {
-                            x: x * dpi,
-                            y: y * dpi,
-                        },
-                        color,
-                        line.as_ptr().cast(),
-                        line.as_ptr().add(line.len()).cast(),
-                        wrap_width * dpi,
-                        &clip,
-                    );
-                }
-            }
-            y += height;
-        }
+        draw_panel_text_lines(
+            &self.ui, rect, lines, size, centered, scroll, color, wrap_width,
+        );
     }
-}
-
-fn caption_pixel_size(size: f32, dpi: f32) -> f32 {
-    // cEdit uses an integer raster size for both glyphs and row placement.
-    (size * dpi).floor().max(1.0) / dpi
 }
 
 fn uses_measured_history_metrics(size: f32, kind: PanelKind) -> bool {
@@ -1033,50 +935,27 @@ fn caption_advances(
     }
 }
 
-fn caption_scroll_range(row_count: usize, height: f32, row_step: f32) -> (usize, usize) {
-    let page = (height / row_step) as usize;
-    (page, row_count.saturating_sub(page))
-}
-
-fn wrap_caption(text: &str, width: f32, advance: impl Fn(char) -> f32) -> Vec<&str> {
-    let mut rows = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut start = 0;
-        let mut used = 0.0;
-        for (index, ch) in paragraph.char_indices() {
-            let step = advance(ch);
-            if index != start && used + step > width {
-                rows.push(&paragraph[start..index]);
-                start = index;
-                used = 0.0;
-            }
-            used += step;
-        }
-        rows.push(&paragraph[start..]);
+fn dlc_page_size(panel: &MenuPanel) -> usize {
+    let count = panel
+        .controls
+        .iter()
+        .filter(|control| {
+            control
+                .name
+                .strip_prefix("ButtonDLC")
+                .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+        })
+        .count();
+    if count > 0 {
+        count
+    } else {
+        DEFAULT_DLC_PAGE_SIZE
     }
-    rows
 }
 
-fn text_bounds(text: &str, size: f32, wrap: f32) -> imgui::sys::ImVec2 {
-    let mut bounds = imgui::sys::ImVec2::default();
-    unsafe {
-        imgui::sys::ImFont_CalcTextSizeA(
-            &mut bounds,
-            imgui::sys::igGetFont(),
-            size,
-            f32::MAX,
-            wrap,
-            text.as_ptr().cast(),
-            text.as_ptr().add(text.len()).cast(),
-            std::ptr::null_mut(),
-        );
-    }
-    bounds
-}
-
-fn dlc_page(page: usize, step: i32, count: usize) -> Option<usize> {
+fn dlc_page(page: usize, step: i32, count: usize, page_size: usize) -> Option<usize> {
     page.checked_add_signed(step as isize)
-        .filter(|&next| next < count.div_ceil(DLC_PAGE_SIZE))
+        .filter(|&next| next < count.div_ceil(page_size.max(1)))
 }
 
 fn next_movie(available: &[bool; 10], focus: Option<i32>, step: i32) -> Option<i32> {
@@ -1122,25 +1001,25 @@ mod tests {
             activated: None,
         };
         assert_eq!(
-            pointer.scrollbar_picture(art, true, false, thumb, true),
+            scrollbar_picture(&pointer, art, true, false, thumb, true),
             art.down
         );
         assert_eq!(
-            pointer.scrollbar_picture(art, true, true, arrow, true),
+            scrollbar_picture(&pointer, art, true, true, arrow, true),
             art.normal
         );
         assert_eq!(
-            pointer.scrollbar_picture(art, true, true, arrow, false),
+            scrollbar_picture(&pointer, art, true, true, arrow, false),
             art.hover
         );
         pointer.pressed = Some(arrow);
         assert_eq!(
-            pointer.scrollbar_picture(art, true, false, arrow, true),
+            scrollbar_picture(&pointer, art, true, false, arrow, true),
             art.down
         );
         pointer.down = false;
         assert_eq!(
-            pointer.scrollbar_picture(art, true, true, thumb, true),
+            scrollbar_picture(&pointer, art, true, true, thumb, true),
             art.hover
         );
     }
@@ -1286,9 +1165,9 @@ mod tests {
 
     #[test]
     fn dlc_pages_are_bounded_by_available_cards() {
-        assert_eq!(dlc_page(0, -1, 4), None);
-        assert_eq!(dlc_page(0, 1, 4), Some(1));
-        assert_eq!(dlc_page(1, 1, 4), None);
-        assert_eq!(dlc_page(0, 1, 0), None);
+        assert_eq!(dlc_page(0, -1, 4, 3), None);
+        assert_eq!(dlc_page(0, 1, 4, 3), Some(1));
+        assert_eq!(dlc_page(1, 1, 4, 3), None);
+        assert_eq!(dlc_page(0, 1, 0, 3), None);
     }
 }

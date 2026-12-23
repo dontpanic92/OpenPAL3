@@ -7,6 +7,7 @@
 
 #[cfg(feature = "agent")]
 pub mod agent;
+mod audio;
 pub mod commands;
 pub mod context;
 pub mod director;
@@ -19,6 +20,7 @@ mod script_timers;
 pub mod service;
 mod start_menu;
 mod transition;
+mod ui_widgets;
 mod ui_xml;
 mod world;
 

@@ -28,18 +28,17 @@ use radiance_scripting::services::{
     ui_host::draw_overlay_image,
 };
 
+use super::audio::Pal5AudioPlayer;
 use super::context::{Pal5SaveData, Pal5ScriptContext, SAVE_THUMBNAIL_SIZE};
 use super::transition::{Pal5TransitionDirector, TransitionAction};
 use super::world::Pal5WorldRuntime;
 use shared::GameType;
 
-mod audio;
 pub(super) mod flash;
 pub(super) mod layout;
 mod panels;
 mod scene;
 
-use audio::{MenuAudio, PREQUEL_TITLE_TRACK};
 use flash::{
     DISSOLVE_LEVELS, FlashFrame, FlashTimeline, FlashTrack, PrequelDissolves, RootButtonFade,
     StartupSplash,
@@ -48,6 +47,7 @@ use layout::{MenuAction, MenuLayout, PanelKind, Rect};
 use panels::music;
 use scene::TitleScene;
 
+const PREQUEL_TITLE_TRACK: u32 = 109;
 const TITLE_MAP_ID: i32 = 9999;
 
 const TITLE_LOGO_ID: u32 = 10474;
@@ -167,7 +167,7 @@ pub struct Pal5StartMenuDirector {
     app: ComRc<IApplication>,
     scene_manager: ComRc<ISceneManager>,
     input: Rc<RefCell<dyn InputEngine>>,
-    audio: MenuAudio,
+    audio: Pal5AudioPlayer,
     ui: Rc<UiManager>,
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
@@ -407,7 +407,7 @@ impl Pal5StartMenuDirector {
             app,
             scene_manager,
             input,
-            audio: MenuAudio::new(vfs.clone(), audio_engine),
+            audio: Pal5AudioPlayer::new(vfs.clone(), audio_engine),
             ui,
             component_factory: component_factory.clone(),
             video_player: RefCell::new(component_factory.create_video_player()),

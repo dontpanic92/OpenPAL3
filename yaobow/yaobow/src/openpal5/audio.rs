@@ -1,3 +1,6 @@
+//! Generic PAL5 / PAL5Q SFX and BGM player backed by `/Config/Data/sound.lst`
+//! and `/Config/Data/music.lst`.
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -7,24 +10,23 @@ use std::{
 use common::store_ext::StoreExt2;
 use mini_fs::MiniFs;
 use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState, Codec};
+use shared::openpal5::asset_loader::load_path_list;
 
-pub(super) const PREQUEL_TITLE_TRACK: u32 = 299;
-
-pub struct MenuAudio {
+pub struct Pal5AudioPlayer {
     vfs: Rc<MiniFs>,
     engine: Rc<dyn AudioEngine>,
-    sound_paths: HashMap<u32, String>,
-    music_paths: HashMap<u32, String>,
+    sound_paths: HashMap<i32, String>,
+    music_paths: HashMap<i32, String>,
     sounds: RefCell<Vec<Box<dyn AudioMemorySource>>>,
     bgm: RefCell<Option<Box<dyn AudioMemorySource>>>,
     music_id: Cell<Option<u32>>,
 }
 
-impl MenuAudio {
+impl Pal5AudioPlayer {
     pub fn new(vfs: Rc<MiniFs>, engine: Rc<dyn AudioEngine>) -> Self {
         Self {
-            sound_paths: read_path_list(&vfs, "/Config/Data/sound.lst"),
-            music_paths: read_path_list(&vfs, "/Config/Data/music.lst"),
+            sound_paths: load_path_list(&vfs, "/Config/Data/sound.lst"),
+            music_paths: load_path_list(&vfs, "/Config/Data/music.lst"),
             vfs,
             engine,
             sounds: RefCell::new(Vec::new()),
@@ -41,12 +43,12 @@ impl MenuAudio {
     }
 
     fn sound_source(&self, id: u32) -> Option<Box<dyn AudioMemorySource>> {
-        let Some(path) = self.sound_paths.get(&id) else {
-            log::warn!("PAL5 start menu: unknown sound id {id}");
+        let Some(path) = self.sound_paths.get(&(id as i32)) else {
+            log::warn!("PAL5 audio: unknown sound id {id}");
             return None;
         };
         let Ok(data) = self.vfs.read_to_end(format!("/Sound/{path}")) else {
-            log::warn!("PAL5 start menu: failed to load sound {id} at {path}");
+            log::warn!("PAL5 audio: failed to load sound {id} at {path}");
             return None;
         };
         let mut source = self.engine.create_source();
@@ -55,12 +57,12 @@ impl MenuAudio {
     }
 
     pub fn play_music(&self, id: u32) {
-        let Some(path) = self.music_paths.get(&id) else {
-            log::warn!("PAL5 start menu: unknown music id {id}");
+        let Some(path) = self.music_paths.get(&(id as i32)) else {
+            log::warn!("PAL5 audio: unknown music id {id}");
             return;
         };
         let Ok(data) = self.vfs.read_to_end(format!("/Music/{path}")) else {
-            log::warn!("PAL5 start menu: failed to load music {id} at {path}");
+            log::warn!("PAL5 audio: failed to load music {id} at {path}");
             return;
         };
         let codec = if path.to_ascii_lowercase().ends_with(".wav") {
@@ -73,10 +75,10 @@ impl MenuAudio {
         source.play(true);
         *self.bgm.borrow_mut() = Some(source);
         self.music_id.set(Some(id));
-        log::debug!("PAL5 start menu: playing music {id}");
+        log::debug!("PAL5 audio: playing music {id}");
     }
 
-    pub(super) fn play_music_if_changed(&self, id: u32) {
+    pub fn play_music_if_changed(&self, id: u32) {
         if self.music_id.get() != Some(id) {
             self.play_music(id);
         }
@@ -97,11 +99,11 @@ impl MenuAudio {
 
     pub fn has_music(&self, id: u32) -> bool {
         self.music_paths
-            .get(&id)
+            .get(&(id as i32))
             .is_some_and(|path| self.vfs.exists(&format!("/Music/{path}")))
     }
 
-    pub(super) fn music_id(&self) -> Option<u32> {
+    pub fn music_id(&self) -> Option<u32> {
         self.music_id.get()
     }
 
@@ -137,17 +139,4 @@ fn update_sounds(sounds: &mut Vec<Box<dyn AudioMemorySource>>) {
         sound.update();
     }
     sounds.retain(|sound| sound.state() != AudioSourceState::Stopped);
-}
-
-fn read_path_list(vfs: &MiniFs, path: &str) -> HashMap<u32, String> {
-    let Ok(bytes) = vfs.read_to_end(path) else {
-        return HashMap::new();
-    };
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .filter_map(|line| {
-            let (id, path) = line.split_once(',')?;
-            Some((id.trim().parse().ok()?, path.trim().replace('\\', "/")))
-        })
-        .collect()
 }

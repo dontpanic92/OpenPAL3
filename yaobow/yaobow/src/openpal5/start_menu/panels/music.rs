@@ -12,7 +12,7 @@ const TABS: [(u32, u32, usize); 5] = [
     (221, 321, 4),
 ];
 const TRACKS_PER_COLUMN: usize = 6;
-const VISIBLE_ROWS: usize = 5;
+const DEFAULT_VISIBLE_ROWS: usize = 5;
 const ROW_PITCH: f32 = 46.25;
 pub(super) const LIST_BACKING: u32 = 2801;
 
@@ -33,10 +33,10 @@ impl State {
         self.first_rows = [0; 2];
     }
 
-    fn visible_tracks(&self, column: usize) -> std::ops::Range<usize> {
+    fn visible_tracks(&self, column: usize, visible_rows: usize) -> std::ops::Range<usize> {
         let start = column * TRACKS_PER_COLUMN + self.first_rows[column];
         start
-            ..(start + VISIBLE_ROWS)
+            ..(start + visible_rows)
                 .min(self.column_end(column))
                 .max(start)
     }
@@ -60,11 +60,11 @@ impl State {
         TABS[self.tab].2.min((column + 1) * TRACKS_PER_COLUMN)
     }
 
-    fn reveal_track(&mut self, index: usize) {
+    fn reveal_track(&mut self, index: usize, visible_rows: usize) {
         let column = index / TRACKS_PER_COLUMN;
         let row = index % TRACKS_PER_COLUMN;
         let first = &mut self.first_rows[column];
-        *first = (*first).clamp((row + 1).saturating_sub(VISIBLE_ROWS), row);
+        *first = (*first).clamp((row + 1).saturating_sub(visible_rows), row);
     }
 }
 
@@ -102,7 +102,7 @@ impl MusicGallery {
         self.labels.get(&id).map(String::as_str)
     }
 
-    pub(in crate::openpal5::start_menu) fn open(&self, audio: &audio::MenuAudio) {
+    pub(in crate::openpal5::start_menu) fn open(&self, audio: &crate::openpal5::audio::Pal5AudioPlayer) {
         let unlocked = profile::unlocked_soundtrack();
         let playable = unlocked
             .iter()
@@ -141,6 +141,12 @@ impl MusicGallery {
                 .rem_euclid(TABS.len() as isize) as usize;
             state.select_tab(tab);
         }
+        let visible_rows = panel
+            .controls
+            .iter()
+            .filter_map(|control| control.music_row.map(|style| style.visible_rows))
+            .next()
+            .unwrap_or(DEFAULT_VISIBLE_ROWS);
         let (first, first_label, count) = TABS[state.tab];
         if next || previous {
             let tracks = (first..first + count as u32)
@@ -155,7 +161,7 @@ impl MusicGallery {
                     (None, false) => tracks.len() - 1,
                 };
                 state.selected = Some(tracks[index]);
-                state.reveal_track((tracks[index] - first) as usize);
+                state.reveal_track((tracks[index] - first) as usize, visible_rows);
             }
         }
 
@@ -220,7 +226,7 @@ impl MusicGallery {
                     };
                     let column = usize::from(control.name == "ListBoxlRight");
                     let hovered = state.track_at(column, rect, height, &pointer);
-                    for (row_index, index) in state.visible_tracks(column).enumerate() {
+                    for (row_index, index) in state.visible_tracks(column, style.visible_rows).enumerate() {
                         let id = first + index as u32;
                         let unlocked = state.unlocked.contains(&id);
                         let row = Rect {
@@ -338,14 +344,14 @@ mod tests {
             .enumerate()
         {
             state.select_tab(tab);
-            assert_eq!(state.visible_tracks(0), 0..bounds[0]);
-            assert_eq!(state.visible_tracks(1), 6..bounds[1]);
+            assert_eq!(state.visible_tracks(0, DEFAULT_VISIBLE_ROWS), 0..bounds[0]);
+            assert_eq!(state.visible_tracks(1, DEFAULT_VISIBLE_ROWS), 6..bounds[1]);
         }
         state.select_tab(0);
-        state.reveal_track(11);
-        assert_eq!(state.visible_tracks(0), 0..5);
-        assert_eq!(state.visible_tracks(1), 7..12);
-        state.reveal_track(6);
-        assert_eq!(state.visible_tracks(1), 6..11);
+        state.reveal_track(11, DEFAULT_VISIBLE_ROWS);
+        assert_eq!(state.visible_tracks(0, DEFAULT_VISIBLE_ROWS), 0..5);
+        assert_eq!(state.visible_tracks(1, DEFAULT_VISIBLE_ROWS), 7..12);
+        state.reveal_track(6, DEFAULT_VISIBLE_ROWS);
+        assert_eq!(state.visible_tracks(1, DEFAULT_VISIBLE_ROWS), 6..11);
     }
 }
